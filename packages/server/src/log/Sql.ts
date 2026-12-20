@@ -28,6 +28,7 @@ import {
   type RawRef,
   type Read,
   Report,
+  ReportListing,
   ReportNotFound,
   type ReportRef,
   type Reports,
@@ -95,17 +96,30 @@ interface ReportRow {
 
 const decodeReport = Schema.decodeUnknownSync(Report);
 
+const decodeListing = Schema.decodeUnknownSync(ReportListing);
+
+const refs = (row: ReportRow) =>
+  present({
+    run: row.run,
+    coordinator: row.coordinator,
+    automation: row.automation,
+  });
+
 const toReport = (row: ReportRow): Report =>
   decodeReport({
     id: row.id,
     title: row.title,
     markdown: row.markdown,
     at: row.at,
-    ...present({
-      run: row.run,
-      coordinator: row.coordinator,
-      automation: row.automation,
-    }),
+    ...refs(row),
+  });
+
+const toListing = (row: Omit<ReportRow, "markdown">) =>
+  decodeListing({
+    id: row.id,
+    title: row.title,
+    at: row.at,
+    ...refs({ ...row, markdown: "" }),
   });
 
 const maxText = 240;
@@ -496,14 +510,25 @@ const make = Effect.gen(function* () {
   });
 
   const reports = Effect.fn("Log.reports")(function* (input: Reports) {
-    const rows = yield* sql<ReportRow>`
-      SELECT * FROM log_reports
-      WHERE ${input.coordinator === undefined ? sql`1 = 1` : sql`coordinator = ${input.coordinator}`}
-      ORDER BY at DESC, id DESC LIMIT ${clamp(input.limit ?? 50, 1, 200)}`.pipe(
+    const owner =
+      input.coordinator === undefined
+        ? sql`1 = 1`
+        : sql`coordinator = ${input.coordinator}`;
+
+    const rows = yield* sql<Omit<ReportRow, "markdown">>`
+      SELECT id, run, coordinator, automation, title, at FROM log_reports
+      WHERE ${owner}
+      ORDER BY at DESC, id DESC
+      LIMIT ${clamp(input.limit ?? 50, 1, 200)} OFFSET ${Math.max(input.offset ?? 0, 0)}`.pipe(
       Effect.orDie,
     );
 
-    return rows.map(toReport);
+    const [count] = yield* sql<{ readonly total: number }>`
+      SELECT COUNT(*) AS total FROM log_reports WHERE ${owner}`.pipe(
+      Effect.orDie,
+    );
+
+    return { reports: rows.map(toListing), total: count?.total ?? 0 };
   });
 
   return Service.of({

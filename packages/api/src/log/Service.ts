@@ -18,6 +18,7 @@ import type {
   RawRef,
   Read,
   Report,
+  ReportList,
   ReportNotFound,
   ReportRef,
   Reports,
@@ -36,8 +37,8 @@ export interface Interface {
   readonly prune: () => Effect.Effect<Pruned>;
   /** One kept report, for the dashboard to open. */
   readonly report: (input: ReportRef) => Effect.Effect<Report, ReportNotFound>;
-  /** The kept reports, newest first. */
-  readonly reports: (input: Reports) => Effect.Effect<ReadonlyArray<Report>>;
+  /** The kept reports, newest first, as titles and times, with how many there are in all. */
+  readonly reports: (input: Reports) => Effect.Effect<ReportList>;
   /** New entries as they're appended, for the dashboard's Log. */
   readonly tail: (input: Read) => Stream.Stream<Entry>;
   /** Entries whose text matches, newest first. */

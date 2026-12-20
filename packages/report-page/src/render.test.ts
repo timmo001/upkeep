@@ -115,6 +115,14 @@ test("tables, code, folds, pictures and relative links survive", () => {
   expect(body).toContain('href="mailto:someone@example.com"');
 });
 
+test("a table's cells keep their words whole, so a wide table scrolls in its own box", () => {
+  const page = render({ id: "r", title: "T", markdown });
+
+  expect(page).toMatch(
+    /\.upkeep-report th,\s*\.upkeep-report td \{[^}]*overflow-wrap: normal/,
+  );
+});
+
 test("a page carries its own fonts, theme and script, and passes the Inbox's rules", () => {
   const page = render({ id: "r", title: "A <report>", markdown });
 

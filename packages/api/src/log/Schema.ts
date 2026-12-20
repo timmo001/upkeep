@@ -139,13 +139,36 @@ export const ReportRef = Schema.Struct({ id: Schema.NonEmptyString });
 
 export interface ReportRef extends Schema.Schema.Type<typeof ReportRef> {}
 
-/** The reports newest first, one coordinator's or all of them. */
+/** A report as the list shows it: the title and when, without its markdown, which loads when one opens. */
+export const ReportListing = Schema.Struct({
+  id: Schema.NonEmptyString,
+  run: Schema.optionalKey(RunId),
+  coordinator: Schema.optionalKey(CoordinatorId),
+  automation: Schema.optionalKey(AutomationId),
+  title: Schema.String,
+  at: Instant,
+});
+
+export interface ReportListing extends Schema.Schema.Type<
+  typeof ReportListing
+> {}
+
+/** The reports newest first, one coordinator's or all of them, from `offset`. */
 export const Reports = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
   limit: Schema.optionalKey(Schema.Int),
+  offset: Schema.optionalKey(Schema.Int),
 });
 
 export interface Reports extends Schema.Schema.Type<typeof Reports> {}
+
+/** One page of the list, and how many reports there are in all. */
+export const ReportList = Schema.Struct({
+  reports: Schema.Array(ReportListing),
+  total: Schema.Int,
+});
+
+export interface ReportList extends Schema.Schema.Type<typeof ReportList> {}
 
 export class ReportNotFound extends Schema.TaggedError<ReportNotFound>()(
   "ReportNotFound",

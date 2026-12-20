@@ -181,6 +181,8 @@ const style = `
   padding: var(--gw-space-2) var(--gw-space-3);
   border: 1px solid var(--gw-color-border-quiet);
   text-align: start;
+  /* A cell keeps its words whole, so a wide table scrolls in its own box instead of breaking them */
+  overflow-wrap: normal;
 }
 
 .upkeep-report th {

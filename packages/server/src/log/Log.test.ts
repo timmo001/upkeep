@@ -255,10 +255,10 @@ test("raw logs are kept until they expire, then gone", async () => {
   );
 });
 
-test("a run's reports are kept by id, newest first, and each carries its sheet's link", async () => {
-  const report = (id: string, markdown: string) =>
-    Output.cases.Report.make({ id, title: `Report ${id}`, markdown });
+const report = (id: string, markdown: string) =>
+  Output.cases.Report.make({ id, title: `Report ${id}`, markdown });
 
+test("a run's reports are kept by id, newest first, and each carries its sheet's link", async () => {
   await run(
     Effect.gen(function* () {
       const log = yield* Service;
@@ -297,15 +297,21 @@ test("a run's reports are kept by id, newest first, and each carries its sheet's
         }),
       );
 
-      const kept = yield* log.reports({});
+      const kept = (yield* log.reports({})).reports;
 
-      expect(kept.map((each) => [each.id, each.markdown])).toEqual([
-        ["daily-summary:1", "# One again"],
-        ["landing:1", "# Two"],
+      expect(kept.map((each) => each.id)).toEqual([
+        "daily-summary:1",
+        "landing:1",
       ]);
 
+      expect(kept.some((each) => "markdown" in each)).toBe(false);
+
+      expect((yield* log.report({ id: "daily-summary:1" })).markdown).toBe(
+        "# One again",
+      );
+
       expect(
-        (yield* log.reports({ coordinator: upkeep, limit: 1 })).map(
+        (yield* log.reports({ coordinator: upkeep, limit: 1 })).reports.map(
           (each) => each.id,
         ),
       ).toEqual(["daily-summary:1"]);
@@ -334,7 +340,45 @@ test("a run's reports are kept by id, newest first, and each carries its sheet's
         }),
       );
 
-      expect(yield* log.reports({})).toHaveLength(2);
+      expect((yield* log.reports({})).reports).toHaveLength(2);
+    }),
+  );
+});
+
+test("reports page by offset and say how many there are in all", async () => {
+  await run(
+    Effect.gen(function* () {
+      const log = yield* Service;
+
+      for (const index of [1, 2, 3, 4, 5]) {
+        yield* log.append(
+          entry(`Landing ${index}`, {
+            kind: "run",
+            data: { outputs: [report(`landing:${index}`, `# ${index}`)] },
+          }),
+        );
+
+        yield* TestClock.adjust(1000);
+      }
+
+      const first = yield* log.reports({ limit: 2 });
+      const second = yield* log.reports({ limit: 2, offset: 2 });
+      const last = yield* log.reports({ limit: 2, offset: 4 });
+
+      expect(first.total).toBe(5);
+      expect(last.total).toBe(5);
+
+      expect(
+        [first, second, last].flatMap((page) =>
+          page.reports.map((each) => each.id),
+        ),
+      ).toEqual([
+        "landing:5",
+        "landing:4",
+        "landing:3",
+        "landing:2",
+        "landing:1",
+      ]);
     }),
   );
 });
@@ -411,7 +455,7 @@ test("prune drops a report once its day's roll-up goes, after a year, and keeps 
       yield* TestClock.adjust(64 * day);
       yield* log.prune();
 
-      expect((yield* log.reports({})).map((each) => each.id)).toEqual([
+      expect((yield* log.reports({})).reports.map((each) => each.id)).toEqual([
         "new:1",
         "old:1",
       ]);
@@ -419,7 +463,7 @@ test("prune drops a report once its day's roll-up goes, after a year, and keeps 
       yield* TestClock.adjust(2 * day);
       yield* log.prune();
 
-      expect((yield* log.reports({})).map((each) => each.id)).toEqual([
+      expect((yield* log.reports({})).reports.map((each) => each.id)).toEqual([
         "new:1",
       ]);
     }),

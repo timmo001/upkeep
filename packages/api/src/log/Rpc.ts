@@ -19,6 +19,7 @@ import {
   RawRef,
   Read,
   Report,
+  ReportList,
   ReportNotFound,
   ReportRef,
   Reports,
@@ -41,7 +42,7 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("log.reports", {
     payload: Reports,
-    success: Schema.Array(Report),
+    success: ReportList,
   }),
   Rpc.make("log.tail", { payload: Read, success: Entry, stream: true }),
   Rpc.make("log.search", {
