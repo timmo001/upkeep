@@ -121,7 +121,6 @@ export class Decisions extends Sheet implements AnswerHost {
         flex: 1 1 auto;
         flex-direction: column;
         min-height: 0;
-        margin: calc(var(--gw-space-4) * -1);
         padding: 0;
       }
 
@@ -283,10 +282,6 @@ export class Decisions extends Sheet implements AnswerHost {
         gap: var(--gw-space-3);
         align-content: start;
         padding: var(--gw-space-3) 0 var(--gw-space-2);
-      }
-
-      :host([data-narrow]) .detail {
-        padding-inline: var(--gw-space-3);
       }
 
       .back {
