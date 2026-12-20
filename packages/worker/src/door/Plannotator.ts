@@ -174,7 +174,11 @@ export const make = (project: string | undefined) =>
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
 
-    const dataDir = yield* Config.option(Config.String("PLANNOTATOR_DATA_DIR"));
+    const dataDir = Option.filter(
+      yield* Config.option(Config.String("PLANNOTATOR_DATA_DIR")),
+      (dir) => dir !== "",
+    );
+
     const home = yield* Config.option(Config.String("HOME"));
 
     const registryFile = Option.match(dataDir, {
@@ -498,9 +502,11 @@ export const make = (project: string | undefined) =>
       "inbox agents",
       "/api/inbox/threads?machines=1&archived=include",
       Threads,
-      cli("inbox agents", ["inbox", "agents", "list", "--json"], Agents).pipe(
-        Effect.map(live),
-      ),
+      cli(
+        "inbox agents",
+        ["inbox", "agents", "list", "--all", "--json"],
+        Agents,
+      ).pipe(Effect.map(live)),
       ({ agents }) => live({ agents: agents.flatMap((group) => group.agents) }),
     );
 

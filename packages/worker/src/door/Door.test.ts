@@ -7,7 +7,7 @@
  */
 import { beforeEach, expect, test } from "bun:test";
 import { KeyedInboxSend, InboxWithdraw } from "@upkeep/api/channel";
-import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Context, Effect, Layer, Logger, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { BunServices } from "@effect/platform-bun";
 import { layerOf } from "../runtime/Config.ts";
@@ -22,6 +22,12 @@ const start = Date.parse("2026-03-10T12:00:00Z");
 const decodeSend = Schema.decodeUnknownSync(KeyedInboxSend);
 const decodeWithdraw = Schema.decodeUnknownSync(InboxWithdraw);
 
+const warned: Array<string> = [];
+
+const warnings = Logger.make<unknown, void>(({ logLevel, message }) => {
+  if (logLevel === "Warn") warned.push(String(message));
+});
+
 let inbox = new FakeInbox();
 let server = new Server();
 
@@ -29,6 +35,7 @@ beforeEach(() => {
   inbox = new FakeInbox();
   server = new Server();
   inbox.now = start;
+  warned.length = 0;
 });
 
 interface Watcher {
@@ -46,6 +53,7 @@ const open = () =>
         Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
       ),
       Layer.provideMerge(layerOf({})),
+      Layer.provideMerge(Logger.layer([warnings])),
       Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
       Layer.provideMerge(TestClock.layer()),
       Layer.provideMerge(BunServices.layer),
@@ -530,25 +538,45 @@ test("a pass over the Inbox's HTTP routes spawns no process, and still finds his
   await runtime.dispose();
 });
 
-test("a route of the Inbox that doesn't answer is asked of the plannotator command instead, and the pass still finds his replies", async () => {
-  server.sessions = [coordinator()];
-  inbox.routes = false;
+for (const routes of ["missing", "malformed", "wrong shape"] as const)
+  test(`a route of the Inbox that answers ${routes} is asked of the plannotator command instead, the warning is logged once across passes, and the pass still finds his replies`, async () => {
+    server.sessions = [coordinator()];
+    inbox.routes = routes;
 
-  const runtime = open();
-  const own = inbox.postAs("ses_coord", "/repo/a", "Asking");
-  const other = inbox.postAs("ses_coord", "/repo/other", "Elsewhere");
+    const runtime = open();
+    const own = inbox.postAs("ses_coord", "/repo/a", "Asking");
+    const other = inbox.postAs("ses_coord", "/repo/other", "Elsewhere");
 
-  const here = inbox.person(own, "yes")?.id ?? "";
-  const there = inbox.person(other, "one")?.id ?? "";
+    const here = inbox.person(own, "yes")?.id ?? "";
+    const there = inbox.person(other, "one")?.id ?? "";
 
-  await passes(runtime);
+    await passes(runtime);
 
-  expect(heard().map(([message]) => message)).toEqual([here, there]);
-  expect(inbox.commands).toContain("inbox projects --json");
-  expect(inbox.commands).toContain("inbox agents list --json");
+    expect(heard().map(([message]) => message)).toEqual([here, there]);
+    expect(inbox.commands).toContain("inbox projects --json");
+    expect(inbox.commands).toContain("inbox agents list --all --json");
 
-  await runtime.dispose();
-});
+    const asked = () =>
+      inbox.commands.filter((one) => one === "inbox agents list --all --json")
+        .length;
+
+    expect(asked()).toBe(1);
+
+    const again = inbox.person(own, "and again")?.id ?? "";
+
+    await passes(runtime);
+
+    expect(asked()).toBe(2);
+    expect(heard().map(([message]) => message)).toEqual([here, there, again]);
+    expect(
+      warned.filter((line) => line.includes("route didn't answer")),
+    ).toEqual([
+      expect.stringContaining("inbox projects"),
+      expect.stringContaining("inbox agents"),
+    ]);
+
+    await runtime.dispose();
+  });
 
 const sendTried = (runtime: ReturnType<typeof open>, key: string) =>
   runtime.runPromiseExit(sendNew(key));

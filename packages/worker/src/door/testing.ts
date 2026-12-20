@@ -655,8 +655,8 @@ export class FakeInbox {
     return refuse(`unknown_action: ${action}`);
   }
 
-  /** Whether the Inbox's window routes (`/api/inbox/projects`, `/api/inbox/threads`) answer; when they don't, the door asks the command. */
-  routes = true;
+  /** What the Inbox's window routes (`/api/inbox/projects`, `/api/inbox/threads`) answer with; when they don't give an answer the door can use, it asks the command. */
+  routes: "answer" | "missing" | "malformed" | "wrong shape" = "answer";
   /** The port the Inbox's registry names, which the HTTP side answers on. */
   port = 43007;
   /** Whether `plannotator inbox --background` brings a stopped Inbox up. */
@@ -675,7 +675,17 @@ export class FakeInbox {
       text: JSON.stringify(value),
     });
 
-    if (this.routes && target === "/api/inbox/projects")
+    const isRoute =
+      target === "/api/inbox/projects" ||
+      target === "/api/inbox/threads?machines=1&archived=include";
+
+    if (isRoute && this.routes === "malformed")
+      return { status: 200, type: "application/json", text: "{not json" };
+
+    if (isRoute && this.routes === "wrong shape")
+      return { status: 200, type: "application/json", text: '{"nope":true}' };
+
+    if (this.routes === "answer" && target === "/api/inbox/projects")
       return json({
         projects: this.roots.map((root) => ({ id: `prj_${root}`, root })),
         cursor: "c",
@@ -684,7 +694,7 @@ export class FakeInbox {
 
     // One group of agents for each computer, the live ones and the ones that ended
     if (
-      this.routes &&
+      this.routes === "answer" &&
       target === "/api/inbox/threads?machines=1&archived=include"
     )
       return json({
@@ -842,7 +852,7 @@ export class FakeInbox {
 
         this.commands.push(words.join(" "));
 
-        // `inbox --background`, `inbox projects --json`, `inbox agents list --json`, or `inbox call [--session <id>] <action> <json>`
+        // `inbox --background`, `inbox projects --json`, `inbox agents list --all --json`, or `inbox call [--session <id>] <action> <json>`
         const named = words[2] === "--session";
         const session = named ? words[3] : undefined;
         const [action = "", json = "{}"] = words.slice(named ? 4 : 2);
