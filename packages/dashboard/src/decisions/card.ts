@@ -82,6 +82,7 @@ export class HeldCard extends LitElement {
     name: {},
     age: {},
     expanded: { type: Boolean, reflect: true },
+    detail: { type: Boolean, reflect: true },
     busy: { type: Boolean },
     draft: {},
     sending: { attribute: false },
@@ -146,8 +147,8 @@ export class HeldCard extends LitElement {
     }
 
     /* A card that can be opened says so under the pointer */
-    :host(:not([expanded]):not([data-permission])),
-    :host([expanded]:not([data-permission])) .head {
+    :host(:not([expanded]):not([data-permission]):not([detail])),
+    :host([expanded]:not([data-permission]):not([detail])) .head {
       cursor: pointer;
     }
 
@@ -332,6 +333,8 @@ export class HeldCard extends LitElement {
   declare age: string;
   /** The one open card: the whole summary and the question. */
   declare expanded: boolean;
+  /** Drawn as the page of the item picked in the Decisions sheet: always open, with nothing to fold. */
+  declare detail: boolean;
   declare busy: boolean;
   declare draft: string;
   declare sending: Sending | undefined;
@@ -346,6 +349,7 @@ export class HeldCard extends LitElement {
     this.name = "";
     this.age = "";
     this.expanded = false;
+    this.detail = false;
     this.busy = false;
     this.draft = "";
     this.addEventListener("click", this.onPress);
@@ -368,17 +372,20 @@ export class HeldCard extends LitElement {
       animateHeight(this, this.heightWas);
   }
 
-  /** Puts the focus on what answers the card: the selected choice, its field, or its first button. */
-  focusAnswer() {
+  /** What takes the focus to answer the card: the selected choice or its field; none for a card of buttons only. */
+  answerTarget() {
     for (const selector of answerFirst) {
       const found = this.renderRoot.querySelector(selector);
 
-      if (found instanceof HTMLElement) {
-        found.focus();
-
-        return;
-      }
+      if (found instanceof HTMLElement) return found;
     }
+
+    return undefined;
+  }
+
+  /** Puts the focus on what answers the card, when it has something to. */
+  focusAnswer() {
+    this.answerTarget()?.focus();
   }
 
   private say(
@@ -421,7 +428,11 @@ export class HeldCard extends LitElement {
 
   /** A press on the card that isn't on one of its controls opens or closes it. */
   private readonly onPress = (event: MouseEvent) => {
-    if (this.entry === undefined || this.hasAttribute("data-permission"))
+    if (
+      this.entry === undefined ||
+      this.detail ||
+      this.hasAttribute("data-permission")
+    )
       return;
 
     const path = event.composedPath().filter((each) => each instanceof Element);

@@ -310,7 +310,11 @@ export class App extends LitElement {
     }
 
     /* The sheets with a list on the left and its detail on the right are as wide as the window, still over it */
-    gw-sheet[data-sheet="settings"] {
+    gw-sheet[data-sheet="settings"],
+    gw-sheet[data-sheet="decisions"],
+    gw-sheet[data-sheet="review"],
+    gw-sheet[data-sheet="report"],
+    gw-sheet[data-sheet="wiki"] {
       --gw-sheet-width: 100vw;
     }
   `;

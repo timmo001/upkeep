@@ -152,6 +152,8 @@ export const monitorScript = `
     record(String(event.reason));
   });
   window.addEventListener("DOMContentLoaded", () => {
+    // Tear holds frames while an action runs, so a View Transition would wait for one and freeze the page: Groundwork's own fallback is to change the view straight away
+    Document.prototype.startViewTransition = undefined;
     const still = document.createElement("style");
     still.textContent =
       ":root { --gw-motion-normal: 0ms; --gw-motion-fast: 0ms; --gw-motion-slow: 0ms; }";

@@ -1,58 +1,71 @@
 /**
- * The Decisions sheet, `<upkeep-decisions>`: everything waiting on him, the
- * same things the Needs-you column lists, in one place with room to find
- * them. A bar stays at the top on one row (a kind filter with counts, one
- * menu for the area and the coordinator, and a search button); under it the
- * list is grouped by kind, a heading for each, one compact card per item
- * (`<upkeep-held-card>`, the card the rail uses). Only the open card grows.
- * The held items come from the page's one feed; the unread handovers beside
- * them from the same stream the rail uses.
+ * The Decisions sheet, `<upkeep-decisions>`: everything waiting on the user,
+ * the same things the Needs-you column lists, as wide as the window and still
+ * over it. The list is on the left and the one picked is on the right, as its
+ * card with the question, its choices, the recommendation, Answer, Send to
+ * Inbox and Open. A narrow screen shows the list alone, and the one picked as
+ * a page of its own with a chevron back to it (`Picked` keeps the history
+ * entry, the keys and the focus).
+ *
+ * The list is under a filter bar: the kinds as chips with how many each would
+ * show, one menu for the area (Personal, Work and All areas, defaulting as
+ * the work time says) and the coordinator, and a search. Under it the items
+ * are grouped by kind in the server's own held order (urgent and permissions
+ * first), a heading for each, one compact row per item. The held items come
+ * from the page's one feed; the unread handovers beside them from the same
+ * stream the rail uses. The arrow keys, j and k move through the rows, Enter
+ * or a press picks one and puts the focus on its answer, and Esc closes the
+ * page on a narrow screen, else the sheet. A wide screen opens on the first
+ * item.
  *
  * Opening it for an item always shows that item: the filter is changed to one
- * that includes it, the item is opened, scrolled to, highlighted and focused.
+ * that includes it, the item is picked, scrolled to, marked and focused. It
+ * is in the address (`held`) while it is picked.
  *
- * Answering says so in a toast, never in the list: the answered card fades and
- * the ones after it close the gap, and focus moves on to the next card, so a
- * run of answers never shoves anything down. Opening it puts the focus on the
- * first card (gw-sheet puts it on its close button, so it's moved on from
- * there once), and the keys (`Cards`) work from anywhere in the sheet but a
- * field: Esc closes the open card, then the sheet. In the search, Esc clears
- * it, then leaves search mode, then the sheet closes.
+ * Answering says so in a toast, never in the list: the answered row fades and
+ * the ones after it close the gap, and the next one is picked, so a run of
+ * answers never shoves anything down. Opening it puts the focus on the first
+ * row (gw-sheet puts it on its close button, so it's moved on from there
+ * once). In the search, Esc clears it, then the sheet closes.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
-import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
-import { sheetQuery } from "@timmo001/groundwork-ui";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import type { HeldId } from "@upkeep/api/ids";
 import * as Runs from "@upkeep/api/runs/Service";
 import { Clock, DateTime, Duration, Effect } from "effect";
-import { css, html, nothing, unsafeCSS } from "lit";
+import { css, html, nothing } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { phMagnifyingGlass, phX } from "../icons.ts";
+import { phCaretLeft, phMagnifyingGlass } from "../icons.ts";
 import { memoised } from "../live/support.ts";
+import { Sheet, sheetStyles, valueOf, type Services } from "../search/sheet.ts";
+import { Picked, within } from "../shell/picked.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
-import { Sheet, sheetStyles, valueOf, type Services } from "../search/sheet.ts";
+import "../shell/split.ts";
+import { askerOf } from "../needs/groups.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
-import { type CardAnswer } from "./card.ts";
+import { type CardAnswer, commandOf, HeldCard } from "./card.ts";
 import "./card.ts";
-import { Cards, type CardsHost, itemStyles } from "./cards.ts";
+import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
 import { Roster } from "./roster.ts";
 import {
   ageText,
   categories,
+  chipOf,
   coordinatorOf,
   countsOf,
   createdOf,
@@ -63,10 +76,13 @@ import {
   groupsOf,
   heldOf,
   type Link,
+  neighbour,
   revealing,
   type Split,
   shownEntries,
+  shortTitle,
   splitOf,
+  titleOfEntry,
   type WorkTime,
 } from "./view.ts";
 
@@ -88,107 +104,70 @@ const splitLabels: ReadonlyArray<{
   { id: "all", label: "All areas" },
 ];
 
-/** The phone layout, where the bar is two rows and the search takes the area's place. */
-const phone = unsafeCSS(sheetQuery());
-
-export class Decisions extends Sheet implements AnswerHost, CardsHost {
+export class Decisions extends Sheet implements AnswerHost {
   static override readonly properties = {
     needing: { state: true },
     workTime: { state: true },
     filter: { state: true },
     targeted: { state: true },
-    searching: { state: true },
+    focused: { state: true },
   };
 
   static override readonly styles = [
     sheetStyles,
-    itemStyles,
     css`
       :host {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-height: 0;
         margin: calc(var(--gw-space-4) * -1);
         padding: 0;
       }
 
-      /* The bar holds its place while the list scrolls under it, up to the sheet's own padding so nothing shows above it */
+      /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
+      :host([data-bottom]) {
+        flex: none;
+        block-size: calc(
+          min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem
+        );
+      }
+
+      upkeep-split {
+        flex: 1;
+      }
+
+      .list {
+        display: flex;
+        flex-direction: column;
+        block-size: 100%;
+        min-height: 0;
+      }
+
       .bar {
-        position: sticky;
-        inset-block-start: calc(var(--gw-space-4) * -1);
-        z-index: 1;
-        padding: var(--gw-space-2) var(--gw-space-4);
-        background: var(--gw-color-surface-default);
-        border-block-end: 1px solid var(--gw-color-border-quiet);
+        display: grid;
+        flex: none;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
-      gw-control-bar {
-        --gw-control-bar-gap: var(--gw-space-2);
-        --gw-control-bar-row-gap: var(--gw-space-2);
+      .bar .row {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        min-width: 0;
       }
 
-      /* Nothing in the bar is marked data-overflow, so More would only ever say "Nothing here yet"; the kinds fold on their own */
-      gw-control-bar::part(more) {
-        display: none;
+      .bar gw-segmented {
+        flex: 1;
+        min-width: 0;
       }
 
-      /* Tight, the end group would also take a share of the spare room, leaving the kinds half of it */
-      gw-control-bar:state(tight):not(:state(split))::part(bar) {
-        grid-template-columns: minmax(0, 1fr) auto max-content;
-      }
-
-      /* The search is an icon until it's pressed; then its field takes the icon's place beside the area menu */
-      gw-input {
-        display: none;
-        inline-size: 10rem;
-      }
-
-      .close-find {
-        display: none;
-      }
-
-      [data-searching] .find {
-        display: none;
-      }
-
-      [data-searching] gw-input {
-        display: block;
-      }
-
-      [data-searching] .close-find {
-        display: inline-flex;
-      }
-
-      /* The close button clears and leaves, so the field's own clear would be a second × beside it */
-      [data-searching] gw-input input::-webkit-search-cancel-button {
-        display: none;
-      }
-
-      /* On a phone the bar is two rows, kinds then the area with the search (the bar's phone parts, as its docs set out); the field takes the area's place */
-      @media ${phone} {
-        gw-control-bar::part(bar),
-        gw-control-bar:state(tight):not(:state(split))::part(bar) {
-          grid-template-columns: minmax(0, 1fr);
-        }
-
-        gw-control-bar::part(start) {
-          grid-column: 1;
-          grid-row: 1;
-          justify-content: flex-start;
-        }
-
-        gw-control-bar::part(end) {
-          grid-column: 1;
-          grid-row: 2;
-          justify-content: space-between;
-        }
-
-        [data-searching] gw-input {
-          flex: 1 1 auto;
-          inline-size: auto;
-          min-inline-size: 10rem;
-        }
-
-        [data-searching] [data-area-menu] {
-          display: none;
-        }
+      .bar gw-input {
+        flex: 1;
+        min-width: 0;
       }
 
       /* The count the kind and area buttons already show, said to a screen reader as the list changes */
@@ -201,41 +180,58 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
         white-space: nowrap;
       }
 
-      .list {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-2);
-        padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-6);
+      .items {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
       }
 
       .heading {
-        margin-block: var(--gw-space-2) 0;
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 1;
+        padding: var(--gw-space-1) var(--gw-space-3);
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-xs);
         font-weight: var(--gw-font-weight-strong);
         letter-spacing: 0.04em;
         text-transform: uppercase;
-      }
-
-      .heading:first-child {
-        margin-block-start: 0;
+        background: var(--gw-color-surface-overlay);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .item {
-        scroll-margin-block: 4.5rem var(--gw-space-4);
+        display: grid;
+        gap: var(--gw-space-1);
+        min-height: var(--gw-target-min, 2.25rem);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        cursor: pointer;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
-      /* The phone's bar is two rows, taller than the one the margin above clears */
-      @media ${phone} {
-        .item {
-          scroll-margin-block-start: 7rem;
-        }
+      .item:hover {
+        background: var(--gw-color-fill-neutral-hovered);
       }
 
-      /* The item he asked for, marked for a moment */
+      .item[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .item[data-urgent] {
+        box-shadow: inset 3px 0 0 var(--gw-color-border-danger);
+      }
+
+      .item:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      /* The item asked for, marked for a moment */
       .item[data-target] {
         animation: target var(--gw-motion-slow, 350ms) ease-out 2 alternate;
-        outline: 2px solid var(--gw-color-border-accent);
       }
 
       @keyframes target {
@@ -250,8 +246,67 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
         }
       }
 
+      .meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1) var(--gw-space-2);
+        align-items: center;
+        min-width: 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .title {
+        display: -webkit-box;
+        overflow: hidden;
+        color: var(--gw-color-text-strong);
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+
+      .command {
+        overflow: hidden;
+        color: var(--gw-color-text-secondary);
+        font-family: var(--gw-font-mono, monospace);
+        font-size: var(--gw-font-size-xs);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .empty {
+        padding: var(--gw-space-6) var(--gw-space-4);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .detail {
+        display: grid;
+        gap: var(--gw-space-3);
+        align-content: start;
+        padding: var(--gw-space-3) 0 var(--gw-space-2);
+      }
+
+      :host([data-narrow]) .detail {
+        padding-inline: var(--gw-space-3);
+      }
+
+      .back {
+        justify-self: start;
+      }
+
+      upkeep-held-card {
+        background: var(--gw-color-surface-raised);
+        border: var(--gw-border-width) solid var(--gw-color-border-normal);
+        border-radius: var(--gw-radius-panel);
+      }
+
+      upkeep-held-card[data-urgent] {
+        border-color: var(--gw-color-border-danger);
+      }
+
       gw-alert {
-        margin: var(--gw-space-3) var(--gw-space-4) 0;
+        margin: var(--gw-space-3) var(--gw-space-3) 0;
       }
     `,
   ];
@@ -260,19 +315,30 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
   declare private workTime: WorkTime;
   declare private filter: EntryFilter;
   declare private targeted: string | undefined;
-  declare private searching: boolean;
+  /** The row the keys last reached, which a Tab into the list lands on. */
+  declare private focused: string | undefined;
 
   private readonly roster = new Roster(this);
   private readonly answers = new HeldAnswers(this);
-  private readonly cards = new Cards(this);
   private handled: unknown;
   private sheet: GwSheet | null = null;
-  /** Whether the focus still has to be put on a card, as it opens. */
+  /** The rows as the last update drew them, for finding the one next to a row that has gone. */
+  private last: ReadonlyArray<string> = [];
+  /** Whether the focus still has to be put on a row, as it opens. */
   private placing = true;
-  /** Whether gw-sheet is still to open, and put the focus on its close button, which the cards then take from it. */
+  /** Whether gw-sheet is still to open, and put the focus on its close button, which the rows then take from it. */
   private opening = false;
-  /** Whether a card had the focus before the last render. */
+  /** Whether the sheet had the focus before the last render. */
   private hadFocus = false;
+
+  private readonly picked = new Picked(this, {
+    param: "held",
+    sheet: "decisions",
+    mark: "upkeepDecisionFromList",
+    row: (id) => this.rowOf(id),
+    list: () => within(this, ".items"),
+    enter: () => this.answerFor(),
+  });
 
   private readonly entries = memoised(
     (items: ReadonlyArray<Held>, handovers: Roster["handovers"]) =>
@@ -294,7 +360,7 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     this.workTime = { follows: false, working: false };
     this.filter = everything;
     this.targeted = undefined;
-    this.searching = false;
+    this.focused = undefined;
 
     this.addEventListener("keydown", this.onKey);
 
@@ -336,7 +402,7 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
 
   async depart(id: HeldId, remove: () => void | Promise<void>) {
     await leave(
-      this.card(id),
+      this.rowOf(id),
       this.renderRoot.querySelector("[data-items]"),
       async () => {
         await remove();
@@ -385,24 +451,50 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
   }
 
   /** The ids in the order they're drawn. */
-  order() {
+  private order() {
     return groupsOf(this.visibleNow()).flatMap((group) =>
       group.entries.map((entry) => entry.id),
     );
   }
 
-  /** A permission prompt is always open, so it has nothing to open. */
-  openable(id: string) {
-    const entry = this.entry(id);
+  private rowOf(id: string) {
+    const row = this.renderRoot.querySelector(`li[data-held="${id}"]`);
 
-    return entry === undefined || heldOf(entry)?.kind !== "permission";
+    return row instanceof HTMLElement ? row : undefined;
   }
 
-  private card(id: string) {
-    return this.cards.row(id);
+  /** The card of the one picked, once it has drawn. */
+  private detailCard() {
+    const card = this.renderRoot.querySelector("[data-detail] upkeep-held-card");
+
+    return card instanceof HeldCard ? card : undefined;
   }
 
-  /** Puts the focus on the card he asked for, else the first, once the sheet has opened; a person who has already put it in the sheet keeps it. */
+  private backButton() {
+    const back = this.renderRoot.querySelector("[data-back]");
+
+    return back instanceof HTMLElement ? back : undefined;
+  }
+
+  /** What takes the focus as a page opens: the card's answer, else the chevron back. */
+  private async answerFor() {
+    const card = this.detailCard();
+
+    await card?.updateComplete;
+
+    return card?.answerTarget() ?? this.backButton();
+  }
+
+  /** The row the Tab key lands on: the one the keys last reached, else the one picked, else the first. */
+  private tabbable() {
+    const order = this.order();
+
+    return [this.focused, this.picked.selected].find(
+      (id) => id !== undefined && order.includes(id),
+    ) ?? order[0];
+  }
+
+  /** Puts the focus on the row the user asked for, else the first, once the sheet has opened; a person who has already put it in the sheet keeps it. */
   private place() {
     if (!this.placing) return;
 
@@ -412,20 +504,17 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
       return;
     }
 
-    const order = this.order();
+    const id = this.tabbable();
+    const row = id === undefined ? undefined : this.rowOf(id);
 
-    const id = this.cards.tabbable() ?? order[0];
-
-    const row = id === undefined ? null : this.card(id);
-
-    if (!(row instanceof HTMLElement)) return;
+    if (row === undefined) return;
 
     row.focus({ preventScroll: true });
     row.scrollIntoView({ block: "nearest" });
     this.placing = !this.matches(":focus-within");
   }
 
-  /** gw-sheet puts the focus on its close button as it opens, so that is when the cards take it. */
+  /** gw-sheet puts the focus on its close button as it opens, so that is when the rows take it. */
   private readonly onSheetFocus = (event: FocusEvent) => {
     if (
       !event
@@ -438,28 +527,23 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     this.place();
   };
 
-  /** Moves focus to the search button once the field behind it is gone. */
-  private focusSearchOpen() {
+  private focusRow(id: string) {
+    this.focused = id;
     void this.updateComplete.then(() => {
-      const button = this.renderRoot.querySelector("[data-search-open]");
+      const row = this.rowOf(id);
 
-      if (button instanceof HTMLElement) button.focus();
+      row?.focus();
+      row?.scrollIntoView({ block: "nearest" });
     });
   }
 
-  /** What Esc does in the search: clears it, then leaves search mode. False when there's nothing left to back out of, so the sheet closes. */
+  /** What Esc does in the search: clears it. False when there's nothing left to clear, so the sheet closes. */
   private backOutOfSearch() {
-    if (this.filter.query !== "") this.filter = { ...this.filter, query: "" };
-    else if (this.searching) {
-      this.searching = false;
-      this.focusSearchOpen();
-    } else return false;
+    if (this.filter.query === "") return false;
+
+    this.filter = { ...this.filter, query: "" };
 
     return true;
-  }
-
-  private entry(id: string) {
-    return this.all().find((each) => each.id === id);
   }
 
   private answer(entry: Entry, answer: CardAnswer) {
@@ -477,25 +561,88 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     );
   }
 
+  /** A row is picked, with the focus on its answer. */
+  private openRow(id: string) {
+    this.picked.pick(id);
+
+    if (!this.picked.narrow)
+      void this.answerFor().then((found) => found?.focus());
+  }
+
   private readonly onKey = (event: KeyboardEvent) => {
-    if (
-      event.key === "Escape" &&
-      event
-        .composedPath()
-        .some(
-          (target) =>
-            target instanceof Element && target.matches("[data-search]"),
-        )
-    ) {
-      if (this.backOutOfSearch()) {
+    const path = event
+      .composedPath()
+      .filter((target) => target instanceof Element);
+
+    const inside = (selector: string) =>
+      path.some((target) => target.matches(selector));
+
+    if (event.key === "Escape") {
+      const menu = openMenu(this.renderRoot, path);
+
+      if (menu !== undefined) {
+        menu.close();
         event.stopPropagation();
         event.preventDefault();
+
+        return;
       }
+
+      if (inside("[data-search]") && this.backOutOfSearch()) {
+        event.stopPropagation();
+        event.preventDefault();
+
+        return;
+      }
+
+      this.picked.escape(event);
 
       return;
     }
 
-    this.cards.key(event);
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing ||
+      inside(owns) ||
+      inside("[data-detail]")
+    )
+      return;
+
+    const row = path.find(
+      (target) =>
+        target instanceof HTMLElement && target.dataset["held"] !== undefined,
+    );
+
+    const id = row instanceof HTMLElement ? row.dataset["held"] : undefined;
+
+    const step = ["ArrowDown", "j"].includes(event.key)
+      ? 1
+      : ["ArrowUp", "k"].includes(event.key)
+        ? -1
+        : undefined;
+
+    if (step !== undefined) {
+      const next = neighbour(
+        this.order(),
+        id ?? this.focused ?? this.picked.selected,
+        step,
+      );
+
+      if (next !== undefined) this.focusRow(next);
+
+      event.preventDefault();
+
+      return;
+    }
+
+    if (id === undefined || inside(presses)) return;
+
+    if (event.key === "Enter" || event.key === " ") {
+      this.openRow(id);
+      event.preventDefault();
+    }
   };
 
   /** Keys from the sheet's own header (its close button), which are outside this element. */
@@ -503,11 +650,11 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     if (!event.composedPath().includes(this)) this.onKey(event);
   };
 
-  private cardFor(entry: Entry) {
+  private row(entry: Entry) {
     const now = Date.now();
-    const open = this.cards.open === entry.id;
     const item = heldOf(entry);
     const name = this.roster.nameOf(coordinatorOf(entry));
+    const permission = item?.kind === "permission";
 
     return html`<li
       class="item"
@@ -516,26 +663,59 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
       data-kind=${item?.kind ?? "handover"}
       data-area=${item?.area ?? ""}
       ?data-urgent=${item?.urgent === true}
-      ?data-open=${open}
       ?data-target=${this.targeted === entry.id}
-      tabindex=${this.cards.tabbable() === entry.id ? 0 : -1}
+      ?data-busy=${item !== undefined && this.answers.busy.has(item.id)}
+      aria-current=${this.picked.selected === entry.id ? "true" : "false"}
+      tabindex=${this.tabbable() === entry.id ? 0 : -1}
       @focus=${() => {
-        this.cards.focused = entry.id;
+        this.focused = entry.id;
       }}
+      @click=${() => this.openRow(entry.id)}
     >
-      <upkeep-held-card
+      <div class="meta">
+        <gw-chip size="xs">${chipOf(entry)}</gw-chip>
+        <span>${name}</span>
+        <span>${ageText(now, createdOf(entry))}</span>
+        ${
+          item?.urgent === true
+            ? html`<gw-chip size="xs" tone="danger">Urgent</gw-chip>`
+            : nothing
+        }
+      </div>
+      <div class="title" data-title>
+        ${
+          item !== undefined && permission
+            ? askerOf(item)
+            : shortTitle(titleOfEntry(entry))
+        }
+      </div>
+      ${
+        item !== undefined && permission
+          ? html`<div class="command">${commandOf(item)}</div>`
+          : nothing
+      }
+    </li>`;
+  }
+
+  /** The one picked, as its card: the same card the rail draws, always open. */
+  private card(entry: Entry) {
+    const item = heldOf(entry);
+    const name = this.roster.nameOf(coordinatorOf(entry));
+
+    return keyed(
+      entry.id,
+      html`<upkeep-held-card
+        detail
+        expanded
+        data-held=${entry.id}
+        ?data-urgent=${item?.urgent === true}
         .entry=${entry}
         .name=${name}
-        .age=${ageText(now, createdOf(entry))}
-        .expanded=${open}
+        .age=${ageText(Date.now(), createdOf(entry))}
         .busy=${item !== undefined && this.answers.busy.has(item.id)}
         .draft=${(item && this.answers.drafts.get(item.id)) ?? ""}
         .sending=${item && this.answers.sending.get(item.id)}
         .sent=${item && this.answers.sent.get(item.id)}
-        @toggle=${(event: Event) => {
-          event.stopPropagation();
-          this.cards.toggle(entry.id);
-        }}
         @answer=${(event: CustomEvent<CardAnswer>) =>
           this.answer(entry, event.detail)}
         @draft=${(event: CustomEvent<string>) => {
@@ -556,11 +736,11 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
           this.selected.value?.select(coordinatorOf(entry));
           this.open.value?.open("chat");
         }}
-      ></upkeep-held-card>
-    </li>`;
+      ></upkeep-held-card>`,
+    );
   }
 
-  /** An item he asked for is shown: the filter changes to include it, and it opens, scrolls into view, takes the focus and is marked. */
+  /** An item the user asked for is shown: the filter changes to include it, and it is picked, scrolled to, takes the focus and is marked. Then the page keeps something picked: the first on a wide screen, the next when the one picked is answered, the list on a narrow one. */
   override willUpdate() {
     this.hadFocus = this.matches(":focus-within");
 
@@ -569,44 +749,73 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     const wanted =
       target?.area === "decisions" ? target.params.held : undefined;
 
-    if (wanted === undefined || this.handled === target) return;
+    if (wanted !== undefined && this.handled !== target) {
+      const everyone = this.all();
 
-    const everyone = this.all();
+      if (everyone.some((entry) => entry.id === wanted)) {
+        this.handled = target;
+        this.filter = revealing(
+          this.filter,
+          everyone,
+          wanted,
+          this.workTime,
+          this.roster.nameOf,
+        );
 
-    if (!everyone.some((entry) => entry.id === wanted)) return;
+        this.picked.pick(wanted);
+        this.focused = wanted;
+        this.targeted = wanted;
 
-    this.handled = target;
-    this.filter = revealing(
-      this.filter,
-      everyone,
-      wanted,
-      this.workTime,
-      this.roster.nameOf,
-    );
+        void this.updateComplete.then(() => {
+          const row = this.rowOf(wanted);
 
-    if (this.openable(wanted)) this.cards.open = wanted;
+          row?.scrollIntoView({ block: "center" });
+          row?.focus({ preventScroll: true });
 
-    this.cards.focused = wanted;
-    this.targeted = wanted;
-
-    void this.updateComplete.then(() => {
-      const row = this.card(wanted);
-
-      if (row instanceof HTMLElement) {
-        row.scrollIntoView({ block: "center" });
-        row.focus({ preventScroll: true });
+          setTimeout(() => {
+            if (this.targeted === wanted) this.targeted = undefined;
+          }, 2500);
+        });
       }
+    }
 
-      setTimeout(() => {
-        if (this.targeted === wanted) this.targeted = undefined;
-      }, 2500);
-    });
+    if (this.needing.connection !== "connected") return;
+
+    const order = this.order();
+    const chosen = this.picked.selected;
+
+    if (chosen !== undefined && !order.includes(chosen)) {
+      if (this.picked.narrow) this.picked.back();
+      else {
+        const at = this.last.indexOf(chosen);
+
+        this.picked.select(
+          at < 0
+            ? order[0]
+            : [
+                ...this.last.slice(at + 1),
+                ...this.last.slice(0, at).toReversed(),
+              ].find((id) => order.includes(id)),
+        );
+      }
+    } else if (chosen === undefined && !this.picked.narrow)
+      this.picked.select(order[0]);
+
+    // A row that has gone hands its place as the one the keys reached to the next
+    if (this.focused !== undefined && !order.includes(this.focused))
+      this.focused = this.picked.selected ?? order[0];
+
+    this.last = order;
   }
 
   override updated() {
+    this.toggleAttribute("data-narrow", this.picked.narrow);
+    this.dataset["page"] = this.picked.page ?? "split";
+    this.dataset["selected"] = this.picked.selected ?? "";
+
     if (this.opening) return;
 
-    // A card that lit moved in the list lost its focus
+    // A row that lit moved in the list lost its focus
     if (this.hadFocus && document.activeElement === document.body)
       this.placing = true;
 
@@ -699,16 +908,8 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
       };
   }
 
-  override render() {
-    const entries = this.all();
-    const shown = this.visibleNow();
-    const groups = groupsOf(shown);
-
+  private bar(shownCount: number, entries: ReadonlyArray<Entry>) {
     const choices = this.options(entries);
-    const split = splitOf(this.filter, this.workTime);
-    const connected = this.needing.connection === "connected";
-
-    const problem = problems[this.needing.connection];
 
     const kind =
       this.filter.category !== undefined &&
@@ -716,124 +917,129 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
         ? this.filter.category
         : "all";
 
-    return html`<div
-        class="bar"
-        data-bar
-        ?data-searching=${this.searching || this.filter.query !== ""}
-      >
-        <gw-control-bar label="Filter decisions">
-          <gw-segmented
-            slot="start"
-            overflow
-            size="small"
-            label="Kind"
-            data-kind-bar
-            .options=${choices.kinds}
-            .value=${kind}
-            @change=${(event: Event) => {
-              this.filter = {
-                ...this.filter,
-                category: categories.find((each) => each.id === valueOf(event))
-                  ?.id,
-              };
-            }}
-          ></gw-segmented>
-          <gw-menu-button
-            slot="end"
-            size="small"
-            appearance="outlined"
-            heading="Show"
-            label=${choices.areaLabel}
-            ?active=${this.filter.coordinator !== undefined}
-            data-area-menu
-            data-split=${split}
-            .items=${choices.area}
-            @select=${(event: CustomEvent<{ value: string }>) =>
-              this.pick(event.detail.value)}
-          ></gw-menu-button>
-          <gw-button
-            slot="end"
-            class="find"
-            size="small"
-            appearance="outlined"
-            variant="neutral"
-            labels="hide"
-            label="Search decisions"
-            icon=${phMagnifyingGlass}
-            data-search-open
-            @click=${() => {
-              this.searching = true;
-              void this.updateComplete.then(() => {
-                this.renderRoot.querySelector("gw-input")?.focus();
-              });
-            }}
-          ></gw-button>
-          <gw-input
-            slot="end"
-            size="small"
-            type="search"
-            label="Search decisions"
-            label-hidden
-            placeholder="Search"
-            icon=${phMagnifyingGlass}
-            data-search
-            .value=${this.filter.query}
-            @input=${(event: Event) => {
-              this.filter = { ...this.filter, query: valueOf(event) };
-            }}
-          ></gw-input>
-          <gw-button
-            slot="end"
-            class="close-find"
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            labels="hide"
-            label="Close search"
-            icon=${phX}
-            data-search-close
-            @click=${() => {
-              this.searching = false;
-              this.filter = { ...this.filter, query: "" };
-              this.focusSearchOpen();
-            }}
-          ></gw-button>
-          <span slot="end" class="count" data-count role="status"
-            >${shown.length}</span
-          >
-        </gw-control-bar>
+    return html`<div class="bar" data-bar>
+      <div class="row">
+        <gw-segmented
+          overflow
+          size="small"
+          label="Kind"
+          data-kind-bar
+          .options=${choices.kinds}
+          .value=${kind}
+          @change=${(event: Event) => {
+            this.filter = {
+              ...this.filter,
+              category: categories.find((each) => each.id === valueOf(event))
+                ?.id,
+            };
+          }}
+        ></gw-segmented>
       </div>
-      ${
-        problem === undefined
-          ? nothing
-          : html`<gw-alert tone="warning" data-problem>${problem}</gw-alert>`
-      }
-      ${
-        shown.length === 0 && connected
-          ? html`<gw-empty-state heading="Nothing waiting on you"
-              >Nothing is held under this view.</gw-empty-state
-            >`
-          : html`<ul class="list" data-items aria-busy=${!connected}>
-              ${repeat(
-                groups,
-                (group) => group.category,
-                (group) =>
-                  html`<li
-                      class="heading"
-                      data-key=${`heading:${group.category}`}
-                      data-heading=${group.category}
-                      role="presentation"
-                    >
-                      ${group.heading} · ${group.entries.length}
-                    </li>
-                    ${repeat(
-                      group.entries,
-                      (entry) => entry.id,
-                      (entry) => this.cardFor(entry),
-                    )}`,
-              )}
-            </ul>`
-      }`;
+      <div class="row">
+        <gw-menu-button
+          size="small"
+          appearance="outlined"
+          heading="Show"
+          label=${choices.areaLabel}
+          ?active=${this.filter.coordinator !== undefined}
+          data-area-menu
+          data-split=${splitOf(this.filter, this.workTime)}
+          .items=${choices.area}
+          @select=${(event: CustomEvent<{ value: string }>) =>
+            this.pick(event.detail.value)}
+        ></gw-menu-button>
+        <gw-input
+          size="small"
+          type="search"
+          label="Search decisions"
+          label-hidden
+          placeholder="Search"
+          icon=${phMagnifyingGlass}
+          data-search
+          .value=${this.filter.query}
+          @input=${(event: Event) => {
+            this.filter = { ...this.filter, query: valueOf(event) };
+          }}
+        ></gw-input>
+        <span class="count" data-count role="status">${shownCount}</span>
+      </div>
+    </div>`;
+  }
+
+  override render() {
+    const entries = this.all();
+    const shown = this.visibleNow();
+    const groups = groupsOf(shown);
+    const connected = this.needing.connection === "connected";
+    const problem = problems[this.needing.connection];
+    const chosen = this.picked.selected;
+    const entry = shown.find((each) => each.id === chosen);
+
+    return html`<upkeep-split
+      page=${this.picked.page ?? nothing}
+      storage-key="upkeep.decisions.list.width"
+    >
+      <div class="list" slot="list">
+        ${this.bar(shown.length, entries)}
+        ${
+          problem === undefined
+            ? nothing
+            : html`<gw-alert tone="warning" data-problem>${problem}</gw-alert>`
+        }
+        ${
+          shown.length === 0 && connected
+            ? html`<p class="empty">Nothing is held under this view.</p>`
+            : html`<ul class="items" data-items aria-busy=${!connected}>
+                ${repeat(
+                  groups,
+                  (group) => group.category,
+                  (group) =>
+                    html`<li
+                        class="heading"
+                        data-key=${`heading:${group.category}`}
+                        data-heading=${group.category}
+                        role="presentation"
+                      >
+                        ${group.heading} · ${group.entries.length}
+                      </li>
+                      ${repeat(
+                        group.entries,
+                        (each) => each.id,
+                        (each) => this.row(each),
+                      )}`,
+                )}
+              </ul>`
+        }
+      </div>
+      <div class="detail" slot="detail" data-detail>
+        ${
+          this.picked.narrow
+            ? html`<gw-button
+                class="back"
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Back to the decisions"
+                title="Back to the decisions"
+                icon=${phCaretLeft}
+                data-back
+                @click=${() => this.picked.back()}
+                >Back to the decisions</gw-button
+              >`
+            : nothing
+        }
+        ${
+          entry === undefined
+            ? shown.length === 0 && connected
+              ? html`<gw-empty-state heading="Nothing waiting on you"
+                  >Nothing is held under this view.</gw-empty-state
+                >`
+              : nothing
+            : this.card(entry)
+        }
+      </div>
+    </upkeep-split>`;
   }
 }
 

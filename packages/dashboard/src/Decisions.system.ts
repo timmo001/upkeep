@@ -1,23 +1,27 @@
 /**
  * The Decisions sheet's browser suite, over a store seeded with an item of
  * every kind, a superseded one and a withdrawn one, items with no choices (a
- * skill change, a branch drift) and an unowned session. Its actions open and
- * close a card, answer from the page (Do it on a closed card, a picked choice
- * and Answer on an open one, a permission's buttons), switch the personal,
- * work and All area, open an "Allow for" scope, dismiss, press Send to Inbox
- * in the overflow menu, and (on the server) answer from the session side,
- * hold, withdraw and mark an item sent. It checks the list, grouped by kind,
- * against the server's own held order, that a permission offers its three
- * allows with Deny set apart and its three scopes, that a chip says what an
- * item is, that a closed card with a recommendation offers Do it and an open
- * one lists exactly the server's choices as radios with the recommended one
- * marked, that one card is open at a time, that only a decision that asks gets
- * a text box (a GitHub ask, a failure or an output with no choices gets Open
- * and Dismiss, recommended or not), that an item with no choices and no
- * question can always be dismissed, that a skill change keeps its chip
- * whichever step held it, that no answered list is added to the sheet (a toast
- * says it over the page), that
- * j, sent wherever the focus is, lands on a card, that
+ * skill change, a branch drift) and an unowned session. Its actions pick a
+ * row (which shows its card, or on a narrow screen opens it as a page) and
+ * go back from the page, jump to an item as the rail's Open does, answer
+ * from the page (a picked choice and Answer on the card, a permission's
+ * buttons), switch the personal, work and All area, open an "Allow for"
+ * scope, dismiss, press Send to Inbox in the overflow menu, and (on the
+ * server) answer from the session side, hold, withdraw and mark an item
+ * sent. It checks the list, grouped by kind, against the server's own held
+ * order, that the sheet is a list beside the card of the one picked on a
+ * wide screen and the list alone, then a page of its own, on a narrow one,
+ * that picking and jumping to an item picks it (one history entry on a
+ * narrow screen, none on a wide one) and the chevron returns to the list with
+ * its row focused, that a permission offers its three allows with Deny set
+ * apart and its three scopes, that a chip says what an item is, that the
+ * card lists exactly the server's choices as radios with the recommended one
+ * marked and the Answer button, that only a decision that asks gets a text
+ * box (a GitHub ask, a failure or an output with no choices gets Open and
+ * Dismiss, recommended or not), that an item with no choices and no question
+ * can always be dismissed, that a skill change keeps its chip whichever
+ * step held it, that no answered list is added to the sheet (a toast says it
+ * over the page), that j, sent wherever the focus is, lands on a row, that
  * the Needs-you column holds exactly the open permissions with the same
  * answers on them (pressed from there too) and an All button, that assigning
  * an unowned session moves it, and that a change to the stream moves one row
@@ -264,6 +268,34 @@ const observe = Effect.gen(function* () {
 
 const Split = Schema.Literals(["personal", "work", "all"]);
 
+/** The card of the item picked: every answer it offers. */
+const CardSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  chip: Schema.String,
+  /** A permission's answer buttons; every other answer goes through the radios. */
+  answers: Schema.Array(Schema.String),
+  /** The choice ids as radios, the one selected, the one marked Recommended, and the Answer button. */
+  radios: Schema.Array(Schema.String),
+  selected: Schema.NullOr(Schema.String),
+  marked: Schema.NullOr(Schema.String),
+  submit: Schema.Boolean,
+  /** A card that is always open has no Do it, and nothing to fold. */
+  doIt: Schema.Boolean,
+  /** The Review button, which an item with something to look at has first. */
+  review: Schema.Boolean,
+  scopes: Schema.Array(Schema.String),
+  denyApart: Schema.Boolean,
+  textField: Schema.Boolean,
+  dismiss: Schema.Boolean,
+  /** Open on GitHub, offered by an item that points at an issue or pull request. */
+  openGitHub: Schema.Boolean,
+  sendIdle: Schema.Boolean,
+  sendPanel: Schema.Boolean,
+  sendFailed: Schema.NullOr(Schema.String),
+  thread: Schema.NullOr(Schema.String),
+});
+
 const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
   /** Whether the phone bar's Needs-you button is there, as it is where the column is a drawer. */
@@ -273,57 +305,78 @@ const ViewSchema = Schema.Struct({
   split: Schema.NullOr(Schema.String),
   kind: Schema.NullOr(Schema.String),
   count: Schema.NullOr(Schema.Number),
-  /** Answer controls (buttons and choice rows) drawn past the edge of their row. */
+  /** Answer controls (buttons and choice rows) drawn past the edge of the card. */
   overflowing: Schema.Number,
-  items: Schema.Array(
+  /** What fills the sheet: both side by side, the list, or the page of the one picked. */
+  page: Schema.NullOr(Schema.String),
+  /** The one picked, as the sheet says it and the address names it. */
+  picked: Schema.NullOr(Schema.String),
+  addressed: Schema.NullOr(Schema.String),
+  rows: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       title: Schema.String,
       chip: Schema.String,
       kind: Schema.String,
-      /** Whether the card is open (a permission is always shown open and never counts). */
-      open: Schema.Boolean,
-      /** A permission's answer buttons; every other answer goes through the radios or Do it. */
-      answers: Schema.Array(Schema.String),
-      /** Closed: the recommendation line and its Do it button. */
-      doIt: Schema.Boolean,
-      /** Open: the choice ids as radios, the one selected, the one marked Recommended, and the Answer button. */
-      radios: Schema.Array(Schema.String),
-      selected: Schema.NullOr(Schema.String),
-      marked: Schema.NullOr(Schema.String),
-      submit: Schema.Boolean,
-      /** The Review button, which an item with something to look at has first. */
-      review: Schema.Boolean,
-      scopes: Schema.Array(Schema.String),
-      denyApart: Schema.Boolean,
-      textField: Schema.Boolean,
-      dismiss: Schema.Boolean,
-      /** Open on GitHub, offered by an item that points at an issue or pull request. */
-      openGitHub: Schema.Boolean,
-      sendIdle: Schema.Boolean,
-      sendPanel: Schema.Boolean,
-      sendFailed: Schema.NullOr(Schema.String),
-      thread: Schema.NullOr(Schema.String),
+      /** Marked as the one picked. */
+      current: Schema.Boolean,
     }),
   ),
+  detail: Schema.NullOr(CardSchema),
   /** The Answered list answers used to add to a card: gone, a toast says it instead. */
   outcomeRows: Schema.Number,
-  /** What the last j sent to the open sheet found: how many cards it had, and whether one had the focus after; null before one. */
+  /** What the last j sent to the open sheet found: how many rows it had, and whether one had the focus after; null before one. */
   jPress: Schema.NullOr(
-    Schema.Struct({ rows: Schema.Number, focused: Schema.Boolean }),
+    Schema.Struct({
+      rows: Schema.Number,
+      focused: Schema.Boolean,
+      /** The key went from inside the page of the one picked, where a letter is typing. */
+      fromPage: Schema.Boolean,
+    }),
   ),
-  /** How many cards the sheet draws, and whether one of them has the focus. */
+  /** How many rows the sheet draws, and whether one of them has the focus. */
   cards: Schema.Number,
   cardFocused: Schema.Boolean,
-  /** Whether the filter bar shows its More button, which has nothing to hold. */
-  moreShown: Schema.Boolean,
-  /** What the last Esc sent into the sheet found: with an area menu open or not, how many cards were open before, and whether the sheet and the menu were still open after; null before one. */
+  /** Whether the sheet is open. */
+  open: Schema.Boolean,
+  /** What the last press of a row found: the row, what was picked after, the page, and the history entries it added; null before one. */
+  pickPress: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      picked: Schema.NullOr(Schema.String),
+      addressed: Schema.NullOr(Schema.String),
+      page: Schema.NullOr(Schema.String),
+      pageBefore: Schema.NullOr(Schema.String),
+      added: Schema.Number,
+    }),
+  ),
+  /** What the last jump to an item (the rail's Open) found: the item, what was picked after, and whether the list shows it. */
+  jumpPress: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      picked: Schema.NullOr(Schema.String),
+      shown: Schema.Boolean,
+    }),
+  ),
+  /** What the last press of the chevron back found: the page before and after, whether the row it came from has the focus, and the history entries it left; null before one. */
+  backPress: Schema.NullOr(
+    Schema.Struct({
+      before: Schema.NullOr(Schema.String),
+      after: Schema.NullOr(Schema.String),
+      from: Schema.String,
+      focused: Schema.Boolean,
+      sheetOpen: Schema.Boolean,
+      addressed: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** What the last Esc sent into the sheet found: with an area menu open or not, the page it was on, and whether the sheet and the menu were still open after; null before one. */
   escapePress: Schema.NullOr(
     Schema.Struct({
       menu: Schema.Boolean,
-      openBefore: Schema.Number,
+      pageBefore: Schema.NullOr(Schema.String),
       sheetOpen: Schema.Boolean,
       menuOpen: Schema.Boolean,
+      pageAfter: Schema.NullOr(Schema.String),
     }),
   ),
   /** The page's toasters; the toast is the page's one, kept on the body. */
@@ -379,8 +432,9 @@ type DriveAct =
       readonly scope: string;
     }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
-  | { readonly kind: "toggle"; readonly held: string }
-  | { readonly kind: "do-it"; readonly held: string }
+  | { readonly kind: "row"; readonly held: string }
+  | { readonly kind: "back" }
+  | { readonly kind: "jump"; readonly held: string }
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
@@ -502,10 +556,74 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ...(root?.querySelectorAll("li.item[data-held]") ?? []),
       ];
 
-      const leaving = sheetRows.filter(isBusy).length;
-      const idleRows = sheetRows.filter((li) => !isBusy(li));
+      const leaving = sheetRows.filter((li) =>
+        li.hasAttribute("data-busy"),
+      ).length;
+
+      const idleRows = sheetRows.filter((li) => !li.hasAttribute("data-busy"));
 
       const kept = document.body.dataset["railKept"];
+
+      // What a press left to read is dropped once the window is resized: the page it found is another's now
+      const pending =
+        document.body.dataset["pendingWidth"] === String(innerWidth)
+          ? JSON.parse(document.body.dataset["pending"] ?? "null")
+          : null;
+
+      const sheet = document.querySelector("upkeep-app")?.shadowRoot
+        ?.querySelector("upkeep-decisions");
+
+      const detailHost = root?.querySelector(
+        "[data-detail] upkeep-held-card",
+      );
+
+      const detail = (() => {
+        const host = detailHost;
+        const card = host?.shadowRoot;
+
+        if (host == null || card == null) return null;
+
+        const more = card.querySelector("[data-more]");
+
+        const radios = [...card.querySelectorAll("input[data-choice]")];
+
+        return {
+          id: host.getAttribute("data-held") ?? "",
+          title: text(card.querySelector("[data-title]")) ?? "",
+          chip: text(card.querySelector(".kind")) ?? "",
+          answers: [...card.querySelectorAll("[data-answer]")]
+            .map((each) => each.getAttribute("data-answer") ?? "")
+            .toSorted(),
+          doIt: card.querySelector("[data-do-it]") != null,
+          radios: radios.map((each) => each.getAttribute("data-choice") ?? ""),
+          selected:
+            radios
+              .find((each) => each instanceof HTMLInputElement && each.checked)
+              ?.getAttribute("data-choice") ?? null,
+          marked:
+            card
+              .querySelector("[data-recommended]")
+              ?.closest(".choice")
+              ?.querySelector("input")
+              ?.getAttribute("data-choice") ?? null,
+          submit: card.querySelector("[data-answer-submit]") != null,
+          review: card.querySelector('[data-open="review"]') != null,
+          scopes: menuValues(
+            card.querySelector("gw-menu-button[data-answer=allow-for]"),
+          ).toSorted(),
+          denyApart:
+            card
+              .querySelector('[data-answer="deny"]')
+              ?.classList.contains("apart") ?? false,
+          textField: card.querySelector("[data-text-for]") != null,
+          dismiss: card.querySelector("[data-dismiss]") != null,
+          openGitHub: card.querySelector('[data-open="github"]') != null,
+          sendIdle: menuValues(more).includes("send"),
+          sendPanel: card.querySelector("[data-send-panel]") != null,
+          sendFailed: text(card.querySelector("[data-send-failed]")),
+          thread: sentLabel(more)?.replace("In the Inbox: ", "") ?? null,
+        };
+      })();
 
       return {
         present: root != null,
@@ -525,91 +643,119 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           null,
         kind: valueOf(root?.querySelector("[data-kind-bar]")),
         count: count === null ? null : Number(count) - leaving,
-        overflowing: idleRows.flatMap((li) => {
-          const edge = li.getBoundingClientRect().right;
+        overflowing: (() => {
+          const edge = detailHost?.getBoundingClientRect().right ?? 0;
 
           return [
-            ...(li
-              .querySelector("upkeep-held-card")
-              ?.shadowRoot?.querySelectorAll(
-                "[data-answer], [data-do-it], [data-answer-submit], .choice",
-              ) ?? []),
+            ...(detailHost?.shadowRoot?.querySelectorAll(
+              "[data-answer], [data-answer-submit], .choice",
+            ) ?? []),
           ].filter(
             (each) =>
               (
                 each.shadowRoot?.querySelector("[part=button]") ?? each
               ).getBoundingClientRect().right >
               edge + 1,
-          );
-        }).length,
-        items: idleRows.map((li) => {
-          const host = li.querySelector("upkeep-held-card");
-          const card = host?.shadowRoot;
-          const more = card?.querySelector("[data-more]");
-
-          const radios = [
-            ...(card?.querySelectorAll("input[data-choice]") ?? []),
-          ];
-
-          return {
-            id: li.getAttribute("data-held") ?? "",
-            title: text(card?.querySelector("[data-title]")) ?? "",
-            chip: text(card?.querySelector(".kind")) ?? "",
-            kind: li.getAttribute("data-kind") ?? "",
-            open:
-              host?.hasAttribute("expanded") === true &&
-              !host.hasAttribute("data-permission"),
-            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
-              .map((each) => each.getAttribute("data-answer") ?? "")
-              .toSorted(),
-            doIt: card?.querySelector("[data-do-it]") != null,
-            radios: radios.map(
-              (each) => each.getAttribute("data-choice") ?? "",
-            ),
-            selected:
-              radios
-                .find(
-                  (each) => each instanceof HTMLInputElement && each.checked,
-                )
-                ?.getAttribute("data-choice") ?? null,
-            marked:
-              card
-                ?.querySelector("[data-recommended]")
-                ?.closest(".choice")
-                ?.querySelector("input")
-                ?.getAttribute("data-choice") ?? null,
-            submit: card?.querySelector("[data-answer-submit]") != null,
-            review: card?.querySelector('[data-open="review"]') != null,
-            scopes: menuValues(
-              card?.querySelector("gw-menu-button[data-answer=allow-for]"),
-            ).toSorted(),
-            denyApart:
-              card
-                ?.querySelector('[data-answer="deny"]')
-                ?.classList.contains("apart") ?? false,
-            textField: card?.querySelector("[data-text-for]") != null,
-            dismiss: card?.querySelector("[data-dismiss]") != null,
-            openGitHub: card?.querySelector('[data-open="github"]') != null,
-            sendIdle: menuValues(more).includes("send"),
-            sendPanel: card?.querySelector("[data-send-panel]") != null,
-            sendFailed: text(card?.querySelector("[data-send-failed]")),
-            thread: sentLabel(more)?.replace("In the Inbox: ", "") ?? null,
-          };
-        }),
+          ).length;
+        })(),
+        page:
+          sheet instanceof HTMLElement
+            ? (sheet.dataset["page"] ?? null)
+            : null,
+        picked: root?.querySelector("li.item[aria-current=true]")?.getAttribute(
+          "data-held",
+        ) ?? null,
+        addressed: new URL(location.href).searchParams.get("held"),
+        rows: idleRows.map((li) => ({
+          id: li.getAttribute("data-held") ?? "",
+          title: text(li.querySelector("[data-title]")) ?? "",
+          chip: text(li.querySelector("gw-chip")) ?? "",
+          kind: li.getAttribute("data-kind") ?? "",
+          current: li.getAttribute("aria-current") === "true",
+        })),
+        detail,
         outcomeRows:
           root?.querySelectorAll("[data-outcome], [data-answered]").length ?? 0,
-        jPress: JSON.parse(document.body.dataset["jPress"] ?? "null"),
+        jPress:
+          pending?.kind === "key-j"
+            ? {
+                rows: pending.rows,
+                fromPage: pending.fromPage,
+                focused:
+                  root?.activeElement?.matches("li.item[data-held]") === true ||
+                  root?.activeElement?.closest("[data-detail]") != null,
+              }
+            : null,
         cards: sheetRows.length,
         cardFocused:
-          root?.activeElement?.matches("li.item[data-held]") === true,
-        moreShown: (() => {
-          const more = root
-            ?.querySelector("gw-control-bar")
-            ?.shadowRoot?.querySelector(".more");
+          root?.activeElement?.matches("li.item[data-held]") === true ||
+          root?.activeElement?.closest("[data-detail]") != null,
+        open: sheet?.closest("gw-sheet")?.open === true,
+        pickPress:
+          pending?.kind === "row"
+            ? {
+                id: pending.id,
+                picked:
+                  root
+                    ?.querySelector("li.item[aria-current=true]")
+                    ?.getAttribute("data-held") ?? null,
+                addressed: new URL(location.href).searchParams.get("held"),
+                page:
+                  sheet instanceof HTMLElement
+                    ? (sheet.dataset["page"] ?? null)
+                    : null,
+                pageBefore: pending.pageBefore,
+                added: history.length - pending.historyBefore,
+              }
+            : null,
+        jumpPress:
+          pending?.kind === "jump"
+            ? {
+                id: pending.id,
+                picked:
+                  root
+                    ?.querySelector("li.item[aria-current=true]")
+                    ?.getAttribute("data-held") ?? null,
+                shown:
+                  root?.querySelector(`li[data-held="${pending.id}"]`) != null,
+              }
+            : null,
+        backPress:
+          pending?.kind === "back"
+            ? {
+                before: pending.before,
+                after:
+                  sheet instanceof HTMLElement
+                    ? (sheet.dataset["page"] ?? null)
+                    : null,
+                from: pending.from,
+                focused: (() => {
+                  const row = root?.querySelector(
+                    `li[data-held="${pending.from}"]`,
+                  );
 
-          return more != null && getComputedStyle(more).display !== "none";
-        })(),
-        escapePress: JSON.parse(document.body.dataset["escapePress"] ?? "null"),
+                  return row == null || root?.activeElement === row;
+                })(),
+                sheetOpen: sheet?.closest("gw-sheet")?.open === true,
+                addressed: new URL(location.href).searchParams.get("held"),
+              }
+            : null,
+        escapePress:
+          pending?.kind === "escape"
+            ? {
+                menu: pending.menu,
+                pageBefore: pending.pageBefore,
+                pageAfter:
+                  sheet instanceof HTMLElement
+                    ? (sheet.dataset["page"] ?? null)
+                    : null,
+                sheetOpen: sheet?.closest("gw-sheet")?.open === true,
+                menuOpen:
+                  root
+                    ?.querySelector("[data-area-menu]")
+                    ?.shadowRoot?.querySelector(":popover-open") != null,
+              }
+            : null,
         reviewTrip: JSON.parse(document.body.dataset["reviewTrip"] ?? "null"),
         toasters: document.querySelectorAll("gw-toaster").length,
         needs: {
@@ -636,7 +782,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")
             ?.shadowRoot?.querySelector(
-              `li[data-held="${held}"] upkeep-held-card`,
+              `[data-detail] upkeep-held-card[data-held="${held}"]`,
             )?.shadowRoot;
 
           const target = card?.querySelector(selector);
@@ -655,7 +801,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")
             ?.shadowRoot?.querySelector(
-              `li[data-held="${held}"] upkeep-held-card`,
+              `[data-detail] upkeep-held-card[data-held="${held}"]`,
             )?.shadowRoot;
 
           card
@@ -665,9 +811,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         { selector, held, value },
       );
 
+    // What the last press left to read applies to the next look only
+    await page.evaluate(() => {
+      delete document.body.dataset["pending"];
+      document.body.dataset["pendingWidth"] = String(innerWidth);
+    });
+
     switch (action.kind) {
       case "key-j":
-        return page.evaluate(async () => {
+        return page.evaluate(() => {
           const root = document
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
@@ -680,6 +832,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           while (target?.shadowRoot?.activeElement)
             target = target.shadowRoot.activeElement;
 
+          const fromPage = root?.activeElement?.closest("[data-detail]") != null;
+
           (target ?? document.body).dispatchEvent(
             new KeyboardEvent("keydown", {
               key: "j",
@@ -689,12 +843,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             }),
           );
 
-          await new Promise((done) => setTimeout(done, 50));
-
-          document.body.dataset["jPress"] = JSON.stringify({
+          // What it found is read by the next look, once the page has settled
+          document.body.dataset["pending"] = JSON.stringify({
+            kind: "key-j",
             rows,
-            focused:
-              root?.activeElement?.matches("li.item[data-held]") === true,
+            fromPage,
           });
         });
       case "review-trip":
@@ -726,7 +879,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               return false;
 
             const button = decisions.shadowRoot
-              ?.querySelector("li[data-held] upkeep-held-card")
+              ?.querySelector("[data-detail] upkeep-held-card")
               ?.shadowRoot?.querySelector('[data-open="review"]');
 
             if (!(button instanceof HTMLElement)) return false;
@@ -766,7 +919,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           );
         })();
       case "key-escape":
-        return page.evaluate((menu) => {
+        return page.evaluate(async (menu) => {
           const sheet = document
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions");
@@ -776,6 +929,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           const trigger = root
             ?.querySelector("[data-area-menu]")
             ?.shadowRoot?.querySelector("button");
+
+          // A menu behind the page of the one picked can't be opened
+          if (menu && trigger?.getClientRects().length === 0) return;
 
           if (menu) trigger?.click();
 
@@ -787,9 +943,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           if (!menu && sheet?.matches(":focus-within") !== true) return;
 
-          const openBefore = [
-            ...(root?.querySelectorAll("li.item[data-open]") ?? []),
-          ].length;
+          const pageBefore =
+            sheet instanceof HTMLElement
+              ? (sheet.dataset["page"] ?? null)
+              : null;
 
           (menu ? trigger : target)?.dispatchEvent(
             new KeyboardEvent("keydown", {
@@ -800,16 +957,68 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             }),
           );
 
-          document.body.dataset["escapePress"] = JSON.stringify({
+          // Going back from a page is a step in history, which lands a moment later: the next look reads where it went
+          document.body.dataset["pending"] = JSON.stringify({
+            kind: "escape",
             menu,
-            openBefore,
-            sheetOpen: sheet?.closest("gw-sheet")?.open === true,
-            menuOpen:
-              root
-                ?.querySelector("[data-area-menu]")
-                ?.shadowRoot?.querySelector(":popover-open") != null,
+            pageBefore,
           });
         }, action.menu);
+      case "row":
+        return page.evaluate((held) => {
+          const sheet = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions");
+
+          const row = sheet?.shadowRoot?.querySelector(
+            `li[data-held="${held}"]`,
+          );
+
+          if (!(row instanceof HTMLElement) || !(sheet instanceof HTMLElement))
+            return;
+
+          document.body.dataset["pending"] = JSON.stringify({
+            kind: "row",
+            id: held,
+            pageBefore: sheet.dataset["page"] ?? null,
+            historyBefore: history.length,
+          });
+
+          row.click();
+        }, action.held);
+      case "back":
+        return page.evaluate(() => {
+          const sheet = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions");
+
+          const back = sheet?.shadowRoot?.querySelector("[data-back]");
+
+          if (!(back instanceof HTMLElement) || !(sheet instanceof HTMLElement))
+            return;
+
+          document.body.dataset["pending"] = JSON.stringify({
+            kind: "back",
+            before: sheet.dataset["page"] ?? null,
+            from: sheet.dataset["selected"] ?? "",
+          });
+
+          back.click();
+        });
+      case "jump":
+        return page.evaluate((held) => {
+          const app = document.querySelector("upkeep-app");
+
+          if (!(app instanceof HTMLElement) || !("go" in app)) return;
+
+          document.body.dataset["pending"] = JSON.stringify({
+            kind: "jump",
+            id: held,
+          });
+
+          if (app.go instanceof Function)
+            app.go({ area: "decisions", params: { held } });
+        }, action.held);
       case "split":
         return page.evaluate((to) => {
           document
@@ -864,21 +1073,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           document.body.dataset["railKept"] = "yes";
           head.click();
         });
-      case "toggle":
-        return page.evaluate((held) => {
-          document
-            .querySelector("upkeep-app")
-            ?.shadowRoot?.querySelector("upkeep-decisions")
-            ?.shadowRoot?.querySelector(
-              `li[data-held="${held}"] upkeep-held-card`,
-            )
-            ?.shadowRoot?.querySelector("[data-head]")
-            ?.dispatchEvent(
-              new MouseEvent("click", { bubbles: true, composed: true }),
-            );
-        }, action.held);
-      case "do-it":
-        return press("[data-do-it]", action.held);
       case "pick":
         await page.evaluate(
           ({ held, choice }) => {
@@ -886,7 +1080,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-decisions")
               ?.shadowRoot?.querySelector(
-                `li[data-held="${held}"] upkeep-held-card`,
+                `[data-detail] upkeep-held-card[data-held="${held}"]`,
               )
               ?.shadowRoot?.querySelector(`input[data-choice="${choice}"]`);
 
@@ -906,7 +1100,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")
             ?.shadowRoot?.querySelector(
-              `li[data-held="${held}"] upkeep-held-card`,
+              `[data-detail] upkeep-held-card[data-held="${held}"]`,
             )
             ?.shadowRoot?.querySelector(`[data-text-for="${held}"]`);
 
@@ -1017,10 +1211,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return out;
 
-    if (view.items.length > 0)
+    if (view.rows.length > 0)
       out.push(step(drive<DriveAct, Act>({ kind: "key-j" })));
 
-    if (view.items.some((row) => row.review))
+    for (const row of view.rows)
+      out.push(step(drive<DriveAct, Act>({ kind: "row", held: row.id })));
+
+    for (const held of server.held.filter((each) => each.state === "open"))
+      out.push(step(drive<DriveAct, Act>({ kind: "jump", held: held.id })));
+
+    if (view.page === "detail")
+      out.push(step(drive<DriveAct, Act>({ kind: "back" })));
+
+    if (view.detail?.review === true)
       out.push(step(drive<DriveAct, Act>({ kind: "review-trip" })));
 
     out.push(
@@ -1063,11 +1266,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...splits.map((to) => step(drive<DriveAct, Act>({ kind: "split", to }))),
     );
 
-    for (const row of view.items) {
-      if (row.kind !== "permission")
-        out.push(step(drive<DriveAct, Act>({ kind: "toggle", held: row.id })));
+    const detail = view.detail;
 
-      // A permission's buttons are always there; the rest answer from a closed card (Do it) or an open one (a picked choice)
+    if (detail !== null) {
+      const row = { ...detail, kind: view.rows.find((each) => each.id === detail.id)?.kind ?? "" };
+
+      // A permission's buttons are always there; the rest answer through a picked choice
       out.push(
         ...row.answers
           .filter((answer) => answer !== "allow-for")
@@ -1076,17 +1280,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               drive<DriveAct, Act>({ kind: "answer", held: row.id, answer }),
             ),
           ),
+        ...row.radios.map((choice) =>
+          step(drive<DriveAct, Act>({ kind: "pick", held: row.id, choice })),
+        ),
       );
-
-      if (row.doIt)
-        out.push(step(drive<DriveAct, Act>({ kind: "do-it", held: row.id })));
-
-      if (row.open)
-        out.push(
-          ...row.radios.map((choice) =>
-            step(drive<DriveAct, Act>({ kind: "pick", held: row.id, choice })),
-          ),
-        );
 
       if (row.kind === "permission")
         out.push(
@@ -1179,10 +1376,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ).toEqual("open");
     }
 
-    for (const row of view.items) {
+    for (const row of view.rows)
       expect(
         row.chip,
         "a-chip-says-what-the-item-is-not-the-server's-kind-it-was-held-as",
+      ).toEqual(
+        row.title.startsWith("Skill change") ||
+          isSkillsSubject(stateOf.get(row.id)?.about.subject)
+          ? "Skill change"
+          : (chips.get(row.kind) ?? row.chip),
+      );
+
+    // The page of the one picked: its card, always open
+    if (view.detail !== null) {
+      const row = {
+        ...view.detail,
+        kind: view.rows.find((each) => each.id === view.detail?.id)?.kind ?? "",
+        open: true,
+      };
+
+      expect(
+        row.chip,
+        "the-page's-chip-says-what-the-item-is",
       ).toEqual(
         row.title.startsWith("Skill change") ||
           isSkillsSubject(stateOf.get(row.id)?.about.subject)
@@ -1224,20 +1439,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             "a-wiki-change-card-draws-no-approve",
           ).toEqual(false);
 
-        // A closed card offers Do it for a recommended choice, and no other answer; a wiki change has Review alone, as it's approved only there
-        if (!row.open && offered.length > 0)
-          expect(
-            row.doIt,
-            "a-closed-card-offers-do-it-for-its-recommendation",
-          ).toEqual(
-            recommendedIn(offered) !== null && row.kind !== "wiki-change",
-          );
+        // A card that is a page of its own has no Do it, and no radios folded away: it lists the choices it may answer, marks the recommended one, and starts on it
+        expect(row.doIt, "a-page-has-no-do-it").toEqual(false);
 
-        if (!row.open)
-          expect(row.radios, "a-closed-card-draws-no-radios").toEqual([]);
-
-        // An open card lists the choices it may answer, marks the recommended one, and starts on it
-        if (row.open && offered.length > 0) {
+        if (offered.length > 0) {
           expect(row.radios, "an-open-card-lists-every-choice").toEqual(ids);
           expect(row.marked, "the-recommended-choice-is-marked").toEqual(
             recommendedIn(ids),
@@ -1290,16 +1495,71 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     expect(view.overflowing, "a-long-choice-wraps-inside-its-card").toEqual(0);
 
-    expect(
-      view.items.filter((row) => row.open).length < 2,
-      "one-card-is-open-at-a-time",
-    ).toEqual(true);
+    // The one picked has its page beside the list, and is the address's
+    if (view.detail !== null)
+      expect(view.detail.id, "the-page-is-the-one-picked").toEqual(
+        view.picked ?? view.detail.id,
+      );
 
-    // j sent right after the sheet opens, or at any time, moves to a card: the focus is never left on the sheet's close button
-    if (view.jPress !== null && view.jPress.rows > 0)
-      expect(view.jPress.focused, "j-puts-the-focus-on-a-card").toEqual(true);
+    if (view.open && view.picked !== null)
+      expect(view.addressed, "the-address-names-the-one-picked").toEqual(
+        view.picked,
+      );
 
-    // Esc closes the topmost thing only: an open menu leaves the sheet open, an open card closes before the sheet does, and a card that was answered elsewhere never keeps the key
+    // Pressing a row picks it, and a narrow screen takes one history entry to go back through, a wide one none
+    if (view.pickPress !== null) {
+      expect(view.pickPress.picked, "a-pressed-row-is-picked").toEqual(
+        view.pickPress.id,
+      );
+      expect(view.pickPress.addressed, "a-picked-row-is-addressed").toEqual(
+        view.pickPress.id,
+      );
+
+      if (view.pickPress.pageBefore === "split")
+        expect(
+          view.pickPress.added,
+          "a-wide-pick-adds-no-history-entry",
+        ).toEqual(0);
+      else {
+        // The window may have gone wide since, which shows both
+        if (view.pickPress.page !== "split")
+          expect(view.pickPress.page, "a-narrow-pick-opens-its-page").toEqual(
+            "detail",
+          );
+
+        expect(
+          view.pickPress.added,
+          "a-narrow-pick-adds-one-history-entry",
+        ).toEqual(view.pickPress.pageBefore === "list" ? 1 : 0);
+      }
+    }
+
+    // A jump to an item, as the rail's Open and the command menu do, picks it
+    if (view.jumpPress !== null && view.jumpPress.shown)
+      expect(view.jumpPress.picked, "a-jump-picks-the-item").toEqual(
+        view.jumpPress.id,
+      );
+
+    // The chevron back shows the list again with the row it came from focused, and the sheet still open
+    if (view.backPress !== null) {
+      expect(view.backPress.after, "the-chevron-shows-the-list").toEqual(
+        "list",
+      );
+      expect(
+        view.backPress.sheetOpen,
+        "the-chevron-leaves-the-sheet-open",
+      ).toEqual(true);
+      expect(
+        view.backPress.focused,
+        "the-chevron-returns-the-focus-to-its-row",
+      ).toEqual(true);
+    }
+
+    // j sent right after the sheet opens, or at any time, moves to a row: the focus is never left on the sheet's close button; from inside a page it is a letter being typed
+    if (view.jPress !== null && view.jPress.rows > 0 && !view.jPress.fromPage)
+      expect(view.jPress.focused, "j-puts-the-focus-on-a-row").toEqual(true);
+
+    // Esc closes the topmost thing only: an open menu leaves the sheet open, a page on a narrow screen closes before the sheet does
     if (view.escapePress !== null) {
       if (view.escapePress.menu) {
         expect(
@@ -1310,11 +1570,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       } else
         expect(
           view.escapePress.sheetOpen,
-          "esc-closes-an-open-card-first-else-the-sheet",
-        ).toEqual(view.escapePress.openBefore > 0);
+          "esc-closes-a-page-first-else-the-sheet",
+        ).toEqual(view.escapePress.pageBefore === "detail");
     }
-
-    expect(view.moreShown, "the-filter-bar-has-no-empty-more").toEqual(false);
 
     // The Review opened from a card takes a history entry of its own: Back shows the Decisions again, Forward the Review, and closing it goes back to the Decisions
     if (view.reviewTrip !== null) {
@@ -1369,7 +1627,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     // Grouped by kind, each group in the server's order
     expect(
-      view.items.map((row) => row.id),
+      view.rows.map((row) => row.id),
       "decisions-grouped-by-kind-in-held-order",
     ).toEqual(
       groupsOf(
@@ -1386,7 +1644,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ),
       ).flatMap((group) => group.entries.map((entry) => entry.id)),
     );
-    expect(view.count, "count-is-the-rows-shown").toEqual(view.items.length);
+    expect(view.count, "count-is-the-rows-shown").toEqual(view.rows.length);
     expect(snap.heldCount, "header-counts-every-open-item").toEqual(
       open.length,
     );
@@ -1429,17 +1687,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       "stream-changes-refetch-nothing",
     ).toEqual(2);
 
-    for (const row of view.items) {
+    for (const row of view.rows)
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(
         "open",
       );
 
-      // The overflow menu that says it, Send to Inbox or the thread it went to, is on an open card
-      if (row.open || row.kind === "permission")
-        expect(row.thread, "sent-items-show-their-thread").toEqual(
-          stateOf.get(row.id)?.sent?.thread ?? null,
-        );
-    }
+    // The overflow menu that says it, Send to Inbox or the thread it went to, is on the page's card
+    if (view.detail !== null)
+      expect(view.detail.thread, "sent-items-show-their-thread").toEqual(
+        stateOf.get(view.detail.id)?.sent?.thread ?? null,
+      );
   },
 });
 

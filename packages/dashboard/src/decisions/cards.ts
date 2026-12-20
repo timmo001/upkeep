@@ -42,6 +42,21 @@ export const owns =
 /** Controls Space and Enter press. */
 export const presses = "button, a[href], gw-button, summary, [role=button]";
 
+/** The menu inside a list that is open, when Esc comes from beside it: it is the topmost thing, so Esc closes it and nothing under it. */
+export const openMenu = (
+  root: HTMLElement | DocumentFragment,
+  path: ReadonlyArray<Element>,
+) => {
+  const end = root instanceof ShadowRoot ? path.indexOf(root.host) : -1;
+  const inside = end < 0 ? path : path.slice(0, end);
+
+  return inside.find(
+    (target): target is GwMenuButton =>
+      target.localName === "gw-menu-button" &&
+      target.shadowRoot?.querySelector(":popover-open") != null,
+  );
+};
+
 export interface CardsHost extends ReactiveControllerHost {
   readonly renderRoot: HTMLElement | DocumentFragment;
   readonly updateComplete: Promise<boolean>;
@@ -185,19 +200,6 @@ export class Cards implements ReactiveController {
     if (id !== undefined) this.focus(id);
   }
 
-  /** The menu inside the list that is open, when Esc comes from beside it: it is the topmost thing, so Esc closes it and nothing under it. */
-  private openMenu(path: ReadonlyArray<Element>) {
-    const root = this.host.renderRoot;
-    const end = root instanceof ShadowRoot ? path.indexOf(root.host) : -1;
-    const inside = end < 0 ? path : path.slice(0, end);
-
-    return inside.find(
-      (target): target is GwMenuButton =>
-        target.localName === "gw-menu-button" &&
-        target.shadowRoot?.querySelector(":popover-open") != null,
-    );
-  }
-
   /**
    * One key, as the list takes it: true when it was used. The search field and
    * anything else that owns keys is left alone, except for Esc.
@@ -221,7 +223,7 @@ export class Cards implements ReactiveController {
     const id = item instanceof HTMLElement ? item.dataset["held"] : undefined;
 
     if (event.key === "Escape") {
-      const menu = this.openMenu(path);
+      const menu = openMenu(this.host.renderRoot, path);
 
       if (menu !== undefined) {
         menu.close();
