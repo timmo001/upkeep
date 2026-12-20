@@ -115,6 +115,14 @@ export const areas = [
     load: () => import("../settings/index.ts"),
   },
   {
+    id: "review",
+    title: "Review",
+    place: "sheet",
+    tag: "upkeep-review",
+    launcher: false,
+    load: () => import("../review/index.ts"),
+  },
+  {
     id: "wiki",
     title: "Wiki page",
     place: "sheet",

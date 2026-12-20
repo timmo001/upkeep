@@ -89,6 +89,7 @@ export interface Params {
   readonly automations: { readonly automation?: AutomationId };
   readonly work: { readonly work?: WorkId };
   readonly decisions: { readonly held?: HeldId };
+  readonly review: { readonly held?: HeldId };
   readonly wiki: { readonly path: WikiPath };
 }
 
