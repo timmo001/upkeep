@@ -5,6 +5,8 @@
  * `remit`, `wiki` and `declined` hold JSON. `chain` is the id of the first
  * handover in a message's chain, or the message's own id.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS coordinators (
     id TEXT PRIMARY KEY,
@@ -33,4 +35,11 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS coordinator_messages_to ON coordinator_messages (to_id, read)`,
   `CREATE INDEX IF NOT EXISTS coordinator_messages_chain ON coordinator_messages (chain)`,
+];
+
+/** When a checkpoint was asked for and why, and when the last one finished. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "coordinators", name: "checkpoint_pending_at", type: "TEXT" },
+  { table: "coordinators", name: "checkpoint_reason", type: "TEXT" },
+  { table: "coordinators", name: "last_checkpoint_at", type: "TEXT" },
 ];

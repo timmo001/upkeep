@@ -808,7 +808,7 @@ test("a fresh coordinator session is attached, given a rebuilt brief, and freshS
       const second = yield* coordinators.freshSession({
         coordinator: upkeep,
         handover: "Second handover",
-        reason: "periodic",
+        reason: "age",
       });
 
       const afterSecond = yield* coordinators.get({ coordinator: upkeep });
@@ -838,6 +838,99 @@ test("a fresh coordinator session is attached, given a rebuilt brief, and freshS
   expect(result.old.state).toBe("ended");
   expect(result.briefs).toHaveLength(2);
   expect(result.briefs.every((brief) => brief !== undefined)).toBe(true);
+});
+
+test("a fresh coordinator session takes over the running workers, archives the idle ones whose work is done and the old session, and leaves an idle worker on open work", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const work = yield* Work.Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const finished = yield* newWork(upkeep);
+      const open = yield* newWork(upkeep);
+      const running = yield* newWork(upkeep);
+
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+      yield* work.update({ work: running.id, patch: { state: "in-progress" } });
+
+      const done = yield* begin({ work: finished.id, parent: own.id });
+      const kept = yield* begin({ work: open.id, parent: own.id });
+      const going = yield* begin({ work: running.id, parent: own.id });
+      const bare = yield* begin({ parent: own.id });
+
+      for (const worker of [done, kept, bare])
+        yield* sessions.observe({ session: worker.id, state: "idle" });
+
+      yield* sessions.observe({ session: going.id, state: "running" });
+      yield* TestClock.adjust("1 second");
+
+      const fresh = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "work-done",
+      });
+
+      const get = (id: SessionId) => sessions.get({ session: id });
+
+      return {
+        fresh,
+        stops: yield* fixture.stops,
+        old: own.id,
+        ids: { done: done.id, kept: kept.id, going: going.id, bare: bare.id },
+        states: {
+          done: (yield* get(done.id)).state,
+          kept: (yield* get(kept.id)).state,
+          going: (yield* get(going.id)).state,
+          bare: (yield* get(bare.id)).state,
+        },
+        parents: {
+          done: (yield* get(done.id)).owner.parent,
+          kept: (yield* get(kept.id)).owner.parent,
+          going: (yield* get(going.id)).owner.parent,
+        },
+      };
+    }),
+  );
+
+  expect(result.states).toEqual({
+    done: "ended",
+    kept: "idle",
+    going: "running",
+    bare: "ended",
+  });
+  expect(result.parents.going).toBe(result.fresh.id);
+  expect(result.parents.kept).toBe(result.fresh.id);
+  expect(new Set(result.stops)).toEqual(
+    new Set([result.ids.done, result.ids.bare, result.old]),
+  );
+});
+
+test("a fresh coordinator session leaves the old session unarchived while a subagent runs under it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const sub = yield* begin({ parent: own.id });
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`DELETE FROM session_starts WHERE session = ${sub.id}`;
+      yield* sessions.observe({ session: sub.id, state: "running" });
+
+      yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      return { stops: yield* fixture.stops, old: own.id, sub: sub.id };
+    }),
+  );
+
+  expect(result.stops).not.toContain(result.old);
 });
 
 test("end moves a pending reply to the coordinator's current session, and drops other wakes with the session", async () => {
@@ -1612,15 +1705,24 @@ test("a coordinator with no session gets a warn row, not a wake, when its worker
   ]);
 });
 
-test("a coordinator observed idle compacts once its work is done, at most once in ten minutes, and is asked for a handover when it's old, once a day", async () => {
+test("a coordinator observed idle with a finished piece of work is asked to checkpoint once, never compacted by the server, and asked again when it's old, once a day", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
       const work = yield* Work.Service;
       const sql = yield* SqlClient.SqlClient;
 
       const own = yield* coordinatorOf(upkeep);
+
+      yield* TestClock.adjust("1 second");
+
+      const closures = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).filter((delivery) =>
+          delivery.message.includes("wiki.saveState"),
+        ),
+      );
 
       const finish = Effect.gen(function* () {
         const item = yield* newWork(upkeep);
@@ -1632,32 +1734,28 @@ test("a coordinator observed idle compacts once its work is done, at most once i
 
       yield* idle;
 
-      const untouched = (yield* fixture.compacts).length;
+      const untouched = (yield* closures).length;
 
       yield* finish;
       yield* TestClock.adjust("1 second");
       yield* idle;
 
-      const first = (yield* fixture.compacts).length;
+      const first = (yield* closures).length;
 
-      yield* TestClock.adjust("1 second");
-      yield* finish;
+      const pending = (yield* coordinators.get({ coordinator: upkeep }))
+        .checkpoint?.pending?.reason;
+
       yield* TestClock.adjust("1 second");
       yield* idle;
 
-      const guarded = (yield* fixture.compacts).length;
-
-      yield* TestClock.adjust("11 minutes");
-      yield* idle;
-
-      const second = (yield* fixture.compacts).length;
+      const repeated = (yield* closures).length;
 
       const longAgo = DateTime.formatIso(
         DateTime.subtractDuration(yield* DateTime.now, Duration.days(8)),
       );
 
       yield* sql`UPDATE sessions SET started_at = ${longAgo} WHERE id = ${own.id}`;
-      yield* TestClock.adjust("11 minutes");
+      yield* TestClock.adjust("16 minutes");
       yield* sessions.observe({ session: own.id, state: "running" });
       yield* idle;
       yield* idle;
@@ -1665,52 +1763,77 @@ test("a coordinator observed idle compacts once its work is done, at most once i
       return {
         untouched,
         first,
-        guarded,
-        second,
-        asked: toSession(yield* fixture.delivered, own.id).map(
-          (delivery) => delivery.message,
-        ),
+        pending,
+        repeated,
+        compacted: (yield* fixture.compacts).length,
+        asked: (yield* closures).length,
       };
     }),
   );
 
   expect(result.untouched).toBe(0);
   expect(result.first).toBe(1);
-  expect(result.guarded).toBe(1);
-  expect(result.second).toBe(2);
-  expect(result.asked).toHaveLength(1);
-  expect(result.asked[0]).toContain("coordinators.freshSession");
+  expect(result.pending).toBe("work-done");
+  expect(result.repeated).toBe(1);
+  expect(result.compacted).toBe(0);
+  expect(result.asked).toBe(2);
 });
 
-test("a coordinator doesn't compact while work of its own is in progress", async () => {
+test("a coordinator checkpoints when its work is done even with other work in progress, but not while the finished work has a live worker, an open question or a running subagent below the session", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const sessions = yield* Service;
+      const held = yield* Held.Service;
       const work = yield* Work.Service;
       const own = yield* coordinatorOf(upkeep);
 
+      yield* TestClock.adjust("1 second");
+
+      const closures = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).filter((delivery) =>
+          delivery.message.includes("wiki.saveState"),
+        ),
+      );
+
       const done = yield* newWork(upkeep);
       const going = yield* newWork(upkeep);
+      const builder = yield* begin({ work: done.id });
 
       yield* work.update({ work: going.id, patch: { state: "in-progress" } });
       yield* work.update({ work: done.id, patch: { state: "done" } });
       yield* TestClock.adjust("1 second");
       yield* sessions.observe({ session: own.id, state: "idle" });
 
-      const during = (yield* fixture.compacts).length;
+      const liveWorker = (yield* closures).length;
 
-      yield* work.update({ work: going.id, patch: { state: "review" } });
+      const question = yield* permission(builder.id, "Push now");
+
+      yield* sessions.end({ session: builder.id });
       yield* TestClock.adjust("1 second");
-      yield* sessions.observe({ session: own.id, state: "running" });
-      yield* sessions.observe({ session: own.id, state: "idle" });
 
-      return { during, after: (yield* fixture.compacts).length };
+      const asking = (yield* closures).length;
+
+      yield* held.answer({
+        held: question.id,
+        choice: "deny",
+        from: "dashboard",
+      });
+      yield* TestClock.adjust("1 second");
+
+      return {
+        liveWorker,
+        asking,
+        after: (yield* closures).length,
+        compacted: (yield* fixture.compacts).length,
+      };
     }),
   );
 
-  expect(result.during).toBe(0);
+  expect(result.liveWorker).toBe(0);
+  expect(result.asking).toBe(0);
   expect(result.after).toBe(1);
+  expect(result.compacted).toBe(0);
 });
 
 test("an old coordinator isn't asked for a handover mid-conversation, while a question about it is open or within an hour of something said to it", async () => {
@@ -1836,7 +1959,7 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
 
       /** The wake his allow always or allow for sends; opening each prompt woke the coordinator too. */
       const allowed = (delivery: { readonly message: string }) =>
-        delivery.message.startsWith("He allowed");
+        delivery.message.startsWith("The user allowed");
 
       const once = yield* ask("Push once");
       const denied = yield* ask("Push denied");

@@ -24,9 +24,13 @@
 import { CurrentCaller } from "@upkeep/api/auth";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import {
+  checkpointDue,
+  type Finished,
+} from "@upkeep/api/coordinators/checkpoint";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
-import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, MachineId, SessionId, WorkId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -140,6 +144,7 @@ interface Watched {
 
 const decodeSession = Schema.decodeUnknownSync(Session);
 const decodeSessionId = Schema.decodeUnknownSync(SessionId);
+const decodeWorkId = Schema.decodeUnknownSync(WorkId);
 const decodeCoordinatorId = Schema.decodeUnknownSync(CoordinatorId);
 const decodeRunner = Schema.decodeUnknownSync(Runner);
 const ownerJson = Schema.fromJsonString(Schema.Unknown);
@@ -199,7 +204,6 @@ const keptFor = Duration.days(7);
 
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
 const partwaySubject = (session: string) => `partway:${session}`;
-const compactEvery = Duration.minutes(10);
 const midConversation = Duration.hours(1);
 
 const wordsOf = (text: string) =>
@@ -551,6 +555,11 @@ export const layerSql = Layer.effectContext(
 
       yield* publish(row.id);
       yield* moveEndedWakes(after);
+
+      if (row.state !== "ended" && after.role !== "coordinator")
+        yield* checkpointCheck(
+          decodeCoordinatorId(after.owner_coordinator),
+        ).pipe(logged("checking for a checkpoint"));
     });
 
     const wakesOf = (id: string) =>
@@ -1082,6 +1091,73 @@ export const layerSql = Layer.effectContext(
       freshFrom(input, true),
     );
 
+    /**
+     * After a coordinator's fresh session is attached: the workers started
+     * under the old session that are still live report to the new one, then
+     * the coordinator's idle sessions are archived: workers whose work is
+     * done or that have none, and idle subagents. An idle worker on work
+     * still open keeps its context, and a session with something running
+     * below it stays. The old session was ended when the new one began; it's
+     * archived in OpenCode too, unless a subagent is still running under it.
+     */
+    const settleFresh = Effect.fnUntraced(function* (input: {
+      readonly replaced: SessionId;
+      readonly successor: SessionId;
+    }) {
+      const old = yield* rowOf(input.replaced);
+
+      if (old === undefined) return;
+
+      const coordinator = decodeCoordinatorId(old.owner_coordinator);
+
+      const workers =
+        yield* sql<Row>`SELECT * FROM sessions WHERE parent = ${old.id} AND state != 'ended'
+        AND id IN (SELECT session FROM session_starts WHERE session IS NOT NULL)`.pipe(
+          Effect.orDie,
+        );
+
+      for (const worker of workers) {
+        yield* sql`UPDATE sessions SET parent = ${input.successor}, owner = json_set(owner, '$.parent', ${input.successor}) WHERE id = ${worker.id}`.pipe(
+          Effect.orDie,
+        );
+        yield* publish(worker.id);
+      }
+
+      const idle =
+        yield* sql<Row>`SELECT * FROM sessions WHERE owner_coordinator = ${coordinator}
+        AND state = 'idle' AND role != 'coordinator' AND owner_run IS NULL ORDER BY started_at, id`.pipe(
+          Effect.orDie,
+        );
+
+      for (const row of idle) {
+        if (row.owner_work !== null) {
+          const found = yield* works
+            .get({ work: decodeWorkId(row.owner_work) })
+            .pipe(Effect.option);
+
+          if (Option.isSome(found) && found.value.state !== "done") continue;
+        }
+
+        if (yield* busyBelow(row.id, true)) continue;
+
+        yield* end({ session: decodeSessionId(row.id) }).pipe(
+          Effect.catchTag("SessionNotFound", () => Effect.void),
+        );
+      }
+
+      if (yield* busyBelow(old.id, true))
+        return yield* note(
+          `Left ${old.title} unarchived: a subagent is still running under it`,
+          old,
+          "warn",
+        );
+
+      yield* viaWorker(old.machine, (worker) =>
+        worker["worker.stopSession"]({ session: input.replaced }),
+      ).pipe(Effect.ignore);
+      yield* note(`Archived ${old.title}, replaced by ${input.successor}`, old);
+    });
+
     // ---- reading --------------------------------------------------------
 
     const get = Effect.fn("Sessions.get")(function* (input: SessionRef) {
@@ -1278,41 +1354,134 @@ export const layerSql = Layer.effectContext(
 
     // ---- observing ------------------------------------------------------
 
+    // ---- checkpoints ----------------------------------------------------
+
+    /** Whether anything busy sits below the session: its subagents, and with `throughWorkers` the workers started under it too. */
+    const busyBelow = Effect.fnUntraced(function* (
+      root: string,
+      throughWorkers: boolean,
+    ) {
+      const rows = throughWorkers
+        ? yield* sql<{
+            readonly id: string;
+          }>`WITH RECURSIVE below(id) AS (
+              SELECT id FROM sessions WHERE parent = ${root}
+              UNION SELECT s.id FROM sessions s JOIN below ON s.parent = below.id
+            )
+            SELECT s.id FROM sessions s JOIN below ON below.id = s.id
+            WHERE s.state NOT IN ('idle', 'ended') LIMIT 1`.pipe(Effect.orDie)
+        : yield* sql<{
+            readonly id: string;
+          }>`WITH RECURSIVE below(id) AS (
+              SELECT id FROM sessions WHERE parent = ${root}
+                AND id NOT IN (SELECT session FROM session_starts WHERE session IS NOT NULL)
+              UNION SELECT s.id FROM sessions s JOIN below ON s.parent = below.id
+                WHERE s.id NOT IN (SELECT session FROM session_starts WHERE session IS NOT NULL)
+            )
+            SELECT s.id FROM sessions s JOIN below ON below.id = s.id
+            WHERE s.state NOT IN ('idle', 'ended') LIMIT 1`.pipe(Effect.orDie);
+
+      return rows.length > 0;
+    });
+
+    const millis = (instant: DateTime.DateTime) =>
+      DateTime.toEpochMillis(instant);
+
+    /** Asks the coordinator to save its state and start fresh; a refusal is a warning in the Log. */
+    const startCheckpoint = (
+      coordinator: CoordinatorId,
+      reason: "work-done" | "age",
+    ) =>
+      coordinators.checkpoint({ coordinator, reason }).pipe(
+        Effect.asVoid,
+        Effect.catch((error) =>
+          warn(
+            `Couldn't start a checkpoint for ${coordinator}: ${error._tag}`,
+            coordinator,
+          ),
+        ),
+      );
+
+    /**
+     * Starts a checkpoint when the coordinator has finished a unit of work:
+     * its session is idle, a work item became done since the last
+     * checkpoint, and nothing on that work is running or waits on the user
+     * (an open held item about the work or one of its sessions). Other work
+     * in progress doesn't hold it back.
+     */
+    const checkpointCheck = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+    ) {
+      const record = yield* coordinators
+        .get({ coordinator })
+        .pipe(Effect.catchTag("CoordinatorNotFound", () => Effect.void));
+
+      if (record === undefined || record.state !== "active") return;
+
+      const current =
+        record.session === undefined ? undefined : yield* rowOf(record.session);
+
+      if (current === undefined || current.state !== "idle") return;
+
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const lastAt = record.checkpoint?.lastAt;
+      const pendingAt = record.checkpoint?.pending?.at;
+      const since = millis(
+        lastAt ?? DateTime.makeUnsafe(current.started_at),
+      );
+
+      const done = (yield* works.list({
+        coordinator,
+        states: ["done"],
+      })).filter((item) => millis(item.updatedAt) > since);
+
+      if (done.length === 0) return;
+
+      const waiting = yield* held.list({ states: ["open"], area: "all" });
+
+      const finished = yield* Effect.forEach(done, (item) =>
+        Effect.gen(function* () {
+          const own = yield* sql<{
+            readonly id: string;
+            readonly state: string;
+          }>`SELECT id, state FROM sessions WHERE owner_work = ${item.id}`.pipe(
+            Effect.orDie,
+          );
+
+          const ids = new Set(own.map((each) => each.id));
+
+          return {
+            doneAt: millis(item.updatedAt),
+            live: own.filter((each) => each.state !== "ended").length,
+            held: waiting.filter(
+              (entry) =>
+                entry.about.work === item.id ||
+                (entry.about.session !== undefined &&
+                  ids.has(entry.about.session)),
+            ).length,
+          } satisfies Finished;
+        }),
+      );
+
+      const due = checkpointDue({
+        now,
+        idle: true,
+        runningBelow: yield* busyBelow(current.id, false),
+        pendingAt: pendingAt === undefined ? undefined : millis(pendingAt),
+        lastAt: lastAt === undefined ? undefined : millis(lastAt),
+        since,
+        finished,
+      });
+
+      if (due) yield* startCheckpoint(coordinator, "work-done");
+    });
+
     const coordinatorIdle = Effect.fnUntraced(function* (row: Row) {
       const coordinator = decodeCoordinatorId(row.owner_coordinator);
       const now = yield* DateTime.now;
       const nowMillis = DateTime.toEpochMillis(now);
 
-      const compactedAt =
-        row.compacted_at === null
-          ? undefined
-          : DateTime.toEpochMillis(DateTime.makeUnsafe(row.compacted_at));
-
-      const finished = yield* works.list({
-        coordinator,
-        states: ["done"],
-      });
-
-      const inProgress = yield* works.list({
-        coordinator,
-        states: ["in-progress"],
-      });
-
-      const newlyDone = finished.some(
-        (item) =>
-          compactedAt === undefined ||
-          DateTime.toEpochMillis(item.updatedAt) > compactedAt,
-      );
-
-      const recently =
-        compactedAt !== undefined &&
-        nowMillis - compactedAt < Duration.toMillis(compactEvery);
-
-      if (newlyDone && !recently && inProgress.length === 0) {
-        yield* compact({ session: decodeSessionId(row.id) });
-
-        return;
-      }
+      yield* checkpointCheck(coordinator);
 
       const days = (yield* infra.settings()).freshSessionDays;
 
@@ -1346,11 +1515,7 @@ export const layerSql = Layer.effectContext(
 
       if (!(yield* claimKey(`fresh-check:${row.id}:${day}`, row.id))) return;
 
-      yield* wake({
-        session: decodeSessionId(row.id),
-        reason: "check",
-        message: `This session is more than ${days} days old. Write a handover of what you're doing and what comes next, then call coordinators.freshSession with it so a fresh session takes over.`,
-      });
+      yield* startCheckpoint(coordinator, "age");
     });
 
     /** The session's newest message and its activity time; nothing when its machine can't be asked. */
@@ -1462,6 +1627,16 @@ export const layerSql = Layer.effectContext(
 
       if (after.owner_run !== null) return;
 
+      yield* workerReacted(before, after);
+
+      if (after.state === "ended" && before.state !== "ended")
+        yield* checkpointCheck(decodeCoordinatorId(after.owner_coordinator));
+    });
+
+    const workerReacted = Effect.fnUntraced(function* (
+      before: Row,
+      after: Row,
+    ) {
       const said = yield* workerSaid(after, before.state);
 
       if (said === undefined) return;
@@ -1735,7 +1910,7 @@ export const layerSql = Layer.effectContext(
         yield* wakeCoordinator(
           item.coordinator,
           "permission",
-          `He allowed "${item.title}"${session === undefined ? "" : ` from session ${session}`}: ${choice}${scope}. Make the wider config change and report done.`,
+          `The user allowed "${item.title}"${session === undefined ? "" : ` from session ${session}`}: ${choice}${scope}. Make the wider config change and report done.`,
         );
 
         return;
@@ -1989,6 +2164,24 @@ export const layerSql = Layer.effectContext(
       );
     });
 
+    /** A held item closing may have been the last thing on a finished piece of work. */
+    const closedCheckpoint = Effect.fnUntraced(function* (item: HeldItem) {
+      if (item.state === "open") return;
+
+      const owners = new Set<CoordinatorId>([item.coordinator]);
+
+      if (item.about.work !== undefined) {
+        const owner = yield* works.ownerOf({ work: item.about.work }).pipe(
+          Effect.map((found) => found.coordinator),
+          Effect.catchTag("WorkNotFound", () => Effect.void),
+        );
+
+        if (owner !== undefined) owners.add(owner);
+      }
+
+      for (const coordinator of owners) yield* checkpointCheck(coordinator);
+    });
+
     const catchUpAnswers = Effect.gen(function* () {
       const cutoff =
         DateTime.toEpochMillis(yield* DateTime.now) -
@@ -2130,7 +2323,18 @@ export const layerSql = Layer.effectContext(
       Stream.runForEach((item) =>
         answered(item).pipe(
           Effect.andThen(opened(item)),
+          Effect.andThen(closedCheckpoint(item)),
           logged("reacting to a held item"),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+
+    yield* works.changes().pipe(
+      Stream.filter((item) => item.state === "done"),
+      Stream.runForEach((item) =>
+        checkpointCheck(item.coordinator).pipe(
+          logged("checking for a checkpoint"),
         ),
       ),
       Effect.forkScoped,
@@ -2146,9 +2350,16 @@ export const layerSql = Layer.effectContext(
 
     yield* hooks.registerSessions({
       wake: (input) =>
-        wakeCoordinator(input.coordinator, input.reason, input.message).pipe(
-          logged("waking a coordinator"),
+        tryWakeCoordinator(input.coordinator, input.reason, input.message).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "Sessions: waking a coordinator failed",
+              cause,
+            ).pipe(Effect.as(false)),
+          ),
         ),
+      settleFresh: (input) =>
+        settleFresh(input).pipe(logged("settling a fresh session")),
       startFresh: (input) =>
         Effect.gen(function* () {
           const replaced =

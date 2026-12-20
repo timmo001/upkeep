@@ -27,8 +27,17 @@ export const recordSessions = Effect.gen(function* () {
   const wakes = yield* Ref.make<ReadonlyArray<Wake>>([]);
   const started = yield* Ref.make<ReadonlyArray<StartFresh>>([]);
 
+  const settled = yield* Ref.make<
+    ReadonlyArray<{
+      readonly replaced: SessionId;
+      readonly successor: SessionId;
+    }>
+  >([]);
+
   yield* hooks.registerSessions({
-    wake: (wake) => Ref.update(wakes, (all) => [...all, wake]),
+    wake: (wake) =>
+      Ref.update(wakes, (all) => [...all, wake]).pipe(Effect.as(true)),
+    settleFresh: (input) => Ref.update(settled, (all) => [...all, input]),
     startFresh: (spec) =>
       Effect.gen(function* () {
         const count = (yield* Ref.get(started)).length + 1;
@@ -55,7 +64,7 @@ export const recordSessions = Effect.gen(function* () {
       }),
   });
 
-  return { wakes, started };
+  return { wakes, started, settled };
 });
 
 /** Everything Held holds, in any state or area. */

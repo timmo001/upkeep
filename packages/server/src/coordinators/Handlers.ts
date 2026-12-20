@@ -166,6 +166,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "coordinators.checkpoint",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.checkpoint(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "coordinators.create",
     Effect.gen(function* () {
       const coordinators = yield* Service;

@@ -75,6 +75,7 @@ type Act =
   | { op: "compact"; n: number }
   | { op: "fresh"; n: number }
   | { op: "freshCoordinator"; coordinator: Owner }
+  | { op: "finish"; coordinator: Owner }
   | { op: "end"; n: number }
   | { op: "observe"; n: number; state: Observed }
   | { op: "link"; machine: Machine; up: boolean }
@@ -495,6 +496,82 @@ const call = async (app: App, a: Act): Promise<Reply> => {
       };
     }
 
+    case "finish": {
+      // Two pieces of work finished back to back under an idle coordinator: the gate asks for at most one checkpoint
+      const exit = await on(
+        app,
+        Effect.gen(function* () {
+          const sessions = yield* Service;
+          const coordinators = yield* Coordinators.Service;
+          const work = yield* Work.Service;
+          const fixture = yield* Fixture;
+          const coordinator = CoordinatorId.make(a.coordinator);
+
+          const closures = Effect.gen(function* () {
+            const delivered = yield* fixture.delivered;
+            const stored = yield* wakeRows;
+
+            return [...delivered, ...stored].filter((each) =>
+              each.message.includes("wiki.saveState"),
+            ).length;
+          });
+
+          const known = (yield* coordinators.get({ coordinator })).session;
+
+          const session =
+            known ??
+            (yield* coordinators.freshSession({
+              coordinator,
+              reason: "by-hand",
+            })).id;
+
+          const before = yield* closures;
+
+          for (let each = 0; each < 2; each++) {
+            const item = yield* work.create({
+              kind: "task",
+              title: "A task",
+              stages: ["build"],
+              coordinator,
+            });
+
+            yield* work.update({ work: item.id, patch: { state: "done" } });
+            yield* sessions.observe({ session, state: "running" });
+            yield* sessions.observe({ session, state: "idle" });
+          }
+
+          return before;
+        }),
+      );
+
+      if (!Exit.isSuccess(exit))
+        return { ...blank, op: "finish", outcome: "defect" };
+
+      await tick(40);
+
+      const after = await on(
+        app,
+        Effect.gen(function* () {
+          const fixture = yield* Fixture;
+          const delivered = yield* fixture.delivered;
+          const stored = yield* wakeRows;
+
+          return [...delivered, ...stored].filter((each) =>
+            each.message.includes("wiki.saveState"),
+          ).length;
+        }),
+      );
+
+      if (!Exit.isSuccess(after))
+        return { ...blank, op: "finish", outcome: "defect" };
+
+      return {
+        ...blank,
+        op: "finish",
+        marker: String(after.value - exit.value),
+      };
+    }
+
     case "link": {
       const exit = await on(
         app,
@@ -674,6 +751,7 @@ const allowed = new Map<string, ReadonlyArray<string>>([
   ["end", ["ok", "SessionNotFound"]],
   ["observe", ["ok", "SessionNotFound"]],
   ["fresh", ["ok", "none", "NoRunner", "SessionNotFound", "LinkFailed"]],
+  ["finish", ["ok", "defect"]],
   ["link", ["ok"]],
   ["reply", ["ok"]],
   ["stall", ["ok", "NoRunner", "LinkFailed"]],
@@ -721,6 +799,9 @@ export default test<
       ]),
       ...coordinatorIds.map((coordinator) =>
         choice<Act>({ op: "freshCoordinator", coordinator }),
+      ),
+      ...coordinatorIds.map((coordinator) =>
+        choice<Act>({ op: "finish", coordinator }),
       ),
       choice<Act>({ op: "advance", minutes: 1 }),
       choice<Act>({ op: "advance", minutes: 11 }),
@@ -785,6 +866,18 @@ export default test<
           "a-session-waiting-on-a-permission-wakes-its-coordinator",
           `waiting stall woke ${count} times`,
         );
+
+      return;
+    }
+
+    if (action.op === "finish") {
+      if (raw.outcome !== "ok") return;
+
+      assert(
+        Number(raw.marker) <= 1,
+        "finished-work-asks-for-one-checkpoint-at-a-time",
+        `two finished pieces of work asked ${raw.marker} times`,
+      );
 
       return;
     }

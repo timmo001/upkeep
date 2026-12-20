@@ -13,6 +13,7 @@ import {
   AlreadyDeclined,
   type AttachSession,
   CannotRetire,
+  type CheckpointRequest,
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
@@ -36,6 +37,7 @@ import {
   type UpdateCoordinator,
 } from "@upkeep/api/coordinators/Schema";
 import { Service } from "@upkeep/api/coordinators/Service";
+import { checkpointExpiry } from "@upkeep/api/coordinators/checkpoint";
 import { route } from "@upkeep/api/coordinators/route";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
@@ -47,13 +49,22 @@ import {
   type WorkId,
 } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
+import { NoRunner } from "@upkeep/api/sessions/Schema";
 import * as Work from "@upkeep/api/work/Service";
-import { DateTime, Effect, Layer, PubSub, Schema, Stream } from "effect";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  PubSub,
+  Schema,
+  Stream,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { newId } from "../store/ids.ts";
 import { firstClash } from "./clash.ts";
 import { CoordinatorHooks } from "./Hooks.ts";
-import { promptFor } from "./prompt.ts";
+import { closurePrompt, promptFor } from "./prompt.ts";
 import { seeds } from "./seed.ts";
 import { wakeText } from "./wake.ts";
 
@@ -66,6 +77,9 @@ interface CoordinatorRow {
   readonly state: string;
   readonly successor: string | null;
   readonly position: number;
+  readonly checkpoint_pending_at: string | null;
+  readonly checkpoint_reason: string | null;
+  readonly last_checkpoint_at: string | null;
 }
 
 interface MessageRow {
@@ -103,7 +117,7 @@ const openStates = ["backlog", "todo", "in-progress", "review"] as const;
 /** The most held items a brief lists. */
 const briefHeldCap = 10;
 
-/** The kinds a brief lists first, in this order, before the rest: what broke or waits on him. */
+/** The kinds a brief lists first, in this order, before the rest: what broke or waits on the user. */
 const briefFirst: ReadonlyArray<HeldItem["kind"]> = [
   "failure",
   "permission",
@@ -147,6 +161,23 @@ const coordinatorOf = (row: CoordinatorRow): Coordinator =>
       ["session", row.session],
       ["state", row.state],
       ["successor", row.successor],
+      [
+        "checkpoint",
+        row.checkpoint_pending_at === null && row.last_checkpoint_at === null
+          ? null
+          : present([
+              [
+                "pending",
+                row.checkpoint_pending_at === null
+                  ? null
+                  : {
+                      at: row.checkpoint_pending_at,
+                      reason: row.checkpoint_reason,
+                    },
+              ],
+              ["lastAt", row.last_checkpoint_at],
+            ]),
+      ],
     ]),
   );
 
@@ -611,7 +642,7 @@ export const layerSql = Layer.effect(
       return accepted;
     });
 
-    /** The decision for him when General declines a handover. */
+    /** The decision for the user when General declines a handover. */
     const holdDecision = Effect.fnUntraced(function* (
       message: Message,
       reason: string,
@@ -874,12 +905,19 @@ export const layerSql = Layer.effect(
 
     const attachSession = Effect.fn("Coordinators.attachSession")(function* (
       input: AttachSession,
+      checkpointed = false,
     ) {
+      const at = DateTime.formatIso(yield* DateTime.now);
+
       const attached = yield* sql.withTransaction(
         Effect.gen(function* () {
           const row = yield* requireCoordinator(input.coordinator);
 
           yield* sql`UPDATE coordinators SET session = ${input.session} WHERE id = ${row.id}`;
+
+          if (checkpointed)
+            yield* sql`UPDATE coordinators SET last_checkpoint_at = ${at},
+              checkpoint_pending_at = NULL, checkpoint_reason = NULL WHERE id = ${row.id}`;
 
           return coordinatorOf(yield* requireCoordinator(input.coordinator));
         }),
@@ -898,6 +936,79 @@ export const layerSql = Layer.effect(
       return attached;
     });
 
+    /** A pending checkpoint that's been waiting too long is dropped, with a warning. */
+    const dropExpired = Effect.fnUntraced(function* () {
+      const cutoff = DateTime.formatIso(
+        DateTime.subtractDuration(
+          yield* DateTime.now,
+          Duration.millis(checkpointExpiry),
+        ),
+      );
+
+      const dropped = yield* sql<CoordinatorRow>`UPDATE coordinators
+        SET checkpoint_pending_at = NULL, checkpoint_reason = NULL
+        WHERE checkpoint_pending_at IS NOT NULL AND checkpoint_pending_at <= ${cutoff} RETURNING *`;
+
+      for (const row of dropped) {
+        yield* publishCoordinator(coordinatorOf(row));
+        yield* log.append({
+          kind: "system",
+          text: `${row.name} didn't take its checkpoint within 15 minutes, so it was dropped`,
+          notable: true,
+          level: "warn",
+          coordinator: CoordinatorId.make(row.id),
+        });
+      }
+    });
+
+    const checkpoint = Effect.fn("Coordinators.checkpoint")(function* (
+      input: CheckpointRequest,
+    ) {
+      const row = yield* requireCoordinator(input.coordinator);
+
+      if (row.state === "retired") {
+        return yield* retiredError(input.coordinator, row.successor);
+      }
+
+      yield* dropExpired();
+
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const claimed = yield* sql<CoordinatorRow>`UPDATE coordinators
+        SET checkpoint_pending_at = ${at}, checkpoint_reason = ${input.reason}
+        WHERE id = ${row.id} AND checkpoint_pending_at IS NULL RETURNING *`;
+
+      const asked = claimed[0];
+
+      if (asked === undefined)
+        return coordinatorOf(yield* requireCoordinator(input.coordinator));
+
+      yield* publishCoordinator(coordinatorOf(asked));
+
+      const woken = yield* hooks.wake({
+        coordinator: input.coordinator,
+        reason: "check",
+        message: closurePrompt(input.coordinator, input.reason),
+      });
+
+      if (!woken) {
+        yield* sql`UPDATE coordinators SET checkpoint_pending_at = NULL, checkpoint_reason = NULL
+          WHERE id = ${row.id}`;
+        yield* publishCoordinator(
+          coordinatorOf(yield* requireCoordinator(input.coordinator)),
+        );
+
+        return yield* new NoRunner({});
+      }
+
+      yield* talk(
+        `Asked ${row.name} to save its state and start fresh (${input.reason})`,
+        input.coordinator,
+      );
+
+      return coordinatorOf(yield* requireCoordinator(input.coordinator));
+    });
+
     const freshSession = Effect.fn("Coordinators.freshSession")(function* (
       input: FreshSession,
     ) {
@@ -907,16 +1018,23 @@ export const layerSql = Layer.effect(
         return yield* retiredError(input.coordinator, row.successor);
       }
 
-      yield* send({
-        kind: "fyi",
-        from: input.coordinator,
-        to: input.coordinator,
-        body: input.handover,
-      }).pipe(Effect.orDie);
+      const saved = yield* hooks.wikiState(input.coordinator);
+
+      const handover = [
+        saved === undefined
+          ? ""
+          : `Your saved state, coordinators/${input.coordinator}/state:\n\n${saved.trim()}`,
+        input.handover ?? "",
+      ]
+        .filter((part) => part !== "")
+        .join("\n\n---\n\n");
 
       const start = {
         coordinator: input.coordinator,
-        handover: input.handover,
+        handover:
+          handover === ""
+            ? "No state page was saved: carry on from your brief."
+            : handover,
         reason: input.reason,
       };
 
@@ -926,10 +1044,21 @@ export const layerSql = Layer.effect(
           : { ...start, replaces: SessionId.make(row.session) },
       );
 
-      yield* attachSession({
-        coordinator: input.coordinator,
-        session: started.id,
-      }).pipe(Effect.orDie);
+      // What follows runs to its end, though the session asking may be archived under it
+      yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          yield* attachSession(
+            { coordinator: input.coordinator, session: started.id },
+            true,
+          ).pipe(Effect.orDie);
+
+          if (row.session !== null)
+            yield* hooks.settleFresh({
+              replaced: SessionId.make(row.session),
+              successor: started.id,
+            });
+        }),
+      );
 
       return started;
     });
@@ -1002,6 +1131,18 @@ export const layerSql = Layer.effect(
       return result.coordinator;
     });
 
+    yield* Effect.sleep(Duration.minutes(1)).pipe(
+      Effect.andThen(
+        dropExpired().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Dropping expired checkpoints failed", cause),
+          ),
+        ),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
     return Service.of({
       list: () => list().pipe(Effect.catchTag("SqlError", Effect.die)),
       get: (input) => get(input).pipe(Effect.catchTag("SqlError", Effect.die)),
@@ -1029,6 +1170,8 @@ export const layerSql = Layer.effect(
         attachSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       freshSession: (input) =>
         freshSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      checkpoint: (input) =>
+        checkpoint(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       retire: (input) =>
         retire(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       changes: () => Stream.fromPubSub(pubsub),

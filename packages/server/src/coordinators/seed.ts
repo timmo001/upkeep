@@ -74,7 +74,7 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
   coordinator(
     "home-assistant",
     "Home Assistant",
-    "Everything in the Home Assistant workspace (core, frontend, docs, my links, contributors site, installer, apps, bots, webawesome, his cards, dashboards and integrations, ha-bridge, app-opencode) plus the house: automations, ESPHome, the HA Green.",
+    "Everything in the Home Assistant workspace (core, frontend, docs, my links, contributors site, installer, apps, bots, webawesome, the user's cards, dashboards and integrations, ha-bridge, app-opencode) plus the house: automations, ESPHome, the HA Green.",
     remit({
       repos: [
         "timmo001/app-opencode",

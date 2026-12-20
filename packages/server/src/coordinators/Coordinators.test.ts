@@ -749,49 +749,73 @@ test("a brief lists the most pressing held items first, up to ten", async () => 
   );
 });
 
-test("a fresh session without Sessions fails NoRunner but keeps the handover; with it, it attaches the new session", async () => {
+test("a fresh session without Sessions fails NoRunner; with it, it starts from the saved state page and the handover text, attaches, and records the checkpoint", async () => {
   await run(
     Effect.gen(function* () {
       const coordinators = yield* Service;
+      const hooks = yield* CoordinatorHooks;
 
       const failed = yield* coordinators
-        .freshSession({
-          coordinator: id("kestrel"),
-          handover: "State of play",
-          reason: "by-hand",
-        })
+        .freshSession({ coordinator: id("kestrel"), reason: "by-hand" })
         .pipe(Effect.flip);
 
       expect(failed._tag).toBe("NoRunner");
       expect(
-        (yield* coordinators.messages({ coordinator: id("kestrel") })).map(
-          (m) => m.body,
-        ),
-      ).toEqual(["State of play"]);
+        yield* coordinators.messages({ coordinator: id("kestrel") }),
+      ).toEqual([]);
 
-      const { started } = yield* recordSessions;
+      const { started, settled } = yield* recordSessions;
+
+      yield* hooks.registerState((coordinator) =>
+        Effect.succeed(
+          coordinator === id("kestrel")
+            ? "## Open work\n\nNothing."
+            : undefined,
+        ),
+      );
 
       yield* coordinators.attachSession({
         coordinator: id("kestrel"),
         session: SessionId.make("old"),
       });
 
+      yield* coordinators.checkpoint({
+        coordinator: id("kestrel"),
+        reason: "by-hand",
+      });
+
       const session = yield* coordinators.freshSession({
         coordinator: id("kestrel"),
-        handover: "State of play",
-        reason: "periodic",
+        handover: "Mind the branch",
+        reason: "age",
       });
 
       expect(session.replaces).toBe(SessionId.make("old"));
       expect((yield* Ref.get(started))[0]).toEqual({
         coordinator: id("kestrel"),
-        handover: "State of play",
-        reason: "periodic",
+        handover: `Your saved state, coordinators/kestrel/state:\n\n## Open work\n\nNothing.\n\n---\n\nMind the branch`,
+        reason: "age",
         replaces: SessionId.make("old"),
       });
-      expect(
-        (yield* coordinators.get({ coordinator: id("kestrel") })).session,
-      ).toBe(session.id);
+      expect(yield* Ref.get(settled)).toEqual([
+        { replaced: SessionId.make("old"), successor: session.id },
+      ]);
+
+      const after = yield* coordinators.get({ coordinator: id("kestrel") });
+
+      expect(after.session).toBe(session.id);
+      expect(after.checkpoint?.pending).toBeUndefined();
+      expect(after.checkpoint?.lastAt).toBeDefined();
+
+      const bare = yield* coordinators.freshSession({
+        coordinator: id("upkeep"),
+        reason: "by-hand",
+      });
+
+      expect((yield* Ref.get(started))[1]?.handover).toBe(
+        "No state page was saved: carry on from your brief.",
+      );
+      expect(bare.owner.coordinator).toBe(id("upkeep"));
 
       yield* coordinators.retire({
         coordinator: id("kestrel"),
@@ -804,6 +828,62 @@ test("a fresh session without Sessions fails NoRunner but keeps the handover; wi
           handover: "Too late",
           reason: "by-hand",
         })
+        .pipe(Effect.flip);
+
+      expect(retired._tag).toBe("CoordinatorRetired");
+    }),
+  );
+});
+
+test("a checkpoint wakes the coordinator once with the closure prompt, a repeat changes nothing, and with no one to wake it's dropped as NoRunner", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+
+      const unwoken = yield* coordinators
+        .checkpoint({ coordinator: id("kestrel"), reason: "by-hand" })
+        .pipe(Effect.flip);
+
+      expect(unwoken._tag).toBe("NoRunner");
+      expect(
+        (yield* coordinators.get({ coordinator: id("kestrel") })).checkpoint,
+      ).toBeUndefined();
+
+      const { wakes } = yield* recordSessions;
+
+      const first = yield* coordinators.checkpoint({
+        coordinator: id("kestrel"),
+        reason: "work-done",
+      });
+
+      const again = yield* coordinators.checkpoint({
+        coordinator: id("kestrel"),
+        reason: "by-hand",
+      });
+
+      expect(first.checkpoint?.pending?.reason).toBe("work-done");
+      expect(again.checkpoint?.pending?.reason).toBe("work-done");
+
+      const sent = yield* Ref.get(wakes);
+
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        coordinator: id("kestrel"),
+        reason: "check",
+      });
+      expect(sent[0]?.message).toContain("wiki.saveState");
+      expect(sent[0]?.message).toContain("coordinators.freshSession");
+      expect(sent[0]?.message).toContain('reply "not now"');
+      expect(yield* hooks.wikiState(id("kestrel"))).toBeUndefined();
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      const retired = yield* coordinators
+        .checkpoint({ coordinator: id("kestrel"), reason: "age" })
         .pipe(Effect.flip);
 
       expect(retired._tag).toBe("CoordinatorRetired");
