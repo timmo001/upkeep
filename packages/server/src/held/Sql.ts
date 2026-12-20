@@ -40,9 +40,11 @@ import * as Work from "@upkeep/api/work/Service";
 import { inboxChoices } from "./permission.ts";
 import {
   DateTime,
+  Duration,
   Effect,
   Layer,
   PubSub,
+  Schedule,
   Schema,
   Semaphore,
   Stream,
@@ -75,6 +77,9 @@ const decodeId = Schema.decodeUnknownSync(HeldId);
 const encodeAnswer = Schema.encodeSync(Answer);
 const encodeDetail = Schema.encodeSync(ReviewDetail);
 const decodeDetail = Schema.decodeUnknownSync(ReviewDetail);
+
+/** How long a settled item's change is kept. */
+const detailsKeptDays = 30;
 
 /** A value with its fields writable, to build up field by field. */
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -623,6 +628,29 @@ export const layerSql = Layer.effect(
         }),
       );
     });
+
+    // A settled item's change is kept for a month, then pruned: it was only for looking at and landing
+    const pruneDetails = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+
+      const cutoff = DateTime.formatIso(
+        DateTime.subtract(now, { days: detailsKeptDays }),
+      );
+
+      yield* sql`DELETE FROM held_details WHERE held IN (
+        SELECT id FROM held WHERE state != 'open'
+        AND COALESCE(json_extract(answer, '$.at'), created_at) < ${cutoff}
+      )`;
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Pruning old review details failed", cause),
+      ),
+    );
+
+    yield* pruneDetails.pipe(
+      Effect.repeat(Schedule.spaced(Duration.days(1))),
+      Effect.forkScoped,
+    );
 
     return Service.of({
       hold,

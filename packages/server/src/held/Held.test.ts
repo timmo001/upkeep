@@ -784,3 +784,53 @@ test("a review's change is kept apart from the item, read back with held.detail,
     { sha: "b".repeat(40), subject: "Change" },
   ]);
 });
+
+test("a settled item's change is pruned after 30 days, and an open item's never is", async () => {
+  const withDetail = (title: string): NewHeld => ({
+    kind: "review",
+    coordinator: coordinator("general"),
+    title,
+    summary: title,
+    choices: [{ id: "approve", label: "Approve & push" }],
+    about: {},
+    detail: {
+      repo: repoSlug("acme/thing"),
+      branch: "main",
+      base: "a".repeat(40),
+      commits: [{ sha: "b".repeat(40), subject: title }],
+      patch: "diff --git a/a.txt b/a.txt\n",
+    },
+  });
+
+  const seen = await run(() =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      const settled = yield* service.hold(withDetail("Settled"));
+      const open = yield* service.hold(withDetail("Open"));
+
+      yield* service.answer({
+        held: settled.id,
+        choice: "approve",
+        from: "dashboard",
+      });
+
+      yield* TestClock.adjust("29 days");
+
+      const early = yield* service.detail({ held: settled.id });
+
+      yield* TestClock.adjust("2 days");
+      yield* Effect.yieldNow;
+
+      return {
+        early,
+        late: yield* service.detail({ held: settled.id }),
+        open: yield* service.detail({ held: open.id }),
+      };
+    }),
+  );
+
+  expect(seen.early).not.toBeNull();
+  expect(seen.late).toBeNull();
+  expect(seen.open).not.toBeNull();
+});
