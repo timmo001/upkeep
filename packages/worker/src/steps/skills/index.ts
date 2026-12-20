@@ -25,6 +25,8 @@ import {
 } from "@upkeep/api/steps";
 import {
   Clock,
+  DateTime,
+  Duration,
   Effect,
   FileSystem,
   Option,
@@ -33,13 +35,14 @@ import {
   Schema,
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
+import { keepFor } from "../../agents/run/Workspace.ts";
 import { patchOf } from "../../agents/run/Patch.ts";
 import { Checkouts, type Pushed } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
-import type { CurrentRun } from "../../runtime/Steps.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
 import { withData } from "../drift/finding.ts";
 import { park } from "../drift/park.ts";
 import { RepoProblem } from "../drift/Problem.ts";
@@ -455,10 +458,19 @@ const land = Effect.fn("skills.land")(function* (
 
   if (Option.isNone(made)) return { kind: "nothing" } satisfies Landing;
 
-  // Under hold nothing is pushed: what was committed goes up for review, and Approve lands it
+  // Under hold nothing is pushed: what was committed goes up for review, and Approve lands it.
+  // The worktree is kept so a change too big to store whole can land from it.
   if (context.hold) {
+    const current = yield* CurrentRun;
+    const now = yield* Clock.currentTimeMillis;
+
     const patch = yield* patchOf(git, built.worktree).pipe(
       Effect.mapError((error) => failure(error.message, true)),
+    );
+
+    yield* checkouts.keep(
+      built.worktree,
+      DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
     );
 
     return {
@@ -471,6 +483,8 @@ const land = Effect.fn("skills.land")(function* (
         patch,
         reason: "The shared skills' upstream sources moved",
         agentSummary: subject,
+        worktree: built.worktree.path,
+        machine: current.machine,
         validateCmd: "mise run validate",
       },
     } satisfies Landing;
