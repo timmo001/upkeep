@@ -2,7 +2,8 @@
  * The `WorkerRpcs` handlers: what the server asks of this machine over the
  * channel. Runs and the log are the runtime's own; sessions go to the
  * runner port and the Inbox to the door port; a notification goes to the
- * desktop; a self-update runs the configured command, then drains, and so
+ * desktop; a repository scan reads git on the machine's checkouts; a
+ * self-update runs the configured command, then drains, and so
  * does a SIGHUP.
  */
 import { type InboxSent, UpdateFailed, WorkerRpcs } from "@upkeep/api/channel";
@@ -16,6 +17,7 @@ import { Identity } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
+import * as Scan from "./Scan.ts";
 import { type StopReason, Worker } from "./Worker.ts";
 
 /** The most `worker.inboxSend` keys remembered. */
@@ -73,6 +75,7 @@ export const layer = WorkerRpcs.toLayer(
     const config = yield* WorkerConfig;
     const worker = yield* Worker;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const scan = yield* Scan.make;
     const scope = yield* Effect.scope;
     const sent = yield* Ref.make<ReadonlyMap<string, InboxSent>>(new Map());
 
@@ -212,6 +215,7 @@ export const layer = WorkerRpcs.toLayer(
       "worker.inboxSend": inboxSend,
       "worker.inboxWithdraw": (input) => door.withdraw(input),
       "worker.selfUpdate": ({ version: newVersion }) => update(newVersion),
+      "worker.scanRepos": scan,
     });
   }),
 );

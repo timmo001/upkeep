@@ -181,6 +181,7 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.unpackSession",
   "worker.notify",
   "worker.selfUpdate",
+  "worker.scanRepos",
 );
 
 export interface Door {

@@ -19,10 +19,13 @@
  */
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { BriefCommit, ScannedCheckout } from "./coordinators/Schema.ts";
 import {
   InboxMessageId,
   InboxThreadId,
+  Instant,
   MachineId,
+  RepoSlug,
   RunId,
   SessionId,
 } from "./ids.ts";
@@ -157,6 +160,37 @@ export class UpdateFailed extends Schema.TaggedError<UpdateFailed>()(
   { message: Schema.String },
 ) {}
 
+/**
+ * Asks a machine to scan the local checkouts of some repositories, for a
+ * coordinator's brief: `since` bounds the commits listed, and `builds` are
+ * the commits of the builds Upkeep's machines run, so the scan can say which
+ * repository they were built from.
+ */
+export const ScanRepos = Schema.Struct({
+  repos: Schema.Array(RepoSlug),
+  since: Instant,
+  builds: Schema.Array(Schema.NonEmptyString),
+});
+
+export interface ScanRepos extends Schema.Schema.Type<typeof ScanRepos> {}
+
+export const ScannedRepo = Schema.Struct({
+  repo: RepoSlug,
+  /** Absent when it couldn't be scanned; `unavailable` says why. */
+  checkout: Schema.optionalKey(ScannedCheckout),
+  /** Which of the asked `builds` the checkout contains. */
+  builds: Schema.Array(Schema.NonEmptyString),
+  /** On the default branch since `since`, newest first. */
+  commits: Schema.Array(BriefCommit),
+  unavailable: Schema.optionalKey(Schema.String),
+});
+
+export interface ScannedRepo extends Schema.Schema.Type<typeof ScannedRepo> {}
+
+export const Scanned = Schema.Struct({ repos: Schema.Array(ScannedRepo) });
+
+export interface Scanned extends Schema.Schema.Type<typeof Scanned> {}
+
 export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.describe", { success: Described }),
   /** There may be runs to claim; the worker calls `runs.claim`. */
@@ -252,4 +286,6 @@ export class WorkerRpcs extends RpcGroup.make(
     error: InboxUnreachable,
   }),
   Rpc.make("worker.selfUpdate", { payload: SelfUpdate, error: UpdateFailed }),
+  /** Reads only: git on the machine's local checkouts, fetching each first with a short timeout. */
+  Rpc.make("worker.scanRepos", { payload: ScanRepos, success: Scanned }),
 ) {}

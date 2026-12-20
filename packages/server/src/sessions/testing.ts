@@ -315,6 +315,7 @@ export const standIns = Layer.effectContext(
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
         "worker.selfUpdate": unused,
+        "worker.scanRepos": unused,
         "worker.checkMove": ({ session, members }) =>
           Effect.gen(function* () {
             yield* Ref.update(checks, (all) => [...all, machine]);
