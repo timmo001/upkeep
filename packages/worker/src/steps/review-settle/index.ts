@@ -606,7 +606,7 @@ const freshPrompt = (answered: Answered, note: string, applied: boolean) => {
     ...(detail.reviewNotes === undefined
       ? []
       : [`What a reviewer raised about it:\n${detail.reviewNotes}`]),
-    `What he asked for:\n${note === "" ? "(no note: make it right)" : note}`,
+    `What the user asked for:\n${note === "" ? "(no note: make it right)" : note}`,
     applied
       ? `The earlier attempt's commits are already in this checkout (see git log), for you to build on or redo:\n${describeCommits(detail.commits)}`
       : `The earlier attempt couldn't be applied to ${detail.branch}'s current tip, so this checkout doesn't have it. Its commits were:\n${describeCommits(detail.commits)}`,

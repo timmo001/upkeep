@@ -1213,7 +1213,7 @@ const judge = (reply: Reply) => {
         reply.prompts.every(
           (each) =>
             each.applied &&
-            each.text.includes("What he asked for") &&
+            each.text.includes("What the user asked for") &&
             each.text.includes(note) &&
             each.text.includes("already in this checkout") &&
             !each.text.includes("diff --git"),

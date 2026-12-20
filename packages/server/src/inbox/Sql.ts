@@ -627,7 +627,7 @@ export const layerSql = Layer.effect(
                 return {
                   note: `Decisions already had an answer from ${error.answer.from}${
                     standing
-                      ? ` (${chosen ?? "answered"}). He then chose "${trimmed}" on "${item.title}", a standing rule: make the wider config change and report done`
+                      ? ` (${chosen ?? "answered"}). The user then chose "${trimmed}" on "${item.title}", a standing rule: make the wider config change and report done`
                       : ""
                   }`,
                   told: late,

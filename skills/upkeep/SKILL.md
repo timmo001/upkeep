@@ -59,12 +59,12 @@ touches with `upkeep_work_link`.
 
 ## Hold a decision
 
-When you can't go on without him, hold it with `upkeep_held_hold`: a `kind`, the
+When you can't go on without them, hold it with `upkeep_held_hold`: a `kind`, the
 `coordinator`, a `title`, a `summary`, the `choices` and a `recommendation`, the
 id of the choice you recommend. Every decision comes with one. Add a `key`, so
 repeating the call returns the item already held. The first answer stands,
 wherever it came from. `upkeep_held_answer` records an answer as a session; use
-it only for what he told you, never to answer for him. Don't ask in chat what
+it only for what the user told you, never to answer for them. Don't ask in chat what
 Decisions can hold.
 
 ## Propose a wiki change
@@ -72,7 +72,7 @@ Decisions can hold.
 `upkeep_wiki_search` and `upkeep_wiki_page` read it. `upkeep_wiki_propose` takes a
 `path`, a `kind` (`fix`, `decision` or `new-page`), `text` (the entry as it
 should read now, replacing what's there), a `why` and `by`. Fixes land. A
-decision, or a change to one of his, is held for him. Don't write the wiki
+decision, or a change to one of the user's, is held for them. Don't write the wiki
 directly.
 
 ## Report a check

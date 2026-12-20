@@ -48,7 +48,7 @@ Decision, and work that depends on one waits for it.
 - An **automation** is a definition: when it fires and the steps it runs. A
   **run** is one firing of it. A **step** is a script check, then an agent
   only for what the check found.
-- **Held** is everything waiting on him, shown as **Decisions**.
+- **Held** is everything waiting on the user, shown as **Decisions**.
 
 ## Services
 
@@ -67,7 +67,7 @@ calls it.
 | Machines | Connected workers, capabilities, placement, the server side of the channel |
 | Automations | Definitions from the wiki files, validation, Try it |
 | Runs | The queue, the one gate, the one scheduler, leases, parks, Upkeep events |
-| Held | Everything waiting on him; first answer stands; Send to Inbox |
+| Held | Everything waiting on the user; first answer stands; Send to Inbox |
 | Log | The one log: notable rows, roll-ups, coordinator talk, check results |
 | Live | Who's running, on what, why, and why still there |
 | Checks | Test, lint and suite runs, and how fresh they are |

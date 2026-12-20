@@ -46,17 +46,17 @@ A pull request's **setting** says how much Shepherd does without asking:
 
 One with no setting takes its repository's, else `standard`. Its **hours** are
 `work`, so it's read and fixed only in work time, or `any`. A fix lands as
-**ship** (pushed), **show** (pushed and pointed out), **ask** (held until he
+**ship** (pushed), **show** (pushed and pointed out), **ask** (held until the user
 approves) or **follow-up** (left for an issue or pull request of its own),
 by the row the fix falls in and the setting. A bigger or riskier fix can only
 land stricter than the agent picked.
 
 ## What it holds
 
-A fix that needs his say is held in Decisions with the commits kept in its
-checkout, to push or send back on his answer. A sent-back fix is changed as he
-says and held again. Answer one with the dashboard's **Decisions** sheet, or
-`upkeep_held_answer` for what he told you. The **Push first** setting is for
+A fix that needs the user's say is held in Decisions with the commits kept in its
+checkout, to push or send back on their answer. A sent-back fix is changed as they
+say and held again. Answer one with the dashboard's **Decisions** sheet, or
+`upkeep_held_answer` for what the user told you. The **Push first** setting is for
 agent changes made by other automations, not Shepherd's: its fixes land by the
 setting's row.
 
