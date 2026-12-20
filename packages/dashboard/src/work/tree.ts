@@ -1,9 +1,10 @@
 /**
  * The work tree the Work sheet shows, as pure functions: Project › Goal ›
  * work built from the three lists, one change from `work.changes` applied to
- * it, and the tree under the sheet's filters with how many each state chip
- * and kind would show. Work with no goal, or a goal the tree doesn't know
- * yet, sits in `loose`. A piece of work is in exactly one place.
+ * it, the tree under the sheet's filters with how many each state chip and
+ * kind would show, and the board's columns of the same shown work. Work with
+ * no goal, or a goal the tree doesn't know yet, sits in `loose`. A piece of
+ * work is in exactly one place.
  */
 import type { CoordinatorId, GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
 import type { Goal, Kind, Project, State, Work } from "@upkeep/api/work/Schema";
@@ -212,6 +213,23 @@ export const everyWork = (tree: Tree): ReadonlyArray<Work> => [
   ...tree.projects.flatMap((node) => node.goals.flatMap((item) => item.work)),
   ...tree.loose,
 ];
+
+/**
+ * The board: work the tree shows under the filter, by state, in the chips'
+ * order. With state chips on, only those states have a column.
+ */
+export const columnsOf = (
+  work: ReadonlyArray<Work>,
+  filter: Filter,
+): ReadonlyArray<{
+  readonly state: State;
+  readonly work: ReadonlyArray<Work>;
+}> =>
+  states.flatMap((state) =>
+    filter.states.length === 0 || filter.states.includes(state)
+      ? [{ state, work: work.filter((each) => each.state === state) }]
+      : [],
+  );
 
 export interface Counts {
   readonly states: Readonly<Record<State, number>>;

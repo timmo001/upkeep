@@ -91,11 +91,20 @@ export class MasterDetail<Id extends string> implements ReactiveController {
   cursor: string | undefined;
   /** The rows the keys reach, in the order they are drawn: the host sets them as it renders. */
   stops: ReadonlyArray<string> = [];
+  /**
+   * The host sets this while its list is a board that wants the whole sheet:
+   * with nothing picked the list takes the full width, picking a card opens
+   * the detail beside it (the board narrows to make room), and Escape closes
+   * the detail again, on a wide screen as on a narrow one.
+   */
+  listAlone = false;
+  /** The list's width in rem before anyone has resized it, where the host wants another than the shared one (a board wants more than a list). */
+  listFallbackRem: number | undefined;
 
   private width: number | undefined;
   private rem = 16;
   private returnTo: string | undefined;
-  private listScroll = 0;
+  private listScroll = { top: 0, left: 0 };
   private focusBack = false;
 
   private readonly screen = window.matchMedia(narrowQuery);
@@ -155,15 +164,18 @@ export class MasterDetail<Id extends string> implements ReactiveController {
         : "detail"
       : "split";
 
-    // The list was hidden behind the detail: its scroll and its row come back with it
+    // The list was hidden behind the detail, or took its width back: its scroll and its row come back with it
     if (
-      this.narrow &&
+      (this.narrow || this.listAlone) &&
       this.selected === undefined &&
       this.returnTo !== undefined
     ) {
       const list = this.found(".scroll");
 
-      if (list !== undefined) list.scrollTop = this.listScroll;
+      if (list !== undefined) {
+        list.scrollTop = this.listScroll.top;
+        list.scrollLeft = this.listScroll.left;
+      }
 
       this.cursor = this.returnTo;
       this.focusOpen(this.returnTo);
@@ -196,7 +208,7 @@ export class MasterDetail<Id extends string> implements ReactiveController {
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
-      !this.narrow ||
+      !(this.narrow || this.listAlone) ||
       this.selected === undefined
     )
       return;
@@ -220,14 +232,28 @@ export class MasterDetail<Id extends string> implements ReactiveController {
       this.host.requestUpdate();
     };
 
-    if (!this.narrow) {
+    if (!this.narrow && !this.listAlone) {
       change();
 
       return;
     }
 
     if (id === undefined) this.returnTo = this.selected;
-    else this.listScroll = this.found(".scroll")?.scrollTop ?? this.listScroll;
+    else {
+      const list = this.found(".scroll");
+
+      this.listScroll = {
+        top: list?.scrollTop ?? this.listScroll.top,
+        left: list?.scrollLeft ?? this.listScroll.left,
+      };
+    }
+
+    // A wide board narrows to make room rather than swapping pages, so nothing travels
+    if (!this.narrow) {
+      change();
+
+      return;
+    }
 
     this.focusBack = id !== undefined;
 
@@ -304,7 +330,8 @@ export class MasterDetail<Id extends string> implements ReactiveController {
     found.scrollIntoView({ block: "nearest" });
   }
 
-  private static openOf(event: Event) {
+  /** The id of the row an event came through, from the `data-open` element it passed. */
+  static openOf(event: Event) {
     return event
       .composedPath()
       .find(
@@ -414,11 +441,17 @@ export class MasterDetail<Id extends string> implements ReactiveController {
       : undefined;
 
     const rem = this.rem;
+    const alone = this.listAlone && !this.narrow && this.selected === undefined;
+    const fallback = (this.listFallbackRem ?? listRem.fallback) * rem;
+
+    const width =
+      this.width ?? (this.listFallbackRem === undefined ? undefined : fallback);
 
     return html`<div
       class="split"
       data-page=${page ?? nothing}
-      style=${this.width === undefined ? nothing : `--list-width: ${this.width}px`}
+      ?data-alone=${alone}
+      style=${width === undefined ? nothing : `--list-width: ${width}px`}
     >
       <div
         class="pane list"
@@ -429,15 +462,15 @@ export class MasterDetail<Id extends string> implements ReactiveController {
         ${list}
       </div>
       ${
-        this.narrow
+        this.narrow || alone
           ? nothing
           : html`<gw-resize-handle
               label="Resize the list"
               grow="end"
               min=${listRem.min * rem}
               max=${listRem.max * rem}
-              default-value=${listRem.fallback * rem}
-              .value=${this.width ?? listRem.fallback * rem}
+              default-value=${fallback}
+              .value=${this.width ?? fallback}
               @input=${this.onHandleInput}
               @change=${this.onHandleChange}
               @cancel=${this.onHandleCancel}
@@ -522,8 +555,17 @@ export const masterDetailStyles = css`
     border-inline-end: var(--gw-border-width) solid var(--gw-color-border-quiet);
   }
 
-  .split[data-page] > .list {
+  .split[data-page] > .list,
+  .split[data-alone] > .list {
     border-inline-end: 0;
+  }
+
+  .split[data-alone] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .split[data-alone] > .detail {
+    display: none;
   }
 
   .list > .scroll {

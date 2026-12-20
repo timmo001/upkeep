@@ -2,7 +2,8 @@
  * Properties of the work tree: applying any sequence of work updates to a
  * tree gives the tree built from the final list, a piece of work never sits
  * under two goals (or in two places), a filter shows only what matches and
- * the chips count what pressing them shows, and a search finds work by its
+ * the chips count what pressing them shows, the board holds what the tree
+ * does, and a search finds work by its
  * title or id.
  */
 import { expect } from "bun:test";
@@ -16,6 +17,7 @@ import { patched } from "../search/patched.ts";
 import {
   applyWork,
   buildTree,
+  columnsOf,
   countsOf,
   everyWork,
   noFilter,
@@ -139,6 +141,45 @@ propTest(
       tree.byId.size,
     );
   }),
+);
+
+propTest(
+  "the board holds exactly the work the tree shows under any filter, each card in its state's column, and each column counts what its chip says",
+  property(
+    work,
+    gen.array(gen.constantFrom(...states), { maxLength: 3 }),
+    gen.constantFrom("", "work", "w1", "zzz"),
+    (list, chosen, query) => {
+      const tree = buildTree(projects, goals, list);
+
+      const filter = {
+        ...noFilter,
+        query,
+        states: states.filter((state) => chosen.includes(state)),
+      };
+
+      const inTree = everyWork(shown(tree, filter)).map((each) => each.id);
+      const board = columnsOf(everyWork(shown(tree, filter)), filter);
+
+      expect(
+        board
+          .flatMap((column) => column.work.map((each) => each.id))
+          .toSorted(),
+      ).toEqual(inTree.toSorted());
+
+      expect(board.map((column) => column.state)).toEqual(
+        filter.states.length === 0 ? [...states] : filter.states,
+      );
+
+      const counts = countsOf(everyWork(tree), filter);
+
+      for (const column of board) {
+        for (const each of column.work) expect(each.state).toBe(column.state);
+
+        expect(column.work.length).toBe(counts.states[column.state]);
+      }
+    },
+  ),
 );
 
 propTest(
