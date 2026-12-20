@@ -156,7 +156,7 @@ propTest(
   property(statuses, outcomes, toYou, (waiting, done, you) => {
     expect(endingOf(said(waiting))).toBe("waiting");
     expect(endingOf(said(done))).toBe("report");
-    expect(endingOf(said(`${done} ${waiting}`))).toBe("report");
+    expect(endingOf(said(`${done} ${waiting}`))).toBe("waiting");
     expect(endingOf(said(`${waiting} ${done}`))).toBe("report");
     expect(endingOf(said(`${waiting} ${you}`))).toBe("report");
     expect(endingOf(said(`${waiting} Which branch next?`))).toBe("report");
@@ -265,6 +265,10 @@ const reports = [
   ],
   ["awaiting his reply", "Awaiting your reply."],
   [
+    "a wait that closes with its result",
+    "Waiting on the Settings suite. It passed and the build is pushed.",
+  ],
+  [
     "waiting for his wake",
     "I'm waiting for your wake with the Groundwork version.",
   ],
@@ -289,6 +293,7 @@ const quiet = [
   "Waiting on CI and the publish run; I'll continue when they report.",
   "Both watches are still running (CI on e67602d5 and its publish). Station's upgrade to a build with my commit hasn't happened yet, so I'll check it after CI finishes.",
   "Lint is clean; waiting on the Tear run in the background.",
+  "Chat Tear suite passed (5 runs, 60 steps) and turns.test.ts passed (7 tests). Waiting on the Settings Tear suite (mise run test:tear:dashboard Settings) before starting the dev server and browser review.",
 ] as const;
 
 for (const [what, text] of reports)

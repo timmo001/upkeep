@@ -185,7 +185,7 @@ const waitingWords =
 const startedThings =
   /\b(?:checks?|suites?|tests?|CI|runs?|running|publish|builds?|swaps?|watch(?:es)?|jobs?|background|lint|deploy|workflow|notice)\b/i;
 
-/** Words that say something got done or went wrong, so the message is an outcome. */
+/** Words that say something got done or went wrong, so a closing sentence is an outcome. */
 const outcomeWords =
   /\b(?:pushed|committed|done|passed|fixed|landed|merged|green|finished|completed|failed)\b/i;
 
@@ -195,11 +195,16 @@ const reportLayout = /^\s*(?:#{1,6}\s|\*\*|[-*+]\s|\d+[.)]\s)/m;
 /** A status line is short; anything longer than this is a report. */
 const statusLength = 300;
 
+const closingSentence = (text: string) =>
+  text.split(/[.!?]\s+/).findLast((sentence) => sentence.trim() !== "") ?? text;
+
 /**
  * Whether a message says its turn is paused on something the agent itself
- * started, and is neither a report nor aimed at its coordinator. Anything in
- * doubt is not waiting: a needless wake costs little, a silent report costs
- * the work.
+ * started, and is neither a report nor aimed at its coordinator. An interim
+ * result earlier in a short status ("the Chat suite passed. Waiting on
+ * Settings.") stays a wait; a closing sentence with a result, a long message,
+ * a list or a heading does not. Anything in doubt is not waiting: a needless
+ * wake costs little, a silent report costs the work.
  */
 export const saysWaiting = (text: string): boolean => {
   const said = text.trim();
@@ -208,7 +213,7 @@ export const saysWaiting = (text: string): boolean => {
     said.length <= statusLength &&
     waitingWords.test(said) &&
     startedThings.test(said) &&
-    !outcomeWords.test(said) &&
+    !outcomeWords.test(closingSentence(said)) &&
     !reportLayout.test(said) &&
     !asksYou(said)
   );
