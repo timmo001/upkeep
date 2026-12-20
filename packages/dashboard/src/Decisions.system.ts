@@ -41,6 +41,7 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
 import {
   asksQuestion,
+  choicesOf,
   entriesOf,
   groupsOf,
   reviewOf,
@@ -122,7 +123,8 @@ const seed = Effect.gen(function* () {
   );
   yield* held.hold(
     item("wiki", "wiki-change", "Wiki change to Bun", {
-      choices: choices("accept", "decline"),
+      choices: choices("approve", "reject"),
+      recommendation: "approve",
     }),
   );
   yield* held.hold(
@@ -1042,6 +1044,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       "pressing-a-rail-row-keeps-the-drawer",
     ).toEqual(true);
 
+    // Whatever was pressed on a card, the dashboard never approved a wiki change: its Approve is in the Review sheet
+    for (const held of server.held)
+      expect(
+        held.kind === "wiki-change" &&
+          held.answer?.from === "dashboard" &&
+          held.answer.choice === "approve",
+        "a-wiki-change-is-never-approved-from-a-card",
+      ).toEqual(false);
+
     if (!view.present) return;
 
     // The Needs-you column holds every open permission, with its answers on it
@@ -1087,29 +1098,37 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           "review-is-offered-where-there-is-something-to-look-at",
         ).toEqual(reviewOf(server) !== undefined);
 
-        const ids = server.choices.map((choice) => choice.id);
+        const ids = choicesOf(server).map((choice) => choice.id);
+        const offered = server.choices.map((choice) => choice.id);
 
-        const recommended =
+        const recommendedIn = (list: ReadonlyArray<string>) =>
           server.recommendation !== undefined &&
-          ids.includes(server.recommendation)
+          list.includes(server.recommendation)
             ? server.recommendation
             : null;
 
-        // A closed card offers Do it for a recommended choice and no other answer
-        if (!row.open && ids.length > 0)
+        // A wiki change is never approved from a card: no Approve is drawn
+        if (row.kind === "wiki-change")
+          expect(
+            row.radios.includes("approve"),
+            "a-wiki-change-card-draws-no-approve",
+          ).toEqual(false);
+
+        // A closed card offers Do it for a recommended choice (a wiki change's opens the Review) and no other answer
+        if (!row.open && offered.length > 0)
           expect(
             row.doIt,
             "a-closed-card-offers-do-it-for-its-recommendation",
-          ).toEqual(recommended !== null);
+          ).toEqual(recommendedIn(offered) !== null);
 
         if (!row.open)
           expect(row.radios, "a-closed-card-draws-no-radios").toEqual([]);
 
-        // An open card lists the server's choices, marks the recommended one, and starts on it
-        if (row.open && ids.length > 0) {
+        // An open card lists the choices it may answer, marks the recommended one, and starts on it
+        if (row.open && offered.length > 0) {
           expect(row.radios, "an-open-card-lists-every-choice").toEqual(ids);
           expect(row.marked, "the-recommended-choice-is-marked").toEqual(
-            recommended,
+            recommendedIn(ids),
           );
           expect(row.submit, "an-open-card-has-one-answer-button").toEqual(
             true,
@@ -1118,7 +1137,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         }
 
         // An item with no choices and no question is dismissed from its closed card
-        if (!row.open && ids.length === 0 && !asksQuestion(server))
+        if (!row.open && offered.length === 0 && !asksQuestion(server))
           expect(
             row.dismiss,
             "an-item-with-nothing-to-ask-can-be-dismissed",
@@ -1127,7 +1146,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         // A text box only for an item that asks, and only once it is open
         if (row.textField)
           expect(
-            row.open && ids.length === 0 && asksQuestion(server),
+            row.open && offered.length === 0 && asksQuestion(server),
             "a-text-box-only-for-an-open-item-that-asks",
           ).toEqual(true);
       }

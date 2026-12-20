@@ -38,6 +38,7 @@ import { inMilliseconds } from "./leave.ts";
 import {
   asksQuestion,
   chipOf,
+  choicesOf,
   type Entry,
   heldOf,
   type Link,
@@ -45,6 +46,7 @@ import {
   reviewOf,
   permissionGroups,
   scopes,
+  settleOf,
   shortTitle,
   textOfEntry,
   titleOfEntry,
@@ -386,10 +388,19 @@ export class HeldCard extends LitElement {
     if (!this.busy) this.say("answer", answer);
   }
 
+  /** Settles the item with a choice as its card may: answers, or for a wiki-change batch opens the Review sheet instead of approving. */
+  private settle(item: Held, choice: string | undefined) {
+    const settling = settleOf(item, choice);
+
+    if (settling?.kind === "answer") this.answer({ choice: settling.choice });
+
+    if (settling?.kind === "review") this.say("open-link", settling.link);
+  }
+
   /** What the radio list has selected: his pick, else the recommended choice. */
   private selection(item: Held) {
     const has = (id: string | undefined) =>
-      id !== undefined && item.choices.some((choice) => choice.id === id);
+      id !== undefined && choicesOf(item).some((choice) => choice.id === id);
 
     return has(this.picked)
       ? this.picked
@@ -399,9 +410,7 @@ export class HeldCard extends LitElement {
   }
 
   private submit(item: Held) {
-    const choice = this.selection(item);
-
-    if (choice !== undefined) this.answer({ choice });
+    this.settle(item, this.selection(item));
   }
 
   /** A press on the card that isn't on one of its controls opens or closes it. */
@@ -498,7 +507,7 @@ export class HeldCard extends LitElement {
         this.submit(item);
       }}
     >
-      ${item.choices.map(
+      ${choicesOf(item).map(
         (choice) =>
           html`<label class="choice" ?data-selected=${selected === choice.id}>
             <input
@@ -704,6 +713,8 @@ export class HeldCard extends LitElement {
           ? nothing
           : html`<div class="answers">${this.review(item)}</div>`;
 
+      const inReview = settleOf(item, recommended.id)?.kind === "review";
+
       return html`<div
         class=${
           reviewOf(item) === undefined
@@ -713,15 +724,18 @@ export class HeldCard extends LitElement {
         data-recommendation
       >
         <span class="which" data-recommended-label
-          ><b>Recommended:</b> ${recommended.label}</span
+          ><b>Recommended:</b>
+          ${inReview ? "Review it, then approve there" : recommended.label}</span
         >
         ${this.review(item, "review-first")}
         <gw-button
           size="small"
           data-do-it
-          label=${`Do it: ${recommended.label}`}
+          label=${
+            inReview ? "Do it: open the Review" : `Do it: ${recommended.label}`
+          }
           ?loading=${this.busy}
-          @click=${() => this.answer({ choice: recommended.id })}
+          @click=${() => this.settle(item, recommended.id)}
           >Do it</gw-button
         >
       </div>`;

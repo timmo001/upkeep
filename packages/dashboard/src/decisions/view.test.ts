@@ -19,6 +19,7 @@ import {
   categories,
   categoryOf,
   chipOf,
+  choicesOf,
   countsOf,
   defaultSplit,
   Entry,
@@ -28,6 +29,7 @@ import {
   neighbour,
   revealing,
   reviewOf,
+  settleOf,
   shortTitle,
   shownEntries,
   type Split,
@@ -295,6 +297,56 @@ propTest(
     if (link !== undefined)
       expect(link.place).toEqual({ kind: "review", held: made.id });
   }),
+);
+
+propTest(
+  "a wiki-change batch is never settled with Approve from a card, whatever is selected or recommended: Approve is not offered, and Do it or an empty Answer opens the Review sheet; every other kind answers exactly the choices it offers",
+  property(
+    item,
+    gen.constantFrom("approve", "reject", "other"),
+    gen.constantFrom("approve", "reject", "other", undefined),
+    (held, recommendation, picked) => {
+      const made = patched(held, {
+        choices: [
+          { id: "approve", label: "Approve all" },
+          { id: "reject", label: "Reject all" },
+        ],
+        recommendation,
+      });
+
+      const wiki = made.kind === "wiki-change";
+
+      expect(choicesOf(made).some((choice) => choice.id === "approve")).toBe(
+        !wiki,
+      );
+
+      for (const choice of [picked, made.recommendation]) {
+        const settling = settleOf(made, choice);
+
+        if (!wiki) {
+          expect(settling).toEqual(
+            choice === "approve" || choice === "reject"
+              ? { kind: "answer", choice }
+              : undefined,
+          );
+
+          continue;
+        }
+
+        expect(
+          settling?.kind === "answer" && settling.choice === "approve",
+        ).toBe(false);
+
+        if (choice !== "reject") {
+          expect(settling?.kind).toBe("review");
+          expect(settling?.kind === "review" && settling.link.place).toEqual({
+            kind: "review",
+            held: made.id,
+          });
+        }
+      }
+    },
+  ),
 );
 
 propTest(

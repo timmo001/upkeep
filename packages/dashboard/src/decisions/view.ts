@@ -304,6 +304,38 @@ export const reviewOf = (item: Held): Link | undefined =>
     ? { label: "Review", place: { kind: "review", held: item.id } }
     : undefined;
 
+/** The choice that approves a wiki-change batch. */
+const approval = "approve";
+
+/**
+ * The choices a card draws as answers. A wiki-change batch is never approved
+ * from a card: approving all of it can drop notes that replace the same
+ * section, so Approve is given only in the Review sheet, where each note shows.
+ */
+export const choicesOf = (item: Held): Held["choices"] =>
+  item.kind === "wiki-change"
+    ? item.choices.filter((choice) => choice.id !== approval)
+    : item.choices;
+
+/** What settling an item with a choice does from its card: answers it, or for a wiki-change batch (whatever is picked or not) opens the Review sheet for anything but a choice it offers. */
+export type Settling =
+  | { readonly kind: "answer"; readonly choice: string }
+  | { readonly kind: "review"; readonly link: Link };
+
+export const settleOf = (
+  item: Held,
+  choice: string | undefined,
+): Settling | undefined => {
+  const offered =
+    choice !== undefined && choicesOf(item).some((each) => each.id === choice);
+
+  if (offered) return { kind: "answer", choice };
+
+  const link = item.kind === "wiki-change" ? reviewOf(item) : undefined;
+
+  return link === undefined ? undefined : { kind: "review", link };
+};
+
 /** What an item is about, as the Open buttons it offers, in the order they'd most likely be wanted. */
 export const linksOf = (about: Held["about"]): ReadonlyArray<Link> => {
   const repo = about.repo;
