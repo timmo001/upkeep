@@ -1260,10 +1260,14 @@ const extra = (page: Page) =>
           compact: chatRoot?.querySelector("header.bar [data-compact]") != null,
           oneRow: (() => {
             const bar = chatRoot?.querySelector("header.bar");
+
             if (bar == null) return true;
+
             const box = bar.getBoundingClientRect();
+
             return [...bar.children].every((child) => {
               const rect = child.getBoundingClientRect();
+
               return (
                 rect.width === 0 ||
                 Math.abs(
