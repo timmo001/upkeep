@@ -900,6 +900,92 @@ test("end moves a pending reply to the coordinator's current session, and drops 
   expect(result.again).toBeUndefined();
 });
 
+test("end also ends the subagents OpenCode made under the session, deepest first, and never the workers a coordinator started under it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      const root = yield* begin({
+        title: "Root",
+        work: (yield* newWork(upkeep)).id,
+      });
+
+      const worker = yield* begin({ parent: root.id, title: "Started worker" });
+
+      const link = (session: string, parent: string) =>
+        Effect.gen(function* () {
+          yield* fixture.adopt("alpha", session);
+
+          return yield* sessions.link({
+            session: SessionId.make(session),
+            parent: SessionId.make(parent),
+            role: "quick",
+            why: "quick subagent",
+            machine: alpha,
+            runner: "headless",
+            directory: "/work",
+          });
+        });
+
+      const child = yield* link("ses_child", root.id);
+      const grandchild = yield* link("ses_grandchild", child.id);
+      const ofWorker = yield* link("ses_of_worker", worker.id);
+      const sibling = yield* link("ses_sibling", root.id);
+
+      yield* sessions.end({ session: child.id });
+
+      const afterLeaf = {
+        stops: yield* fixture.stops,
+        states: yield* Effect.forEach(
+          [root, worker, child, grandchild, sibling],
+          (each) =>
+            sessions
+              .get({ session: each.id })
+              .pipe(Effect.map((got) => got.state)),
+        ),
+      };
+
+      yield* sessions.end({ session: root.id });
+
+      const after = yield* Effect.forEach(
+        [root, worker, child, grandchild, ofWorker, sibling],
+        (each) =>
+          sessions
+            .get({ session: each.id })
+            .pipe(Effect.map((got) => [each.id, got.state] as const)),
+      );
+
+      return {
+        afterLeaf,
+        stops: yield* fixture.stops,
+        after: Object.fromEntries(after),
+        ids: { root, worker, child, grandchild, ofWorker, sibling },
+      };
+    }),
+  );
+
+  const { root, worker, child, grandchild, ofWorker, sibling } = result.ids;
+
+  // Ending one subagent ends it and its own children, and nothing around it
+  expect(result.afterLeaf.stops).toEqual([grandchild.id, child.id]);
+  expect(result.afterLeaf.states).toEqual([
+    "running",
+    "running",
+    "ended",
+    "ended",
+    "running",
+  ]);
+
+  // Ending the root ends its remaining subagents, deepest first, then itself
+  expect(result.stops).toEqual([grandchild.id, child.id, sibling.id, root.id]);
+  expect(result.after[root.id]).toBe("ended");
+  expect(result.after[sibling.id]).toBe("ended");
+  // A worker started under it is separate work, and so is its own subagent
+  expect(result.after[worker.id]).toBe("running");
+  expect(result.after[ofWorker.id]).toBe("running");
+});
+
 test("transcript, follow and say reach the session's machine, and a repeated say key sends once", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -1184,17 +1184,60 @@ export const layerSql = Layer.effectContext(
       yield* note(`Compacting ${row.title}`, row, "info", false);
     });
 
-    const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
-      const row = yield* requireRow(input.session);
+    /**
+     * The sessions OpenCode made under this one, and under those, deepest
+     * first: its subagents, which the plugin linked. A session `start` made has
+     * a `session_starts` row, and is separate work a coordinator owns, so it
+     * is never one of them, whoever its parent is.
+     */
+    const subagentsOf = Effect.fnUntraced(function* (root: Row) {
+      const found: Array<Row> = [];
+      const seen = new Set([root.id]);
+      let level = [root];
 
+      while (level.length > 0) {
+        const next: Array<Row> = [];
+
+        for (const parent of level) {
+          const children = yield* sql<Row>`SELECT * FROM sessions
+            WHERE parent = ${parent.id} AND state != 'ended'
+              AND NOT EXISTS (SELECT 1 FROM session_starts WHERE session_starts.session = sessions.id)
+            ORDER BY started_at, id`.pipe(Effect.orDie);
+
+          for (const child of children) {
+            if (seen.has(child.id)) continue;
+
+            seen.add(child.id);
+            next.push(child);
+          }
+        }
+
+        found.push(...next);
+        level = next;
+      }
+
+      return found.toReversed();
+    });
+
+    const endOne = Effect.fnUntraced(function* (row: Row, notable: boolean) {
       if (row.state === "ended") return;
 
       yield* viaWorker(row.machine, (worker) =>
-        worker["worker.stopSession"]({ session: input.session }),
+        worker["worker.stopSession"]({ session: decodeSessionId(row.id) }),
       ).pipe(Effect.ignore);
 
       yield* markEnded(row);
-      yield* note(`Ended ${row.role} ${row.title}`, row);
+      yield* note(`Ended ${row.role} ${row.title}`, row, "info", notable);
+    });
+
+    // A session's subagents go with it, deepest first, as archiving it always did
+    const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
+      const row = yield* requireRow(input.session);
+
+      for (const subagent of yield* subagentsOf(row))
+        yield* endOne(subagent, false);
+
+      yield* endOne(row, true);
     });
 
     // Stops the turn through the worker's `interruptSession` and leaves the
