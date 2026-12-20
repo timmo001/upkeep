@@ -98,6 +98,7 @@ import {
   scrub,
 } from "./export.ts";
 import type { Overlay } from "./overlay.ts";
+import { type Placed, noteList, placeNote } from "./notes.ts";
 import {
   entryIsOpen,
   fixIsHeld,
@@ -950,41 +951,87 @@ const wikiEntries = Effect.fn("Import.wikiEntries")(function* (
   );
 });
 
-const pathOfNote = (scope: string) =>
-  scope === "upkeep"
-    ? "coordinators/upkeep"
-    : scope === "attention" || scope === "coordinator"
-      ? "coordinators/general"
-      : Option.isSome(decodeRepo(scope))
-        ? `repos/${scope}`
-        : "coordinators/general";
-
+/**
+ * Standing notes go to their coordinator's page under `## Standing notes`, one
+ * `###` entry per repository (`Coordination` for the rest), so a proposal is a
+ * whole entry: every current note of that scope as a list, oldest first. One
+ * proposal per entry because a later one would replace an earlier one.
+ */
 const notes = Effect.fn("Import.notes")(function* (ctx: Ctx, tally: Tally) {
-  yield* scan(ctx, tally, "notes", NoteRow, (row) =>
-    Effect.gen(function* () {
-      if (!noteIsCurrent(row, ctx.now))
-        return dropped("a note that has ended, or was marked stale");
+  const { rows, bad } = yield* collect(ctx, "notes", NoteRow);
 
-      const coordinator = yield* ctx.coordinatorOf(
-        Option.isSome(decodeRepo(row.scope)) ? row.scope : undefined,
-      );
+  const entries = new Map<
+    string,
+    {
+      readonly placed: Placed;
+      readonly scopes: Set<string>;
+      readonly notes: Array<{
+        readonly id: string;
+        readonly text: string;
+        readonly at: number;
+      }>;
+    }
+  >();
 
-      yield* ctx.svc.wiki.propose({
-        key: `import/notes/${row.id}`,
-        path: WikiPath.make(pathOfNote(row.scope)),
-        kind: "decision",
-        heading: "Standing notes",
-        text: scrub(row.text, ctx.secrets),
-        why: `A standing note from the old Upkeep (scope ${row.scope}), held for review`,
-        by: { coordinator },
-        at: instant(row.created_at),
-      });
+  for (const { row } of rows) {
+    if (!noteIsCurrent(row, ctx.now)) continue;
 
-      return imported(
-        "a standing note still in force, held as a wiki proposal",
-      );
-    }),
-  );
+    const repo = Option.getOrUndefined(decodeRepo(row.scope));
+
+    const placed = placeNote(
+      row.scope,
+      repo,
+      repo === undefined ? "" : yield* ctx.coordinatorOf(repo),
+    );
+
+    const key = `import/notes/${repo ?? (row.scope === "upkeep" ? "upkeep" : "coordinator")}`;
+
+    const entry = entries.get(key) ?? {
+      placed,
+      scopes: new Set<string>(),
+      notes: [],
+    };
+
+    entry.scopes.add(row.scope);
+    entry.notes.push({
+      id: row.id,
+      text: scrub(row.text, ctx.secrets),
+      at: row.created_at,
+    });
+    entries.set(key, entry);
+  }
+
+  for (const [key, entry] of entries) {
+    const ordered = entry.notes.toSorted(
+      (a, b) => a.at - b.at || a.id.localeCompare(b.id),
+    );
+
+    yield* ctx.svc.wiki.propose({
+      key,
+      path: WikiPath.make(`coordinators/${entry.placed.coordinator}`),
+      kind: "decision",
+      heading: entry.placed.heading,
+      text: noteList(ordered.map((note) => note.text)),
+      why: `The old Upkeep's standing notes (scope ${[...entry.scopes].join(", ")}), held for review`,
+      by: { coordinator: CoordinatorId.make(entry.placed.coordinator) },
+      at: instant(ordered[0]?.at ?? ctx.now),
+    });
+  }
+
+  for (const { row, raw } of rows)
+    yield* settle(
+      ctx,
+      tally,
+      "notes",
+      raw,
+      noteIsCurrent(row, ctx.now)
+        ? imported(
+            "a standing note still in force, held in its repository's entry on its coordinator's page",
+          )
+        : dropped("a note that has ended, or was marked stale"),
+    );
+
+  yield* settleBad(ctx, tally, "notes", bad);
 });
 
 const sessionTables = Effect.fn("Import.sessions")(function* (

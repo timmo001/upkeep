@@ -834,11 +834,14 @@ const problemsOf = (legacyPath: string) =>
       n("SELECT count(*) AS n FROM wiki_entries WHERE state != 'filed'"),
     );
 
+    const noteKey =
+      "CASE WHEN scope LIKE '%/%' THEN scope WHEN scope = 'upkeep' THEN 'upkeep' ELSE 'coordinator' END";
+
     expect_(
-      "standing notes proposed",
+      "standing note entries proposed, one per repository or Coordination",
       yield* count(sql, "wiki_proposals", "key LIKE 'import/notes/%'"),
       n(
-        `SELECT count(*) AS n FROM notes WHERE stale_at IS NULL AND (expires_at IS NULL OR expires_at > ${start})`,
+        `SELECT count(DISTINCT ${noteKey}) AS n FROM notes WHERE stale_at IS NULL AND (expires_at IS NULL OR expires_at > ${start})`,
       ),
     );
 
@@ -963,9 +966,9 @@ const problemsOf = (legacyPath: string) =>
       logAt.set(`import/shepherd_sessions/${each.pr}`, each.at);
 
     const proposalAt = new Map(
-      rows<{ id: string; created_at: number }>(
-        "SELECT id, created_at FROM notes",
-      ).map((note) => [`import/notes/${note.id}`, note.created_at]),
+      rows<{ key: string; at: number }>(
+        `SELECT 'import/notes/' || ${noteKey} AS key, min(created_at) AS at FROM notes WHERE stale_at IS NULL AND (expires_at IS NULL OR expires_at > ${start}) GROUP BY ${noteKey}`,
+      ).map((entry) => [entry.key, entry.at]),
     );
 
     const eventAt = new Map(
