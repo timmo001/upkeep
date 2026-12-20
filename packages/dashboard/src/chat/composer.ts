@@ -87,7 +87,6 @@ export class Composer extends LitElement {
     until: {},
     announce: {},
     text: { state: true },
-    focused: { state: true },
   };
 
   static override readonly styles = css`
@@ -215,37 +214,6 @@ export class Composer extends LitElement {
       color: var(--gw-color-text-disabled, GrayText);
     }
 
-    /* On the card's bottom edge while the box has the focus, so it adds no height */
-    .hint {
-      position: absolute;
-      inset-inline-start: var(--gw-space-3, 0.75rem);
-      inset-block-end: calc(-1 * var(--gw-border-width, 1px));
-      translate: 0 50%;
-      box-sizing: border-box;
-      max-inline-size: calc(100% - 5rem);
-      padding-inline: var(--gw-space-1, 0.25rem);
-      overflow: hidden;
-      background: var(--gw-color-surface-raised, Canvas);
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-      line-height: 1.2;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      pointer-events: none;
-      opacity: 0;
-      transition: opacity var(--gw-motion-fast, 150ms)
-        var(--gw-motion-easing, ease);
-    }
-
-    .hint[data-shown] {
-      opacity: 1;
-    }
-
-    kbd {
-      font: inherit;
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
-
     .sr {
       position: absolute;
       inline-size: 1px;
@@ -253,12 +221,6 @@ export class Composer extends LitElement {
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
-    }
-
-    @media (hover: none) and (pointer: coarse) {
-      .hint {
-        display: none;
-      }
     }
 
     @media (max-height: 30rem) {
@@ -299,7 +261,6 @@ export class Composer extends LitElement {
   /** What the outbox says for assistive technology: sent, sending, failed. */
   declare announce: string;
   declare private text: string;
-  declare private focused: boolean;
 
   private loaded: string | undefined;
   private history: ReadonlyArray<string> = [];
@@ -322,7 +283,6 @@ export class Composer extends LitElement {
     this.until = undefined;
     this.announce = "";
     this.text = "";
-    this.focused = false;
   }
 
   /** Moves the keyboard to the box. */
@@ -345,7 +305,7 @@ export class Composer extends LitElement {
 
   private readonly onHide = () => this.keep();
 
-  // The hint, enterkeyhint and title follow a keyboard being attached or removed
+  // The shortcut text, enterkeyhint and title follow a keyboard being attached or removed
   private readonly onPointer = () => this.requestUpdate();
 
   private pointer: MediaQueryList | undefined;
@@ -618,8 +578,8 @@ export class Composer extends LitElement {
     const who = this.name === "" ? "the coordinator" : this.name;
 
     const shortcut = touch
-      ? "Ctrl+Enter sends"
-      : "Enter sends, Shift+Enter adds a new line";
+      ? "Ctrl+Enter to send · Enter for a new line"
+      : "Enter to send · Shift+Enter for a new line";
 
     const title = this.starts
       ? `Start ${who} with this message`
@@ -642,14 +602,9 @@ export class Composer extends LitElement {
         .value=${live(this.text)}
         @input=${this.onInput}
         @keydown=${this.onKey}
-        @focus=${() => (this.focused = true)}
-        @blur=${() => (this.focused = false)}
         ${ref(this.box)}
       ></textarea>
       <div class="bar">
-        <span class="hint" ?data-shown=${this.focused} aria-hidden="true">
-          <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line
-        </span>
         <gw-button
           type="submit"
           data-send
@@ -658,7 +613,7 @@ export class Composer extends LitElement {
           icon=${phArrowUp}
           labels="hide"
           label=${title}
-          title=${`${title} (${touch ? "Ctrl+Enter" : "Enter"})`}
+          title=${`${title} (${shortcut})`}
           ?disabled=${empty || this.blocked !== undefined}
           >${this.starts ? "Start" : "Send"}</gw-button
         >
