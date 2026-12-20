@@ -63,8 +63,14 @@ const page = () => {
   return { state, visibility };
 };
 
-/** The fetches and the promises behind them, which no clock drives, have run. */
-const settle = Effect.promise(() => Bun.sleep(5));
+/**
+ * Waits in real time, at least 5 ms and at most a second, until `done` holds:
+ * the fetches and the promises behind them, which no clock drives, have run.
+ */
+const settle = (done: () => boolean = () => true) =>
+  Effect.promise(() => Bun.sleep(5)).pipe(
+    Effect.repeat({ until: done, times: 200 }),
+  );
 
 test("a hidden page asks nothing, a page shown again asks once at once, then every 20 seconds while it shows, and nothing once it has told the page", async () => {
   let running = own;
@@ -89,37 +95,37 @@ test("a hidden page asks nothing, a page shown again asks once at once, then eve
         // Hidden: a minute passes and nothing is asked, not even when the socket's failing asks
         yield* TestClock.adjust("60 seconds");
         yield* watch.check;
-        yield* settle;
+        yield* settle();
         yield* note;
 
         // Shown: one question at once
         state.hidden = false;
         state.shown?.();
-        yield* settle;
+        yield* settle(() => asked.count >= 1);
         yield* note;
 
         // Still showing: the poll asks again after 20 seconds
         yield* TestClock.adjust("20 seconds");
-        yield* settle;
+        yield* settle(() => asked.count >= 2);
         yield* note;
 
         // Hidden again: the poll's next turns ask nothing
         state.hidden = true;
         yield* TestClock.adjust("60 seconds");
-        yield* settle;
+        yield* settle();
         yield* note;
 
         // The server moves on, and the page is shown: it asks, and tells the page
         running = "0.88.0.r201.gdef5678";
         state.hidden = false;
         state.shown?.();
-        yield* settle;
+        yield* settle(watch.changed);
         yield* note;
 
         // Told: neither the poll nor showing the page asks again
         yield* TestClock.adjust("60 seconds");
         state.shown?.();
-        yield* settle;
+        yield* settle();
         yield* note;
 
         return counts;
