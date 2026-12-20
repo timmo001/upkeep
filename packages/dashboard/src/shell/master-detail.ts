@@ -535,6 +535,34 @@ export const masterDetailStyles = css`
 
   .bar {
     flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gw-space-2);
+    align-items: center;
+    padding: var(--gw-space-2) var(--gw-space-3);
+  }
+
+  .bar > gw-input {
+    flex: 1 1 100%;
+    min-inline-size: 0;
+  }
+
+  .bar > gw-select {
+    flex: 1 1 7rem;
+    min-inline-size: 0;
+  }
+
+  .bar > .chips,
+  .bar > .tally {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    gap: var(--gw-space-2);
+    align-items: center;
+  }
+
+  .bar > .tally {
+    justify-content: space-between;
   }
 
   .detail {
@@ -646,6 +674,12 @@ export const masterDetailStyles = css`
     cursor: pointer;
     background: none;
     border: 0;
+  }
+
+  .open > gw-chip,
+  .open > .quiet {
+    flex: none;
+    white-space: nowrap;
   }
 
   .open:focus-visible {

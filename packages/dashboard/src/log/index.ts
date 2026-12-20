@@ -25,7 +25,6 @@ import * as Log from "@upkeep/api/log/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
@@ -142,18 +141,26 @@ export class LogPanel extends LitElement {
       }
 
       .item {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr);
         grid-template-areas:
-          "title coordinator"
-          "meta meta";
+          "title"
+          "meta";
         border-block-end: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
       }
 
-      @container (width >= 34rem) {
+      .item .coordinator {
+        display: none;
+      }
+
+      @container (width >= 28rem) {
         .item {
           grid-template-columns: minmax(10rem, 1fr) minmax(4rem, 7rem);
           grid-template-areas: "title coordinator";
+        }
+
+        .item .coordinator {
+          display: block;
         }
       }
 
@@ -170,7 +177,7 @@ export class LogPanel extends LitElement {
         padding-block-end: var(--gw-space-1);
       }
 
-      @container (width >= 34rem) {
+      @container (width >= 28rem) {
         .item .meta {
           display: none;
         }
@@ -725,11 +732,15 @@ export class LogPanel extends LitElement {
           <span class="title" data-text>${entry.text}</span>
         </button>
         <span class="quiet coordinator">${entry.coordinator ?? ""}</span>
-        <span class="quiet meta"
-          >${[entry.coordinator, entry.run, entry.automation]
-            .filter((part) => part !== undefined)
-            .join(" · ")}</span
-        >
+        ${[entry.coordinator, entry.run, entry.automation].some(
+          (part) => part !== undefined,
+        )
+          ? html`<span class="quiet meta"
+              >${[entry.coordinator, entry.run, entry.automation]
+                .filter((part) => part !== undefined)
+                .join(" · ")}</span
+            >`
+          : nothing}
       </div>
     </div>`;
   }
@@ -881,9 +892,8 @@ export class LogPanel extends LitElement {
   }
 
   private bar(kinds: ReadonlyArray<string>) {
-    return html`<gw-control-bar class="bar" label="Log filters">
+    return html`<div class="bar" role="group" aria-label="Log filters">
       <gw-input
-        slot="start"
         type="search"
         size="small"
         label="Search"
@@ -927,6 +937,7 @@ export class LogPanel extends LitElement {
       <gw-select
         size="small"
         label="Level"
+        label-hidden
         data-filter="level"
         .value=${this.level ?? everything}
         .options=${[
@@ -940,6 +951,7 @@ export class LogPanel extends LitElement {
       <gw-select
         size="small"
         label="Kind"
+        label-hidden
         data-filter="kind"
         .value=${this.kind ?? everything}
         .options=${[
@@ -950,7 +962,7 @@ export class LogPanel extends LitElement {
           this.kind = kinds.find((kind) => kind === valueOf(event));
         }}
       ></gw-select>
-    </gw-control-bar>`;
+    </div>`;
   }
 
   override render() {

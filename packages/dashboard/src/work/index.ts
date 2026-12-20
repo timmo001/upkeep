@@ -59,7 +59,6 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -879,9 +878,8 @@ export class WorkSheet extends Sheet {
     const { filters } = this;
     const { counts } = view;
 
-    return html`<gw-control-bar class="bar" label="Work filters" data-bar>
+    return html`<div class="bar" role="group" aria-label="Work filters" data-bar>
       <gw-input
-        slot="start"
         type="search"
         size="small"
         label="Search"
@@ -894,6 +892,7 @@ export class WorkSheet extends Sheet {
       <gw-select
         size="small"
         label="Coordinator"
+        label-hidden
         data-filter="coordinator"
         .value=${filters.coordinator ?? everything}
         .options=${options([
@@ -910,22 +909,10 @@ export class WorkSheet extends Sheet {
             )?.id,
           })}
       ></gw-select>
-      ${states.map(
-        (state) =>
-          html`<gw-button
-            size="small"
-            appearance="outlined"
-            variant="neutral"
-            toggle
-            data-filter-state=${state}
-            ?pressed=${filters.states.includes(state)}
-            @click=${() => this.filter({ states: this.toggled(state) })}
-            >${stateLabel[state]} ${counts.states[state]}</gw-button
-          >`,
-      )}
       <gw-select
         size="small"
         label="Kind"
+        label-hidden
         data-filter="kind"
         .value=${filters.kind ?? everything}
         .options=${options([
@@ -943,6 +930,7 @@ export class WorkSheet extends Sheet {
       <gw-select
         size="small"
         label="Repo"
+        label-hidden
         data-filter="repo"
         .value=${filters.repo ?? everything}
         .options=${options([
@@ -954,21 +942,37 @@ export class WorkSheet extends Sheet {
             repo: view.repos.find((found) => found === valueOf(event)),
           })}
       ></gw-select>
-      <gw-chip slot="end" size="small" data-count
-        >${view.shown} of ${view.total}</gw-chip
-      >
-      <gw-button
-        slot="end"
-        size="small"
-        data-new
-        @click=${() => {
-          this.createError = undefined;
-          this.creating =
-            this.creating === undefined ? emptyCreating : undefined;
-        }}
-        >New work</gw-button
-      >
-    </gw-control-bar>`;
+      <div class="chips">
+        ${states.map(
+          (state) =>
+            html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              toggle
+              data-filter-state=${state}
+              ?pressed=${filters.states.includes(state)}
+              @click=${() => this.filter({ states: this.toggled(state) })}
+              >${stateLabel[state]} ${counts.states[state]}</gw-button
+            >`,
+        )}
+      </div>
+      <div class="tally">
+        <gw-chip size="small" data-count
+          >${view.shown} of ${view.total}</gw-chip
+        >
+        <gw-button
+          size="small"
+          data-new
+          @click=${() => {
+            this.createError = undefined;
+            this.creating =
+              this.creating === undefined ? emptyCreating : undefined;
+          }}
+          >New work</gw-button
+        >
+      </div>
+    </div>`;
   }
 
   private newWork() {

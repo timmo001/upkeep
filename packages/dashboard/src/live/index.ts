@@ -31,7 +31,6 @@ import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -601,9 +600,8 @@ export class LivePanel extends LitElement {
   }
 
   private bar(counts: ReadonlyMap<string, number>) {
-    return html`<gw-control-bar class="bar" label="Runs and checks filters">
+    return html`<div class="bar" role="group" aria-label="Runs and checks filters">
       <gw-input
-        slot="start"
         type="search"
         size="small"
         label="Search"
@@ -648,7 +646,7 @@ export class LivePanel extends LitElement {
             >${kind} ${counts.get(kind) ?? 0}</gw-button
           >`,
       )}
-    </gw-control-bar>`;
+    </div>`;
   }
 
   private chain(explained: Explained, now: number) {

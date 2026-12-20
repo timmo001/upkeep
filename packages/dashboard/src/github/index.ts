@@ -23,7 +23,6 @@ import * as Held from "@upkeep/api/held/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
@@ -505,9 +504,8 @@ export class GitHubPanel extends LitElement {
   }
 
   private bar(view: ReturnType<typeof this.view>) {
-    return html`<gw-control-bar class="bar" label="GitHub filters">
+    return html`<div class="bar" role="group" aria-label="GitHub filters">
       <gw-input
-        slot="start"
         type="search"
         size="small"
         label="Search"
@@ -534,6 +532,7 @@ export class GitHubPanel extends LitElement {
       <gw-select
         size="small"
         label="Kind"
+        label-hidden
         data-filter="kind"
         .value=${this.kind ?? everything}
         .options=${[
@@ -547,6 +546,7 @@ export class GitHubPanel extends LitElement {
       <gw-select
         size="small"
         label="Repo"
+        label-hidden
         data-filter="repo"
         .value=${this.repo ?? everything}
         .options=${[
@@ -558,7 +558,6 @@ export class GitHubPanel extends LitElement {
         }}
       ></gw-select>
       <gw-button
-        slot="end"
         appearance="outlined"
         variant="neutral"
         size="small"
@@ -567,7 +566,7 @@ export class GitHubPanel extends LitElement {
         @click=${() => this.refresh()}
         >Refresh</gw-button
       >
-    </gw-control-bar>`;
+    </div>`;
   }
 
   private checksView() {
