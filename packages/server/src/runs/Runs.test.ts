@@ -19,7 +19,13 @@ import {
   Sha,
 } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
-import { parkSubject, pushNowSubject } from "@upkeep/api/runs/heal";
+import {
+  parkReason,
+  parkSubject,
+  pushNowSubject,
+  signatureOf,
+  signatureSubject,
+} from "@upkeep/api/runs/heal";
 import { Fired, type Finished } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
 import {
@@ -485,23 +491,52 @@ const answerHeldPark = (choice: string) =>
       const runs = yield* Service;
       const held = yield* Held.Service;
       const repo = RepoSlug.make(packages);
+      const other = RepoSlug.make("timmo001/other");
+      const unrelated = RepoSlug.make("timmo001/unrelated");
+
+      const text = (tool: string) =>
+        `deps: spawn ${tool} ENOENT\nat /home/me/x.ts:12:3`;
 
       // Lets the listener on held changes start before anything is held
       yield* TestClock.adjust(minutes(1));
 
-      yield* runs.park({ repo, automation: noop, reason: "missing-token" });
+      yield* runs.park({
+        repo,
+        automation: noop,
+        reason: parkReason("missing-tool", text("pnpm")),
+      });
+
+      yield* runs.park({
+        repo: other,
+        automation: noop,
+        reason: parkReason("missing-tool", text("pnpm")),
+      });
+
+      yield* runs.park({
+        repo: unrelated,
+        automation: noop,
+        reason: parkReason("missing-tool", text("cargo")),
+      });
 
       const item = yield* held.hold({
         key: "park-held",
         kind: "failure",
         coordinator: CoordinatorId.make("upkeep"),
-        title: "Noop can't run on timmo001/packages",
-        summary: "It needs a token.",
+        title: "2 automations can't run: they need a tool",
+        summary: "It needs a tool.",
         choices: [
           { id: "unpark-retry", label: "Retry now" },
           { id: "keep-parked", label: "Keep it parked" },
         ],
-        about: { repo, subject: parkSubject(noop) },
+        about: {
+          subject: parkSubject(
+            signatureSubject({
+              coordinator: "upkeep",
+              cause: "missing-tool",
+              signature: signatureOf(text("pnpm")),
+            }),
+          ),
+        },
       });
 
       yield* held.answer({ held: item.id, choice, from: "cli" });
@@ -511,11 +546,12 @@ const answerHeldPark = (choice: string) =>
     }),
   );
 
-test("Retry now on a held park lifts it, and Keep it parked leaves it", async () => {
-  expect(await answerHeldPark("unpark-retry")).toEqual([]);
-  expect(await answerHeldPark("keep-parked")).toEqual([
-    RepoSlug.make(packages),
+test("Retry now on a held park lifts every park for the same error, and Keep it parked leaves them", async () => {
+  expect(await answerHeldPark("unpark-retry")).toEqual([
+    RepoSlug.make("timmo001/unrelated"),
   ]);
+
+  expect(await answerHeldPark("keep-parked")).toHaveLength(3);
 });
 
 const answerTrial = (choice: string) =>

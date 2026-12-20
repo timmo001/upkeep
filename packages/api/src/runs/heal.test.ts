@@ -13,8 +13,16 @@ import { Schema } from "effect";
 import {
   type Cause,
   classify,
+  cover,
+  type Covered,
+  coveredLines,
+  coveredTitle,
   decide,
   firingKey,
+  parkedCause,
+  parkReason,
+  parkSubject,
+  parkSubjectCause,
   type Plan,
   replayable,
   signatureOf,
@@ -175,44 +183,106 @@ test("a subject names the automation, repository and cause", () => {
 });
 
 const stages = gen.constantFrom("extensions", "packages", "system", "clean");
+const steps = gen.constantFrom("machine-stages", "deps", "ci", "releases");
 
 const errors = gen.constantFrom(
   "Unrecognized flag: --json in command dot up",
   "ENOENT: no such file or directory",
+  "TypeError: undefined is not a function",
+  "sh: line 1: pnpm: command not found",
   "Timed out after the time-box",
 );
 
+/** The step summaries a held failure's four cards came from, and look-alikes of other causes. */
+const triage = {
+  flag: ["gh", "packages", "system", "clean"].map(
+    (stage) =>
+      `machine-stages: dot up ${stage} gave no result: exited with 2: Unrecognized flag: --json in command dot up`,
+  ),
+  bare: ["gh", "packages", "system", "clean"].map(
+    (stage) =>
+      `dot up ${stage} gave no result: exited with 2: Unrecognized flag: --json in command dot up`,
+  ),
+  typeError: "ci: step exited with code 1\nTypeError: x is not a function",
+  refused: "ci: step exited with code 2\nECONNREFUSED 127.0.0.1:4000",
+};
+
+test("the four dot up failures held as four cards have one signature, however they're wrapped", () => {
+  const signatures = new Set([...triage.flag, ...triage.bare].map(signatureOf));
+
+  expect([...signatures]).toEqual([
+    "unrecognized flag: --json in command dot up",
+  ]);
+});
+
+test("a step's own exit wrapper isn't the signature: the error line after it is", () => {
+  expect(signatureOf(triage.typeError)).toBe("typeerror: x is not a function");
+
+  expect(signatureOf(triage.refused)).toBe("econnrefused #.#.#.#:#");
+  expect(signatureOf(triage.typeError)).not.toBe(signatureOf(triage.refused));
+});
+
+test("an earlier step's summary doesn't hide the error of the step that failed", () => {
+  expect(
+    signatureOf(
+      "check: found 3 repositories; machine-stages: dot up gh gave no result: exited with 127: sh: line 1: dot: command not found",
+    ),
+  ).toBe("sh: line #: dot: command not found");
+});
+
 propTest(
-  "the same error from different automations, runs, times and paths has one signature",
+  "the same error from different steps, automations, runs, times, paths and exit codes has one signature",
   property(
     errors,
+    steps,
+    steps,
     stages,
     stages,
     gen.int({ min: 0, max: 255 }),
     gen.int({ min: 0, max: 255 }),
     gen.int({ min: 1, max: 28 }),
-    (error, one, other, codeOne, codeOther, day) => {
-      const text = (stage: string, code: number, at: string) =>
-        `dot up ${stage} gave no result: exited with ${code}: ${error}\n${at}`;
+    (error, stepOne, stepOther, one, other, codeOne, codeOther, day) => {
+      const text = (
+        step: string,
+        stage: string,
+        code: number,
+        at: string,
+        path: string,
+      ) =>
+        `${step}: dot up ${stage} gave no result: exited with ${code}: ${error}\n${at} ${path}`;
 
       expect(
         signatureOf(
           text(
+            stepOne,
             one,
             codeOne,
             `2026-12-${String(day).padStart(2, "0")}T01:02:03Z`,
+            "/home/aidan/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
           ),
         ),
-      ).toBe(signatureOf(text(other, codeOther, "2026-11-02T11:12:13.456Z")));
+      ).toBe(
+        signatureOf(
+          text(
+            stepOther,
+            other,
+            codeOther,
+            "2026-11-02T11:12:13.456Z",
+            "/tmp/opencode/a/b.log",
+          ),
+        ),
+      );
     },
   ),
 );
 
 propTest(
-  "different errors have different signatures",
-  property(errors, errors, (one, other) => {
+  "different errors have different signatures, wherever the error line sits",
+  property(errors, errors, gen.bool(), (one, other, wrapped) => {
     const text = (error: string) =>
-      `dot up gh gave no result: exited with 2: ${error}`;
+      wrapped
+        ? `ci: step exited with code 2\n${error}`
+        : `dot up gh gave no result: exited with 2: ${error}`;
 
     expect(signatureOf(text(one)) === signatureOf(text(other))).toBe(
       one === other,
@@ -220,30 +290,112 @@ propTest(
   }),
 );
 
-test("a signature drops ids, paths and numbers and the leading step name", () => {
-  expect(
-    signatureOf(
-      "dot up gh gave no result: exited with 2: Unrecognized flag: --json in command dot up",
-    ),
-  ).toBe("exited with #: unrecognized flag: --json in command dot up");
-
+test("a signature drops ids, paths, hashes and numbers and the step's wrapper", () => {
   expect(
     signatureOf(
       "releases: Couldn't read /home/aidan/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
     ),
-  ).toBe("releases: couldn't read <path>");
+  ).toBe("couldn't read <path>");
+
+  expect(signatureOf("deps: bumped to 3f2a9c1de at 14:02")).toBe(
+    "bumped to <hex> at #:#",
+  );
 
   expect(signatureOf("Timed out after 30 minutes\nmore")).toBe(
     "timed out after # minutes",
   );
 
+  expect(signatureOf("ci: step exited with code 1")).toBe(
+    "step exited with code #",
+  );
+
   expect(signatureOf("")).toBe("");
 });
 
-test("one coordinator's same error is one subject, whichever automation failed", () => {
-  const signature = signatureOf("dot up gh gave no result: exited with 2: x");
+test("one coordinator's same error is one subject, whichever automation or repository failed", () => {
+  const signature = signatureOf(
+    "machine-stages: dot up gh gave no result: exited with 2: x",
+  );
 
   expect(
     signatureSubject({ coordinator: "machines", cause: "other", signature }),
-  ).toBe("machines:other:exited with #: x");
+  ).toBe("machines:other:x");
+});
+
+const summaries = gen.string({ maxLength: 400 });
+
+propTest(
+  "a decision's subject and the parks it covers name the same cause, so Retry now finds each park",
+  property(
+    causes,
+    summaries,
+    gen.constantFrom("machines", "upkeep"),
+    (cause, summary, coordinator) => {
+      const subject = parkSubject(
+        signatureSubject({
+          coordinator,
+          cause,
+          signature: signatureOf(summary),
+        }),
+      );
+
+      expect(parkSubjectCause(subject)).toBe(
+        parkedCause(parkReason(cause, summary)),
+      );
+    },
+  ),
+);
+
+test("only a park subject names a cause to lift", () => {
+  expect(parkSubjectCause("push-now:skills-sync")).toBeUndefined();
+  expect(parkSubjectCause(undefined)).toBeUndefined();
+});
+
+propTest(
+  "a decision covers each automation and repository once, as its latest run",
+  property(
+    gen.array(
+      gen.tuple(
+        gen.constantFrom("a", "b", "c"),
+        gen.constantFrom("o/x", "o/y", "none"),
+      ),
+      { minLength: 1, maxLength: 12 },
+    ),
+    (failures) => {
+      const covered = failures.reduce<ReadonlyArray<Covered>>(
+        (all, [automation, repo], index) => {
+          const base = { run: `run_${index}`, automation, title: automation };
+
+          return cover(all, repo === "none" ? base : { ...base, repo });
+        },
+        [],
+      );
+
+      const keys = covered.map((each) => `${each.automation}@${each.repo}`);
+
+      expect(new Set(keys).size).toBe(keys.length);
+      expect(covered.at(-1)?.run).toBe(`run_${failures.length - 1}`);
+      expect(coveredLines(covered)).toHaveLength(covered.length);
+    },
+  ),
+);
+
+test("a decision over several automations says how many, and one over a single run names it", () => {
+  const one: Covered = {
+    run: "run_1",
+    automation: "a",
+    title: "Gh",
+    repo: "o/x",
+  };
+
+  expect(coveredTitle("missing-tool", [one])).toBe(
+    "Gh can't run on o/x: it needs a tool",
+  );
+
+  expect(
+    coveredTitle("missing-tool", [
+      one,
+      { ...one, automation: "b", repo: "o/y" },
+    ]),
+  ).toBe("2 automations can't run: they need a tool");
 });

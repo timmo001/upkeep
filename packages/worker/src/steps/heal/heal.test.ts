@@ -63,9 +63,12 @@ const noToken =
 interface Round {
   readonly payload: ReturnType<typeof failure>;
   readonly hold?: boolean;
+  readonly repo?: RepoSlug;
+  /** The investigator holds a failure for what it was sent. */
+  readonly investigates?: boolean;
 }
 
-/** Runs the step once for each failure in turn, in one heal run each, and says what each did and what's left. */
+/** Runs the step once for each failure in turn, in one heal run each, and says what each did and what's left. The investigator is played by holding a failure for each finding sent to it. */
 const heals = async (rounds: ReadonlyArray<Round>) => {
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
@@ -120,7 +123,7 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
         automation: claimed.automation,
         coordinator: claimed.coordinator,
         machine: current.machine,
-        bindings: { repo, payload: round.payload },
+        bindings: { repo: round.repo ?? repo, payload: round.payload },
         hold,
       };
 
@@ -129,6 +132,16 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
           Effect.gen(function* () {
             const found = yield* step.check(input, context);
             const acted = yield* step.act(found, input, context);
+
+            if (round.investigates === true && acted.findings.length > 0)
+              yield* (yield* Held).hold({
+                kind: "failure",
+                coordinator: claimed.coordinator,
+                title: "Investigated",
+                summary: "What the investigator found.",
+                choices: [],
+                about: { run: claimed.id },
+              });
 
             return {
               found: found.map((each) => String(each.kind)),
@@ -187,24 +200,111 @@ test("a missing token parks the repository and holds one failure for it, however
   expect(new Set(after.parks)).toEqual(new Set([repo]));
   expect(after.failures).toHaveLength(1);
   expect(after.failures[0]?.title).toContain("it needs a token");
-  expect(after.failures[0]?.about.repo).toBe(repo);
+  expect(after.failures[0]?.choices.map((each) => each.id)).toContain(
+    "unpark-retry",
+  );
   expect(after.queued).toEqual([]);
 });
 
-test("the same error from four automations of one coordinator holds one failure, the other three attach to it", async () => {
+const stages = ["gh", "packages", "system", "clean"];
+
+const missingTool = (stage: string, tool = "dot") =>
+  `machine-stages: dot up ${stage} gave no result: exited with 127: sh: line 1: ${tool}: command not found`;
+
+test("the same missing tool from four automations and two repositories is one decision that covers every run and parks each", async () => {
+  const other = RepoSlug.make("timmo001/other");
+
   const { results, after } = await heals(
-    ["gh", "packages", "system", "clean"].map((stage, index) => ({
+    stages.map((stage, index) => ({
       payload: failure(
-        `dot up ${stage} gave no result: exited with 127: sh: line 1: dot: command not found`,
+        missingTool(stage),
         schedule,
         `run_failed_${index}`,
         `machine-xps-${stage}`,
       ),
+      repo: index % 2 === 0 ? repo : other,
     })),
   );
 
-  expect(results.map((each) => each.held)).toEqual([1, 0, 0, 0]);
+  expect(results.map((each) => each.found)).toEqual(stages.map(() => ["park"]));
+
   expect(after.failures).toHaveLength(1);
+  expect(after.failures[0]?.title).toBe(
+    "4 automations can't run: they need a tool",
+  );
+
+  for (let index = 0; index < stages.length; index++)
+    expect(after.failures[0]?.summary).toContain(`run_failed_${index}`);
+
+  expect(after.failures[0]?.summary).toContain(repo);
+  expect(after.failures[0]?.summary).toContain(other);
+  expect(new Set(after.parks)).toEqual(new Set([repo, other]));
+});
+
+test("the same error from four automations is one investigator decision that lists the other runs", async () => {
+  const flag = (stage: string) =>
+    `machine-stages: dot up ${stage} gave no result: exited with 2: Unrecognized flag: --json in command dot up`;
+
+  const { results, after } = await heals(
+    stages.map((stage, index) => ({
+      payload: failure(
+        flag(stage),
+        schedule,
+        `run_failed_${index}`,
+        `machine-xps-${stage}`,
+      ),
+      investigates: true,
+    })),
+  );
+
+  expect(results.map((each) => each.found)).toEqual(
+    stages.map((_, index) => [index === 0 ? "investigate" : "attach"]),
+  );
+
+  expect(results.map((each) => each.passed)).toEqual([1, 0, 0, 0]);
+  expect(after.failures).toHaveLength(1);
+
+  for (const index of [1, 2, 3])
+    expect(after.failures[0]?.summary).toContain(`run_failed_${index}`);
+});
+
+test("look-alike failures with different causes are two decisions", async () => {
+  const { after } = await heals([
+    { payload: failure(missingTool("gh"), schedule, "run_failed_1", "m-gh") },
+    {
+      payload: failure(
+        missingTool("packages"),
+        schedule,
+        "run_failed_2",
+        "m-packages",
+      ),
+    },
+    {
+      payload: failure(
+        missingTool("system", "cargo"),
+        schedule,
+        "run_failed_3",
+        "m-system",
+      ),
+    },
+    {
+      payload: failure(
+        missingTool("clean", "cargo"),
+        schedule,
+        "run_failed_4",
+        "m-clean",
+      ),
+    },
+  ]);
+
+  expect(after.failures.map((each) => each.title).toSorted()).toEqual([
+    "2 automations can't run: they need a tool",
+    "2 automations can't run: they need a tool",
+  ]);
+
+  expect(new Set(after.failures.map((each) => each.about.subject)).size).toBe(
+    2,
+  );
 });
 
 test("a failure the rules can't settle goes to the investigator, and nothing is held or queued", async () => {

@@ -4,7 +4,8 @@
  * classifies the failure text (`classify`) and decides (`decide`): a lost
  * lease or a rate limit is retried once; a missing token, permission or tool
  * parks the repository and holds a failure; a failure already open for the
- * same automation, repository and cause is attached to, not held again;
+ * same automation, repository and cause, or the same error from any of the
+ * coordinator's automations or repositories, is attached to, not held again;
  * anything else goes to an investigator. A heal never triggers a heal.
  */
 import { Predicate, Schema } from "effect";
@@ -134,39 +135,73 @@ const volatile: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?:\/[\w.@+-]+){2,}/g, "<path>"],
   [/\b[a-z]+_[0-9A-Z]{26}\b/g, "<id>"],
   [/\d{4}-\d\d-\d\d[T ][\d:.]+Z?/g, "<time>"],
-  [/\b[0-9a-f]{7,}\b/g, "<hex>"],
+  [/\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/g, "<hex>"],
   [/\d+/g, "#"],
 ];
 
-/**
- * What a failure says, with what changes between runs of it taken out (ids,
- * times, paths, numbers) and the step's own name dropped, so the same error
- * from several automations reads the same: its first line, lower-cased, minus
- * the leading `step:` when the line has more than two parts.
- */
-export const signatureOf = (summary: string) => {
-  const line =
-    summary
-      .split("\n")
-      .map((each) => each.trim())
-      .find((each) => each !== "") ?? "";
+/** How much of a failure's text a park keeps, and a signature reads. */
+const reasonLimit = 280;
 
-  const parts = line.split(": ");
+/** `<step>: ` at the front of a step's summary: a lower-case kebab id and nothing else. */
+const stepPrefix = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*: (?=\S)/;
 
-  return volatile
-    .reduce(
-      (text, [pattern, stand]) => text.replace(pattern, stand),
-      (parts.length > 2 ? parts.slice(1) : parts).join(": "),
-    )
+/** Where a summary joins one step's text to the next: `; ` before another `<step>: `. */
+const stepBreak = /; (?=[a-z][a-z0-9]*(?:-[a-z0-9]+)*: )/;
+
+/** `<what> gave no result: `, how a step that ran a command says it printed nothing usable. */
+const noResult = /^[^:\n]*\bgave no result: /;
+
+/** `exited with 127: ` or `step exited with code 1`, the exit status a step adds and a run's own failure shares. */
+const exitedWith =
+  /^(?:step )?exited with (?:code )?\d+(?:, printing nothing)?:? ?/i;
+
+/** A line that says what went wrong, rather than which step or command it came from. */
+const errorish =
+  /[a-z]*error\b|\bE[A-Z]{3,}\b|exception|unrecogni[sz]ed|unknown|unexpected|invalid|not found|no such|cannot|can't|couldn't|could not|failed|denied|refused|forbidden|fatal|panic|time[sd]? ?out|unauthori[sz]ed|missing|unsupported|not (?:a|an|installed|supported|allowed)/i;
+
+const normalise = (text: string) =>
+  volatile
+    .reduce((left, [pattern, stand]) => left.replace(pattern, stand), text)
     .toLowerCase()
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 160);
+
+/**
+ * What a failure says, with what changes between runs of it taken out (ids,
+ * times, paths, hashes, numbers) and what its own wrapper adds dropped (the
+ * step's name, `<what> gave no result:` and the exit status), so the same
+ * error from several automations reads the same. It keys on the first line
+ * that says what went wrong (stderr's error line, ENOENT, a TypeError), not
+ * only the first line, and falls back to the first line when none does.
+ */
+export const signatureOf = (summary: string) => {
+  const unwrapped = summary
+    .slice(0, reasonLimit)
+    .split("\n")
+    .flatMap((line, row) =>
+      line
+        .trim()
+        .split(stepBreak)
+        .map((part, index) =>
+          (index > 0 || row === 0 ? part.replace(stepPrefix, "") : part).trim(),
+        ),
+    )
+    .filter((line) => line !== "");
+
+  const lines = unwrapped
+    .map((line) => line.replace(noResult, "").replace(exitedWith, "").trim())
+    .filter((line) => line !== "");
+
+  return normalise(
+    lines.find((line) => errorish.test(line)) ?? lines[0] ?? unwrapped[0] ?? "",
+  );
 };
 
 /**
- * The same error from one coordinator's automations, whichever ran it: a
- * failure held for it is attached to, not held again (release-17: 3h).
+ * The same error from one coordinator's automations, whichever ran it and
+ * whichever repository it was for: a failure held for it is attached to, not
+ * held again (release-17: 3h).
  */
 export const signatureSubject = (input: {
   readonly coordinator: string;
@@ -174,22 +209,84 @@ export const signatureSubject = (input: {
   readonly signature: string;
 }) => `${input.coordinator}:${input.cause}:${input.signature}`;
 
-/** What a held failure for a parked automation is about, so Retry now on it knows which park to lift. */
-export const parkSubject = (automation: string) => `heal-park:${automation}`;
+/** What a park records as its reason: the cause and the failure's text, so the park can be matched to the decision about it. */
+export const parkReason = (cause: Cause, summary: string) =>
+  `${cause}: ${summary.slice(0, reasonLimit)}`;
 
-/** The automation a `parkSubject` names, or none for any other subject. */
-export const parkedAutomation = (subject: string | undefined) =>
-  subject?.startsWith("heal-park:") === true
-    ? subject.slice("heal-park:".length)
-    : undefined;
+/** The cause and signature a park's reason came from, which a decision about the same error shares. */
+export const parkedCause = (reason: string) => {
+  const split = reason.indexOf(": ");
 
-/** What a held trial's result is about, so Push copies now on it knows which automation to run for real. */
-export const pushNowSubject = (automation: string) => `push-now:${automation}`;
+  return split < 0
+    ? undefined
+    : `${reason.slice(0, split)}:${signatureOf(reason.slice(split + 2))}`;
+};
+
+/** What a held failure for parked automations is about: the one cause, so Retry now on it knows which parks to lift. */
+export const parkSubject = (sameError: string) => `heal-park:${sameError}`;
+
+/** The cause and signature a `parkSubject` names, as `parkedCause` reads them from a park, or none for any other subject. */
+export const parkSubjectCause = (subject: string | undefined) => {
+  if (subject?.startsWith("heal-park:") !== true) return undefined;
+
+  const [, ...rest] = subject.slice("heal-park:".length).split(":");
+
+  return rest.length === 0 ? undefined : rest.join(":");
+};
+
+/** One failed run a decision covers. */
+export interface Covered {
+  readonly run: string;
+  readonly automation: string;
+  readonly title: string;
+  readonly repo?: string;
+}
+
+const coverLimit = 50;
+
+/** The runs a decision covers with this one added: the same automation and repository counts once, as its latest run. */
+export const cover = (
+  covered: ReadonlyArray<Covered>,
+  next: Covered,
+): ReadonlyArray<Covered> =>
+  [
+    ...covered.filter(
+      (each) => each.automation !== next.automation || each.repo !== next.repo,
+    ),
+    next,
+  ].slice(-coverLimit);
+
+const where = (repo: string | undefined) =>
+  repo === undefined ? "" : ` on ${repo}`;
+
+/** The title of the one decision about a cause that stops several automations. */
+export const coveredTitle = (cause: Cause, covered: ReadonlyArray<Covered>) => {
+  const [only] = covered;
+
+  return covered.length === 1 && only !== undefined
+    ? `${only.title} can't run${where(only.repo)}: it needs ${missing[cause]}`
+    : `${covered.length} automations can't run: they need ${missing[cause]}`;
+};
+
+/** Every repository and run the decision covers, one to a line. */
+export const coveredLines = (covered: ReadonlyArray<Covered>) =>
+  covered.map((each) => `- ${each.title}${where(each.repo)} (${each.run})`);
+
+/** A skill change's subject: the one prefix the dashboard files a held item under Skills by, whichever step held it. */
+export const skillsSubject = (name: string) => `skills:${name}`;
+
+/** Whether a held item's subject says it's a skill change. */
+export const isSkillsSubject = (subject: string | undefined) =>
+  subject?.startsWith("skills:") === true;
+
+/** What a held trial's result is about, so Push copies now on it knows which automation to run for real. It's a skill change, so it stays under Skills. */
+export const pushNowSubject = (automation: string) =>
+  skillsSubject(`push-now:${automation}`);
 
 /** The automation a `pushNowSubject` names, or none for any other subject. */
 export const pushNowAutomation = (subject: string | undefined) =>
-  subject?.startsWith("push-now:") === true
-    ? subject.slice("push-now:".length)
+  subject?.startsWith("skills:push-now:") === true
+    ? subject.slice("skills:push-now:".length)
     : undefined;
 
 /** FNV-1a, 32 bits: a short stable stand-in for a long key. */

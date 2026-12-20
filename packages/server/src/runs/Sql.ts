@@ -21,7 +21,8 @@ import { bind, bindingsOf, routeSubjectOf } from "@upkeep/api/runs/bind";
 import {
   FailedRun,
   isHeal,
-  parkedAutomation,
+  parkedCause,
+  parkSubjectCause,
   pushNowAutomation,
 } from "@upkeep/api/runs/heal";
 import {
@@ -1435,21 +1436,26 @@ export const layerSql = Layer.effect(
       yield* released(back.map((row) => row.id));
     });
 
-    // Retry now on a held park lifts it, so the automation runs on its next firing
+    // Retry now on a held park lifts every park for the same error, so each automation runs on its next firing
     const unparkAnswered = Effect.fnUntraced(function* (item: HeldItem) {
-      const automation = parkedAutomation(item.about.subject);
-      const repo = item.about.repo;
+      const cause = parkSubjectCause(item.about.subject);
 
       if (
         item.kind !== "failure" ||
         item.state !== "answered" ||
         item.answer?.choice !== "unpark-retry" ||
-        automation === undefined ||
-        repo === undefined
+        cause === undefined
       )
         return;
 
-      yield* unpark({ repo, automation: AutomationId.make(automation) });
+      for (const each of yield* parks())
+        if (parkedCause(each.reason) === cause)
+          yield* unpark({
+            repo: each.repo,
+            ...(each.automation !== undefined && {
+              automation: each.automation,
+            }),
+          });
     });
 
     // Push copies now on a held trial runs its automation for real

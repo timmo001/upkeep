@@ -4,8 +4,10 @@
  * event the run was fired by and decides with `@upkeep/api/runs/heal`: a lost
  * lease or a rate limit is retried once by replaying the firing; a missing
  * token, permission or tool parks the repository for that automation for 24
- * hours and holds a failure naming what's missing; a failure already open for
- * the same automation, repository and cause gets a line in the Log, not a
+ * hours and holds one failure naming what's missing, which covers every
+ * repository and run the same error stopped; a failure already open for the
+ * same cause, or the same error from any of the coordinator's automations or
+ * repositories, gets a line in the Log and is added to that item, not a
  * second item; anything else goes to the `agent` step after it as a finding.
  * Under `hold` (Try it) nothing is retried, parked or held.
  */
@@ -15,10 +17,14 @@ import { Service as Log } from "@upkeep/api/log/Service";
 import {
   Cause,
   classify,
+  cover,
+  coveredLines,
+  coveredTitle,
   decide,
   FailedRun,
   firingKey,
   missing,
+  parkReason,
   parkSubject,
   Plan,
   signatureOf,
@@ -69,13 +75,45 @@ const decodeFailed = Schema.decodeUnknownOption(FailedRun);
 const where = (repo: string | undefined) =>
   repo === undefined ? "" : ` on ${repo}`;
 
+/** The failed runs one cause's held failure covers, so the one decision can list every repository and run. */
+const Covers = Schema.Array(
+  Schema.Struct({
+    run: Schema.String,
+    automation: Schema.String,
+    title: Schema.String,
+    repo: Schema.optionalKey(Schema.String),
+  }),
+);
+
+const coversPrefix = "covers/";
+
+/** The open failure a subject was last held or sent to an investigator for, if it's still open. */
+const openFailure = Effect.fnUntraced(function* (
+  subjects: ReadonlyArray<string>,
+) {
+  const state = yield* StepState;
+  const held = yield* Held;
+  const failures = yield* held.list({ kinds: ["failure"], states: ["open"] });
+
+  for (const subject of subjects) {
+    const seen = yield* state.get(`${seenPrefix}${subject}`, Seen);
+
+    if (Option.isNone(seen)) continue;
+
+    const item = failures.find((each) => each.about.run === seen.value.run);
+
+    if (item !== undefined) return item;
+  }
+
+  return undefined;
+});
+
 export const check = Effect.fn("heal.check")(function* (
   _input: StepInput<"heal">,
   context: StepContext,
 ) {
   const runLog = yield* RunLog;
   const state = yield* StepState;
-  const held = yield* Held;
 
   const failed = decodeFailed(context.bindings.payload);
 
@@ -103,17 +141,9 @@ export const check = Effect.fn("heal.check")(function* (
     ),
   );
 
-  const failures = yield* held.list({ kinds: ["failure"], states: ["open"] });
-
   // The same automation and cause, or the same error from any of the
-  // coordinator's automations, is one decision
-  const open = (yield* Effect.forEach([subject, sameError], (each) =>
-    state.get(`${seenPrefix}${each}`, Seen),
-  )).some(
-    (seen) =>
-      Option.isSome(seen) &&
-      failures.some((item) => item.about.run === seen.value.run),
-  );
+  // coordinator's automations or repositories, is one decision
+  const open = (yield* openFailure([subject, sameError])) !== undefined;
 
   const plan = decide({ cause, fired, retried, open });
 
@@ -234,28 +264,55 @@ export const act = Effect.fn("heal.act")(function* (
         yield* runs.park({
           repo,
           automation: failed.automation,
-          reason: `${cause}: ${failed.summary}`.slice(0, 300),
+          reason: parkReason(cause, failed.summary),
           until: DateTime.makeUnsafe(now + parkFor),
         });
 
         yield* runLog.warn(`Parked ${repo} for ${failed.title} for 24 hours`);
       }
 
-      if (open) {
+      const before = open
+        ? Option.getOrElse(
+            yield* state.get(`${coversPrefix}${sameError}`, Covers),
+            () => [],
+          )
+        : [];
+
+      const already = before.some(
+        (each) => each.automation === failed.automation && each.repo === repo,
+      );
+
+      if (open && already) {
         const said = `${what} needs ${missing[cause]} again, and a failure for it is already held`;
 
         yield* note(said, false);
         outcomes.push(outcome("nothing", said));
       } else {
+        const covered = cover(before, {
+          run: failed.run,
+          automation: failed.automation,
+          title: failed.title,
+          ...(repo !== undefined && { repo }),
+        });
+
+        const parked = covered.filter((each) => each.repo !== undefined);
+
+        yield* state.set(`${coversPrefix}${sameError}`, Covers, covered);
         yield* markSeen;
-        const title = `${failed.title} can't run${where(repo)}: it needs ${missing[cause]}`;
+
+        const title = coveredTitle(cause, covered);
 
         const summary = [
           `${what} failed: ${failed.summary}`,
-          repo === undefined
+          ...(covered.length > 1
+            ? [
+                `The same error stopped ${covered.length} runs:\n${coveredLines(covered).join("\n")}`,
+              ]
+            : []),
+          parked.length === 0
             ? "It has no repository, so nothing is parked."
-            : `${repo} is parked for ${failed.title} for 24 hours, so it won't keep failing.`,
-          `What's missing is ${missing[cause]}. Give it, then ${repo === undefined ? "let the automation run again" : "press Retry now to lift the park, so it runs on its next firing"}.`,
+            : `${parked.length === 1 ? "Its repository is" : "Their repositories are"} parked for 24 hours, so ${parked.length === 1 ? "it" : "they"} won't keep failing.`,
+          `What's missing is ${missing[cause]}. Give it, then ${parked.length === 0 ? "let the automation run again" : "press Retry now to lift every park, so each runs on its next firing"}.`,
         ].join("\n\n");
 
         const item = yield* held.hold({
@@ -265,19 +322,13 @@ export const act = Effect.fn("heal.act")(function* (
           title,
           summary,
           choices:
-            repo === undefined
+            parked.length === 0
               ? []
               : [
                   { id: "unpark-retry", label: "Retry now" },
                   { id: "keep-parked", label: "Keep it parked" },
                 ],
-          about: {
-            run: context.run,
-            ...(repo !== undefined && {
-              repo,
-              subject: parkSubject(failed.automation),
-            }),
-          },
+          about: { run: context.run, subject: parkSubject(sameError) },
         });
 
         outcomes.push(
@@ -290,6 +341,24 @@ export const act = Effect.fn("heal.act")(function* (
       }
     } else if (plan === "attach") {
       const said = `${what} failed again with ${cause}: ${failed.summary.slice(0, 200)} (a failure for it is already held)`;
+      const item = yield* openFailure([subject, sameError]);
+
+      // The decision says every run it covers, so a repeat is added to it
+      if (item !== undefined && !item.summary.includes(failed.run))
+        yield* held.hold({
+          kind: item.kind,
+          coordinator: item.coordinator,
+          title: item.title,
+          summary: `${item.summary}\n\nAlso: ${what} (${failed.run}) failed the same way.`,
+          ...(item.recommendation !== undefined && {
+            recommendation: item.recommendation,
+          }),
+          choices: item.choices,
+          about: item.about,
+          urgent: item.urgent,
+          area: item.area,
+          supersedes: [item.id],
+        });
 
       yield* note(said, false);
       yield* runLog.info(said);
