@@ -18,7 +18,7 @@ Every definition below conforms strictly to `Definition` (`packages/api/src/auto
 
 ## Summary table
 
-### Built-in core automations (25)
+### Built-in core automations (26)
 
 | Id                           | Coordinator      | Enabled | When        | Coalesce        | Triggers                                                                                           | Steps                                                                                                               |
 | ---------------------------- | ---------------- | ------- | ----------- | --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -47,6 +47,7 @@ Every definition below conforms strictly to `Definition` (`packages/api/src/auto
 | `ha-frontend-hass-migration` | `home-assistant` | `true`  | `work-time` | `repo`          | `upkeep` (`release.found` for `home-assistant/frontend`), `schedule` (`0 9 * * 1`), `by-hand`      | `hass-scan` (`home-assistant/frontend`)                                                                             |
 | `ha-catch-up`                | `home-assistant` | `false` | `work-time` | `none`          | `schedule` (`0 8 * * 1-5`), `by-hand`                                                              | `catch-up` (`home-assistant`), `agent` (`researcher`, `report`)                                                     |
 | `heal`                       | `by-repo`        | `true`  | `any-time`  | `none`          | `upkeep` (`automation.failed`), `by-hand`                                                          | `heal`, `agent` (`investigator`, `change`)                                                                          |
+| `review-settle`              | `by-repo`        | `true`  | `any-time`  | `none`          | `upkeep` (`review.answered`)                                                                       | `review-settle`                                                                                                     |
 
 ### Built-in machine stage templates (11)
 
@@ -920,6 +921,31 @@ A run failed, and the rules couldn't settle why. The finding says which automati
 Find the cause: read the run's log with `upkeep log read` filtered to that run, and the repository's code that the failure points to. If the cause is obvious and the fix belongs in this repository, make the fix, run the repository's checks and commit. Upkeep pushes it in a push-first repository and holds it for him to review otherwise.
 
 If you can't fix it, the fix isn't this repository's, or it needs a decision, change nothing and end with `result: "needs-you"` and a question that names the cause and recommends a fix. When the finding has no repository, always do that: there is nothing to change here.
+```
+
+### 24b. `automations/review-settle.md`
+
+```markdown
+---
+id: review-settle
+title: Review settle
+description: Land, send back or drop a code or skill review once it's answered
+coordinator: by-repo
+enabled: true
+when: any-time
+coalesce: none
+triggers:
+  - upkeep:
+      event: review.answered
+steps:
+  - review-settle: {}
+---
+
+Runs queues this itself when a `review` item that carries a change (`held.detail`) is answered, with the item in the firing's `payload.held` and its repository, so the run belongs to the repository's coordinator. Shepherd's held fixes are left to Shepherd's own loop. `coalesce: none` keeps each answer its own run.
+
+- **Approve & push** applies the stored patch with `git am --3way` onto a fresh checkout of the branch it was made for (the kept worktree's own commits when the stored patch was cut to the cap), runs the item's `validateCmd` (else `mise run check` when the repository has it, else nothing; the Log says which), and pushes under the repository's lock, pulling in whatever moved and trying again up to four times with a growing wait. Any failure holds the review again with the error. The Log names the pushed commit and the worktree is released.
+- **Request changes** sends the note back to the builder: `revise-resume` resumes its session in the kept worktree, `revise-fresh` starts a new builder on a fresh checkout with the note. Either holds the new change as a review.
+- **Drop** releases the kept worktree and changes nothing else.
 ```
 
 ---

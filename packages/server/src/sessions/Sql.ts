@@ -1656,6 +1656,18 @@ export const layerSql = Layer.effect(
 
       if (session === undefined) return;
 
+      // A review with a change is settled by `review-settle`, not by telling its builder
+      if (
+        item.kind === "review" &&
+        (yield* held.detail({ held: item.id }).pipe(
+          Effect.map(
+            (detail) => detail !== null && detail.handler === undefined,
+          ),
+          Effect.orElseSucceed(() => false),
+        ))
+      )
+        return;
+
       yield* deliverReply(
         session,
         `Answered "${item.title}": ${answerText(item)}`,

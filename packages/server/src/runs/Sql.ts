@@ -5,13 +5,15 @@
  * `queue` is the only way a run is made, through the one pure gate. Scoped
  * fibers run the lease sweep and the deferral release every 30 seconds and
  * the scheduler every 60. It registers `tryIt`, `times` and `reevaluate` with
- * `AutomationHooks`, which is how Automations reaches it.
+ * `AutomationHooks`, which is how Automations reaches it. It also queues
+ * `review-settle` when a review that carries a change is answered.
  */
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import * as Held from "@upkeep/api/held/Service";
+import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
@@ -1321,6 +1323,58 @@ export const layerSql = Layer.effect(
     yield* every("lease sweep", sweepEvery, sweepLeases);
     yield* every("deferral release", sweepEvery, releaseDeferred);
     yield* every("scheduler", scheduleEvery, schedulePass);
+
+    // An answered review that carries a change is settled by `review-settle`,
+    // on the machine holding its kept worktree when the answer needs it there.
+    // Shepherd's own held fixes name themselves and are left to its loop.
+    const settling = new Set<string>();
+
+    const settleReview = Effect.fnUntraced(function* (item: HeldItem) {
+      const choice = item.answer?.choice;
+
+      if (
+        item.kind !== "review" ||
+        item.state !== "answered" ||
+        choice === undefined ||
+        settling.has(item.id)
+      )
+        return;
+
+      const detail = yield* held
+        .detail({ held: item.id })
+        .pipe(Effect.catchTag("HeldNotFound", () => Effect.succeed(null)));
+
+      if (detail === null || detail.handler !== undefined) return;
+
+      settling.add(item.id);
+
+      const here =
+        choice === "drop" ||
+        choice.startsWith("revise") ||
+        (choice === "approve" && detail.partial === true);
+
+      yield* queue({
+        automation: AutomationId.make("review-settle"),
+        fired: Fired.cases.Upkeep.make({
+          event: "review.answered",
+          repo: detail.repo,
+          payload: { held: item.id, choice },
+        }),
+        ...(here &&
+          detail.machine !== undefined && { machine: detail.machine }),
+      });
+    });
+
+    yield* held.changes().pipe(
+      Stream.runForEach((item) =>
+        settleReview(item).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("The review settle failed", cause),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
 
     return Service.of({
       queue,

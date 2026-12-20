@@ -1,0 +1,919 @@
+/**
+ * Release 17's reviews that land, over the real server and two real workers
+ * talking over real WebSockets, as a local-host suite (`local.ts` says why),
+ * with the `review-settle` automation from the catalogue loaded. Every
+ * repository is a bare origin on `file://` (the workers' own `.gitconfig`
+ * sends GitHub's URLs there), and each item held for review carries a real
+ * `git format-patch` of a change made in a clone, as `AgentRun` holds one.
+ * Answering the item through the server's `held.answer` is the dashboard's
+ * press: Runs queues the settle run, a worker lands, revises or drops it.
+ * Nothing reaches this machine's own OpenCode, Inbox or GitHub; each
+ * worker's OpenCode is W2's stand-in, which a resumed or fresh builder is
+ * prompted through.
+ *
+ * Each trial runs every scenario once, in an order the seed picks:
+ *
+ * - `approve`: Approve & push lands a two-file change, its builder's run
+ *   trailer replaced by the settle run's, on the origin's main, validated by
+ *   the item's command in a checkout of the branch; the Log names the commit
+ *   and no worktree is left behind.
+ * - `moved`: main moves under the push (the validation command lands someone
+ *   else's commit on the origin, once), so the push is rejected, applied
+ *   again on the new tip after the backoff, and lands on top of it.
+ * - `invalid`: a failing validation lands nothing and holds the review
+ *   again with the command's output, its change and its choices intact.
+ * - `partial`: a change with a binary file is stored partly, so Approve lands
+ *   it from the worktree its builder kept, binary file and all.
+ * - `reviseResume`: Request changes with a note, resuming the builder,
+ *   prompts the builder's own session with the note and nothing else.
+ * - `reviseFresh`: Request changes, starting fresh, starts a new builder
+ *   whose prompt carries the note and the earlier attempt.
+ * - `drop`: Drop removes the kept worktree and lands nothing.
+ *
+ * Across the trial: no settle run fails, no origin moves but by a landing or
+ * the one commit `moved` makes, and no model is called.
+ */
+import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
+import { BunServices } from "@effect/platform-bun";
+import { Service as Held } from "@upkeep/api/held/Service";
+import {
+  CoordinatorId,
+  RepoSlug,
+  type RunId,
+  SessionId,
+} from "@upkeep/api/ids";
+import { Service as Log } from "@upkeep/api/log/Service";
+import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
+import { reviewChoices } from "@upkeep/worker/agents/run/AgentRun";
+import type { FakeOpenCode } from "@upkeep/opencode-client/testing";
+import * as Checkouts from "@upkeep/worker/checkouts/Checkouts";
+import { layerAmbient } from "@upkeep/worker/checkouts/GitAuth";
+import { DateTime, Effect, FileSystem, Layer, Predicate, Schema } from "effect";
+import {
+  type App,
+  closeApp,
+  on,
+  openApp,
+  workerA,
+  workers,
+} from "./fixtures/kit.ts";
+import { io, waitFor } from "./local.ts";
+
+const scenarios = [
+  "approve",
+  "moved",
+  "invalid",
+  "partial",
+  "reviseResume",
+  "reviseFresh",
+  "drop",
+] as const;
+
+type Scenario = (typeof scenarios)[number];
+
+type Act = { readonly op: Scenario };
+
+interface State {
+  readonly done: Array<Scenario>;
+}
+
+const general = Schema.decodeSync(CoordinatorId)("general");
+const repoSlug = Schema.decodeSync(RepoSlug);
+const sessionId = Schema.decodeSync(SessionId);
+
+const note = "Please also cover the empty case.";
+
+interface Landed {
+  readonly head: string;
+  readonly subjects: ReadonlyArray<string>;
+  readonly trailer: string;
+  readonly files: ReadonlyArray<string>;
+}
+
+type Reply =
+  | {
+      readonly op: "approve";
+      readonly result: string | undefined;
+      readonly landed: Landed;
+      readonly log: string;
+      readonly commit: string;
+      readonly left: number;
+    }
+  | {
+      readonly op: "moved";
+      readonly result: string | undefined;
+      readonly landed: Landed;
+      readonly validations: number;
+    }
+  | {
+      readonly op: "invalid";
+      readonly result: string | undefined;
+      readonly moved: boolean;
+      readonly again: ReadonlyArray<{
+        readonly summary: string;
+        readonly choices: ReadonlyArray<string>;
+        readonly hasDetail: boolean;
+      }>;
+      readonly left: number;
+    }
+  | {
+      readonly op: "partial";
+      readonly result: string | undefined;
+      readonly partial: boolean | undefined;
+      readonly landed: Landed;
+      readonly binary: string;
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "reviseResume";
+      readonly result: string | undefined;
+      readonly prompts: ReadonlyArray<string>;
+      readonly moved: boolean;
+    }
+  | {
+      readonly op: "reviseFresh";
+      readonly result: string | undefined;
+      readonly prompts: ReadonlyArray<string>;
+      readonly moved: boolean;
+    }
+  | {
+      readonly op: "drop";
+      readonly result: string | undefined;
+      readonly kept: boolean;
+      readonly moved: boolean;
+    };
+
+interface Suite extends App {
+  last: Reply | undefined;
+  /** The origins whose main the suite itself moved: a landing's, or `moved`'s other commit. */
+  readonly expectedMoves: Set<string>;
+}
+
+interface Snap {
+  readonly last: Reply | undefined;
+  readonly failed: ReadonlyArray<string>;
+  readonly prompts: number;
+}
+
+const origins = (app: App) => `${app.folder}/origins`;
+
+const originOf = (app: App, repo: string) => `${origins(app)}/${repo}.git`;
+
+const flat = (repo: string) => repo.replace("/", "-");
+
+/** `git` in `cwd`, as a test author who never signs; fails loudly. */
+const git = async (cwd: string, args: ReadonlyArray<string>) => {
+  // A test author's git, outside the layers of the code under test
+  // oxlint-disable-next-line timmo-effect/prefer-platform-services
+  const run = Bun.spawn(
+    [
+      "git",
+      "-C",
+      cwd,
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+
+  const [out, err, code] = await Promise.all([
+    new Response(run.stdout).text(),
+    new Response(run.stderr).text(),
+    run.exited,
+  ]);
+
+  if (code !== 0)
+    throw new Error(`git ${args.join(" ")} exited ${code}: ${err}`);
+
+  return out.trim();
+};
+
+const writeBytes = (path: string, bytes: Uint8Array) =>
+  io(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+
+      yield* fs.makeDirectory(path.split("/").slice(0, -1).join("/"), {
+        recursive: true,
+      });
+      yield* fs.writeFile(path, bytes);
+    }),
+  );
+
+const write = (path: string, text: string) =>
+  writeBytes(path, new TextEncoder().encode(text));
+
+const read = (path: string) =>
+  io(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(path)));
+
+/** A bare origin with a first commit, and the clone the suite makes changes in. */
+const makeOrigin = async (app: App, repo: string) => {
+  const origin = originOf(app, repo);
+  const work = `${app.folder}/work/${flat(repo)}`;
+
+  await git(app.folder, [
+    "init",
+    "--bare",
+    "--quiet",
+    "--initial-branch=main",
+    origin,
+  ]);
+  await git(app.folder, ["clone", "--quiet", origin, work]);
+  await write(`${work}/README.md`, "# App\n");
+  await write(`${work}/notes.txt`, "one\n");
+  await git(work, ["add", "-A"]);
+  await git(work, ["commit", "--quiet", "-m", "Start"]);
+  await git(work, ["push", "--quiet", "origin", "HEAD:main"]);
+
+  return { origin, work };
+};
+
+const tip = (app: App, repo: string) =>
+  git(originOf(app, repo), ["rev-parse", "main"]);
+
+/** What a landing left on the origin's main: its head, subjects, the head's trailer and its files. */
+const landedOn = async (app: App, repo: string): Promise<Landed> => {
+  const origin = originOf(app, repo);
+
+  return {
+    head: await git(origin, ["rev-parse", "main"]),
+    subjects: (await git(origin, ["log", "--format=%s", "main"]))
+      .split("\n")
+      .filter((line) => line !== ""),
+    trailer: await git(origin, [
+      "log",
+      "-1",
+      "--format=%(trailers:key=Upkeep-Run,valueonly)",
+      "main",
+    ]),
+    files: (await git(origin, ["ls-tree", "-r", "--name-only", "main"]))
+      .split("\n")
+      .filter((line) => line !== ""),
+  };
+};
+
+/** The builder's commit, made in `work`: two files, and the run trailer its builder's commits carry. */
+const commitChange = async (work: string, files: Record<string, string>) => {
+  const base = await git(work, ["rev-parse", "HEAD"]);
+
+  for (const [name, text] of Object.entries(files)) {
+    await git(work, ["checkout", "--quiet", base, "--", "."]);
+    await write(`${work}/${name}`, text);
+  }
+
+  await git(work, ["add", "-A"]);
+  await git(work, [
+    "commit",
+    "--quiet",
+    "-m",
+    "Add the feature",
+    "-m",
+    "Upkeep-Run: run_builder",
+  ]);
+
+  return base;
+};
+
+/** The change as the review item stores it, read from `work`. */
+const detailOf = async (
+  work: string,
+  base: string,
+  repo: string,
+  more: Partial<ReviewDetail> = {},
+): Promise<ReviewDetail> => ({
+  repo: repoSlug(repo),
+  branch: "main",
+  base,
+  commits: (
+    await git(work, ["log", "--reverse", "--format=%H%x09%s", `${base}..HEAD`])
+  )
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [sha = "", subject = ""] = line.split("\t");
+
+      return { sha, subject };
+    }),
+  patch: await git(work, [
+    "format-patch",
+    "--stdout",
+    "--binary",
+    `${base}..HEAD`,
+  ]).then((text) => `${text}\n`),
+  reason: "Make the feature",
+  agentSummary: "Added the feature",
+  ...more,
+});
+
+const hold = (app: App, repo: string, detail: ReviewDetail) =>
+  on(
+    app,
+    Effect.flatMap(Held, (held) =>
+      held.hold({
+        kind: "review",
+        coordinator: general,
+        title: `Review: change to ${repo}`,
+        summary: "Added the feature",
+        choices: reviewChoices,
+        recommendation: "approve",
+        about: { repo: repoSlug(repo) },
+        detail,
+      }),
+    ),
+  );
+
+const answer = (app: App, item: HeldItem, choiceId: string, text?: string) =>
+  on(
+    app,
+    Effect.flatMap(Held, (held) =>
+      held.answer({
+        held: item.id,
+        choice: choiceId,
+        ...(text !== undefined && { text }),
+        from: "dashboard",
+      }),
+    ),
+  );
+
+const settleEnds = (app: App) =>
+  app.changes.filter(
+    (each) =>
+      Predicate.isTagged(each, "Ended") && each.automation === "review-settle",
+  );
+
+/** Answers the item, and waits for the settle run it queues to end. */
+const settled = async (
+  app: App,
+  item: HeldItem,
+  choiceId: string,
+  options: { readonly text?: string; readonly within?: number } = {},
+) => {
+  const before = settleEnds(app).length;
+
+  await answer(app, item, choiceId, options.text);
+
+  const ended = await waitFor(
+    "the settle run to end",
+    () => {
+      const now = settleEnds(app);
+
+      return now.length > before ? now[before] : undefined;
+    },
+    options.within ?? 60_000,
+  );
+
+  return Predicate.isTagged(ended, "Ended") ? ended : undefined;
+};
+
+/** The worktrees every worker has left, kept or not. */
+const worktreesLeft = (app: App) =>
+  io(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      let found = 0;
+
+      for (const machine of workers) {
+        const root = `${app.folder}/${machine}/worktrees`;
+
+        if (!(yield* fs.exists(root))) continue;
+
+        for (const folder of yield* fs.readDirectory(root)) {
+          const inside = yield* fs.readDirectory(`${root}/${folder}`);
+
+          found += inside.filter((name) => name.startsWith("upkeep-")).length;
+        }
+      }
+
+      return found;
+    }),
+  );
+
+const dirExists = (path: string) =>
+  io(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(path)));
+
+/** A worktree the builder kept on `machine`, as the worker's own Checkouts keeps one; the folder is the worker's. */
+const keptWorktree = (app: App, machine: typeof workerA, repo: string) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const dir = `${app.folder}/${machine}`;
+
+        const checkouts = yield* Checkouts.make({
+          mirrors: `${dir}/git`,
+          worktrees: `${dir}/worktrees`,
+          remote: `file://${origins(app)}/{repo}.git`,
+        });
+
+        const tree = yield* checkouts.worktree({
+          repo: repoSlug(repo),
+          name: "builder",
+          ref: "main",
+        });
+
+        yield* checkouts.keep(
+          tree,
+          DateTime.makeUnsafe(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        );
+
+        return tree;
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(layerAmbient, BunServices.layer))),
+  );
+
+const logOf = (app: App, run: RunId) =>
+  on(
+    app,
+    Effect.flatMap(Log, (log) => log.read({ run, limit: 50 })),
+  ).then((page) => page.entries.map((entry) => entry.text).join("\n"));
+
+const open = async (ctx: { readonly seed: bigint }): Promise<Suite> => {
+  const app = await openApp(ctx, {
+    automations: ["review-settle"],
+    repos: [],
+  });
+
+  for (const machine of workers) {
+    await write(
+      `${app.folder}/${machine}/.gitconfig`,
+      [
+        `[url "file://${origins(app)}/"]`,
+        "\tinsteadOf = https://github.com/",
+        "[user]",
+        "\tname = Worker",
+        "\temail = worker@example.com",
+        "[commit]",
+        "\tgpgsign = false",
+        "",
+      ].join("\n"),
+    );
+  }
+
+  await git(app.folder, ["init", "--quiet", `${app.folder}/work`]);
+
+  return Object.assign(app, {
+    last: undefined,
+    expectedMoves: new Set<string>(),
+  });
+};
+
+const approve = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/approve";
+  const kept = await worktreesLeft(app);
+  const { work } = await makeOrigin(app, repo);
+
+  const base = await commitChange(work, {
+    "src/feature.txt": "feature\n",
+    "notes.txt": "one\ntwo\n",
+  });
+
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(work, base, repo, {
+      validateCmd: "grep -q feature src/feature.txt",
+    }),
+  );
+
+  app.expectedMoves.add(repo);
+
+  const ended = await settled(app, item, "approve");
+  const landed = await landedOn(app, repo);
+
+  return {
+    op: "approve",
+    result: ended?.result,
+    landed,
+    log: ended === undefined ? "" : await logOf(app, ended.run),
+    commit: landed.head,
+    left: (await worktreesLeft(app)) - kept,
+  };
+};
+
+const moved = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/moved";
+  const { origin, work } = await makeOrigin(app, repo);
+  const base = await commitChange(work, { "src/feature.txt": "feature\n" });
+  const marker = `${app.folder}/moved-marker`;
+  const script = `${app.folder}/move.sh`;
+  const count = `${app.folder}/moved-count`;
+
+  // Runs in the checkout being landed: the first time, someone else's commit
+  // lands on the origin's main underneath it
+  await write(
+    script,
+    [
+      "#!/bin/sh",
+      `echo x >> ${count}`,
+      `if [ ! -e ${marker} ]; then`,
+      `  touch ${marker}`,
+      `  tmp=$(mktemp -d)`,
+      `  git clone -q ${origin} "$tmp/x"`,
+      `  cd "$tmp/x"`,
+      "  echo other > other.txt",
+      "  git add other.txt",
+      '  git -c user.name=other -c user.email=other@example.com -c commit.gpgsign=false commit -q -m "Someone else"',
+      "  git push -q origin HEAD:main",
+      "fi",
+      "exit 0",
+      "",
+    ].join("\n"),
+    // Written by the test, run by the worker
+  );
+
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(work, base, repo, { validateCmd: `sh ${script}` }),
+  );
+
+  app.expectedMoves.add(repo);
+
+  const ended = await settled(app, item, "approve", { within: 120_000 });
+  const runs = await read(count);
+
+  return {
+    op: "moved",
+    result: ended?.result,
+    landed: await landedOn(app, repo),
+    validations: runs.split("\n").filter((line) => line !== "").length,
+  };
+};
+
+const invalid = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/invalid";
+  const kept = await worktreesLeft(app);
+  const { work } = await makeOrigin(app, repo);
+  const before = await tip(app, repo);
+  const base = await commitChange(work, { "src/feature.txt": "feature\n" });
+
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(work, base, repo, {
+      validateCmd: "echo 'lint says no'; exit 3",
+    }),
+  );
+
+  const ended = await settled(app, item, "approve");
+
+  const again = await waitFor("the review to be held again", async () => {
+    const open = await on(
+      app,
+      Effect.flatMap(Held, (held) =>
+        held.list({ states: ["open"], kinds: ["review"] }),
+      ),
+    );
+
+    const found = open.filter((each) => each.about.repo === repoSlug(repo));
+
+    return found.length > 0 ? found : undefined;
+  });
+
+  const details = await Promise.all(
+    again.map((each) =>
+      on(
+        app,
+        Effect.flatMap(Held, (held) => held.detail({ held: each.id })),
+      ),
+    ),
+  );
+
+  return {
+    op: "invalid",
+    result: ended?.result,
+    moved: (await tip(app, repo)) !== before,
+    again: again.map((each, index) => ({
+      summary: each.summary,
+      choices: each.choices.map((one) => one.id),
+      hasDetail: details[index] !== null,
+    })),
+    left: (await worktreesLeft(app)) - kept,
+  };
+};
+
+const partial = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/partial";
+
+  await makeOrigin(app, repo);
+
+  // The builder's own worktree, kept on `worker-a`, holds its commit
+  const tree = await keptWorktree(app, workerA, repo);
+
+  await write(`${tree.path}/src/note.txt`, "text\n");
+  await writeBytes(
+    `${tree.path}/logo.bin`,
+    new Uint8Array([0, 1, 2, 3, 255, 0, 7, 9]),
+  );
+  await git(tree.path, ["add", "-A"]);
+  await git(tree.path, [
+    "commit",
+    "--quiet",
+    "-m",
+    "Add the logo",
+    "-m",
+    "Upkeep-Run: run_builder",
+  ]);
+
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(tree.path, tree.base, repo, {
+      worktree: tree.path,
+      machine: workerA,
+    }),
+  );
+
+  const stored = await on(
+    app,
+    Effect.flatMap(Held, (held) => held.detail({ held: item.id })),
+  );
+
+  app.expectedMoves.add(repo);
+
+  const ended = await settled(app, item, "approve");
+  const landed = await landedOn(app, repo);
+
+  return {
+    op: "partial",
+    result: ended?.result,
+    partial: stored?.partial,
+    landed,
+    binary: await git(originOf(app, repo), [
+      "cat-file",
+      "-s",
+      "main:logo.bin",
+    ]).catch(() => "none"),
+    kept: await dirExists(tree.path),
+  };
+};
+
+/** A builder's kept worktree and its session on `worker-a`, with a held review for them. */
+const builder = async (app: Suite, repo: string) => {
+  const { work } = await makeOrigin(app, repo);
+  const tree = await keptWorktree(app, workerA, repo);
+
+  await write(`${tree.path}/src/feature.txt`, "feature\n");
+  await git(tree.path, ["add", "-A"]);
+  await git(tree.path, [
+    "commit",
+    "--quiet",
+    "-m",
+    "Add the feature",
+    "-m",
+    "Upkeep-Run: run_builder",
+  ]);
+
+  const fake = app.opencode.get(workerA)?.fake;
+
+  const session = fake?.seed({
+    title: "Builder",
+    directory: tree.path,
+    metadata: {},
+  });
+
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(tree.path, tree.base, repo, {
+      worktree: tree.path,
+      machine: workerA,
+      ...(session !== undefined && { session: sessionId(session.id) }),
+    }),
+  );
+
+  return { item, tree, session, work };
+};
+
+/** One outcome block that reads as a builder's change and as a reviewer's pass. */
+const outcomeBlock = (summary: string) =>
+  `Done.\n\`\`\`outcome\n${JSON.stringify({ summary, result: "changed", verdict: "pass", findings: [] })}\n\`\`\`\n`;
+
+/** The stand-in OpenCode answers every prompt at once with an outcome block, as a model that has already finished would. */
+const answering = (fake: FakeOpenCode | undefined, summary: string) => {
+  if (fake === undefined) return () => undefined;
+
+  const push = fake.prompts.push.bind(fake.prompts);
+
+  fake.prompts.push = (...prompted) => {
+    for (const each of prompted)
+      fake.write(each.session, "assistant", outcomeBlock(summary));
+
+    return push(...prompted);
+  };
+
+  return () => {
+    fake.prompts.push = push;
+  };
+};
+
+const reviseResume = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/resume";
+  const { item, session } = await builder(app, repo);
+  const before = await tip(app, repo);
+  const fake = app.opencode.get(workerA)?.fake;
+  const stop = answering(fake, "Covered the empty case");
+
+  const ended = await settled(app, item, "revise-resume", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  return {
+    op: "reviseResume",
+    result: ended?.result,
+    prompts: (fake?.prompts ?? [])
+      .filter((prompt) => prompt.session === session?.id)
+      .map((prompt) => prompt.text),
+    moved: (await tip(app, repo)) !== before,
+  };
+};
+
+const reviseFresh = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/fresh";
+  const { item } = await builder(app, repo);
+  const before = await tip(app, repo);
+  const fake = app.opencode.get(workerA)?.fake;
+  const stop = answering(fake, "Covered it");
+
+  const ended = await settled(app, item, "revise-fresh", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  return {
+    op: "reviseFresh",
+    result: ended?.result,
+    prompts: (fake?.prompts ?? [])
+      .filter((prompt) => prompt.text.includes("An earlier builder made one"))
+      .map((prompt) => prompt.text),
+    moved: (await tip(app, repo)) !== before,
+  };
+};
+
+const drop = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/drop";
+  const { item, tree } = await builder(app, repo);
+  const before = await tip(app, repo);
+  const ended = await settled(app, item, "drop");
+
+  return {
+    op: "drop",
+    result: ended?.result,
+    kept: await dirExists(tree.path),
+    moved: (await tip(app, repo)) !== before,
+  };
+};
+
+const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
+  approve,
+  moved,
+  invalid,
+  partial,
+  reviseResume,
+  reviseFresh,
+  drop,
+};
+
+const system = host<Suite, Act, Reply, Snap>({
+  open,
+  act: async (app, a) => {
+    app.last = await scenario[a.op](app);
+
+    return app.last;
+  },
+  observe: (app) =>
+    Promise.resolve({
+      last: app.last,
+      failed: settleEnds(app).flatMap((each) =>
+        Predicate.isTagged(each, "Ended") && each.result === "failed"
+          ? [each.run]
+          : [],
+      ),
+      prompts: [...app.opencode.values()].reduce(
+        (total, each) => total + each.fake.sessions.size,
+        0,
+      ),
+    }),
+  close: closeApp,
+});
+
+const judge = (reply: Reply) => {
+  switch (reply.op) {
+    case "approve":
+      expect(reply.result, "approve-lands").toEqual("done");
+      expect(reply.landed.subjects, "approve-commit-on-main").toEqual([
+        "Add the feature",
+        "Start",
+      ]);
+      expect(reply.landed.files.toSorted(), "approve-lands-both-files").toEqual(
+        ["README.md", "notes.txt", "src/feature.txt"],
+      );
+      assert(
+        reply.landed.trailer !== "" &&
+          !reply.landed.trailer.includes("run_builder"),
+        "approve-stamps-the-settle-run",
+        `the head carries ${JSON.stringify(reply.landed.trailer)}`,
+      );
+      assert(
+        reply.log.includes(reply.commit),
+        "approve-log-names-the-commit",
+        `the Log says ${JSON.stringify(reply.log)}`,
+      );
+      expect(reply.left, "approve-leaves-no-worktree").toEqual(0);
+
+      return;
+    case "moved":
+      expect(reply.result, "moved-lands").toEqual("done");
+      expect(reply.landed.subjects, "moved-lands-on-top-of-the-move").toEqual([
+        "Add the feature",
+        "Someone else",
+        "Start",
+      ]);
+      expect(reply.validations, "moved-validates-each-attempt").toEqual(2);
+
+      return;
+    case "invalid":
+      expect(reply.result, "invalid-holds").toEqual("held");
+      assert(!reply.moved, "invalid-lands-nothing", "the origin moved");
+      expect(reply.again.length, "invalid-holds-one-review-again").toEqual(1);
+      assert(
+        reply.again.every(
+          (each) =>
+            each.summary.includes("lint says no") &&
+            each.hasDetail &&
+            each.choices.includes("approve") &&
+            each.choices.includes("drop"),
+        ),
+        "invalid-says-why-and-keeps-the-change",
+        JSON.stringify(reply.again),
+      );
+      expect(reply.left, "invalid-leaves-no-worktree").toEqual(0);
+
+      return;
+    case "partial":
+      expect(reply.result, "partial-lands").toEqual("done");
+      expect(reply.partial, "partial-is-stored-partly").toEqual(true);
+      expect(
+        reply.landed.files.toSorted(),
+        "partial-lands-the-whole-change",
+      ).toEqual(["README.md", "logo.bin", "notes.txt", "src/note.txt"]);
+      expect(reply.binary, "partial-binary-intact").toEqual("8");
+      assert(!reply.kept, "partial-releases-the-kept-worktree", "still there");
+
+      return;
+    case "reviseResume":
+      expect(reply.result, "resume-ends").toEqual("held");
+      expect(
+        reply.prompts,
+        "resume-prompts-the-builders-session-with-the-note",
+      ).toEqual([note]);
+      assert(!reply.moved, "resume-lands-nothing", "the origin moved");
+
+      return;
+    case "reviseFresh":
+      expect(reply.result, "fresh-ends").toEqual("nothing");
+      assert(
+        reply.prompts.every(
+          (text) =>
+            text.includes("+feature") && text.includes("What he asked for"),
+        ),
+        "fresh-builder-gets-the-note-and-the-attempt",
+        JSON.stringify(reply.prompts),
+      );
+      assert(!reply.moved, "fresh-lands-nothing", "the origin moved");
+
+      return;
+    case "drop":
+      expect(reply.result, "drop-settles").toEqual("done");
+      assert(!reply.kept, "drop-removes-the-worktree", "still there");
+      assert(!reply.moved, "drop-lands-nothing", "the origin moved");
+  }
+};
+
+export default test<Act, State, { system: typeof system }>({
+  id: "review",
+  maxSteps: scenarios.length,
+  hosts: { system },
+  state: () => ({ done: [] }),
+  choices(w) {
+    return scenarios.flatMap((op) =>
+      w.state.done.includes(op) ? [] : [choice<Act>({ op })],
+    );
+  },
+  act(w, a) {
+    w.state.done.push(a.op);
+    w.hosts.system.send(a);
+  },
+  check(w) {
+    const snap = w.snapshots.system;
+
+    if (snap.last !== undefined) judge(snap.last);
+
+    expect(snap.failed, "no-settle-run-fails").toEqual([]);
+  },
+});

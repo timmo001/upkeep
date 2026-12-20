@@ -125,8 +125,12 @@ export const StepCall = Schema.TaggedUnion({
     /** Minutes the reviewer may take before it's stopped and the step fails. */
     timeBox: Schema.optionalKey(Schema.Int),
   },
-  /** What a review item's answer does: lands it, sends it back or drops it (release-17: 1b). */
-  "review-settle": { held: HeldId },
+  /**
+   * What a review item's answer does: lands it, sends it back or drops it.
+   * Runs queues it when the item is answered, with the item in the firing's
+   * `payload.held`; a definition leaves `held` out.
+   */
+  "review-settle": { held: Schema.optionalKey(HeldId) },
   /** What a failed run needs: a retry, a park and a held failure, or an investigator; reads the `automation.failed` event it was fired by. */
   heal: {},
   agent: {

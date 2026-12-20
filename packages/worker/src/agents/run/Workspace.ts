@@ -57,6 +57,22 @@ export const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
+  /** A checkout's workspace: kept for a week when the run ends held. */
+  const of = (worktree: Worktree) =>
+    ({
+      kind: "checkout",
+      path: worktree.path,
+      worktree,
+      keep: Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* checkouts.keep(
+          worktree,
+          DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
+        );
+      }),
+    }) satisfies Workspace;
+
   const checkout = Effect.fnUntraced(function* (input: OpenInput) {
     if (input.repo === undefined)
       return yield* failed("A checkout workspace needs a repository", false);
@@ -77,19 +93,20 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-    return {
-      kind: "checkout",
-      path: worktree.path,
-      worktree,
-      keep: Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
+    return of(worktree);
+  });
 
-        yield* checkouts.keep(
-          worktree,
-          DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
-        );
-      }),
-    } satisfies Workspace;
+  /** A worktree kept for a held review, found again by its path. */
+  const reopen = Effect.fnUntraced(function* (target: string) {
+    const worktree = yield* checkouts
+      .open(target)
+      .pipe(
+        Effect.mapError(() =>
+          failed(`The worktree ${target} isn't kept any more`, false),
+        ),
+      );
+
+    return of(worktree);
   });
 
   const scratch = Effect.fnUntraced(function* (input: OpenInput) {
@@ -138,5 +155,5 @@ export const make = Effect.gen(function* () {
   ): Effect.Effect<Workspace, StepFailed, Scope.Scope> =>
     input.kind === "checkout" ? checkout(input) : scratch(input);
 
-  return { open };
+  return { open, reopen };
 });

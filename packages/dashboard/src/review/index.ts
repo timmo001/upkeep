@@ -125,8 +125,7 @@ const submitLabels = {
 } as const satisfies Record<string, string>;
 
 const submitLabel = (id: string, fallback: string) =>
-  Object.entries(submitLabels).find(([known]) => known === id)?.[1] ??
-  fallback;
+  Object.entries(submitLabels).find(([known]) => known === id)?.[1] ?? fallback;
 
 /** The answers that act on the item rather than turn it down, by name. */
 const actingLabels = (item: Held) =>
