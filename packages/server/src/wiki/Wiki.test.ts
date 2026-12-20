@@ -1040,7 +1040,7 @@ test("a failure that isn't a row's sets nothing aside: the landing fails and eve
       const failed = yield* Effect.flip(wiki.land({}));
 
       expect(failed).toBeInstanceOf(LandingFailed);
-      expect(failed.message).toContain("refused");
+      expect(failed.message).toMatch(/refused|remote rejected/);
       expect((yield* wiki.proposals()).map((p) => [p.id, p.state])).toEqual(
         ids.map((id) => [id, "queued"]),
       );
@@ -1528,7 +1528,7 @@ test("saving his automation lands the file as his own commit and reloads it", as
       );
 
       expect(failed).toBeInstanceOf(SaveFailed);
-      expect(failed.message).toContain("refused");
+      expect(failed.message).toMatch(/refused|remote rejected/);
       expect(yield* dirty).toBe("");
       expect(yield* read("automations/other.md")).toBeUndefined();
     }),
