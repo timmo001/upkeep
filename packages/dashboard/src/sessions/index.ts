@@ -174,10 +174,13 @@ export class Sessions extends LitElement {
       margin: 0 0 var(--gw-space-2, 0.5rem);
     }
 
-    /* The facts read in a column of their own width, not the width of the
-       longest line of what the agent is doing */
+    /* The popover keeps one readable width, its heading and the longest line
+       of what the agent is doing wrapping inside it */
+    gw-popover[data-peek] {
+      --gw-popover-width: 24rem;
+    }
+
     .peek {
-      width: min(24rem, 80vw);
       max-height: 60dvh;
       overflow: auto;
       font-size: var(--gw-font-size-s, 0.875rem);
@@ -649,7 +652,6 @@ export class Sessions extends LitElement {
       ></gw-nav-list>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}
-        fit
         data-peek
         ${ref(this.panel)}
       >
