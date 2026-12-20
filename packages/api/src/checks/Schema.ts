@@ -21,6 +21,12 @@ export const Speed = Schema.Literals(["fast", "full"]);
 
 export type Speed = typeof Speed.Type;
 
+/** What the tool schema tells callers `inputs` is: one hash string, not a list. */
+const Inputs = Schema.NonEmptyString.annotate({
+  description:
+    "One hash string (not a list) of what the check read beyond the commit: lockfile, tool versions, dirty files.",
+});
+
 export const Ran = Schema.TaggedUnion({
   Session: { session: SessionId },
   Run: { run: RunId },
@@ -38,7 +44,7 @@ export const Check = Schema.Struct({
   kind: CheckKind,
   speed: Speed,
   /** A hash of what the check read beyond the commit: lockfile, tool versions, dirty files. */
-  inputs: Schema.NonEmptyString,
+  inputs: Inputs,
   ran: Ran,
   state: Schema.Literals(["running", "passed", "failed"]),
   summary: Schema.String,
@@ -56,7 +62,7 @@ export const StartCheck = Schema.Struct({
   name: Schema.NonEmptyString,
   kind: CheckKind,
   speed: Speed,
-  inputs: Schema.NonEmptyString,
+  inputs: Inputs,
   ran: Ran,
 });
 
@@ -76,7 +82,7 @@ export const FreshQuery = Schema.Struct({
   commit: Sha,
   name: Schema.NonEmptyString,
   speed: Speed,
-  inputs: Schema.NonEmptyString,
+  inputs: Inputs,
   session: Schema.optionalKey(SessionId),
 });
 
