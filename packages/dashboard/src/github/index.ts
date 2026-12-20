@@ -347,6 +347,9 @@ export class GitHubPanel extends LitElement {
                         >
                           ${item.asksYou ? "Asks you" : item.kind}
                         </gw-chip>
+                        <span class="quiet"
+                          >${since(DateTime.toEpochMillis(item.updatedAt), now)}</span
+                        >
                         ${
                           linkOf(item.url) === undefined
                             ? html`<span class="grow">${item.title}</span>`
@@ -359,9 +362,6 @@ export class GitHubPanel extends LitElement {
                                 ${item.title}
                               </a>`
                         }
-                        <span class="quiet age"
-                          >${since(DateTime.toEpochMillis(item.updatedAt), now)}</span
-                        >
                       </div>
                       <div class="quiet">
                         ${item.repo}${item.number === undefined ? "" : `#${item.number}`},

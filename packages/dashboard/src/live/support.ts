@@ -197,11 +197,6 @@ export const panel = [
       min-width: 0;
     }
 
-    /* The age at the end of a row's first line */
-    .line > .age {
-      margin-inline-start: auto;
-    }
-
     pre {
       margin: 0;
       white-space: pre-wrap;

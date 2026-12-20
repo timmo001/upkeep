@@ -391,6 +391,11 @@ export default rightTest<never, Act>({
         const key = detail.row.slice("detail:".length);
         const item = view.live.find((each) => each.key === key);
 
+        expect(
+          detail.scrolled,
+          "the-detail-shows-below-the-list-not-in-it",
+        ).toEqual(false);
+
         if (item !== undefined)
           expect(
             detail.text.includes(item.why),

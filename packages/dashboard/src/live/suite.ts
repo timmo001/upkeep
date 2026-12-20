@@ -59,6 +59,8 @@ const Row = Schema.Struct({
   area: Schema.String,
   row: Schema.String,
   text: Schema.String,
+  /** Whether the element sits inside the area's scrolling list rather than below it. */
+  scrolled: Schema.Boolean,
   data: Schema.Record(Schema.String, Schema.String),
 });
 
@@ -356,6 +358,7 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
               .replace(/\s+/g, " ")
               .trim()
               .slice(0, 400),
+            scrolled: element.closest(".scroll") !== null,
             data: Object.fromEntries(
               element instanceof HTMLElement
                 ? Object.entries(element.dataset)

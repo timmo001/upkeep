@@ -396,6 +396,9 @@ export class LivePanel extends LitElement {
     >
       <div class="line">
         <gw-chip size="xs" tone=${toneOf(each.kind)}>${each.kind}</gw-chip>
+        <span class="quiet"
+          >${since(DateTime.toEpochMillis(item.since), now)}</span
+        >
         <gw-button
           appearance="outlined"
           variant="neutral"
@@ -403,9 +406,6 @@ export class LivePanel extends LitElement {
           data-explain
           @click=${() => this.explain(each.key)}
           >${each.label}</gw-button
-        >
-        <span class="quiet age"
-          >${since(DateTime.toEpochMillis(item.since), now)}</span
         >
       </div>
       <div>${item.why}</div>
@@ -563,8 +563,8 @@ export class LivePanel extends LitElement {
                 )}
               </ul>`
         }
-        ${this.detailView(now)}
       </div>
+      ${this.detailView(now)}
     `;
   }
 
