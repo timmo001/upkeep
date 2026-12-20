@@ -23,6 +23,10 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import {
+  defaultSheetBelow,
+  defaultSheetBelowHeight,
+} from "@timmo001/groundwork-ui";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { ContextConsumer } from "@lit/context";
 import type { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
@@ -45,7 +49,7 @@ import {
   Predicate,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { Clock, memoised } from "../live/support.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
@@ -75,6 +79,11 @@ import { reconnecting } from "./watch.ts";
 
 type Connection =
   "loading" | "connected" | "reconnecting" | "refused" | "unpaired";
+
+/** Where the popover is not a bottom sheet: Groundwork's sheet rule, turned round. */
+const beside = unsafeCSS(
+  `(width >= ${defaultSheetBelow}px) and (height >= ${defaultSheetBelowHeight}px)`,
+);
 
 type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
 
@@ -176,9 +185,19 @@ export class Sessions extends LitElement {
     }
 
     /* The popover keeps one readable width, its heading and the longest line
-       of what the agent is doing wrapping inside it */
+       of what the agent is doing wrapping inside it. On a desktop it opens
+       beside the column, from its row's top edge and inside the window, never
+       over the app bar or the rows under it; a phone keeps Groundwork's
+       bottom sheet */
     gw-popover[data-peek] {
       --gw-popover-width: 24rem;
+      --gw-popover-position-area: inline-end span-block-end;
+    }
+
+    @media ${beside} {
+      gw-popover[data-peek]::part(surface) {
+        margin-inline-start: var(--gw-space-6, 1.5rem);
+      }
     }
 
     .peek {
