@@ -1182,6 +1182,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(
         "open",
       );
+
       // The overflow menu that says it, Send to Inbox or the thread it went to, is on an open card
       if (row.open || row.kind === "permission")
         expect(row.thread, "sent-items-show-their-thread").toEqual(
