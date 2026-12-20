@@ -1,11 +1,13 @@
 /**
  * The Review sheet's browser suite, over a held batch of wiki decision changes
- * (four proposals to two pages). The sheet opens with the page, by the first
- * open item a review is for, and its actions reject one proposal from the
- * page, answer the batch (Approve all, Reject all) and press j and k. It
- * checks that every proposal drawn is the server's, under the page it names,
- * with a Reject of its own, that the footer is always the item's own two
- * answers, and that j and k move between proposals and stop at the ends.
+ * (five proposals to two pages, two of them replacing the same entry). The
+ * sheet opens with the page, by the first open item a review is for, and its
+ * actions reject one proposal from the page, answer the batch (Approve all,
+ * Reject all) and press j and k. It checks that every proposal drawn is the
+ * server's, under the page it names, with a Reject of its own, that the footer
+ * is always the item's own two answers, that changes replacing the same entry
+ * are said so once and hold Approve all back until they're settled, and that j
+ * and k move between proposals and stop at the ends.
  *
  * The suite's wiki has no pages, so every change reads as a new page and what
  * a diff draws is for `review/diff.test.ts`.
@@ -18,6 +20,7 @@ import { drive, sheetTest, step } from "./search/suite.ts";
 import { serverView } from "./system-harness.ts";
 
 const proposals = [
+  ["repos/acme/thing", "Branch safety"],
   ["repos/acme/thing", "Branch safety"],
   ["repos/acme/thing", "Test runs"],
   ["sources/acme", "Release cadence"],
@@ -33,7 +36,7 @@ const seed = Effect.gen(function* () {
       path: WikiPath.make(path),
       kind: "decision",
       heading,
-      text: `Kind: design decision, set by him\n\n${heading}: written down so an agent follows it.\n`,
+      text: `Kind: design decision, set by him\n\n${heading}: written down so an agent follows it (${index}).\n`,
       why: `The suite's reason ${index}`,
       by: { coordinator: CoordinatorId.make("upkeep") },
       urgent: index === proposals.length - 1,
@@ -45,6 +48,7 @@ const ServerView = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       path: Schema.String,
+      heading: Schema.String,
       state: Schema.String,
     }),
   ),
@@ -57,6 +61,7 @@ const observe = Effect.gen(function* () {
     proposals: all.map((each) => ({
       id: each.id,
       path: each.path,
+      heading: each.heading ?? "",
       state: each.state,
     })),
   };
@@ -72,7 +77,10 @@ const ViewSchema = Schema.Struct({
     }),
   ),
   footer: Schema.Array(Schema.String),
-  /** What the last j or k found: the focused proposal's place before and after, and how many there were; null before one. */
+  /** How many entries say their changes replace each other, whether the footer says why Approve all is off, and whether it is. */
+  clashNotes: Schema.Number,
+  blocked: Schema.Boolean,
+  approveOff: Schema.Boolean,
   /** What the last j or k found: the focused proposal's place before it and how many there were; null before one, or after any other action. */
   keyPress: Schema.NullOr(
     Schema.Struct({
@@ -118,6 +126,12 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         ]
           .map((each) => each.getAttribute("data-answer") ?? "")
           .toSorted(),
+        clashNotes: root?.querySelectorAll("[data-clash-note]").length ?? 0,
+        blocked: root?.querySelector("[data-blocked]") != null,
+        approveOff:
+          root
+            ?.querySelector("[data-footer] [data-answer=approve]")
+            ?.hasAttribute("disabled") === true,
         keyPress: JSON.parse(document.body.dataset["keyPress"] ?? "null"),
         at: focused === null ? -1 : rows.indexOf(focused),
       };
@@ -213,6 +227,31 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         "approve",
         "reject",
       ]);
+
+    // Changes that replace the same entry are said so once each, and until they're settled Approve all is off with the reason beside it
+    const headingOf = new Map(
+      server.proposals.map((each) => [each.id, each.heading]),
+    );
+
+    const entries = Map.groupBy(
+      view.rows,
+      (row) => `${row.page}|${headingOf.get(row.id) ?? ""}`,
+    );
+
+    const clashes = [...entries.values()].filter((rows) => rows.length > 1);
+
+    if (view.present && view.rows.length > 0) {
+      expect(view.clashNotes, "each-clash-is-said-once").toEqual(
+        clashes.length,
+      );
+      expect(
+        view.approveOff,
+        "approve-all-is-off-while-there-is-a-clash",
+      ).toEqual(clashes.length > 0);
+      expect(view.blocked, "the-reason-shows-while-approve-all-is-off").toEqual(
+        clashes.length > 0,
+      );
+    }
 
     const press = view.keyPress;
 
