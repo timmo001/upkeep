@@ -37,6 +37,7 @@ import {
   type UpdateCoordinator,
 } from "@upkeep/api/coordinators/Schema";
 import { Service } from "@upkeep/api/coordinators/Service";
+import { renderBrief, type Unrendered } from "@upkeep/api/coordinators/brief";
 import { checkpointExpiry } from "@upkeep/api/coordinators/checkpoint";
 import { route } from "@upkeep/api/coordinators/route";
 import * as Held from "@upkeep/api/held/Service";
@@ -871,12 +872,29 @@ export const layerSql = Layer.effect(
         area: "all",
       });
 
-      return {
+      const lastCheckpointAt = self.checkpoint?.lastAt;
+
+      const more = yield* hooks.enrichBrief({
         coordinator: self,
+        work: own,
+        since: lastCheckpointAt,
+      });
+
+      const unrendered: Unrendered = {
+        coordinator: self,
+        ...(lastCheckpointAt !== undefined && { lastCheckpointAt }),
         others: active
           .filter((c) => c.id !== self.id)
           .map((c) => ({ id: c.id, name: c.name, description: c.description })),
-        openWork: own.map((item) => item.id),
+        ...more,
+        openWork: own.map((item) => ({
+          id: item.id,
+          title: item.title,
+          ...(item.stage !== undefined && { stage: item.stage }),
+          state: item.state,
+          ...(item.thread !== undefined && { thread: item.thread }),
+          updatedAt: item.updatedAt,
+        })),
         othersOnRepos: others.flat(),
         unreadMessages: unread.map(messageOf),
         held: open
@@ -898,8 +916,12 @@ export const layerSql = Layer.effect(
         ...(open.length > briefHeldCap && {
           heldMore: open.length - briefHeldCap,
         }),
-        wiki: yield* hooks.wikiPages(self.id),
         prompt: promptFor(self.id),
+      };
+
+      return {
+        ...unrendered,
+        text: renderBrief(unrendered, yield* DateTime.now),
       };
     });
 

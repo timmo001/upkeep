@@ -22,11 +22,8 @@ const coordinator = {
 
 const brief = {
   coordinator: { id: "upkeep", name: "Upkeep" },
-  others: [],
   openWork: [],
-  unreadMessages: [],
-  wiki: [],
-  prompt: "You are Upkeep's coordinator.",
+  text: "# Upkeep (upkeep)\n\nUpkeep brief: you are Upkeep's coordinator.",
 };
 
 /** A binary that answers each `<service>.<op>` as given, and records what it was asked. */

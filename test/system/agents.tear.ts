@@ -788,7 +788,7 @@ const compact = async (app: App): Promise<Reply> => {
     compacted: (fake?.count(compactCall) ?? 0) - before,
     state: after.state,
     coordinator: brief.coordinator.id,
-    hasWork: brief.openWork.includes(work.id),
+    hasWork: brief.openWork.some((item) => item.id === work.id),
     wiki: brief.wiki.map(String).toSorted(),
   };
 };

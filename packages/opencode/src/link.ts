@@ -177,85 +177,19 @@ export const failureMessage = (stderr: string): string => {
   ].join("\n");
 };
 
-const Brief = Schema.Struct({
-  coordinator: Schema.Struct({
-    id: Schema.String,
-    name: Schema.String,
-    description: Schema.optional(Schema.String),
-  }),
-  others: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      name: Schema.String,
-      description: Schema.String,
-    }),
-  ),
-  openWork: Schema.Array(Schema.String),
-  unreadMessages: Schema.Array(Schema.Unknown),
-  held: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        kind: Schema.String,
-        title: Schema.String,
-        at: Schema.String,
-      }),
-    ),
-  ),
-  wiki: Schema.Array(Schema.String),
-  prompt: Schema.String,
-});
+const Brief = Schema.Struct({ text: Schema.String });
 
 const decodeBrief = Schema.decodeUnknownOption(Brief);
 
-const list = (title: string, lines: ReadonlyArray<string>) =>
-  lines.length === 0
-    ? []
-    : ["", `## ${title}`, ...lines.map((line) => `- ${line}`)];
-
-const ageOf = (at: string) => {
-  const minutes = Math.max(
-    0,
-    Math.floor((Date.now() - Date.parse(at)) / 60_000),
-  );
-
-  if (minutes < 60) return `${minutes}m`;
-
-  return minutes < 24 * 60
-    ? `${Math.floor(minutes / 60)}h`
-    : `${Math.floor(minutes / (24 * 60))}d`;
-};
-
-/** The brief as the text a coordinator's session is given after a compaction. */
+/**
+ * The brief as the text a coordinator's session is given after a compaction:
+ * the one the server rendered, as it is, so the plugin and the session's
+ * first message never differ.
+ */
 export const briefMessage = (brief: unknown): string => {
   const decoded = decodeBrief(brief);
 
-  if (Option.isNone(decoded))
-    return `Upkeep brief (rebuilt after compaction):\n\n${JSON.stringify(brief, null, 2)}`;
-
-  const value = decoded.value;
-
-  return [
-    `# Upkeep brief for ${value.coordinator.name} (${value.coordinator.id}), rebuilt after compaction`,
-    "",
-    value.prompt,
-    ...list(
-      "The other coordinators",
-      value.others.map(
-        (other) => `${other.name} (${other.id}): ${other.description}`,
-      ),
-    ),
-    ...list("Open work", value.openWork),
-    ...list(
-      "Unread messages",
-      value.unreadMessages.map((message) => JSON.stringify(message)),
-    ),
-    ...list(
-      "Held for him",
-      (value.held ?? []).map(
-        (item) => `${item.id} (${item.kind}, ${ageOf(item.at)}): ${item.title}`,
-      ),
-    ),
-    ...list("Wiki pages of your remit", value.wiki),
-  ].join("\n");
+  return Option.isSome(decoded)
+    ? decoded.value.text
+    : `Upkeep brief (rebuilt after compaction, unreadable):\n\n${JSON.stringify(brief, null, 2)}`;
 };

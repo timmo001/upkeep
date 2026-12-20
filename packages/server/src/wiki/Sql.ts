@@ -96,7 +96,6 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql";
 import { AutomationHooks } from "../automations/Hooks.ts";
-import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
@@ -276,7 +275,6 @@ export const layerSql = Layer.effect(
     const runs = yield* Runs.Service;
     const automations = yield* Automations.Service;
     const infra = yield* Infra.Service;
-    const coordinatorHooks = yield* CoordinatorHooks;
     const automationHooks = yield* AutomationHooks;
     const git = yield* makeGit(config.wikiDir);
 
@@ -1903,13 +1901,6 @@ export const layerSql = Layer.effect(
 
     const quietly = (label: string) =>
       Effect.catchCause((cause) => Effect.logError(label, cause));
-
-    yield* coordinatorHooks.registerWiki((coordinator) =>
-      brief({ coordinator }).pipe(
-        Effect.map((found) => found.pages.map((each) => each.path)),
-        orDieSql,
-      ),
-    );
 
     yield* coordinatorHooks.registerState((coordinator) =>
       pageRow(`coordinators/${coordinator}/state`).pipe(

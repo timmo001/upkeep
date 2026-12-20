@@ -197,27 +197,19 @@ test("a failure that isn't the CLI's JSON is passed on as it is", () => {
   expect(failureMessage('{"error":{"nothing":1}}')).toBe("Failed\nnothing=1");
 });
 
-test("the brief becomes text with its prompt, the others and the open work", () => {
-  const text = briefMessage({
-    coordinator: { id: "upkeep", name: "Upkeep", description: "The repo" },
-    others: [
-      { id: "general", name: "General", description: "Everything else" },
-    ],
-    openWork: ["wrk_1"],
-    othersOnRepos: [],
-    unreadMessages: [{ from: "general", text: "Hi" }],
-    wiki: ["repos/timmo001/upkeep"],
-    prompt: "You are one of Upkeep's coordinators.",
-  });
+test("the brief's text is the server's rendered one, as it is", () => {
+  const text = "# Upkeep (upkeep)\n\n## State page\nSaved.\n";
 
-  expect(text).toContain("Upkeep (upkeep), rebuilt after compaction");
-  expect(text).toContain("You are one of Upkeep's coordinators.");
-  expect(text).toContain("- General (general): Everything else");
-  expect(text).toContain("- wrk_1");
-  expect(text).toContain("repos/timmo001/upkeep");
+  expect(
+    briefMessage({
+      coordinator: { id: "upkeep", name: "Upkeep" },
+      openWork: [{ id: "wrk_1" }],
+      text,
+    }),
+  ).toBe(text);
 });
 
-test("a brief of another shape is kept whole rather than lost", () => {
+test("a brief with no text is kept whole rather than lost", () => {
   expect(briefMessage({ surprise: true })).toContain('"surprise": true');
 });
 

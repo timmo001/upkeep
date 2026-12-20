@@ -1571,6 +1571,40 @@ test("each service's handlers refuse the scopes that may not call them", async (
   });
 });
 
+test("a brief with no worker to scan on still comes back, its repository marked unavailable and its work and text intact", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const created = yield* Effect.flatMap(WorkService, (work) =>
+        work.create({
+          kind: "task",
+          title: "Brief the scan",
+          stages: ["build"],
+          coordinator: CoordinatorId.make("upkeep"),
+          repos: [RepoSlug.make("timmo001/upkeep")],
+        }),
+      );
+
+      const brief = yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.brief({ coordinator: CoordinatorId.make("upkeep") }),
+      );
+
+      return {
+        work: brief.openWork.map((item) => item.id === created.id),
+        repos: brief.repos.map((repo) => [repo.repo, repo.unavailable]),
+        text: brief.text.includes(
+          "### timmo001/upkeep\nscan unavailable: no worker is connected to scan on",
+        ),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    work: [true],
+    repos: [["timmo001/upkeep", "no worker is connected to scan on"]],
+    text: true,
+  });
+});
+
 test("a coordinator's brief carries the wiki's pages for it, through the real Wiki", async () => {
   const result = await run(
     Effect.gen(function* () {

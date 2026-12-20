@@ -1,19 +1,27 @@
 /**
  * The hooks that break the cycle between Coordinators and the services that
- * need it: Sessions wakes and starts coordinator sessions, and Wiki lists a
- * coordinator's pages and reads its state page, but both need Coordinators,
- * so neither can be a dependency of its layer. This is a registry the later
- * parts fill in when their layers build. Until then waking only logs, there
- * are no pages and a fresh session fails with `NoRunner`.
+ * need it: Sessions wakes and starts coordinator sessions, and the brief's
+ * enrichment (the wiki's pages, the workers, the repository scan, pull
+ * requests) reads Sessions, Wiki, Machines and GitHub, all above it. The Wiki
+ * also gives back a coordinator's state page. None can be a dependency of the
+ * Coordinators layer, so this is a registry the later parts fill in when
+ * their layers build. Until then waking only logs, a brief has nothing but
+ * what Coordinators holds, there is no state page and a fresh session fails
+ * with `NoRunner`.
  */
-import type { CoordinatorId, SessionId, WikiPath } from "@upkeep/api/ids";
-import type { FreshSession } from "@upkeep/api/coordinators/Schema";
+import type {
+  Brief,
+  Coordinator,
+  FreshSession,
+} from "@upkeep/api/coordinators/Schema";
+import type { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import {
   type LinkFailed,
   NoRunner,
   type Session,
 } from "@upkeep/api/sessions/Schema";
+import type { Work } from "@upkeep/api/work/Schema";
 import { Context, Effect, Layer, Ref } from "effect";
 
 export interface Wake {
@@ -46,7 +54,30 @@ interface SessionsImpl {
   }) => Effect.Effect<void>;
 }
 
-type WikiPages = (c: CoordinatorId) => Effect.Effect<ReadonlyArray<WikiPath>>;
+/** What Coordinators knows when it asks for the rest of a brief. */
+export interface BriefAsk {
+  readonly coordinator: Coordinator;
+  /** The coordinator's own open work. */
+  readonly work: ReadonlyArray<Work>;
+  /** The commits to list are those after this; none when it has never checkpointed. */
+  readonly since: Brief["lastCheckpointAt"];
+}
+
+/** What the higher services add to a brief. */
+export type BriefMore = Pick<
+  Brief,
+  "state" | "decisions" | "workers" | "repos" | "otherRepos" | "wiki"
+>;
+
+export const noMore: BriefMore = {
+  decisions: [],
+  workers: [],
+  repos: [],
+  otherRepos: [],
+  wiki: [],
+};
+
+type EnrichBrief = (ask: BriefAsk) => Effect.Effect<BriefMore>;
 
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
@@ -54,12 +85,10 @@ type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 export class CoordinatorHooks extends Context.Service<
   CoordinatorHooks,
   {
-    readonly registerWiki: (pages: WikiPages) => Effect.Effect<void>;
+    readonly registerBrief: (impl: EnrichBrief) => Effect.Effect<void>;
     readonly registerState: (state: WikiState) => Effect.Effect<void>;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
-    readonly wikiPages: (
-      c: CoordinatorId,
-    ) => Effect.Effect<ReadonlyArray<WikiPath>>;
+    readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
     readonly wake: (w: Wake) => Effect.Effect<boolean>;
     readonly startFresh: (
@@ -76,16 +105,16 @@ export const layer = Layer.effect(
   CoordinatorHooks,
   Effect.gen(function* () {
     const log = yield* Log.Service;
-    const wiki = yield* Ref.make<WikiPages | undefined>(undefined);
+    const brief = yield* Ref.make<EnrichBrief | undefined>(undefined);
     const state = yield* Ref.make<WikiState | undefined>(undefined);
     const sessions = yield* Ref.make<SessionsImpl | undefined>(undefined);
 
-    const wikiPages = Effect.fn("CoordinatorHooks.wikiPages")(function* (
-      c: CoordinatorId,
+    const enrichBrief = Effect.fn("CoordinatorHooks.enrichBrief")(function* (
+      ask: BriefAsk,
     ) {
-      const pages = yield* Ref.get(wiki);
+      const impl = yield* Ref.get(brief);
 
-      return pages ? yield* pages(c) : [];
+      return impl ? yield* impl(ask) : noMore;
     });
 
     const wikiState = Effect.fn("CoordinatorHooks.wikiState")(function* (
@@ -134,10 +163,10 @@ export const layer = Layer.effect(
     );
 
     return CoordinatorHooks.of({
-      registerWiki: (pages) => Ref.set(wiki, pages),
+      registerBrief: (impl) => Ref.set(brief, impl),
       registerState: (read) => Ref.set(state, read),
       registerSessions: (impl) => Ref.set(sessions, impl),
-      wikiPages,
+      enrichBrief,
       wikiState,
       wake,
       startFresh,

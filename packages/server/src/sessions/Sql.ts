@@ -83,7 +83,6 @@ import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { newId } from "../store/ids.ts";
-import { renderBrief } from "./brief.ts";
 import {
   chooseOwner,
   general,
@@ -886,10 +885,7 @@ export const layerSql = Layer.effectContext(
     ) {
       if (role !== "coordinator") return undefined;
 
-      return renderBrief(
-        yield* coordinators.brief({ coordinator }),
-        yield* DateTime.now,
-      );
+      return (yield* coordinators.brief({ coordinator })).text;
     });
 
     const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {

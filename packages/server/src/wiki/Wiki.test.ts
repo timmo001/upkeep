@@ -37,7 +37,6 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionText } from "../automations/testing.ts";
-import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import {
   allowPushes,
   checkoutHead,
@@ -204,7 +203,6 @@ test("reindex reads every page, search finds by words and remit, and the brief c
   await run(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
-      const hooks = yield* CoordinatorHooks;
 
       const index = yield* wiki.index();
 
@@ -317,9 +315,6 @@ test("reindex reads every page, search finds by words and remit, and the brief c
         (yield* wiki.brief({ coordinator: coordinator("kestrel") })).pages.map(
           (p) => String(p.path),
         ),
-      ).toEqual(["repos/timmo001/kestrel", "sources/bun"]);
-      expect(
-        (yield* hooks.wikiPages(coordinator("kestrel"))).map(String),
       ).toEqual(["repos/timmo001/kestrel", "sources/bun"]);
 
       expect(

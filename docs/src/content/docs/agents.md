@@ -69,9 +69,10 @@ coordinator, work and owner chain. It only reads.
 
 A coordinator's brief is built by the server (see [Coordinators](/coordinators#the-brief)).
 After OpenCode compacts a coordinator's session, the plugin calls
-`coordinators.brief` and puts the result into the session as a notice on its
-next step. It tells the coordinator who it is, who the others are, its open
-work, unread messages and the wiki pages for its remit. A worker session gets
+`coordinators.brief` and puts the text the server rendered into the session as a
+notice on its next step. It tells the coordinator who it is, who the others are,
+its state page, open work and workers, unread messages, the wiki pages for its
+remit and what changed in its repositories. A worker session gets
 no brief. If the brief can't be rebuilt, the session is told so.
 
 ## Output contracts

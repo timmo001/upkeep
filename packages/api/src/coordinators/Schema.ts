@@ -9,6 +9,7 @@ import { HeldKind } from "../held/Schema.ts";
 import {
   CoordinatorId,
   HeldId,
+  InboxThreadId,
   Instant,
   MachineId,
   MessageId,
@@ -17,6 +18,8 @@ import {
   WikiPath,
   WorkId,
 } from "../ids.ts";
+import { Role, SessionState } from "../sessions/Schema.ts";
+import { Stage, State as WorkState } from "../work/Schema.ts";
 
 /**
  * What a coordinator owns. Repositories and owner globs (`home-assistant/*`)
@@ -140,10 +143,93 @@ export const Message = Schema.Struct({
 
 export interface Message extends Schema.Schema.Type<typeof Message> {}
 
+/** A piece of the coordinator's open work, as the brief lists it. */
+export const BriefWork = Schema.Struct({
+  id: WorkId,
+  title: Schema.String,
+  stage: Schema.optionalKey(Stage),
+  state: WorkState,
+  thread: Schema.optionalKey(InboxThreadId),
+  updatedAt: Instant,
+});
+
+export interface BriefWork extends Schema.Schema.Type<typeof BriefWork> {}
+
+/** A worker of the coordinator that's still there, and why. */
+export const BriefWorker = Schema.Struct({
+  id: SessionId,
+  title: Schema.String,
+  role: Role,
+  state: SessionState,
+  /** Why it's still there: what it's waiting on, else why it was started. */
+  why: Schema.String,
+  work: Schema.optionalKey(WorkId),
+});
+
+export interface BriefWorker extends Schema.Schema.Type<typeof BriefWorker> {}
+
+export const BriefCommit = Schema.Struct({
+  sha: Schema.NonEmptyString,
+  subject: Schema.String,
+});
+
+export interface BriefCommit extends Schema.Schema.Type<typeof BriefCommit> {}
+
+/**
+ * What the scan of a repository's local checkout found: its branch,
+ * worktrees and what isn't committed or pushed.
+ */
+export const ScannedCheckout = Schema.Struct({
+  branch: Schema.String,
+  worktrees: Schema.Array(
+    Schema.Struct({ path: Schema.String, branch: Schema.String }),
+  ),
+  /** Uncommitted and untracked files in the checkout. */
+  dirty: Schema.Int,
+  /** Commits on its branch that its upstream doesn't have. */
+  unpushed: Schema.Int,
+});
+
+export interface ScannedCheckout extends Schema.Schema.Type<
+  typeof ScannedCheckout
+> {}
+
+export const BriefScan = Schema.Struct({
+  machine: MachineId,
+  ...ScannedCheckout.fields,
+});
+
+export interface BriefScan extends Schema.Schema.Type<typeof BriefScan> {}
+
+/** A repository the coordinator has open work in. */
+export const BriefRepo = Schema.Struct({
+  repo: RepoSlug,
+  /** Absent when the scan was unavailable. */
+  scan: Schema.optionalKey(BriefScan),
+  /** The builds the machines run that this repository's checkout contains. */
+  versions: Schema.Array(
+    Schema.Struct({ machine: MachineId, version: Schema.String }),
+  ),
+  pullRequests: Schema.Array(
+    Schema.Struct({
+      number: Schema.Int,
+      title: Schema.String,
+      state: Schema.String,
+    }),
+  ),
+  /** On the default branch since the last checkpoint, newest first. */
+  commits: Schema.Array(BriefCommit),
+  /** Why the scan couldn't be had: the brief still arrives without it. */
+  unavailable: Schema.optionalKey(Schema.String),
+});
+
+export interface BriefRepo extends Schema.Schema.Type<typeof BriefRepo> {}
+
 /**
  * The brief the server builds at start and after every compaction or fresh
- * session. The log is never in it; held items are current state, so the
- * coordinator's own open ones are.
+ * session, and the one text it renders to (`text`), which the session and
+ * the plugin both print. The log is never in it; held items are current
+ * state, so the coordinator's own open ones are.
  */
 export const Brief = Schema.Struct({
   coordinator: Coordinator,
@@ -154,7 +240,21 @@ export const Brief = Schema.Struct({
       description: Schema.String,
     }),
   ),
-  openWork: Schema.Array(WorkId),
+  /** The coordinator's own state page, what it saved at its last checkpoint. */
+  state: Schema.optionalKey(Schema.String),
+  /** The user's decisions from the coordinator's own wiki page. */
+  decisions: Schema.Array(
+    Schema.Struct({ heading: Schema.String, text: Schema.String }),
+  ),
+  openWork: Schema.Array(BriefWork),
+  workers: Schema.Array(BriefWorker),
+  /** Each repository with open work, scanned. */
+  repos: Schema.Array(BriefRepo),
+  /** The other repositories in the remit that have commits since the checkpoint. */
+  otherRepos: Schema.Array(
+    Schema.Struct({ repo: RepoSlug, commits: Schema.Int }),
+  ),
+  lastCheckpointAt: Schema.optionalKey(Instant),
   othersOnRepos: Schema.Array(
     Schema.Struct({ work: WorkId, coordinator: CoordinatorId, repo: RepoSlug }),
   ),
@@ -173,10 +273,12 @@ export const Brief = Schema.Struct({
    * `held` lists, when the cap cut it (release-17: 3e).
    */
   heldMore: Schema.optionalKey(Schema.Int),
-  /** The remit's wiki pages: his decisions and fresh verified facts only. */
+  /** The remit's wiki pages: the user's decisions and fresh verified facts only. */
   wiki: Schema.Array(WikiPath),
   /** The stable prompt, with Coordinator: Upkeep's "Upkeep changes; it doesn't add". */
   prompt: Schema.String,
+  /** The brief as the text a session starts with and gets again after a compaction. */
+  text: Schema.String,
 });
 
 export interface Brief extends Schema.Schema.Type<typeof Brief> {}

@@ -34,7 +34,7 @@ import {
   type Scope,
   Stream,
 } from "effect";
-import { CoordinatorHooks } from "./Hooks.ts";
+import { CoordinatorHooks, noMore } from "./Hooks.ts";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { heldItems, recordSessions, testLayer } from "./testing.ts";
@@ -650,8 +650,12 @@ test("the brief carries the remit's own work, others' work on its repositories, 
       const hooks = yield* CoordinatorHooks;
       const work = yield* Work.Service;
 
-      yield* hooks.registerWiki(() =>
-        Effect.succeed([WikiPath.make("repos/timmo001/kestrel")]),
+      yield* hooks.registerBrief((ask) =>
+        Effect.succeed({
+          ...noMore,
+          state: `Saved by ${ask.coordinator.id}`,
+          wiki: [WikiPath.make("repos/timmo001/kestrel")],
+        }),
       );
 
       const mine = yield* newWork("kestrel");
@@ -680,7 +684,12 @@ test("the brief carries the remit's own work, others' work on its repositories, 
       expect(brief.others.map((other) => other.id)).toEqual(
         builtInCoordinators.filter((name) => name !== "kestrel").map(id),
       );
-      expect(brief.openWork).toEqual([mine.id]);
+      expect(brief.openWork.map((item) => item.id)).toEqual([mine.id]);
+      expect(brief.openWork[0]).toMatchObject({
+        title: mine.title,
+        state: mine.state,
+      });
+      expect(brief.state).toBe("Saved by kestrel");
       expect(brief.othersOnRepos).toEqual([
         {
           work: theirs.id,
@@ -690,6 +699,8 @@ test("the brief carries the remit's own work, others' work on its repositories, 
       ]);
       expect(brief.unreadMessages.map((m) => m.body)).toEqual(["Unread"]);
       expect(brief.wiki).toEqual([WikiPath.make("repos/timmo001/kestrel")]);
+      expect(brief.text).toContain("## State page\nSaved by kestrel");
+      expect(brief.text).toContain(`- ${mine.id} [`);
       expect(brief.prompt).toContain("# Coordinator");
       expect(brief.prompt).not.toContain("Upkeep changes; it doesn't add.");
 

@@ -7,11 +7,13 @@
  * `dot` lists, Sessions over Runs
  * and the channel (filling in the coordinator hooks' wake and fresh
  * session), Live over Sessions, Runs and Checks, the Inbox over Sessions,
- * Held and the channel's doors, the Wiki over its checkout (filling in the
- * coordinator hooks' brief pages and Automations' saving, and reloading
+ * Held and the channel's doors, the Wiki over its checkout (filling in
+ * Automations' saving, and reloading
  * Automations when a landing changes them), and GitHub and the Notifier
  * over all of them, reaching GitHub over its own `fetch` client (kept inside,
- * so a caller's `HttpClient` is never replaced). Moves keeps its packs as
+ * so a caller's `HttpClient` is never replaced), and last the brief's
+ * enrichment, which fills in the coordinator hooks' brief from Sessions, the
+ * Wiki, Machines and GitHub. Moves keeps its packs as
  * files under the state folder (`Packs`). The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
  * and each worker's channel take them from this layer.
@@ -29,6 +31,7 @@ import * as AutomationHooks from "../automations/Hooks.ts";
 import * as Automations from "../automations/Sql.ts";
 import * as Checks from "../checks/Sql.ts";
 import * as Coordinators from "../coordinators/Sql.ts";
+import * as Enrich from "../coordinators/Enrich.ts";
 import * as Hooks from "../coordinators/Hooks.ts";
 import * as GitHubSearch from "../github/Search.ts";
 import * as GitHub from "../github/Sql.ts";
@@ -52,7 +55,7 @@ import * as Wiki from "../wiki/Sql.ts";
 import * as Work from "../work/Sql.ts";
 import * as Rpc from "./rpc.ts";
 
-const services = Layer.mergeAll(
+const base = Layer.mergeAll(
   GitHub.layerSql,
   Notifier.layerSql,
   InboxReports.layer,
@@ -89,5 +92,8 @@ const services = Layer.mergeAll(
   Layer.provideMerge(Work.layerSql),
   Layer.provideMerge(Log.layerSql),
 );
+
+/** Built last: the brief's enrichment reads Sessions, the Wiki, Machines and GitHub, all above Coordinators. */
+const services = Enrich.layer.pipe(Layer.provideMerge(base));
 
 export const layer = Rpc.handlers.pipe(Layer.provideMerge(services));

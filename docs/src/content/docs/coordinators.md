@@ -104,14 +104,29 @@ The server builds each coordinator's brief when its session starts and after
 every compaction or fresh session. It holds:
 
 - its own record: name, description and remit;
+- its state page, `coordinators/<id>/state`, up to 8,000 characters, with a
+  pointer to the page when it's longer;
 - every other active coordinator's name and description;
-- its open work, in backlog, todo, in progress or review;
+- its open work, in backlog, todo, in progress or review, with each title,
+  stage, state and thread;
+- its running workers, with their work and why they exist;
 - open work by others on its repositories, so worktrees don't collide;
 - unread handovers, FYIs and asks, oldest first;
 - its own open held items, with id, kind, title and age, newest first, at most
   ten;
-- the wiki pages for its remit, with your marked decisions and fresh verified
-  facts only, cut to what fits.
+- your marked decisions from its own wiki page, and the wiki pages for its
+  remit, with fresh verified facts only, cut to what fits;
+- for each repository with open work, a scan of the checkout on one connected
+  worker (branch, uncommitted files, unpushed commits, worktrees), the pull
+  requests known for it, the commits on its default branch since its last
+  checkpoint (a week back when it has none), and which machines run a build
+  that contains them; for its other repositories, only how many commits are
+  new.
+
+The server renders the brief as text itself, section by section within budgets,
+and the plugin puts that text into the session unchanged. The scan has five
+seconds: when no worker answers in time, the repositories say the scan is
+unavailable and why, and the rest of the brief is unaffected.
 
 The log is never in a brief.
 
