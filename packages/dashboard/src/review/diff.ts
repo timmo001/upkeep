@@ -1,11 +1,12 @@
 /**
- * What a wiki proposal would change, as a unified diff for `gw-code`: the
- * section of the page as it is now against how it would read with the
- * proposal. Pure: strings in, a patch out. The server's own `rewrite` does
- * the real replacing when a change lands, but a package never imports
- * another's source, so this reads the same sections the same way (a `###`
- * entry, or with no heading the body after the page's title) and shows the
- * one section rather than the whole page.
+ * What a wiki proposal would write, as a unified diff for `gw-code`: the page
+ * as it reads now against the page as Approve leaves it. Pure: strings in, a
+ * patch out. `rewrite` and `sections` here read a page the way the server's
+ * own `wiki/rewrite.ts` and `wiki/sections.ts` do (a `###` entry replaced, or
+ * with no heading the body after the page's title), because a package never
+ * imports another's source; `diff.test.ts` holds the two to the same result.
+ * Proposals land one after another, each on what the last wrote, so `apply`
+ * takes the page as it stands and a batch is a fold of it.
  */
 
 /** A section before and after, with where it starts in the page (0-based). */
@@ -18,6 +19,19 @@ export interface Change {
 export interface Edit {
   readonly op: " " | "-" | "+";
   readonly text: string;
+}
+
+/** What a proposal writes, whatever else it carries. */
+export interface Written {
+  readonly kind: string;
+  readonly heading?: string | undefined;
+  readonly text: string;
+}
+
+interface Heading {
+  readonly level: number;
+  readonly text: string;
+  readonly line: number;
 }
 
 const headingLine = /^(#{1,6})[ \t]+(.+?)[ \t]*$/;
@@ -39,20 +53,32 @@ const frontMatterEnd = (lines: ReadonlyArray<string>) => {
   return -1;
 };
 
-/** Every heading outside front matter and fences: its level, text and line. */
-const headingsOf = (lines: ReadonlyArray<string>) => {
-  const found: Array<{ level: number; text: string; line: number }> = [];
+/** Whether each line is inside a fenced code block, or is its fence. */
+const fenced = (lines: ReadonlyArray<string>) => {
+  const inside: Array<boolean> = [];
   let open = false;
 
-  for (let line = frontMatterEnd(lines) + 1; line < lines.length; line++) {
-    const text = (lines[line] ?? "").replace(/\r$/, "");
-
-    if (fence.test(text)) {
+  for (const line of lines) {
+    if (fence.test(line)) {
+      inside.push(true);
       open = !open;
-      continue;
+    } else {
+      inside.push(open);
     }
+  }
 
-    const match = open ? null : headingLine.exec(text);
+  return inside;
+};
+
+/** Every heading outside front matter and fences, in order. */
+const headingsOf = (lines: ReadonlyArray<string>) => {
+  const inside = fenced(lines);
+  const found: Array<Heading> = [];
+
+  for (let line = frontMatterEnd(lines) + 1; line < lines.length; line++) {
+    if (inside[line] === true) continue;
+
+    const match = headingLine.exec((lines[line] ?? "").replace(/\r$/, ""));
 
     if (match?.[1] !== undefined && match[2] !== undefined)
       found.push({ level: match[1].length, text: match[2], line });
@@ -61,29 +87,45 @@ const headingsOf = (lines: ReadonlyArray<string>) => {
   return found;
 };
 
-/** The section a proposal replaces, and what it would read as. `markdown` is undefined for a page that doesn't exist yet. */
-export const changeOf = (
-  markdown: string | undefined,
+/** The line where the heading at `index` ends: the next heading of its level or higher, or the end. */
+const sectionEnd = (
+  headings: ReadonlyArray<Heading>,
+  index: number,
+  total: number,
+) => {
+  const level = Math.min(headings[index]?.level ?? 3, 3);
+
+  for (let next = index + 1; next < headings.length; next++) {
+    const heading = headings[next];
+
+    if (heading !== undefined && heading.level <= level) return heading.line;
+  }
+
+  return total;
+};
+
+/** The page with `text` as its `### <heading>` entry, or as its body when there's no heading. */
+export const rewrite = (
+  markdown: string,
   heading: string | undefined,
   text: string,
-): Change => {
+): string => {
   const body = clean(text);
-  const lines = markdown === undefined ? [] : markdown.split("\n");
+  const lines = markdown.split("\n");
 
   if (heading === undefined) {
     const title = headingsOf(lines).find((found) => found.level === 1);
+    const end = frontMatterEnd(lines);
 
-    const start =
-      title === undefined ? frontMatterEnd(lines) + 1 : title.line + 1;
+    const prefix = (
+      title === undefined
+        ? lines.slice(0, end + 1)
+        : lines.slice(0, title.line + 1)
+    ).join("\n");
 
-    const rest = lines.slice(start);
-    const skipped = rest.findIndex((line) => line.trim() !== "");
+    if (prefix === "") return body === "" ? "" : `${body}\n`;
 
-    return {
-      before: clean(skipped === -1 ? "" : rest.slice(skipped).join("\n")),
-      after: body,
-      line: start + Math.max(skipped, 0),
-    };
+    return body === "" ? `${prefix}\n` : `${prefix}\n\n${body}\n`;
   }
 
   const name = named(heading);
@@ -94,20 +136,61 @@ export const changeOf = (
   );
 
   const entry = headings[index];
-  const after = body === "" ? `### ${name}` : `### ${name}\n\n${body}`;
 
-  if (entry === undefined) return { before: "", after, line: lines.length };
+  const section = [
+    `### ${name}`,
+    ...(body === "" ? [] : ["", ...body.split("\n")]),
+    "",
+  ];
 
-  const next = headings
-    .slice(index + 1)
-    .find((found) => found.level <= 3)?.line;
+  if (entry === undefined) {
+    const separated = markdown === "" || markdown.endsWith("\n\n");
+    const ended = markdown === "" || markdown.endsWith("\n");
 
-  return {
-    before: clean(lines.slice(entry.line, next ?? lines.length).join("\n")),
-    after,
-    line: entry.line,
-  };
+    return `${markdown}${ended ? "" : "\n"}${separated ? "" : "\n"}${section.join("\n")}`;
+  }
+
+  return [
+    ...lines.slice(0, entry.line),
+    ...section,
+    ...lines.slice(sectionEnd(headings, index, lines.length)),
+  ].join("\n");
 };
+
+/** The page after one proposal lands on it: a new page is the text whole, anything else replaces its entry. */
+export const apply = (markdown: string, proposal: Written): string =>
+  proposal.kind === "new-page"
+    ? proposal.text.endsWith("\n")
+      ? proposal.text
+      : `${proposal.text}\n`
+    : rewrite(markdown, proposal.heading, proposal.text);
+
+/** The page after the proposals land on it one after another, in the order given. */
+export const land = (markdown: string, proposals: ReadonlyArray<Written>) =>
+  proposals.reduce(apply, markdown);
+
+/** The page as each proposal finds it when they land one after another on `markdown`, and the page they leave. */
+export const chainOf = (
+  markdown: string,
+  proposals: ReadonlyArray<Written & { readonly id: string }>,
+) => {
+  const before = new Map<string, string>();
+  let page = markdown;
+
+  for (const proposal of proposals) {
+    before.set(proposal.id, page);
+    page = apply(page, proposal);
+  }
+
+  return { before, after: page };
+};
+
+/** The whole page before and after, for a diff: the final newline isn't a line of its own. */
+export const wholePage = (before: string, after: string): Change => ({
+  before: before.replace(/\n$/, ""),
+  after: after.replace(/\n$/, ""),
+  line: 0,
+});
 
 const linesOf = (text: string) => (text === "" ? [] : text.split("\n"));
 

@@ -6,8 +6,12 @@
  *
  * For a wiki change (a batch of proposals) it shows who proposed what: the
  * coordinator, how many changes and to which pages, then a panel for each
- * proposal, grouped by page, with `why` and `by` and a diff of the page's
- * section as it reads now against how it would read with the proposal. The
+ * proposal, grouped by page, with `why` and `by` and a diff of the page as it
+ * reads now against the page as Approve leaves it. Proposals land one after
+ * another and each replaces its entry, so ones that replace the same entry
+ * overwrite each other: they're grouped under a plain warning with the diff
+ * of what Approve all would write, and Approve all stays off while any such
+ * group is in the batch (Reject still works, on each change or on all). The
  * small ones start open (the first few), and a panel draws only when it opens,
  * so a batch of ninety stays quick. Each proposal can be rejected on its own;
  * Approve all and Reject all, kept at the foot, answer the held item. Once the
@@ -44,7 +48,8 @@ import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import { changeOf, unified } from "./diff.ts";
+import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
+import { clustersOf, pagesOf, summaryOf, type Cluster } from "./proposals.ts";
 
 /** A file's patch in a code or skill review. */
 export interface FileChange {
@@ -82,27 +87,45 @@ const smallLines = 10;
 const owns =
   "input, textarea, select, gw-input, gw-menu-button, gw-segmented, gw-code, [contenteditable]";
 
+/** A diff's find panel, which closes on Escape before the sheet does. */
+const panel = ".cm-panels, .cm-search";
+
 /** What the item is called on its line: a skill change says so, whatever kind it was held as. */
 const labelOf = (item: Held) =>
   categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind];
 
-type Groups = ReadonlyArray<readonly [WikiPath, ReadonlyArray<Proposal>]>;
+/** A page's proposals gathered by what they replace, in the order they land. */
+type Layout = ReadonlyArray<
+  readonly [WikiPath, ReadonlyArray<Cluster<Proposal>>]
+>;
 
-/** The proposals by page, in the order each page first comes up. */
-const groupsOf = (proposals: ReadonlyArray<Proposal>): Groups => {
-  const groups = new Map<WikiPath, Array<Proposal>>();
+/** The page as each proposal finds it, landing one after another on what the last wrote. */
+interface Chain {
+  readonly read: Read;
+  readonly key: string;
+  readonly before: ReadonlyMap<string, string>;
+}
 
-  for (const proposal of proposals) {
-    const group = groups.get(proposal.path);
-
-    if (group === undefined) groups.set(proposal.path, [proposal]);
-    else group.push(proposal);
-  }
-
-  return [...groups.entries()];
-};
+/** How many entries with several changes start with what Approve all writes for them open. */
+const clashesOpen = 3;
 
 const dangerous = /^(reject|drop|deny|decline)/;
+
+/** The answers that act on the item rather than turn it down, by name. */
+const actingLabels = (item: Held) =>
+  item.choices
+    .filter((choice) => !dangerous.test(choice.id))
+    .map((choice) => choice.label)
+    .join(" and ");
+
+/** What the item's footer can do about a change whose diff isn't kept, said without naming a button it doesn't have. */
+const noDiffOffer = (item: Held) => {
+  if (item.choices.length === 0) return "Dismiss clears it.";
+
+  return item.choices.some((choice) => choice.id === "approve")
+    ? "Approve doesn't land it yet."
+    : `${item.choices.map((choice) => choice.label).join(" and ")} answer it as it is.`;
+};
 
 const steps = new Map([
   ["j", 1],
@@ -172,11 +195,12 @@ export class Review extends Sheet implements AnswerHost {
         scroll-margin-block: var(--gw-space-4) 5rem;
       }
 
+      /* One line: what the change is */
       gw-expansion::part(description) {
         display: -webkit-box;
         overflow: hidden;
         -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
+        -webkit-line-clamp: 1;
       }
 
       /* Open, the panel says why in full below */
@@ -239,11 +263,34 @@ export class Review extends Sheet implements AnswerHost {
         margin-inline-start: auto;
       }
 
+      footer .reason {
+        flex: 1 0 100%;
+        order: -1;
+        margin: 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .clash {
+        display: grid;
+        gap: var(--gw-space-2);
+        min-width: 0;
+        padding: var(--gw-space-2);
+        border: 1px solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-panel);
+      }
+
+      .members {
+        padding-inline-start: var(--gw-space-3);
+      }
+
       gw-alert,
       gw-empty-state {
         margin: var(--gw-space-4);
       }
 
+      .detail gw-alert,
+      .clash gw-alert,
       .body gw-alert {
         margin: 0;
       }
@@ -269,11 +316,14 @@ export class Review extends Sheet implements AnswerHost {
   private loadedFor: string | undefined;
   /** The proposals that start open: the first few small ones, decided once as they load. */
   private openAtStart: ReadonlySet<string> = new Set();
+  /** The entries with several changes whose result starts open, as `path|entry`. */
+  private openClashes: ReadonlySet<string> = new Set();
   private readonly draws = new Map<string, (target: HTMLElement) => void>();
   private readonly targets = new Map<string, HTMLElement>();
+  private readonly chains = new Map<WikiPath, Chain>();
   private readonly diffs = new Map<
     string,
-    { readonly page: Read; readonly value: ReturnType<typeof unified> }
+    { readonly chain: Chain; readonly value: ReturnType<typeof unified> }
   >();
   private sheet: GwSheet | null = null;
   private placing = true;
@@ -303,6 +353,10 @@ export class Review extends Sheet implements AnswerHost {
   protected override opened(remote: Remote) {
     this.loadedFor = undefined;
     this.draws.clear();
+    this.targets.clear();
+    this.chains.clear();
+    this.diffs.clear();
+    this.pages = new Map();
     this.calls.run(
       remote,
       Effect.flatMap(Coordinators.Service, (coordinators) =>
@@ -391,19 +445,34 @@ export class Review extends Sheet implements AnswerHost {
   }
 
   private order() {
-    return this.visible().flatMap(([, group]) =>
-      group.map((proposal) => proposal.id),
+    return this.layout().flatMap(([, clusters]) =>
+      clusters.flatMap((cluster) => cluster.proposals.map(({ id }) => id)),
     );
   }
 
-  private visible(): Groups {
+  /** The proposals still to decide, in the order they land. */
+  private visible(): ReadonlyArray<Proposal> {
     return this.loaded.kind === "ready"
-      ? groupsOf(
-          this.loaded.proposals.filter(
-            (proposal) => !this.rejected.has(proposal.id),
-          ),
+      ? this.loaded.proposals.filter(
+          (proposal) => !this.rejected.has(proposal.id),
         )
       : [];
+  }
+
+  /** The proposals still to decide, by page and by what they replace. */
+  private layout(): Layout {
+    return pagesOf(this.visible()).map(
+      ([path, group]) => [path, clustersOf(group)] as const,
+    );
+  }
+
+  /** How many entries have several changes that replace each other. */
+  private clashes(layout: Layout) {
+    return layout.reduce(
+      (sum, [, clusters]) =>
+        sum + clusters.filter((cluster) => cluster.proposals.length > 1).length,
+      0,
+    );
   }
 
   private proposalRow(id: string) {
@@ -451,15 +520,35 @@ export class Review extends Sheet implements AnswerHost {
                 proposal.held === item.id && proposal.state === "held",
             );
 
+            const layout = pagesOf(proposals).map(
+              ([path, group]) => [path, clustersOf(group)] as const,
+            );
+
+            const clashes = layout.flatMap(([path, clusters]) =>
+              clusters
+                .filter((cluster) => cluster.proposals.length > 1)
+                .map((cluster) => `${path}|${cluster.key}`),
+            );
+
             this.openAtStart = new Set(
-              proposals
+              layout
+                .flatMap(([, clusters]) =>
+                  clusters
+                    .filter((cluster) => cluster.proposals.length === 1)
+                    .flatMap((cluster) => cluster.proposals),
+                )
                 .filter(
                   (proposal) => proposal.text.split("\n").length <= smallLines,
                 )
                 .slice(0, openAtMost)
                 .map((proposal) => proposal.id),
             );
+            this.openClashes = new Set(clashes.slice(0, clashesOpen));
             this.loaded = { kind: "ready", proposals };
+
+            // A whole page is labelled by whether it exists, which is read before it's opened
+            for (const proposal of proposals)
+              if (proposal.kind === "new-page") this.ensurePage(proposal.path);
           },
           onFailure: () => {
             this.loaded = { kind: "failed" };
@@ -482,11 +571,7 @@ export class Review extends Sheet implements AnswerHost {
 
     const set = (read: Read) => {
       this.pages = new Map(this.pages).set(path, read);
-
-      for (const proposal of this.loaded.kind === "ready"
-        ? this.loaded.proposals
-        : [])
-        if (proposal.path === path) this.paint(proposal);
+      this.repaint(path);
     };
 
     set(reading);
@@ -503,22 +588,83 @@ export class Review extends Sheet implements AnswerHost {
     );
   }
 
-  /** The section as it reads now against how it would read with the proposal, worked out once per page read. */
+  /** Draws again whatever is open for a page: its proposals and what Approve all writes for each entry. */
+  private repaint(path: WikiPath) {
+    const rows = this.loaded.kind === "ready" ? this.loaded.proposals : [];
+
+    for (const proposal of rows)
+      if (proposal.path === path && !this.rejected.has(proposal.id))
+        this.paint(proposal);
+
+    for (const cluster of this.clustersFor(path))
+      this.paintResult(path, cluster);
+  }
+
+  private clustersFor(path: WikiPath) {
+    return clustersOf(this.rowsOf(path));
+  }
+
+  /** A page's proposals still to decide, in the order they land. */
+  private rowsOf(path: WikiPath) {
+    return this.visible().filter((proposal) => proposal.path === path);
+  }
+
+  /** The page as each of its proposals finds it: today's, then each landing on what the last wrote. */
+  private chainFor(path: WikiPath, read: Read): Chain {
+    const rows = this.rowsOf(path);
+    const key = rows.map(({ id }) => id).join(",");
+    const known = this.chains.get(path);
+
+    if (known !== undefined && known.read === read && known.key === key)
+      return known;
+
+    const { before } = chainOf(
+      read.kind === "found" ? read.page.markdown : "",
+      rows,
+    );
+
+    const chain: Chain = { read, key, before };
+
+    this.chains.set(path, chain);
+
+    return chain;
+  }
+
+  /** One proposal's change: the page as it finds it against the page it leaves, worked out once per chain. */
   private diffOf(proposal: Proposal, read: Read) {
+    const chain = this.chainFor(proposal.path, read);
     const known = this.diffs.get(proposal.id);
 
-    if (known !== undefined && known.page === read) return known.value;
+    if (known !== undefined && known.chain === chain) return known.value;
+
+    const before = chain.before.get(proposal.id) ?? "";
 
     const value = unified(
       proposal.path,
-      changeOf(
-        read.kind === "found" ? read.page.markdown : undefined,
-        proposal.heading,
-        proposal.text,
-      ),
+      wholePage(before, apply(before, proposal)),
     );
 
-    this.diffs.set(proposal.id, { page: read, value });
+    this.diffs.set(proposal.id, { chain, value });
+
+    return value;
+  }
+
+  /** What Approve all writes for an entry: the page as its first change finds it against the page after all of them land. */
+  private resultOf(path: WikiPath, cluster: Cluster<Proposal>, read: Read) {
+    const chain = this.chainFor(path, read);
+    const id = `${path}|${cluster.key}`;
+    const known = this.diffs.get(id);
+
+    if (known !== undefined && known.chain === chain) return known.value;
+
+    const before = chain.before.get(cluster.proposals[0]?.id ?? "") ?? "";
+
+    const value = unified(
+      path,
+      wholePage(before, land(before, cluster.proposals)),
+    );
+
+    this.diffs.set(id, { chain, value });
 
     return value;
   }
@@ -543,34 +689,34 @@ export class Review extends Sheet implements AnswerHost {
   }
 
   /** The diff, or what stands in for it while the page is read and when there's nothing to change. */
-  private change(proposal: Proposal, read: Read) {
-    if (read.kind === "loading")
+  private patchView(
+    value: { readonly patch: string } | undefined,
+    label: string,
+    unchanged: string,
+  ) {
+    if (value === undefined)
       return html`<gw-skeleton-lines
         lines="4"
         aria-busy="true"
         aria-label="Reading the page"
       ></gw-skeleton-lines>`;
 
-    const { patch } = this.diffOf(proposal, read);
-
-    if (patch === "")
-      return html`<p class="recommended" data-unchanged>
-        The page already says this: approving it changes nothing.
-      </p>`;
+    if (value.patch === "")
+      return html`<p class="recommended" data-unchanged>${unchanged}</p>`;
 
     return html`<gw-code
       diff
       wrap
       storage-key="upkeep.review.wrap"
-      label=${`The change to ${proposal.heading ?? proposal.path}`}
-      .content=${patch}
+      label=${label}
+      .content=${value.patch}
     ></gw-code>`;
   }
 
   private detail(proposal: Proposal) {
     const read = this.pages.get(proposal.path) ?? reading;
 
-    const counts =
+    const value =
       read.kind === "loading" ? undefined : this.diffOf(proposal, read);
 
     return html`<div class="detail" data-detail=${proposal.id}>
@@ -581,14 +727,39 @@ export class Review extends Sheet implements AnswerHost {
         <dd>
           ${this.nameOf(proposal.by.coordinator)} · ${proposal.kind}
           ${
-            counts === undefined
+            value === undefined
               ? nothing
               : html`·
-                  <span data-counts>+${counts.added} −${counts.removed}</span>`
+                  <span data-counts>+${value.added} −${value.removed}</span>`
           }
         </dd>
       </dl>
-      ${this.note(read)} ${this.change(proposal, read)}
+      ${this.note(read)}
+      ${this.patchView(
+        value,
+        `The change to ${proposal.heading ?? proposal.path}`,
+        "The page already says this: approving it changes nothing.",
+      )}
+    </div>`;
+  }
+
+  /** What Approve all leaves an entry reading as, when several changes replace it. */
+  private resultDetail(path: WikiPath, cluster: Cluster<Proposal>) {
+    const read = this.pages.get(path) ?? reading;
+
+    const value =
+      read.kind === "loading" ? undefined : this.resultOf(path, cluster, read);
+
+    return html`<div
+      class="detail"
+      data-result-detail=${`${path}|${cluster.key}`}
+    >
+      ${this.note(read)}
+      ${this.patchView(
+        value,
+        `What approving ${cluster.key === "" ? "the page's changes" : cluster.key} writes`,
+        "The page already says this: approving them changes nothing.",
+      )}
     </div>`;
   }
 
@@ -597,6 +768,13 @@ export class Review extends Sheet implements AnswerHost {
 
     if (target !== undefined && target.isConnected)
       render(this.detail(proposal), target);
+  }
+
+  private paintResult(path: WikiPath, cluster: Cluster<Proposal>) {
+    const target = this.targets.get(`${path}|${cluster.key}`);
+
+    if (target !== undefined && target.isConnected)
+      render(this.resultDetail(path, cluster), target);
   }
 
   /** One draw function per proposal, so a redraw of the list never makes a panel draw again. */
@@ -615,6 +793,40 @@ export class Review extends Sheet implements AnswerHost {
     this.draws.set(proposal.id, draw);
 
     return draw;
+  }
+
+  /** The same for what Approve all writes for an entry. */
+  private drawResultFor(path: WikiPath, key: string) {
+    const id = `${path}|${key}`;
+    const known = this.draws.get(id);
+
+    if (known !== undefined) return known;
+
+    const draw = (target: HTMLElement) => {
+      this.targets.set(id, target);
+      void import("@timmo001/groundwork-ui/define/gw-code.ts");
+      this.ensurePage(path);
+
+      const cluster = this.clustersFor(path).find((each) => each.key === key);
+
+      if (cluster !== undefined) this.paintResult(path, cluster);
+    };
+
+    this.draws.set(id, draw);
+
+    return draw;
+  }
+
+  /** What a proposal is called on its panel: its entry, or for a whole page whether it's new or replaces one. */
+  private headingOf(proposal: Proposal) {
+    if (proposal.kind !== "new-page")
+      return proposal.heading ?? "The page's body";
+
+    const read = this.pages.get(proposal.path);
+
+    if (read?.kind === "found") return "Replaces the whole page";
+
+    return read?.kind === "missing" ? "New page" : "A whole page";
   }
 
   private nameOf(id: CoordinatorId) {
@@ -642,6 +854,7 @@ export class Review extends Sheet implements AnswerHost {
 
     const gone = () => {
       this.rejected = new Set(this.rejected).add(proposal.id);
+      this.repaint(proposal.path);
 
       if (this.order().length === 0) {
         announce(
@@ -657,11 +870,13 @@ export class Review extends Sheet implements AnswerHost {
       Effect.flatMap(Wiki.Service, (wiki) =>
         wiki.reject({ proposal: proposal.id }),
       ).pipe(
-        Effect.match({ onSuccess: gone, onFailure: gone }),
+        Effect.map(gone),
+        // Already rejected, landed or deleted elsewhere: it's gone either way
+        Effect.catchTag("ProposalNotFound", () => Effect.sync(gone)),
         Effect.catchCause(() =>
           Effect.sync(() =>
             announce(
-              "The server didn't answer. Try rejecting it again.",
+              "The server didn't answer, so the change isn't rejected. Try again.",
               "danger",
             ),
           ),
@@ -725,6 +940,16 @@ export class Review extends Sheet implements AnswerHost {
       .composedPath()
       .filter((target) => target instanceof Element);
 
+    // Escape in a diff's find panel closes the panel (gw-code's own key handling does that); it must not also close the sheet
+    if (
+      event.key === "Escape" &&
+      path.some((target) => target.matches(panel))
+    ) {
+      event.stopPropagation();
+
+      return;
+    }
+
     if (path.some((target) => target.matches(owns))) return;
 
     const step = steps.get(event.key);
@@ -778,12 +1003,13 @@ export class Review extends Sheet implements AnswerHost {
     this.place();
   }
 
-  private footer(item: Held) {
+  private footer(item: Held, clashes: number) {
     const busy = this.answers.busy.has(item.id);
 
     const buttons = item.choices.map((choice) => {
       const recommended = item.recommendation === choice.id;
       const danger = dangerous.test(choice.id);
+      const blocked = clashes > 0 && !danger;
 
       return html`<gw-button
         class=${danger ? "apart" : ""}
@@ -791,12 +1017,25 @@ export class Review extends Sheet implements AnswerHost {
         variant=${recommended ? "brand" : danger ? "danger" : "neutral"}
         data-answer=${choice.id}
         ?loading=${busy}
-        @click=${() => this.answers.answer(item, { choice: choice.id })}
+        ?disabled=${blocked}
+        @click=${() => {
+          if (!blocked) this.answers.answer(item, { choice: choice.id });
+        }}
         >${choice.label}</gw-button
       >`;
     });
 
     return html`<footer data-footer>
+      ${
+        clashes > 0
+          ? html`<p class="reason" data-blocked>
+              ${actingLabels(item)} is off while
+              ${clashes === 1 ? "one entry has" : `${clashes} entries have`}
+              changes that replace each other: it would keep only the last of
+              each. Reject the ones to leave out first.
+            </p>`
+          : nothing
+      }
       ${
         item.choices.length > 0
           ? buttons
@@ -813,9 +1052,18 @@ export class Review extends Sheet implements AnswerHost {
     </footer>`;
   }
 
-  private header(item: Held, groups: Groups) {
-    const count = groups.reduce((sum, [, group]) => sum + group.length, 0);
-    const shown = groups.slice(0, 6);
+  private header(item: Held, layout: Layout) {
+    const count = layout.reduce(
+      (sum, [, clusters]) =>
+        sum +
+        clusters.reduce(
+          (inner, cluster) => inner + cluster.proposals.length,
+          0,
+        ),
+      0,
+    );
+
+    const shown = layout.slice(0, 6);
 
     return html`<div class="top" data-top>
       <span class="who"
@@ -823,20 +1071,78 @@ export class Review extends Sheet implements AnswerHost {
         ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
       >
       <h3 data-title>
-        ${count} ${count === 1 ? "change" : "changes"} to ${groups.length}
-        ${groups.length === 1 ? "page" : "pages"}
+        ${count} ${count === 1 ? "change" : "changes"} to ${layout.length}
+        ${layout.length === 1 ? "page" : "pages"}
       </h3>
       <div class="pages" data-pages>
         ${shown.map(([path]) => html`<gw-chip size="small">${path}</gw-chip>`)}
         ${
-          groups.length > shown.length
+          layout.length > shown.length
             ? html`<gw-chip size="small" tone="neutral"
-                >+${groups.length - shown.length} more</gw-chip
+                >+${layout.length - shown.length} more</gw-chip
               >`
             : nothing
         }
       </div>
     </div>`;
+  }
+
+  /** One proposal's panel: what it is in a line, the Reject, and its why and diff when it opens. */
+  private proposalItem(proposal: Proposal, heading: string) {
+    return html`<li class="item" data-proposal=${proposal.id}>
+      <gw-expansion
+        heading=${heading}
+        description=${summaryOf(proposal.text)}
+        ?open=${this.openAtStart.has(proposal.id)}
+        .draw=${this.drawFor(proposal)}
+        @toggle=${(event: Event) => event.stopPropagation()}
+      >
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="outlined"
+          variant="danger"
+          data-reject=${proposal.id}
+          ?loading=${this.rejecting.has(proposal.id)}
+          @click=${() => this.reject(proposal)}
+          >Reject</gw-button
+        >
+      </gw-expansion>
+    </li>`;
+  }
+
+  /** Changes that replace the same entry: said plainly, with what Approve all would write and each change under it. */
+  private clash(path: WikiPath, cluster: Cluster<Proposal>) {
+    const count = cluster.proposals.length;
+    const key = `${path}|${cluster.key}`;
+
+    return html`<li class="clash" data-clash=${key}>
+      <gw-alert tone="warning" data-clash-note
+        >${
+          cluster.key === ""
+            ? `These ${count} changes each replace the whole page, or come before one that does.`
+            : `These ${count} changes all replace the same section, ${cluster.key}.`
+        }
+        Approve all would keep only the last one.</gw-alert
+      >
+      <gw-expansion
+        heading="What Approve all would write"
+        ?open=${this.openClashes.has(key)}
+        .draw=${this.drawResultFor(path, cluster.key)}
+        @toggle=${(event: Event) => event.stopPropagation()}
+      ></gw-expansion>
+      <ul class="stack members">
+        ${repeat(
+          cluster.proposals,
+          (proposal) => proposal.id,
+          (proposal, at) =>
+            this.proposalItem(
+              proposal,
+              `${this.headingOf(proposal)} · ${at + 1} of ${count}`,
+            ),
+        )}
+      </ul>
+    </li>`;
   }
 
   private proposals(item: Held) {
@@ -852,46 +1158,33 @@ export class Review extends Sheet implements AnswerHost {
           >The server didn't answer for this batch's proposals.</gw-alert
         >`;
       case "ready": {
-        const groups = this.visible();
+        const layout = this.layout();
 
-        if (groups.length === 0)
+        if (layout.length === 0)
           return html`<gw-empty-state heading="Nothing left to review"
             >${item.title} has no proposals waiting.</gw-empty-state
           >`;
 
-        return html`${this.header(item, groups)}
+        return html`${this.header(item, layout)}
           <div class="list" data-proposals>
             ${repeat(
-              groups,
+              layout,
               ([path]) => path,
-              ([path, group]) =>
+              ([path, clusters]) =>
                 html`<section class="group" data-page=${path}>
                   <h4>${path}</h4>
                   <ul class="stack">
                     ${repeat(
-                      group,
-                      (proposal) => proposal.id,
-                      (proposal) =>
-                        html`<li class="item" data-proposal=${proposal.id}>
-                          <gw-expansion
-                            heading=${proposal.heading ?? "The page's body"}
-                            description=${proposal.why}
-                            ?open=${this.openAtStart.has(proposal.id)}
-                            .draw=${this.drawFor(proposal)}
-                            @toggle=${(event: Event) => event.stopPropagation()}
-                          >
-                            <gw-button
-                              slot="actions"
-                              size="small"
-                              appearance="outlined"
-                              variant="danger"
-                              data-reject=${proposal.id}
-                              ?loading=${this.rejecting.has(proposal.id)}
-                              @click=${() => this.reject(proposal)}
-                              >Reject</gw-button
-                            >
-                          </gw-expansion>
-                        </li>`,
+                      clusters,
+                      (cluster) => cluster.proposals[0]?.id ?? cluster.key,
+                      (cluster) => {
+                        const [only] = cluster.proposals;
+
+                        return cluster.proposals.length === 1 &&
+                          only !== undefined
+                          ? this.proposalItem(only, this.headingOf(only))
+                          : this.clash(path, cluster);
+                      },
                     )}
                   </ul>
                 </section>`,
@@ -909,8 +1202,8 @@ export class Review extends Sheet implements AnswerHost {
 
     if (item.kind === "review" || categoryOf(item) === "skill")
       return html`<gw-alert tone="info" data-no-change
-        >Upkeep didn't keep this change's diff; Approve doesn't land it
-        yet.</gw-alert
+        >Upkeep didn't keep this change's diff, so there's nothing to look at.
+        ${noDiffOffer(item)}</gw-alert
       >`;
 
     return nothing;
@@ -982,8 +1275,11 @@ export class Review extends Sheet implements AnswerHost {
             aria-label="Loading the item"
           ></gw-skeleton-lines>`;
 
+    const clashes =
+      item.kind === "wiki-change" ? this.clashes(this.layout()) : 0;
+
     return html`${item.kind === "wiki-change" ? this.proposals(item) : this.plain(item)}
-    ${this.footer(item)}`;
+    ${this.footer(item, clashes)}`;
   }
 }
 

@@ -6,7 +6,9 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { changeOf, unified } from "./diff.ts";
+// The server's own rewrite, as the oracle: a test may read it though the dashboard never ships it
+import { rewrite as serverRewrite } from "../../../server/src/wiki/rewrite.ts";
+import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 
 const words = ["alpha", "beta", "gamma", "- item", "", "### Entry", "+ plus"];
 
@@ -90,45 +92,94 @@ propTest(
   ),
 );
 
-const page = [
+const pageWords = [
   "---",
   "title: Page",
-  "---",
   "# Page",
   "",
   "Intro.",
-  "",
   "### One",
-  "",
-  "First.",
-  "",
   "### Two",
-  "",
-  "Second.",
-  "",
-].join("\n");
+  "## Other",
+  "Text.",
+  "```",
+  "### Not a heading",
+];
+
+const rows = [
+  { kind: "decision", heading: "One", text: "First." },
+  { kind: "decision", heading: "One", text: "Second." },
+  { kind: "fix", heading: "### Two", text: "\nTwo, again.\n" },
+  { kind: "fix", heading: "Three", text: "- a\n- b" },
+  { kind: "decision", heading: undefined, text: "The body." },
+  { kind: "new-page", heading: "Ignored", text: "# Fresh\n\nWhole." },
+  { kind: "new-page", heading: undefined, text: "# Fresh\n" },
+  { kind: "fix", heading: "Three", text: "" },
+];
+
+/** What the server's own `Wiki.land` writes for one proposal: `wiki/Sql.ts`, with `rewrite` from `wiki/rewrite.ts`. */
+const landed = (current: string, row: (typeof rows)[number]) =>
+  row.kind === "new-page"
+    ? row.text.endsWith("\n")
+      ? row.text
+      : `${row.text}\n`
+    : serverRewrite(current, row.heading, row.text);
 
 propTest(
-  "a section starts at its own heading and ends before the next",
-  property(gen.constantFrom("One", "### Two"), (heading) => {
-    const change = changeOf(page, heading, "New text.");
-    const name = heading.replace(/^#+ */, "");
+  "the preview is the page the server writes landing the same proposals in order, and each one finds the page the last left",
+  property(
+    gen.array(gen.constantFrom(...pageWords), { minLength: 0, maxLength: 14 }),
+    gen.array(gen.int({ min: 0, max: rows.length - 1 }), {
+      minLength: 0,
+      maxLength: 8,
+    }),
+    (lines, picked) => {
+      const start = lines.join("\n");
 
-    expect(page.split("\n")[change.line]).toEqual(`### ${name}`);
-    expect(change.before.startsWith(`### ${name}`)).toEqual(true);
-    expect(change.before.includes("\n### ")).toEqual(false);
-    expect(change.after).toEqual(`### ${name}\n\nNew text.`);
-  }),
+      const chosen = picked.flatMap((at, index) => {
+        const row = rows[at];
+
+        return row === undefined ? [] : [{ ...row, id: `p${index}` }];
+      });
+
+      const { before, after } = chainOf(start, chosen);
+      let current = start;
+
+      for (const row of chosen) {
+        expect(before.get(row.id)).toEqual(current);
+        current = landed(current, row);
+      }
+
+      expect(after).toEqual(current);
+      expect(land(start, chosen)).toEqual(current);
+    },
+  ),
 );
 
-test("with no heading it is the body after the title, and a page that isn't there yet is all added", () => {
-  expect(changeOf(page, undefined, "Fresh.").before.split("\n")[0]).toEqual(
-    "Intro.",
+test("changes to the same entry keep only the last, and a new page is the text whole", () => {
+  const page = ["# Page", "", "### One", "", "Old.", ""].join("\n");
+
+  const after = land(page, [
+    { kind: "decision", heading: "One", text: "First." },
+    { kind: "decision", heading: "One", text: "Second." },
+  ]);
+
+  expect(after).toEqual(
+    ["# Page", "", "### One", "", "Second.", ""].join("\n"),
   );
-  expect(changeOf(undefined, undefined, "Fresh.")).toEqual({
-    before: "",
-    after: "Fresh.",
-    line: 0,
-  });
-  expect(changeOf(page, "Three", "Fresh.").before).toEqual("");
+
+  expect(
+    land("", [{ kind: "new-page", heading: "Ignored", text: "# Fresh" }]),
+  ).toEqual("# Fresh\n");
+});
+
+test("a page that isn't there yet is all added", () => {
+  const { patch, added, removed } = unified(
+    "page.md",
+    wholePage("", apply("", { kind: "new-page", text: "# Fresh\n\nWhole." })),
+  );
+
+  expect(removed).toEqual(0);
+  expect(added).toEqual(3);
+  expect(patch.split("\n")).toContain("+# Fresh");
 });
