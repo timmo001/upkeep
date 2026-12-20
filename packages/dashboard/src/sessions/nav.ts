@@ -54,7 +54,7 @@ const toneOf = (state: string): Tone => {
   return "neutral";
 };
 
-/** How long a row has been going, for the states where that is what it's doing. */
+/** How long a row has been going, whatever it's doing: a row that is idle or waiting shows it too. */
 const chipOf = (row: Row, asks: number, now: number) => {
   if (asks > 0)
     return {
@@ -62,12 +62,7 @@ const chipOf = (row: Row, asks: number, now: number) => {
       tone: "danger" as const,
     };
 
-  const running =
-    row.state === "running" ||
-    row.state === "starting" ||
-    row.state === "compacting";
-
-  const elapsed = running ? since(row.since, now) : "now";
+  const elapsed = since(row.since, now);
 
   return {
     chip: elapsed === "now" ? row.state : `${row.state} ${elapsed}`,

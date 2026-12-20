@@ -1,0 +1,35 @@
+/**
+ * What pressing an agent in the left column shows, as the facts for a
+ * Groundwork popover: its state and for how long, what it's doing, its role,
+ * the machine it runs on and its model. The row says the state and the role
+ * at once; the rest comes from the session's own record, so those facts read
+ * "…" for the moment after the popover opens rather than the list moving.
+ */
+import type { Fact } from "@timmo001/groundwork-ui/gw-facts.ts";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import { since } from "../live/support.ts";
+import type { Row } from "./tree.ts";
+
+const pending = "…";
+
+export const peekFacts = (
+  row: Row,
+  session: Session | undefined,
+  now: number,
+): ReadonlyArray<Fact> => {
+  const elapsed = since(row.since, now);
+  const until = session?.until ?? row.until;
+
+  const state = elapsed === "now" ? row.state : `${row.state} for ${elapsed}`;
+
+  return [
+    {
+      label: "State",
+      value: until === undefined ? state : `${state}: ${until}`,
+    },
+    { label: "Doing", value: session?.why ?? pending },
+    { label: "Role", value: row.role },
+    { label: "Machine", value: session?.machine ?? pending },
+    { label: "Model", value: session?.profile ?? pending },
+  ];
+};

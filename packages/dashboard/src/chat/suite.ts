@@ -174,12 +174,20 @@ const select = async (page: Page, key: string) => {
 
     document.documentElement.dataset["tearSelected"] = "1";
 
-    const element = app
-      ?.querySelector("upkeep-sessions")
-      ?.shadowRoot?.querySelector("gw-nav-list")
+    const column = app?.querySelector("upkeep-sessions")?.shadowRoot;
+
+    const element = column
+      ?.querySelector("gw-nav-list")
       ?.shadowRoot?.querySelector(`button.link[data-key="${target}"]`);
 
     if (element instanceof HTMLElement) element.click();
+
+    // An agent opens a popover first; its Open transcript selects it
+    if (target.startsWith("session:") && element instanceof HTMLElement) {
+      const open = column?.querySelector("[data-open-transcript]");
+
+      if (open instanceof HTMLElement) open.click();
+    }
   }, key);
 };
 
