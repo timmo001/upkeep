@@ -98,8 +98,10 @@ export class Header extends LitElement {
     }
 
     /* The jump button sits beside the brand, where the nav was, and the
-       other actions keep to the end */
+       other actions keep to the end. It keeps the width its label needs: the
+       theme picker below gives up room first */
     upkeep-search {
+      flex: none;
       margin-inline-end: auto;
     }
 
