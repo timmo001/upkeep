@@ -330,7 +330,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         coordinators: [
           ...(root?.querySelectorAll("[data-coordinator]") ?? []),
         ].map((block) => {
-          const rows = [...block.querySelectorAll("[data-sample]")];
+          const table = block.querySelector("[data-preview]");
+
+          const rows =
+            table !== null && "rows" in table && Array.isArray(table.rows)
+              ? table.rows
+              : [];
 
           return {
             id: block.getAttribute("data-coordinator") ?? "",
@@ -347,20 +352,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               }),
             ),
             preview:
-              block.querySelector("[data-preview]") === null
+              table === null
                 ? null
-                : rows.map((row) => {
-                    const cells = [...row.querySelectorAll("td")].map(
-                      (cell) => text(cell) ?? "",
-                    );
-
-                    return {
-                      subject: cells[0] ?? "",
-                      now: cells[1] ?? "",
-                      after: cells[2] ?? "",
-                      changes: row.hasAttribute("data-changes"),
-                    };
-                  }),
+                : rows.map(
+                    (row: {
+                      subject: string;
+                      now: string;
+                      after: string;
+                      changes: boolean;
+                    }) => ({
+                      subject: row.subject,
+                      now: row.now,
+                      after: row.after,
+                      changes: row.changes,
+                    }),
+                  ),
             note: noteOf(block),
           };
         }),
@@ -473,7 +479,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press("[data-secret-done]");
 
       case "revoke":
-        return press("[data-revoke]", `[data-token="${action.token}"]`);
+        await press("[data-revoke]", `[data-token="${action.token}"]`);
+
+        return press("[data-confirm]");
 
       case "backup":
         return press("[data-backup-now]");

@@ -40,10 +40,21 @@ import * as Notifier from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { patched } from "../search/patched.ts";
 import { css, html, nothing } from "lit";
+import { ref } from "lit/directives/ref.js";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-copy.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-pairing.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import "@timmo001/groundwork-ui/define/gw-table.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import {
   checkedOf,
   type Services,
@@ -99,6 +110,25 @@ interface Scoped {
   readonly machine: string;
 }
 
+/** A confirmation open at a button: what it asks, its confirming button's label, and what that does. */
+interface Asking {
+  readonly heading: string;
+  readonly text: string;
+  readonly label: string;
+  readonly run: () => void;
+}
+
+const previewColumns: Array<TableColumn> = [
+  { id: "subject", header: "Sample", wide: true },
+  { id: "now", header: "Now" },
+  { id: "after", header: "After" },
+  {
+    id: "changes",
+    header: "Moves",
+    cell: (row) => (row.changes === true ? "Moves" : "Stays"),
+  },
+];
+
 const scopes: ReadonlyArray<TokenScope> = [
   "dashboard",
   "cli",
@@ -150,6 +180,7 @@ export class SettingsSheet extends Sheet {
     tokenName: { state: true },
     pairForm: { state: true },
     notes: { state: true },
+    asking: { state: true },
   };
 
   static override readonly styles = [
@@ -187,28 +218,6 @@ export class SettingsSheet extends Sheet {
         padding-top: var(--gw-space-3);
         border-top: 1px solid var(--gw-color-border-normal);
       }
-
-      .scroll {
-        overflow-x: auto;
-      }
-
-      table {
-        border-collapse: collapse;
-        width: 100%;
-      }
-
-      th,
-      td {
-        padding: var(--gw-space-1) var(--gw-space-2);
-        text-align: start;
-        border-bottom: 1px solid var(--gw-color-border-normal);
-        overflow-wrap: anywhere;
-      }
-
-      tr[data-changes] td {
-        color: var(--gw-color-text-strong);
-        font-weight: 600;
-      }
     `,
   ];
 
@@ -229,8 +238,28 @@ export class SettingsSheet extends Sheet {
   declare private tokenName: string;
   declare private pairForm: Scoped;
   declare private notes: ReadonlyMap<string, Note>;
+  declare private asking: Asking | undefined;
 
   private profiles: Profiles | undefined;
+  private confirmation: GwPopover | undefined;
+
+  private readonly keepPopover = (element: Element | undefined) => {
+    this.confirmation = element instanceof GwPopover ? element : undefined;
+  };
+
+  /** Asks first, in a popover at the button that was pressed; the action runs only when its confirm button closed the popover. */
+  private confirm(event: Event, asking: Asking) {
+    this.asking = asking;
+    this.confirmation?.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private readonly answered = () => {
+    if (this.confirmation?.returnValue === "confirm") this.asking?.run();
+
+    this.asking = undefined;
+  };
 
   /** Which preview of a coordinator's remit is the latest; an older reply is dropped. */
   private previewing = new Map<CoordinatorId, number>();
@@ -253,6 +282,7 @@ export class SettingsSheet extends Sheet {
     this.tokenName = "";
     this.pairForm = { scope: "dashboard", machine: "" };
     this.notes = new Map();
+    this.asking = undefined;
   }
 
   protected override opened(remote: Remote) {
@@ -387,13 +417,12 @@ export class SettingsSheet extends Sheet {
 
     return note === undefined
       ? nothing
-      : html`<p
-          class=${note.tone === "ok" ? "note" : "error"}
+      : html`<gw-alert
+          tone=${note.tone === "ok" ? "success" : "danger"}
           data-note=${key}
           data-tone=${note.tone}
-        >
-          ${note.text}
-        </p>`;
+          >${note.text}</gw-alert
+        >`;
   }
 
   private text(
@@ -799,41 +828,32 @@ export class SettingsSheet extends Sheet {
       ${
         parsed.error === undefined
           ? nothing
-          : html`<p class="warn" data-remit-error>${parsed.error}</p>`
+          : html`<gw-alert tone="warning" data-remit-error
+              >${parsed.error}</gw-alert
+            >`
       }
       ${warnings.map(
         (clash) =>
-          html`<p class="warn" data-clash data-other=${clash.other}>
+          html`<gw-alert tone="warning" data-clash data-other=${clash.other}>
             ${clash.entry} is already in ${this.nameOf(clash.other)}'s remit.
             The server will refuse this.
-          </p>`,
+          </gw-alert>`,
       )}
       ${
         preview === undefined
           ? nothing
           : preview.step === "loading"
-            ? html`<p class="muted" aria-busy="true">Checking the routing</p>`
-            : html`<div class="scroll">
-                <table data-preview>
-                  <thead>
-                    <tr>
-                      <th>Sample</th>
-                      <th>Now</th>
-                      <th>After</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${preview.rows.map(
-                      (row) =>
-                        html`<tr ?data-changes=${row.changes} data-sample>
-                          <td>${row.subject}</td>
-                          <td>${row.now}</td>
-                          <td>${row.after}</td>
-                        </tr>`,
-                    )}
-                  </tbody>
-                </table>
-              </div>`
+            ? html`<gw-skeleton-lines
+                lines="3"
+                aria-busy="true"
+              ></gw-skeleton-lines>`
+            : html`<gw-table
+                data-preview
+                label="Routing preview"
+                search="never"
+                .columns=${previewColumns}
+                .rows=${preview.rows.map((row) => ({ ...row }))}
+              ></gw-table>`
       }
       <div class="row">
         <gw-button
@@ -988,13 +1008,15 @@ export class SettingsSheet extends Sheet {
       ${
         this.issued === undefined
           ? nothing
-          : html`<div class="note" data-secret>
-              <p>
-                <strong>${this.issued.token.name}</strong>: copy this now. It
-                won't be shown again.
-              </p>
+          : html`<gw-alert
+              tone="success"
+              data-secret
+              heading=${`${this.issued.token.name}: copy this now`}
+            >
+              It won't be shown again.
               <gw-copy value=${Redacted.value(this.issued.secret)}></gw-copy>
               <gw-button
+                slot="actions"
                 size="small"
                 appearance="outlined"
                 variant="neutral"
@@ -1004,7 +1026,7 @@ export class SettingsSheet extends Sheet {
                 }}
                 >Done</gw-button
               >
-            </div>`
+            </gw-alert>`
       }
       <ul data-tokens>
         ${this.tokens.map(
@@ -1022,7 +1044,13 @@ export class SettingsSheet extends Sheet {
                 appearance="outlined"
                 variant="danger"
                 data-revoke
-                @click=${() => this.revoke(each)}
+                @click=${(event: Event) =>
+                  this.confirm(event, {
+                    heading: `Revoke ${each.name}?`,
+                    text: "Anything using this token stops working.",
+                    label: "Revoke",
+                    run: () => this.revoke(each),
+                  })}
                 >Revoke</gw-button
               >
             </li>`,
@@ -1088,13 +1116,12 @@ export class SettingsSheet extends Sheet {
       ${
         this.pairing === undefined
           ? nothing
-          : html`<div class="note" data-pairing>
-              <p>
-                Code for ${this.pairing.scope}, until
-                ${DateTime.formatIso(this.pairing.expiresAt)}
-              </p>
-              <gw-copy value=${this.pairing.code}></gw-copy>
-            </div>`
+          : html`<gw-pairing
+              data-pairing
+              code=${this.pairing.code}
+              expires=${DateTime.formatIso(this.pairing.expiresAt)}
+              label=${`Pairing code for ${this.pairing.scope}`}
+            ></gw-pairing>`
       }
     </section>`;
   }
@@ -1165,7 +1192,13 @@ export class SettingsSheet extends Sheet {
                 appearance="outlined"
                 variant="danger"
                 data-unsubscribe
-                @click=${() => this.unsubscribe(subscription)}
+                @click=${(event: Event) =>
+                  this.confirm(event, {
+                    heading: "Unsubscribe this device?",
+                    text: "It stops getting notifications until it subscribes again.",
+                    label: "Unsubscribe",
+                    run: () => this.unsubscribe(subscription),
+                  })}
                 >Unsubscribe</gw-button
               >
             </li>`,
@@ -1173,7 +1206,9 @@ export class SettingsSheet extends Sheet {
       </ul>
       ${
         this.subscriptions.length === 0
-          ? html`<p class="muted">No device is subscribed.</p>`
+          ? html`<gw-empty-state heading="No device is subscribed"
+              >Subscribe a device from its own dashboard.</gw-empty-state
+            >`
           : nothing
       }
       ${this.note("notifications")}
@@ -1182,7 +1217,10 @@ export class SettingsSheet extends Sheet {
 
   override render() {
     if (!this.loaded)
-      return html`<p class="muted" aria-busy="true">Loading settings</p>`;
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+      ></gw-skeleton-lines>`;
 
     return html`<div class="stack">
       ${this.form === undefined ? nothing : this.settingsSection(this.form)}
@@ -1197,6 +1235,22 @@ export class SettingsSheet extends Sheet {
       </section>
       ${this.accessSection()} ${this.machinesSection()} ${this.backupsSection()}
       ${this.notificationsSection()}
+      <gw-popover
+        confirm
+        heading=${this.asking?.heading ?? ""}
+        ${ref(this.keepPopover)}
+        @close=${this.answered}
+      >
+        <p>${this.asking?.text}</p>
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="danger"
+          value="confirm"
+          data-confirm
+          >${this.asking?.label ?? "Confirm"}</gw-button
+        >
+      </gw-popover>
     </div>`;
   }
 }
