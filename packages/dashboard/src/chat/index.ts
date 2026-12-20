@@ -1463,7 +1463,13 @@ export class Chat extends LitElement {
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
       toggled: (key, open) => {
-        this.toggled.set(key, open);
+        const fallback = this.display === "expanded";
+
+        // A setting change opens or shuts rows itself, which isn't his choice
+        if (open === (this.toggled.get(key) ?? fallback)) return;
+
+        if (open === fallback) this.toggled.delete(key);
+        else this.toggled.set(key, open);
 
         // He's reading, so the view stays where he is while the row glides,
         // and follows the bottom again after it if that's where it ends up
