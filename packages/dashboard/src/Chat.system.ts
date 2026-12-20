@@ -1039,6 +1039,25 @@ export default areaTest<Server>({
       ).toEqual(state === "running" && mark.activity !== "");
     }
 
+    // The coordinator's own session's context use is on its row, beside the unread count when it has one
+    for (const section of sections) {
+      const own = view.coordinators.find(
+        (each) => each.id === section.id,
+      )?.session;
+
+      if (own === null || own === undefined || view.ended.includes(own))
+        continue;
+
+      const mark = view.marks[own];
+
+      if (mark === undefined) continue;
+
+      expect(
+        section.count.split(" · ").find((part) => part.endsWith("%")) ?? "",
+        `${section.id}-row-says-how-much-context-its-session-has-used`,
+      ).toEqual(mark.contextPct < 0 ? "" : `${mark.contextPct}%`);
+    }
+
     expect(
       started.every((card) => expectedCards.includes(card.id)),
       "only-the-agents-it-started-are-cards",
@@ -1068,6 +1087,25 @@ export default areaTest<Server>({
           `${card.id}-card-is-named-as-the-column-names-it`,
         ).toEqual(row.label);
       }
+    }
+
+    // A card follows its agent's tool as its row does, as the agent changes it
+    for (const card of started) {
+      const mark = view.marks[card.id];
+
+      if (mark === undefined || card.state === "permission") continue;
+
+      if (card.state === "ended") continue;
+
+      expect(
+        card.chip.endsWith(` · ${mark.activity}`) || mark.activity === "",
+        `${card.id}-card-names-the-tool-its-agent-is-running`,
+      ).toEqual(true);
+
+      expect(
+        card.chip.includes(" · "),
+        `${card.id}-card-names-a-tool-only-while-its-agent-runs-one`,
+      ).toEqual(view.states[card.id] === "running" && mark.activity !== "");
     }
 
     // A card says when an agent under it waits on a permission, as the column nests it

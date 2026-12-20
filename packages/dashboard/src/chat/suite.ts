@@ -113,6 +113,10 @@ const Section = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   unread: Schema.Number,
+  /** The row's whole count: unread, the coordinator session's context use, or both as "3 · 53%". */
+  count: Schema.String,
+  /** The state chip its own session gives it. */
+  chip: Schema.String,
   current: Schema.Boolean,
   sessions: Schema.Array(SessionRow),
 });
@@ -773,12 +777,17 @@ const extra = (page: Page) =>
       if (!key.startsWith("coordinator:")) return [];
 
       const link = item.querySelector(":scope > .row > button.link");
+      const count = text(link?.querySelector(".count"));
+      // The count is the unread messages, the coordinator's own context use (ending in %), or "3 · 53%" for both
+      const unread = count.split(" · ").find((part) => !part.endsWith("%"));
 
       return [
         {
           id: key.slice("coordinator:".length),
           name: text(link?.querySelector(".label")),
-          unread: Number(text(link?.querySelector(".count")) || "0"),
+          unread: Number(unread ?? "0"),
+          count,
+          chip: text(link?.querySelector("gw-chip")),
           current: item.querySelector(":scope > .row.current") !== null,
           sessions: [...item.querySelectorAll("li")].flatMap((row) => {
             const rowKey = keyOf(row);
