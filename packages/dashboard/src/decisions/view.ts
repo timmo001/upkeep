@@ -332,6 +332,18 @@ export const settleOf = (
   return link === undefined ? undefined : { kind: "review", link };
 };
 
+/** The recommended choice a row offers as one press: an item that isn't a permission, whose recommendation is a choice its card answers with (a wiki change's approval is only in Review). */
+export const quickChoiceOf = (item: Held) => {
+  const settling =
+    item.kind === "permission"
+      ? undefined
+      : settleOf(item, item.recommendation);
+
+  return settling?.kind === "answer"
+    ? item.choices.find((choice) => choice.id === settling.choice)
+    : undefined;
+};
+
 /** What an item is about, as the Open buttons it offers, in the order they'd most likely be wanted. */
 export const linksOf = (about: Held["about"]): ReadonlyArray<Link> => {
   const repo = about.repo;

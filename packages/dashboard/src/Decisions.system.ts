@@ -320,6 +320,8 @@ const ViewSchema = Schema.Struct({
       kind: Schema.String,
       /** Marked as the one picked. */
       current: Schema.Boolean,
+      /** The one-press answers on the row: a permission's buttons, or the recommended choice as do-it. */
+      quick: Schema.Array(Schema.String),
     }),
   ),
   detail: Schema.NullOr(CardSchema),
@@ -348,6 +350,16 @@ const ViewSchema = Schema.Struct({
       page: Schema.NullOr(Schema.String),
       pageBefore: Schema.NullOr(Schema.String),
       added: Schema.Number,
+    }),
+  ),
+  /** What the last press of a row's own answer found: the row, what was picked and the page before and after; null before one. */
+  quickPress: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      pickedBefore: Schema.NullOr(Schema.String),
+      picked: Schema.NullOr(Schema.String),
+      pageBefore: Schema.NullOr(Schema.String),
+      page: Schema.NullOr(Schema.String),
     }),
   ),
   /** What the last jump to an item (the rail's Open) found: the item, what was picked after, and whether the list shows it. */
@@ -433,6 +445,7 @@ type DriveAct =
     }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
   | { readonly kind: "row"; readonly held: string }
+  | { readonly kind: "quick"; readonly held: string; readonly answer: string }
   | { readonly kind: "back" }
   | { readonly kind: "jump"; readonly held: string }
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
@@ -670,6 +683,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           chip: text(li.querySelector("gw-chip")) ?? "",
           kind: li.getAttribute("data-kind") ?? "",
           current: li.getAttribute("aria-current") === "true",
+          quick: [
+            ...li.querySelectorAll(".quick [data-answer], .quick [data-do-it]"),
+          ]
+            .map((each) =>
+              each.hasAttribute("data-do-it")
+                ? "do-it"
+                : (each.getAttribute("data-answer") ?? ""),
+            )
+            .toSorted(),
         })),
         detail,
         outcomeRows:
@@ -706,17 +728,25 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 added: history.length - pending.historyBefore,
               }
             : null,
-        jumpPress:
-          pending?.kind === "jump"
+        quickPress:
+          pending?.kind === "quick"
             ? {
                 id: pending.id,
+                pickedBefore: pending.pickedBefore,
                 picked:
                   root
                     ?.querySelector("li.item[aria-current=true]")
                     ?.getAttribute("data-held") ?? null,
-                shown:
-                  root?.querySelector(`li[data-held="${pending.id}"]`) != null,
+                pageBefore: pending.pageBefore,
+                page:
+                  sheet instanceof HTMLElement
+                    ? (sheet.dataset["page"] ?? null)
+                    : null,
               }
+            : null,
+        jumpPress:
+          pending?.kind === "jump"
+            ? { id: pending.id, picked: pending.picked, shown: pending.shown }
             : null,
         backPress:
           pending?.kind === "back"
@@ -985,6 +1015,42 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           row.click();
         }, action.held);
+      case "quick":
+        return page.evaluate(
+          ({ held, answer }) => {
+            const sheet = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-decisions");
+
+            const root = sheet?.shadowRoot;
+
+            const target = root?.querySelector(
+              answer === "do-it"
+                ? `li[data-held="${held}"] .quick [data-do-it]`
+                : `li[data-held="${held}"] .quick [data-answer="${answer}"]`,
+            );
+
+            if (
+              !(target instanceof HTMLElement) ||
+              !(sheet instanceof HTMLElement) ||
+              target.hasAttribute("disabled")
+            )
+              return;
+
+            document.body.dataset["pending"] = JSON.stringify({
+              kind: "quick",
+              id: held,
+              pickedBefore:
+                root
+                  ?.querySelector("li.item[aria-current=true]")
+                  ?.getAttribute("data-held") ?? null,
+              pageBefore: sheet.dataset["page"] ?? null,
+            });
+
+            target.click();
+          },
+          { held: action.held, answer: action.answer },
+        );
       case "back":
         return page.evaluate(() => {
           const sheet = document
@@ -1005,18 +1071,37 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           back.click();
         });
       case "jump":
-        return page.evaluate((held) => {
+        return page.evaluate(async (held) => {
           const app = document.querySelector("upkeep-app");
 
           if (!(app instanceof HTMLElement) || !("go" in app)) return;
 
+          if (!(app.go instanceof Function)) return;
+
+          app.go({ area: "decisions", params: { held } });
+
+          // Read as the jump settles: a later step (the sheet closing on a phone) undoes the pick
+          for (let settle = 0; settle < 6; settle++) {
+            await Promise.resolve();
+
+            const open = app.shadowRoot?.querySelector("upkeep-decisions");
+
+            if (open instanceof HTMLElement && "updateComplete" in open)
+              await open.updateComplete;
+          }
+
+          const root =
+            app.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
+
           document.body.dataset["pending"] = JSON.stringify({
             kind: "jump",
             id: held,
+            picked:
+              root
+                ?.querySelector("li.item[aria-current=true]")
+                ?.getAttribute("data-held") ?? null,
+            shown: root?.querySelector(`li[data-held="${held}"]`) != null,
           });
-
-          if (app.go instanceof Function)
-            app.go({ area: "decisions", params: { held } });
         }, action.held);
       case "split":
         return page.evaluate((to) => {
@@ -1216,6 +1301,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     for (const row of view.rows)
       out.push(step(drive<DriveAct, Act>({ kind: "row", held: row.id })));
 
+    for (const row of view.rows)
+      out.push(
+        ...row.quick
+          .filter((answer) => answer !== "allow-for")
+          .map((answer) =>
+            step(drive<DriveAct, Act>({ kind: "quick", held: row.id, answer })),
+          ),
+      );
+
     for (const held of server.held.filter((each) => each.state === "open"))
       out.push(step(drive<DriveAct, Act>({ kind: "jump", held: held.id })));
 
@@ -1388,6 +1482,45 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ? "Skill change"
           : (chips.get(row.kind) ?? row.chip),
       );
+
+    // A row offers its one press: a permission its own answers (never chosen for the user), any other item with a recommended choice that choice, except a wiki change, which is approved only in Review
+    for (const row of view.rows) {
+      const found = stateOf.get(row.id);
+
+      if (found === undefined) continue;
+
+      const recommended =
+        found.kind !== "permission" &&
+        found.kind !== "wiki-change" &&
+        found.recommendation !== undefined &&
+        found.choices.some((choice) => choice.id === found.recommendation);
+
+      expect(
+        row.quick,
+        "a-row-offers-a-permission's-answers-or-the-recommended-choice",
+      ).toEqual(
+        found.kind === "permission"
+          ? permissionAnswers
+          : recommended
+            ? ["do-it"]
+            : [],
+      );
+    }
+
+    // Pressing a row's own answer answers it without opening the row: what was picked and the page are as they were
+    if (view.quickPress !== null) {
+      const quick = view.quickPress;
+
+      if (quick.pickedBefore !== quick.id)
+        expect(
+          quick.picked,
+          "a-row's-answer-leaves-the-one-picked-picked",
+        ).toEqual(quick.pickedBefore);
+
+      expect(quick.page, "a-row's-answer-opens-no-page").toEqual(
+        quick.pageBefore,
+      );
+    }
 
     // The page of the one picked: its card, always open
     if (view.detail !== null) {

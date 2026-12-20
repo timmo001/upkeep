@@ -26,7 +26,6 @@ import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import { animateHeight } from "@timmo001/groundwork-ui";
 import type {
-  Choice,
   Held,
   InboxPayload,
   PermissionScope,
@@ -34,6 +33,7 @@ import type {
 import { css, html, LitElement, nothing } from "lit";
 import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
+import { permissionAnswers } from "./actions.ts";
 import type { Sending } from "./answers.ts";
 import { inMilliseconds } from "./leave.ts";
 import {
@@ -45,8 +45,6 @@ import {
   type Link,
   linksOf,
   reviewOf,
-  permissionGroups,
-  scopes,
   settleOf,
   shortTitle,
   textOfEntry,
@@ -453,59 +451,12 @@ export class HeldCard extends LitElement {
     );
   }
 
-  private permissionButton(choice: Choice) {
-    return html`<gw-button
-      size="small"
-      appearance="filled"
-      variant="neutral"
-      data-answer=${choice.id}
-      ?loading=${this.busy}
-      @click=${() => this.answer({ choice: choice.id })}
-      >${choice.label}</gw-button
-    >`;
-  }
-
   /** A permission's answers, as the decision settles them: three allows, Deny set apart. */
   private permissionChoices(item: Held) {
-    const groups = permissionGroups(item.choices);
-
-    return html`${groups.allow.map((choice) =>
-      choice.id === "allow-for"
-        ? html`<gw-menu-button
-            size="small"
-            data-answer="allow-for"
-            label=${choice.label.endsWith("…") ? choice.label : `${choice.label}…`}
-            heading="Allow for"
-            ?disabled=${this.busy}
-            .items=${scopes.map((scope) => ({
-              value: scope.id,
-              label: scope.label,
-            }))}
-            @select=${(event: CustomEvent<{ value: string }>) => {
-              const scope = scopes.find(
-                (each) => each.id === event.detail.value,
-              );
-
-              if (scope !== undefined)
-                this.answer({ choice: choice.id, scope: scope.id });
-            }}
-          ></gw-menu-button>`
-        : this.permissionButton(choice),
-    )}
-    ${groups.other.map((choice) => this.permissionButton(choice))}
-    ${groups.deny.map(
-      (choice) =>
-        html`<gw-button
-          class="apart"
-          size="small"
-          appearance="outlined"
-          variant="danger"
-          data-answer=${choice.id}
-          ?loading=${this.busy}
-          @click=${() => this.answer({ choice: choice.id })}
-          >${choice.label}</gw-button
-        >`,
-    )}`;
+    return permissionAnswers(item, {
+      busy: this.busy,
+      answer: (answer) => this.answer(answer),
+    });
   }
 
   /** The choices as a radio list: arrows move, Space selects, the recommended one is marked and selected to start. */

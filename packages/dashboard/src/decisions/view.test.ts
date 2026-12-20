@@ -28,6 +28,7 @@ import {
   type EntryFilter,
   groupsOf,
   neighbour,
+  quickChoiceOf,
   revealing,
   reviewOf,
   settleOf,
@@ -334,6 +335,33 @@ propTest(
     if (link !== undefined)
       expect(link.place).toEqual({ kind: "review", held: made.id });
   }),
+);
+
+propTest(
+  "a row offers its recommendation as one press only when it's a choice the card answers with, never for a permission or a wiki change's Approve",
+  property(
+    item,
+    gen.constantFrom("approve", "reject", "other"),
+    (held, recommendation) => {
+      const made = patched(held, {
+        choices: [
+          { id: "approve", label: "Approve all" },
+          { id: "reject", label: "Reject all" },
+        ],
+        recommendation,
+      });
+
+      const quick = quickChoiceOf(made);
+
+      if (made.kind === "permission") expect(quick).toBeUndefined();
+      else if (made.kind === "wiki-change")
+        expect(quick?.id === "reject").toBe(recommendation === "reject");
+      else
+        expect(quick?.id).toEqual(
+          recommendation === "other" ? undefined : recommendation,
+        );
+    },
+  ),
 );
 
 propTest(

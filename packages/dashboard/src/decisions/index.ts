@@ -11,7 +11,9 @@
  * show, one menu for the area (Personal, Work and All areas, defaulting as
  * the work time says) and the coordinator, and a search. Under it the items
  * are grouped by kind in the server's own held order (urgent and permissions
- * first), a heading for each, one compact row per item. The held items come
+ * first), a heading for each, one compact row per item. A row carries the one
+ * press an item needs: a permission's own Allow and Deny buttons, else its
+ * recommended choice, answering without opening the row. The held items come
  * from the page's one feed; the unread handovers beside them from the same
  * stream the rail uses. The arrow keys, j and k move through the rows, Enter
  * or a press picks one and puts the focus on its answer, and Esc closes the
@@ -58,6 +60,7 @@ import { askerOf } from "../needs/groups.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard } from "./card.ts";
 import "./card.ts";
+import { permissionAnswers } from "./actions.ts";
 import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
@@ -77,6 +80,7 @@ import {
   heldOf,
   type Link,
   neighbour,
+  quickChoiceOf,
   revealing,
   type Split,
   shownEntries,
@@ -270,6 +274,28 @@ export class Decisions extends Sheet implements AnswerHost {
         font-size: var(--gw-font-size-xs);
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .quick {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        cursor: default;
+      }
+
+      .quick .which {
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .quick gw-button {
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      .quick .apart {
+        margin-inline-start: auto;
       }
 
       .empty {
@@ -691,7 +717,44 @@ export class Decisions extends Sheet implements AnswerHost {
           ? html`<div class="command">${commandOf(item)}</div>`
           : nothing
       }
+      ${item === undefined ? nothing : this.quick(item, entry)}
     </li>`;
+  }
+
+  /** A row's one-press answer, so an item needn't be opened: a permission's own buttons (the user presses; nothing is chosen for them), else the recommended choice. A press here answers and never opens the row. */
+  private quick(item: Held, entry: Entry) {
+    const busy = this.answers.busy.has(item.id);
+    const stop = (event: Event) => event.stopPropagation();
+
+    if (item.kind === "permission")
+      return html`<div
+        class="quick"
+        role="group"
+        aria-label="Answer this"
+        data-quick="permission"
+        @click=${stop}
+      >
+        ${permissionAnswers(item, {
+          busy,
+          answer: (answer) => this.answer(entry, answer),
+        })}
+      </div>`;
+
+    const recommended = quickChoiceOf(item);
+
+    return recommended === undefined
+      ? nothing
+      : html`<div class="quick" data-quick="recommended" @click=${stop}>
+          <span class="which">Recommended</span>
+          <gw-button
+            size="small"
+            data-do-it
+            label=${`Do it: ${recommended.label}`}
+            ?loading=${busy}
+            @click=${() => this.answer(entry, { choice: recommended.id })}
+            >${recommended.label}</gw-button
+          >
+        </div>`;
   }
 
   /** The one picked, as its card: the same card the rail draws, always open. */
