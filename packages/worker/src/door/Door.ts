@@ -12,8 +12,11 @@
  * `<message id>/<key>@<n>` ids replace the picks, sent instead of the message
  * id along with the plain `<message id>/<key>` of the questions still open,
  * and a changed pick takes the old id's place); a thread or message the
- * Inbox no longer has is success. When the withdraw closes its thread's last
- * card the thread is archived after the line (`resolve_message`). The command missing, failing or the Inbox
+ * Inbox no longer has is success. A thread he archived by hand gets no line
+ * (it is read first), and one he archives between that read and the line is
+ * archived again, as the line brings it back. When the withdraw closes its
+ * thread's last card the thread is archived after the line
+ * (`resolve_message`). The command missing, failing or the Inbox
  * not running is `InboxUnreachable`.
  */
 import type {
@@ -46,9 +49,37 @@ const Done = Schema.Json;
 
 const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
 
+/** A thread as a read of it with `limit: 1` shows it: when he archived it, and its newest message. */
+const Thread = Schema.Struct({
+  thread: Schema.Struct({
+    resolved_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    messages: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        created_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+});
+
+interface ThreadState {
+  /** When it was archived, if it has been. */
+  readonly resolvedAt: number | undefined;
+  /** When its newest message was written, and that message's id. */
+  readonly lastAt: number;
+  readonly newest: string | undefined;
+}
+
+/** Whether it is archived: a message written after it was archived brings it back. */
+const archived = (state: ThreadState) =>
+  state.resolvedAt !== undefined && state.resolvedAt >= state.lastAt;
+
 /** What the Inbox says when the thread or message isn't there to write to. */
 const missing =
   /not[ _]?found|no such|unknown (thread|message)|does(n't| not) exist|invalid_supersedes/i;
+
+const gone = (error: PlannotatorFailed) =>
+  missing.test(`${error.code ?? ""} ${error.message}`);
 
 /** Every `<message id>/<key>@<n>` id that Plannotator's refusal of a card he has picked on gives for replacing a pick on purpose. */
 const revisionIds = /\["([^"\]]+\/[^"\]]+@\d+)"\]/g;
@@ -71,6 +102,22 @@ export const layer = Layer.effect(
 
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
+
+    const stateOf = (thread: string) =>
+      call("read_thread", { thread_id: thread, limit: 1 }, Thread).pipe(
+        Effect.map(({ thread: found }): ThreadState => {
+          const newest = found.messages.at(-1);
+
+          return {
+            resolvedAt:
+              found.resolved_at == null
+                ? undefined
+                : Date.parse(found.resolved_at),
+            lastAt: Date.parse(newest?.created_at ?? ""),
+            newest: newest?.id,
+          };
+        }),
+      );
 
     /** Where the coordinator is working now: the folder its threads are filed under. Nothing when it has no session, the session is on another machine (its folder isn't one here) or the server can't say. */
     const homeOf = (coordinator: CoordinatorId) =>
@@ -151,7 +198,7 @@ export const layer = Layer.effect(
       const attempt = (extra: {
         idempotency_key: string;
         supersedes?: Array<string>;
-      }) => call("send_message", { ...note, ...extra }, Done);
+      }) => call("send_message", { ...note, ...extra }, Sent);
 
       // A card he has picked on but not sent is refused with the
       // `<message>/<key>@<n>` ids that replace each picked question on
@@ -184,7 +231,7 @@ export const layer = Layer.effect(
       const replacing = (
         ids: ReadonlyArray<string>,
         tries: number,
-      ): Effect.Effect<unknown, PlannotatorFailed> =>
+      ): Effect.Effect<typeof Sent.Type, PlannotatorFailed> =>
         attempt({
           idempotency_key: `withdraw:${input.message}:${ids.join(",")}`,
           supersedes: [...ids],
@@ -198,24 +245,33 @@ export const layer = Layer.effect(
           ),
         );
 
-      // The thread was the last card's: it's archived after the line that
-      // closes it, once, as resolving an archived thread again changes
-      // nothing
-      const archive =
-        input.archive === true
-          ? call(
-              "resolve_message",
-              { message_id: input.thread, resolved: true },
-              Done,
-            ).pipe(
-              Effect.catchIf(
-                (error) => missing.test(`${error.code ?? ""} ${error.message}`),
-                () => Effect.void,
-              ),
-            )
-          : Effect.void;
+      const resolve = (resolved: boolean) =>
+        call(
+          "resolve_message",
+          { message_id: input.thread, resolved },
+          Done,
+        ).pipe(Effect.asVoid);
 
-      return attempt({
+      // The thread was the last card's: it's archived after the line that
+      // closes it. The Inbox archives once: resolving a thread again changes
+      // nothing, and a line written after it was archived brings it back, so
+      // a thread he archived between the read and the line is reopened and
+      // archived again, and one the line didn't bring back is left alone
+      const settle = (
+        closing: string,
+      ): Effect.Effect<void, PlannotatorFailed> =>
+        stateOf(input.thread).pipe(
+          Effect.flatMap((now) => {
+            if (now.resolvedAt === undefined)
+              return input.archive === true ? resolve(true) : Effect.void;
+
+            return now.resolvedAt < now.lastAt && now.newest === closing
+              ? resolve(false).pipe(Effect.andThen(resolve(true)))
+              : Effect.void;
+          }),
+        );
+
+      const close = attempt({
         idempotency_key: `withdraw:${input.message}`,
         supersedes: [input.message],
       }).pipe(
@@ -231,12 +287,15 @@ export const layer = Layer.effect(
           (error) => error.code === "invalid_supersedes",
           () => attempt({ idempotency_key: `withdraw:${input.message}:plain` }),
         ),
-        Effect.catchIf(
-          (error) => missing.test(`${error.code ?? ""} ${error.message}`),
-          () => Effect.void,
-        ),
-        Effect.andThen(archive),
+        Effect.flatMap(({ message_id }) => settle(message_id)),
+      );
+
+      // A thread he archived by hand stays archived: it gets no line, as its
+      // questions are closed already, and nothing is archived again
+      return stateOf(input.thread).pipe(
+        Effect.flatMap((before) => (archived(before) ? Effect.void : close)),
         Effect.asVoid,
+        Effect.catchIf(gone, () => Effect.void),
         Effect.mapError(unreachable),
       );
     };

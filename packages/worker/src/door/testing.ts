@@ -20,7 +20,9 @@
  * the id of the message that asked; a question counts as an answer only once
  * it's sent (`sent` or `closed`), never while it's a draft (`open`, `picked`);
  * a read of a thread with no session settles his replies unless it's marked
- * as a peek. Its refusals are long, as the live ones are.
+ * as a peek. A thread archived with `resolve_message` is open again once a
+ * message is written after it, and archiving it again changes nothing until it
+ * is reopened first, as the live Inbox does. Its refusals are long, as the live ones are.
  */
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the registry changes from synchronous fake-Inbox methods, outside the code under test */
@@ -118,6 +120,8 @@ export interface FakeMessage {
   readonly body: string;
   readonly replyTo: string | undefined;
   readonly at: number;
+  /** The order it was written in, which tells two messages of one moment apart. */
+  readonly stamp: number;
   /** The questions this message asks, with the state of each. */
   readonly questions: Array<FakeQuestion>;
   readonly key: string | undefined;
@@ -162,11 +166,38 @@ export class FakeInbox {
   readonly readers = new Map<string, string>();
   /** The sessions the Inbox itself wakes (its live agents). */
   readonly live = new Set<string>();
-  /** The threads that were archived with `resolve_message`. */
-  readonly archived = new Set<string>();
+  /** When each thread was archived, by the moment and order of it; archived only while no message is newer. */
+  private readonly resolvedAt = new Map<string, number>();
   /** Every `resolve_message` that was answered. */
   readonly resolves: Array<{ thread: string; resolved: boolean }> = [];
+  /** What happens right before each of the next closing lines of a withdrawal is written, in turn: he archives the thread by hand, say. */
+  readonly beforeClosing: Array<() => void> = [];
   private counter = 0;
+  private order = 0;
+
+  private next() {
+    this.order += 1;
+
+    return this.order;
+  }
+
+  /** When a message was written, to the millisecond the Inbox shows: later ones are later, even within one moment. */
+  private timeOf(message: FakeMessage) {
+    return message.at + message.stamp;
+  }
+
+  /** The threads that are archived: a message written after it was archived brings a thread back, as the live Inbox does. */
+  get archived() {
+    return new Set(
+      [...this.resolvedAt].flatMap(([thread, resolved]) => {
+        const newest = this.threads.get(thread)?.at(-1);
+
+        return newest === undefined || resolved >= this.timeOf(newest)
+          ? [thread]
+          : [];
+      }),
+    );
+  }
 
   /** Every listing of a session's threads in a folder that reached the Inbox, answered or not, in the watcher run (`epoch`) that asked. */
   readonly listings: Array<{
@@ -192,6 +223,7 @@ export class FakeInbox {
       body: subject,
       replyTo: undefined,
       at: this.now,
+      stamp: this.next(),
       questions: [],
       key: undefined,
       session,
@@ -213,6 +245,7 @@ export class FakeInbox {
       body,
       replyTo: this.threads.get(thread)?.at(-1)?.id,
       at: this.now,
+      stamp: this.next(),
       questions: [],
       key: undefined,
       session,
@@ -247,6 +280,13 @@ export class FakeInbox {
     }
 
     return undefined;
+  }
+
+  /** When the thread was archived, as the Inbox shows it. */
+  private resolvedTime(thread: string): string | null {
+    const resolved = this.resolvedAt.get(thread);
+
+    return resolved === undefined ? null : new Date(resolved).toISOString();
   }
 
   /** The agent asks a question on its newest message of a thread. */
@@ -336,6 +376,7 @@ export class FakeInbox {
       body,
       replyTo,
       at: this.now,
+      stamp: this.next(),
       questions: [],
       key: undefined,
     };
@@ -371,6 +412,9 @@ export class FakeInbox {
       const key = input.idempotency_key;
       const body = input.body ?? "";
       const replyTo = input.reply_to;
+
+      if (key?.startsWith("withdraw:")) this.beforeClosing.shift()?.();
+
       const known = key === undefined ? undefined : this.keyed.get(key);
 
       const signature = JSON.stringify([
@@ -490,6 +534,7 @@ export class FakeInbox {
         body,
         replyTo,
         at: this.now,
+        stamp: this.next(),
         questions: [],
         key,
         ...(session !== undefined && { session }),
@@ -616,13 +661,14 @@ export class FakeInbox {
       const result = ok({
         thread: {
           thread_id: thread[0]?.id ?? "",
+          resolved_at: this.resolvedTime(input.thread_id ?? ""),
           messages: shown.map((message) => ({
             id: message.id,
             author: {
               kind: message.author,
               ...(full && { session: message.session ?? null }),
             },
-            created_at: new Date(message.at).toISOString(),
+            created_at: new Date(this.timeOf(message)).toISOString(),
             reply_to: message.replyTo ?? null,
             body: message.body,
             ...(full &&
@@ -666,8 +712,11 @@ export class FakeInbox {
 
       this.resolves.push({ thread, resolved: input.resolved !== false });
 
-      if (input.resolved === false) this.archived.delete(thread);
-      else this.archived.add(thread);
+      // As the live Inbox: resolving a thread that already has a time it was
+      // archived at changes nothing, even when a message came after it
+      if (input.resolved === false) this.resolvedAt.delete(thread);
+      else if (!this.resolvedAt.has(thread))
+        this.resolvedAt.set(thread, this.now + this.next());
 
       return ok({ thread_id: thread, resolved: input.resolved !== false });
     }

@@ -26,7 +26,9 @@
  * session in its folder has reached the Inbox since he wrote it, and the
  * listings themselves come at most that often, and at least that often, a
  * pass late, within a watcher run, from when the folder was known and the
- * Inbox up); that a thread a withdrawal asked to archive is archived; and that a down
+ * Inbox up); that a thread a withdrawal asked to archive is archived; that one
+ * he archived by hand, before a withdrawal read it or between its read and its
+ * closing line, stays archived and gets no line in the first case; and that a down
  * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
  * does.
  */
@@ -60,6 +62,7 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import { layer as doorLayer } from "./Door.ts";
 import { make as makeWatcher } from "./Watcher.ts";
 import { FakeInbox, Server, machine, sessionOf } from "./testing.ts";
+import type { FakeMessage } from "./testing.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
 const keys = ["s0", "s1", "s2", "s3"] as const;
@@ -96,6 +99,8 @@ const sessions: ReadonlyArray<{
 type Act =
   | { op: "send"; key: string; into: number }
   | { op: "withdraw"; n: number }
+  | { op: "archiveByHand"; n: number }
+  | { op: "archiveDuringWithdraw"; n: number }
   | { op: "post"; who: number }
   | { op: "postElsewhere" }
   | { op: "reply"; thread: number; answered: boolean; draft: boolean }
@@ -140,8 +145,12 @@ interface Snap {
   /** Keys with more than one message in the Inbox. */
   readonly keysPostedTwice: number;
   readonly mismatchedRepeats: number;
-  /** Threads whose archiving succeeded for the caller but that the Inbox still has open. */
+  /** Threads whose archiving succeeded for the caller but that the Inbox still has open, with the closing line as their newest message. */
   readonly unarchived: number;
+  /** Threads he archived by hand that nothing but a closing line was written in since, and that are open again. */
+  readonly reopened: number;
+  /** Threads he had archived before a withdrawal read them that got a closing line, with nothing of anyone else's in between. */
+  readonly linedWhileArchived: number;
   readonly caughtUp: boolean;
 }
 
@@ -168,6 +177,10 @@ interface App {
   mismatches: number;
   /** The threads a withdrawal that asked to archive them succeeded for. */
   readonly archiveAsked: Set<string>;
+  /** The threads he archived by hand before any withdrawal read them, with how many messages each held then. */
+  readonly byHand: Map<string, number>;
+  /** The threads he archived by hand while a withdrawal was between its read and its closing line, with how many messages each held then. */
+  readonly raced: Map<string, number>;
   /** Messages of his, by id, as he wrote them. */
   readonly wrote: Map<
     string,
@@ -348,6 +361,17 @@ const cadence = (app: App) => {
   return "ok";
 };
 
+/** A message that closes a card, written by a withdrawal. */
+const isClosing = (message: FakeMessage) =>
+  message.key?.startsWith("withdraw:") === true;
+
+/** He archives a thread in his window: the Inbox reopens it first if a message has come since it was archived, and notes how many messages it held. */
+const archiveAsHim = (app: App, thread: string, into: Map<string, number>) => {
+  app.inbox.call("resolve_message", { message_id: thread, resolved: false });
+  app.inbox.call("resolve_message", { message_id: thread, resolved: true });
+  into.set(thread, app.inbox.threads.get(thread)?.length ?? 0);
+};
+
 const perform = async (app: App, a: Act): Promise<Reply> => {
   const up = app.inbox.up;
   const base = { op: a.op, up, detail: "" };
@@ -414,6 +438,30 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       if (archive && Exit.isSuccess(exit)) app.archiveAsked.add(target.thread);
 
       return { ...base, result: tagOf(exit) };
+    }
+
+    case "archiveByHand": {
+      const target = app.sent[a.n];
+
+      if (target === undefined || !app.inbox.up)
+        return { ...base, result: "none" };
+
+      archiveAsHim(app, target.thread, app.byHand);
+
+      return { ...base, result: "ok" };
+    }
+
+    case "archiveDuringWithdraw": {
+      const target = app.sent[a.n];
+
+      if (target === undefined) return { ...base, result: "none" };
+
+      // He archives it between a withdrawal's read of it and its closing line
+      app.inbox.beforeClosing.push(() =>
+        archiveAsHim(app, target.thread, app.raced),
+      );
+
+      return { ...base, result: "ok" };
     }
 
     case "reply": {
@@ -615,6 +663,7 @@ const sequential = new Set([
   "tick",
   "soak",
   "dropIngest",
+  "archiveByHand",
 ]);
 
 const modelHost = host<App, Act, Reply, Snap>({
@@ -639,6 +688,8 @@ const modelHost = host<App, Act, Reply, Snap>({
       targets: new Map(),
       mismatches: 0,
       archiveAsked: new Set(),
+      byHand: new Map(),
+      raced: new Map(),
       wrote: new Map(),
       posted: [],
       accounted: 0,
@@ -671,6 +722,7 @@ const modelHost = host<App, Act, Reply, Snap>({
   },
   observe: (app): Snap => {
     const ingested = app.server.ingested;
+    const archivedNow = app.inbox.archived;
 
     const missed = owedAndMissed(app).length;
 
@@ -713,9 +765,23 @@ const modelHost = host<App, Act, Reply, Snap>({
       routedTwice: [...routed.values()].filter((count) => count > 1).length,
       keysPostedTwice: [...perKey.values()].filter((count) => count > 1).length,
       mismatchedRepeats: app.mismatches,
-      unarchived: [...app.archiveAsked].filter(
-        (thread) => !app.inbox.archived.has(thread),
-      ).length,
+      unarchived: [...app.archiveAsked].filter((thread) => {
+        const newest = app.inbox.threads.get(thread)?.at(-1);
+
+        return (
+          !archivedNow.has(thread) && newest !== undefined && isClosing(newest)
+        );
+      }).length,
+      reopened: [...app.byHand, ...app.raced].filter(([thread, count]) => {
+        const since = app.inbox.threads.get(thread)?.slice(count) ?? [];
+
+        return since.every(isClosing) && !archivedNow.has(thread);
+      }).length,
+      linedWhileArchived: [...app.byHand].filter(([thread, count]) => {
+        const since = app.inbox.threads.get(thread)?.slice(count) ?? [];
+
+        return since.length > 0 && since.every(isClosing);
+      }).length,
       caughtUp: true,
     };
   },
@@ -762,6 +828,8 @@ export default test<Act, State, { door: typeof modelHost }>({
       ...posted.map((n) => choice<Act>({ op: "agentWrites", n }, 2)),
       ...posted.map((n) => choice<Act>({ op: "agentReads", n })),
       ...sent.map((n) => choice<Act>({ op: "withdraw", n })),
+      ...sent.map((n) => choice<Act>({ op: "archiveByHand", n })),
+      ...sent.map((n) => choice<Act>({ op: "archiveDuringWithdraw", n })),
     ];
 
     return [...fixed, ...targeted];
@@ -828,6 +896,14 @@ export default test<Act, State, { door: typeof modelHost }>({
     expect(
       snap.unarchived,
       "a-thread-a-withdrawal-asked-to-archive-is-archived",
+    ).toEqual(0);
+    expect(
+      snap.reopened,
+      "a-thread-he-archived-stays-archived-whatever-a-withdrawal-wrote-meanwhile",
+    ).toEqual(0);
+    expect(
+      snap.linedWhileArchived,
+      "a-withdrawal-writes-no-line-in-a-thread-he-had-archived",
     ).toEqual(0);
     expect(snap.routedTwice, "a-reply-is-routed-exactly-once").toEqual(0);
   },

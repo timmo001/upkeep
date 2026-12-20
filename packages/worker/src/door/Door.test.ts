@@ -234,6 +234,81 @@ test("a withdraw that says it closes the thread's last card archives the thread 
   await runtime.dispose();
 });
 
+test("a thread he archived by hand stays archived: a withdraw writes no line in it and archives nothing", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+  const thread = String(sent.thread);
+
+  inbox.ask(thread, "q1");
+  inbox.now += 1_000;
+  inbox.call("resolve_message", { message_id: thread, resolved: true });
+
+  for (const archive of [true, false])
+    await runtime.runPromise(
+      Effect.flatMap(Door, (door) =>
+        door.withdraw(
+          decodeWithdraw({
+            thread: sent.thread,
+            message: sent.message,
+            reason: "Answered in dashboard: Deny",
+            archive,
+          }),
+        ),
+      ),
+    );
+
+  expect(
+    inbox.threads
+      .get(thread)
+      ?.some((message) => message.key?.startsWith("withdraw:")),
+  ).toBe(false);
+  expect(inbox.resolves).toEqual([{ thread, resolved: true }]);
+  expect([...inbox.archived]).toEqual([thread]);
+
+  await runtime.dispose();
+});
+
+test("a thread he archives between the read and the closing line is archived again, as the line brings it back", async () => {
+  const runtime = open();
+
+  for (const archive of [true, false]) {
+    const sent = await runtime.runPromise(sendNew(`a${archive}`));
+    const thread = String(sent.thread);
+
+    inbox.now += 1_000;
+    inbox.beforeClosing.push(() =>
+      inbox.call("resolve_message", { message_id: thread, resolved: true }),
+    );
+
+    await runtime.runPromise(
+      Effect.flatMap(Door, (door) =>
+        door.withdraw(
+          decodeWithdraw({
+            thread: sent.thread,
+            message: sent.message,
+            reason: "Answered in dashboard: Deny",
+            archive,
+          }),
+        ),
+      ),
+    );
+
+    expect(
+      inbox.threads
+        .get(thread)
+        ?.some((message) => message.key?.startsWith("withdraw:")),
+    ).toBe(true);
+    expect(inbox.archived.has(thread)).toBe(true);
+    expect(
+      inbox.resolves
+        .filter((each) => each.thread === thread)
+        .map((each) => each.resolved),
+    ).toEqual([true, false, true]);
+  }
+
+  await runtime.dispose();
+});
+
 test("archiving a thread the Inbox no longer has is success, and an Inbox that is down is InboxUnreachable", async () => {
   const runtime = open();
   const sent = await runtime.runPromise(sendNew("a"));
