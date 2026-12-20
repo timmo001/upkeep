@@ -1426,9 +1426,7 @@ export const layerSql = Layer.effectContext(
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const lastAt = record.checkpoint?.lastAt;
       const pendingAt = record.checkpoint?.pending?.at;
-      const since = millis(
-        lastAt ?? DateTime.makeUnsafe(current.started_at),
-      );
+      const since = millis(lastAt ?? DateTime.makeUnsafe(current.started_at));
 
       const done = (yield* works.list({
         coordinator,
