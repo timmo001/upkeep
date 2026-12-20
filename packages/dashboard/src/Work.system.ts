@@ -229,6 +229,13 @@ const ViewSchema = Schema.Struct({
   kind: Schema.String,
   repo: Schema.String,
   folded: Schema.Array(Schema.String),
+  /** The filters a narrow list folds behind one Filters button: whether it is there, how many it says are set, whether they are open and whether the folded ones show. */
+  fold: Schema.Struct({
+    folding: Schema.Boolean,
+    count: Schema.Number,
+    open: Schema.Boolean,
+    secondaryShown: Schema.Boolean,
+  }),
   count: Schema.NullOr(
     Schema.Struct({ shown: Schema.Number, total: Schema.Number }),
   ),
@@ -294,6 +301,7 @@ type DriveAct =
   | { readonly kind: "chip"; readonly state: State }
   | { readonly kind: "view"; readonly value: "list" | "board" }
   | { readonly kind: "clear" }
+  | { readonly kind: "filters" }
   | { readonly kind: "fold"; readonly group: string }
   | { readonly kind: "pick"; readonly work: string }
   | { readonly kind: "jump"; readonly work: string }
@@ -388,6 +396,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ...(root?.querySelectorAll("[data-fold][aria-expanded='false']") ??
             []),
         ].map((each) => each.getAttribute("data-fold") ?? ""),
+        fold: (() => {
+          const toggle = root?.querySelector("[data-filters-toggle]");
+
+          return {
+            folding:
+              toggle instanceof HTMLElement &&
+              getComputedStyle(toggle).display !== "none",
+            count: Number(text(toggle?.querySelector("[data-filters-count]"))),
+            open: toggle?.getAttribute("aria-expanded") === "true",
+            secondaryShown: [
+              ...(root?.querySelectorAll(".bar .secondary") ?? []),
+            ].some((each) => getComputedStyle(each).display !== "none"),
+          };
+        })(),
         count:
           count == null
             ? null
@@ -579,6 +601,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         );
       case "clear":
         return press('[data-action="clear-filters"]');
+      case "filters":
+        return press("[data-filters-toggle]");
       case "fold":
         return press(`[data-fold="${action.group}"]`);
       case "pick": {
@@ -845,6 +869,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       view.repo !== ""
         ? [step(drive<DriveAct, Act>({ kind: "clear" }))]
         : []),
+      ...(view.fold.folding
+        ? [step(drive<DriveAct, Act>({ kind: "filters" }))]
+        : []),
       ...filterValues.coordinator.map((value) =>
         step(
           drive<DriveAct, Act>({ kind: "filter", field: "coordinator", value }),
@@ -897,6 +924,30 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const server = serverView(w, ServerView);
 
     if (!view.present) return;
+
+    // A narrow list folds its filters behind one Filters button that says how many are set; a wide one shows them all
+    if (view.fold.folding) {
+      expect(
+        view.fold.count,
+        "the-filters-button-says-how-many-are-set",
+      ).toEqual(
+        [
+          view.query.trim() !== "",
+          view.coordinator !== "",
+          view.states.length > 0,
+          view.kind !== "",
+          view.repo !== "",
+        ].filter(Boolean).length,
+      );
+      expect(
+        view.fold.secondaryShown,
+        "the-folded-filters-show-only-when-opened",
+      ).toEqual(view.fold.open);
+    } else
+      expect(
+        view.fold.secondaryShown,
+        "a-wide-list-shows-every-filter",
+      ).toEqual(true);
 
     const stored = new Map(
       server.work.map((found) => [String(found.id), found]),

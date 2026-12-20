@@ -68,6 +68,7 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-copy.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -96,6 +97,7 @@ import {
   countsOf,
   everyWork,
   type Filter,
+  filtersSet,
   needsGoals,
   noFilter,
   shown,
@@ -218,6 +220,7 @@ export class WorkSheet extends Sheet {
     errors: { state: true },
     busy: { state: true },
     creating: { state: true },
+    filtersOpen: { state: true },
     linking: { state: true },
   };
 
@@ -307,6 +310,35 @@ export class WorkSheet extends Sheet {
 
       .bar > gw-input[data-filter="query"] {
         flex: 1 1 8rem;
+      }
+
+      .bar > .tally > .line {
+        flex: 1 1 auto;
+        justify-content: space-between;
+      }
+
+      /* A narrow list keeps the view switch, the search and the tally, and folds the rest behind one Filters button that says how many are set */
+      .bar .fold {
+        display: none;
+      }
+
+      .fold gw-chip {
+        margin-inline-start: var(--gw-space-1);
+      }
+
+      @container (width < 34rem) {
+        .bar .fold {
+          display: inline-flex;
+        }
+
+        .bar:not([data-filters-open]) .secondary {
+          display: none;
+        }
+      }
+
+      .ident {
+        overflow-wrap: anywhere;
+        white-space: normal;
       }
 
       /* The board scrolls across, and down, as one: a column's heading stays in view over its cards */
@@ -455,6 +487,8 @@ export class WorkSheet extends Sheet {
   declare private errors: ReadonlyMap<WorkId, string>;
   declare private busy: ReadonlySet<WorkId>;
   declare private creating: Creating | undefined;
+  /** Whether the filters a narrow list folds away are showing. */
+  declare private filtersOpen: boolean;
   declare private linking: ReadonlyMap<
     WorkId,
     { readonly kind: LinkKind; readonly text: string }
@@ -543,6 +577,7 @@ export class WorkSheet extends Sheet {
     this.busy = new Set();
     this.creating = undefined;
     this.linking = new Map();
+    this.filtersOpen = false;
   }
 
   override disconnectedCallback() {
@@ -1119,12 +1154,14 @@ export class WorkSheet extends Sheet {
   private bar(view: ReturnType<typeof this.view>) {
     const { filters } = this;
     const { counts } = view;
+    const set = filtersSet(filters);
 
     return html`<div
       class="bar"
       role="group"
       aria-label="Work filters"
       data-bar
+      ?data-filters-open=${this.filtersOpen}
     >
       <gw-segmented
         size="small"
@@ -1146,6 +1183,7 @@ export class WorkSheet extends Sheet {
         @input=${(event: Event) => this.filter({ query: valueOf(event) })}
       ></gw-input>
       <gw-select
+        class="secondary"
         size="small"
         label="Coordinator"
         label-hidden
@@ -1166,6 +1204,7 @@ export class WorkSheet extends Sheet {
           })}
       ></gw-select>
       <gw-select
+        class="secondary"
         size="small"
         label="Kind"
         label-hidden
@@ -1184,6 +1223,7 @@ export class WorkSheet extends Sheet {
           })}
       ></gw-select>
       <gw-select
+        class="secondary"
         size="small"
         label="Repo"
         label-hidden
@@ -1198,7 +1238,7 @@ export class WorkSheet extends Sheet {
             repo: view.repos.find((found) => found === valueOf(event)),
           })}
       ></gw-select>
-      <div class="chips">
+      <div class="chips secondary">
         ${states.map(
           (state) =>
             html`<gw-button
@@ -1214,19 +1254,39 @@ export class WorkSheet extends Sheet {
         )}
       </div>
       <div class="tally">
-        <gw-chip size="small" data-count
-          >${view.shown} of ${view.total}</gw-chip
-        >
         <gw-button
+          class="fold"
           size="small"
-          data-new
+          appearance="outlined"
+          variant="neutral"
+          toggle
+          data-filters-toggle
+          aria-expanded=${this.filtersOpen}
+          ?pressed=${this.filtersOpen}
           @click=${() => {
-            this.createError = undefined;
-            this.creating =
-              this.creating === undefined ? emptyCreating : undefined;
+            this.filtersOpen = !this.filtersOpen;
           }}
-          >New work</gw-button
+          >Filters${
+            set === 0
+              ? nothing
+              : html` <gw-chip size="xs" data-filters-count>${set}</gw-chip>`
+          }</gw-button
         >
+        <div class="line">
+          <gw-chip size="small" data-count
+            >${view.shown} of ${view.total}</gw-chip
+          >
+          <gw-button
+            size="small"
+            data-new
+            @click=${() => {
+              this.createError = undefined;
+              this.creating =
+                this.creating === undefined ? emptyCreating : undefined;
+            }}
+            >New work</gw-button
+          >
+        </div>
       </div>
     </div>`;
   }
@@ -1421,7 +1481,7 @@ export class WorkSheet extends Sheet {
             : nothing
         }
       </div>
-      <p class="quiet">
+      <p class="quiet ident" data-ident>
         ${this.nameOf(work.coordinator)} · ${work.id}
         ${work.repos.length === 0 ? "" : `· ${work.repos.join(", ")}`}
       </p>
@@ -1562,7 +1622,11 @@ export class WorkSheet extends Sheet {
         ${
           work.thread === undefined
             ? html`<p class="quiet">No Inbox thread for this work.</p>`
-            : html`<p class="mono" data-thread-id>${work.thread}</p>`
+            : html`<gw-copy
+                label="Inbox thread"
+                value=${work.thread}
+                data-thread-id
+              ></gw-copy>`
         }
       </section>
       ${

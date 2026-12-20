@@ -179,12 +179,17 @@ const passes = (work: Work, filter: Filter, except?: Facet) =>
 
 export const matches = (work: Work, filter: Filter) => passes(work, filter);
 
-const isFiltering = (filter: Filter) =>
-  wordsOf(filter.query).length > 0 ||
-  filter.coordinator !== undefined ||
-  filter.states.length > 0 ||
-  filter.kind !== undefined ||
-  filter.repo !== undefined;
+/** How many of the filters are set: the search, the coordinator, the states, the kind and the repo, each counted once. */
+export const filtersSet = (filter: Filter) =>
+  [
+    wordsOf(filter.query).length > 0,
+    filter.coordinator !== undefined,
+    filter.states.length > 0,
+    filter.kind !== undefined,
+    filter.repo !== undefined,
+  ].filter(Boolean).length;
+
+const isFiltering = (filter: Filter) => filtersSet(filter) > 0;
 
 /** The tree under the filter: matching work only, and with a filter on, no empty goal or project. */
 export const shown = (tree: Tree, filter: Filter): Tree => {

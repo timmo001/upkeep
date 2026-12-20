@@ -9,7 +9,13 @@
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { CoordinatorId, GoalId, ProjectId, WorkId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  GoalId,
+  ProjectId,
+  RepoSlug,
+  WorkId,
+} from "@upkeep/api/ids";
 import type { Goal, Project, State, Work } from "@upkeep/api/work/Schema";
 import { defaultFlow } from "@upkeep/api/work/Schema";
 import { DateTime, Schema } from "effect";
@@ -20,6 +26,7 @@ import {
   columnsOf,
   countsOf,
   everyWork,
+  filtersSet,
   noFilter,
   shown,
   states,
@@ -178,6 +185,40 @@ propTest(
 
         expect(column.work.length).toBe(counts.states[column.state]);
       }
+    },
+  ),
+);
+
+propTest(
+  "the Filters button counts each filter set once: the search, coordinator, states, kind and repo",
+  property(
+    gen.tuple(
+      gen.constantFrom("", "  ", "w1", " w1  work "),
+      gen.bool(),
+      gen.int({ min: 0, max: 2 }),
+      gen.bool(),
+      gen.bool(),
+    ),
+    ([query, coordinator, count, kind, repo]) => {
+      const chosen = states.slice(0, count);
+
+      expect(
+        filtersSet({
+          query,
+          coordinator: coordinator ? general : undefined,
+          states: chosen,
+          kind: kind ? "task" : undefined,
+          repo: repo ? RepoSlug.make("timmo001/upkeep") : undefined,
+        }),
+      ).toEqual(
+        [
+          query.trim() !== "",
+          coordinator,
+          chosen.length > 0,
+          kind,
+          repo,
+        ].filter(Boolean).length,
+      );
     },
   ),
 );
