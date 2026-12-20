@@ -5,9 +5,12 @@
  * sends from anywhere in the text (on a touch screen Enter writes a line and
  * only Ctrl or Cmd+Enter sends, as OpenCode's desktop app does). ArrowUp at
  * the start of the box and ArrowDown at its end walk back and forward
- * through what was sent, Escape clears the box and a second one leaves it.
- * The draft and the history are kept per coordinator in the browser, so they
- * outlast a reload and a switch of chat.
+ * through what was sent, and Escape clears the box and a second one leaves
+ * it. Escape clears through the editing commands, so Ctrl+Z restores the
+ * text, and sets it aside in that history, so ArrowUp brings it back where
+ * a browser's undo doesn't reach. An empty box is one line tall with Send
+ * beside it, and grows from there. The draft and the history are kept per
+ * coordinator in the browser, so they outlast a reload and a switch of chat.
  *
  * It sends nothing itself: it tells the chat what he wrote
  * (`composer-send`), which queues it in the outbox and shows it as a
@@ -24,13 +27,15 @@ import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
-import { phArrowUp } from "../icons.ts";
+import { live } from "lit/directives/live.js";
+import { phArrowUp, phInfo } from "../icons.ts";
 import { clock, keyboardInset, type Lane } from "./lane.ts";
 import {
   idle,
   newer,
   older,
   remember,
+  setAside,
   type Recall,
   type Step,
 } from "./history.ts";
@@ -62,9 +67,10 @@ const readHistory = (scope: string): ReadonlyArray<string> =>
     () => [],
   );
 
+const touchQuery = "(hover: none) and (pointer: coarse)";
+
 /** A touch screen, where Enter is for writing a new line and the button sends. */
-const touchFirst = () =>
-  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+const touchFirst = () => window.matchMedia(touchQuery).matches;
 
 export interface ComposerSend {
   readonly text: string;
@@ -97,9 +103,11 @@ export class Composer extends LitElement {
     }
 
     form {
+      position: relative;
       box-sizing: border-box;
-      display: flex;
-      flex-direction: column;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: end;
       max-inline-size: 60rem;
       margin-inline: auto;
       border: var(--gw-border-width, 1px) solid
@@ -124,6 +132,7 @@ export class Composer extends LitElement {
     }
 
     .lane {
+      grid-column: 1 / -1;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -143,19 +152,35 @@ export class Composer extends LitElement {
       font-variant-numeric: tabular-nums;
     }
 
-    .lane[data-starts],
     .lane[data-blocked] {
       color: var(--gw-color-text-primary, CanvasText);
+    }
+
+    /* A note about what Send does, set apart from the box so it isn't read as typed text */
+    .lane[data-starts] {
+      flex-wrap: nowrap;
+      align-items: flex-start;
+      padding-block: var(--gw-space-2, 0.5rem);
+      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
+      color: var(--gw-color-text-secondary, GrayText);
+    }
+
+    .lane[data-starts] svg {
+      flex: none;
+      inline-size: 1.125rem;
+      block-size: 1.125rem;
+      /* the note's first line is taller than the icon */
+      margin-block: 0.1875rem 0;
+      fill: currentColor;
     }
 
     textarea {
       display: block;
       box-sizing: border-box;
       inline-size: 100%;
-      min-block-size: var(--gw-space-12, 3rem);
+      min-block-size: 2.75rem;
       max-block-size: min(14rem, 40dvh);
-      padding: var(--gw-space-3, 0.75rem) var(--gw-space-3, 0.75rem)
-        var(--gw-space-1, 0.25rem);
+      padding: 0.625rem var(--gw-space-3, 0.75rem);
       border: 0;
       background: transparent;
       color: var(--gw-color-text-primary, CanvasText);
@@ -176,19 +201,37 @@ export class Composer extends LitElement {
       color: var(--gw-color-text-disabled, GrayText);
     }
 
+    /* Send sits beside the box, at its bottom as the box grows, so an empty box is one line tall */
     .bar {
       display: flex;
       align-items: center;
-      justify-content: flex-end;
-      gap: var(--gw-space-2, 0.5rem);
-      padding: 0 var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem);
+      padding: 0.25rem var(--gw-space-2, 0.5rem) 0.25rem 0;
     }
 
+    /* Disabled, Send stays an outline of its own at the disabled text's contrast, rather than grey on grey */
+    gw-button[data-send][disabled]::part(button) {
+      border-color: var(--gw-color-text-disabled, GrayText);
+      background: transparent;
+      color: var(--gw-color-text-disabled, GrayText);
+    }
+
+    /* On the card's bottom edge while the box has the focus, so it adds no height */
     .hint {
-      margin-inline-end: auto;
+      position: absolute;
+      inset-inline-start: var(--gw-space-3, 0.75rem);
+      inset-block-end: calc(-1 * var(--gw-border-width, 1px));
+      translate: 0 50%;
+      box-sizing: border-box;
+      max-inline-size: calc(100% - 5rem);
       padding-inline: var(--gw-space-1, 0.25rem);
+      overflow: hidden;
+      background: var(--gw-color-surface-raised, Canvas);
       color: var(--gw-color-text-secondary, GrayText);
       font-size: var(--gw-font-size-xs, 0.75rem);
+      line-height: 1.2;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      pointer-events: none;
       opacity: 0;
       transition: opacity var(--gw-motion-fast, 150ms)
         var(--gw-motion-easing, ease);
@@ -223,30 +266,18 @@ export class Composer extends LitElement {
         padding-block-start: var(--gw-space-1, 0.25rem);
       }
 
-      /* Send sits beside the box, so a phone on its side keeps its height for the transcript */
-      form {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto;
-        align-items: end;
-      }
-
       .lane {
-        grid-column: 1 / -1;
         padding-block-start: var(--gw-space-1, 0.25rem);
       }
 
-      textarea {
-        min-block-size: 2.25rem;
-        max-block-size: 6rem;
-        padding-block: var(--gw-space-2, 0.5rem);
-      }
-
-      .bar {
+      .lane[data-starts] {
         padding-block-end: var(--gw-space-1, 0.25rem);
       }
 
-      .hint {
-        display: none;
+      textarea {
+        min-block-size: 2.5rem;
+        max-block-size: 6rem;
+        padding-block: var(--gw-space-2, 0.5rem);
       }
     }
   `;
@@ -314,9 +345,16 @@ export class Composer extends LitElement {
 
   private readonly onHide = () => this.keep();
 
+  // The hint, enterkeyhint and title follow a keyboard being attached or removed
+  private readonly onPointer = () => this.requestUpdate();
+
+  private pointer: MediaQueryList | undefined;
+
   override connectedCallback() {
     super.connectedCallback();
     window.addEventListener("pagehide", this.onHide);
+    this.pointer = window.matchMedia(touchQuery);
+    this.pointer.addEventListener("change", this.onPointer);
     window.visualViewport?.addEventListener("resize", this.onViewport);
     window.visualViewport?.addEventListener("scroll", this.onViewport);
   }
@@ -324,6 +362,8 @@ export class Composer extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("pagehide", this.onHide);
+    this.pointer?.removeEventListener("change", this.onPointer);
+    this.pointer = undefined;
     window.visualViewport?.removeEventListener("resize", this.onViewport);
     window.visualViewport?.removeEventListener("scroll", this.onViewport);
     this.unsubscribe?.();
@@ -387,6 +427,24 @@ export class Composer extends LitElement {
     });
   }
 
+  /**
+   * Escape on a draft: the text goes through the browser's own editing
+   * commands, so Ctrl+Z puts it back, and it's set aside in the history too,
+   * so ArrowUp does where a browser's undo doesn't reach.
+   */
+  private clear(box: HTMLTextAreaElement) {
+    this.history = setAside(this.history, this.text);
+    storage.set(historyKey(this.scope), [...this.history]);
+
+    box.select();
+
+    if (!document.execCommand("delete") || box.value !== "") {
+      this.text = "";
+      this.recall = idle;
+      this.keep();
+    }
+  }
+
   private send() {
     const text = this.text.trim();
 
@@ -436,11 +494,7 @@ export class Composer extends LitElement {
       event.preventDefault();
 
       if (this.text === "") box.blur();
-      else {
-        this.text = "";
-        this.recall = idle;
-        this.keep();
-      }
+      else this.clear(box);
 
       return;
     }
@@ -527,8 +581,13 @@ export class Composer extends LitElement {
         data-no-session
         ${ref(this.laneRef)}
       >
-        ${this.name} isn't running right now. Send starts a new session with
-        your message.
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d=${phInfo}></path>
+        </svg>
+        <span
+          >${this.name} isn't running right now. Send starts a new session with
+          your message.</span
+        >
       </p>`;
 
     const lane = this.lane;
@@ -580,7 +639,7 @@ export class Composer extends LitElement {
         aria-describedby="how"
         placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
         ?disabled=${this.blocked !== undefined}
-        .value=${this.text}
+        .value=${live(this.text)}
         @input=${this.onInput}
         @keydown=${this.onKey}
         @focus=${() => (this.focused = true)}
@@ -588,17 +647,14 @@ export class Composer extends LitElement {
         ${ref(this.box)}
       ></textarea>
       <div class="bar">
-        <span
-          class="hint"
-          ?data-shown=${this.focused && !empty}
-          aria-hidden="true"
-        >
+        <span class="hint" ?data-shown=${this.focused} aria-hidden="true">
           <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line
         </span>
         <gw-button
           type="submit"
           data-send
           size="small"
+          appearance=${empty || this.blocked !== undefined ? "outlined" : "accent"}
           icon=${phArrowUp}
           labels="hide"
           label=${title}
@@ -609,7 +665,8 @@ export class Composer extends LitElement {
       </div>
       <span class="sr" id="how"
         >${shortcut}. Up and Down arrows at the start and end of the box recall
-        earlier messages. Escape clears the box.</span
+        earlier messages. Escape clears the box; Ctrl+Z or Up arrow brings the
+        text back.</span
       >
       <span class="sr" role="status" aria-live="polite" data-announce
         >${this.announce}</span

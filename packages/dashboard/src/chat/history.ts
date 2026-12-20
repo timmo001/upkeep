@@ -1,7 +1,8 @@
 /**
  * The composer's prompt history, as a terminal or OpenCode keeps it, kept
- * apart from the element so it can be property-tested: what was sent before,
- * oldest first, and walking back through it with ArrowUp and forward with
+ * apart from the element so it can be property-tested: what was sent before
+ * (and a draft cleared with Escape), oldest first, and walking back through
+ * it with ArrowUp and forward with
  * ArrowDown. Walking back sets the draft aside; walking forward past the
  * newest brings it back, so recalling a message never loses what was being
  * written.
@@ -33,6 +34,18 @@ export const remember = (history: ReadonlyArray<string>, text: string) => {
   if (sent === "" || history.at(-1) === sent) return history;
 
   return [...history, sent].slice(-historyLimit);
+};
+
+/** A draft cleared with Escape, set aside as the newest entry so ArrowUp brings it back; an earlier copy of it moves up rather than repeating. */
+export const setAside = (history: ReadonlyArray<string>, text: string) => {
+  const draft = text.trim();
+
+  return draft === ""
+    ? history
+    : remember(
+        history.filter((each) => each !== draft),
+        draft,
+      );
 };
 
 /** ArrowUp: the next older message, or nothing at the oldest. */

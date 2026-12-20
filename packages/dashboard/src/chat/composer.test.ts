@@ -1,6 +1,7 @@
 /**
  * Properties of the composer's models: the prompt history walks back and
- * forward without losing the draft or passing its ends; the outbox never
+ * forward without losing the draft or passing its ends, and keeps a draft
+ * cleared with Escape; the outbox never
  * loses a message that hasn't landed, never sends out of order or two at
  * once for one coordinator, and gives back, after a reload, everything it
  * wasn't sure of; and the busy lane's clock and the keyboard's inset keep
@@ -15,6 +16,7 @@ import {
   newer,
   older,
   remember,
+  setAside,
   type Recall,
 } from "./history.ts";
 import { busySince, clock, keyboardInset, laneOf } from "./lane.ts";
@@ -110,6 +112,25 @@ propTest(
   ),
 );
 
+propTest(
+  "a draft cleared with Escape is the newest entry and ArrowUp brings it back, once",
+  property(
+    gen.tuple(texts, gen.constantFrom("", "  ", "draft", " more\ndraft ", "a")),
+    ([sent, draft]) => {
+      const before = history(sent);
+      const kept = setAside(before, draft);
+
+      expect(kept.length).toBeLessThanOrEqual(historyLimit);
+
+      if (draft.trim() === "") expect(kept).toEqual(before);
+      else {
+        expect(older(kept, idle, "")?.text).toEqual(draft.trim());
+        expect(kept.filter((each) => each === draft.trim()).length).toEqual(1);
+      }
+    },
+  ),
+);
+
 type Op =
   | { readonly op: "write"; readonly scope: "a" | "b"; readonly text: string }
   | { readonly op: "send" }
@@ -117,6 +138,7 @@ type Op =
   | { readonly op: "fail"; readonly scope: "a" | "b" }
   | { readonly op: "retry" }
   | { readonly op: "edit" }
+  | { readonly op: "cancel" }
   | { readonly op: "land"; readonly scope: "a" | "b"; readonly text: string };
 
 const scopes = gen.constantFrom("a" as const, "b" as const);
@@ -133,6 +155,7 @@ const ops = gen.array(
     gen.record({ op: gen.constantFrom("fail" as const), scope: scopes }),
     gen.record({ op: gen.constantFrom("retry" as const) }),
     gen.record({ op: gen.constantFrom("edit" as const) }),
+    gen.record({ op: gen.constantFrom("cancel" as const) }),
     gen.record({
       op: gen.constantFrom("land" as const),
       scope: scopes,
@@ -188,16 +211,33 @@ const run = (all: ReadonlyArray<Op>) => {
       const failed = entries.find((entry) => entry.status === "failed");
 
       if (failed !== undefined) entries = remove(entries, failed.key);
+    } else if (each.op === "cancel") {
+      const waiting = entries.find((entry) => entry.status === "queued");
+
+      if (waiting !== undefined) entries = remove(entries, waiting.key);
+
+      // Whichever message went, the queue still moves: the oldest waiting one is next if it is queued
+      for (const scope of both) {
+        const waiting = entries.find(
+          (entry) => entry.scope === scope && entry.status !== "sent",
+        );
+
+        expect(next(entries, scope)).toEqual(
+          waiting?.status === "queued" ? waiting : undefined,
+        );
+      }
     } else {
       transcript[each.scope].push(each.text);
     }
 
-    // Only an edit takes a message out that has not been seen
+    // Only an edit or a cancel takes a message out that has not been seen
     const taken = before.filter(
       (was) => !entries.some((now) => now.key === was.key),
     );
 
-    expect(taken.length === 0 || each.op === "edit").toEqual(true);
+    expect(
+      taken.length === 0 || each.op === "edit" || each.op === "cancel",
+    ).toEqual(true);
 
     const afterOp = entries;
 
