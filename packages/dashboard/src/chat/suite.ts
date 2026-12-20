@@ -342,9 +342,12 @@ const doChat = async (page: Page, action: ChatAction) => {
 
       const coordinator = chat?.getAttribute("data-coordinator");
 
-      // Whether the text stays depends on whether it went, which only the server knows
-      if (chat != null && coordinator != null)
+      // Whether the text stays depends on whether it went, which only the server knows;
+      // that it was sent stays true whatever he types after, since a failed send keeps its bubble
+      if (chat != null && coordinator != null) {
         chat.setAttribute(`data-tear-typed-${coordinator}`, "?");
+        chat.setAttribute(`data-tear-sent-${coordinator}`, "");
+      }
 
       if (form instanceof HTMLFormElement) form.requestSubmit();
     });
@@ -621,7 +624,7 @@ const extra = (page: Page) =>
         ),
         draft: composer instanceof HTMLTextAreaElement ? composer.value : null,
         typed: typed === "?" ? null : typed,
-        sent: typed === "?",
+        sent: chat?.hasAttribute(`data-tear-sent-${coordinator}`) === true,
         focused: composer != null && composerRoot?.activeElement === composer,
         card: {
           box: composer instanceof HTMLElement ? composer.offsetHeight : 0,
