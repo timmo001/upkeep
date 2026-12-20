@@ -361,6 +361,9 @@ export class Needs extends Sheet implements AnswerHost {
         ?open=${this.openId === entry.id}
         ?data-urgent=${item?.urgent === true}
         @toggle=${(event: Event) => {
+          // gw-expansion's toggle bubbles out of the row, and a drawer's gw-sheet takes any toggle for its own closing
+          event.stopPropagation();
+
           const open =
             event.currentTarget instanceof GwExpansion &&
             event.currentTarget.open;

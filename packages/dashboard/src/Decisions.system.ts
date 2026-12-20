@@ -233,6 +233,10 @@ const Split = Schema.Literals(["personal", "work", "all"]);
 
 const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
+  /** Whether the phone bar's Needs-you button is there, as it is where the column is a drawer. */
+  phoneBar: Schema.Boolean,
+  /** Whether the Needs-you drawer stayed open after the last press of a row in it; null before one, skipped when it wasn't a drawer. */
+  railPress: Schema.NullOr(Schema.Literals(["yes", "no", "skipped"])),
   split: Schema.NullOr(Schema.String),
   kind: Schema.NullOr(Schema.String),
   count: Schema.NullOr(Schema.Number),
@@ -286,6 +290,7 @@ const ViewSchema = Schema.Struct({
 });
 
 type DriveAct =
+  | { readonly kind: "rail-row" }
   | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
   | {
@@ -417,8 +422,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const leaving = sheetRows.filter(isBusy).length;
       const idleRows = sheetRows.filter((li) => !isBusy(li));
 
+      const kept = document.body.dataset["railKept"];
+
       return {
         present: root != null,
+        phoneBar:
+          app?.shadowRoot
+            ?.querySelector("upkeep-chat")
+            ?.shadowRoot?.querySelector("upkeep-phone-bar")
+            ?.shadowRoot?.querySelector("gw-button[data-phone=needs]") != null,
+        railPress:
+          kept === undefined
+            ? null
+            : kept === "yes" || kept === "no"
+              ? kept
+              : "skipped",
         split: valueOf(root?.querySelector("[data-split-bar]")),
         kind: valueOf(root?.querySelector("[data-kind-bar]")),
         count: count === null ? null : Number(count) - leaving,
@@ -517,6 +535,53 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .find((input) => input.value === to)
             ?.click();
         }, action.to);
+      case "rail-row":
+        return page.evaluate(() => {
+          document.body.dataset["railKept"] = "skipped";
+
+          const app = document.querySelector("upkeep-app");
+
+          if (!(app instanceof HTMLElement)) return;
+
+          const button = app.shadowRoot
+            ?.querySelector("upkeep-chat")
+            ?.shadowRoot?.querySelector("upkeep-phone-bar")
+            ?.shadowRoot?.querySelector("gw-button[data-phone=needs]");
+
+          const summary = app.shadowRoot
+            ?.querySelector("upkeep-needs")
+            ?.shadowRoot?.querySelector("li[data-held] gw-expansion")
+            ?.shadowRoot?.querySelector("summary");
+
+          if (
+            !(button instanceof HTMLElement) ||
+            !(summary instanceof HTMLElement)
+          )
+            return;
+
+          const sheet = app.shadowRoot?.querySelector(
+            "gw-sheet[data-drawer=right]",
+          );
+
+          if (sheet === null || sheet === undefined) return;
+
+          // A row's toggle that gets as far as the drawer's sheet closes it, as the sheet takes any toggle for its own
+          sheet.addEventListener("toggle", (event) => {
+            const from = event.composedPath()[0];
+
+            if (
+              from instanceof HTMLElement &&
+              from.localName === "gw-expansion"
+            )
+              document.body.dataset["railKept"] = "no";
+          });
+
+          document.body.dataset["railKept"] = "yes";
+
+          if (app.dataset["drawer"] !== "right") button.click();
+
+          summary.click();
+        });
       case "answer":
         return press(`[data-answer="${action.answer}"]`, action.held);
       case "scope":
@@ -610,6 +675,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   },
   choices: (w, _snap, view) => {
     const server = serverView(w, ServerView);
+
+    // Once there's something in the rail, a run's next step presses a row in its drawer, which only a phone has
+    if (view.railPress === null && (view.needs.count ?? 0) > 0)
+      return [
+        view.phoneBar
+          ? step(drive<DriveAct, Act>({ kind: "rail-row" }))
+          : step({ page: { kind: "resize", to: "phone" } }),
+      ];
 
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
       step({ page: { kind: "resize", to: "wide" } }),
@@ -727,6 +800,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const stateOf = new Map<string, (typeof server.held)[number]>(
       server.held.map((held) => [held.id, held]),
     );
+
+    // Pressing a row in the Needs-you drawer opens it, and never closes the drawer
+    expect(
+      view.railPress !== "no",
+      "pressing-a-rail-row-keeps-the-drawer",
+    ).toEqual(true);
 
     if (!view.present) return;
 
