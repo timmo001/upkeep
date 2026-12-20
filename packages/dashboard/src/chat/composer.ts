@@ -14,10 +14,11 @@
  * It is always a card, as in T3 Code and OpenCode: a note when Send starts a
  * session, a box at least two lines tall that grows to a cap, and a toolbar
  * under it. The toolbar says who it goes to, with the session's state and
- * clock and how many messages are queued behind each other, and has Send
- * at its end, where Stop will take its place while a session runs. Nothing
- * on the card appears or goes away with the state, so it never moves the
- * transcript.
+ * clock (and why, when it's waiting) and how many messages are queued behind
+ * each other, and has Send at its end, where Stop will take its place while
+ * a session runs. It never wraps: the name gives way first, then the state
+ * from its end, and nothing on the card appears or goes away with the state,
+ * so it never moves the transcript.
  *
  * It sends nothing itself: it tells the chat what he wrote
  * (`composer-send`), which queues it in the outbox and shows it as a
@@ -212,26 +213,60 @@ export class Composer extends LitElement {
       max-inline-size: 100%;
     }
 
+    /* The queued count never shrinks or wraps; the chip beside it gives way */
+    .who gw-chip[data-queued] {
+      flex: none;
+      white-space: nowrap;
+    }
+
+    /*
+     * gw-chip's inner content box won't shrink below its text, so the chip
+     * is a one-column grid, which hands that box the chip's own width and
+     * lets what's in it truncate
+     */
     .who gw-chip::part(chip) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
       min-inline-size: 0;
+      overflow: hidden;
     }
 
     .who gw-chip gw-spinner {
       --gw-spinner-size: 0.875rem;
       --gw-motion-delay: 0ms;
+      flex: none;
     }
 
+    /*
+     * Who it goes to gives way first, then the state from its end. A
+     * waiting reason is the long part, so it gives way before the name does,
+     * but keeps room for its own first word.
+     */
     .who .name {
+      flex: 0 100 auto;
+      min-inline-size: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
     .who .state {
-      flex: none;
+      flex: 0 0.01 auto;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-weight: var(--gw-font-weight-normal, 400);
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+    }
+
+    .who gw-chip[data-why] .name {
+      flex-shrink: 0.01;
+    }
+
+    .who gw-chip[data-why] .state {
+      flex-shrink: 100;
+      min-inline-size: 9ch;
     }
 
     /* Stop will take Send's place here while a session runs */
@@ -255,6 +290,13 @@ export class Composer extends LitElement {
       overflow: hidden;
       clip-path: inset(50%);
       white-space: nowrap;
+    }
+
+    @media (max-width: 22.5rem) {
+      /* The word and clock already say it, and a 320px chip has no room for both */
+      .who gw-chip gw-spinner {
+        display: none;
+      }
     }
 
     @media (max-height: 30rem) {
@@ -588,32 +630,33 @@ export class Composer extends LitElement {
   }
 
   /** What the session is doing, in the chip beside who it goes to. */
-  private stateView() {
+  private stateLabel() {
+    if (this.blocked !== undefined) return undefined;
+
+    if (this.lane !== undefined) return this.lane.label;
+
+    if (this.starts) return "Not running";
+
+    return this.idle ? "Idle" : undefined;
+  }
+
+  private stateView(label: string | undefined, why: string | undefined) {
+    if (label === undefined) return nothing;
+
     const lane = this.lane;
 
-    if (this.blocked !== undefined) return nothing;
+    const elapsed =
+      lane?.clock === true && this.since !== undefined
+        ? clock(Date.now() - this.since)
+        : undefined;
 
-    if (lane !== undefined) {
-      const elapsed =
-        lane.clock && this.since !== undefined
-          ? clock(Date.now() - this.since)
-          : undefined;
-
-      return html`<span class="state" data-lane role="status"
-        ><span data-label>${lane.label}</span>${
-          elapsed === undefined
-            ? nothing
-            : html` <span data-clock aria-hidden="true">${elapsed}</span>`
-        }</span
-      >`;
-    }
-
-    if (this.starts || this.idle)
-      return html`<span class="state" data-lane role="status"
-        ><span data-label>${this.starts ? "Not running" : "Idle"}</span></span
-      >`;
-
-    return nothing;
+    return html`<span class="state" data-lane role="status"
+      ><span data-label>${label}</span>${
+        elapsed === undefined
+          ? nothing
+          : html` <span data-clock aria-hidden="true">${elapsed}</span>`
+      }${why === undefined ? nothing : html` <span data-why>· ${why}</span>`}</span
+    >`;
   }
 
   override render() {
@@ -621,9 +664,15 @@ export class Composer extends LitElement {
     const touch = touchFirst();
     const who = this.name === "" ? "the coordinator" : this.name;
     const lane = this.lane;
+    const label = this.stateLabel();
 
     const why =
       this.until === undefined || this.until === "" ? undefined : this.until;
+
+    // The whole line, for when the chip has no room for it
+    const whole = [who, label, why]
+      .filter((part) => part !== undefined)
+      .join(" · ");
 
     const shortcut = touch
       ? "Ctrl+Enter to send · Enter for a new line"
@@ -657,11 +706,12 @@ export class Composer extends LitElement {
           <gw-chip
             size="small"
             tone=${lane?.clock === true ? "success" : lane === undefined ? "neutral" : "warning"}
-            title=${why === undefined ? nothing : `${lane?.label ?? ""}: ${why}`}
+            title=${whole}
+            ?data-why=${label !== undefined && why !== undefined}
             data-to
           >
-            ${lane?.clock === true ? html`<gw-spinner label=${lane.label}></gw-spinner>` : nothing}
-            <span class="name">${who}</span>${this.stateView()}
+            ${lane?.clock === true ? html`<gw-spinner aria-hidden="true"></gw-spinner>` : nothing}
+            <span class="name">${who}</span> ${this.stateView(label, why)}
           </gw-chip>
           ${
             this.queued > 0
@@ -691,9 +741,7 @@ export class Composer extends LitElement {
         earlier messages. Escape clears the box; Ctrl+Z or Up arrow brings the
         text back.</span
       >
-      <span class="sr" role="status" aria-live="polite" data-announce
-        >${this.announce}</span
-      >
+      <span class="sr" aria-live="polite" data-announce>${this.announce}</span>
     </form>`;
   }
 }
