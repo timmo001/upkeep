@@ -11,7 +11,8 @@
  *
  * An urgent item Held opens notifies by itself, with an expiry and, for a
  * permission, Allow once and Deny buttons the service worker answers in
- * place; when the item is answered, withdrawn or superseded the push is taken
+ * place (the Android app opens Decisions for them instead, as does a tap);
+ * when the item is answered, withdrawn or superseded the push is taken
  * back, from the devices it was sent to and no others. A device that opted
  * into `live` also gets one Live Update while work runs (from Live), at most
  * once in a while, taken back from those devices when it's idle.
@@ -158,6 +159,7 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
     coordinator: item.coordinator,
     held: item.id,
     key: `held:${item.id}`,
+    url: "./?sheet=decisions",
     urgent: true,
     active: false,
     category,
