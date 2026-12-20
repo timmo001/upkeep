@@ -142,8 +142,32 @@ export class Decisions extends Sheet implements AnswerHost {
         display: none;
       }
 
-      /* On a phone the search is a button that opens the field in the area's place, so the bar stays two rows */
+      /* On a phone the bar is two rows, kinds then the area with the search (the bar's phone parts, as its docs set out); the search is a button that opens its field in the area's place */
       @media ${phone} {
+        gw-control-bar::part(bar) {
+          grid-template-columns: minmax(0, 1fr) auto;
+        }
+
+        gw-control-bar::part(middle) {
+          grid-column: 1 / -1;
+          grid-row: 1;
+        }
+
+        gw-control-bar::part(start) {
+          grid-column: 1;
+          grid-row: 2;
+          justify-content: flex-start;
+        }
+
+        gw-control-bar::part(end) {
+          grid-column: 2;
+          grid-row: 2;
+        }
+
+        [data-searching] gw-control-bar::part(end) {
+          grid-column: 1 / -1;
+        }
+
         .find {
           display: inline-flex;
         }
