@@ -141,9 +141,10 @@ interface Peek {
 
 /**
  * What a menu is for: a session's row, or a coordinator's, whose session is
- * its own (undefined while it has none live).
+ * its own (undefined while it has none live), with the key of the row it is on.
  */
 interface Subject {
+  readonly key: string;
   readonly coordinator: Coordinator;
   readonly row: Row | undefined;
   readonly own: boolean;
@@ -753,13 +754,14 @@ export class Sessions extends LitElement {
 
   /**
    * A press on a row's ⋮, the end of its link, opens its menu instead of
-   * picking it; a press on the Idle row folds it, as its chevron does.
+   * picking it; a press on the Idle row, with a pointer or with Enter or
+   * Space, folds it, as its chevron does.
    */
   private readonly onPress = (event: MouseEvent) => {
     const link = this.linkOf(event);
     const key = link?.dataset["key"];
 
-    if (link === undefined || key === undefined || event.detail === 0) return;
+    if (link === undefined || key === undefined) return;
 
     const picked = parseKey(key);
 
@@ -771,6 +773,9 @@ export class Sessions extends LitElement {
 
       return;
     }
+
+    // A key's press has no position to be on the ⋮
+    if (event.detail === 0) return;
 
     const more = Number.parseFloat(getComputedStyle(link, "::after").width);
 
@@ -799,6 +804,7 @@ export class Sessions extends LitElement {
       return branch === undefined
         ? undefined
         : {
+            key,
             coordinator: branch.coordinator,
             row: ownOf(branch)?.row,
             own: true,
@@ -810,7 +816,7 @@ export class Sessions extends LitElement {
 
     return row === undefined || branch === undefined
       ? undefined
-      : { coordinator: branch.coordinator, row, own: false };
+      : { key, coordinator: branch.coordinator, row, own: false };
   }
 
   /** Sets the menu's items for the row it opens on, or leaves the browser's own menu off a row. */
@@ -850,19 +856,15 @@ export class Sessions extends LitElement {
 
   /** The menu closed: the focus goes back to the row it was for, unless an action took it elsewhere. */
   private readonly onMenuClose = () => {
-    const row = this.menuFor?.row;
+    const subject = this.menuFor;
     const refocus = this.refocus;
 
     this.refocus = true;
 
-    if (!refocus || row === undefined) return;
-
-    const key = this.menuFor?.own
-      ? coordinatorKey(this.menuFor.coordinator.id)
-      : sessionKey(row.id);
+    if (!refocus || subject === undefined) return;
 
     const link = this.list.value?.shadowRoot?.querySelector(
-      `.link[data-key="${key}"]`,
+      `[part~="link"][data-key="${subject.key}"]`,
     );
 
     if (link instanceof HTMLElement) link.focus({ preventScroll: true });
