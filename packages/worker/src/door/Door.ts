@@ -140,6 +140,7 @@ export const layer = Layer.effect(
     const withdraw = (
       input: InboxWithdraw,
     ): Effect.Effect<void, InboxUnreachable> => {
+      // release-17: Part A archives the thread when `input.archive` is set (3d)
       const note = {
         body: input.reason.trim() === "" ? "No longer needed." : input.reason,
         reply_to: input.message,

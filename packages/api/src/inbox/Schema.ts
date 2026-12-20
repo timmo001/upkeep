@@ -127,6 +127,11 @@ export const Withdraw = Schema.Struct({
   thread: InboxThreadId,
   message: InboxMessageId,
   reason: Schema.String,
+  /**
+   * Also archive the Inbox thread when the message was its last open one
+   * (release-17: 3d).
+   */
+  archive: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Withdraw extends Schema.Schema.Type<typeof Withdraw> {}

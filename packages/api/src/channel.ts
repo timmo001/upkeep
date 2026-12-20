@@ -114,6 +114,11 @@ export const InboxWithdraw = Schema.Struct({
   thread: InboxThreadId,
   message: InboxMessageId,
   reason: Schema.String,
+  /**
+   * Also archive the Inbox thread when the message was its last open one
+   * (release-17: 3d).
+   */
+  archive: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface InboxWithdraw extends Schema.Schema.Type<

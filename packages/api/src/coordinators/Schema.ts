@@ -144,6 +144,11 @@ export const Brief = Schema.Struct({
       at: Instant,
     }),
   ),
+  /**
+   * How many more of the coordinator's open held items there are than
+   * `held` lists, when the cap cut it (release-17: 3e).
+   */
+  heldMore: Schema.optionalKey(Schema.Int),
   /** The remit's wiki pages: his decisions and fresh verified facts only. */
   wiki: Schema.Array(WikiPath),
   /** The stable prompt, with Coordinator: Upkeep's "Upkeep changes; it doesn't add". */
