@@ -2,8 +2,8 @@
  * `<upkeep-review-note>`: the footer button of a review's answer that takes a
  * note, such as Request changes. It opens a popover with a multiline field
  * and one submit button for each way the answer can go (resume the builder,
- * start fresh), and says which with a `noted` event carrying the choice and
- * the note, so the sheet answers the item.
+ * start fresh; the first is the primary one), and says which with a `noted`
+ * event carrying the choice and the note, so the sheet answers the item.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -97,10 +97,12 @@ export class ReviewNote extends LitElement {
           }}
         ></gw-input>
         ${this.options.map(
-          (option) =>
+          (option, at) =>
             html`<gw-button
               slot="actions"
               size="small"
+              appearance=${at === 0 ? "accent" : "filled"}
+              variant=${at === 0 ? "brand" : "neutral"}
               value=${option.id}
               data-choice=${option.id}
               >${option.label}</gw-button

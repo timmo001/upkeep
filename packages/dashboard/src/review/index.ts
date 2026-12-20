@@ -29,8 +29,9 @@
  * changes, Send back) open a field for it first. Any other held item shows
  * what it has: its title, the whole summary as Markdown and its choices.
  *
- * Keys: Esc closes, j and k move between proposals, and the focus starts on
- * the first one.
+ * Keys: Esc closes, j and k move between proposals (or a review's files), and
+ * the focus starts on the first proposal, or on a review's heading: never on
+ * an answer, so Enter on opening can't push, drop or send anything.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -56,7 +57,8 @@ import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import { changeView } from "./code.ts";
+import { changeView, drawnOf } from "./code.ts";
+import { followLink } from "../decisions/links.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 import { type Noted, type NoteOption } from "./note.ts";
 import "./note.ts";
@@ -148,6 +150,10 @@ const steps = new Map([
   ["j", 1],
   ["k", -1],
 ]);
+
+/** What a row is called: its proposal's id, or its file's path. */
+const rowName = (row: HTMLElement) =>
+  row.dataset["proposal"] ?? row.dataset["file"];
 
 export class Review extends Sheet implements AnswerHost {
   static override readonly properties = {
@@ -274,6 +280,17 @@ export class Review extends Sheet implements AnswerHost {
         --gw-facts-label-width: 7rem;
       }
 
+      /* A place in the facts reads as the text it is, flush with the other values */
+      .body gw-facts gw-button[data-open] {
+        margin-inline-start: calc(-1 * var(--gw-space-4));
+        margin-block: calc(-1 * var(--gw-space-2));
+      }
+
+      /* The heading only receives the focus on opening, as somewhere to start from; it isn't a control */
+      h3[data-title]:focus {
+        outline: none;
+      }
+
       code {
         font-family: var(--gw-font-mono);
         font-size: var(--gw-font-size-xs);
@@ -294,6 +311,12 @@ export class Review extends Sheet implements AnswerHost {
 
       .muted {
         color: var(--gw-color-text-secondary);
+      }
+
+      /* The error keeps its lines: a command's output, or the commits the change has now */
+      .error-text {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
 
       /* Holds its place at the foot while the list scrolls, down to the sheet's own padding so nothing shows below it */
@@ -506,7 +529,11 @@ export class Review extends Sheet implements AnswerHost {
       : undefined;
   }
 
+  /** What j and k move between: a wiki batch's proposals, or a review's file panels. */
   private order() {
+    if (this.code.kind === "ready" && this.item()?.kind === "review")
+      return drawnOf(this.code.detail).files.map((file) => file.path);
+
     return this.layout().flatMap(([, clusters]) =>
       clusters.flatMap((cluster) => cluster.proposals.map(({ id }) => id)),
     );
@@ -542,8 +569,11 @@ export class Review extends Sheet implements AnswerHost {
     );
   }
 
+  /** The row of a proposal or of a file's panel, found by its name. */
   private proposalRow(id: string) {
-    return this.renderRoot.querySelector(`li[data-proposal="${id}"]`);
+    return Array.from(
+      this.renderRoot.querySelectorAll("li[data-proposal], li[data-file]"),
+    ).find((row) => row instanceof HTMLElement && rowName(row) === id);
   }
 
   private focusProposal(id: string) {
@@ -1101,19 +1131,16 @@ export class Review extends Sheet implements AnswerHost {
       return;
     }
 
-    const first = this.undecided()[0];
+    const wiki = this.item()?.kind === "wiki-change";
+    const first = wiki ? this.undecided()[0] : undefined;
 
     // The proposals are still being read: the first of them is where the focus goes
-    if (
-      first === undefined &&
-      this.item()?.kind === "wiki-change" &&
-      this.loaded.kind === "loading"
-    )
-      return;
+    if (first === undefined && wiki && this.loaded.kind === "loading") return;
 
+    // Anything else starts on the item's heading: an answer is never where the focus lands, so Enter on open can't push, drop or send anything
     const target =
       first === undefined
-        ? this.renderRoot.querySelector("footer gw-button")
+        ? this.renderRoot.querySelector("[data-title]")
         : this.proposalRow(first)
             ?.querySelector("gw-expansion")
             ?.shadowRoot?.querySelector("summary");
@@ -1166,10 +1193,11 @@ export class Review extends Sheet implements AnswerHost {
     const row = path.find(
       (target) =>
         target instanceof HTMLElement &&
-        target.dataset["proposal"] !== undefined,
+        (target.dataset["proposal"] !== undefined ||
+          target.dataset["file"] !== undefined),
     );
 
-    const id = row instanceof HTMLElement ? row.dataset["proposal"] : undefined;
+    const id = row instanceof HTMLElement ? rowName(row) : undefined;
     const at = id === undefined ? -1 : order.indexOf(id);
 
     const next =
@@ -1493,6 +1521,13 @@ export class Review extends Sheet implements AnswerHost {
           item,
           this.code.detail,
           this.nameOf(item.coordinator),
+          (link) =>
+            followLink(
+              link,
+              item.coordinator,
+              this.open.value,
+              this.selected.value,
+            ),
         );
     }
   }
@@ -1510,7 +1545,7 @@ export class Review extends Sheet implements AnswerHost {
         >${this.nameOf(item.coordinator)} · ${labelOf(item)} ·
         ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
       >
-      <h3 data-title>${item.title}</h3>
+      <h3 data-title tabindex="-1">${item.title}</h3>
       ${ready ? nothing : html`<gw-markdown .content=${item.summary}></gw-markdown>`}
       ${
         recommended === undefined
