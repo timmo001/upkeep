@@ -181,7 +181,9 @@ export const check = Effect.fn("catch-up.check")(function* (
   const status = yield* runs.workTime();
 
   if (status.away) {
-    yield* runLog.info("The user is away, so the catch-up waits until they are back");
+    yield* runLog.info(
+      "The user is away, so the catch-up waits until they are back",
+    );
 
     return [];
   }
