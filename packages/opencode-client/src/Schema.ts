@@ -45,6 +45,16 @@ export const Page = Schema.Struct({
   ),
 });
 
+/** A session as OpenCode exports it, whole, so an import makes the same conversation. */
+export const Transcript = Schema.Struct({
+  info: Schema.Record(Schema.String, Schema.Json),
+  messages: Schema.Array(Schema.Json),
+});
+
+export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
+
+export const Exported = Schema.Struct({ data: Transcript });
+
 export const Active = Schema.Struct({
   data: Schema.Record(Schema.String, Schema.Json),
 });

@@ -135,6 +135,27 @@ export class OpenCode extends Context.Service<
       input: UpdateInput,
     ) => Effect.Effect<void, SessionError>;
     readonly compact: (session: string) => Effect.Effect<void, SessionError>;
+    /** A session's subagents, archived or not. */
+    readonly children: (
+      session: string,
+    ) => Effect.Effect<ReadonlyArray<Wire.SessionInfo>, CallError>;
+    /** The session whole, as another machine's OpenCode imports it. */
+    readonly exportSession: (
+      session: string,
+    ) => Effect.Effect<Wire.Transcript, SessionError>;
+    /** Imports a session to work in `directory`; `exists` when OpenCode has it already, archived or not. */
+    readonly importSession: (
+      transcript: Wire.Transcript,
+      directory: string,
+    ) => Effect.Effect<"imported" | "exists", CallError>;
+    /** A message the agent reads as the person's, starting a turn when `resume`. */
+    readonly handoff: (
+      session: string,
+      text: string,
+      resume: boolean,
+    ) => Effect.Effect<void, SessionError>;
+    /** Deletes the session; there's no undoing it. */
+    readonly remove: (session: string) => Effect.Effect<void, SessionError>;
     /** The chat models the service serves, as `provider/model`. */
     readonly models: () => Effect.Effect<ReadonlyArray<string>, CallError>;
     /**
@@ -179,7 +200,7 @@ export class OpenCode extends Context.Service<
 
       const forget = Ref.set(cached, Option.none());
 
-      type Method = "GET" | "POST" | "PATCH";
+      type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
       const open = (
         method: Method,
@@ -312,21 +333,17 @@ export class OpenCode extends Context.Service<
           ),
         );
 
-      const list = Effect.fn("OpenCode.list")(function* (
-        options: ListInput = {},
+      const pages = Effect.fnUntraced(function* (
+        first: URLSearchParams,
       ): Effect.fn.Return<ReadonlyArray<Wire.SessionInfo>, SessionError> {
         const found: Array<Wire.SessionInfo> = [];
         let cursor: string | undefined;
 
-        for (let pages = 0; pages < 100; pages++) {
+        for (let count = 0; count < 100; count++) {
           // The cursor carries the filters and the order of the first page.
           const query =
             cursor === undefined
-              ? new URLSearchParams({
-                  archived: String(options.archived ?? false),
-                  order: "desc",
-                  limit: "100",
-                })
+              ? first
               : new URLSearchParams({ cursor, limit: "100" });
 
           const page = yield* decoded(
@@ -344,6 +361,15 @@ export class OpenCode extends Context.Service<
 
         return found;
       });
+
+      const list = (options: ListInput = {}) =>
+        pages(
+          new URLSearchParams({
+            archived: String(options.archived ?? false),
+            order: "desc",
+            limit: "100",
+          }),
+        );
 
       const messages = (session: string, input: MessagesInput = {}) => {
         const query = new URLSearchParams({
@@ -544,6 +570,41 @@ export class OpenCode extends Context.Service<
                 .map((model) => `${model.providerID}/${model.modelID}`),
             ),
           ),
+        children: (session) =>
+          plain(
+            pages(new URLSearchParams({ parentID: session, limit: "100" })),
+          ),
+        exportSession: (session) =>
+          decoded(
+            Wire.Exported,
+            "GET",
+            `/api/experimental/session/${encodeURIComponent(session)}/export`,
+            { session },
+          ).pipe(Effect.map((exported) => exported.data)),
+        importSession: (transcript, directory) =>
+          connect("POST", "/api/experimental/session/import", {
+            info: transcript.info,
+            messages: transcript.messages,
+            location: { directory },
+          }).pipe(
+            Effect.flatMap(
+              (response): Effect.Effect<"imported" | "exists", CallError> =>
+                response.status === 409
+                  ? Effect.succeed("exists")
+                  : response.status >= 200 && response.status < 300
+                    ? Effect.succeed("imported")
+                    : plain(refused(response, undefined)),
+            ),
+          ),
+        handoff: (session, text, resume) =>
+          done(
+            send("POST", sessionPath(session, "synthetic"), {
+              session,
+              body: { text, description: "Moved by Upkeep", resume },
+            }),
+          ),
+        remove: (session) =>
+          done(send("DELETE", sessionPath(session), { session })),
         events,
       });
     }),
@@ -576,6 +637,11 @@ export class OpenCode extends Context.Service<
       interrupt: () => none,
       update: () => none,
       compact: () => none,
+      children: () => none,
+      exportSession: () => none,
+      importSession: () => none,
+      handoff: () => none,
+      remove: () => none,
       models: () => none,
       events: () => Stream.fromEffect(none),
     });

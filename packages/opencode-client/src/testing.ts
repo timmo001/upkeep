@@ -132,6 +132,38 @@ const Replied = Schema.Struct({ decision: Schema.String });
 
 const decodeReplied = Schema.decodeUnknownOption(Replied);
 
+const Imported = Schema.Struct({
+  info: Schema.Struct({
+    id: Schema.String,
+    title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    model: Schema.optionalKey(Schema.Json),
+    metadata: Schema.optionalKey(Schema.Json),
+  }),
+  messages: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      type: Schema.Literals(["user", "assistant", "system"]),
+      time: Schema.Struct({
+        created: Schema.Finite,
+        completed: Schema.optionalKey(Schema.Finite),
+      }),
+      text: Schema.optionalKey(Schema.String),
+      content: Schema.optionalKey(Schema.Array(Schema.Json)),
+    }),
+  ),
+  location: Schema.Struct({ directory: Schema.String }),
+});
+
+const decodeImported = Schema.decodeUnknownOption(Imported);
+
+const Handoff = Schema.Struct({
+  text: Schema.String,
+  resume: Schema.optionalKey(Schema.Boolean),
+});
+
+const decodeHandoff = Schema.decodeUnknownOption(Handoff);
+
 export class FakeOpenCode {
   /** While false every call fails to connect. */
   up = true;
@@ -145,6 +177,12 @@ export class FakeOpenCode {
   /** The prompts and interrupts received, in the order they arrived: `prompt <session>` and `interrupt <session>`. */
   readonly trail: Array<string> = [];
   readonly replies: Array<FakeReply> = [];
+  /** Every handoff (a synthetic message) received, in order. */
+  readonly handoffs: Array<{
+    session: string;
+    text: string;
+    resume: boolean;
+  }> = [];
   /** The event types each stream was opened for, in the order they opened; empty for one opened for them all. */
   readonly watched: Array<ReadonlyArray<string>> = [];
   /** Counts of calls by `METHOD path-shape`. */
@@ -419,6 +457,57 @@ export class FakeOpenCode {
     };
   }
 
+  private messageOf(message: FakeMessage) {
+    return {
+      id: message.id,
+      type: message.type,
+      time: {
+        created: message.created,
+        ...(message.completed !== undefined && {
+          completed: message.completed,
+        }),
+      },
+      ...(message.text !== undefined && { text: message.text }),
+      ...(message.content !== undefined && { content: message.content }),
+    };
+  }
+
+  /** A session as another OpenCode imported it, from what `export` handed over. */
+  private imported(
+    input: typeof Imported.Type,
+    directory: string,
+  ): FakeSession {
+    const n = this.next();
+
+    const session: FakeSession = {
+      id: input.info.id,
+      title: input.info.title ?? "",
+      directory,
+      metadata: input.info.metadata ?? {},
+      ...(input.info.parentID !== undefined &&
+        input.info.parentID !== null && { parentID: input.info.parentID }),
+      model: input.info.model ?? { id: "m", providerID: "p" },
+      archived: false,
+      busy: false,
+      created: n,
+      messages: input.messages.map((message) => ({
+        id: message.id,
+        type: message.type,
+        created: message.time.created,
+        completed: message.time.completed,
+        ...(message.text !== undefined && { text: message.text }),
+        ...(message.content !== undefined && { content: message.content }),
+      })),
+      permissions: [],
+      forms: [],
+      context: { measured: 0, limit: 0 },
+    };
+
+    this.sessions.set(session.id, session);
+
+    return session;
+  }
+
   private handle(request: HttpClientRequest.HttpClientRequest, url: URL) {
     if (!this.up)
       return Effect.fail(
@@ -522,6 +611,55 @@ export class FakeOpenCode {
     if (root === "experimental" && id === "session" && third === "wait")
       return this.json(request, 204);
 
+    if (
+      root === "experimental" &&
+      id === "session" &&
+      sub === "import" &&
+      request.method === "POST"
+    ) {
+      const input = decodeImported(bodyOf(request));
+
+      if (input._tag === "None")
+        return this.json(request, 400, { message: "bad body" });
+
+      if (this.sessions.has(input.value.info.id))
+        return this.json(request, 409, { message: "It exists" });
+
+      const parent = input.value.info.parentID;
+
+      if (parent !== undefined && parent !== null && !this.sessions.has(parent))
+        return this.json(request, 400, { message: `No parent ${parent}` });
+
+      this.trail.push(`import ${input.value.info.id}`);
+
+      return this.json(request, 200, {
+        data: this.info(
+          this.imported(input.value, input.value.location.directory),
+        ),
+      });
+    }
+
+    if (
+      root === "experimental" &&
+      id === "session" &&
+      third === "export" &&
+      request.method === "GET"
+    ) {
+      const found = this.sessions.get(sub ?? "");
+
+      if (found === undefined)
+        return this.json(request, 404, { message: `No session ${sub}` });
+
+      this.trail.push(`export ${found.id}`);
+
+      return this.json(request, 200, {
+        data: {
+          info: this.info(found),
+          messages: found.messages.map((message) => this.messageOf(message)),
+        },
+      });
+    }
+
     if (root !== "session") return this.json(request, 404, { message: "no" });
 
     if (id === undefined) {
@@ -541,9 +679,14 @@ export class FakeOpenCode {
       }
 
       const archived = url.searchParams.get("archived");
+      const parent = url.searchParams.get("parentID");
 
       const all = [...this.sessions.values()]
-        .filter((each) => each.archived === (archived === "true"))
+        .filter((each) =>
+          parent === null
+            ? each.archived === (archived === "true")
+            : each.parentID === parent,
+        )
         .map((each) => this.info(each));
 
       return this.json(request, 200, this.page(all, url, "desc"));
@@ -564,6 +707,13 @@ export class FakeOpenCode {
       return this.json(request, 404, { message: `No session ${id}` });
 
     if (sub === undefined) {
+      if (request.method === "DELETE") {
+        this.sessions.delete(session.id);
+        this.trail.push(`delete ${session.id}`);
+
+        return this.json(request, 204);
+      }
+
       if (request.method === "PATCH") {
         const input = decodeUpdated(bodyOf(request));
 
@@ -612,6 +762,24 @@ export class FakeOpenCode {
         : Effect.promise(() => gate).pipe(Effect.andThen(respond));
     }
 
+    if (sub === "synthetic") {
+      const input = decodeHandoff(bodyOf(request));
+
+      if (input._tag === "None")
+        return this.json(request, 400, { message: "bad body" });
+
+      this.handoffs.push({
+        session: session.id,
+        text: input.value.text,
+        resume: input.value.resume === true,
+      });
+      this.trail.push(`handoff ${session.id}`);
+      this.write(session.id, "user", input.value.text);
+      session.busy = input.value.resume === true;
+
+      return this.json(request, 200, { data: {} });
+    }
+
     if (sub === "message") {
       const cursor = url.searchParams.get("cursor");
       const given = url.searchParams.get("order");
@@ -631,18 +799,7 @@ export class FakeOpenCode {
       const paged = this.page(ordered, url, order);
 
       return this.json(request, 200, {
-        data: paged.data.map((message) => ({
-          id: message.id,
-          type: message.type,
-          time: {
-            created: message.created,
-            ...(message.completed !== undefined && {
-              completed: message.completed,
-            }),
-          },
-          ...(message.text !== undefined && { text: message.text }),
-          ...(message.content !== undefined && { content: message.content }),
-        })),
+        data: paged.data.map((message) => this.messageOf(message)),
         cursor: paged.cursor,
       });
     }
