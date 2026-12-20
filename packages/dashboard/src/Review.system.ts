@@ -2,16 +2,17 @@
  * The Review sheet's browser suite, over a held batch of wiki decision changes
  * (five proposals to two pages, two of them replacing the same entry). The
  * sheet opens with the page, by the first open item a review is for, and its
- * actions reject or approve one proposal from the page, answer the batch (Approve all,
- * Reject all) and press j and k. It checks that every proposal drawn is the
- * server's, under the page it names, with an Approve and a Reject of its own (unless it's the
- * only one left, which is open, names its page once and has Reject all at the
- * foot, or is queued to land, which the row says once the server has it queued), that the footer
- * is always the item's own two answers, that changes replacing the same entry
- * are said so once and hold Approve all back until they're settled, and that j
- * and k move between proposals and stop at the ends, and that the toast a
- * batch closes with says how many were queued and how many rejected, as the
- * server has them.
+ * actions press a row, reject or approve the proposal picked, answer the batch
+ * (Approve all, Reject all) and press j and k. It checks that every proposal
+ * in the list is the server's, under the page it names, that the page beside it
+ * is the one picked (and the address's) with an Approve and a Reject of its
+ * own (unless it's the only one left, which names its page once and has
+ * Reject all at the top, or is queued to land, which the page says once the
+ * server has it queued), that the answers at the top are always the item's own
+ * two, that changes replacing the same entry are said so once and hold
+ * Approve all back until they're settled, and that j and k move between
+ * proposals and stop at the ends, and that the toast a batch closes with says
+ * how many were queued and how many rejected, as the server has them.
  *
  * The suite's wiki holds one stub page for each of the two paths, so the
  * proposals can be made, and what a diff draws is for `review/diff.test.ts`.
@@ -91,11 +92,20 @@ const ViewSchema = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       page: Schema.String,
+      /** The row says it's queued to land. */
+      queued: Schema.Boolean,
+    }),
+  ),
+  /** The one picked, as the list marks it and as the address names it. */
+  picked: Schema.NullOr(Schema.String),
+  addressed: Schema.NullOr(Schema.String),
+  /** The page of the one picked: its own Approve and Reject (or that it's queued to land). */
+  detail: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
       reject: Schema.Boolean,
       approve: Schema.Boolean,
-      /** The row says it's queued to land, in place of the two buttons. */
       queued: Schema.Boolean,
-      open: Schema.Boolean,
     }),
   ),
   /** The page paths drawn as headings over the proposals, and whether every diff drawn is uncapped (true when none is drawn). */
@@ -106,6 +116,14 @@ const ViewSchema = Schema.Struct({
   clashNotes: Schema.Number,
   blocked: Schema.Boolean,
   approveOff: Schema.Boolean,
+  /** What the last press of a row found: the row, the one picked after, and what the address named; null before one, or after any other action. */
+  pickPress: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      picked: Schema.NullOr(Schema.String),
+      addressed: Schema.NullOr(Schema.String),
+    }),
+  ),
   /** What the last j or k found: the focused proposal's place before it and how many there were; null before one, or after any other action. */
   keyPress: Schema.NullOr(
     Schema.Struct({
@@ -123,6 +141,7 @@ const ViewSchema = Schema.Struct({
 type DriveAct =
   | { readonly kind: "reject-first" }
   | { readonly kind: "approve-first" }
+  | { readonly kind: "row"; readonly index: number }
   | { readonly kind: "answer"; readonly answer: "approve" | "reject" }
   | { readonly kind: "key"; readonly key: "j" | "k" };
 
@@ -141,18 +160,29 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
       const rows = [...(root?.querySelectorAll("li[data-proposal]") ?? [])];
       const focused = root?.activeElement?.closest("li[data-proposal]") ?? null;
+      const detail = root?.querySelector("[data-detail]");
 
       return {
         present: root != null,
         rows: rows.map((li) => ({
           id: li.getAttribute("data-proposal") ?? "",
           page: li.closest("[data-page]")?.getAttribute("data-page") ?? "",
-          reject: li.querySelector("[data-reject]") != null,
-          approve: li.querySelector("[data-approve]") != null,
-          queued:
-            li.querySelector("[data-queued]")?.textContent === "Queued to land",
-          open: li.querySelector("gw-expansion")?.hasAttribute("open") === true,
+          queued: li.textContent?.includes("Queued to land") === true,
         })),
+        picked:
+          root
+            ?.querySelector("li[data-proposal][aria-current=true]")
+            ?.getAttribute("data-proposal") ?? null,
+        addressed: new URL(location.href).searchParams.get("change"),
+        detail:
+          detail == null
+            ? null
+            : {
+                id: detail.getAttribute("data-detail") ?? "",
+                reject: detail.querySelector("[data-reject]") != null,
+                approve: detail.querySelector("[data-approve]") != null,
+                queued: detail.querySelector("[data-queued]") != null,
+              },
         headings: root?.querySelectorAll(".group h4").length ?? 0,
         uncapped: [...(root?.querySelectorAll("gw-code") ?? [])].every(
           (code) =>
@@ -171,6 +201,17 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           root
             ?.querySelector("[data-footer] [data-answer=approve]")
             ?.hasAttribute("disabled") === true,
+        pickPress:
+          document.body.dataset["pickPress"] === undefined
+            ? null
+            : {
+                id: document.body.dataset["pickPress"],
+                picked:
+                  root
+                    ?.querySelector("li[data-proposal][aria-current=true]")
+                    ?.getAttribute("data-proposal") ?? null,
+                addressed: new URL(location.href).searchParams.get("change"),
+              },
         keyPress: JSON.parse(document.body.dataset["keyPress"] ?? "null"),
         at: focused === null ? -1 : rows.indexOf(focused),
         toast:
@@ -186,6 +227,21 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         ?.shadowRoot?.querySelector("upkeep-review")?.shadowRoot;
 
       if (act.kind !== "key") delete document.body.dataset["keyPress"];
+
+      if (act.kind !== "row") delete document.body.dataset["pickPress"];
+
+      if (act.kind === "row") {
+        const row = root?.querySelectorAll("li[data-proposal]")[act.index];
+
+        if (!(row instanceof HTMLElement)) return;
+
+        row.click();
+
+        document.body.dataset["pickPress"] =
+          row.getAttribute("data-proposal") ?? "";
+
+        return;
+      }
 
       if (act.kind === "reject-first") {
         const button = root?.querySelector("[data-reject]");
@@ -256,9 +312,14 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       view.rows.length < proposals.length ||
       view.rows.some((row) => row.queued);
 
+    const presses = view.rows.map((_row, index) =>
+      step(drive<DriveAct, never>({ kind: "row", index })),
+    );
+
     if (started)
       return [
         ...out,
+        ...presses,
         step(drive<DriveAct, never>({ kind: "reject-first" })),
         step(drive<DriveAct, never>({ kind: "approve-first" })),
         step(drive<DriveAct, never>({ kind: "approve-first" })),
@@ -269,6 +330,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
     return [
       ...out,
+      ...presses,
       step(drive<DriveAct, never>({ kind: "reject-first" })),
       step(drive<DriveAct, never>({ kind: "approve-first" })),
       step(drive<DriveAct, never>({ kind: "key", key: "k" })),
@@ -328,22 +390,52 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         row.page,
       );
       expect(
-        row.reject,
-        "a-proposal-has-its-own-reject-unless-it-is-the-only-one",
-      ).toEqual(!lone && !row.queued);
-      expect(
-        row.approve,
-        "a-proposal-has-its-own-approve-beside-its-reject",
-      ).toEqual(row.reject);
-      expect(
         row.queued,
         "a-proposal-says-queued-to-land-only-once-the-server-has-queued-it",
       ).toEqual(row.queued && stateOf.get(row.id) === "queued");
     }
 
-    // The only proposal left is open whatever its size, names its page once, and its diff runs the sheet's height
+    // The page of the one picked has its own Approve and Reject, or says it's queued to land, and none when it's the only one
+    if (view.detail !== null) {
+      expect(
+        view.detail.reject,
+        "a-proposal-has-its-own-reject-unless-it-is-the-only-one",
+      ).toEqual(!lone && !view.detail.queued);
+      expect(
+        view.detail.approve,
+        "a-proposal-has-its-own-approve-beside-its-reject",
+      ).toEqual(view.detail.reject);
+      expect(
+        view.detail.queued,
+        "the-page-says-queued-to-land-only-once-the-server-has-queued-it",
+      ).toEqual(view.detail.queued && stateOf.get(view.detail.id) === "queued");
+    }
+
+    // The sheet is as wide as the window here, so a list and a page sit side by side: one is always picked, and the address names it
+    if (view.present && view.rows.length > 0) {
+      expect(view.picked !== null, "a-wide-sheet-always-has-one-picked").toEqual(
+        true,
+      );
+      expect(view.addressed, "the-address-names-the-one-picked").toEqual(
+        view.picked,
+      );
+      expect(view.detail?.id ?? null, "the-page-is-the-one-picked").toEqual(
+        view.picked,
+      );
+    }
+
+    // Pressing a row picks it
+    if (view.pickPress !== null) {
+      expect(view.pickPress.picked, "a-pressed-row-is-picked").toEqual(
+        view.pickPress.id,
+      );
+      expect(view.pickPress.addressed, "a-picked-row-is-addressed").toEqual(
+        view.pickPress.id,
+      );
+    }
+
+    // The only proposal left names its page once, and its diff runs the pane's height
     if (view.present && lone) {
-      expect(view.rows[0]?.open, "the-only-proposal-is-open").toEqual(true);
       expect(view.headings, "the-only-proposal-names-its-page-once").toEqual(0);
       expect(view.uncapped, "the-only-proposals-diff-is-not-capped").toEqual(
         true,

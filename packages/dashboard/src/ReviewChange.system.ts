@@ -4,9 +4,10 @@
  * of its own beside `Review.system.ts`, whose seed is a wiki batch: the
  * sheet opens on the first open review, so one seed holds one kind.
  *
- * It checks that the sheet draws the change, a folded panel for each of its
- * files (a quoted name among them, as git writes one for a non-ASCII byte or
- * a quote) with the facts above them, and that the footer is the item's four
+ * It checks that the sheet draws the change, a list of its files (a quoted
+ * name among them, as git writes one for a non-ASCII byte or a quote) with the
+ * picked one's diff beside it and the facts above that, and that the answers
+ * at the top are the item's four
  * answers as three controls: Approve & push (the accent one), Request changes
  * (one button that opens a note field with Resume and Start fresh) and Drop
  * (danger, apart). Each of them answers the item with its own choice, and
@@ -142,12 +143,27 @@ const ViewSchema = Schema.Struct({
   ),
   /** The session and the run in the facts are buttons that open them. */
   opens: Schema.Array(Schema.String),
+  /** The file picked as the list marks it, as the address names it, and the one whose diff the page draws. */
+  picked: Schema.NullOr(Schema.String),
+  addressed: Schema.NullOr(Schema.String),
+  diff: Schema.NullOr(Schema.String),
+  /** Whether the summary (the facts) is drawn above the diff, in the page beside the list. */
+  summaryAbove: Schema.Boolean,
+  /** What the last press of a file found: the file, and the one picked after; null before one. */
+  pickPress: Schema.NullOr(
+    Schema.Struct({
+      path: Schema.String,
+      picked: Schema.NullOr(Schema.String),
+      diff: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 
 type DriveAct =
   | { readonly kind: "look" }
   | { readonly kind: "approve" }
   | { readonly kind: "drop" }
+  | { readonly kind: "file"; readonly index: number }
   | { readonly kind: "key"; readonly key: "j" | "k" }
   | { readonly kind: "request"; readonly choice: string };
 
@@ -236,6 +252,34 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         opens: [
           ...(root?.querySelectorAll("[data-facts] [data-open]") ?? []),
         ].map((each) => each.getAttribute("data-open") ?? ""),
+        picked:
+          root
+            ?.querySelector("[data-files] > li[aria-current=true]")
+            ?.getAttribute("data-file") ?? null,
+        addressed: new URL(location.href).searchParams.get("change"),
+        diff:
+          root?.querySelector("[data-diff]")?.getAttribute("data-diff") ?? null,
+        summaryAbove:
+          ((root
+            ?.querySelector("[data-summary]")
+            ?.compareDocumentPosition(
+              root.querySelector("[data-diff]") ?? root,
+            ) ?? 0) &
+            Node.DOCUMENT_POSITION_FOLLOWING) !==
+          0,
+        pickPress:
+          document.body.dataset["pickPress"] === undefined
+            ? null
+            : {
+                path: document.body.dataset["pickPress"],
+                picked:
+                  root
+                    ?.querySelector("[data-files] > li[aria-current=true]")
+                    ?.getAttribute("data-file") ?? null,
+                diff:
+                  root?.querySelector("[data-diff]")?.getAttribute("data-diff") ??
+                  null,
+              },
       };
     }),
   drive: (page, action) =>
@@ -245,7 +289,22 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           .querySelector("upkeep-app")
           ?.shadowRoot?.querySelector("upkeep-review")?.shadowRoot;
 
+        if (act.kind !== "file") delete document.body.dataset["pickPress"];
+
         if (act.kind === "look") return;
+
+        if (act.kind === "file") {
+          const row = root?.querySelectorAll("[data-files] > li")[act.index];
+
+          if (!(row instanceof HTMLElement)) return;
+
+          row.click();
+
+          document.body.dataset["pickPress"] =
+            row.getAttribute("data-file") ?? "";
+
+          return;
+        }
 
         if (act.kind === "key") {
           const fileIndex = () =>
@@ -307,6 +366,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       ? [
           step(drive<DriveAct, never>({ kind: "key", key: "j" })),
           step(drive<DriveAct, never>({ kind: "key", key: "k" })),
+          ...files.map((_file, index) =>
+            step(drive<DriveAct, never>({ kind: "file", index })),
+          ),
           step(drive<DriveAct, never>({ kind: "approve" })),
           step(drive<DriveAct, never>({ kind: "drop" })),
           step(
@@ -341,6 +403,25 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         "approve-isnt-the-accent-one-when-held-again",
       ).toEqual("filled");
       expect(view.drop, "drop-is-danger").toEqual("danger");
+
+      // The sheet is as wide as the window: the files are a list and the one picked has its diff beside it, with the summary above, and the address names it
+      expect(view.picked !== null, "a-file-is-always-picked").toEqual(true);
+      expect(view.diff, "the-page-draws-the-picked-files-diff").toEqual(
+        view.picked,
+      );
+      expect(view.addressed, "the-address-names-the-picked-file").toEqual(
+        view.picked,
+      );
+      expect(view.summaryAbove, "the-summary-is-above-the-diff").toEqual(true);
+
+      if (view.pickPress !== null) {
+        expect(view.pickPress.picked, "a-pressed-file-is-picked").toEqual(
+          view.pickPress.path,
+        );
+        expect(view.pickPress.diff, "a-pressed-files-diff-draws").toEqual(
+          view.pickPress.path,
+        );
+      }
 
       // Why it didn't land is the first thing in the change, the agent's summary stays under it
       expect(view.error, "a-held-again-review-shows-its-error").toEqual(reason);

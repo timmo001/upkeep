@@ -1,44 +1,49 @@
 /**
  * The Review sheet, `<upkeep-review>`: one held item opened to look at what
- * approving it would do, at `?sheet=review&held=<id>`. It opens from the same
- * side as Decisions on a desktop and from the bottom on a phone, as the
- * shell's `gw-sheet` does for every sheet.
+ * approving it would do, at `?sheet=review&held=<id>`. It is as wide as the
+ * window and still over it, from the side on a desktop and from the bottom on
+ * a phone, as the shell's `gw-sheet` does for every sheet.
  *
- * For a wiki change (a batch of proposals) it shows who proposed what: the
- * coordinator, how many changes and to which pages, then a panel for each
- * proposal, grouped by page, with `why` and `by` and a diff of the page as it
- * reads now against the page as Approve leaves it. Proposals land one after
- * another and each replaces its entry, so ones that replace the same entry
- * overwrite each other: they're grouped under a plain warning with the diff
- * of what Approve all would write, and Approve all stays off while any such
- * group is in the batch (Reject still works, on each change or on all). The
- * first proposal starts open, and the small ones (the first few), so there is
- * always something to look at; a lone proposal (a batch of one, or one left
- * after rejecting the rest) is open whatever its size, with its diff running
- * the sheet's height and no Reject of its own, as Reject all is at the foot.
- * A panel draws only when it opens, so a batch of ninety stays quick. Each
- * proposal can be approved or rejected on its own (an approved one is queued
- * to land on the next filing, without answering the item);
- * Approve all and Reject all, kept at the foot, answer the held item. Once the
- * last proposal is decided the sheet closes with one toast.
+ * What is to be looked at is a list on the left and the one picked on the
+ * right (`<upkeep-split>`, with `Picked` keeping the pick in the address as
+ * `change`), and what answers the item, its Approve and the rest, is at the
+ * top with what the item is, never under a long list. A narrow screen shows
+ * the list, and the one picked as a page of its own with a chevron back to
+ * it; the summary then leads the list.
+ *
+ * For a wiki change (a batch of proposals) the list is who proposed what: the
+ * proposals grouped by page, a row for each with what it says in a line, and
+ * the one picked is its why, who by and a diff of the page as it reads now
+ * against the page as Approve leaves it, with its own Approve and Reject (an
+ * approved one is queued to land on the next filing, without answering the
+ * item). Proposals land one after another and each replaces its entry, so
+ * ones that replace the same entry overwrite each other: they're grouped
+ * under a plain warning with a row for what Approve all would write, and
+ * Approve all stays off while any such group is in the batch (Reject still
+ * works, on each change or on all). A lone proposal (a batch of one, or one
+ * left after rejecting the rest) names its page once and has no Reject of its
+ * own, as Reject all is at the top. A diff draws only for the one picked, so
+ * a batch of ninety stays quick. Once the last proposal is decided the sheet
+ * closes with one toast.
  *
  * A code or skill review shows the change the server keeps for it
- * (`held.detail`): the facts, the builder's summary and the reviewer's notes,
- * then a folded panel for each file with its diff, drawn only when it opens.
- * Its footer is the item's own answers; the ones that take a note (Request
- * changes, Send back) open a field for it first. Any other held item shows
- * what it has: its title, the whole summary as Markdown and its choices.
+ * (`held.detail`): its files are the list, and the one picked is the facts,
+ * the builder's summary and the reviewer's notes above its diff. Its answers
+ * are the item's own; the ones that take a note (Request changes, Send back)
+ * open a field for it first. Any other held item has no list to look at, so
+ * it is the one column it reads best as: its title, the whole summary as
+ * Markdown and its choices.
  *
- * Keys: Esc closes, j and k move between proposals (or a review's files), and
- * the focus starts on the first proposal, or on a review's heading: never on
- * an answer, so Enter on opening can't push, drop or send anything.
+ * Keys: Esc closes the page on a narrow screen, then the sheet, j and k (and
+ * the arrows) move between the rows, Enter picks one, and the focus starts on
+ * the first proposal, or on a review's heading: never on an answer, so Enter
+ * on opening can't push, drop or send anything.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
-import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
@@ -49,15 +54,23 @@ import type { CoordinatorId, WikiPath } from "@upkeep/api/ids";
 import type { Page, Proposal } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { DateTime, Effect } from "effect";
-import { css, html, nothing, render } from "lit";
+import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { HeldAnswers, type AnswerHost } from "../decisions/answers.ts";
 import { announce } from "../decisions/toast.ts";
 import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
+import { phCaretLeft } from "../icons.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
+import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
+import "../shell/split.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import { changeView, drawnOf } from "./code.ts";
+import {
+  changeSummary,
+  fileCounts,
+  fileDiff,
+  filesOfChange,
+} from "./code.ts";
 import { followLink } from "../decisions/links.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 import { type Noted, type NoteOption } from "./note.ts";
@@ -84,12 +97,6 @@ type Read =
 
 const reading: Read = { kind: "loading" };
 
-/** How many small proposals start open, so a long batch opens quickly. */
-const openAtMost = 5;
-
-/** A proposal this short is small enough to start open. */
-const smallLines = 10;
-
 /** Fields and controls that own their keys: j and k leave them alone. */
 const owns =
   "input, textarea, select, gw-input, gw-menu-button, gw-segmented, gw-code, [contenteditable]";
@@ -112,9 +119,6 @@ interface Chain {
   readonly key: string;
   readonly before: ReadonlyMap<string, string>;
 }
-
-/** How many entries with several changes start with what Approve all writes for them open. */
-const clashesOpen = 3;
 
 const dangerous = /^(reject|drop|deny|decline)/;
 
@@ -149,11 +153,13 @@ const noDiffOffer = (item: Held) => {
 const steps = new Map([
   ["j", 1],
   ["k", -1],
+  ["ArrowDown", 1],
+  ["ArrowUp", -1],
 ]);
 
-/** What a row is called: its proposal's id, or its file's path. */
+/** What a row is called: its proposal's id, its file's path, or the entry its result is for. */
 const rowName = (row: HTMLElement) =>
-  row.dataset["proposal"] ?? row.dataset["file"];
+  row.dataset["proposal"] ?? row.dataset["file"] ?? row.dataset["result"];
 
 export class Review extends Sheet implements AnswerHost {
   static override readonly properties = {
@@ -174,16 +180,43 @@ export class Review extends Sheet implements AnswerHost {
     css`
       :host {
         display: flex;
-        flex: 1 0 auto;
+        flex: 1 1 auto;
         flex-direction: column;
+        min-height: 0;
         margin: calc(var(--gw-space-4) * -1);
         padding: 0;
       }
 
+      /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
+      :host([data-bottom]) {
+        flex: none;
+        block-size: calc(
+          min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem
+        );
+      }
+
+      /* What the item is, and what answers it: at the top, never under a long list */
       .top {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2) var(--gw-space-4);
+        align-items: flex-start;
+        justify-content: space-between;
+        padding: var(--gw-space-3) var(--gw-space-4);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .heading {
         display: grid;
-        gap: var(--gw-space-2);
-        padding: var(--gw-space-4) var(--gw-space-4) var(--gw-space-2);
+        flex: 1 1 18rem;
+        gap: var(--gw-space-1);
+        min-width: 0;
+      }
+
+      .heading h3 {
+        margin: 0;
       }
 
       .who {
@@ -197,19 +230,28 @@ export class Review extends Sheet implements AnswerHost {
         gap: var(--gw-space-1) var(--gw-space-2);
       }
 
-      .list {
+      upkeep-split {
+        flex: 1;
+      }
+
+      .rows {
         display: grid;
         gap: var(--gw-space-3);
-        padding: var(--gw-space-2) var(--gw-space-4) var(--gw-space-4);
+        align-content: start;
+        block-size: 100%;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+        padding: var(--gw-space-2) 0 var(--gw-space-4);
       }
 
       .group {
         display: grid;
-        gap: var(--gw-space-2);
+        gap: var(--gw-space-1);
       }
 
       .group h4 {
         margin: 0;
+        padding: 0 var(--gw-space-3);
         color: var(--gw-color-text-secondary);
         font-family: var(--gw-font-mono);
         font-size: var(--gw-font-size-xs);
@@ -217,21 +259,77 @@ export class Review extends Sheet implements AnswerHost {
         overflow-wrap: anywhere;
       }
 
-      .item {
-        scroll-margin-block: var(--gw-space-4) 5rem;
+      ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
       }
 
-      /* One line: what the change is */
-      gw-expansion::part(description) {
-        display: -webkit-box;
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1) var(--gw-space-2);
+        align-items: center;
+        justify-content: space-between;
+        min-height: var(--gw-target-min, 2.25rem);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        cursor: pointer;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .row:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .row[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .row:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      .row .name {
+        flex: 1 1 10rem;
+        min-width: 0;
+        color: var(--gw-color-text-strong);
+        overflow-wrap: anywhere;
+      }
+
+      /* A file's path reads as the path it is */
+      .row[data-file] .name {
+        font-family: var(--gw-font-mono);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .row .sub {
+        flex: 1 0 100%;
         overflow: hidden;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 1;
+        font-size: var(--gw-font-size-xs);
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
 
-      /* Open, the panel says why in full below */
-      gw-expansion[open]::part(description) {
-        display: none;
+      .back {
+        justify-self: start;
+      }
+
+      .page {
+        display: grid;
+        gap: var(--gw-space-3);
+        align-content: start;
+        padding-block: var(--gw-space-3);
+      }
+
+      :host([data-narrow]) .page {
+        padding-inline: var(--gw-space-3);
+      }
+
+      .files-heading {
+        margin: 0;
+        padding: var(--gw-space-2) var(--gw-space-3) 0;
       }
 
       .detail {
@@ -256,13 +354,20 @@ export class Review extends Sheet implements AnswerHost {
         overflow-wrap: anywhere;
       }
 
-      gw-code {
-        --gw-code-max-height: 24rem;
+      .detail h4 {
+        margin: 0;
       }
 
-      /* The only change has the sheet's whole height: the sheet scrolls, not a box inside it */
-      .list[data-single] gw-code {
+      /* The pane scrolls, not a box inside it */
+      gw-code {
         --gw-code-max-height: none;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
       }
 
       .body {
@@ -276,12 +381,12 @@ export class Review extends Sheet implements AnswerHost {
       }
 
       /* A code review's facts, commits and files */
-      .body gw-facts {
+      gw-facts {
         --gw-facts-label-width: 7rem;
       }
 
       /* A place in the facts reads as the text it is, flush with the other values */
-      .body gw-facts gw-button[data-open] {
+      gw-facts gw-button[data-open] {
         margin-inline-start: calc(-1 * var(--gw-space-4));
         margin-block: calc(-1 * var(--gw-space-2));
       }
@@ -302,13 +407,6 @@ export class Review extends Sheet implements AnswerHost {
         gap: var(--gw-space-1);
       }
 
-      h4.files {
-        margin: var(--gw-space-2) 0 0;
-        color: var(--gw-color-text-secondary);
-        font-size: var(--gw-font-size-xs);
-        font-weight: var(--gw-font-weight-strong);
-      }
-
       .muted {
         color: var(--gw-color-text-secondary);
       }
@@ -319,44 +417,47 @@ export class Review extends Sheet implements AnswerHost {
         overflow-wrap: anywhere;
       }
 
-      /* Holds its place at the foot while the list scrolls, down to the sheet's own padding so nothing shows below it */
       footer {
-        position: sticky;
-        inset-block-end: calc(var(--gw-space-4) * -1);
-        z-index: 1;
         display: flex;
+        flex: 0 1 auto;
         flex-wrap: wrap;
-        align-items: center;
         gap: var(--gw-space-2);
-        margin-block-start: auto;
-        padding: var(--gw-space-3) var(--gw-space-4);
-        background: var(--gw-color-surface-default);
-        border-block-start: 1px solid var(--gw-color-border-quiet);
+        align-items: center;
+        justify-content: flex-end;
       }
 
       footer .apart {
-        margin-inline-start: auto;
+        margin-inline-start: var(--gw-space-2);
       }
 
       footer .reason {
         flex: 1 0 100%;
-        order: -1;
         margin: 0;
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-xs);
+        text-align: end;
       }
 
       .clash {
         display: grid;
         gap: var(--gw-space-2);
         min-width: 0;
-        padding: var(--gw-space-2);
-        border: 1px solid var(--gw-color-border-quiet);
-        border-radius: var(--gw-radius-panel);
+        padding: var(--gw-space-2) 0 0;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
-      .members {
-        padding-inline-start: var(--gw-space-3);
+      .clash > gw-alert,
+      .clash > gw-button {
+        margin: 0 var(--gw-space-3);
+      }
+
+      .clash > gw-button {
+        justify-self: start;
+      }
+
+      .clash > gw-button[aria-current="true"] {
+        outline: var(--gw-focus-width) solid var(--gw-color-border-accent);
       }
 
       gw-alert,
@@ -366,7 +467,23 @@ export class Review extends Sheet implements AnswerHost {
 
       .detail gw-alert,
       .clash gw-alert,
+      .page gw-alert,
       .body gw-alert {
+        margin: 0;
+      }
+
+      .clash > gw-alert {
+        margin: 0 var(--gw-space-3);
+      }
+
+      .body {
+        display: grid;
+        gap: var(--gw-space-3);
+        padding: var(--gw-space-4);
+      }
+
+      .recommended {
+        color: var(--gw-color-text-secondary);
         margin: 0;
       }
 
@@ -395,12 +512,10 @@ export class Review extends Sheet implements AnswerHost {
   private loadedFor: string | undefined;
   /** The item the change was read for. */
   private codeFor: string | undefined;
-  /** The proposals that start open: the first few small ones, decided once as they load. */
-  private openAtStart: ReadonlySet<string> = new Set();
-  /** The entries with several changes whose result starts open, as `path|entry`. */
-  private openClashes: ReadonlySet<string> = new Set();
-  private readonly draws = new Map<string, (target: HTMLElement) => void>();
-  private readonly targets = new Map<string, HTMLElement>();
+  /** The rows as the last update drew them, for finding the one next to a row that has gone. */
+  private lastOrder: ReadonlyArray<string> = [];
+  /** The row the keys last reached, which a Tab into the list lands on. */
+  private reached: string | undefined;
   private readonly chains = new Map<WikiPath, Chain>();
   private readonly diffs = new Map<
     string,
@@ -409,6 +524,15 @@ export class Review extends Sheet implements AnswerHost {
   private sheet: GwSheet | null = null;
   private placing = true;
   private opening = false;
+
+  private readonly picked = new Picked(this, {
+    param: "change",
+    sheet: "review",
+    mark: "upkeepReviewFromList",
+    row: (id) => this.proposalRow(id),
+    list: () => within(this, "[data-list]"),
+    enter: () => within(this, "[data-back]"),
+  });
 
   constructor() {
     super();
@@ -437,8 +561,6 @@ export class Review extends Sheet implements AnswerHost {
   protected override opened(remote: Remote) {
     this.loadedFor = undefined;
     this.codeFor = undefined;
-    this.draws.clear();
-    this.targets.clear();
     this.chains.clear();
     this.diffs.clear();
     this.pages = new Map();
@@ -529,13 +651,22 @@ export class Review extends Sheet implements AnswerHost {
       : undefined;
   }
 
-  /** What j and k move between: a wiki batch's proposals, or a review's file panels. */
+  /** What j and k move between: a wiki batch's proposals, or a review's files. */
   private order() {
     if (this.code.kind === "ready" && this.item()?.kind === "review")
-      return drawnOf(this.code.detail).files.map((file) => file.path);
+      return filesOfChange(this.code.detail).map((file) => file.path);
 
     return this.layout().flatMap(([, clusters]) =>
       clusters.flatMap((cluster) => cluster.proposals.map(({ id }) => id)),
+    );
+  }
+
+  /** The entries with several changes that replace each other, each with the id its result is picked by. */
+  private results() {
+    return this.layout().flatMap(([path, clusters]) =>
+      clusters
+        .filter((cluster) => cluster.proposals.length > 1)
+        .map((cluster) => ({ id: `${path}|${cluster.key}`, path, cluster })),
     );
   }
 
@@ -569,25 +700,24 @@ export class Review extends Sheet implements AnswerHost {
     );
   }
 
-  /** The row of a proposal or of a file's panel, found by its name. */
+  /** The row of a proposal, a file or an entry's result, found by its name. */
   private proposalRow(id: string) {
-    return Array.from(
-      this.renderRoot.querySelectorAll("li[data-proposal], li[data-file]"),
+    const found = Array.from(
+      this.renderRoot.querySelectorAll(
+        "[data-proposal], [data-file], [data-result]",
+      ),
     ).find((row) => row instanceof HTMLElement && rowName(row) === id);
+
+    return found instanceof HTMLElement ? found : undefined;
   }
 
   private focusProposal(id: string) {
+    this.reached = id;
     void this.updateComplete.then(() => {
       const row = this.proposalRow(id);
 
-      const summary = row
-        ?.querySelector("gw-expansion")
-        ?.shadowRoot?.querySelector("summary");
-
-      if (summary instanceof HTMLElement) {
-        summary.focus();
-        row?.scrollIntoView({ block: "nearest" });
-      }
+      row?.focus();
+      row?.scrollIntoView({ block: "nearest" });
     });
   }
 
@@ -626,35 +756,6 @@ export class Review extends Sheet implements AnswerHost {
                 .map((proposal) => proposal.id),
             );
 
-            const layout = pagesOf(proposals).map(
-              ([path, group]) => [path, clustersOf(group)] as const,
-            );
-
-            const clashes = layout.flatMap(([path, clusters]) =>
-              clusters
-                .filter((cluster) => cluster.proposals.length > 1)
-                .map((cluster) => `${path}|${cluster.key}`),
-            );
-
-            const small = layout
-              .flatMap(([, clusters]) =>
-                clusters
-                  .filter((cluster) => cluster.proposals.length === 1)
-                  .flatMap((cluster) => cluster.proposals),
-              )
-              .filter(
-                (proposal) => proposal.text.split("\n").length <= smallLines,
-              )
-              .slice(0, openAtMost);
-
-            const first = layout[0]?.[1][0]?.proposals[0];
-
-            this.openAtStart = new Set(
-              [first, ...small].flatMap((proposal) =>
-                proposal === undefined ? [] : [proposal.id],
-              ),
-            );
-            this.openClashes = new Set(clashes.slice(0, clashesOpen));
             this.loaded = { kind: "ready", proposals };
 
             // A whole page is labelled by whether it exists, which is read before it's opened
@@ -717,7 +818,6 @@ export class Review extends Sheet implements AnswerHost {
 
     const set = (read: Read) => {
       this.pages = new Map(this.pages).set(path, read);
-      this.repaint(path);
     };
 
     set(reading);
@@ -732,22 +832,6 @@ export class Review extends Sheet implements AnswerHost {
         Effect.tap((read) => Effect.sync(() => set(read))),
       ),
     );
-  }
-
-  /** Draws again whatever is open for a page: its proposals and what Approve all writes for each entry. */
-  private repaint(path: WikiPath) {
-    const rows = this.loaded.kind === "ready" ? this.loaded.proposals : [];
-
-    for (const proposal of rows)
-      if (proposal.path === path && !this.rejected.has(proposal.id))
-        this.paint(proposal);
-
-    for (const cluster of this.clustersFor(path))
-      this.paintResult(path, cluster);
-  }
-
-  private clustersFor(path: WikiPath) {
-    return clustersOf(this.rowsOf(path));
   }
 
   /** A page's proposals still to decide, in the order they land. */
@@ -865,7 +949,40 @@ export class Review extends Sheet implements AnswerHost {
     const value =
       read.kind === "loading" ? undefined : this.diffOf(proposal, read);
 
+    const only = this.visible().length === 1;
+    const queued = this.queued.has(proposal.id);
+
     return html`<div class="detail" data-detail=${proposal.id}>
+      <div class="actions">
+        <h4>${this.headingOf(proposal)}</h4>
+        ${
+          queued
+            ? html`<gw-chip
+                size="small"
+                tone="success"
+                data-queued=${proposal.id}
+                >Queued to land</gw-chip
+              >`
+            : only
+              ? nothing
+              : html`<gw-button
+                    size="small"
+                    appearance="outlined"
+                    data-approve=${proposal.id}
+                    ?loading=${this.approving.has(proposal.id)}
+                    @click=${() => this.approve(proposal)}
+                    >Approve</gw-button
+                  ><gw-button
+                    size="small"
+                    appearance="outlined"
+                    variant="danger"
+                    data-reject=${proposal.id}
+                    ?loading=${this.rejecting.has(proposal.id)}
+                    @click=${() => this.reject(proposal)}
+                    >Reject</gw-button
+                  >`
+        }
+      </div>
       <dl>
         <dt>Why</dt>
         <dd>${proposal.why}</dd>
@@ -909,60 +1026,6 @@ export class Review extends Sheet implements AnswerHost {
     </div>`;
   }
 
-  private paint(proposal: Proposal) {
-    const target = this.targets.get(proposal.id);
-
-    if (target !== undefined && target.isConnected)
-      render(this.detail(proposal), target);
-  }
-
-  private paintResult(path: WikiPath, cluster: Cluster<Proposal>) {
-    const target = this.targets.get(`${path}|${cluster.key}`);
-
-    if (target !== undefined && target.isConnected)
-      render(this.resultDetail(path, cluster), target);
-  }
-
-  /** One draw function per proposal, so a redraw of the list never makes a panel draw again. */
-  private drawFor(proposal: Proposal) {
-    const known = this.draws.get(proposal.id);
-
-    if (known !== undefined) return known;
-
-    const draw = (target: HTMLElement) => {
-      this.targets.set(proposal.id, target);
-      void import("@timmo001/groundwork-ui/define/gw-code.ts");
-      this.paint(proposal);
-      this.ensurePage(proposal.path);
-    };
-
-    this.draws.set(proposal.id, draw);
-
-    return draw;
-  }
-
-  /** The same for what Approve all writes for an entry. */
-  private drawResultFor(path: WikiPath, key: string) {
-    const id = `${path}|${key}`;
-    const known = this.draws.get(id);
-
-    if (known !== undefined) return known;
-
-    const draw = (target: HTMLElement) => {
-      this.targets.set(id, target);
-      void import("@timmo001/groundwork-ui/define/gw-code.ts");
-      this.ensurePage(path);
-
-      const cluster = this.clustersFor(path).find((each) => each.key === key);
-
-      if (cluster !== undefined) this.paintResult(path, cluster);
-    };
-
-    this.draws.set(id, draw);
-
-    return draw;
-  }
-
   /** What a proposal is called on its panel: its entry, or for a whole page whether it's new or replaces one. */
   private headingOf(proposal: Proposal) {
     if (proposal.kind !== "new-page")
@@ -982,10 +1045,9 @@ export class Review extends Sheet implements AnswerHost {
   /** The change is rejected, by this sheet or elsewhere: it leaves the list, and the sheet closes with the last. */
   private rejectedNow(proposal: Proposal, focus: string | undefined) {
     this.rejected = new Set(this.rejected).add(proposal.id);
-    this.repaint(proposal.path);
 
     if (this.undecided().length === 0) this.conclude();
-    else if (focus !== undefined) this.focusProposal(focus);
+    else if (focus !== undefined) this.moveTo(focus);
   }
 
   /** The change is queued to land: it stays in the list, decided, and the sheet closes with the last. */
@@ -993,7 +1055,22 @@ export class Review extends Sheet implements AnswerHost {
     this.queued = new Set(this.queued).add(proposal.id);
 
     if (this.undecided().length === 0) this.conclude();
-    else if (focus !== undefined) this.focusProposal(focus);
+    else if (focus !== undefined) this.moveTo(focus);
+  }
+
+  /** A change was decided on its page: the next one is picked on a wide screen, and takes the focus. */
+  private moveTo(id: string) {
+    if (!this.picked.narrow) this.picked.select(id);
+
+    this.focusProposal(id);
+  }
+
+  /** Whether the change is where the user is: picked, or its row has the focus. */
+  private atProposal(id: string) {
+    return (
+      this.picked.selected === id ||
+      this.proposalRow(id)?.matches(":focus-within") === true
+    );
   }
 
   /** What the sheet's one closing toast says: how many changes were queued and how many rejected, when it was both. */
@@ -1020,8 +1097,7 @@ export class Review extends Sheet implements AnswerHost {
     const at = order.indexOf(proposal.id);
     const next = order[at + 1] ?? order[at - 1];
 
-    const held =
-      this.proposalRow(proposal.id)?.matches(":focus-within") === true;
+    const held = this.atProposal(proposal.id);
 
     const flag = (on: boolean) => {
       const set = new Set(this.rejecting);
@@ -1064,8 +1140,7 @@ export class Review extends Sheet implements AnswerHost {
     const at = order.indexOf(proposal.id);
     const next = order[at + 1] ?? order[at - 1];
 
-    const held =
-      this.proposalRow(proposal.id)?.matches(":focus-within") === true;
+    const held = this.atProposal(proposal.id);
 
     const flag = (on: boolean) => {
       const set = new Set(this.approving);
@@ -1141,9 +1216,7 @@ export class Review extends Sheet implements AnswerHost {
     const target =
       first === undefined
         ? this.renderRoot.querySelector("[data-title]")
-        : this.proposalRow(first)
-            ?.querySelector("gw-expansion")
-            ?.shadowRoot?.querySelector("summary");
+        : this.proposalRow(first);
 
     if (!(target instanceof HTMLElement)) return;
 
@@ -1164,6 +1237,11 @@ export class Review extends Sheet implements AnswerHost {
     this.place();
   };
 
+  /** A row is picked, as the pointer or Enter does. */
+  private openRow(id: string) {
+    this.picked.pick(id);
+  }
+
   private readonly onKey = (event: KeyboardEvent) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing)
       return;
@@ -1182,22 +1260,50 @@ export class Review extends Sheet implements AnswerHost {
       return;
     }
 
+    // Escape closes the page on a narrow screen before it closes the sheet, unless a field or a menu has it
+    if (
+      event.key === "Escape" &&
+      !path.some((target) =>
+        target.matches(
+          "input, textarea, select, gw-input, gw-menu-button, gw-segmented, upkeep-review-note, [contenteditable]",
+        ),
+      )
+    ) {
+      this.picked.escape(event);
+
+      return;
+    }
+
     if (path.some((target) => target.matches(owns))) return;
-
-    const step = steps.get(event.key);
-
-    if (step === undefined) return;
-
-    const order = this.order();
 
     const row = path.find(
       (target) =>
         target instanceof HTMLElement &&
         (target.dataset["proposal"] !== undefined ||
-          target.dataset["file"] !== undefined),
+          target.dataset["file"] !== undefined ||
+          target.dataset["result"] !== undefined),
     );
 
     const id = row instanceof HTMLElement ? rowName(row) : undefined;
+
+    if (
+      id !== undefined &&
+      (event.key === "Enter" || event.key === " ") &&
+      row instanceof HTMLLIElement
+    ) {
+      this.openRow(id);
+      event.preventDefault();
+
+      return;
+    }
+
+    const step = steps.get(event.key);
+
+    // The arrows scroll a page: they move between rows only from a row
+    if (step === undefined || (event.key.startsWith("Arrow") && id === undefined))
+      return;
+
+    const order = this.order();
     const at = id === undefined ? -1 : order.indexOf(id);
 
     const next =
@@ -1229,9 +1335,55 @@ export class Review extends Sheet implements AnswerHost {
 
     this.sync(item);
     this.readChange(item);
+    this.reconcile(item);
+  }
+
+  /** Keeps one picked where the screen is wide, and one that's gone to the next. */
+  private reconcile(item: Held | undefined) {
+    const wiki = item?.kind === "wiki-change";
+    const ready = wiki ? this.loaded.kind === "ready" : this.code.kind === "ready";
+
+    if (item === undefined || !ready) return;
+
+    const order = this.order();
+    const valid = [...order, ...this.results().map((each) => each.id)];
+    const chosen = this.picked.selected;
+
+    if (chosen !== undefined && !valid.includes(chosen)) {
+      if (this.picked.narrow) this.picked.back();
+      else {
+        const at = this.lastOrder.indexOf(chosen);
+
+        this.picked.select(
+          at < 0
+            ? order[0]
+            : [
+                ...this.lastOrder.slice(at + 1),
+                ...this.lastOrder.slice(0, at).toReversed(),
+              ].find((id) => order.includes(id)),
+        );
+      }
+    } else if (chosen === undefined && !this.picked.narrow)
+      this.picked.select(order[0]);
+
+    this.lastOrder = order;
+
+    // The page of the one picked is read before its diff draws
+    const now = this.picked.selected;
+
+    if (wiki && now !== undefined) {
+      const proposal = this.visible().find((each) => each.id === now);
+      const result = this.results().find((each) => each.id === now);
+
+      const path = proposal?.path ?? result?.path;
+
+      if (path !== undefined) this.ensurePage(path);
+    }
   }
 
   override updated() {
+    this.toggleAttribute("data-narrow", this.picked.narrow);
+
     if (this.opening) return;
 
     this.place();
@@ -1324,8 +1476,11 @@ export class Review extends Sheet implements AnswerHost {
     </footer>`;
   }
 
-  private header(item: Held, layout: Layout) {
-    const count = layout.reduce(
+  /** What the item is and what answers it, at the top: its line, a heading, what it holds, and the item's own answers. */
+  private top(item: Held, layout: Layout | undefined, clashes: number) {
+    const wiki = layout !== undefined;
+
+    const count = (layout ?? []).reduce(
       (sum, [, clusters]) =>
         sum +
         clusters.reduce(
@@ -1335,74 +1490,102 @@ export class Review extends Sheet implements AnswerHost {
       0,
     );
 
-    const shown = layout.slice(0, 6);
+    const shown = (layout ?? []).slice(0, 6);
+
+    const recommended =
+      item.choices.find((choice) => choice.id === item.recommendation)?.label ??
+      item.recommendation;
 
     return html`<div class="top" data-top>
-      <span class="who"
-        >${this.nameOf(item.coordinator)} · ${labelOf(item)} ·
-        ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
-      >
-      <h3 data-title>
-        ${count} ${count === 1 ? "change" : "changes"} to ${layout.length}
-        ${layout.length === 1 ? "page" : "pages"}
-      </h3>
-      <div class="pages" data-pages>
-        ${shown.map(([path]) => html`<gw-chip size="small">${path}</gw-chip>`)}
+      <div class="heading">
+        <span class="who"
+          >${this.nameOf(item.coordinator)} · ${labelOf(item)} ·
+          ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
+        >
+        <h3 data-title tabindex="-1">
+          ${
+            wiki
+              ? html`${count} ${count === 1 ? "change" : "changes"} to
+                ${layout.length} ${layout.length === 1 ? "page" : "pages"}`
+              : item.title
+          }
+        </h3>
         ${
-          layout.length > shown.length
-            ? html`<gw-chip size="small" tone="neutral"
-                >+${layout.length - shown.length} more</gw-chip
-              >`
-            : nothing
+          wiki
+            ? html`<div class="pages" data-pages>
+                ${shown.map(
+                  ([path]) => html`<gw-chip size="small">${path}</gw-chip>`,
+                )}
+                ${
+                  layout.length > shown.length
+                    ? html`<gw-chip size="small" tone="neutral"
+                        >+${layout.length - shown.length} more</gw-chip
+                      >`
+                    : nothing
+                }
+              </div>`
+            : recommended === undefined
+              ? nothing
+              : html`<p class="recommended" data-recommendation>
+                  Recommended: ${recommended}
+                </p>`
         }
       </div>
+      ${this.footer(item, clashes)}
     </div>`;
   }
 
-  /** One proposal's panel: what it is in a line, the Approve and Reject (or that it's queued to land), and its why and diff when it opens. */
-  private proposalItem(proposal: Proposal, heading: string) {
-    const only = this.visible().length === 1;
-    const queued = this.queued.has(proposal.id);
+  /** The way back from a page to the list on a narrow screen. */
+  private back(label: string) {
+    return this.picked.narrow
+      ? html`<gw-button
+          class="back"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          labels="hide"
+          label=${label}
+          title=${label}
+          icon=${phCaretLeft}
+          data-back
+          @click=${() => this.picked.back()}
+          >${label}</gw-button
+        >`
+      : nothing;
+  }
 
-    return html`<li class="item" data-proposal=${proposal.id}>
-      <gw-expansion
-        heading=${heading}
-        description=${summaryOf(proposal.text)}
-        ?open=${only || this.openAtStart.has(proposal.id)}
-        .draw=${this.drawFor(proposal)}
-        @toggle=${(event: Event) => event.stopPropagation()}
-      >
-        ${
-          queued
-            ? html`<gw-chip
-                slot="actions"
-                size="small"
-                tone="success"
-                data-queued=${proposal.id}
-                >Queued to land</gw-chip
-              >`
-            : only
-              ? nothing
-              : html`<gw-button
-                    slot="actions"
-                    size="small"
-                    appearance="outlined"
-                    data-approve=${proposal.id}
-                    ?loading=${this.approving.has(proposal.id)}
-                    @click=${() => this.approve(proposal)}
-                    >Approve</gw-button
-                  ><gw-button
-                    slot="actions"
-                    size="small"
-                    appearance="outlined"
-                    variant="danger"
-                    data-reject=${proposal.id}
-                    ?loading=${this.rejecting.has(proposal.id)}
-                    @click=${() => this.reject(proposal)}
-                    >Reject</gw-button
-                  >`
-        }
-      </gw-expansion>
+  /** The props every row shares: what it is called, whether it's the one picked, and what pressing it does. */
+  private rowProps(id: string) {
+    return {
+      current: this.picked.selected === id ? "true" : "false",
+      tab: (this.reached ?? this.picked.selected ?? this.order()[0]) === id ? 0 : -1,
+    };
+  }
+
+  /** One proposal's row: what it is in a line, and that it's queued to land once the server has it. */
+  private proposalItem(proposal: Proposal, heading: string) {
+    const queued = this.queued.has(proposal.id);
+    const { current, tab } = this.rowProps(proposal.id);
+
+    return html`<li
+      class="row"
+      data-proposal=${proposal.id}
+      aria-current=${current}
+      tabindex=${tab}
+      @focus=${() => {
+        this.reached = proposal.id;
+      }}
+      @click=${() => this.openRow(proposal.id)}
+    >
+      <span class="name">${heading}</span>
+      ${
+        queued
+          ? html`<gw-chip size="small" tone="success"
+              >Queued to land</gw-chip
+            >`
+          : nothing
+      }
+      <span class="sub muted">${summaryOf(proposal.text)}</span>
     </li>`;
   }
 
@@ -1420,13 +1603,16 @@ export class Review extends Sheet implements AnswerHost {
         }
         Approve all would keep only the last one.</gw-alert
       >
-      <gw-expansion
-        heading="What Approve all would write"
-        ?open=${this.openClashes.has(key)}
-        .draw=${this.drawResultFor(path, cluster.key)}
-        @toggle=${(event: Event) => event.stopPropagation()}
-      ></gw-expansion>
-      <ul class="stack members">
+      <gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-result=${key}
+        aria-current=${this.picked.selected === key ? "true" : "false"}
+        @click=${() => this.openRow(key)}
+        >What Approve all would write</gw-button
+      >
+      <ul class="members">
         ${repeat(
           cluster.proposals,
           (proposal) => proposal.id,
@@ -1440,7 +1626,65 @@ export class Review extends Sheet implements AnswerHost {
     </li>`;
   }
 
-  private proposals(item: Held) {
+  /** What Approve all leaves an entry reading as, or a proposal's own page, for the one picked. */
+  private pickedProposal() {
+    const chosen = this.picked.selected;
+    const proposal = this.visible().find((each) => each.id === chosen);
+
+    if (proposal !== undefined) return this.detail(proposal);
+
+    const result = this.results().find((each) => each.id === chosen);
+
+    return result === undefined
+      ? nothing
+      : this.resultDetail(result.path, result.cluster);
+  }
+
+  /** The batch: its proposals by page as the list, and the one picked beside it. */
+  private proposals(item: Held, layout: Layout) {
+    const single = this.visible().length === 1;
+    const chosen = this.picked.selected;
+    const connected = this.loaded.kind === "ready";
+
+    return html`<upkeep-split
+      page=${this.picked.page ?? nothing}
+      storage-key="upkeep.review.list.width"
+    >
+      <div class="rows" slot="list" data-list data-proposals>
+        ${repeat(
+          layout,
+          ([path]) => path,
+          ([path, clusters]) =>
+            html`<section class="group" data-page=${path}>
+              ${single ? nothing : html`<h4>${path}</h4>`}
+              <ul>
+                ${repeat(
+                  clusters,
+                  (cluster) => cluster.proposals[0]?.id ?? cluster.key,
+                  (cluster) => {
+                    const [only] = cluster.proposals;
+
+                    return cluster.proposals.length === 1 && only !== undefined
+                      ? this.proposalItem(only, this.headingOf(only))
+                      : this.clash(path, cluster);
+                  },
+                )}
+              </ul>
+            </section>`,
+        )}
+      </div>
+      <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
+        ${this.back("Back to the changes")}
+        ${
+          connected && chosen === undefined
+            ? html`<p class="muted">Pick a change to read it.</p>`
+            : this.pickedProposal()
+        }
+      </div>
+    </upkeep-split>`;
+  }
+
+  private batch(item: Held) {
     switch (this.loaded.kind) {
       case "loading":
         return html`<gw-skeleton-lines
@@ -1454,40 +1698,76 @@ export class Review extends Sheet implements AnswerHost {
         >`;
       case "ready": {
         const layout = this.layout();
-        const single = this.visible().length === 1;
 
         if (layout.length === 0)
           return html`<gw-empty-state heading="Nothing left to review"
             >${item.title} has no proposals waiting.</gw-empty-state
           >`;
 
-        return html`${this.header(item, layout)}
-          <div class="list" data-proposals ?data-single=${single}>
-            ${repeat(
-              layout,
-              ([path]) => path,
-              ([path, clusters]) =>
-                html`<section class="group" data-page=${path}>
-                  ${single ? nothing : html`<h4>${path}</h4>`}
-                  <ul class="stack">
-                    ${repeat(
-                      clusters,
-                      (cluster) => cluster.proposals[0]?.id ?? cluster.key,
-                      (cluster) => {
-                        const [only] = cluster.proposals;
-
-                        return cluster.proposals.length === 1 &&
-                          only !== undefined
-                          ? this.proposalItem(only, this.headingOf(only))
-                          : this.clash(path, cluster);
-                      },
-                    )}
-                  </ul>
-                </section>`,
-            )}
-          </div>`;
+        return this.proposals(item, layout);
       }
     }
+  }
+
+  /** A code review's change: its files as the list, and the summary above the diff of the one picked. */
+  private codeSplit(item: Held, detail: ReviewDetail) {
+    const files = filesOfChange(detail);
+    const chosen = this.picked.selected;
+    const file = files.find((each) => each.path === chosen);
+
+    const summary = html`<div class="summary" data-summary>
+      ${changeSummary(
+        item,
+        detail,
+        this.nameOf(item.coordinator),
+        (link) =>
+          followLink(
+            link,
+            item.coordinator,
+            this.open.value,
+            this.selected.value,
+          ),
+      )}
+    </div>`;
+
+    return html`<upkeep-split
+      page=${this.picked.page ?? nothing}
+      storage-key="upkeep.review.list.width"
+    >
+      <div class="rows" slot="list" data-list>
+        ${this.picked.narrow ? summary : nothing}
+        <h4 class="files-heading muted" data-files-heading>
+          ${files.length} ${files.length === 1 ? "file" : "files"} changed
+        </h4>
+        <ul data-files>
+          ${repeat(
+            files,
+            (each) => each.path,
+            (each) => {
+              const { current, tab } = this.rowProps(each.path);
+
+              return html`<li
+                class="row"
+                data-file=${each.path}
+                aria-current=${current}
+                tabindex=${tab}
+                @focus=${() => {
+                  this.reached = each.path;
+                }}
+                @click=${() => this.openRow(each.path)}
+              >
+                <span class="name">${each.path}</span>${fileCounts(each)}
+              </li>`;
+            },
+          )}
+        </ul>
+      </div>
+      <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
+        ${this.back("Back to the files")}
+        ${this.picked.narrow ? nothing : summary}
+        ${file === undefined ? nothing : fileDiff(file)}
+      </div>
+    </upkeep-split>`;
   }
 
   /** What a code or skill review shows: its change as the server keeps it, or why there's none. */
@@ -1517,45 +1797,24 @@ export class Review extends Sheet implements AnswerHost {
           ${noDiffOffer(item)}</gw-alert
         >`;
       case "ready":
-        return changeView(
-          item,
-          this.code.detail,
-          this.nameOf(item.coordinator),
-          (link) =>
-            followLink(
-              link,
-              item.coordinator,
-              this.open.value,
-              this.selected.value,
-            ),
-        );
+        return this.codeSplit(item, this.code.detail);
     }
   }
 
-  /** What any other held item has: its title, the whole summary and what it would do. */
+  /** What a review with no files to pick between, and any other held item, shows: its summary and what it would do, in the one column. */
   private plain(item: Held) {
-    const recommended =
-      item.choices.find((choice) => choice.id === item.recommendation)?.label ??
-      item.recommendation;
-
     const ready = item.kind === "review" && this.code.kind === "ready";
 
-    return html`<div class="body" data-plain>
-      <span class="who"
-        >${this.nameOf(item.coordinator)} · ${labelOf(item)} ·
-        ${ageText(Date.now(), DateTime.toEpochMillis(item.createdAt))}</span
-      >
-      <h3 data-title tabindex="-1">${item.title}</h3>
-      ${ready ? nothing : html`<gw-markdown .content=${item.summary}></gw-markdown>`}
-      ${
-        recommended === undefined
-          ? nothing
-          : html`<p class="recommended" data-recommendation>
-              Recommended: ${recommended}
-            </p>`
-      }
-      ${this.changes(item)}
-    </div>`;
+    return ready
+      ? this.changes(item)
+      : html`<div class="body" data-plain>
+          ${
+            item.kind === "review"
+              ? nothing
+              : html`<gw-markdown .content=${item.summary}></gw-markdown>`
+          }
+          ${this.changes(item)}
+        </div>`;
   }
 
   override render() {
@@ -1575,11 +1834,15 @@ export class Review extends Sheet implements AnswerHost {
             aria-label="Loading the item"
           ></gw-skeleton-lines>`;
 
-    const clashes =
-      item.kind === "wiki-change" ? this.clashes(this.layout()) : 0;
+    const wiki = item.kind === "wiki-change";
+    const layout = wiki ? this.layout() : [];
 
-    return html`${item.kind === "wiki-change" ? this.proposals(item) : this.plain(item)}
-    ${this.footer(item, clashes)}`;
+    return html`${this.top(
+      item,
+      layout.length > 0 ? layout : undefined,
+      wiki ? this.clashes(layout) : 0,
+    )}
+    ${wiki ? this.batch(item) : this.plain(item)}`;
   }
 }
 
