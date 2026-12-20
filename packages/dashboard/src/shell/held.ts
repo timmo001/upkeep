@@ -28,6 +28,21 @@ export const emptyHeld: OpenHeld = { items: [], connection: "unpaired" };
 
 export const heldContext = createContext<OpenHeld>(Symbol("upkeep.held"));
 
+/** How many handovers no coordinator has read, followed once for the page. */
+export const handoverContext = createContext<number>(
+  Symbol("upkeep.handovers"),
+);
+
+/**
+ * How many things need him: every open held item and every unread handover.
+ * The header's jump count, the phone's Needs-you button and the Needs-you
+ * heading all show this one number.
+ */
+export const needCount = (
+  items: ReadonlyArray<Held>,
+  handovers: number,
+): number => items.length + handovers;
+
 /** Follows the open held items on `remote` and hands each new state to `emit`. */
 export class HeldFeed {
   private watching: Fiber.Fiber<void> | undefined;

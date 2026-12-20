@@ -45,7 +45,8 @@ import {
   type Target,
 } from "./contexts.ts";
 import "./header.ts";
-import { emptyHeld, HeldFeed, heldContext } from "./held.ts";
+import { Roster } from "../decisions/roster.ts";
+import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import {
   type Area,
   areaOf,
@@ -299,6 +300,9 @@ export class App extends LitElement {
   private readonly remoteProvider: ContextProvider<typeof remoteContext>;
   private readonly heldProvider: ContextProvider<typeof heldContext>;
   private readonly heldFeed: HeldFeed;
+  private readonly handoverProvider: ContextProvider<typeof handoverContext>;
+  /** The unread handovers, for the count the header and phone bar show. */
+  private readonly roster = new Roster(this);
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
@@ -362,6 +366,10 @@ export class App extends LitElement {
       initialValue: emptyHeld,
     });
     this.heldFeed = new HeldFeed((state) => this.heldProvider.setValue(state));
+    this.handoverProvider = new ContextProvider(this, {
+      context: handoverContext,
+      initialValue: 0,
+    });
 
     const running = new ContextProvider(this, {
       context: runningContext,
@@ -413,7 +421,13 @@ export class App extends LitElement {
 
     this.heldFeed.start(this.remote);
 
+    if (this.remote !== undefined) this.roster.start(this.remote);
+
     void sheet(this.sheetId)?.load();
+  }
+
+  override willUpdate() {
+    this.handoverProvider.setValue(this.roster.handovers.length);
   }
 
   override disconnectedCallback() {

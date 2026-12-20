@@ -11,7 +11,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, LitElement, nothing } from "lit";
 import { phBell, phRobot } from "../icons.ts";
 import { openContext, runningContext } from "./contexts.ts";
-import { heldContext } from "./held.ts";
+import { handoverContext, heldContext, needCount } from "./held.ts";
 
 export class PhoneBar extends LitElement {
   static override readonly styles = css`
@@ -44,6 +44,11 @@ export class PhoneBar extends LitElement {
     subscribe: true,
   });
 
+  private readonly handovers = new ContextConsumer(this, {
+    context: handoverContext,
+    subscribe: true,
+  });
+
   private readonly running = new ContextConsumer(this, {
     context: runningContext,
     subscribe: true,
@@ -56,6 +61,7 @@ export class PhoneBar extends LitElement {
 
     const items = this.held.value?.items ?? [];
     const asking = items.filter((item) => item.kind === "permission").length;
+    const needing = needCount(items, this.handovers.value ?? 0);
     const running = this.running.value ?? 0;
 
     const showing = (side: "left" | "right") =>
@@ -73,7 +79,7 @@ export class PhoneBar extends LitElement {
               toggle
               ?pressed=${showing("right")}
               @click=${() => open.toggle("right")}
-              >${asking > 0 ? `${asking} asking · ` : ""}${items.length} need
+              >${asking > 0 ? `${asking} asking · ` : ""}${needing} need
               you</gw-button
             >`
           : nothing

@@ -34,10 +34,11 @@ import * as Runs from "@upkeep/api/runs/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import * as WorkService from "@upkeep/api/work/Service";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
+import "@timmo001/groundwork-ui/define/gw-control-group.ts";
 import "@timmo001/groundwork-ui/define/gw-toast.ts";
 import { sheetQuery } from "@timmo001/groundwork-ui";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
@@ -108,6 +109,17 @@ export class SearchMenu extends Sheet {
       gw-command-button::part(key) {
         display: none;
       }
+    }
+
+    /* The jump button and its count are one control: the count opens
+       Decisions, the rest opens the menu. The button still gives up room first */
+    .jump {
+      min-width: 0;
+    }
+
+    .jump > gw-command-button {
+      flex: 0 1 auto;
+      min-width: 0;
     }
 
     [data-held-count][hidden] {
@@ -474,24 +486,29 @@ export class SearchMenu extends Sheet {
       themes: themeList(),
     };
 
-    return html`<gw-command-button
-        menu="search"
-        label=${
-          here?.title ??
-          this.loaded.coordinators.find((found) => found.id === selected)
-            ?.name ??
-          "Upkeep"
-        }
-        icon=${hereIcon(open?.sheet)}
-        ><gw-badge
+    return html`<gw-control-group class="jump" label="Jump to">
+        <gw-command-button
+          menu="search"
+          appearance="plain"
+          label=${
+            here?.title ??
+            this.loaded.coordinators.find((found) => found.id === selected)
+              ?.name ??
+            "Upkeep"
+          }
+          icon=${hereIcon(open?.sheet)}
+        ></gw-command-button>
+        <gw-button
           data-held-count
-          size="xs"
-          tone="danger"
+          variant="danger"
+          appearance="plain"
+          label=${`${this.held} need you, open Decisions`}
           title=${`${this.held} need you`}
           ?hidden=${this.held === 0}
-          >${this.held}</gw-badge
-        ></gw-command-button
-      >
+          @click=${() => this.open.value?.open("decisions")}
+          >${this.held}</gw-button
+        >
+      </gw-control-group>
       <gw-command-menu
         id="search"
         label="Go to"

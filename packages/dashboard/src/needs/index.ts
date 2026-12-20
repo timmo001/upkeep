@@ -50,7 +50,7 @@ import { applyChange } from "../live/apply.ts";
 import { Clock, follow, type Following, stop } from "../live/support.ts";
 import "../permission/list.ts";
 import { type Services, Sheet } from "../search/sheet.ts";
-import { type OpenHeld, heldContext } from "../shell/held.ts";
+import { type OpenHeld, heldContext, needCount } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
 import { needsOf } from "./groups.ts";
 
@@ -415,15 +415,16 @@ export class Needs extends Sheet implements AnswerHost {
     const permissions = this.permissions();
     const all = sections.flatMap((section) => section.entries);
     const count = permissions.length + all.length;
+    const total = needCount(this.needing.items, this.roster.handovers.length);
     const inDrawer = this.open.value?.drawers.includes("right") === true;
 
     return html`<header>
         ${inDrawer ? nothing : html`<h2>Needs you</h2>`}
         <gw-badge
-          data-count=${count}
+          data-count=${total}
           size="xs"
-          tone=${count === 0 ? "neutral" : "warning"}
-          >${count}</gw-badge
+          tone=${total === 0 ? "neutral" : "warning"}
+          >${total}</gw-badge
         >
         <gw-button
           size="small"

@@ -18,6 +18,7 @@
  */
 import { expect } from "@anomaly/tear/mbt";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
 import * as Log from "@upkeep/api/log/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
@@ -83,6 +84,16 @@ const seed = Effect.gen(function* () {
       recommendation: "yes",
       about: {},
     });
+
+  // A handover nobody has read: it counts beside the held items everywhere
+  yield* Coordinators.Service.use((service) =>
+    service.send({
+      kind: "handover",
+      from: general,
+      to: CoordinatorId.make("upkeep"),
+      body: "A handover for the count",
+    }),
+  );
 }).pipe(Effect.orDie);
 
 type Act = { readonly hold: number } | { readonly answer: number };
@@ -117,6 +128,7 @@ const act = (action: Act) =>
 
 const ServerView = Schema.Struct({
   open: Schema.Number,
+  handovers: Schema.Number,
   work: Schema.String,
   log: Schema.String,
 });
@@ -126,8 +138,20 @@ const observe = Effect.gen(function* () {
   const work = yield* (yield* Work.Service).list({});
   const log = yield* (yield* Log.Service).search({ text: zebra, limit: 5 });
 
+  // The handover goes unread until its coordinator's chat is opened
+  const unread = yield* (yield* Coordinators.Service).messages({
+    coordinator: CoordinatorId.make("upkeep"),
+    unreadOnly: true,
+  });
+
   return {
     open: open.length,
+    handovers: unread.filter(
+      (message) =>
+        message.kind === "handover" &&
+        !message.read &&
+        message.state === "open",
+    ).length,
     work: work.find((found) => found.title === "Zebra work")?.id ?? "",
     log: log[0]?.id ?? "",
   };
@@ -149,8 +173,21 @@ const ViewSchema = Schema.Struct({
     split: Schema.NullOr(Schema.String),
   }),
   wikiText: Schema.NullOr(Schema.String),
-  /** The element that carries the jump button's held count: a Groundwork badge. */
+  /** The element that carries the jump button's held count: its own Groundwork button beside the jump button. */
   badge: Schema.NullOr(Schema.String),
+  /** The same count where else it shows, when that's drawn: the phone bar's Needs-you button and the Needs-you heading. */
+  counts: Schema.Struct({
+    phone: Schema.NullOr(Schema.Number),
+    needs: Schema.NullOr(Schema.Number),
+  }),
+  /** What pressing the count did, when it was pressed: the sheet it opened, and whether it opened the menu. */
+  count: Schema.NullOr(
+    Schema.Struct({
+      sheet: Schema.NullOr(Schema.String),
+      menuOpened: Schema.Boolean,
+      name: Schema.String,
+    }),
+  ),
   /** Whether an Activity button of its own is anywhere: the header or the phone bar. Never. */
   activity: Schema.Struct({ button: Schema.Boolean }),
   hit: Schema.NullOr(Schema.String),
@@ -179,6 +216,7 @@ type DriveAct =
   | { readonly kind: "menu" }
   | { readonly kind: "query"; readonly text: string }
   | { readonly kind: "hit"; readonly value: string }
+  | { readonly kind: "count" }
   | { readonly kind: "drawer"; readonly side: "left" | "right" };
 
 const queries = [zebra, "kestrel", "nothing-matches-this"];
@@ -284,6 +322,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         },
         wikiText: text(wiki),
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
+        counts: {
+          phone: (() => {
+            const digits = /(\d+) need\s+you/.exec(
+              phoneBar?.querySelector("gw-button[data-phone=needs]")
+                ?.textContent ?? "",
+            );
+
+            return digits === null ? null : Number(digits[1]);
+          })(),
+          needs: (() => {
+            const heading = app
+              ?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector("[data-count]")?.textContent;
+
+            return heading == null ? null : Number(heading);
+          })(),
+        },
+        count: (() => {
+          const pressed = document.documentElement.dataset["tearCount"];
+
+          return pressed === undefined ? null : JSON.parse(pressed);
+        })(),
         activity: {
           button:
             header?.querySelector("gw-button[data-sheet=activity]") != null ||
@@ -391,6 +451,41 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ?.dispatchEvent(new CustomEvent("pick", { detail: { value } }));
         }, action.value);
 
+      case "count":
+        return page.evaluate(async () => {
+          const app = document.querySelector("upkeep-app");
+
+          const search = app?.shadowRoot
+            ?.querySelector("upkeep-header")
+            ?.shadowRoot?.querySelector("upkeep-search")?.shadowRoot;
+
+          const button = search?.querySelector("[data-held-count]");
+          const menu = search?.querySelector("gw-command-menu");
+
+          if (
+            !(button instanceof HTMLElement) ||
+            !(app instanceof HTMLElement) ||
+            button.hidden
+          )
+            return;
+
+          const was = menu?.hasAttribute("open") === true;
+          const name = button.getAttribute("label") ?? "";
+
+          button.click();
+
+          // Lit renders in a microtask; tear holds frames and timers while this runs
+          await Promise.resolve(
+            "updateComplete" in app ? app.updateComplete : 0,
+          );
+
+          document.documentElement.dataset["tearCount"] = JSON.stringify({
+            sheet: new URL(location.href).searchParams.get("sheet"),
+            menuOpened: !was && menu?.hasAttribute("open") === true,
+            name,
+          });
+        });
+
       case "drawer":
         return page.evaluate(async (side) => {
           const app = document.querySelector("upkeep-app");
@@ -475,6 +570,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
       ),
       step(drive<DriveAct, Act>({ kind: "menu" })),
+      step(drive<DriveAct, Act>({ kind: "count" })),
       ...queries.map((text) =>
         step(drive<DriveAct, Act>({ kind: "query", text })),
       ),
@@ -613,15 +709,42 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (snap.inputs > 0) return;
 
-    expect(snap.heldCount, "the-header-counts-the-servers-open-items").toEqual(
-      server.open,
-    );
+    expect(
+      snap.heldCount,
+      "the-header-counts-the-servers-open-items-and-unread-handovers",
+    ).toEqual(server.open + server.handovers);
 
     if (snap.heldCount !== null)
       expect(
         view.badge,
         "the-jump-buttons-count-is-a-groundwork-badge",
-      ).toEqual("gw-badge");
+      ).toEqual("gw-button");
+
+    // The count is its own press target: it opens Decisions, never the menu
+    if (view.counts.phone !== null && snap.heldCount !== null)
+      expect(view.counts.phone, "the-phone-bar-shows-the-same-count").toEqual(
+        snap.heldCount,
+      );
+
+    if (view.counts.needs !== null && snap.heldCount !== null)
+      expect(
+        view.counts.needs,
+        "the-needs-heading-shows-the-same-count",
+      ).toEqual(snap.heldCount);
+
+    if (view.count !== null) {
+      expect(view.count.sheet, "pressing-the-count-opens-decisions").toEqual(
+        "decisions",
+      );
+      expect(
+        view.count.menuOpened,
+        "pressing-the-count-leaves-the-menu-shut",
+      ).toEqual(false);
+      expect(
+        /^\d+ need you, open Decisions$/.test(view.count.name),
+        "the-count-is-named-by-what-it-counts-and-does",
+      ).toEqual(true);
+    }
 
     if (view.decisions.split === "all")
       expect(

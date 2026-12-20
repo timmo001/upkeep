@@ -27,7 +27,7 @@ import { phSidebar, phSignOut } from "../icons.ts";
 import logo from "../../favicon.svg";
 import "../search/index.ts";
 import { columnKeys, openContext } from "./contexts.ts";
-import { heldContext } from "./held.ts";
+import { handoverContext, heldContext, needCount } from "./held.ts";
 import { tokenKey } from "./remote.ts";
 import { bindTheme } from "./theme.ts";
 
@@ -130,6 +130,11 @@ export class Header extends LitElement {
     subscribe: true,
   });
 
+  private readonly handovers = new ContextConsumer(this, {
+    context: handoverContext,
+    subscribe: true,
+  });
+
   private bound = false;
   private signOutPopover: GwPopover | undefined;
 
@@ -208,7 +213,7 @@ export class Header extends LitElement {
         </div>
         <upkeep-search
           slot="actions"
-          .held=${held?.items.length ?? 0}
+          .held=${needCount(held?.items ?? [], this.handovers.value ?? 0)}
         ></upkeep-search>
         <gw-theme-picker
           slot="actions"
