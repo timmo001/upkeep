@@ -642,12 +642,20 @@ const holding = (folder: string, needle: string): ReadonlyArray<string> =>
     },
   );
 
-const packsIn = (app: App) => {
+const packFiles = (app: App) => {
   try {
     return readdirSync(`${app.folder}/state/moves`).length;
   } catch {
     return 0;
   }
+};
+
+/** The packs the server still keeps, given a moment for the one a finished move held to go. */
+const packsIn = async (app: App) => {
+  for (let tries = 0; tries < 40 && packFiles(app) > 0; tries++)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+  return packFiles(app);
 };
 
 const secret = "TOKEN=hunter2-never-leaves-worker-a";
@@ -675,7 +683,7 @@ const big = async (app: App): Promise<Reply> => {
     secretOnTarget: size(`${worktree}/.env`) >= 0,
     exampleOnTarget: size(`${worktree}/.env.example`) >= 0,
     leaked: holding(`${app.folder}/state`, secret),
-    packsLeft: packsIn(app),
+    packsLeft: await packsIn(app),
   };
 };
 
