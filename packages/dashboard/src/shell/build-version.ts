@@ -6,6 +6,7 @@
  * a version. Free of the page, so the service worker can use it too.
  */
 import { clientVersionHeader } from "@upkeep/api/protocol";
+import { sameBuild } from "@upkeep/api/swap";
 
 export const buildVersion = (() => {
   try {
@@ -24,6 +25,6 @@ export const versionQuery =
     ? ""
     : `?${new URLSearchParams(versionHeaders).toString()}`;
 
-/** Whether the page is on another build than the server, neither being `dev`. */
-export const isBehind = (running: string, own: string = buildVersion) =>
-  own !== "dev" && running !== "dev" && own !== running;
+/** Whether the page was built from another commit than the server running `running`, neither being `dev`: a swapped build and the package of its commit are one. */
+export const isOtherBuild = (running: string, own: string = buildVersion) =>
+  own !== "dev" && running !== "dev" && !sameBuild(own, running);

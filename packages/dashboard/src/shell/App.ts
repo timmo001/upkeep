@@ -58,6 +58,8 @@ import {
   type Target,
 } from "./contexts.ts";
 import "./header.ts";
+import "./reload.ts";
+import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import {
@@ -70,6 +72,7 @@ import {
   type SheetId,
 } from "./registry.ts";
 import { type Remote, remote, storedToken, tokenKey } from "./remote.ts";
+import { syncWorkerSession } from "./worker-session.ts";
 
 const element = (area: Area) =>
   staticHtml`<${unsafeStatic(area.tag)}></${unsafeStatic(area.tag)}>`;
@@ -172,7 +175,7 @@ export class App extends LitElement {
   static override readonly styles = css`
     :host {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr) auto;
       height: 100dvh;
       overflow: hidden;
     }
@@ -331,6 +334,7 @@ export class App extends LitElement {
 
   /** The runtime every area calls the server through, while the page is on screen. */
   private remote: Remote | undefined;
+  private readonly server: string;
   private readonly connectTo: () => Remote | undefined;
   private readonly remoteProvider: ContextProvider<typeof remoteContext>;
   private readonly heldProvider: ContextProvider<typeof heldContext>;
@@ -382,6 +386,7 @@ export class App extends LitElement {
     const server = serverUrl(location);
     const token = storedToken(localStorage.getItem(tokenKey));
 
+    this.server = server;
     this.connectTo = () =>
       token === undefined
         ? undefined
@@ -432,6 +437,16 @@ export class App extends LitElement {
     this.provideOpen();
   };
 
+  /** Another tab changed the stored token, or cleared storage: the worker's copy follows it. */
+  private readonly onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== tokenKey) return;
+
+    void syncWorkerSession(
+      this.server,
+      storedToken(localStorage.getItem(tokenKey)),
+    );
+  };
+
   override connectedCallback() {
     super.connectedCallback();
 
@@ -440,6 +455,7 @@ export class App extends LitElement {
 
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("popstate", this.onPop);
+    window.addEventListener("storage", this.onStorage);
 
     // Put back on the page after being taken off it
     if (this.body.value !== undefined) this.size.observe(this.body.value);
@@ -475,6 +491,7 @@ export class App extends LitElement {
 
     document.removeEventListener("keydown", this.onKey);
     window.removeEventListener("popstate", this.onPop);
+    window.removeEventListener("storage", this.onStorage);
     this.size.disconnect();
     clearTimeout(this.leaving);
     clearTimeout(this.settling);
@@ -853,6 +870,7 @@ export class App extends LitElement {
 
   private readonly body = createRef<HTMLDivElement>();
 
+  private readonly reload = createRef<Reload>();
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
       if (element instanceof GwSheet) this.sheets.set(name, element);
@@ -875,6 +893,9 @@ export class App extends LitElement {
 
       if (open && !found.open) {
         found.show();
+
+        // The Reload prompt, if it's showing, stays over the sheet that just opened
+        this.reload.value?.raise();
 
         const side = sides.find((each) => each === name);
 
@@ -1045,6 +1066,7 @@ export class App extends LitElement {
             : nothing
         }
       </div>
+      <upkeep-reload ${ref(this.reload)}></upkeep-reload>
       ${sides.map((side) =>
         this.drawers.includes(side)
           ? html`<gw-sheet

@@ -4,7 +4,9 @@
  * the built dashboard, over a store holding a wiki page, a piece of work, a
  * session and a log row that the menu should find, and some held items for
  * the Decisions count. Its actions load each shortcut the page's manifest
- * lists, open the menu on Ctrl+K, type a query, pick an option, tap a
+ * lists, open the menu on Ctrl+K, tell the page the server runs another build
+ * (its Reload prompt must then stay pressable over any open sheet and clear of
+ * the header), type a query, pick an option, tap a
  * column's button, resize, and (on the server) hold and answer items. It
  * checks that every shortcut opens its sheet over a chat that stays mounted,
  * that the manifest lists exactly the four shortcuts, that `/jobs` and
@@ -214,10 +216,20 @@ const ViewSchema = Schema.Struct({
       ),
     }),
   ),
+  /** The Reload prompt once the page has been told the server runs another build; null before. */
+  reload: Schema.NullOr(
+    Schema.Struct({
+      pressable: Schema.Boolean,
+      belowHeader: Schema.Boolean,
+      inLowerHalf: Schema.Boolean,
+      inWindow: Schema.Boolean,
+    }),
+  ),
 });
 
 type DriveAct =
   | { readonly kind: "probe" }
+  | { readonly kind: "reload" }
   | { readonly kind: "goto"; readonly shortcut: string }
   | { readonly kind: "menu" }
   | { readonly kind: "query"; readonly text: string }
@@ -287,6 +299,37 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const tap = document.documentElement.dataset["tearDrawer"];
       const host = app?.host;
+
+      // The Reload prompt, once the version watch has told the page: is its button what a press at its middle reaches, and does it keep to the bottom, clear of the header and of a sheet's own heading at the top
+      const prompt = app?.querySelector("upkeep-reload")?.shadowRoot;
+      const reloadButton = prompt?.querySelector("[data-reload]");
+
+      const reloadBox = reloadButton?.getBoundingClientRect();
+
+      const headerBox = app
+        ?.querySelector("upkeep-header")
+        ?.getBoundingClientRect();
+
+      const reloadHit =
+        reloadBox === undefined
+          ? null
+          : prompt?.elementFromPoint(
+              reloadBox.x + reloadBox.width / 2,
+              reloadBox.y + reloadBox.height / 2,
+            );
+
+      const reload =
+        reloadBox === undefined || headerBox === undefined
+          ? null
+          : {
+              pressable:
+                reloadHit != null &&
+                (reloadHit === reloadButton ||
+                  reloadHit.closest("gw-button") === reloadButton),
+              belowHeader: reloadBox.top >= headerBox.bottom,
+              inLowerHalf: reloadBox.top >= innerHeight / 2,
+              inWindow: reloadBox.bottom <= innerHeight,
+            };
 
       const listed = (name: string) =>
         host instanceof HTMLElement
@@ -372,6 +415,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         collapsed: listed("collapsed"),
         expanded: { left: expanded("left"), right: expanded("right") },
         tap: tap === undefined ? null : JSON.parse(tap),
+        reload,
       };
     }),
   drive: async (page, action) => {
@@ -404,6 +448,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 }),
               );
             });
+        });
+
+      // What the version watch sends when the server runs another build than the page
+      case "reload":
+        return page.evaluate(() => {
+          window.dispatchEvent(
+            new CustomEvent("upkeep-version-changed", {
+              detail: "0.0.0.r1.g0000000",
+            }),
+          );
         });
 
       case "goto": {
@@ -579,6 +633,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
       ),
       step(drive<DriveAct, Act>({ kind: "menu" })),
+      step(drive<DriveAct, Act>({ kind: "reload" })),
       step(drive<DriveAct, Act>({ kind: "count" })),
       ...queries.map((text) =>
         step(drive<DriveAct, Act>({ kind: "query", text })),
@@ -664,6 +719,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.hit === "coordinator")
       expect(view.sheet, "a-coordinator-option-leaves-the-sheet").toEqual(null);
+
+    // Once told, the Reload prompt is pressable over whatever is open, even a sheet, and never covers the header or a sheet's heading at the top
+    if (view.reload !== null) {
+      expect(
+        view.reload.pressable,
+        "the-reload-prompt-is-pressable-over-any-open-sheet",
+      ).toEqual(true);
+      expect(
+        view.reload.belowHeader && view.reload.inLowerHalf,
+        "the-reload-prompt-keeps-clear-of-the-header-and-a-sheets-heading",
+      ).toEqual(true);
+      expect(
+        view.reload.inWindow,
+        "the-reload-prompt-is-within-the-window",
+      ).toEqual(true);
+    }
 
     // A docked column's button shows it open until it's collapsed; a column that is a drawer shows while it's the one open and no sheet covers it
     const showing = (side: "left" | "right") =>

@@ -32,13 +32,13 @@ import * as Runs from "@upkeep/api/runs/Rpc";
 import * as Sessions from "@upkeep/api/sessions/Rpc";
 import * as Wiki from "@upkeep/api/wiki/Rpc";
 import * as Work from "@upkeep/api/work/Rpc";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime, Schedule } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { versionQuery } from "./build-version.ts";
 import type { Transport } from "./contexts.ts";
 import { overHttp } from "./http.ts";
-import { checkVersion, watchLayer } from "./version.ts";
+import { versionWatch, type VersionWatch } from "./version.ts";
 import { keepWorkerSession } from "./worker-session.ts";
 
 /** Where the page keeps its token once it's paired. */
@@ -100,7 +100,7 @@ export const offeredProtocols = (token: string) =>
  * The global WebSocket, which asks the server what version it runs when the
  * socket fails: a refused upgrade (a 426) tells the page nothing more.
  */
-const checkingConstructor = (server: string) =>
+const checkingConstructor = (watch: VersionWatch) =>
   Layer.effect(Socket.WebSocketConstructor)(
     Effect.gen(function* () {
       const open = yield* Socket.WebSocketConstructor;
@@ -110,7 +110,7 @@ const checkingConstructor = (server: string) =>
 
         socket.addEventListener(
           "error",
-          () => void Effect.runPromise(checkVersion(server)),
+          () => void Effect.runPromise(watch.check),
         );
 
         return socket;
@@ -118,14 +118,29 @@ const checkingConstructor = (server: string) =>
     }),
   ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
 
-const overSocket = (server: string, token: string) =>
-  RpcClient.layerProtocolSocket().pipe(
+/**
+ * How the socket reconnects: RPC's own default, backing off to every 5
+ * seconds, until the page has been told the server runs another build. A
+ * socket the server refuses with a 426 would be refused again every time, so
+ * it waits there until the page is reloaded.
+ */
+export const reconnecting = (watch: Pick<VersionWatch, "changed">) =>
+  Schedule.min([Schedule.exponential(500, 1.5), Schedule.spaced(5000)]).pipe(
+    Schedule.addDelay(() =>
+      Effect.suspend(() =>
+        watch.changed() ? Effect.never : Effect.succeed(0),
+      ),
+    ),
+  );
+
+const overSocket = (server: string, token: string, watch: VersionWatch) =>
+  RpcClient.layerProtocolSocket({ retryPolicy: reconnecting(watch) }).pipe(
     Layer.provide(
       Socket.layerWebSocket(socketUrl(server), {
         protocols: offeredProtocols(token),
       }),
     ),
-    Layer.provide(checkingConstructor(server)),
+    Layer.provide(checkingConstructor(watch)),
     Layer.provide(RpcSerialization.layerJson),
   );
 
@@ -138,16 +153,18 @@ export const remote = (
   // The worker answers a notification's button with what the page last connected with
   void keepWorkerSession(server, token);
 
+  const watch = versionWatch(server);
+
   return ManagedRuntime.make(
     Layer.mergeAll(
       services.pipe(
         Layer.provide(
           transport === "http"
             ? overHttp(server, token)
-            : overSocket(server, token),
+            : overSocket(server, token, watch),
         ),
       ),
-      watchLayer(server),
+      watch.layer,
     ),
   );
 };
