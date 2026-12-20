@@ -98,6 +98,15 @@ const ChatView = Schema.Struct({
   sent: Schema.Boolean,
   /** Whether the composer has the page's focus. */
   focused: Schema.Boolean,
+  /** The composer card: the box's height and line height, the toolbar's chip text and whether it has Send. */
+  card: Schema.Struct({
+    box: Schema.Number,
+    line: Schema.Number,
+    toolbar: Schema.Boolean,
+    to: Schema.String,
+    state: Schema.String,
+    send: Schema.Boolean,
+  }),
   /** The kind of the last action the page was given. */
   last: Schema.String,
   scrollTop: Schema.Number,
@@ -472,6 +481,17 @@ const extra = (page: Page) =>
         typed: typed === "?" ? null : typed,
         sent: typed === "?",
         focused: composer != null && composerRoot?.activeElement === composer,
+        card: {
+          box: composer instanceof HTMLElement ? composer.offsetHeight : 0,
+          line:
+            composer instanceof HTMLElement
+              ? Number.parseFloat(getComputedStyle(composer).lineHeight)
+              : 0,
+          toolbar: composerRoot?.querySelector(".toolbar") != null,
+          to: text(composerRoot?.querySelector("[data-to] .name")),
+          state: text(composerRoot?.querySelector("[data-to] [data-label]")),
+          send: composerRoot?.querySelector("gw-button[data-send]") != null,
+        },
         last: document.documentElement.dataset["tearLast"] ?? "",
         scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,
         scrollHeight:

@@ -454,6 +454,27 @@ export default areaTest<Server>({
       owned?.session === null,
     );
 
+    // The composer is a card, never a bar: a box of two lines at least, a toolbar under it naming who it goes to, and Send
+    expect(
+      chat.card.toolbar && chat.card.send,
+      "the-composer-has-a-toolbar",
+    ).toEqual(true);
+
+    expect(
+      chat.card.box >= chat.card.line * 2,
+      "the-box-is-two-lines-at-least",
+    ).toEqual(true);
+
+    expect(chat.card.to, "the-toolbar-names-who-it-goes-to").toEqual(
+      mine?.name ?? "",
+    );
+
+    // Where there's no session to ask, the chip says so
+    if (owned?.session === null)
+      expect(chat.card.state, "the-chip-says-it-isnt-running").toEqual(
+        "Not running",
+      );
+
     if (chat.typed !== null && chat.draft !== null)
       expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
 

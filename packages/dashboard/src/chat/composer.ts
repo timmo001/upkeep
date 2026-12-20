@@ -8,20 +8,26 @@
  * through what was sent, and Escape clears the box and a second one leaves
  * it. Escape clears through the editing commands, so Ctrl+Z restores the
  * text, and sets it aside in that history, so ArrowUp brings it back where
- * a browser's undo doesn't reach. An empty box is one line tall with Send
- * beside it, and grows from there. The draft and the history are kept per
+ * a browser's undo doesn't reach. The draft and the history are kept per
  * coordinator in the browser, so they outlast a reload and a switch of chat.
+ *
+ * It is always a card, as in T3 Code and OpenCode: a note when Send starts a
+ * session, a box at least two lines tall that grows to a cap, and a toolbar
+ * under it. The toolbar says who it goes to, with the session's state and
+ * clock and how many messages are queued behind each other, and has Send
+ * at its end, where Stop will take its place while a session runs. Nothing
+ * on the card appears or goes away with the state, so it never moves the
+ * transcript.
  *
  * It sends nothing itself: it tells the chat what he wrote
  * (`composer-send`), which queues it in the outbox and shows it as a
- * pending bubble, so the box is empty and focused again at once. A session
- * that is at work shows on the card (the working lane, with its clock), and
- * a coordinator with no session says what Send will do. The textarea is
- * the app's own: Groundwork's `gw-input` is a labelled, bordered field that
- * doesn't grow, so a composer card with one inside it would carry two
- * borders (see `groundwork-gaps.md`).
+ * pending bubble, so the box is empty and focused again at once. The
+ * textarea is the app's own: Groundwork's `gw-input` is a labelled, bordered
+ * field that doesn't grow, so a composer card with one inside it would carry
+ * two borders (see `groundwork-gaps.md`).
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
 import { Option, Schema } from "effect";
@@ -83,6 +89,8 @@ export class Composer extends LitElement {
     starts: { type: Boolean },
     blocked: {},
     lane: { attribute: false },
+    idle: { type: Boolean },
+    queued: { type: Number },
     since: { type: Number },
     until: {},
     announce: {},
@@ -104,9 +112,8 @@ export class Composer extends LitElement {
     form {
       position: relative;
       box-sizing: border-box;
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: end;
+      display: flex;
+      flex-direction: column;
       max-inline-size: 60rem;
       margin-inline: auto;
       border: var(--gw-border-width, 1px) solid
@@ -130,41 +137,23 @@ export class Composer extends LitElement {
       background: var(--gw-color-fill-neutral-disabled, transparent);
     }
 
-    .lane {
-      grid-column: 1 / -1;
+    /* What Send will do, or why it can't, set apart from the box so it isn't read as typed text */
+    .note {
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
+      align-items: flex-start;
       gap: var(--gw-space-2, 0.5rem);
       margin: 0;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
       color: var(--gw-color-text-secondary, GrayText);
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
-    .lane gw-spinner {
-      --gw-spinner-size: 1rem;
-      --gw-motion-delay: 0ms;
-    }
-
-    .lane .clock {
-      font-variant-numeric: tabular-nums;
-    }
-
-    .lane[data-blocked] {
+    .note[data-blocked] {
       color: var(--gw-color-text-primary, CanvasText);
     }
 
-    /* A note about what Send does, set apart from the box so it isn't read as typed text */
-    .lane[data-starts] {
-      flex-wrap: nowrap;
-      align-items: flex-start;
-      padding-block: var(--gw-space-2, 0.5rem);
-      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
-      color: var(--gw-color-text-secondary, GrayText);
-    }
-
-    .lane[data-starts] svg {
+    .note svg {
       flex: none;
       inline-size: 1.125rem;
       block-size: 1.125rem;
@@ -177,7 +166,8 @@ export class Composer extends LitElement {
       display: block;
       box-sizing: border-box;
       inline-size: 100%;
-      min-block-size: 2.75rem;
+      /* Two lines, always */
+      min-block-size: calc(3em + 1.25rem);
       max-block-size: min(14rem, 40dvh);
       padding: 0.625rem var(--gw-space-3, 0.75rem);
       border: 0;
@@ -200,11 +190,55 @@ export class Composer extends LitElement {
       color: var(--gw-color-text-disabled, GrayText);
     }
 
-    /* Send sits beside the box, at its bottom as the box grows, so an empty box is one line tall */
-    .bar {
+    .toolbar {
       display: flex;
       align-items: center;
-      padding: 0.25rem var(--gw-space-2, 0.5rem) 0.25rem 0;
+      gap: var(--gw-space-2, 0.5rem);
+      padding: 0 var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem)
+        var(--gw-space-3, 0.75rem);
+    }
+
+    .who {
+      display: flex;
+      flex: 1;
+      min-inline-size: 0;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      overflow: hidden;
+    }
+
+    .who gw-chip {
+      min-inline-size: 0;
+      max-inline-size: 100%;
+    }
+
+    .who gw-chip::part(chip) {
+      min-inline-size: 0;
+    }
+
+    .who gw-chip gw-spinner {
+      --gw-spinner-size: 0.875rem;
+      --gw-motion-delay: 0ms;
+    }
+
+    .who .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .who .state {
+      flex: none;
+      font-weight: var(--gw-font-weight-normal, 400);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Stop will take Send's place here while a session runs */
+    .act {
+      flex: none;
+      display: flex;
+      align-items: center;
     }
 
     /* Disabled, Send stays an outline of its own at the disabled text's contrast, rather than grey on grey */
@@ -228,18 +262,18 @@ export class Composer extends LitElement {
         padding-block-start: var(--gw-space-1, 0.25rem);
       }
 
-      .lane {
-        padding-block-start: var(--gw-space-1, 0.25rem);
-      }
-
-      .lane[data-starts] {
-        padding-block-end: var(--gw-space-1, 0.25rem);
+      .note {
+        padding-block: var(--gw-space-1, 0.25rem);
       }
 
       textarea {
-        min-block-size: 2.5rem;
         max-block-size: 6rem;
-        padding-block: var(--gw-space-2, 0.5rem);
+        padding-block: var(--gw-space-1, 0.25rem);
+        min-block-size: calc(3em + 0.5rem);
+      }
+
+      .toolbar {
+        padding-block-end: var(--gw-space-1, 0.25rem);
       }
     }
   `;
@@ -254,6 +288,10 @@ export class Composer extends LitElement {
   declare blocked: string | undefined;
   /** The session is busy: what it's doing, with a clock when it runs. */
   declare lane: Lane | undefined;
+  /** The session is at rest, with nothing to do until written to. */
+  declare idle: boolean;
+  /** How many messages are waiting behind another to be sent. */
+  declare queued: number;
   /** When the session's busy stretch began, in epoch milliseconds. */
   declare since: number | undefined;
   /** Why it's waiting, when it is. */
@@ -267,10 +305,10 @@ export class Composer extends LitElement {
   private recall: Recall = idle;
   private unsubscribe: (() => void) | undefined;
   private ticking: number | undefined;
-  private laneShown = false;
+  private noteShown = false;
 
   private readonly box = createRef<HTMLTextAreaElement>();
-  private readonly laneRef = createRef<HTMLElement>();
+  private readonly noteRef = createRef<HTMLElement>();
 
   constructor() {
     super();
@@ -279,6 +317,8 @@ export class Composer extends LitElement {
     this.starts = false;
     this.blocked = undefined;
     this.lane = undefined;
+    this.idle = false;
+    this.queued = 0;
     this.since = undefined;
     this.until = undefined;
     this.announce = "";
@@ -509,13 +549,13 @@ export class Composer extends LitElement {
       box.style.blockSize = `${box.scrollHeight}px`;
     }
 
-    const lane = this.laneRef.value;
+    const note = this.noteRef.value;
 
-    if (lane !== undefined && !this.laneShown) {
-      fadeIn(lane, { duration: motionDuration(lane, "--gw-motion-fast", 150) });
+    if (note !== undefined && !this.noteShown) {
+      fadeIn(note, { duration: motionDuration(note, "--gw-motion-fast", 150) });
     }
 
-    this.laneShown = lane !== undefined;
+    this.noteShown = note !== undefined;
 
     const running = this.lane?.clock === true && this.since !== undefined;
 
@@ -528,54 +568,62 @@ export class Composer extends LitElement {
     }
   }
 
-  private laneView() {
+  private noteView() {
     if (this.blocked !== undefined)
-      return html`<p class="lane" data-blocked ${ref(this.laneRef)}>
+      return html`<p class="note" data-blocked ${ref(this.noteRef)}>
         ${this.blocked}
       </p>`;
 
-    if (this.starts)
-      return html`<p
-        class="lane"
-        data-starts
-        data-no-session
-        ${ref(this.laneRef)}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d=${phInfo}></path>
-        </svg>
-        <span
-          >${this.name} isn't running right now. Send starts a new session with
-          your message.</span
-        >
-      </p>`;
+    if (!this.starts) return nothing;
 
+    return html`<p class="note" data-no-session ${ref(this.noteRef)}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d=${phInfo}></path>
+      </svg>
+      <span
+        >${this.name} isn't running right now. Send starts a new session with
+        your message.</span
+      >
+    </p>`;
+  }
+
+  /** What the session is doing, in the chip beside who it goes to. */
+  private stateView() {
     const lane = this.lane;
 
-    if (lane === undefined) return nothing;
+    if (this.blocked !== undefined) return nothing;
 
-    return html`<p class="lane" data-lane role="status" ${ref(this.laneRef)}>
-      <gw-spinner label=${lane.label}></gw-spinner>
-      <span>${lane.label}</span>
-      ${
+    if (lane !== undefined) {
+      const elapsed =
         lane.clock && this.since !== undefined
-          ? html`<span class="clock" data-clock
-              >${clock(Date.now() - this.since)}</span
-            >`
-          : nothing
-      }
-      ${
-        this.until === undefined || this.until === ""
-          ? nothing
-          : html`<span>${this.until}</span>`
-      }
-    </p>`;
+          ? clock(Date.now() - this.since)
+          : undefined;
+
+      return html`<span class="state" data-lane role="status"
+        ><span data-label>${lane.label}</span>${
+          elapsed === undefined
+            ? nothing
+            : html` <span data-clock aria-hidden="true">${elapsed}</span>`
+        }</span
+      >`;
+    }
+
+    if (this.starts || this.idle)
+      return html`<span class="state" data-lane role="status"
+        ><span data-label>${this.starts ? "Not running" : "Idle"}</span></span
+      >`;
+
+    return nothing;
   }
 
   override render() {
     const empty = this.text.trim() === "";
     const touch = touchFirst();
     const who = this.name === "" ? "the coordinator" : this.name;
+    const lane = this.lane;
+
+    const why =
+      this.until === undefined || this.until === "" ? undefined : this.until;
 
     const shortcut = touch
       ? "Ctrl+Enter to send · Enter for a new line"
@@ -590,10 +638,10 @@ export class Composer extends LitElement {
       ?data-blocked=${this.blocked !== undefined}
       @submit=${this.onSubmit}
     >
-      ${this.laneView()}
+      ${this.noteView()}
       <textarea
         data-composer
-        rows="1"
+        rows="2"
         enterkeyhint=${touch ? "enter" : "send"}
         aria-label=${`Message ${who}`}
         aria-describedby="how"
@@ -604,19 +652,39 @@ export class Composer extends LitElement {
         @keydown=${this.onKey}
         ${ref(this.box)}
       ></textarea>
-      <div class="bar">
-        <gw-button
-          type="submit"
-          data-send
-          size="small"
-          appearance=${empty || this.blocked !== undefined ? "outlined" : "accent"}
-          icon=${phArrowUp}
-          labels="hide"
-          label=${title}
-          title=${`${title} (${shortcut})`}
-          ?disabled=${empty || this.blocked !== undefined}
-          >${this.starts ? "Start" : "Send"}</gw-button
-        >
+      <div class="toolbar">
+        <div class="who">
+          <gw-chip
+            size="small"
+            tone=${lane?.clock === true ? "success" : lane === undefined ? "neutral" : "warning"}
+            title=${why === undefined ? nothing : `${lane?.label ?? ""}: ${why}`}
+            data-to
+          >
+            ${lane?.clock === true ? html`<gw-spinner label=${lane.label}></gw-spinner>` : nothing}
+            <span class="name">${who}</span>${this.stateView()}
+          </gw-chip>
+          ${
+            this.queued > 0
+              ? html`<gw-chip size="small" data-queued
+                  >${this.queued} queued</gw-chip
+                >`
+              : nothing
+          }
+        </div>
+        <div class="act">
+          <gw-button
+            type="submit"
+            data-send
+            size="small"
+            appearance="accent"
+            icon=${phArrowUp}
+            labels="hide"
+            label=${title}
+            title=${`${title} (${shortcut})`}
+            ?disabled=${empty || this.blocked !== undefined}
+            >${this.starts ? "Start" : "Send"}</gw-button
+          >
+        </div>
       </div>
       <span class="sr" id="how"
         >${shortcut}. Up and Down arrows at the start and end of the box recall

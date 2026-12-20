@@ -1829,6 +1829,12 @@ export class Chat extends LitElement {
           : undefined
       }
       .lane=${lane}
+      .idle=${own && session?.state === "idle"}
+      .queued=${
+        pendingOf(this.outbox, coordinator.id).filter(
+          (each) => each.status === "queued",
+        ).length
+      }
       .since=${busy}
       .until=${lane === undefined ? undefined : session?.until}
       .announce=${this.announce}
