@@ -363,23 +363,16 @@ export class AutomationsSheet extends LitElement {
         min-width: 0;
       }
 
-      .bar .rule {
-        align-self: stretch;
-        inline-size: var(--gw-border-width);
-        margin-inline: var(--gw-space-1);
-        background: var(--gw-color-border-quiet);
+      /* The state chips and the trigger kinds are two sets: the gap between them is wider than inside one, and a set wraps whole instead of clipping */
+      .bar .chips {
+        gap: var(--gw-space-2) var(--gw-space-4);
       }
 
-      @container (max-width: 26rem) {
-        .bar .chips {
-          flex-wrap: nowrap;
-          overflow-x: auto;
-          scrollbar-width: none;
-        }
-
-        .bar .chips > * {
-          flex: none;
-        }
+      .bar .chipset {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
       }
 
       .groups {
@@ -389,32 +382,47 @@ export class AutomationsSheet extends LitElement {
         overscroll-behavior: contain;
       }
 
+      /* The group heading and the machine names under it share one opaque surface, so rows scrolling beneath never show through */
+      .group {
+        --heading-size: var(--gw-target-min, 2.25rem);
+        --sheet-surface: var(
+          --gw-sheet-background,
+          var(--gw-color-surface-overlay)
+        );
+      }
+
       .group > .heading {
         position: sticky;
         inset-block-start: 0;
-        z-index: 1;
+        z-index: 2;
         display: flex;
         gap: var(--gw-space-2);
         align-items: center;
         box-sizing: border-box;
         width: 100%;
-        min-height: var(--gw-target-min, 2.25rem);
+        min-height: var(--heading-size);
         padding: var(--gw-space-1) var(--gw-space-2);
         font: inherit;
         font-weight: var(--gw-font-weight-strong);
         color: var(--gw-color-text-secondary);
         text-align: start;
         cursor: pointer;
-        background: var(--gw-color-surface-overlay);
+        background: var(--sheet-surface);
         border: 0;
         border-block-end: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
         --gw-icon-size: 1.25em;
       }
 
+      /* The hover tint is translucent, so it goes over the opaque surface rather than replacing it */
       .group > .heading:hover {
         color: var(--gw-color-text-primary);
-        background: var(--gw-color-fill-neutral-hovered);
+        background:
+          linear-gradient(
+            var(--gw-color-fill-neutral-hovered),
+            var(--gw-color-fill-neutral-hovered)
+          ),
+          var(--sheet-surface);
       }
 
       .group > .heading:focus-visible {
@@ -548,15 +556,26 @@ export class AutomationsSheet extends LitElement {
       }
 
       .grid {
-        display: grid;
-        grid-template-columns: minmax(5.5rem, 1fr) repeat(
-            var(--machines),
-            minmax(3.5rem, 1fr)
-          );
         padding-inline: var(--gw-space-2);
+        --machine-columns: minmax(5.5rem, 1fr)
+          repeat(var(--machines), minmax(3.5rem, 1fr));
       }
 
-      .grid > * {
+      .head,
+      .cells {
+        display: grid;
+        grid-template-columns: var(--machine-columns);
+      }
+
+      /* The machine names stay under the group heading while its stages scroll past */
+      .head {
+        position: sticky;
+        inset-block-start: var(--heading-size);
+        z-index: 1;
+        background: var(--sheet-surface);
+      }
+
+      .grid :is(.head, .cells) > * {
         display: flex;
         gap: var(--gw-space-1);
         align-items: center;
@@ -567,14 +586,14 @@ export class AutomationsSheet extends LitElement {
           var(--gw-color-border-quiet);
       }
 
-      .grid > .stage {
+      .grid .stage {
         justify-content: start;
         font-size: var(--gw-font-size-s);
         color: var(--gw-color-text-strong);
         overflow-wrap: anywhere;
       }
 
-      .grid > .machine {
+      .grid .machine {
         font-size: var(--gw-font-size-xs);
         font-weight: var(--gw-font-weight-strong);
         color: var(--gw-color-text-secondary);
@@ -592,15 +611,15 @@ export class AutomationsSheet extends LitElement {
           var(--gw-color-border-quiet);
       }
 
-      .grid > .cell:hover {
+      .cells > .cell:hover {
         background: var(--gw-color-fill-neutral-hovered);
       }
 
-      .grid > .cell[aria-current="true"] {
+      .cells > .cell[aria-current="true"] {
         background: var(--gw-color-fill-accent-quiet);
       }
 
-      .grid > .none {
+      .cells > .none {
         color: var(--gw-color-text-disabled);
       }
 
@@ -1966,23 +1985,27 @@ export class AutomationsSheet extends LitElement {
       data-grid
       style=${`--machines: ${grid.machines.length}`}
     >
-      <span></span>
-      ${grid.machines.map(
-        (machine) =>
-          html`<span class="machine" data-machine=${machine}
-            >${capital(machine)}</span
-          >`,
-      )}
-      ${grid.stages.map(
-        (stage) =>
-          html`<span class="stage" data-stage=${stage.stage}
-              >${stageWords(stage.stage)}</span
-            >${stage.cells.map((cell) =>
-              cell === undefined
-                ? html`<span class="none" aria-hidden="true">-</span>`
-                : this.cell(cell, now, cell.id === tabbable),
-            )}`,
-      )}
+      <div class="head">
+        <span></span>
+        ${grid.machines.map(
+          (machine) =>
+            html`<span class="machine" data-machine=${machine}
+              >${capital(machine)}</span
+            >`,
+        )}
+      </div>
+      <div class="cells">
+        ${grid.stages.map(
+          (stage) =>
+            html`<span class="stage" data-stage=${stage.stage}
+                >${stageWords(stage.stage)}</span
+              >${stage.cells.map((cell) =>
+                cell === undefined
+                  ? html`<span class="none" aria-hidden="true">-</span>`
+                  : this.cell(cell, now, cell.id === tabbable),
+              )}`,
+        )}
+      </div>
     </div>`;
   }
 
@@ -2062,36 +2085,39 @@ export class AutomationsSheet extends LitElement {
         >
       </div>
       <div class="row chips">
-        ${states.map(
-          (state) =>
-            html`<gw-button
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              toggle
-              data-filter-state=${state}
-              ?pressed=${filters.states.includes(state)}
-              @click=${() =>
-                this.filter({ states: this.toggled(filters.states, state) })}
-              >${stateLabel[state]}
-              ${counts.states[state] + (state === "parked" ? repoParks.length : 0)}</gw-button
-            >`,
-        )}
-        <span class="rule" aria-hidden="true"></span>
-        ${kinds.map(
-          (kind) =>
-            html`<gw-button
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              toggle
-              data-filter-kind=${kind}
-              ?pressed=${filters.kinds.includes(kind)}
-              @click=${() =>
-                this.filter({ kinds: this.toggled(filters.kinds, kind) })}
-              >${kindLabel[kind]} ${counts.kinds[kind]}</gw-button
-            >`,
-        )}
+        <div class="chipset" role="group" aria-label="State">
+          ${states.map(
+            (state) =>
+              html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                toggle
+                data-filter-state=${state}
+                ?pressed=${filters.states.includes(state)}
+                @click=${() =>
+                  this.filter({ states: this.toggled(filters.states, state) })}
+                >${stateLabel[state]}
+                ${counts.states[state] + (state === "parked" ? repoParks.length : 0)}</gw-button
+              >`,
+          )}
+        </div>
+        <div class="chipset" role="group" aria-label="Trigger">
+          ${kinds.map(
+            (kind) =>
+              html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                toggle
+                data-filter-kind=${kind}
+                ?pressed=${filters.kinds.includes(kind)}
+                @click=${() =>
+                  this.filter({ kinds: this.toggled(filters.kinds, kind) })}
+                >${kindLabel[kind]} ${counts.kinds[kind]}</gw-button
+              >`,
+          )}
+        </div>
       </div>
     </div>`;
   }
