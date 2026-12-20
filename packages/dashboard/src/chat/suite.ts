@@ -138,6 +138,8 @@ const ChatView = Schema.Struct({
   work: Schema.String,
   banner: Schema.NullOr(Schema.String),
   successor: Schema.NullOr(Schema.String),
+  /** How many buttons take him back to the coordinator: one at most, the sub-header's or the ended banner's. */
+  backs: Schema.Number,
   divider: Schema.NullOr(Schema.String),
   noSession: Schema.Boolean,
   note: Schema.NullOr(Schema.String),
@@ -1111,6 +1113,9 @@ const extra = (page: Page) =>
           chatRoot?.querySelector("[data-successor]"),
           "data-successor",
         ),
+        backs: [...(chatRoot?.querySelectorAll("gw-button") ?? [])].filter(
+          (button) => button.textContent.trim().startsWith("Back to"),
+        ).length,
         divider: attr(
           chatRoot?.querySelector("[data-divider]"),
           "data-divider",

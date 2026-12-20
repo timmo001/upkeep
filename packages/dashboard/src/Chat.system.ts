@@ -997,6 +997,16 @@ export default areaTest<Server>({
       );
     }
 
+    expect(
+      chat.backs <= 1,
+      "never-two-buttons-back-to-the-coordinator",
+    ).toEqual(true);
+
+    if (chat.banner === "ended")
+      expect(chat.backs, "an-ended-session-has-the-banners-back-only").toEqual(
+        chat.view === "worker" ? 1 : 0,
+      );
+
     if (chat.last === "held-link")
       expect(snap.sheet, "a-held-link-opens-decisions").toEqual("decisions");
 

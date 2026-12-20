@@ -2251,7 +2251,7 @@ export class Chat extends LitElement {
   }
 
   private header(coordinator: Coordinator | undefined) {
-    const { session, work } = this.view;
+    const { session, work, status } = this.view;
     const selected = this.selectedConsumer.value;
     const worker = selected?.session !== undefined;
 
@@ -2287,16 +2287,21 @@ export class Chat extends LitElement {
             ? nothing
             : html` · <span data-work>${work.title}</span>`
         }
-        · read only, write to ${coordinator.name} below ·
-        <gw-button
-          size="small"
-          appearance="plain"
-          variant="neutral"
-          icon=${phArrowLeft}
-          data-back
-          @click=${() => selected?.select(coordinator.id)}
-          >Back to ${coordinator.name}</gw-button
-        >
+        · read only, write to ${coordinator.name} below
+        ${
+          status === "ended" || status === "missing"
+            ? nothing
+            : html`·
+                <gw-button
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  icon=${phArrowLeft}
+                  data-back
+                  @click=${() => selected?.select(coordinator.id)}
+                  >Back to ${coordinator.name}</gw-button
+                >`
+        }
       </p>
     </header>`;
   }
