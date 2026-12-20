@@ -165,8 +165,11 @@ export class HeldCard extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    /* The padding sits in a transparent border: overflow clips at the padding edge, so padding would show the top of the line the clamp hides */
     code.clamp {
-      max-height: 3.75rem;
+      max-height: none;
+      padding-block: 0;
+      border-block: var(--gw-space-2, 0.5rem) solid transparent;
     }
 
     .answers {
