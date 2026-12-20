@@ -49,6 +49,7 @@ import {
   empty,
   type Memory,
   type Pending,
+  raisedAt,
   type Seen,
 } from "./watch.ts";
 
@@ -233,11 +234,17 @@ export const make = Effect.gen(function* () {
     const permissions = archived
       ? []
       : yield* gone(oc.permissions(session)).pipe(
-          Effect.map((all) =>
-            all.map((request): Pending => ({
-              id: request.id,
-              title: permissionTitle(request),
-            })),
+          Effect.zip(Clock.currentTimeMillis),
+          Effect.map(([all, now]) =>
+            all.map((request): Pending => {
+              const createdAt = raisedAt(request.id, now);
+
+              return {
+                id: request.id,
+                title: permissionTitle(request),
+                ...(createdAt !== undefined && { createdAt }),
+              };
+            }),
           ),
         );
 

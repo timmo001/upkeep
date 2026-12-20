@@ -4,7 +4,9 @@
  * stays so), a pending permission or question is `waiting`, active is
  * `running`, anything else `idle`. A change of state, of what it waits on,
  * or of title is observed once; a title OpenCode's titler changed is put
- * back once per rename; a permission pending for a minute is held once; and
+ * back once per rename; a permission pending for a minute, counted from when
+ * OpenCode raised it, is held once (so a restart of the relay doesn't start
+ * the minute again); and
  * one that is no longer pending, or whose session ended, is withdrawn once.
  * A session last seen running that isn't now, when OpenCode restarted since,
  * is to be nudged once.
@@ -17,7 +19,36 @@ export const holdAfter = 60_000;
 export interface Pending {
   readonly id: string;
   readonly title: string;
+  /** When OpenCode raised it, in ms, when that's known: a held minute counts from here, not from when the relay first looked. */
+  readonly createdAt?: number;
 }
+
+const idBits = 2n ** 48n;
+
+const thirtyDays = 30 * 24 * 3_600_000;
+
+/**
+ * When OpenCode raised a request, read off its id. OpenCode gives a request no
+ * time of its own, but its ids (`per_<12 hex>...`) are time-ordered: those 12
+ * hex digits are the low 48 bits of `ms * 4096 + counter`. The high bits come
+ * from `now`; nothing in the future, or more than 30 days old, or an id of
+ * another shape, is believed.
+ */
+export const raisedAt = (id: string, now: number): number | undefined => {
+  const hex = /^per_([0-9a-f]{12})/.exec(id)?.[1];
+
+  if (hex === undefined) return undefined;
+
+  const high = BigInt(now) * 4096n + 4095n;
+
+  let stamp = high - (high % idBits) + BigInt(`0x${hex}`);
+
+  if (stamp > high) stamp -= idBits;
+
+  const at = Number(stamp / 4096n);
+
+  return at > now || now - at > thirtyDays ? undefined : at;
+};
 
 /** What one session looks like in one snapshot. */
 export interface Seen {
@@ -110,7 +141,13 @@ export const decide = (
 
   if (!ended)
     for (const permission of seen.permissions)
-      pending.set(permission.id, memory.pending.get(permission.id) ?? now);
+      pending.set(
+        permission.id,
+        Math.min(
+          now,
+          permission.createdAt ?? memory.pending.get(permission.id) ?? now,
+        ),
+      );
 
   const hold = ended
     ? []

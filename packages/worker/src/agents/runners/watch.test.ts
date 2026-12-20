@@ -15,6 +15,7 @@ import {
   empty,
   holdAfter,
   type Memory,
+  raisedAt,
   type Seen,
 } from "./watch.ts";
 
@@ -206,6 +207,60 @@ propTest(
 
       if (found.withdraws !== -1) expect(found.withdraws).toBe(0);
     }
+  }),
+);
+
+const idAt = (ms: number, counter = 7) =>
+  `per_${((BigInt(ms) * 4096n + BigInt(counter)) % 2n ** 48n)
+    .toString(16)
+    .padStart(12, "0")}abcdef`;
+
+propTest(
+  "the time an id was made is read back from it, and no other shape of id is believed",
+  property(
+    gen.tuple(
+      gen.int({ min: 0, max: 29 * 24 * 3_600_000 }),
+      gen.int({ min: 0, max: 4095 }),
+    ),
+    ([age, counter]) => {
+      const now = Date.parse("2026-12-20T09:00:00.000Z");
+
+      expect(raisedAt(idAt(now - age, counter), now)).toBe(now - age);
+      expect(raisedAt(idAt(now + 60_000, counter), now)).toBeUndefined();
+      expect(raisedAt(idAt(now - 31 * 24 * 3_600_000), now)).toBeUndefined();
+      expect(raisedAt("perm-1", now)).toBeUndefined();
+    },
+  ),
+);
+
+propTest(
+  "a permission raised more than a minute ago is held on the first look, with nothing remembered",
+  property(gen.int({ min: 0, max: 600_000 }), (age) => {
+    const now = Date.parse("2026-12-20T09:00:00.000Z");
+    const id = idAt(now - age);
+
+    const seen: Seen = {
+      title: "A",
+      wanted: "A",
+      archived: false,
+      active: false,
+      permissions: [
+        { id, title: "run it", createdAt: raisedAt(id, now) ?? now },
+      ],
+      forms: [],
+    };
+
+    const decision = decide(empty, seen, now);
+
+    expect(decision.hold.map((each) => each.id)).toEqual(
+      age >= holdAfter ? [id] : [],
+    );
+
+    // A younger one is held when its minute is up, from when it was raised
+    expect(
+      decide(decision.memory, seen, now + Math.max(0, holdAfter - age)).hold
+        .length + decision.hold.length,
+    ).toBe(1);
   }),
 );
 
