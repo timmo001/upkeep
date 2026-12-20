@@ -148,6 +148,26 @@ export const allowPushes = Effect.gen(function* () {
   yield* fs.remove(`${remote}/hooks/pre-receive`, { force: true });
 });
 
+/** The checkout's pre-push hook refuses, like the vault's lint, every push whose pages hold `<bad>` (markdownlint's MD033). */
+export const lintPushes = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const { checkout } = yield* Repos;
+  const hook = `${checkout}/.git/hooks/pre-push`;
+
+  yield* fs.writeFileString(
+    hook,
+    [
+      "#!/bin/sh",
+      `if found=$(git grep -n '<bad>' HEAD -- '*.md'); then`,
+      `  echo "markdownlint: MD033/no-inline-html $found" >&2`,
+      "  exit 1",
+      "fi",
+      "",
+    ].join("\n"),
+  );
+  yield* fs.chmod(hook, 0o755);
+});
+
 /** Pushes a file to the remote from the second clone, as another author would. */
 export const pushElsewhere = (file: string, text: string) =>
   Effect.gen(function* () {

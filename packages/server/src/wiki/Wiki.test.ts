@@ -44,6 +44,7 @@ import {
   type Options,
   lastMessage,
   layer,
+  lintPushes,
   pushElsewhere,
   read,
   refusePushes,
@@ -549,6 +550,169 @@ test("a failed push leaves the proposals queued and the checkout clean, and the 
       expect(landed.proposals).toHaveLength(2);
       expect(yield* remoteHead).toBe(yield* checkoutHead);
       expect(yield* read("notes/fresh.md")).toBe("# Fresh\n");
+    }),
+  );
+});
+
+test("one landing takes each entry once: the later proposals wait and land on the page as the earlier left it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const before = yield* commitCount;
+      const kestrel = path("repos/timmo001/kestrel");
+      const interests = path("interests");
+
+      const make = Effect.fnUntraced(function* (
+        at: WikiPath,
+        text: string,
+        heading?: string,
+      ) {
+        const made = yield* wiki.propose(
+          proposal(
+            heading === undefined
+              ? { path: at, kind: "fix", text }
+              : { path: at, kind: "fix", text, heading },
+          ),
+        );
+
+        yield* TestClock.adjust("1 minute");
+
+        return made.id;
+      });
+
+      const first = yield* make(kestrel, "- first", "Standing notes");
+      const second = yield* make(kestrel, "- second", "### Standing notes");
+      const whole = yield* make(interests, "Things he follows, rewritten.");
+      const entry = yield* make(interests, "- an entry", "Extra");
+
+      const one = yield* wiki.land({});
+
+      expect(one.proposals.map((p) => p.id)).toEqual([first, whole]);
+      expect(yield* commitCount).toBe(before + 1);
+      expect((yield* wiki.proposals()).map((p) => p.id)).toEqual([
+        second,
+        entry,
+      ]);
+      expect(yield* read("repos/timmo001/kestrel.md")).toContain("- first");
+      expect(yield* read("repos/timmo001/kestrel.md")).not.toContain(
+        "- second",
+      );
+      expect(yield* read("interests.md")).not.toContain("### Extra");
+
+      const two = yield* wiki.land({});
+
+      expect(two.proposals.map((p) => p.id)).toEqual([second, entry]);
+      expect(yield* commitCount).toBe(before + 2);
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const kestrelPage = (yield* read("repos/timmo001/kestrel.md")) ?? "";
+
+      expect(kestrelPage).toContain("### Standing notes\n\n- second\n");
+      expect(kestrelPage).not.toContain("- first");
+      expect(kestrelPage.split("### Standing notes")).toHaveLength(2);
+      expect(yield* read("interests.md")).toBe(
+        "# Interests\n\nThings he follows, rewritten.\n\n### Extra\n\n- an entry\n",
+      );
+    }),
+  );
+});
+
+test("a check refusing one row sets that row aside with a held failure, and the rest land one by one", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const before = yield* commitCount;
+
+      yield* lintPushes;
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const good = yield* make("repos/timmo001/kestrel", "Notes", "- fine");
+
+      const bad = yield* make(
+        "repos/timmo001/upkeep",
+        "Bun",
+        "Kind: fact\nSays: Use <bad> here.",
+      );
+
+      const also = yield* make("sources/bun", "Extra", "- also fine");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([good.id, also.id]);
+      expect(landed.commit).toBe(yield* checkoutHead);
+      expect(yield* commitCount).toBe(before + 2);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("repos/timmo001/kestrel.md")).toContain("- fine");
+      expect(yield* read("sources/bun.md")).toContain("- also fine");
+      expect(yield* read("repos/timmo001/upkeep.md")).not.toContain("<bad>");
+      expect(yield* wiki.proposals()).toEqual([]);
+      expect((yield* wiki.reject({ proposal: bad.id })).state).toBe("rejected");
+
+      const failures = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.coordinator).toBe(coordinator("machines"));
+      expect(failures[0]?.title).toContain("repos/timmo001/upkeep Bun");
+      expect(failures[0]?.summary).toContain(bad.id);
+      expect(failures[0]?.summary).toContain("MD033");
+
+      const texts = yield* wikiTexts;
+
+      expect(
+        texts.some(
+          (line) =>
+            line.startsWith("Set aside fix to repos/timmo001/upkeep Bun") &&
+            line.includes("MD033"),
+        ),
+      ).toBe(true);
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+    }),
+  );
+});
+
+test("a failure that isn't a row's sets nothing aside: the landing fails and every row stays queued", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const head = yield* checkoutHead;
+
+      yield* lintPushes;
+      yield* refusePushes;
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const ids = [
+        (yield* make("repos/timmo001/kestrel", "Notes", "- fine")).id,
+        (yield* make(
+          "repos/timmo001/upkeep",
+          "Bun",
+          "Kind: fact\nSays: <bad>.",
+        )).id,
+        (yield* make("sources/bun", "Extra", "- also fine")).id,
+      ];
+
+      const failed = yield* Effect.flip(wiki.land({}));
+
+      expect(failed).toBeInstanceOf(LandingFailed);
+      expect(failed.message).toContain("refused");
+      expect((yield* wiki.proposals()).map((p) => [p.id, p.state])).toEqual(
+        ids.map((id) => [id, "queued"]),
+      );
+      expect(
+        yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
+      ).toEqual([]);
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("");
     }),
   );
 });

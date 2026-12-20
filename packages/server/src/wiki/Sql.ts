@@ -15,6 +15,14 @@
  * notable warning, a failed periodic pull a plain one. An imported proposal,
  * made with its own `at`, writes none and is held at the next batching.
  * Rows are written after the write they describe has committed.
+ *
+ * A landing takes each entry once (`landing.ts`): a later proposal for the
+ * same entry, or a whole-page one beside others for its page, waits for the
+ * next landing. When a check (the vault's lint or wiki check) refuses the
+ * commit or push, each row is tried alone: the one that fails alone is
+ * rejected with the finding in the Log (a notable warning) and one held
+ * failure to its coordinator, and the rest land. A failure that isn't a
+ * check's (the pull, the remote) fails the landing and sets nothing aside.
  */
 import {
   CoordinatorId,
@@ -64,6 +72,7 @@ import {
   FileSystem,
   Layer,
   Option,
+  Result,
   Schema,
   Semaphore,
   Stream,
@@ -74,7 +83,8 @@ import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
-import { make as makeGit } from "./Git.ts";
+import { GitFailed, make as makeGit } from "./Git.ts";
+import { CheckFailed, isCheckFailure, nextLanding } from "./landing.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
 import { rewrite } from "./rewrite.ts";
 
@@ -832,6 +842,26 @@ export const layerSql = Layer.effect(
       return proposalOf(yield* storedProposal(row.id));
     });
 
+    /** Withdraws the open `wiki-change` item once every proposal in it is rejected or landed. */
+    const withdrawIfSettled = Effect.fnUntraced(function* (heldId: string) {
+      const siblings = yield* sql<{
+        readonly state: string;
+      }>`SELECT state FROM wiki_proposals WHERE held = ${heldId}`;
+
+      if (
+        !siblings.every(
+          (each) => each.state === "rejected" || each.state === "landed",
+        )
+      )
+        return;
+
+      const id = HeldId.make(heldId);
+      const item = yield* held.get({ held: id }).pipe(Effect.option);
+
+      if (Option.isSome(item) && item.value.state === "open")
+        yield* held.withdraw({ held: id }).pipe(Effect.ignore);
+    });
+
     const reject = Effect.fn("Wiki.reject")(function* (input: ProposalRef) {
       const row = yield* requireProposal(input.proposal);
 
@@ -865,23 +895,7 @@ export const layerSql = Layer.effect(
         },
       );
 
-      if (heldId !== null) {
-        const siblings = yield* sql<{
-          readonly state: string;
-        }>`SELECT state FROM wiki_proposals WHERE held = ${heldId}`;
-
-        if (
-          siblings.every(
-            (each) => each.state === "rejected" || each.state === "landed",
-          )
-        ) {
-          const id = HeldId.make(heldId);
-          const item = yield* held.get({ held: id }).pipe(Effect.option);
-
-          if (Option.isSome(item) && item.value.state === "open")
-            yield* held.withdraw({ held: id }).pipe(Effect.ignore);
-        }
-      }
+      if (heldId !== null) yield* withdrawIfSettled(heldId);
 
       return rejected;
     });
@@ -897,6 +911,21 @@ export const layerSql = Layer.effect(
           { discard: true },
         );
       }).pipe(Effect.ignore);
+
+    /** `git commit` or `git push`, failing as `CheckFailed` when a check refused it and as `GitFailed` when git or the remote did. */
+    const gated = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+      const out = yield* git.attempt(args);
+
+      if (out.exitCode === 0) return;
+
+      const command = `git ${args.join(" ")}`;
+      const message = (out.stderr.trim() || out.stdout.trim()).slice(-1000);
+
+      if (isCheckFailure(message))
+        return yield* new CheckFailed({ command, message });
+
+      return yield* new GitFailed({ command, message });
+    });
 
     /** Pulls, writes each change, and commits and pushes them as one commit; undone if any step fails. */
     const commitChanges = Effect.fnUntraced(function* (
@@ -920,13 +949,13 @@ export const layerSql = Layer.effect(
 
         if (staged.exitCode === 0) return undefined;
 
-        yield* git.run([
+        yield* gated([
           "commit",
           "-m",
           subject,
           ...(trailers.length === 0 ? [] : ["-m", trailers.join("\n")]),
         ]);
-        yield* git.run(["push"]);
+        yield* gated(["push"]);
 
         return (yield* git.run(["rev-parse", "HEAD"])).trim();
       });
@@ -936,6 +965,101 @@ export const layerSql = Layer.effect(
           Exit.isSuccess(exit) ? Effect.void : recover(() => before, created),
         ),
       );
+    });
+
+    /** The rows' texts written to their pages, committed and pushed as one commit; the commit's id. */
+    const landRows = (rows: ReadonlyArray<ProposalRow>) =>
+      commitChanges(
+        `Land ${rows.length} wiki changes`,
+        [
+          ...new Set(
+            rows.flatMap((row) => (row.held === null ? [] : [row.held])),
+          ),
+        ].map((id) => `Approved-by: held/${id}`),
+        (created) =>
+          Effect.gen(function* () {
+            const touched = new Set<string>();
+
+            for (const row of rows) {
+              const file = fileOf(config.wikiDir, row.path);
+              const exists = yield* fs.exists(file);
+              const current = exists ? yield* fs.readFileString(file) : "";
+
+              if (!exists) {
+                yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
+                  recursive: true,
+                });
+                created.push(file);
+              }
+
+              yield* fs.writeFileString(
+                file,
+                row.kind === "new-page"
+                  ? row.text.endsWith("\n")
+                    ? row.text
+                    : `${row.text}\n`
+                  : rewrite(current, row.heading ?? undefined, row.text),
+              );
+
+              touched.add(`${row.path}.md`);
+            }
+
+            return [...touched];
+          }),
+      );
+
+    const markLanded = (rows: ReadonlyArray<ProposalRow>) =>
+      sql.withTransaction(
+        Effect.forEach(
+          rows,
+          (row) =>
+            sql`UPDATE wiki_proposals SET state = 'landed' WHERE id = ${row.id}`,
+          { discard: true },
+        ),
+      );
+
+    /**
+     * A row the checks refuse even on its own: rejected with the finding in
+     * the Log, and one held failure to its coordinator naming it, so its
+     * proposer can fix the text and propose again.
+     */
+    const setAside = Effect.fnUntraced(function* (
+      row: ProposalRow,
+      finding: string,
+    ) {
+      const flipped =
+        yield* sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
+        WHERE id = ${row.id} AND state = 'queued' RETURNING *`;
+
+      if (flipped[0] === undefined) return;
+
+      const proposal = proposalOf(flipped[0]);
+      const entry = `${proposal.path}${proposal.heading === undefined ? "" : ` ${proposal.heading}`}`;
+      const reason = excerpt(finding.slice(-600), 600);
+
+      yield* note(
+        `Set aside ${proposal.kind} to ${entry}: the wiki's checks refused it: ${reason}`,
+        {
+          path: proposal.path,
+          coordinator: proposal.by.coordinator,
+          level: "warn",
+        },
+      );
+
+      yield* held.hold({
+        key: `wiki-set-aside:${proposal.id}`,
+        kind: "failure",
+        coordinator: proposal.by.coordinator,
+        title: `A wiki change to ${entry} was set aside`,
+        summary: `${proposal.id} (${proposal.kind}, "${excerpt(proposal.text, 100)}") failed the wiki's checks on its own, so it was rejected and nothing of it landed. The finding: ${reason}`,
+        choices: [],
+        about: {
+          wiki: proposal.path,
+          subject: `wiki-set-aside:${proposal.id}`,
+        },
+      });
+
+      if (row.held !== null) yield* withdrawIfSettled(row.held);
     });
 
     const land = Effect.fn("Wiki.land")(function* (input: Land) {
@@ -953,90 +1077,77 @@ export const layerSql = Layer.effect(
               ? queued.slice(0, Math.max(0, input.batch))
               : queued;
 
-          const rows: Array<ProposalRow> = [];
+          const approved: Array<ProposalRow> = [];
 
           for (const row of limited) {
-            if (row.held === null || (yield* approvedBy(row))) rows.push(row);
+            if (row.held === null || (yield* approvedBy(row)))
+              approved.push(row);
           }
+
+          const rows = nextLanding(approved);
 
           if (rows.length === 0) return undefined;
 
-          const heldIds = [
-            ...new Set(
-              rows.flatMap((row) => (row.held === null ? [] : [row.held])),
-            ),
-          ];
+          const written: Array<{
+            readonly row: ProposalRow;
+            readonly commit: string | undefined;
+          }> = [];
 
-          const commit = yield* commitChanges(
-            `Land ${rows.length} wiki changes`,
-            heldIds.map((id) => `Approved-by: held/${id}`),
-            (created) =>
-              Effect.gen(function* () {
-                const touched = new Set<string>();
+          let failure: string | undefined;
 
-                for (const row of rows) {
-                  const file = fileOf(config.wikiDir, row.path);
-                  const exists = yield* fs.exists(file);
-                  const current = exists ? yield* fs.readFileString(file) : "";
+          const whole = yield* Effect.result(landRows(rows));
 
-                  if (!exists) {
-                    yield* fs.makeDirectory(
-                      file.slice(0, file.lastIndexOf("/")),
-                      { recursive: true },
-                    );
-                    created.push(file);
-                  }
+          if (Result.isSuccess(whole)) {
+            yield* markLanded(rows);
 
-                  yield* fs.writeFileString(
-                    file,
-                    row.kind === "new-page"
-                      ? row.text.endsWith("\n")
-                        ? row.text
-                        : `${row.text}\n`
-                      : rewrite(current, row.heading ?? undefined, row.text),
-                  );
+            for (const row of rows)
+              written.push({ row, commit: whole.success });
+          } else if (!(whole.failure instanceof CheckFailed)) {
+            failure = whole.failure.message;
+          } else {
+            // A check refused the batch: try each row on its own, so the one
+            // it's about is set aside and the rest land. Anything else going
+            // wrong (the pull, the remote) isn't a row's, so it ends the
+            // landing with nothing more set aside.
+            for (const row of rows) {
+              const alone =
+                rows.length === 1
+                  ? whole
+                  : yield* Effect.result(landRows([row]));
 
-                  touched.add(`${row.path}.md`);
-                }
+              if (Result.isSuccess(alone)) {
+                yield* markLanded([row]);
+                written.push({ row, commit: alone.success });
+              } else if (alone.failure instanceof CheckFailed) {
+                yield* setAside(row, alone.failure.message);
+              } else {
+                failure = alone.failure.message;
+                break;
+              }
+            }
+          }
 
-                return [...touched];
-              }),
-          ).pipe(
-            Effect.tapError((error) =>
-              note(
-                `Landing ${rows.length} wiki changes failed: ${error.message}`,
-                { level: "warn" },
-              ),
-            ),
-            Effect.mapError(
-              (error) => new LandingFailed({ message: error.message }),
-            ),
-          );
+          if (failure !== undefined)
+            yield* note(
+              `Landing ${rows.length} wiki changes failed: ${failure}`,
+              { level: "warn" },
+            );
 
-          yield* sql.withTransaction(
-            Effect.forEach(
-              rows,
-              (row) =>
-                sql`UPDATE wiki_proposals SET state = 'landed' WHERE id = ${row.id}`,
-              { discard: true },
-            ),
-          );
-
-          return { rows, commit };
+          return { written, failure };
         }),
       );
 
       if (taken === undefined)
         return { proposals: [], notices: [] } satisfies Landed;
 
-      const { rows, commit } = taken;
+      const { written } = taken;
 
-      yield* reindex();
+      if (written.length > 0) yield* reindex();
 
       const landed: Array<Proposal> = [];
       const told: Array<Notice> = [];
 
-      for (const row of rows) {
+      for (const { row, commit } of written) {
         const proposal = proposalOf(yield* storedProposal(row.id));
 
         const at = DateTime.formatIso(yield* DateTime.now);
@@ -1112,8 +1223,12 @@ export const layerSql = Layer.effect(
       }
 
       const result: Mutable<Landed> = { proposals: landed, notices: told };
+      const last = written.at(-1)?.commit;
 
-      if (commit !== undefined) result.commit = commit;
+      if (last !== undefined) result.commit = last;
+
+      if (taken.failure !== undefined)
+        return yield* new LandingFailed({ message: taken.failure });
 
       return result;
     });
