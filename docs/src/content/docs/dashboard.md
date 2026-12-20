@@ -35,6 +35,28 @@ Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
 **Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
 
+## The composer
+
+The card under the chat grows with what you type and then scrolls. **Enter**
+sends and **Shift+Enter** writes a new line; on a touch screen Enter writes a
+line and **Ctrl or Cmd+Enter** (or the button) sends. **ArrowUp** at the start of
+the box and **ArrowDown** at its end walk back and forward through what you sent
+to that coordinator, and **Esc** clears the box, then leaves it. The draft and
+that history are kept per coordinator in the browser, so they outlast a reload
+and a switch of chat.
+
+Sending is never a wait: the message shows at once as a pending bubble in the
+transcript, goes out in order behind any already waiting, and settles when the
+transcript shows it. One that didn't go stays as a bubble with **Retry** and
+**Edit** (which puts it back in the box). What was still pending when the page
+closed comes back as not sent, since the server can't say whether it went. While
+the coordinator's session is at work, the card shows a working lane with how
+long.
+
+When the coordinator has no session, or the server says its session has ended or
+isn't there, **Send** starts a new session with your message as its first. The
+card says so beforehand.
+
 Activity has no button of its own: it opens from the Activity card at the foot of
 the Needs you column (inside the Needs you sheet on a phone) and from the command
 menu. The header has the command menu's jump button, which carries a count of
