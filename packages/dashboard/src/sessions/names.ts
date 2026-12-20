@@ -4,10 +4,10 @@
  * server (`/api/repositories`, which asks `dot`); nothing here names one.
  *
  * A session's repository is the first of these that finds exactly one:
- * its directory inside a repository's path (the longest path wins, so a
- * repository nested in another is its own), or one of Upkeep's own worktrees,
+ * the nearest folder above its directory (or the directory itself) that is a
+ * repository's path, one of Upkeep's own worktrees of it,
  * `<root>/<folder>/upkeep-<id>`, whose folder is a repository's `owner-name`
- * or its directory name; else the repository its title's prefix names, by
+ * or its directory name, or a sibling worktree named `<name>-wt-<branch>`; else the repository its title's prefix names, by
  * name, alias or the short name of its slug; else the one repository its work
  * touches. None found means no badge and the title as it is.
  *
@@ -40,50 +40,79 @@ const keysOf = (repository: Repository) =>
     return key === "" ? [] : [key];
   });
 
-const inside = (directory: string, path: string) => {
-  const root = path.replace(/\/+$/, "");
+/** The directory and each folder above it, nearest first. */
+const ancestors = (directory: string) => {
+  const parts = directory.replace(/\/+$/, "").split("/");
 
-  return directory === root || directory.startsWith(`${root}/`);
+  return parts.map((_, index) =>
+    parts.slice(0, parts.length - index).join("/"),
+  );
 };
 
 /** Upkeep's own worktree of a repository: the folder it sits in, which names the repository. */
-const worktreeFolder = (directory: string) => {
-  const parts = directory.replace(/\/+$/, "").split("/");
-  const leaf = parts.at(-1) ?? "";
+const worktreeFolder = (folder: string) => {
+  const parts = folder.split("/");
 
-  return leaf.startsWith("upkeep-") ? parts.at(-2)?.toLowerCase() : undefined;
+  return (parts.at(-1) ?? "").startsWith("upkeep-")
+    ? parts.at(-2)?.toLowerCase()
+    : undefined;
 };
 
 const only = <A>(found: ReadonlyArray<A>) =>
   found.length === 1 ? found[0] : undefined;
 
+/** The repository a folder is, or is a worktree of: its own path, Upkeep's worktree of it, or its sibling `<name>-wt-<branch>`. */
+const repositoryAt = (
+  repositories: ReadonlyArray<Repository>,
+  folder: string,
+): Repository | undefined => {
+  const own = only(
+    repositories.filter(
+      (repository) => repository.path.replace(/\/+$/, "") === folder,
+    ),
+  );
+
+  if (own !== undefined) return own;
+
+  const named = worktreeFolder(folder);
+
+  if (named !== undefined) {
+    const found =
+      only(
+        repositories.filter(
+          (repository) =>
+            repository.slug?.replace("/", "-").toLowerCase() === named,
+        ),
+      ) ??
+      only(
+        repositories.filter(
+          (repository) => basename(repository.path).toLowerCase() === named,
+        ),
+      );
+
+    if (found !== undefined) return found;
+  }
+
+  const leaf = basename(folder).toLowerCase();
+
+  return only(
+    repositories.filter((repository) =>
+      leaf.startsWith(`${basename(repository.path).toLowerCase()}-wt-`),
+    ),
+  );
+};
+
 const byDirectory = (
   repositories: ReadonlyArray<Repository>,
   directory: string,
 ): Repository | undefined => {
-  const within = repositories
-    .filter((repository) => inside(directory, repository.path))
-    .toSorted((a, b) => b.path.length - a.path.length);
+  for (const folder of ancestors(directory)) {
+    const found = repositoryAt(repositories, folder);
 
-  if (within[0] !== undefined) return within[0];
+    if (found !== undefined) return found;
+  }
 
-  const folder = worktreeFolder(directory);
-
-  if (folder === undefined) return undefined;
-
-  return (
-    only(
-      repositories.filter(
-        (repository) =>
-          repository.slug?.replace("/", "-").toLowerCase() === folder,
-      ),
-    ) ??
-    only(
-      repositories.filter(
-        (repository) => basename(repository.path).toLowerCase() === folder,
-      ),
-    )
-  );
+  return undefined;
 };
 
 const byPrefix = (

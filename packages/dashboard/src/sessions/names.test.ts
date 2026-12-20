@@ -40,9 +40,26 @@ test("a directory inside a repository names it, and the deepest repository wins"
     "[XX] Group",
   );
 
-  expect(repositoryOf(repositories, subject("x", "/work/apps-wt-a"))).toBe(
-    undefined,
-  );
+  expect(
+    repositoryOf(repositories, subject("x", "/work/apps-wt-a"))?.name,
+  ).toBe("Apps");
+});
+
+test("a subfolder of a worktree, or a sibling `<name>-wt-<branch>` worktree, names its repository", () => {
+  const named = (directory: string) =>
+    repositoryOf(repositories, subject("x", directory))?.name;
+
+  expect(named("/work/apps-wt-fix-list/src/deep")).toBe("Apps");
+  expect(named("/work/apps-wt-fix-list")).toBe("Apps");
+  expect(named("/work/apps-wtf")).toBe(undefined);
+
+  expect(
+    named("/cache/upkeep/worktrees/acme-thing/upkeep-thing-1a2b3c4d/src/x"),
+  ).toBe("[XX] Thing");
+
+  expect(
+    named("/home/me/.herdr/worktrees/apps/upkeep-agent-worker-1a2b/packages/a"),
+  ).toBe("Apps");
 });
 
 test("Upkeep's own worktree names its repository by the folder it's in", () => {
