@@ -28,6 +28,20 @@ export const buildOf = (text: string) => {
     : { commit: found[1], swapped: found[2] !== undefined };
 };
 
+/**
+ * Whether two versions are one build: built from the same commit, so a swapped
+ * build and the package of that commit match. A version with no commit in it
+ * matches only the same text.
+ */
+export const sameBuild = (a: string, b: string) => {
+  const left = buildOf(a)?.commit;
+  const right = buildOf(b)?.commit;
+
+  return left === undefined || right === undefined
+    ? a === b
+    : left.startsWith(right) || right.startsWith(left);
+};
+
 const Build = Schema.Struct({
   /** The full commit it was built from. */
   commit: Schema.String,

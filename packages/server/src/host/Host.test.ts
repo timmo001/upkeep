@@ -132,11 +132,18 @@ const server = (stateDir: string) =>
     Layer.provideMerge(BunHttpServer.layerTest),
   );
 
+/** What a call over HTTP adds to the dashboard's own: the build version it names, when it names one, and where the statuses answered are recorded. */
+interface HttpCall {
+  readonly version?: string;
+  readonly statuses?: Array<number>;
+}
+
 /** Every landed service's `layerRemote`, calling the server at `server` with `token`, over HTTP or the dashboard's socket. */
 const remote = (
   server: string,
   token: string | undefined,
   transport: "http" | "socket" = "http",
+  call: HttpCall = {},
 ) =>
   Layer.mergeAll(
     Automations.layerRemote,
@@ -174,10 +181,27 @@ const remote = (
           )
         : RpcClient.layerProtocolHttp({
             url: new URL(rpcPath, server).href,
-            transformClient:
-              token === undefined
-                ? (client) => client
-                : HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+            transformClient: (client) =>
+              client.pipe(
+                HttpClient.mapRequest((request) =>
+                  request.pipe(
+                    token === undefined
+                      ? (each) => each
+                      : HttpClientRequest.bearerToken(token),
+                    call.version === undefined
+                      ? (each) => each
+                      : HttpClientRequest.setHeader(
+                          clientVersionHeader,
+                          call.version,
+                        ),
+                  ),
+                ),
+                HttpClient.tap((response) =>
+                  Effect.sync(() => {
+                    call.statuses?.push(response.status);
+                  }),
+                ),
+              ),
           }).pipe(
             Layer.provide(RpcSerialization.layerNdjson),
             Layer.provide(FetchHttpClient.layer),
@@ -192,9 +216,13 @@ const outcome = <A, E>(
   effect: Effect.Effect<A, E, Remote>,
   token?: string,
   transport: "http" | "socket" = "http",
+  call?: HttpCall,
 ) =>
   HttpServer.addressFormattedWith((server) =>
-    effect.pipe(Effect.provide(remote(server, token, transport)), Effect.exit),
+    effect.pipe(
+      Effect.provide(remote(server, token, transport, call)),
+      Effect.exit,
+    ),
   ).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)
@@ -598,6 +626,44 @@ test("a dashboard on another version than the server is refused with a 426 at th
   expect(result.socketBehind).toBe("refused");
   expect(result.socketCurrent).toBe(`open ${rpcSocketProtocol}`);
   expect(result.socketNamingNone).toBe(`open ${rpcSocketProtocol}`);
+});
+
+test("a real RpcClient over HTTP is refused with a 426 when it names another build, and a swapped build matches the package of its commit", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const list = Effect.flatMap(WorkService, (work) => work.projects());
+      const named = (version?: string) =>
+        Effect.gen(function* () {
+          const statuses: Array<number> = [];
+
+          const ended = yield* outcome(list, dashboard, "http", {
+            ...(version !== undefined && { version }),
+            statuses,
+          });
+
+          return { ended, statuses };
+        });
+
+      return {
+        behind: yield* named("0.86.0.r9.gdef5678"),
+        ahead: yield* named("0.88.0.r11.g1234567"),
+        current: yield* named(running),
+        swappedOfThisCommit: yield* named("0.0.0.r1.gabc1234-swap"),
+        swappedOfAnother: yield* named("0.0.0.r1.gdef5678-swap"),
+        namingNone: yield* named(),
+        health: JSON.parse((yield* get("/api/health")).text),
+      };
+    }),
+  );
+
+  expect(result.behind.statuses).toEqual([426]);
+  expect(result.ahead.statuses).toEqual([426]);
+  expect(result.swappedOfAnother.statuses).toEqual([426]);
+  expect(result.current).toEqual({ ended: "ok", statuses: [200] });
+  expect(result.swappedOfThisCommit).toEqual({ ended: "ok", statuses: [200] });
+  expect(result.namingNone).toEqual({ ended: "ok", statuses: [200] });
+  expect(result.health).toEqual({ version: running, protocol });
 });
 
 test("a backup download matches its own route before the dashboard's catch-all", async () => {
