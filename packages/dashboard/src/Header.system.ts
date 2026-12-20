@@ -269,6 +269,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const text = (element: Node | null | undefined) =>
         element?.textContent?.trim() ?? null;
 
+      // What a person reads in the wiki sheet: its own text and the page's Markdown, which Groundwork draws inside its own shadow root
+      const wikiRead =
+        wiki == null
+          ? null
+          : [
+              text(wiki),
+              ...[...wiki.querySelectorAll("gw-markdown")].map((markdown) =>
+                text(markdown.shadowRoot),
+              ),
+            ].join(" ");
+
       const shortcuts: Array<string> = JSON.parse(
         document.documentElement.dataset["tearShortcuts"] ?? "[]",
       );
@@ -364,7 +375,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.querySelector("[data-area-menu]")
               ?.getAttribute("data-split") ?? null,
         },
-        wikiText: text(wiki),
+        wikiText: wikiRead,
         wikiHeadings: wiki?.querySelectorAll("article > h2").length ?? 0,
         viewport: { width: innerWidth, height: innerHeight },
         decisionsChip: Array.isArray(options)
