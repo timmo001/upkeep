@@ -95,8 +95,6 @@ export class LogPanel extends LitElement {
     css`
       .list {
         position: relative;
-        flex: 0 0 auto;
-        height: 20rem;
       }
 
       .space {
