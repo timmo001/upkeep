@@ -29,6 +29,7 @@ const names = [
   "brain",
   "briefcase",
   "caret-down",
+  "caret-left",
   "caret-right",
   "caret-up",
   "chat-circle",

@@ -96,8 +96,8 @@ import { openWork } from "../sessions/tree.ts";
 import {
   phArrowClockwise,
   phArrowDown,
-  phArrowLeft,
   phCaretDown,
+  phCaretLeft,
   phCaretUp,
   phCheck,
   phCopy,
@@ -338,6 +338,17 @@ export class Chat extends LitElement {
     header.bar .subtitle {
       flex-basis: 100%;
       margin: 0;
+    }
+
+    header.bar [data-back] {
+      flex: none;
+    }
+
+    header.bar[data-view="worker"] h2 {
+      flex-basis: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     h2 {
@@ -2251,7 +2262,7 @@ export class Chat extends LitElement {
   }
 
   private header(coordinator: Coordinator | undefined) {
-    const { session, work, status } = this.view;
+    const { session, work } = this.view;
     const selected = this.selectedConsumer.value;
     const worker = selected?.session !== undefined;
 
@@ -2269,6 +2280,18 @@ export class Chat extends LitElement {
       </header>`;
 
     return html`<header class="bar" data-view="worker">
+      <gw-button
+        size="small"
+        appearance="plain"
+        variant="neutral"
+        labels="hide"
+        label=${`Back to ${coordinator.name}`}
+        title=${`Back to ${coordinator.name}`}
+        icon=${phCaretLeft}
+        data-back
+        @click=${() => selected?.select(coordinator.id)}
+        >Back to ${coordinator.name}</gw-button
+      >
       <h2>${session === undefined ? "Worker" : capitalised(session.title)}</h2>
       <upkeep-about
         .coordinator=${coordinator}
@@ -2288,20 +2311,6 @@ export class Chat extends LitElement {
             : html` · <span data-work>${work.title}</span>`
         }
         · read only, write to ${coordinator.name} below
-        ${
-          status === "ended" || status === "missing"
-            ? nothing
-            : html`·
-                <gw-button
-                  size="small"
-                  appearance="outlined"
-                  variant="neutral"
-                  icon=${phArrowLeft}
-                  data-back
-                  @click=${() => selected?.select(coordinator.id)}
-                  >Back to ${coordinator.name}</gw-button
-                >`
-        }
       </p>
     </header>`;
   }
@@ -2332,17 +2341,6 @@ export class Chat extends LitElement {
                     : selected?.selectSession(successor)}
                 >Go to its successor</gw-button
               >`
-        }
-        ${
-          selected?.session !== undefined && coordinator !== undefined
-            ? html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                @click=${() => selected.select(coordinator.id)}
-                >Back to ${coordinator.name}</gw-button
-              >`
-            : nothing
         }
       </p>`;
 
