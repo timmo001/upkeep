@@ -166,7 +166,11 @@ test("a message to a coordinator takes the session from OPENCODE_SESSION_ID when
   if (send === undefined || other === undefined)
     throw new Error("the ops table lacks coordinators.send or messages");
 
-  const stamped = (op: typeof send, json: unknown, env: Readonly<Record<string, string>>) =>
+  const stamped = (
+    op: typeof send,
+    json: unknown,
+    env: Readonly<Record<string, string>>,
+  ) =>
     Effect.runSync(
       withSession(op, json).pipe(
         Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
