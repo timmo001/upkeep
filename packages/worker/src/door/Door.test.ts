@@ -41,7 +41,7 @@ const open = () =>
   ManagedRuntime.make(
     Layer.mergeAll(doorLayer, Layer.effect(Watch, makeWatcher)).pipe(
       Layer.provideMerge(server.layer),
-      Layer.provideMerge(inbox.spawner),
+      Layer.provideMerge(inbox.layer),
       Layer.provideMerge(
         Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
       ),
@@ -508,6 +508,87 @@ test("a session that ended is listed every two minutes and a live one every pass
 
   expect(listed("ses_recent")).toBe(3);
   expect(heard()).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
+test("a pass over the Inbox's HTTP routes spawns no process, and still finds his replies in every folder", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const own = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const other = inbox.postAs("ses_coord", "/repo/other", "Elsewhere");
+
+  const here = inbox.person(own, "yes")?.id ?? "";
+  const there = inbox.person(other, "one")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([here, there]);
+  expect(inbox.commands).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("a route of the Inbox that doesn't answer is asked of the plannotator command instead, and the pass still finds his replies", async () => {
+  server.sessions = [coordinator()];
+  inbox.routes = false;
+
+  const runtime = open();
+  const own = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const other = inbox.postAs("ses_coord", "/repo/other", "Elsewhere");
+
+  const here = inbox.person(own, "yes")?.id ?? "";
+  const there = inbox.person(other, "one")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([here, there]);
+  expect(inbox.commands).toContain("inbox projects --json");
+  expect(inbox.commands).toContain("inbox agents list --json");
+
+  await runtime.dispose();
+});
+
+const sendTried = (runtime: ReturnType<typeof open>, key: string) =>
+  runtime.runPromiseExit(sendNew(key));
+
+test("an Inbox that isn't running is started once per worker run and the call tried again, and the port is read from its registry on every call", async () => {
+  const runtime = open();
+
+  inbox.up = false;
+  inbox.startable = true;
+  inbox.register(false);
+
+  expect((await sendTried(runtime, "a"))._tag).toBe("Success");
+  expect(inbox.started).toBe(1);
+
+  // It restarts on another port
+  inbox.moveTo(50_001);
+
+  expect((await sendTried(runtime, "b"))._tag).toBe("Success");
+
+  // Down again, and not started a second time
+  inbox.up = false;
+
+  expect((await sendTried(runtime, "c"))._tag).toBe("Failure");
+  expect(inbox.started).toBe(1);
+  expect(inbox.posts.map((post) => post.key)).toEqual(["a", "b"]);
+
+  await runtime.dispose();
+});
+
+test("an Inbox that can't be started is InboxUnreachable, never a defect", async () => {
+  const runtime = open();
+
+  inbox.up = false;
+  inbox.register(false);
+
+  const exit = await sendTried(runtime, "a");
+
+  expect(exit._tag).toBe("Failure");
+  expect(JSON.stringify(exit)).toContain("InboxUnreachable");
+  expect(inbox.started).toBe(1);
 
   await runtime.dispose();
 });

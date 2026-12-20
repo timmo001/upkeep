@@ -7,7 +7,8 @@
  * (`../local-worker.ts`); `worker-a` has OpenCode and the Inbox door,
  * `worker-b` OpenCode only. Each worker's OpenCode is W2's in-memory
  * stand-in behind a real HTTP server, and the Inbox is W2's `FakeInbox`,
- * reached through a `plannotator` on the worker's `PATH`. Nothing reaches
+ * served over a real loopback socket that each worker's registry under its
+ * own `HOME` names. Nothing reaches
  * this machine's own OpenCode, Inbox or GitHub.
  */
 import {
@@ -185,55 +186,33 @@ const git = (cwd: string | undefined, args: ReadonlyArray<string>) =>
     }),
   );
 
-const InboxCall = Schema.Struct({
-  action: Schema.String,
-  input: Schema.Struct({
-    idempotency_key: Schema.optionalKey(Schema.String),
-    body: Schema.optionalKey(Schema.String),
-    reply_to: Schema.optionalKey(Schema.String),
-    supersedes: Schema.optionalKey(Schema.Json),
-    subject: Schema.optionalKey(Schema.String),
-    thread_id: Schema.optionalKey(Schema.String),
-    after: Schema.optionalKey(Schema.String),
-    limit: Schema.optionalKey(Schema.Number),
-  }),
-});
-
-const decodeInboxCall = Schema.decodeUnknownSync(InboxCall);
-
-const Sent = Schema.Struct({
-  message_id: Schema.String,
-  thread_id: Schema.String,
-});
-
-const decodeSent = Schema.decodeUnknownSync(Schema.fromJsonString(Sent));
-
-/** W2's Inbox stand-in, answering the `plannotator` each worker runs, one call at a time. */
-const serveInbox = (inbox: FakeInbox) =>
-  Bun.serve({
+/** W2's Inbox stand-in, answering over a real loopback socket as the live Inbox does, at the port each worker's registry names. */
+const serveInbox = (inbox: FakeInbox) => {
+  const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: async (incoming) => {
-      const { action, input } = decodeInboxCall(await incoming.json());
-
       inbox.now = Date.now();
 
-      const answer = inbox.call(action, input);
+      const answer = inbox.http(
+        incoming.method,
+        new URL(incoming.url),
+        await incoming.text(),
+      );
 
-      // The live Inbox makes a question of a message's question block
-      if (
-        action === "send_message" &&
-        answer.exit === 0 &&
-        input.body?.includes(":::question") === true
-      ) {
-        const sent = decodeSent(answer.out);
-
-        inbox.ask(sent.thread_id, `q-${sent.message_id}`);
-      }
-
-      return Response.json(answer);
+      return answer === undefined
+        ? new Response(null, { status: 503 })
+        : new Response(answer.text, {
+            status: answer.status,
+            headers: { "content-type": answer.type },
+          });
     },
   });
+
+  inbox.port = server.port ?? 0;
+
+  return server;
+};
 
 /** The messages Upkeep sent to the Inbox, oldest first. */
 export const sentToInbox = (app: App) =>
@@ -274,15 +253,24 @@ const startWorker = async (
   register(dir, opencode.server.url.origin);
 
   await io(
-    Effect.flatMap(FileSystem.FileSystem, (fs) =>
-      fs.writeFileString(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+
+      yield* fs.writeFileString(
         config,
         JSON.stringify({
           tools,
           checkouts: { mirrors: `${dir}/git`, worktrees: `${dir}/worktrees` },
         }),
-      ),
-    ),
+      );
+
+      // Where the door finds the Inbox: the registry under the worker's own HOME
+      yield* fs.makeDirectory(`${dir}/.plannotator/inbox`, { recursive: true });
+      yield* fs.writeFileString(
+        `${dir}/.plannotator/inbox/inbox.json`,
+        JSON.stringify({ v: 1, port: app.inboxServer.port }),
+      );
+    }),
   );
 
   await spawnBun(
@@ -310,10 +298,6 @@ export const openApp = async (
   const inbox = new FakeInbox();
   const inboxServer = serveInbox(inbox);
 
-  const inboxScript = fileURLToPath(
-    new URL("../agents-inbox.ts", import.meta.url),
-  );
-
   const folder = await io(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -327,9 +311,10 @@ export const openApp = async (
       for (const machine of workers)
         yield* fs.makeDirectory(`${made}/${machine}`, { recursive: true });
 
+      // The door asks the command only when the Inbox's own routes fail, and nothing here reaches this machine's Inbox
       yield* fs.writeFileString(
         `${made}/bin/plannotator`,
-        `#!/bin/sh\nexec '${process.execPath}' run '${inboxScript}' '${inboxServer.url.origin}' "$@"\n`,
+        `#!/bin/sh\necho 'inbox_off: no Inbox here' >&2\nexit 1\n`,
         { mode: 0o755 },
       );
 

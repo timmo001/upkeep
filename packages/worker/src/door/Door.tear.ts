@@ -1,6 +1,7 @@
 /**
  * A Tear model of the Inbox door and its watcher over a Plannotator Inbox
- * held in memory (answered through a stand-in `ChildProcessSpawner`) and a
+ * held in memory (answered over loopback HTTP, and through a stand-in
+ * `ChildProcessSpawner` for what that doesn't answer) and a
  * stand-in for the server's Inbox service that de-duplicates `ingest` by
  * message id. Seeded actions: sends with new and repeated keys (new threads
  * and replies into one), withdraws, sessions of the machine posting threads
@@ -198,7 +199,7 @@ const makeRuntime = (parts: {
   ManagedRuntime.make(
     Layer.mergeAll(doorLayer, Layer.effect(Watch, makeWatcher)).pipe(
       Layer.provideMerge(parts.server.layer),
-      Layer.provideMerge(parts.inbox.spawner),
+      Layer.provideMerge(parts.inbox.layer),
       Layer.provideMerge(
         Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
       ),

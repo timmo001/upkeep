@@ -1,22 +1,30 @@
 /**
  * An Inbox door's stand-ins, for the door's Tear model: this machine's
- * Plannotator Inbox as an in-memory fake answered through a stand-in
- * `ChildProcessSpawner` (what the door runs is `plannotator inbox call
- * <action> <json>`; stdout is one JSON result, a refusal is exit 1 with
- * `<code>: <message>` on stderr), and a small stand-in for the server's Inbox
+ * Plannotator Inbox as an in-memory fake, answered the two ways the door
+ * reaches it (`layer`): over loopback HTTP through a stand-in `HttpClient`,
+ * with a registry in a folder of its own (`POST /mcp` takes a `tools/call` and
+ * answers as an event stream, a refusal as `isError` text led by its code;
+ * `GET` answers the window's routes), and, for what the HTTP side doesn't
+ * answer, through a stand-in `ChildProcessSpawner` (`plannotator inbox call
+ * <action> <json>`: stdout is one JSON result, a refusal is exit 1 with
+ * `<code>: <message>` on stderr). `system` tests serve the same answers over a
+ * real socket, from `http`. Also a small stand-in for the server's Inbox
  * service (S11, which merges after this part) that de-duplicates `ingest` by
  * message id and records what it was given. Times come from the model's own
  * clock, never the machine's.
  *
- * The fake refuses what the live Inbox refuses: a thread's id is its first
+ * The fake refuses what the live Inbox does: a thread's id is its first
  * message's; `supersedes` must be a list of message ids; a key reused with
  * other parameters; a question in a window of a read sits inline on its
  * message and, for a message outside the window, in the thread's list with
  * the id of the message that asked; a question counts as an answer only once
- * it's sent (`sent` or `closed`), never while it's a draft (`open`, `picked`).
- * Its refusals are long, as the live ones are.
+ * it's sent (`sent` or `closed`), never while it's a draft (`open`, `picked`);
+ * a read of a thread with no session settles his replies unless it's marked
+ * as a peek. Its refusals are long, as the live ones are.
  */
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+/* oxlint-disable timmo-effect/prefer-platform-services -- the registry changes from synchronous fake-Inbox methods, outside the code under test */
+import { rmSync, writeFileSync } from "node:fs";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
 import type { Interface as CoordinatorsInterface } from "@upkeep/api/coordinators/Service";
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
@@ -38,8 +46,10 @@ import {
 import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import {
+  ConfigProvider,
   DateTime,
   Effect,
+  FileSystem,
   Layer,
   Predicate,
   Redacted,
@@ -47,6 +57,7 @@ import {
   Sink,
   Stream,
 } from "effect";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 export const machine = Schema.decodeUnknownSync(MachineId)("door-machine");
 
@@ -70,6 +81,24 @@ const CallInput = Schema.Struct({
 type CallInput = typeof CallInput.Type;
 
 const decodeInput = Schema.decodeUnknownSync(Schema.fromJsonString(CallInput));
+
+/** A `tools/call` as the door posts it to `/mcp`, as far as the fake reads it. */
+const decodeMcp = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      params: Schema.Struct({
+        name: Schema.String,
+        arguments: Schema.Struct({
+          ...CallInput.fields,
+          agent_session: Schema.optionalKey(Schema.String),
+        }),
+        _meta: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+      }),
+    }),
+  ),
+);
+
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
 export type QuestionState = "open" | "picked" | "sent" | "closed" | "replaced";
 
@@ -311,8 +340,8 @@ export class FakeInbox {
     return message;
   }
 
-  /** What the Inbox does with one `inbox call`: stdout, or a refusal. */
-  call(action: string, input: CallInput, session?: string) {
+  /** What the Inbox does with one `inbox call`: stdout, or a refusal. `peek` is the mark a read of one thread with no session carries, which settles nothing. */
+  call(action: string, input: CallInput, session?: string, peek = false) {
     const refuse = (text: string) => ({ exit: 1, out: "", err: text });
 
     const ok = (value: Schema.Json) => ({
@@ -472,6 +501,14 @@ export class FakeInbox {
 
       for (const question of replaced) question.state = "replaced";
 
+      // The live Inbox makes a question of a message's question block
+      if (body.includes(":::question"))
+        message.questions.push({
+          key: `q-${message.id}`,
+          state: "open",
+          answer: undefined,
+        });
+
       if (key !== undefined)
         this.keyed.set(key, { thread, message: message.id, signature });
 
@@ -543,8 +580,9 @@ export class FakeInbox {
       if (thread === undefined) return refuse("not_found: no such thread");
 
       // As the live Inbox: a session reading a thread settles its unread
-      // replies; a read with no session, the door's, leaves them unread
-      if (session !== undefined && input.thread_id !== undefined)
+      // replies, and so does a read with no session that isn't marked as a
+      // peek; the door's own read is one, and leaves them unread
+      if (input.thread_id !== undefined && (session !== undefined || !peek))
         this.readBySession.add(input.thread_id);
 
       const after = input.after;
@@ -617,6 +655,180 @@ export class FakeInbox {
     return refuse(`unknown_action: ${action}`);
   }
 
+  /** Whether the Inbox's window routes (`/api/inbox/projects`, `/api/inbox/threads`) answer; when they don't, the door asks the command. */
+  routes = true;
+  /** The port the Inbox's registry names, which the HTTP side answers on. */
+  port = 43007;
+  /** Whether `plannotator inbox --background` brings a stopped Inbox up. */
+  startable = false;
+  /** How many times the door started the Inbox. */
+  started = 0;
+  /** What the door ran `plannotator` for, as the words after its name. */
+  readonly commands: Array<string> = [];
+  /** The folder holding the registry while a runtime is open. */
+  private dir: string | undefined;
+
+  private route(target: string) {
+    const json = (value: Schema.Json) => ({
+      status: 200,
+      type: "application/json",
+      text: JSON.stringify(value),
+    });
+
+    if (this.routes && target === "/api/inbox/projects")
+      return json({
+        projects: this.roots.map((root) => ({ id: `prj_${root}`, root })),
+        cursor: "c",
+        serverSession: "s",
+      });
+
+    // One group of agents for each computer, the live ones and the ones that ended
+    if (
+      this.routes &&
+      target === "/api/inbox/threads?machines=1&archived=include"
+    )
+      return json({
+        agents: [
+          {
+            machine: "ibx_self",
+            agents: [...this.live].map((id) => ({
+              id,
+              session: id,
+              live: true,
+            })),
+          },
+          {
+            machine: "ibx_other",
+            agents: [{ id: "ses_ended", session: "ses_ended", live: false }],
+          },
+        ],
+        sections: [],
+      });
+
+    return { status: 404, type: "application/json", text: "{}" };
+  }
+
+  /**
+   * The Inbox over loopback HTTP, as the live one answers: `POST /mcp` takes a
+   * JSON-RPC `tools/call` and answers it as an event stream, the result as
+   * `structuredContent` or a refusal as `isError` text, and the window's two
+   * routes answer `GET`. Nothing answering (an Inbox that's down, or another
+   * port than the registry's) is `undefined`, as a refused connection is.
+   */
+  http(method: string, url: URL, body: string) {
+    if (url.port !== String(this.port)) return undefined;
+
+    if (method === "GET")
+      return this.up ? this.route(`${url.pathname}${url.search}`) : undefined;
+
+    const { params } = decodeMcp(body);
+
+    const {
+      agent_session: session,
+      project_path: folder,
+      ...input
+    } = params.arguments;
+
+    // As the Inbox files a thread under the worker's own folder when the door names none
+    const named = folder === process.cwd() ? undefined : folder;
+
+    const answer = this.call(
+      params.name,
+      { ...input, ...(named !== undefined && { project_path: named }) },
+      session,
+      params._meta?.["ai.plannotator/inbox-peek"] === true,
+    );
+
+    if (!this.up) return undefined;
+
+    const result =
+      answer.exit === 0
+        ? {
+            content: [{ type: "text", text: answer.out }],
+            structuredContent: decodeJson(answer.out),
+          }
+        : { content: [{ type: "text", text: answer.err }], isError: true };
+
+    return {
+      status: 200,
+      type: "text/event-stream",
+      text: `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`,
+    };
+  }
+
+  /** The registry the Inbox keeps while it runs, or none once it's gone. */
+  register(running = true) {
+    if (this.dir === undefined) return;
+
+    const file = `${this.dir}/inbox/inbox.json`;
+
+    if (running) writeFileSync(file, JSON.stringify({ v: 1, port: this.port }));
+    else rmSync(file, { force: true });
+  }
+
+  /** The Inbox restarts on another port, which its registry says. */
+  moveTo(port: number) {
+    this.port = port;
+    this.register();
+  }
+
+  private registry() {
+    return Effect.gen({ self: this }, function* () {
+      const fs = yield* FileSystem.FileSystem;
+
+      const dir = yield* fs.makeTempDirectoryScoped({
+        prefix: "upkeep-inbox-",
+      });
+
+      yield* fs.makeDirectory(`${dir}/inbox`, { recursive: true });
+
+      this.dir = dir;
+      this.register();
+
+      return ConfigProvider.fromUnknown({ PLANNOTATOR_DATA_DIR: dir });
+    });
+  }
+
+  /**
+   * What the door runs against: the Inbox over HTTP, with a registry in a
+   * folder of its own that `PLANNOTATOR_DATA_DIR` names, and `plannotator`
+   * itself, for what the HTTP side doesn't answer, through a stand-in
+   * `ChildProcessSpawner`.
+   */
+  readonly layer = Layer.mergeAll(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request, url) => {
+        const text = Predicate.isTagged(request.body, "Uint8Array")
+          ? new TextDecoder().decode(request.body.body)
+          : "";
+
+        const answer = this.http(request.method, url, text);
+
+        return answer === undefined
+          ? Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({
+                  request,
+                  description: "Unable to connect: connection refused",
+                }),
+              }),
+            )
+          : Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(answer.text, {
+                  status: answer.status,
+                  headers: { "content-type": answer.type },
+                }),
+              ),
+            );
+      }),
+    ),
+    ConfigProvider.layerAdd(this.registry(), { asPrimary: true }),
+    Layer.suspend(() => this.spawner),
+  );
+
   /** The `ChildProcessSpawner` the door runs `plannotator` through. */
   readonly spawner = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
@@ -628,7 +840,9 @@ export class FakeInbox {
             )
           : [];
 
-        // `inbox projects --json`, or `inbox call [--session <id>] <action> <json>`
+        this.commands.push(words.join(" "));
+
+        // `inbox --background`, `inbox projects --json`, `inbox agents list --json`, or `inbox call [--session <id>] <action> <json>`
         const named = words[2] === "--session";
         const session = named ? words[3] : undefined;
         const [action = "", json = "{}"] = words.slice(named ? 4 : 2);
@@ -639,6 +853,17 @@ export class FakeInbox {
           this.up ? { exit: 0, out: JSON.stringify(value), err: "" } : off;
 
         const answerFor = () => {
+          if (words[1] === "--background") {
+            this.started += 1;
+
+            if (this.startable) {
+              this.up = true;
+              this.register();
+            }
+
+            return { exit: 0, out: "", err: "" };
+          }
+
           if (words[1] === "agents")
             return listing({
               agents: [...this.live].map((id) => ({ id, live: true })),
@@ -647,7 +872,15 @@ export class FakeInbox {
           if (words[1] === "projects")
             return listing({ projects: this.roots.map((root) => ({ root })) });
 
-          return this.call(action, decodeInput(json), session);
+          const input = decodeInput(json);
+
+          // As the command marks a read of one thread made with no session
+          return this.call(
+            action,
+            input,
+            session,
+            session === undefined && input.thread_id !== undefined,
+          );
         };
 
         const answer = answerFor();
