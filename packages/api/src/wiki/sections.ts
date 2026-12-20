@@ -4,6 +4,7 @@
  * the same way. Pure: lines in, positions out. Front matter and fenced code
  * hold no headings.
  */
+import { named } from "./landing.ts";
 
 export interface Heading {
   readonly level: number;
@@ -80,4 +81,28 @@ export const sectionEnd = (
   }
 
   return total;
+};
+
+/**
+ * The `### <heading>` entry as the page holds it, without its trailing blank
+ * lines, or undefined when the page has none. What a proposal's base hash is
+ * taken of, so a blank line more or less doesn't make an entry look changed.
+ */
+export const entryText = (markdown: string, heading: string) => {
+  const lines = linesOf(markdown);
+  const headings = headingsOf(lines);
+  const name = named(heading);
+
+  const index = headings.findIndex(
+    (found) => found.level === 3 && found.text === name,
+  );
+
+  const entry = headings[index];
+
+  return entry === undefined
+    ? undefined
+    : lines
+        .slice(entry.line, sectionEnd(headings, index, lines.length))
+        .join("\n")
+        .trimEnd();
 };
