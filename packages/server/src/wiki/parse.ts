@@ -9,7 +9,12 @@
  * by` and isn't marked `proposed` or `reported`.
  */
 import type { Decision, PageKind } from "@upkeep/api/wiki/Schema";
-import { frontMatterEnd, headingsOf, linesOf, sectionEnd } from "@upkeep/api/wiki/sections";
+import {
+  frontMatterEnd,
+  headingsOf,
+  linesOf,
+  sectionEnd,
+} from "@upkeep/api/wiki/sections";
 
 const summaryLength = 200;
 

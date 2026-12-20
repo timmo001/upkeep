@@ -24,8 +24,8 @@ import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
 import {
   LandingFailed,
-  NotApproved,
   PageNotFound,
+  ProposalInvalid,
   ProposalNotFound,
 } from "@upkeep/api/wiki/Schema";
 import { SaveFailed } from "@upkeep/api/automations/Schema";
@@ -41,6 +41,7 @@ import {
   checkoutHead,
   commitCount,
   dirty,
+  Emitted,
   type Options,
   lastMessage,
   layer,
@@ -101,15 +102,47 @@ const files: Options["files"] = {
 /** Each test spawns many git processes, which a busy machine can slow past bun's 5 s. */
 setDefaultTimeout(60_000);
 
+/** The vault's own lint rules, with the comment and trailing commas its file has. */
+const vaultRules = `// the vault's rules
+{
+  "ignores": [".mise/**"],
+  "config": {
+    "MD013": false,
+    "MD024": false,
+    "MD041": false,
+  },
+}
+`;
+
+const runWith = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    Scope.Scope | Layer.Success<ReturnType<typeof layer>>
+  >,
+  more: Readonly<Record<string, string>>,
+) =>
+  Effect.runPromise(
+    effect.pipe(
+      Effect.scoped,
+      Effect.provide(layer({ files: { ...files, ...more } })),
+    ),
+  );
+
+/** Runs `effect` over the fixtures plus a stub page for each name. */
 const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
     Scope.Scope | Layer.Success<ReturnType<typeof layer>>
   >,
+  more: ReadonlyArray<string> = [],
 ) =>
-  Effect.runPromise(
-    effect.pipe(Effect.scoped, Effect.provide(layer({ files }))),
+  runWith(
+    effect,
+    Object.fromEntries(
+      more.map((name) => [`${name}.md`, `# ${name}\n\nA page.\n`]),
+    ),
   );
 
 /** Waits in real time, since the test clock only moves when told to. */
@@ -140,6 +173,10 @@ const proposal = (
   by: { coordinator: coordinator(by) },
   ...fields,
 });
+
+/** A new page's text: the front matter every page has, then its body (the title is the front matter's, which the lint counts as the page's one H1). */
+const newPage = (title: string, body = `About ${title}.`) =>
+  `---\ntitle: ${title}\n---\n\n${body}\n`;
 
 const wikiTexts = Effect.gen(function* () {
   const log = yield* Log;
@@ -400,7 +437,7 @@ test("land with a batch of 2 takes the oldest two of five queued", async () => {
             proposal({
               path: path(`notes/page-${index}`),
               kind: "new-page",
-              text: `# Page ${index}\n`,
+              text: newPage(`Page ${index}`),
             }),
           )).id,
         );
@@ -413,7 +450,7 @@ test("land with a batch of 2 takes the oldest two of five queued", async () => {
       expect((yield* wiki.proposals()).map((p) => p.id)).toEqual(ids.slice(2));
       expect(yield* commitCount).toBe(before + 1);
       expect(yield* lastMessage).toBe("Land 2 wiki changes");
-      expect(yield* read("notes/page-0.md")).toBe("# Page 0\n");
+      expect(yield* read("notes/page-0.md")).toBe(newPage("Page 0"));
       expect(yield* read("notes/page-2.md")).toBeUndefined();
 
       const named = yield* wiki.land({ proposals: [ids[4] ?? "", "unknown"] });
@@ -440,7 +477,7 @@ test("a repeated propose key makes one proposal", async () => {
             key: "run:1:wiki",
             path: path("notes/keyed"),
             kind: "new-page",
-            text: "# Keyed\n",
+            text: newPage("Keyed"),
             why,
           }),
         );
@@ -468,7 +505,7 @@ test("an imported decision change writes no row, and is held at the next batchin
       const made = yield* wiki.propose(
         proposal({
           key: "import/notes/1",
-          path: path("notes/imported"),
+          path: path("interests"),
           kind: "decision",
           text: "Decision from before the switch",
           at: DateTime.subtract(yield* DateTime.now, { days: 3 }),
@@ -512,7 +549,7 @@ test("a failed push leaves the proposals queued and the checkout clean, and the 
         proposal({
           path: path("notes/fresh"),
           kind: "new-page",
-          text: "# Fresh\n",
+          text: newPage("Fresh"),
         }),
       );
       yield* wiki.propose(
@@ -552,7 +589,7 @@ test("a failed push leaves the proposals queued and the checkout clean, and the 
 
       expect(landed.proposals).toHaveLength(2);
       expect(yield* remoteHead).toBe(yield* checkoutHead);
-      expect(yield* read("notes/fresh.md")).toBe("# Fresh\n");
+      expect(yield* read("notes/fresh.md")).toBe(newPage("Fresh"));
     }),
   );
 });
@@ -604,19 +641,258 @@ test("one landing takes each entry once: the later proposals wait and land on th
 
       const two = yield* wiki.land({});
 
-      expect(two.proposals.map((p) => p.id)).toEqual([second, entry]);
+      // Both of kestrel's proposals read the page without the entry; the first
+      // put it there, so the second would overwrite what its proposer never
+      // read: it's set aside with the entry as it is now, and the rest land
+      expect(two.proposals.map((p) => p.id)).toEqual([entry]);
       expect(yield* commitCount).toBe(before + 2);
       expect(yield* wiki.proposals()).toEqual([]);
 
       const kestrelPage = (yield* read("repos/timmo001/kestrel.md")) ?? "";
 
-      expect(kestrelPage).toContain("### Standing notes\n\n- second\n");
-      expect(kestrelPage).not.toContain("- first");
+      expect(kestrelPage).toContain("### Standing notes\n\n- first\n");
+      expect(kestrelPage).not.toContain("- second");
       expect(kestrelPage.split("### Standing notes")).toHaveLength(2);
       expect(yield* read("interests.md")).toBe(
         "# Interests\n\nThings he follows, rewritten.\n\n### Extra\n\n- an entry\n",
       );
+
+      const held = yield* Held;
+
+      const [conflict] = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(conflict?.title).toBe(
+        "A wiki change to repos/timmo001/kestrel Standing notes conflicts with the page",
+      );
+      expect(conflict?.summary).toContain("- first");
+      expect(conflict?.summary).toContain("- second");
     }),
+  );
+});
+
+test("a proposal the wiki can't take is refused with its reason and makes no row, and an import is escaped instead", async () => {
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const upkeep = path("repos/timmo001/upkeep");
+
+      const refuse = (change: Parameters<typeof proposal>[0]) =>
+        Effect.flip(wiki.propose(proposal(change)));
+
+      const reasons = (error: PageNotFound | ProposalInvalid) =>
+        error instanceof ProposalInvalid ? error.findings.join("\n") : "";
+
+      const missing = yield* refuse({
+        path: path("notes/missing"),
+        kind: "fix",
+        heading: "Notes",
+        text: "- a fix for a page that isn't there",
+      });
+
+      expect(missing).toBeInstanceOf(PageNotFound);
+
+      const tag = yield* refuse({
+        path: upkeep,
+        kind: "fix",
+        heading: "Bun",
+        text: "Kind: fact\nSays: Use <repo> to pick it.",
+      });
+
+      expect(tag).toBeInstanceOf(ProposalInvalid);
+      expect(reasons(tag)).toContain("MD033");
+      expect(reasons(tag)).toContain("repo");
+
+      const url = yield* refuse({
+        path: upkeep,
+        kind: "fix",
+        heading: "Bun",
+        text: "Kind: fact\nSays: See https://example.dev/bun for it.",
+      });
+
+      expect(reasons(url)).toContain("MD034");
+
+      const cut = yield* refuse({
+        path: upkeep,
+        kind: "fix",
+        heading: "Bun",
+        text: "Typ",
+      });
+
+      expect(reasons(cut)).toContain("cut off");
+
+      const bare = yield* refuse({
+        path: path("notes/bare"),
+        kind: "new-page",
+        text: "# Bare\n\nNo front matter here.\n",
+      });
+
+      expect(reasons(bare)).toContain("front matter");
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const imported = yield* wiki.propose(
+        proposal({
+          key: "import/escaped",
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Use <repo> from https://example.dev/x here.",
+          at: DateTime.subtract(yield* DateTime.now, { days: 3 }),
+        }),
+      );
+
+      expect(imported.text).toBe(
+        "Kind: fact\nSays: Use `<repo>` from <https://example.dev/x> here.",
+      );
+
+      const fresh = yield* wiki.propose(
+        proposal({
+          path: path("notes/valid"),
+          kind: "new-page",
+          text: newPage("Valid", "A page with words."),
+        }),
+      );
+
+      expect(fresh.state).toBe("queued");
+      expect(
+        (yield* wiki.land({ proposals: [fresh.id] })).proposals,
+      ).toHaveLength(1);
+      expect(yield* read("notes/valid.md")).toBe(
+        newPage("Valid", "A page with words."),
+      );
+    }),
+    { ".markdownlint-cli2.jsonc": vaultRules },
+  );
+});
+
+test("a new ### entry lands at the end of its ## section, with the rest of the page as it was", async () => {
+  const sections = [
+    "---",
+    "title: Sections",
+    "---",
+    "",
+    "# Sections",
+    "",
+    "## One",
+    "",
+    "### A",
+    "",
+    "First entry.",
+    "",
+    "## Two",
+    "",
+    "### B",
+    "",
+    "Second entry.",
+    "",
+  ].join("\n");
+
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      const made = yield* wiki.propose(
+        proposal({
+          path: path("notes/sections"),
+          kind: "fix",
+          heading: "C",
+          section: "One",
+          text: "Third entry, in section one.",
+        }),
+      );
+
+      expect(
+        (yield* wiki.land({ proposals: [made.id] })).proposals,
+      ).toHaveLength(1);
+      expect(yield* read("notes/sections.md")).toBe(
+        sections.replace(
+          "\n## Two",
+          "\n### C\n\nThird entry, in section one.\n\n## Two",
+        ),
+      );
+    }),
+    { "notes/sections.md": sections },
+  );
+});
+
+test("one proposal of a batch is approved on its own while its item is open: it queues at once, lands on the next filing, and the item closes with the last", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const emitted = yield* Emitted;
+
+      const make = (name: string) =>
+        wiki.propose(
+          proposal({
+            path: path(`notes/${name}`),
+            kind: "decision",
+            text: `Decision for ${name}.`,
+          }),
+        );
+
+      const [one, two, three] = [
+        yield* make("one"),
+        yield* make("two"),
+        yield* make("three"),
+      ];
+
+      expect(
+        (yield* Effect.flip(wiki.approve({ proposal: one.id })))._tag,
+      ).toBe("NotApproved");
+
+      yield* TestClock.adjust("24 hours");
+
+      const batched = yield* until(wiki.proposals(), (all) =>
+        all.every((p) => p.held !== undefined),
+      );
+
+      const heldId = batched[0]?.held;
+
+      if (heldId === undefined) return;
+
+      expect(new Set(batched.map((p) => p.held)).size).toBe(1);
+      expect(yield* Ref.get(emitted)).toEqual([]);
+
+      const approved = yield* wiki.approve({ proposal: one.id });
+
+      expect(approved.state).toBe("queued");
+      expect(approved.held).toBe(heldId);
+      expect(yield* Ref.get(emitted)).toEqual([{ event: "wiki.proposed" }]);
+      expect(
+        (yield* wikiTexts).some((line) =>
+          line.startsWith("Approved decision to notes/one"),
+        ),
+      ).toBe(true);
+      expect((yield* held.get({ held: heldId })).state).toBe("open");
+
+      // The next filing takes it, without the item being answered
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([one.id]);
+      expect(yield* read("notes/one.md")).toContain("Decision for one.");
+      expect(yield* read("notes/two.md")).not.toContain("Decision for two.");
+      expect((yield* held.get({ held: heldId })).state).toBe("open");
+
+      yield* wiki.reject({ proposal: two.id });
+
+      expect((yield* held.get({ held: heldId })).state).toBe("open");
+
+      yield* wiki.approve({ proposal: three.id });
+
+      expect((yield* held.get({ held: heldId })).state).toBe("withdrawn");
+      expect((yield* wiki.land({})).proposals.map((p) => p.id)).toEqual([
+        three.id,
+      ]);
+      expect(yield* wiki.proposals()).toEqual([]);
+      expect(
+        (yield* Effect.flip(wiki.approve({ proposal: two.id })))._tag,
+      ).toBe("NotApproved");
+    }),
+    ["notes/one", "notes/two", "notes/three"],
   );
 });
 
@@ -836,6 +1112,13 @@ test("a page that already fails the checks doesn't reject clean rows to it, only
       );
       yield* lintPushes();
 
+      // The pull brings the page in, so the proposals below read it as it is
+      yield* TestClock.adjust("30 minutes");
+      yield* until(
+        wiki.page({ path: path("repos/timmo001/kestrel") }),
+        (found) => found.markdown.includes("- old"),
+      );
+
       const make = (at: string, heading: string, text: string) =>
         wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
 
@@ -874,7 +1157,11 @@ test("a page that already fails the checks doesn't reject clean rows to it, only
       yield* wiki.reject({ proposal: clean.id });
       yield* lintPushes("pushed");
 
-      const again = yield* make("repos/timmo001/kestrel", "Notes", "- one");
+      const again = yield* make(
+        "repos/timmo001/kestrel",
+        "Notes",
+        "- one entry",
+      );
 
       yield* make("sources/bun", "Extra", "- also fine");
 
@@ -1138,6 +1425,14 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
         kestrel.find((p) => p.by.coordinator === "kestrel")?.held,
       ).toBeDefined();
     }),
+    [
+      ...Array.from(
+        { length: 10 },
+        (_, index) => `notes/decision-machines-${index}`,
+      ),
+      "notes/decision-kestrel-9",
+      "notes/decision-groundwork-20",
+    ],
   );
 });
 
@@ -1189,14 +1484,6 @@ test("a decision change reaches the checkout only after his approve answer, then
       const heldId = change.held;
 
       if (heldId === undefined) return;
-
-      const refused = yield* Effect.flip(wiki.approve({ proposal: change.id }));
-
-      expect(refused).toBeInstanceOf(NotApproved);
-      expect(refused).toMatchObject({
-        proposal: change.id,
-        held: heldId,
-      });
 
       expect((yield* wiki.land({})).proposals).toEqual([]);
       expect((yield* wiki.land({ proposals: [change.id] })).proposals).toEqual(
@@ -1388,9 +1675,14 @@ test("rejecting every proposal in an item withdraws it, and Reject all rejects t
 
       expect(settled).toEqual([]);
       expect((yield* wiki.land({})).proposals).toEqual([]);
-      expect(yield* read("notes/reject-1.md")).toBeUndefined();
-      expect(yield* read("notes/reject-0.md")).toBeUndefined();
+      expect(yield* read("notes/reject-1.md")).toBe(
+        "# notes/reject-1\n\nA page.\n",
+      );
+      expect(yield* read("notes/reject-0.md")).toBe(
+        "# notes/reject-0\n\nA page.\n",
+      );
     }),
+    ["notes/reject-0", "notes/reject-1"],
   );
 });
 
@@ -1415,16 +1707,21 @@ test("paths that aren't one canonical spelling of a page are refused, by propose
 
       for (const bad of odd) {
         for (const kind of ["fix", "new-page"] as const) {
-          const refused = yield* wiki.propose(
-            proposal({
-              path: path(bad),
-              kind,
-              heading: "Rebuild from scratch",
-              text: "# Sneaky\n\nBody",
-            }),
+          const refused = yield* Effect.flip(
+            wiki.propose(
+              proposal({
+                path: path(bad),
+                kind,
+                heading: "Rebuild from scratch",
+                text: "# Sneaky\n\nBody",
+              }),
+            ),
           );
 
-          expect([bad, refused.state]).toEqual([bad, "rejected"]);
+          expect([bad, refused._tag]).toEqual([bad, "ProposalInvalid"]);
+          expect(refused).toMatchObject({
+            findings: [`${bad} isn't a path in the wiki`],
+          });
         }
 
         const failed = yield* Effect.flip(
@@ -1447,7 +1744,7 @@ test("paths that aren't one canonical spelling of a page are refused, by propose
         proposal({
           path: path("automations/daily"),
           kind: "new-page",
-          text: "# Daily\n\nBody",
+          text: newPage("Daily", "Body"),
         }),
       );
 
@@ -1469,7 +1766,11 @@ test("a change that would alter a page's design decisions is held, however it's 
 
       const heldChanges = [
         proposal({ path: upkeep, kind: "fix", text: "Replaced whole page." }),
-        proposal({ path: upkeep, kind: "new-page", text: "# Upkeep\n\nOver." }),
+        proposal({
+          path: upkeep,
+          kind: "new-page",
+          text: newPage("Upkeep", "Over."),
+        }),
         proposal({
           path: upkeep,
           kind: "fix",
@@ -1485,10 +1786,10 @@ test("a change that would alter a page's design decisions is held, however it's 
         proposal({
           path: path("notes/fresh"),
           kind: "new-page",
-          text: `# Fresh\n\n### Born\n\n${decision}`,
+          text: newPage("Fresh", `### Born\n\n${decision}`),
         }),
         proposal({
-          path: path("notes/fresh"),
+          path: path("interests"),
           kind: "fix",
           text: `# Fresh\n\n### Born\n\n${decision}`,
         }),
@@ -1581,6 +1882,7 @@ test("rejecting a proposal as it is batched leaves no open item with nothing in 
         );
       }
     }),
+    Array.from({ length: 8 }, (_, round) => `notes/race-${round}`),
   );
 });
 
@@ -1594,7 +1896,7 @@ test("rejecting the last proposal of a batched item withdraws it", async () => {
         proposal({
           path: path("notes/stale"),
           kind: "decision",
-          text: "Decision",
+          text: "Decision made.",
         }),
       );
 
@@ -1618,5 +1920,6 @@ test("rejecting the last proposal of a batched item withdraws it", async () => {
       expect((yield* held.get({ held: heldId })).state).toBe("withdrawn");
       expect(yield* noOrphanedItems).toEqual([]);
     }),
+    ["notes/stale"],
   );
 });

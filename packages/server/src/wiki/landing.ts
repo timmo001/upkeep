@@ -78,8 +78,8 @@ export const ownFindings = (output: string, file: string) => {
  * (the page's findings without the row) doesn't account for, by what it says
  * and not where, so a line moving down the page doesn't make it new.
  */
-export const newFindings = (
-  findings: ReadonlyArray<Finding>,
+export const newFindings = <Found extends Finding>(
+  findings: ReadonlyArray<Found>,
   before: ReadonlyArray<Finding>,
 ) => {
   const left = new Map<string, number>();

@@ -951,6 +951,10 @@ const wikiEntries = Effect.fn("Import.wikiEntries")(function* (
   );
 });
 
+/** The key of the proposal a standing note's scope goes in: one per repository, one for the coordinator's own notes. */
+const noteKey = (scope: string) =>
+  `import/notes/${Option.getOrUndefined(decodeRepo(scope)) ?? (scope === "upkeep" ? "upkeep" : "coordinator")}`;
+
 /**
  * Standing notes go to their coordinator's page under `## Standing notes`, one
  * `###` entry per repository (`Coordination` for the rest), so a proposal is a
@@ -984,7 +988,7 @@ const notes = Effect.fn("Import.notes")(function* (ctx: Ctx, tally: Tally) {
       repo === undefined ? "" : yield* ctx.coordinatorOf(repo),
     );
 
-    const key = `import/notes/${repo ?? (row.scope === "upkeep" ? "upkeep" : "coordinator")}`;
+    const key = noteKey(row.scope);
 
     const entry = entries.get(key) ?? {
       placed,
@@ -1001,38 +1005,58 @@ const notes = Effect.fn("Import.notes")(function* (ctx: Ctx, tally: Tally) {
     entries.set(key, entry);
   }
 
+  // An entry the wiki refuses (its page isn't there, or its text isn't one it
+  // takes) keeps its notes out of the import: they're exported, with why
+  const refused = new Map<string, string>();
+
   for (const [key, entry] of entries) {
     const ordered = entry.notes.toSorted(
       (a, b) => a.at - b.at || a.id.localeCompare(b.id),
     );
 
-    // release-17: Part E handles a refused proposal (4a) instead of dying
     yield* ctx.svc.wiki
       .propose({
         key,
         path: WikiPath.make(`coordinators/${entry.placed.coordinator}`),
         kind: "decision",
         heading: entry.placed.heading,
+        section: "Standing notes",
         text: noteList(ordered.map((note) => note.text)),
         why: `The old Upkeep's standing notes (scope ${[...entry.scopes].join(", ")}), held for review`,
         by: { coordinator: CoordinatorId.make(entry.placed.coordinator) },
         at: instant(ordered[0]?.at ?? ctx.now),
       })
-      .pipe(Effect.orDie);
+      .pipe(
+        Effect.catchTags({
+          ProposalInvalid: (error) =>
+            Effect.sync(() => {
+              refused.set(key, `the wiki refused it: ${error.message}`);
+            }),
+          PageNotFound: (error) =>
+            Effect.sync(() => {
+              refused.set(key, `its page ${error.path} isn't in the wiki`);
+            }),
+        }),
+      );
   }
 
-  for (const { row, raw } of rows)
+  for (const { row, raw } of rows) {
+    const why = refused.get(noteKey(row.scope));
+
     yield* settle(
       ctx,
       tally,
       "notes",
       raw,
-      noteIsCurrent(row, ctx.now)
-        ? imported(
-            "a standing note still in force, held in its repository's entry on its coordinator's page",
-          )
-        : dropped("a note that has ended, or was marked stale"),
+      !noteIsCurrent(row, ctx.now)
+        ? dropped("a note that has ended, or was marked stale")
+        : why === undefined
+          ? imported(
+              "a standing note still in force, held in its repository's entry on its coordinator's page",
+            )
+          : exported(`a standing note whose entry ${why}`),
     );
+  }
 
   yield* settleBad(ctx, tally, "notes", bad);
 });
@@ -1597,6 +1621,9 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
   const landed = yield* land({ svc }, legacy, options);
 
   yield* seedCoordinators(options.overlay);
+
+  // The landing's pages are in the working tree only: the wiki refuses a change to a page it hasn't indexed
+  yield* svc.wiki.reindex();
 
   const ctx: Ctx = {
     legacy,

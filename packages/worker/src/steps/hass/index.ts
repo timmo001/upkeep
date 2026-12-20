@@ -288,7 +288,6 @@ export const act = Effect.fn("hass-scan.act")(function* (
     previous: Option.getOrUndefined(previous),
   });
 
-  // release-17: Part E handles a refused proposal (4a) instead of dying
   yield* wiki
     .propose({
       key: `${context.run}:hass-scan`,
@@ -298,7 +297,18 @@ export const act = Effect.fn("hass-scan.act")(function* (
       why: line,
       by: { coordinator: context.coordinator },
     })
-    .pipe(Effect.orDie);
+    .pipe(
+      Effect.catchTags({
+        ProposalInvalid: (error) =>
+          runLog.warn(
+            `The wiki refused the ${pagePath} page: ${error.message}`,
+          ),
+        PageNotFound: () =>
+          runLog.warn(
+            `${pagePath} isn't in the wiki, so its scan wasn't filed`,
+          ),
+      }),
+    );
 
   yield* runLog.info(line);
   yield* log.append({

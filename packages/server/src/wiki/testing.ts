@@ -8,6 +8,8 @@
  * operation dies.
  */
 import { BunServices } from "@effect/platform-bun";
+import * as Runs from "@upkeep/api/runs/Service";
+import type { UpkeepEvent } from "@upkeep/api/runs/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import type { Wake } from "@upkeep/api/sessions/Schema";
 import { Context, Effect, FileSystem, Layer, Ref, Stream } from "effect";
@@ -63,6 +65,41 @@ const sessionsStandIn = Layer.effect(
   }),
 ).pipe(
   Layer.provideMerge(Layer.effect(Woken, Ref.make<ReadonlyArray<Wake>>([]))),
+);
+
+/** Every Upkeep event Runs was asked to fire, in order. */
+export class Emitted extends Context.Service<
+  Emitted,
+  Ref.Ref<ReadonlyArray<UpkeepEvent>>
+>()("@upkeep/server/wiki/testing/Emitted") {}
+
+const runsStandIn = Layer.effect(
+  Runs.Service,
+  Effect.gen(function* () {
+    const emitted = yield* Emitted;
+
+    return Runs.Service.of({
+      queue: () => unused,
+      get: () => unused,
+      list: () => unused,
+      cancel: () => unused,
+      claim: () => unused,
+      heartbeat: () => unused,
+      progress: () => unused,
+      finish: () => unused,
+      park: () => unused,
+      unpark: () => unused,
+      parks: () => unused,
+      emit: (event) =>
+        Ref.update(emitted, (all) => [...all, event]).pipe(Effect.as([])),
+      workTime: () => unused,
+      changes: () => Stream.die("unused"),
+    });
+  }),
+).pipe(
+  Layer.provideMerge(
+    Layer.effect(Emitted, Ref.make<ReadonlyArray<UpkeepEvent>>([])),
+  ),
 );
 
 /** The wiki's temporary repositories: its remote, the checkout the Wiki writes, and a second clone to push from. */
@@ -265,6 +302,7 @@ export const read = (file: string) =>
 
 const stack = (wikiDir: string) =>
   layerSql.pipe(
+    Layer.provideMerge(runsStandIn),
     Layer.provideMerge(sessionsStandIn),
     Layer.provideMerge(AutomationsSql.layerSql),
     Layer.provideMerge(automationHooks),

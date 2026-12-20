@@ -867,10 +867,18 @@ export const make = Effect.gen(function* () {
                 session: conversation.session,
               },
             })
-            // release-17: Part E handles a refused proposal (4a) instead of dying
             .pipe(
-              Effect.orDie,
               Effect.tap(() => runLog.info(`Proposed ${proposal.path}`)),
+              Effect.catchTags({
+                ProposalInvalid: (error) =>
+                  runLog.warn(
+                    `The wiki refused the proposal to ${proposal.path}: ${error.message}`,
+                  ),
+                PageNotFound: () =>
+                  runLog.warn(
+                    `The wiki refused the proposal to ${proposal.path}: the page isn't there`,
+                  ),
+              }),
             ),
         );
 

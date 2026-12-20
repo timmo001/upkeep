@@ -50,6 +50,7 @@ import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
+import * as Runs from "@upkeep/api/runs/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
 import type { SearchQuery } from "@upkeep/api/search";
@@ -67,14 +68,16 @@ import {
   PageNotFound,
   type PathRef,
   Proposal,
+  ProposalInvalid,
   ProposalNotFound,
   type ProposalRef,
   type Rely,
   type Stamp,
 } from "@upkeep/api/wiki/Schema";
 import { Service } from "@upkeep/api/wiki/Service";
+import { entryText } from "@upkeep/api/wiki/sections";
 import { nextLanding, named } from "@upkeep/api/wiki/landing";
-import { rewrite } from "@upkeep/api/wiki/rewrite";
+import { rewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
   Clock,
@@ -88,6 +91,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  Struct,
 } from "effect";
 import { SqlClient } from "effect/sql";
 import { AutomationHooks } from "../automations/Hooks.ts";
@@ -96,6 +100,7 @@ import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 import { GitFailed, make as makeGit } from "./Git.ts";
+import { baseHashOf } from "./hash.ts";
 import {
   CheckFailed,
   type Finding,
@@ -105,6 +110,7 @@ import {
   newFindings,
   ownFindings,
 } from "./landing.ts";
+import { configOf, escaped, lintPage, textProblems } from "./lint.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
 
 interface PageRow {
@@ -132,6 +138,7 @@ interface ProposalRow {
   readonly held: string | null;
   readonly urgent: number;
   readonly at: string;
+  readonly approved_individually: number;
   readonly base_hash: string | null;
   readonly section: string | null;
 }
@@ -260,6 +267,7 @@ export const layerSql = Layer.effect(
     const coordinators = yield* Coordinators.Service;
     const works = yield* Work.Service;
     const sessions = yield* Sessions.Service;
+    const runs = yield* Runs.Service;
     const automations = yield* Automations.Service;
     const infra = yield* Infra.Service;
     const coordinatorHooks = yield* CoordinatorHooks;
@@ -665,7 +673,7 @@ export const layerSql = Layer.effect(
       const after =
         input.kind === "new-page"
           ? input.text
-          : rewrite(current, input.heading, input.text);
+          : rewrite(current, input.heading, input.text, sectionOf(input));
 
       return (
         JSON.stringify(decisionsOf(after)) !==
@@ -763,19 +771,104 @@ export const layerSql = Layer.effect(
       for (const item of answered) yield* settle(item);
     });
 
-    const propose = Effect.fn("Wiki.propose")(function* (input: NewProposal) {
+    /** The vault's lint rules: the `.markdownlint-cli2.jsonc` at the root of the checkout's repository, or none when it has no such file. */
+    const lintRules = Effect.fnUntraced(
+      function* () {
+        let dir = config.wikiDir;
+
+        for (let depth = 0; depth < 8; depth++) {
+          const file = `${dir}/.markdownlint-cli2.jsonc`;
+
+          if (yield* fs.exists(file))
+            return configOf(yield* fs.readFileString(file));
+
+          if (yield* fs.exists(`${dir}/.git`)) return undefined;
+
+          const parent = dir.slice(0, dir.lastIndexOf("/"));
+
+          if (parent === "" || parent === dir) return undefined;
+
+          dir = parent;
+        }
+
+        return undefined;
+      },
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+
+    const refusal = (path: WikiPath, findings: ReadonlyArray<string>) =>
+      new ProposalInvalid({
+        path,
+        findings,
+        message: `${findings[0] ?? "Refused"}${findings.length > 1 ? ` (and ${findings.length - 1} more)` : ""}`,
+      });
+
+    const propose = Effect.fn("Wiki.propose")(function* (raw: NewProposal) {
       const made = yield* sql.withTransaction(
         Effect.gen(function* () {
-          if (input.key !== undefined) {
+          if (raw.key !== undefined) {
             const same =
-              yield* sql<ProposalRow>`SELECT * FROM wiki_proposals WHERE key = ${input.key}`;
+              yield* sql<ProposalRow>`SELECT * FROM wiki_proposals WHERE key = ${raw.key}`;
 
             if (same[0] !== undefined) return { row: same[0], created: false };
           }
 
           const id = yield* newId("prop");
-          const at = DateTime.formatIso(input.at ?? (yield* DateTime.now));
-          const path = pathOf(input.path);
+          const at = DateTime.formatIso(raw.at ?? (yield* DateTime.now));
+          const path = pathOf(raw.path);
+
+          if (!isSafe(path))
+            return yield* refusal(path, [
+              `${raw.path} isn't a path in the wiki`,
+            ]);
+
+          const existing = yield* pageRow(path);
+
+          if (raw.kind !== "new-page" && existing === undefined)
+            return yield* new PageNotFound({ path });
+
+          // An import says `<platform>` and means a placeholder: escape what
+          // the lint would refuse rather than refusing the note
+          const input: NewProposal =
+            raw.at === undefined
+              ? raw
+              : Struct.assign(raw, { text: escaped(raw.text) });
+
+          const problems = textProblems(input.kind, input.text);
+
+          if (problems.length > 0) return yield* refusal(path, problems);
+
+          const rules = yield* lintRules();
+
+          if (rules !== undefined) {
+            const file = `${path}.md`;
+            const current = existing?.markdown ?? "";
+
+            const after =
+              input.kind === "new-page"
+                ? input.text.endsWith("\n")
+                  ? input.text
+                  : `${input.text}\n`
+                : rewrite(current, input.heading, input.text, sectionOf(input));
+
+            const found = lintPage(file, after, rules);
+
+            const fresh =
+              found.length === 0
+                ? []
+                : newFindings(
+                    found,
+                    input.kind === "new-page"
+                      ? []
+                      : lintPage(file, current, rules),
+                  );
+
+            if (fresh.length > 0)
+              return yield* refusal(
+                path,
+                fresh.map((each) => `line ${each.line}: ${each.what}`),
+              );
+          }
 
           const decisionChange =
             input.kind === "decision" ||
@@ -784,21 +877,19 @@ export const layerSql = Layer.effect(
               (yield* namesDecision(path, input.heading))) ||
             (yield* changesDecisions(path, input));
 
-          const state = !isSafe(path)
-            ? "rejected"
-            : decisionChange
-              ? "held"
-              : "queued";
+          const state = decisionChange ? "held" : "queued";
 
-          // release-17: Part E checks the text and the page here and fails
-          // `ProposalInvalid` or `PageNotFound` (4a), takes the base hash from
-          // the page when `input.baseHash` is left out (4b) and places the
-          // entry by `input.section` (4c)
+          const baseHash =
+            input.baseHash ??
+            (input.kind !== "new-page" && input.heading !== undefined
+              ? yield* baseHashOf(existing?.markdown ?? "", input.heading)
+              : null);
+
           yield* sql`INSERT INTO wiki_proposals
             (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section)
             VALUES (${id}, ${input.key ?? null}, ${path}, ${input.kind}, ${input.text},
               ${input.heading ?? null}, ${input.why}, ${encodeJson(input.by)}, ${state}, NULL,
-              ${input.urgent === true ? 1 : 0}, ${at}, ${input.baseHash ?? null}, ${input.section ?? null})`;
+              ${input.urgent === true ? 1 : 0}, ${at}, ${baseHash}, ${input.section ?? null})`;
 
           const row = yield* storedProposal(id);
 
@@ -813,25 +904,15 @@ export const layerSql = Layer.effect(
       // An imported proposal (one with its own time) writes nothing to the
       // Log, and waits for the next batching (at boot, then hourly) rather
       // than being held on its own: its old time makes it due at once
-      if (input.at !== undefined) return proposal;
+      if (raw.at !== undefined) return proposal;
 
-      if (made.row.state === "rejected")
-        yield* note(
-          `${proposal.path} isn't a path in the wiki, so its ${proposal.kind} was refused`,
-          {
-            path: proposal.path,
-            coordinator: proposal.by.coordinator,
-            level: "warn",
-          },
-        );
-      else
-        yield* note(
-          `Proposed ${proposal.kind} to ${proposal.path}: ${proposal.why}`,
-          {
-            path: proposal.path,
-            coordinator: proposal.by.coordinator,
-          },
-        );
+      yield* note(
+        `Proposed ${proposal.kind} to ${proposal.path}: ${proposal.why}`,
+        {
+          path: proposal.path,
+          coordinator: proposal.by.coordinator,
+        },
+      );
 
       if (made.row.state === "held") yield* batch(proposal.by.coordinator);
 
@@ -845,8 +926,10 @@ export const layerSql = Layer.effect(
       return rows.map(proposalOf);
     });
 
-    /** The item's answer, when it was answered `approve`. */
+    /** Whether the proposal is approved: on its own, or by the answer `approve` on its batch's item. */
     const approvedBy = Effect.fnUntraced(function* (row: ProposalRow) {
+      if (row.approved_individually === 1) return true;
+
       if (row.held === null) return false;
 
       const item = yield* held
@@ -860,8 +943,13 @@ export const layerSql = Layer.effect(
       );
     });
 
-    // release-17: Part E approves one proposal ahead of its batch's Held item,
-    // setting `approved_individually` (1e)
+    /**
+     * Approves one proposal ahead of the rest of its batch, while the batch's
+     * item is still open: it's queued at once, and a landing run is asked for
+     * straight away (through the gate, as any trigger is), so it lands within
+     * minutes. A proposal not yet batched has no item to approve it in, and
+     * one in an answered or withdrawn item is that answer's to settle.
+     */
     const approve = Effect.fn("Wiki.approve")(function* (input: ProposalRef) {
       const row = yield* requireProposal(input.proposal);
 
@@ -871,27 +959,66 @@ export const layerSql = Layer.effect(
           : { proposal: row.id, held: HeldId.make(row.held) },
       );
 
-      if (row.state === "rejected" || !(yield* approvedBy(row)))
-        return yield* refused;
+      if (row.state === "rejected" || row.held === null) return yield* refused;
 
-      if (row.state === "held")
-        yield* sql`UPDATE wiki_proposals SET state = 'queued' WHERE id = ${row.id} AND state = 'held'`;
+      // Queued or landed already, on its own or by the item's answer
+      if (row.state !== "held") return proposalOf(row);
 
-      return proposalOf(yield* storedProposal(row.id));
+      const item = yield* held
+        .get({ held: HeldId.make(row.held) })
+        .pipe(Effect.option);
+
+      const open = Option.isSome(item) && item.value.state === "open";
+
+      // The item was answered `approve` and its settling hasn't reached this row yet
+      if (!open) {
+        if (!(yield* approvedBy(row))) return yield* refused;
+
+        const queued = yield* sql<ProposalRow>`UPDATE wiki_proposals
+          SET state = 'queued' WHERE id = ${row.id} AND state = 'held' RETURNING *`;
+
+        return proposalOf(queued[0] ?? row);
+      }
+
+      const flipped = yield* sql<ProposalRow>`UPDATE wiki_proposals
+        SET state = 'queued', approved_individually = 1
+        WHERE id = ${row.id} AND state = 'held' RETURNING *`;
+
+      const approved = flipped[0];
+
+      if (approved === undefined)
+        return proposalOf(yield* storedProposal(row.id));
+
+      const proposal = proposalOf(approved);
+
+      yield* note(
+        `Approved ${proposal.kind} to ${proposal.path}: ${proposal.why}`,
+        {
+          path: proposal.path,
+          coordinator: proposal.by.coordinator,
+        },
+      );
+
+      yield* withdrawIfSettled(row.held);
+
+      yield* runs
+        .emit({ event: "wiki.proposed" })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Asking for a wiki landing failed", cause),
+          ),
+        );
+
+      return proposal;
     });
 
-    /** Withdraws the open `wiki-change` item once every proposal in it is rejected or landed. */
+    /** Withdraws the open `wiki-change` item once every proposal in it is decided: rejected, landed, or approved on its own and queued. */
     const withdrawIfSettled = Effect.fnUntraced(function* (heldId: string) {
       const siblings = yield* sql<{
         readonly state: string;
       }>`SELECT state FROM wiki_proposals WHERE held = ${heldId}`;
 
-      if (
-        !siblings.every(
-          (each) => each.state === "rejected" || each.state === "landed",
-        )
-      )
-        return;
+      if (siblings.some((each) => each.state === "held")) return;
 
       const id = HeldId.make(heldId);
       const item = yield* held.get({ held: id }).pipe(Effect.option);
@@ -990,6 +1117,8 @@ export const layerSql = Layer.effect(
 
         const touched = yield* changes(created);
 
+        if (touched.length === 0) return undefined;
+
         yield* git.run(["add", "-A", "--", ...touched]);
 
         const staged = yield* git.attempt(["diff", "--cached", "--quiet"]);
@@ -1016,8 +1145,16 @@ export const layerSql = Layer.effect(
       );
     });
 
-    /** The rows' texts written to their pages, committed and pushed as one commit; the commit's id. */
-    const landRows = (rows: ReadonlyArray<ProposalRow>) =>
+    /**
+     * The rows' texts written to their pages, committed and pushed as one
+     * commit; the commit's id. A row whose entry changed since its proposer
+     * read it isn't written: its id goes in `conflicts` with the entry as the
+     * page has it now, and the rest are.
+     */
+    const landRows = (
+      rows: ReadonlyArray<ProposalRow>,
+      conflicts: Map<string, string>,
+    ) =>
       commitChanges(
         `Land ${rows.length} wiki changes`,
         [
@@ -1034,6 +1171,16 @@ export const layerSql = Layer.effect(
               const exists = yield* fs.exists(file);
               const current = exists ? yield* fs.readFileString(file) : "";
 
+              if (
+                row.kind !== "new-page" &&
+                row.heading !== null &&
+                row.base_hash !== null &&
+                (yield* baseHashOf(current, row.heading)) !== row.base_hash
+              ) {
+                conflicts.set(row.id, entryText(current, row.heading) ?? "");
+                continue;
+              }
+
               if (!exists) {
                 yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
                   recursive: true,
@@ -1047,7 +1194,12 @@ export const layerSql = Layer.effect(
                   ? row.text.endsWith("\n")
                     ? row.text
                     : `${row.text}\n`
-                  : rewrite(current, row.heading ?? undefined, row.text),
+                  : rewrite(
+                      current,
+                      row.heading ?? undefined,
+                      row.text,
+                      sectionOf(row),
+                    ),
               );
 
               touched.add(`${row.path}.md`);
@@ -1157,15 +1309,20 @@ export const layerSql = Layer.effect(
       );
 
     /**
-     * A row the checks refuse on its own, with findings the page didn't have:
-     * rejected with the finding in the Log, and one held failure to its
-     * coordinator, whose summary (the item has no other text field) carries
-     * what its proposer needs to fix the text and propose again: the entry,
-     * kind, proposer, why, the findings and the full text.
+     * A row that can't land as it stands is rejected with the reason in the
+     * Log, and one held failure goes to its coordinator, whose summary (the
+     * item has no other text field) carries what its proposer needs to fix
+     * the text and propose again: the entry, kind, proposer, why, the reason
+     * and the full text. Either the checks refuse it on its own, with
+     * findings the page didn't have, or its entry changed since its proposer
+     * read it, and landing would overwrite what it never saw; then the held
+     * item shows the entry as it is now beside the proposed text.
      */
     const setAside = Effect.fnUntraced(function* (
       row: ProposalRow,
-      findings: ReadonlyArray<Finding>,
+      reason:
+        | { readonly findings: ReadonlyArray<Finding> }
+        | { readonly current: string },
     ) {
       const flipped =
         yield* sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
@@ -1175,33 +1332,51 @@ export const layerSql = Layer.effect(
 
       const proposal = proposalOf(flipped[0]);
       const entry = `${proposal.path}${proposal.heading === undefined ? "" : ` ${named(proposal.heading)}`}`;
-      const found = findings.map((each) => each.text).join("; ");
-
-      yield* note(
-        `Set aside ${proposal.kind} to ${entry}: the wiki's checks refused it: ${excerpt(found, 600)}`,
-        {
-          path: proposal.path,
-          coordinator: proposal.by.coordinator,
-          level: "warn",
-        },
-      );
 
       const by =
         proposal.by.session === undefined
           ? proposal.by.coordinator
           : `${proposal.by.coordinator} (session ${proposal.by.session})`;
 
+      const aside =
+        "findings" in reason
+          ? (() => {
+              const found = reason.findings.map((each) => each.text).join("; ");
+
+              return {
+                log: `the wiki's checks refused it: ${excerpt(found, 600)}`,
+                title: `A wiki change to ${entry} was set aside`,
+                lines: [
+                  `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, failed the wiki's checks on its own, so it was rejected and nothing of it landed.`,
+                  `Why it was proposed: ${proposal.why}`,
+                  `The finding: ${excerpt(found, 2000)}`,
+                  `Its full text, to fix and propose again:\n\n${proposal.text}`,
+                ],
+              };
+            })()
+          : {
+              log: `${entry} changed after it was proposed, so landing it would overwrite what its proposer never read`,
+              title: `A wiki change to ${entry} conflicts with the page`,
+              lines: [
+                `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, was rejected and nothing of it landed: the entry changed after it was proposed, so landing it would have overwritten text its proposer never read.`,
+                `Why it was proposed: ${proposal.why}`,
+                `The entry as the page has it now:\n\n${reason.current === "" ? "(the entry isn't on the page)" : reason.current}`,
+                `The proposed text, to merge into it and propose again:\n\n${proposal.text}`,
+              ],
+            };
+
+      yield* note(`Set aside ${proposal.kind} to ${entry}: ${aside.log}`, {
+        path: proposal.path,
+        coordinator: proposal.by.coordinator,
+        level: "warn",
+      });
+
       yield* held.hold({
         key: `wiki-set-aside:${proposal.id}`,
         kind: "failure",
         coordinator: proposal.by.coordinator,
-        title: `A wiki change to ${entry} was set aside`,
-        summary: [
-          `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, failed the wiki's checks on its own, so it was rejected and nothing of it landed.`,
-          `Why it was proposed: ${proposal.why}`,
-          `The finding: ${excerpt(found, 2000)}`,
-          `Its full text, to fix and propose again:\n\n${proposal.text}`,
-        ].join("\n\n"),
+        title: aside.title,
+        summary: aside.lines.join("\n\n"),
         choices: [],
         about: {
           wiki: proposal.path,
@@ -1243,15 +1418,21 @@ export const layerSql = Layer.effect(
             readonly commit: string | undefined;
           }> = [];
 
+          // Rows whose entry moved on since their proposer read it, which
+          // landing leaves out and sets aside with the entry as it is now
+          const conflicts = new Map<string, string>();
+
           let asideCount = 0;
           let failure: string | undefined;
 
-          const whole = yield* Effect.result(landRows(rows));
+          const whole = yield* Effect.result(landRows(rows, conflicts));
 
           if (Result.isSuccess(whole)) {
-            yield* markLanded(rows);
+            const landing = rows.filter((row) => !conflicts.has(row.id));
 
-            for (const row of rows)
+            yield* markLanded(landing);
+
+            for (const row of landing)
               written.push({ row, commit: whole.success });
           } else if (!(whole.failure instanceof CheckFailed)) {
             failure = ending(whole.failure.message, 300);
@@ -1264,16 +1445,18 @@ export const layerSql = Layer.effect(
               const alone =
                 rows.length === 1
                   ? whole
-                  : yield* Effect.result(landRows([row]));
+                  : yield* Effect.result(landRows([row], conflicts));
 
               if (Result.isSuccess(alone)) {
-                yield* markLanded([row]);
-                written.push({ row, commit: alone.success });
+                if (!conflicts.has(row.id)) {
+                  yield* markLanded([row]);
+                  written.push({ row, commit: alone.success });
+                }
               } else if (alone.failure instanceof CheckFailed) {
                 const answer = yield* answerFor(row, alone.failure.message);
 
                 if ("fresh" in answer) {
-                  yield* setAside(row, answer.fresh);
+                  yield* setAside(row, { findings: answer.fresh });
                   asideCount += 1;
                 } else if ("already" in answer) {
                   // Its page was broken before it: the row stays queued and
@@ -1289,6 +1472,15 @@ export const layerSql = Layer.effect(
                 break;
               }
             }
+          }
+
+          for (const row of rows) {
+            const current = conflicts.get(row.id);
+
+            if (current === undefined) continue;
+
+            yield* setAside(row, { current });
+            asideCount += 1;
           }
 
           if (failure !== undefined)

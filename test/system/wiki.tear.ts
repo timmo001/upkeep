@@ -12,10 +12,10 @@
  *   commit, rewriting the entry in place with nothing stacked. Kestrel, whose
  *   page it is, and Machines, who relied on it, are each told once with an
  *   FYI and a notice, Groundwork who made it isn't, and nobody is woken.
- * - `decision`: a decision change waits as held. Neither `approve` nor
- *   `land` lets it through before his answer, and once he approves, it lands
- *   with an `Approved-by` trailer, Kestrel is told and, having work in
- *   progress, woken.
+ * - `decision`: a decision change waits as held. `land` doesn't let it
+ *   through before his answer, and once he approves that change on its own,
+ *   it's queued and lands with an `Approved-by` trailer, Kestrel is told and,
+ *   having work in progress, woken.
  * - `reject`: a decision change he rejects never lands.
  *
  * Across the trial: no text of a decision change he didn't approve is ever
@@ -107,7 +107,7 @@ type Reply =
   | {
       readonly op: "decision";
       readonly state: string;
-      readonly early: string;
+      readonly approved: string;
       readonly landedEarly: number;
       readonly entryEarly: string;
       readonly held: string;
@@ -337,21 +337,15 @@ const decision = async (app: Wikis): Promise<Reply> => {
 
   if (held === undefined) throw new Error("A decision change has no held item");
 
-  const early = await on(
-    app,
-    Effect.flatMap(Wiki, (wiki) =>
-      wiki.approve({ proposal: proposal.id }).pipe(Effect.result),
-    ),
-  );
-
   const attempt = await land(app, proposal);
 
   const entryEarly = await sectionOf(app, "Recording format");
 
-  await on(
+  // He approves this one change on its own, with its item still open
+  const approved = await on(
     app,
-    Effect.flatMap(Held, (each) =>
-      each.answer({ held, choice: "approve", from: "dashboard" }),
+    Effect.flatMap(Wiki, (wiki) =>
+      wiki.approve({ proposal: proposal.id }).pipe(Effect.result),
     ),
   );
 
@@ -391,7 +385,7 @@ const decision = async (app: Wikis): Promise<Reply> => {
   return {
     op: "decision",
     state: queued.state,
-    early: Result.isFailure(early) ? early.failure._tag : "approved",
+    approved: Result.isFailure(approved) ? approved.failure._tag : "queued",
     landedEarly: attempt.proposals.length,
     entryEarly,
     held,
@@ -520,7 +514,9 @@ const judge = (reply: Reply) => {
       return;
     case "decision":
       expect(reply.state, "a-decision-change-waits-held").toEqual("held");
-      expect(reply.early, "approve-needs-his-answer").toEqual("NotApproved");
+      expect(reply.approved, "approving-one-change-queues-it").toEqual(
+        "queued",
+      );
       expect(
         reply.landedEarly,
         "land-passes-over-an-unapproved-change",

@@ -43,6 +43,7 @@ import {
   Effect,
   type Layer,
   ManagedRuntime,
+  Option,
   Random,
   Result,
   Schema,
@@ -158,8 +159,11 @@ const Reply = Schema.Union([
   }),
   Schema.Struct({
     op: Schema.Literal("approve"),
+    proposal: Schema.String,
     held: Schema.NullOr(Schema.String),
     ok: Schema.Boolean,
+    /** His answer on the item was `approve` when the call was made. */
+    answered: Schema.Boolean,
   }),
   Schema.Struct({ op: Schema.Literal("answer"), ok: Schema.Boolean }),
   Schema.Struct({ op: Schema.Literal("push") }),
@@ -211,6 +215,8 @@ interface State {
   rejected: Array<string>;
   latest: Record<string, string>;
   approvedHelds: Array<string>;
+  /** Proposals approved on their own, while their item was still open. */
+  individual: Array<string>;
 }
 
 const viewOf = (p: Proposal): ProposalView => ({
@@ -252,7 +258,7 @@ const proposalOf = (
       ? {
           path: wikiPath(`new/q${a.page}`),
           kind: "new-page",
-          text: `# Q${a.page}\n\nBody ${token}`,
+          text: `---\ntitle: Q${a.page}\n---\n\nBody ${token}`,
           why: "a new page",
           by,
         }
@@ -321,19 +327,40 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         app,
         Effect.gen(function* () {
           const wiki = yield* Wiki;
+          const held = yield* Held;
+
+          const found = (yield* wiki.proposals()).find(
+            (p) => p.id === a.proposal,
+          );
+
+          const item =
+            found?.held === undefined
+              ? undefined
+              : yield* Effect.option(held.get({ held: found.held }));
+
+          const answered =
+            item !== undefined &&
+            Option.isSome(item) &&
+            item.value.state === "answered" &&
+            item.value.answer?.choice === "approve";
 
           const done = yield* Effect.result(
             wiki.approve({ proposal: a.proposal }),
           );
 
-          return Result.isSuccess(done) ? done.success : undefined;
+          return {
+            answered,
+            approved: Result.isSuccess(done) ? done.success : undefined,
+          };
         }),
       );
 
       return {
         op: "approve",
-        held: result?.held ?? null,
-        ok: result !== undefined,
+        proposal: a.proposal,
+        held: result.approved?.held ?? null,
+        ok: result.approved !== undefined,
+        answered: result.answered,
       };
     }
 
@@ -597,6 +624,7 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
     rejected: [],
     latest: {},
     approvedHelds: [],
+    individual: [],
   }),
   choices(w): Array<Choice<Act>> {
     const pending = w.snapshots.wiki?.pending ?? [];
@@ -714,7 +742,10 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
         break;
 
       case "approve":
-        if (raw.ok && raw.held !== null) w.state.approvedHelds.push(raw.held);
+        if (raw.ok && raw.held !== null) {
+          if (raw.answered) w.state.approvedHelds.push(raw.held);
+          else w.state.individual.push(raw.proposal);
+        }
 
         break;
 
@@ -748,18 +779,26 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
 
     for (const pending of snap.pending) {
       const item = pending.held === null ? undefined : items.get(pending.held);
+      const own = w.state.individual.includes(pending.id);
 
       if (pending.state === "queued" && pending.held !== null)
         assert(
-          item?.choice === "approve",
+          item?.choice === "approve" || own,
           "a-queued-decision-change-was-approved",
           `${pending.id}: ${JSON.stringify(item)}`,
+        );
+
+      if (own)
+        assert(
+          pending.state !== "held",
+          "approving-on-its-own-queues-the-proposal",
+          pending.id,
         );
 
       if (item?.choice === "approve" && pending.state === "held")
         assert(false, "his-approve-queues-the-proposal", pending.id);
 
-      if (item?.choice === "reject")
+      if (item?.choice === "reject" && !own)
         assert(false, "his-reject-leaves-the-queue", pending.id);
     }
 
@@ -788,7 +827,8 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
 
       if (landed.held !== null)
         assert(
-          items.get(landed.held)?.choice === "approve" &&
+          (items.get(landed.held)?.choice === "approve" ||
+            w.state.individual.includes(landed.id)) &&
             snap.trailers.includes(`Approved-by: held/${landed.held}`),
           "a-decision-change-lands-only-on-his-approve",
           `${landed.id}: ${JSON.stringify(items.get(landed.held))}`,

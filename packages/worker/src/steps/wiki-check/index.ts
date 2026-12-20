@@ -268,8 +268,7 @@ export const act = Effect.fn("wiki-check.act")(function* (
       continue;
     }
 
-    // release-17: Part E handles a refused proposal (4a) instead of dying
-    yield* wiki
+    const proposed = yield* wiki
       .propose({
         key: `${context.run}:wiki-check:${verdict.path}`,
         path: verdict.path,
@@ -280,9 +279,24 @@ export const act = Effect.fn("wiki-check.act")(function* (
         ...(verdict.verdict === "contradicts" && { urgent: false }),
         by: { coordinator: by, session: result.session },
       })
-      .pipe(Effect.orDie);
+      .pipe(
+        Effect.as(true),
+        Effect.catchTags({
+          ProposalInvalid: (error) =>
+            runLog
+              .warn(
+                `The wiki refused the ${verdict.path} proposal: ${error.message}`,
+              )
+              .pipe(Effect.as(false)),
+          PageNotFound: () =>
+            runLog
+              .warn(`${verdict.path} went before it could be proposed to`)
+              .pipe(Effect.as(false)),
+        }),
+      );
 
-    yield* runLog.info(`${verdict.path} is ${verdict.verdict}, proposed`);
+    if (proposed)
+      yield* runLog.info(`${verdict.path} is ${verdict.verdict}, proposed`);
   }
 
   for (const item of stale)

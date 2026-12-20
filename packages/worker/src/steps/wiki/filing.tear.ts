@@ -17,8 +17,9 @@
  * backoff, never queued; that once landing works, a run lands the oldest
  * proposals that can land together (the run of headings of the one page up to
  * the first repeat, as the model's own queue works out) up to its batch and no
- * more, so every queued proposal lands in the end; and that a failed landing
- * loses no proposal.
+ * more, so every queued proposal lands in the end, or is set aside when its
+ * heading landed since it was proposed; and that a failed landing loses no
+ * proposal but one set aside.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-service-constructor-imports -- the definition is plain data the real parser decodes, and `makeCurrent` is the runtime's test fixture for what a step sees */
 import {
@@ -133,8 +134,10 @@ interface State {
   failures: number;
   backoffUntil: number;
   proposed: number;
-  /** The headings of the queued proposals, oldest first, all on the one page. */
-  queue: Array<string>;
+  /** The queued proposals, oldest first, all on the one page, each with how many times its heading had landed when it was proposed. */
+  queue: Array<{ readonly heading: string; readonly version: number }>;
+  /** How many times each heading has landed. */
+  versions: Record<string, number>;
   landed: number;
   failedRuns: number;
   deferred: number;
@@ -375,6 +378,7 @@ export default test<Act, State, { filing: typeof filingHost }>({
     backoffUntil: 0,
     proposed: 0,
     queue: [],
+    versions: {},
     landed: 0,
     failedRuns: 0,
     deferred: 0,
@@ -401,7 +405,10 @@ export default test<Act, State, { filing: typeof filingHost }>({
       w.state.proposed += a.count;
 
       for (let index = 0; index < a.count; index++)
-        w.state.queue.push(a.heading);
+        w.state.queue.push({
+          heading: a.heading,
+          version: w.state.versions[a.heading] ?? 0,
+        });
     }
 
     w.hosts.filing.send(a);
@@ -433,6 +440,24 @@ export default test<Act, State, { filing: typeof filingHost }>({
 
       state.started.push(run.at);
 
+      // From the oldest, per page the run up to the first heading repeated, at most the batch
+      const taken: Array<(typeof state.queue)[number]> = [];
+
+      for (const entry of state.queue) {
+        if (
+          taken.length >= defaultBatch ||
+          taken.some((each) => each.heading === entry.heading)
+        )
+          break;
+
+        taken.push(entry);
+      }
+
+      // One whose heading landed since it was proposed would overwrite what its proposer never read: it's set aside, landing or not
+      const stale = taken.filter(
+        (entry) => entry.version !== (state.versions[entry.heading] ?? 0),
+      );
+
       const inHour = state.started.filter(
         (at) => at > run.at - hour && at <= run.at,
       ).length;
@@ -453,9 +478,11 @@ export default test<Act, State, { filing: typeof filingHost }>({
         );
 
         expect(run.queuedAfter, "a-failed-landing-loses-nothing").toEqual(
-          run.queuedBefore,
+          run.queuedBefore - stale.length,
         );
 
+        state.queue = state.queue.filter((entry) => !stale.includes(entry));
+        state.landed += stale.length;
         state.failures += 1;
         state.backoffUntil =
           run.at +
@@ -468,21 +495,17 @@ export default test<Act, State, { filing: typeof filingHost }>({
       state.backoffUntil = 0;
       state.landed += run.landed;
 
-      // From the oldest, per page the run up to the first heading repeated, at most the batch
-      const taken = new Set<string>();
+      for (const entry of taken)
+        if (!stale.includes(entry))
+          state.versions[entry.heading] =
+            (state.versions[entry.heading] ?? 0) + 1;
 
-      for (const heading of state.queue) {
-        if (taken.size >= defaultBatch || taken.has(heading)) break;
-
-        taken.add(heading);
-      }
-
-      state.queue = state.queue.slice(taken.size);
+      state.queue = state.queue.slice(taken.length);
 
       expect(
         run.landed,
         "a-run-lands-the-oldest-that-can-land-together-up-to-its-batch",
-      ).toEqual(taken.size);
+      ).toEqual(taken.length);
     }
   },
   check(w) {
