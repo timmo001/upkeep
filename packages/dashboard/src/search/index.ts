@@ -127,7 +127,7 @@ export class SearchMenu extends Sheet {
     }
   `;
 
-  /** How many items are held for him, as the header counts them. */
+  /** How many need him: open held items and unread handovers, as the header counts them (`needCount`). */
   declare held: number;
   declare private loaded: Loaded;
   declare private log: SearchData["log"];
@@ -450,6 +450,7 @@ export class SearchMenu extends Sheet {
       data.coordinators,
       data.sessions,
       data.held,
+      data.needs,
       data.work,
       data.wiki,
       data.automations,
@@ -481,6 +482,7 @@ export class SearchMenu extends Sheet {
     const data: SearchData = {
       sheets,
       here: { sheet: open?.sheet, coordinator: selected },
+      needs: this.held,
       ...this.loaded,
       log: this.log,
       themes: themeList(),

@@ -54,6 +54,7 @@ const dataGen = gen
       }),
       { minLength: 0, maxLength: 5 },
     ),
+    handovers: gen.int({ min: 0, max: 3 }),
     work: gen.array(
       gen.record({
         state: gen.constantFrom(...workStates),
@@ -82,6 +83,7 @@ const dataGen = gen
       title: id,
     })),
     here: { sheet: seed.sheet, coordinator: "c0" },
+    needs: seed.held.length + seed.handovers,
     coordinators: Array.from({ length: seed.coordinators }, (_, index) => ({
       id: `c${index}`,
       name: `Coordinator ${index}`,
@@ -207,14 +209,14 @@ propTest(
 );
 
 propTest(
-  "Decisions carries how many are held",
+  "Decisions carries how many need him",
   property(dataGen, (data) => {
     const decisions = searchOptions(data).find(
       (option) => option.value === "sheet:decisions",
     );
 
     expect(decisions?.chip).toBe(
-      data.held.length === 0 ? undefined : String(data.held.length),
+      data.needs === 0 ? undefined : String(data.needs),
     );
   }),
 );

@@ -189,6 +189,8 @@ export interface SearchData {
     readonly state: string;
     readonly owner: { readonly coordinator: string };
   }>;
+  /** How many things need him, the one count the header shows (`needCount`): open held items and unread handovers. */
+  readonly needs: number;
   readonly held: ReadonlyArray<{
     readonly id: string;
     readonly kind: string;
@@ -245,6 +247,7 @@ export const noData: SearchData = {
   here: {},
   coordinators: [],
   sessions: [],
+  needs: 0,
   held: [],
   work: [],
   wiki: [],
@@ -305,10 +308,10 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           label: sheet.title,
           icon: sheetIcon.get(sheet.id) ?? phSquaresFour,
           ...(sheet.id === "decisions" &&
-            data.held.length > 0 && {
-              chip: String(data.held.length),
+            data.needs > 0 && {
+              chip: String(data.needs),
               chipTone: "warning" as const,
-              chipLabel: `${data.held.length} held for you`,
+              chipLabel: `${data.needs} need you`,
             }),
           keywords: [sheet.id, "sheet, open, go to"],
         },
