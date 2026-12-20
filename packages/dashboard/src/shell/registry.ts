@@ -22,6 +22,8 @@ export interface Area {
   readonly tag: string;
   /** A sheet the command menu lists first, as its own group. */
   readonly launcher: boolean;
+  /** A sheet that is more than a list: as wide as the window, still over it (`data-wide` on its `gw-sheet`). */
+  readonly wide?: boolean;
   readonly load: () => Promise<object>;
 }
 
@@ -80,6 +82,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-activity",
     launcher: true,
+    wide: true,
     load: () => import("../activity/index.ts"),
   },
   {
@@ -88,6 +91,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-decisions",
     launcher: true,
+    wide: true,
     load: () => import("../decisions/index.ts"),
   },
   {
@@ -96,6 +100,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-work",
     launcher: true,
+    wide: true,
     load: () => import("../work/index.ts"),
   },
   {
@@ -104,6 +109,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-automations",
     launcher: true,
+    wide: true,
     load: () => import("../automations/index.ts"),
   },
   {
@@ -112,6 +118,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-settings",
     launcher: true,
+    wide: true,
     load: () => import("../settings/index.ts"),
   },
   {
@@ -120,6 +127,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-review",
     launcher: false,
+    wide: true,
     load: () => import("../review/index.ts"),
   },
   {
@@ -128,6 +136,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-report",
     launcher: false,
+    wide: true,
     load: () => import("../report/index.ts"),
   },
   {
@@ -136,6 +145,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-wiki",
     launcher: false,
+    wide: true,
     load: () => import("./wiki.ts"),
   },
 ] as const satisfies ReadonlyArray<Area>;

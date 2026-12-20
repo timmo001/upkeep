@@ -304,14 +304,8 @@ export class App extends LitElement {
       --gw-sheet-width: 32rem;
     }
 
-    /* The sheets with a list on the left and its detail on the right are as wide as the window, still over it */
-    gw-sheet[data-sheet="settings"],
-    gw-sheet[data-sheet="decisions"],
-    gw-sheet[data-sheet="review"],
-    gw-sheet[data-sheet="report"],
-    gw-sheet[data-sheet="wiki"],
-    gw-sheet[data-sheet="work"],
-    gw-sheet[data-sheet="activity"] {
+    /* A sheet that is more than a list (wide in the registry) is as wide as the window, still over it */
+    gw-sheet[data-wide] {
       --gw-sheet-width: 100vw;
     }
   `;
@@ -1121,6 +1115,7 @@ export class App extends LitElement {
         ${ref(this.keepSheet("sheet"))}
         data-name="sheet"
         data-sheet=${shown?.id ?? ""}
+        ?data-wide=${areaOf(shown?.id)?.wide === true}
         heading=${shown?.title ?? ""}
         wide-side="end"
         @close=${this.sheetClosed}
