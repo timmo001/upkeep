@@ -7,9 +7,12 @@
  * imports (`updates --update`, `catalogue`, `mise run validate`, one commit
  * and one push) and passes what needs an agent on: merging upstream changes
  * into local edits, reviewing a skill against a new tool release, or an
- * import that failed to validate. A consumer that fails is parked alone.
+ * import that failed to validate. Under hold the imports are committed but
+ * not pushed, and held as a review with their diff. A consumer that fails is
+ * parked alone.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
+import type { ReviewDetail } from "@upkeep/api/held/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
@@ -30,6 +33,7 @@ import {
   Schema,
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
+import { patchOf } from "../../agents/run/Patch.ts";
 import { Checkouts, type Pushed } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -258,6 +262,51 @@ const holdAll = Effect.fn("skills.hold")(function* (
   } satisfies StepOutcome;
 });
 
+/** The imports as a review with their diff: Approve lands them, validated by `mise run validate`. */
+export const holdChange = Effect.fn("skills.holdChange")(function* (
+  findings: ReadonlyArray<Finding>,
+  subject: string,
+  detail: ReviewDetail,
+  context: StepContext,
+) {
+  const held = yield* Held;
+
+  const summary = [
+    subject,
+    ...findings.map((each) => each.summary),
+    `Commits: ${detail.commits.map((each) => each.subject).join(", ")}`,
+  ].join("\n");
+
+  const title = `Review: ${subject}`;
+
+  const item = yield* held.hold({
+    key: `${context.run}:skills:${subject}`,
+    kind: "review",
+    coordinator: context.coordinator,
+    title,
+    summary,
+    choices: [
+      { id: "approve", label: "Approve & push", detail: "Land the imports" },
+      { id: "drop", label: "Drop", detail: "Let them go" },
+    ],
+    recommendation: "approve",
+    about: {
+      run: context.run,
+      repo: detail.repo,
+      subject: `skills:${subject}`,
+    },
+    detail,
+  });
+
+  return {
+    outcome: "held",
+    summary: `Held ${findings.length}: ${title}`,
+    findings,
+    outputs: [Output.cases.Held.make({ held: item.id, title, summary })],
+    agent: false,
+  } satisfies StepOutcome;
+});
+
 const actConsumers = Effect.fn("skills.actConsumers")(function* (
   findings: ReadonlyArray<Finding>,
   input: StepInput<"skills">,
@@ -339,11 +388,13 @@ const actConsumers = Effect.fn("skills.actConsumers")(function* (
 type Landing =
   | { readonly kind: "nothing" }
   | { readonly kind: "failed"; readonly why: string }
+  | { readonly kind: "committed"; readonly detail: ReviewDetail }
   | { readonly kind: "pushed"; readonly push: Pushed };
 
 /**
  * Applies clean imports, regenerates the catalogue, validates, then commits
- * and pushes once. Any failure resets the worktree and says why.
+ * and pushes once, or under hold commits and gives the change back for a
+ * review. Any failure resets the worktree and says why.
  */
 const land = Effect.fn("skills.land")(function* (
   built: Built,
@@ -404,6 +455,27 @@ const land = Effect.fn("skills.land")(function* (
 
   if (Option.isNone(made)) return { kind: "nothing" } satisfies Landing;
 
+  // Under hold nothing is pushed: what was committed goes up for review, and Approve lands it
+  if (context.hold) {
+    const patch = yield* patchOf(git, built.worktree).pipe(
+      Effect.mapError((error) => failure(error.message, true)),
+    );
+
+    return {
+      kind: "committed",
+      detail: {
+        repo: built.worktree.repo,
+        branch: built.worktree.branch ?? built.worktree.ref,
+        base: built.worktree.base,
+        commits: [{ sha: made.value, subject }],
+        patch,
+        reason: "The shared skills' upstream sources moved",
+        agentSummary: subject,
+        validateCmd: "mise run validate",
+      },
+    } satisfies Landing;
+  }
+
   const pushed = yield* checkouts
     .push(built.worktree, {
       branch: built.worktree.branch ?? built.worktree.ref,
@@ -451,17 +523,6 @@ const actChanges = Effect.fn("skills.actChanges")(function* (
       agent: false,
     } satisfies StepOutcome;
 
-  // Only the imports are held; the reviews go on to the agent as they would
-  if (context.hold) {
-    const held = yield* holdAll(
-      imports.map((each) => each.finding),
-      "Skill changes to land",
-      context,
-    );
-
-    return { ...held, findings: passed } satisfies StepOutcome;
-  }
-
   const repo = yield* skillsRepo(input);
 
   return yield* Effect.scoped(
@@ -505,6 +566,18 @@ const actChanges = Effect.fn("skills.actChanges")(function* (
           outputs: [],
           agent: false,
         } satisfies StepOutcome;
+
+      if (landing.kind === "committed") {
+        // Only the imports are held; the reviews go on to the agent as they would
+        const held = yield* holdChange(
+          imports.map((each) => each.finding),
+          subject,
+          landing.detail,
+          context,
+        );
+
+        return { ...held, findings: passed } satisfies StepOutcome;
+      }
 
       yield* log.info(`Pushed ${subject}`);
 

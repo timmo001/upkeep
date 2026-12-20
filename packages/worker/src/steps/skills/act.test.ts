@@ -1,12 +1,15 @@
 /**
  * What the `skills` step's `act` does under `hold` in `changes` mode, over
- * the real Held, Runs and StepState: only clean imports are held for him, a
- * run with reviews alone holds nothing, and a review is never held with them,
- * so it still goes on to the agent step.
+ * the real Held, Runs and StepState: a run with reviews alone holds nothing,
+ * and imports that were committed (building and running skill-maintenance
+ * needs a real skills repository, so this holds the result of that) are held
+ * as a review that carries their diff and answers only Approve or Drop.
  */
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Service as Held } from "@upkeep/api/held/Service";
+import type { ReviewDetail } from "@upkeep/api/held/Schema";
+import { RepoSlug } from "@upkeep/api/ids";
 import {
   isBound,
   StepCall,
@@ -28,7 +31,7 @@ import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { layer as stepStateLayer } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { encodeChange } from "./changes.ts";
-import { step } from "./index.ts";
+import { holdChange, step } from "./index.ts";
 
 const input = (): StepInput<"skills"> => {
   const call = StepCall.cases.skills.make({ mode: "changes" });
@@ -58,21 +61,28 @@ const reviewing: Finding = {
   }),
 };
 
-/** Runs `act` held over the real services, and what is open in Held after. */
-const held = async (findings: ReadonlyArray<Finding>) => {
+const services = (root: string) =>
+  Layer.mergeAll(
+    stepStateLayer.pipe(
+      Layer.provideMerge(runLogLayer),
+      Layer.provideMerge(runsLayer()),
+    ),
+    checkoutsLayer(root),
+    configLayer(),
+    BunServices.layer,
+  );
+
+type Provided = Layer.Success<ReturnType<typeof services>>;
+
+/** Runs `use` over the real services, and what is open in Held after. */
+const over = async <A>(
+  use: (
+    context: StepContext,
+  ) => Effect.Effect<A, unknown, Provided | CurrentRun>,
+) => {
   const root = tempRoot();
 
-  const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      stepStateLayer.pipe(
-        Layer.provideMerge(runLogLayer),
-        Layer.provideMerge(runsLayer()),
-      ),
-      checkoutsLayer(root),
-      configLayer(),
-      BunServices.layer,
-    ),
-  );
+  const runtime = ManagedRuntime.make(services(root));
 
   try {
     const claimed = claimedRun({
@@ -96,13 +106,18 @@ const held = async (findings: ReadonlyArray<Finding>) => {
 
     return await runtime.runPromise(
       Effect.gen(function* () {
-        const result = yield* step
-          .act(findings, input(), context)
-          .pipe(Effect.provideService(CurrentRun, current));
+        const result = yield* use(context).pipe(
+          Effect.provideService(CurrentRun, current),
+        );
 
-        const open = yield* (yield* Held).list({ states: ["open"] });
+        const held = yield* Held;
+        const open = yield* held.list({ states: ["open"] });
 
-        return { result, open };
+        const details = yield* Effect.forEach(open, (each) =>
+          held.detail({ held: each.id }),
+        );
+
+        return { result, open, details };
       }),
     );
   } finally {
@@ -110,6 +125,9 @@ const held = async (findings: ReadonlyArray<Finding>) => {
     removeRoot(root);
   }
 };
+
+const held = (findings: ReadonlyArray<Finding>) =>
+  over((context) => step.act(findings, input(), context));
 
 test("a held run with only reviews holds nothing and passes them on", async () => {
   const { result, open } = await held([reviewing]);
@@ -120,20 +138,27 @@ test("a held run with only reviews holds nothing and passes them on", async () =
   expect(result.findings).toEqual([reviewing]);
 });
 
-test("a held run holds the imports alone, and the reviews carry on", async () => {
-  const { result, open } = await held([importing, reviewing]);
+test("imports that were committed are held as a review with their diff and nothing else to answer but Approve and Drop", async () => {
+  const detail: ReviewDetail = {
+    repo: RepoSlug.make("acme/skills"),
+    branch: "main",
+    base: "0123456789abcdef0123456789abcdef01234567",
+    commits: [
+      { sha: "89abcdef0123456789abcdef0123456789abcdef", subject: "Update a" },
+    ],
+    patch:
+      "diff --git a/skills.yml b/skills.yml\n--- a/skills.yml\n+++ b/skills.yml\n@@ -1 +1 @@\n-a: old\n+a: new\n",
+    validateCmd: "mise run validate",
+  };
+
+  const { result, open, details } = await over((context) =>
+    holdChange([importing], "Update a", detail, context),
+  );
 
   expect(open).toHaveLength(1);
-  expect(open[0]?.summary).toBe("Import a");
+  expect(open[0]?.kind).toBe("review");
+  expect(open[0]?.choices.map((each) => each.id)).toEqual(["approve", "drop"]);
+  expect(details).toEqual([detail]);
   expect(result.outcome).toBe("held");
   expect(result.outputs).toHaveLength(1);
-  expect(result.findings).toEqual([reviewing]);
-});
-
-test("a held run with only imports passes nothing on to the agent", async () => {
-  const { result, open } = await held([importing]);
-
-  expect(open).toHaveLength(1);
-  expect(result.outcome).toBe("held");
-  expect(result.findings).toEqual([]);
 });
