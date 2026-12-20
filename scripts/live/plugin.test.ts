@@ -9,7 +9,16 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { syncPlugin } from "./plugin.ts";
+
+// lib.ts reads HOME once when it loads and may be loaded first by this file, so
+// it loads against a throwaway one, never the machine's live swap state
+const realHome = process.env["HOME"];
+
+process.env["HOME"] = mkdtempSync(join(tmpdir(), "upkeep-plugin-home-"));
+
+const { syncPlugin } = await import("./plugin.ts");
+
+process.env["HOME"] = realHome;
 
 const git = (cwd: string, ...args: ReadonlyArray<string>) => {
   const ran = Bun.spawnSync(
@@ -26,6 +35,7 @@ const git = (cwd: string, ...args: ReadonlyArray<string>) => {
     {
       env: {
         ...process.env,
+        GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_AUTHOR_NAME: "t",
         GIT_AUTHOR_EMAIL: "t@t",
         GIT_COMMITTER_NAME: "t",
