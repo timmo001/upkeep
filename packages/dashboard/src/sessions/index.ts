@@ -183,6 +183,7 @@ export class Sessions extends LitElement {
   declare private peek: Peek | undefined;
 
   private readonly panel = createRef<GwPopover>();
+  private readonly list = createRef<HTMLElement>();
   private loaded = false;
   /** The running count the page was last told, so it hears of a change only. */
   private told = -1;
@@ -532,18 +533,13 @@ export class Sessions extends LitElement {
 
     if (row === undefined) return;
 
-    // An agent shows its facts first; Open transcript is what opens its chat
-    const anchor = event
-      .composedPath()
-      .find(
-        (node): node is HTMLElement =>
-          node instanceof HTMLElement &&
-          node.localName !== "gw-nav-list" &&
-          (node.localName === "a" || node.localName === "button"),
-      );
+    // An agent shows its facts first, beside its row; Open transcript is what opens its chat
+    const anchor = this.list.value?.shadowRoot?.querySelector(
+      `[data-key="${sessionKey(row.id)}"]`,
+    );
 
     this.peek = { row, session: undefined };
-    this.panel.value?.show(anchor);
+    this.panel.value?.show(anchor ?? undefined);
     this.describe(row.id);
   };
 
@@ -640,6 +636,7 @@ export class Sessions extends LitElement {
           Math.floor(Date.now() / 60_000),
         )}
         @pick=${this.onPick}
+        ${ref(this.list)}
       ></gw-nav-list>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}
