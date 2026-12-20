@@ -224,20 +224,36 @@ test("a removed file disappears with its switch, and its step state is kept for 
         ),
       ).toEqual(["cursor/labels/timmo001/upkeep"]);
 
-      yield* remove("labels");
-      yield* TestClock.setTime(start + 29 * day);
-      yield* automations.reload();
+      // Aged by `at` rather than the clock: moving the test clock a month
+      // wakes the layer's ten-minute reload thousands of times
+      for (const age of [29, 31])
+        yield* automations.setState({
+          automation: id("labels"),
+          key: `cursor/labels/day-${age}`,
+          value: decodeJson({ at: age }),
+          at: DateTime.makeUnsafe(start - age * day),
+        });
 
-      expect(
-        yield* automations.states({ automation: id("labels") }),
-      ).toHaveLength(1);
-
-      yield* TestClock.setTime(start + 31 * day);
-      yield* automations.reload();
-
-      expect(yield* automations.states({ automation: id("labels") })).toEqual(
-        [],
+      const keys = Effect.map(
+        automations.states({ automation: id("labels") }),
+        (all) => all.map((each) => each.key),
       );
+
+      yield* automations.reload();
+
+      expect(yield* keys).toEqual([
+        "cursor/labels/day-29",
+        "cursor/labels/day-31",
+        "cursor/labels/timmo001/upkeep",
+      ]);
+
+      yield* remove("labels");
+      yield* automations.reload();
+
+      expect(yield* keys).toEqual([
+        "cursor/labels/day-29",
+        "cursor/labels/timmo001/upkeep",
+      ]);
     }),
   );
 });
