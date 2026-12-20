@@ -35,6 +35,8 @@ import {
   type Drawer,
   openContext,
   remoteContext,
+  runningContext,
+  Running,
   type Selected,
   selectedContext,
   serverContext,
@@ -360,6 +362,15 @@ export class App extends LitElement {
       initialValue: emptyHeld,
     });
     this.heldFeed = new HeldFeed((state) => this.heldProvider.setValue(state));
+
+    const running = new ContextProvider(this, {
+      context: runningContext,
+      initialValue: 0,
+    });
+
+    this.addEventListener("upkeep-running", (event) => {
+      if (event instanceof Running) running.setValue(event.count);
+    });
     this.provideOpen();
     this.provideSelected();
   }

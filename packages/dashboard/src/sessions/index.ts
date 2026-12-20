@@ -6,8 +6,9 @@
  * own child sessions show under the agent that started them, folding like
  * any row. An agent waiting on a permission says so on its row. Sessions
  * nothing owned show under General, marked. No descriptions: those are in the
- * chat header's About. Picking a coordinator or an agent sets the page's
- * selection, which the chat shows.
+ * chat header's About. Picking a coordinator sets the page's selection, which
+ * the chat shows; picking an agent opens a popover with its state, what it's
+ * doing, role, machine and model, and its Open transcript sets the selection.
  *
  * The first paint loads the coordinators, the open work, the running
  * sessions and each coordinator's unread messages once; after that each
@@ -18,7 +19,11 @@
  * come from the page's one held feed.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { ContextConsumer } from "@lit/context";
 import type { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -27,7 +32,7 @@ import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
-import type { SessionState } from "@upkeep/api/sessions/Schema";
+import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
@@ -41,21 +46,26 @@ import {
   Stream,
 } from "effect";
 import { css, html, LitElement, nothing } from "lit";
+import { createRef, ref } from "lit/directives/ref.js";
 import { Clock, memoised } from "../live/support.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
 import {
   remoteContext,
+  Running,
   selectedContext,
   serverContext,
 } from "../shell/contexts.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { coordinatorKey, navOf, parseKey, sessionKey } from "./nav.ts";
+import { peekFacts } from "./peek.ts";
 import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
+import { capitalised } from "./title.ts";
 import {
   applyLive,
   applySession,
   buildTree,
   emptyTree,
+  type Row,
   type Tree,
   withCoordinators,
   withWork,
@@ -66,6 +76,12 @@ type Connection =
   "loading" | "connected" | "reconnecting" | "refused" | "unpaired";
 
 type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
+
+/** The agent whose facts the popover shows, and its record once that has arrived. */
+interface Peek {
+  readonly row: Row;
+  readonly session: Session | undefined;
+}
 
 const liveStates: ReadonlyArray<SessionState> = [
   "starting",
@@ -115,6 +131,7 @@ export class Sessions extends LitElement {
     connection: { state: true },
     held: { state: true },
     repositories: { state: true },
+    peek: { state: true },
   };
 
   static override readonly styles = css`
@@ -163,8 +180,12 @@ export class Sessions extends LitElement {
   declare private connection: Connection;
   declare private held: OpenHeld;
   declare private repositories: ReadonlyArray<Repository>;
+  declare private peek: Peek | undefined;
 
+  private readonly panel = createRef<GwPopover>();
   private loaded = false;
+  /** The running count the page was last told, so it hears of a change only. */
+  private told = -1;
   private remote: Remote | undefined;
   private watching: Fiber.Fiber<void> | undefined;
   private refreshing: ReturnType<typeof setInterval> | undefined;
@@ -190,6 +211,7 @@ export class Sessions extends LitElement {
     this.connection = "unpaired";
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
+    this.peek = undefined;
     new Clock(this);
 
     new ContextConsumer(this, {
@@ -510,12 +532,50 @@ export class Sessions extends LitElement {
 
     if (row === undefined) return;
 
+    // An agent shows its facts first; Open transcript is what opens its chat
+    const anchor = event
+      .composedPath()
+      .find(
+        (node): node is HTMLElement =>
+          node instanceof HTMLElement &&
+          node.localName !== "gw-nav-list" &&
+          (node.localName === "a" || node.localName === "button"),
+      );
+
+    this.peek = { row, session: undefined };
+    this.panel.value?.show(anchor);
+    this.describe(row.id);
+  };
+
+  private readonly openTranscript = () => {
+    const selected = this.selectedConsumer.value;
+    const row = this.peek?.row;
+
+    if (selected === undefined || row === undefined) return;
+
     // Another coordinator's agent opens that coordinator first, then the agent
     if (row.coordinator !== selected.coordinator)
       selected.select(row.coordinator);
 
-    selected.selectSession(picked.session);
+    selected.selectSession(row.id);
   };
+
+  /** The session's own record for the popover, dropped if another agent was pressed since. */
+  private describe(id: SessionId) {
+    const remote = this.remote;
+
+    if (remote === undefined) return;
+
+    void remote.runFork(
+      Effect.gen({ self: this }, function* () {
+        const sessions = yield* SessionsService.Service;
+        const session = yield* sessions.get({ session: id });
+
+        if (this.peek?.row.id === id)
+          this.peek = { row: this.peek.row, session };
+      }).pipe(Effect.ignore),
+    );
+  }
 
   /** The permissions each session has asked and not had answered, one slot memoised on the held list. */
   private readonly askingOf = memoised(
@@ -580,11 +640,39 @@ export class Sessions extends LitElement {
           Math.floor(Date.now() / 60_000),
         )}
         @pick=${this.onPick}
-      ></gw-nav-list>`;
+      ></gw-nav-list>
+      <gw-popover
+        heading=${capitalised(this.peek?.row.title ?? "")}
+        fit
+        data-peek
+        ${ref(this.panel)}
+      >
+        <gw-facts
+          .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now())}
+        ></gw-facts>
+        <gw-button
+          slot="actions"
+          size="small"
+          value="open"
+          data-open-transcript
+          @click=${this.openTranscript}
+          >Open transcript</gw-button
+        >
+      </gw-popover>`;
   }
 
   override updated() {
     this.dataset["connection"] = this.connection;
+
+    let running = 0;
+
+    for (const row of this.tree.rows.values())
+      if (row.state === "running" || row.state === "starting") running += 1;
+
+    if (running !== this.told) {
+      this.told = running;
+      this.dispatchEvent(new Running(running));
+    }
   }
 }
 

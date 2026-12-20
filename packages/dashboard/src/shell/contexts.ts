@@ -61,6 +61,20 @@ export const selectedContext = createContext<Selected>(
 );
 
 /**
+ * How many agents are running, for the phone's Agents button. The left
+ * column counts them from its own list and says so in an `upkeep-running`
+ * event the page turns into this, so no second stream is followed for it.
+ */
+export const runningContext = createContext<number>(Symbol("upkeep.running"));
+
+/** The event the left column raises when its running count changes. */
+export class Running extends Event {
+  constructor(readonly count: number) {
+    super("upkeep-running", { bubbles: true, composed: true });
+  }
+}
+
+/**
  * What an area can be opened at, for the jumps between areas: Work to Now,
  * Automations to the Log, the chat and GitHub to an item in Decisions, the
  * rail and the command menu to a wiki page. An area not named here opens as it is.

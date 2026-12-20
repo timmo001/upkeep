@@ -2,7 +2,7 @@
  * The phone's way to the columns, `<upkeep-phone-bar>`: a row of Groundwork
  * buttons just above the composer for the places that are sheets at this
  * width: Needs you (with how many, and danger when a permission is asking),
- * Agents. Activity is reached from the Needs-you column's Activity card, so
+ * Agents, with how many are running. Activity is reached from the Needs-you column's Activity card, so
  * it has no button here. Where a column is docked beside the chat there is
  * nothing to open, so the bar is not drawn there.
  */
@@ -10,7 +10,7 @@ import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, LitElement, nothing } from "lit";
 import { phBell, phRobot } from "../icons.ts";
-import { openContext } from "./contexts.ts";
+import { openContext, runningContext } from "./contexts.ts";
 import { heldContext } from "./held.ts";
 
 export class PhoneBar extends LitElement {
@@ -44,6 +44,11 @@ export class PhoneBar extends LitElement {
     subscribe: true,
   });
 
+  private readonly running = new ContextConsumer(this, {
+    context: runningContext,
+    subscribe: true,
+  });
+
   override render() {
     const open = this.open.value;
 
@@ -51,6 +56,7 @@ export class PhoneBar extends LitElement {
 
     const items = this.held.value?.items ?? [];
     const asking = items.filter((item) => item.kind === "permission").length;
+    const running = this.running.value ?? 0;
 
     const showing = (side: "left" | "right") =>
       open.sheet === undefined && open.drawer === side;
@@ -83,7 +89,7 @@ export class PhoneBar extends LitElement {
               toggle
               ?pressed=${showing("left")}
               @click=${() => open.toggle("left")}
-              >Agents</gw-button
+              >Agents${running > 0 ? ` · ${running} running` : ""}</gw-button
             >`
           : nothing
       }
