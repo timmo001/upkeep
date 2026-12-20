@@ -182,6 +182,51 @@ export const underLock = async <A>(
 };
 
 /**
+ * Refuses to swap over a live swap that would be lost: one whose commit is
+ * neither on `origin/main` (fetched first, so a push that just landed counts)
+ * nor in the history of the commit being swapped. Someone else's tested build
+ * that isn't published yet, and that this branch doesn't include, would be
+ * replaced for nothing. `force` skips it. A fetch that fails leaves the
+ * `origin/main` this clone has, which can only refuse more, never less.
+ */
+export const guardLiveSwap = async (
+  root: string,
+  commit: string,
+  was: SwapState | undefined,
+  force: boolean,
+) => {
+  if (was === undefined || force) return;
+
+  const fetched = await run(["git", "-C", root, "fetch", "--quiet", "origin"], {
+    env: { GIT_TERMINAL_PROMPT: "0" },
+  });
+
+  if (fetched.code !== 0)
+    say(
+      `couldn't fetch origin (${fetched.stderr.trim().split("\n")[0]}): checking against the origin/main this clone has`,
+    );
+
+  const contains = async (descendant: string) =>
+    (
+      await run([
+        "git",
+        "-C",
+        root,
+        "merge-base",
+        "--is-ancestor",
+        was.commit,
+        descendant,
+      ])
+    ).code === 0;
+
+  if ((await contains("origin/main")) || (await contains(commit))) return;
+
+  fail(
+    `${was.commit.slice(0, 7)} (${was.version}, swapped at ${was.swappedAt}) is live. It isn't on origin/main and isn't in this branch, so swapping would replace a build that isn't published yet.\nWait for it to land, then rebase onto origin/main and swap again (\`mise run live:status\` shows what's live), or rerun with --force to replace it anyway.`,
+  );
+};
+
+/**
  * Says what a protocol check found, and fails unless the build matches or
  * `allow` accepts the difference. An unknown side is never a pass.
  */

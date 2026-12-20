@@ -167,7 +167,7 @@ run = [
 # contains the swapped commit. Flags follow the task name: `mise run live:swap
 # --check`, `mise run live:rollback --package`.
 [tasks."live:swap"]
-description = "Build this committed, checked checkout and put it live on this machine's server and worker in place of the package, keeping the previous build for live:rollback; --check runs and records the check, --dry-run stops before building, --force swaps with runs mid-step, --allow-protocol accepts a protocol change"
+description = "Build this committed, checked checkout and put it live on this machine's server and worker in place of the package, keeping the previous build for live:rollback; --check runs and records the check, --dry-run stops before building, --force swaps with runs mid-step or over a live swap that isn't on origin/main or in this build, --allow-protocol accepts a protocol change"
 depends = ["install"]
 run = "bun scripts/live/swap.ts"
 

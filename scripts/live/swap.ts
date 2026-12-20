@@ -7,9 +7,11 @@
  * passed for exactly that tree (the Checks cache, or `--check` runs and
  * records it), the build's protocol matches the live one (or `--allow-protocol`
  * accepts what that breaks; a live server that doesn't answer is no match
- * either), and no run is mid-step. It then builds, and under the swap lock
- * (shared with `live:rollback` and the first-party stage's catch-up) checks
- * for runs again, installs the binary under `~/.local/lib/upkeep/<version>/`
+ * either), no run is mid-step, and the live swap, if any, is on `origin/main`
+ * or in this build's history (or `--force` replaces it anyway). It then
+ * builds, and under the swap lock (shared with `live:rollback` and the
+ * first-party stage's catch-up) checks for runs and the live swap again,
+ * installs the binary under `~/.local/lib/upkeep/<version>/`
  * (keeping the previous one), points the units at it with a systemd drop-in,
  * restarts the server, brings the worker up on it and waits for both to be
  * healthy on the new version. A swap that doesn't come up is rolled back at
@@ -34,6 +36,7 @@ import {
 } from "../../packages/api/src/swap.ts";
 import {
   fail,
+  guardLiveSwap,
   guardProtocol,
   healthRetrying,
   logEvent,
@@ -110,6 +113,11 @@ export const swap = async (options: {
     );
 
   const commit = (await git(root, "rev-parse", "HEAD")).trim();
+
+  // Early, so a swap that will be refused doesn't first spend a check; again
+  // under the lock, as another can land while this one checks and builds
+  await guardLiveSwap(root, commit, readState(), options.force);
+
   const count = Number((await git(root, "rev-list", "--count", "HEAD")).trim());
   const gitDir = resolve(
     root,
@@ -234,13 +242,15 @@ export const swap = async (options: {
   const live = await underLock("the swap", async () => {
     if (!options.force) await midStep();
 
+    const was = readState();
+
+    await guardLiveSwap(root, commit, was, options.force);
+
     mkdirSync(dirname(target), { recursive: true });
     // Written beside and renamed, as a running binary can't be written over
     copyFileSync(binary, `${target}.new`);
     chmodSync(`${target}.new`, 0o755);
     renameSync(`${target}.new`, target);
-
-    const was = readState();
 
     const previous =
       was === undefined

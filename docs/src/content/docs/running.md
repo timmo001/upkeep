@@ -157,8 +157,11 @@ mise run live:rollback   # --package returns to /usr/bin/upkeep
 asks Checks for that exact check, or runs and records it with `--check`), the
 live protocol (a change needs `--allow-protocol`, and says which workers it
 would refuse; a server that doesn't answer can't be checked, so it needs the
-flag too) and no run mid-step. It builds, then under the swap lock checks for
-runs again, copies the binary to `~/.local/lib/upkeep/<version>/`, points the
+flag too) and no run mid-step, and the live swap, if there is one, must be on
+`origin/main` (fetched first) or in the build's own history, else the swap is
+refused naming it, until its owner's push lands and this branch is rebased, or
+`--force`. It builds, then under the swap lock checks for runs and the live swap
+again, copies the binary to `~/.local/lib/upkeep/<version>/`, points the
 server and worker units at it with a systemd drop-in, restarts the server,
 brings the worker up on it (drained when it is running, restarted at once when
 it is waiting, stopped or failed) and waits for both to report the new
