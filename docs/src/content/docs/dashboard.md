@@ -37,25 +37,29 @@ or is a drawer, every one is pinned at the top of the chat with its command and
 
 ## The composer
 
-The card under the chat grows with what you type and then scrolls. **Enter**
-sends and **Shift+Enter** writes a new line; on a touch screen Enter writes a
-line and **Ctrl or Cmd+Enter** (or the button) sends. **ArrowUp** at the start of
-the box and **ArrowDown** at its end walk back and forward through what you sent
-to that coordinator, and **Esc** clears the box, then leaves it. The draft and
-that history are kept per coordinator in the browser, so they outlast a reload
-and a switch of chat.
+The card under the chat is one line tall when empty, with **Send** beside it
+(outlined while there is nothing to send, filled once there is text), and grows
+with what you type and then scrolls. **Enter** sends and **Shift+Enter** writes a
+new line, with a reminder on the card's bottom edge while the box has the focus;
+on a touch screen Enter writes a line and **Ctrl or Cmd+Enter** (or the button)
+sends. **ArrowUp** at the start of the box and **ArrowDown** at its end walk back
+and forward through what you sent to that coordinator, and **Esc** clears the
+box, then leaves it. Clearing never loses the draft: **Ctrl+Z** puts it back, and
+**ArrowUp** finds it in the history. The draft and that history are kept per
+coordinator in the browser, so they outlast a reload and a switch of chat.
 
 Sending is never a wait: the message shows at once as a pending bubble in the
 transcript, goes out in order behind any already waiting, and settles when the
-transcript shows it. One that didn't go stays as a bubble with **Retry** and
-**Edit** (which puts it back in the box). What was still pending when the page
-closed comes back as not sent, since the server can't say whether it went. While
-the coordinator's session is at work, the card shows a working lane with how
-long.
+transcript shows it. One waiting behind another has **Edit** (which puts it back
+in the box) and **Cancel**. One that didn't go stays as a bubble with **Retry**
+and **Edit**; taking it back lets the ones behind it carry on. What was still
+pending when the page closed comes back as not sent, since the server can't say
+whether it went. While the coordinator's session is at work, the card shows a
+working lane with how long.
 
 When the coordinator has no session, or the server says its session has ended or
 isn't there, **Send** starts a new session with your message as its first. The
-card says so beforehand.
+card says so beforehand, in a note above the box.
 
 Activity has no button of its own: it opens from the Activity card at the foot of
 the Needs you column (inside the Needs you sheet on a phone) and from the command
