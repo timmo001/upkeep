@@ -4,9 +4,8 @@
  * stays so), a pending permission or question is `waiting`, active is
  * `running`, anything else `idle`. A change of state, of what it waits on,
  * or of title is observed once; a title OpenCode's titler changed is put
- * back once per rename; a permission pending for a minute, counted from when
- * OpenCode raised it, is held once (so a restart of the relay doesn't start
- * the minute again); and
+ * back once per rename; a permission that is pending is held on the first
+ * look, once; and
  * one that is no longer pending, or whose session ended, is withdrawn once.
  * A session last seen running that isn't now, when OpenCode restarted since,
  * is to be nudged once.
@@ -14,42 +13,10 @@
 import type { SessionState } from "@upkeep/api/sessions/Schema";
 import { Schema } from "effect";
 
-/** How long a permission waits before it's held for him. */
-export const holdAfter = 60_000;
-
 export interface Pending {
   readonly id: string;
   readonly title: string;
-  /** When OpenCode raised it, in ms, when that's known: a held minute counts from here, not from when the relay first looked. */
-  readonly createdAt?: number;
 }
-
-const idBits = 2n ** 48n;
-
-const thirtyDays = 30 * 24 * 3_600_000;
-
-/**
- * When OpenCode raised a request, read off its id. OpenCode gives a request no
- * time of its own, but its ids (`per_<12 hex>...`) are time-ordered: those 12
- * hex digits are the low 48 bits of `ms * 4096 + counter`. The high bits come
- * from `now`; nothing in the future, or more than 30 days old, or an id of
- * another shape, is believed.
- */
-export const raisedAt = (id: string, now: number): number | undefined => {
-  const hex = /^per_([0-9a-f]{12})/.exec(id)?.[1];
-
-  if (hex === undefined) return undefined;
-
-  const high = BigInt(now) * 4096n + 4095n;
-
-  let stamp = high - (high % idBits) + BigInt(`0x${hex}`);
-
-  if (stamp > high) stamp -= idBits;
-
-  const at = Number(stamp / 4096n);
-
-  return at > now || now - at > thirtyDays ? undefined : at;
-};
 
 /** What one session looks like in one snapshot. */
 export interface Seen {
@@ -121,8 +88,6 @@ export interface Memory {
   readonly observed: Observation | undefined;
   /** The title last put back, so one rename is put back once. */
   readonly reverted: string | undefined;
-  /** When each pending permission was first seen, in ms. */
-  readonly pending: ReadonlyMap<string, number>;
   /** The permissions held for him and not yet withdrawn. */
   readonly held: ReadonlySet<string>;
 }
@@ -130,7 +95,6 @@ export interface Memory {
 export const empty: Memory = {
   observed: undefined,
   reverted: undefined,
-  pending: new Map(),
   held: new Set(),
 };
 
@@ -199,30 +163,19 @@ const same = (one: Observation | undefined, other: Observation) =>
 export const decide = (
   memory: Memory,
   seen: Seen,
-  now: number,
   restarted = false,
 ): Decision => {
   const next = stateOf(memory, seen);
   const ended = next.state === "ended";
-  const pending = new Map<string, number>();
 
-  if (!ended)
-    for (const permission of seen.permissions)
-      pending.set(
-        permission.id,
-        Math.min(
-          now,
-          permission.createdAt ?? memory.pending.get(permission.id) ?? now,
-        ),
-      );
+  const pending = new Set(
+    ended ? [] : seen.permissions.map((permission) => permission.id),
+  );
 
-  const hold = ended
-    ? []
-    : seen.permissions.filter(
-        (permission) =>
-          !memory.held.has(permission.id) &&
-          now - (pending.get(permission.id) ?? now) >= holdAfter,
-      );
+  const hold = seen.permissions.filter(
+    (permission) =>
+      pending.has(permission.id) && !memory.held.has(permission.id),
+  );
 
   const withdraw = [...memory.held].filter((id) => !pending.has(id));
 
@@ -244,7 +197,6 @@ export const decide = (
     memory: {
       observed: next,
       reverted,
-      pending,
       held,
     },
     observe: same(memory.observed, next) ? undefined : next,

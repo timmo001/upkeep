@@ -1,14 +1,17 @@
 /**
- * The relay: the worker's side of what a session is doing. Every 15 seconds
- * (Effect `Clock`) it reads the sessions OpenCode has here and their pending
+ * The relay: the worker's side of what a session is doing. A pass (Effect
+ * `Clock`) reads the sessions OpenCode has here and their pending
  * permissions and questions, and `watch.ts` decides what changed: it tells
  * the server (`sessions.observe`), puts a renamed title back (only on a
  * session Upkeep started, never on a child that inherited its parent's
- * marking), holds a permission that has waited a minute for him
+ * marking), holds a permission for him as soon as it sees one pending
  * (`held.hold`, keyed by the
  * session and the permission, with its last summary line `Permission <id>`
  * so a restarted worker finds what it already held), and withdraws one whose
- * prompt is gone. A session the server doesn't know yet, such as one just
+ * prompt is gone. A pass runs every 15 seconds, and soon after each event on
+ * OpenCode's one event stream (across sessions) that a pass would see
+ * something new in: events that come together share one pass, and passes
+ * never overlap. A session the server doesn't know yet, such as one just
  * made whose start hasn't returned, costs one call to the server (never one
  * to OpenCode) and is looked at again every pass while it was updated in the
  * last two minutes, every five while it's still live (running, or updated in
@@ -40,7 +43,9 @@ import {
   Layer,
   Option,
   Path,
+  Schedule,
   Schema,
+  Semaphore,
   Stream,
 } from "effect";
 import { markingOfSession } from "./meta.ts";
@@ -50,11 +55,29 @@ import {
   empty,
   type Memory,
   type Pending,
-  raisedAt,
   type Seen,
 } from "./watch.ts";
 
 export const every = Duration.seconds(15);
+
+/** How long after the first event of a burst the pass it asks for waits, so the rest of the burst shares it. */
+export const gather = Duration.millis(250);
+
+/** The events that change what a pass would see: a permission or question asked or answered, a turn started or ended, a session archived. */
+export const changes = [
+  "permission.asked",
+  "permission.replied",
+  "permission.rejected",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.idle",
+  "session.archived",
+] as const;
 
 /**
  * How long after a session's own last update (its `updated` time, or
@@ -238,17 +261,11 @@ export const make = Effect.gen(function* () {
     const permissions = archived
       ? []
       : yield* gone(oc.permissions(session)).pipe(
-          Effect.zip(Clock.currentTimeMillis),
-          Effect.map(([all, now]) =>
-            all.map((request): Pending => {
-              const createdAt = raisedAt(request.id, now);
-
-              return {
-                id: request.id,
-                title: permissionTitle(request),
-                ...(createdAt !== undefined && { createdAt }),
-              };
-            }),
+          Effect.map((all) =>
+            all.map((request): Pending => ({
+              id: request.id,
+              title: permissionTitle(request),
+            })),
           ),
         );
 
@@ -374,7 +391,7 @@ export const make = Effect.gen(function* () {
       before.observed === undefined || before.observed.state === "running",
     );
 
-    const decision = decide(before, seen, now, restarted);
+    const decision = decide(before, seen, restarted);
     let next = decision.memory;
     let observing = decision.observe;
 
@@ -530,72 +547,77 @@ export const make = Effect.gen(function* () {
       );
     });
 
-  /** One look at every session, and at the answers waiting to be applied. */
-  const pass = Effect.gen(function* () {
-    if (!rebuilt) yield* rebuild;
+  const passing = yield* Semaphore.make(1);
 
-    const now = yield* Clock.currentTimeMillis;
-    const listed = yield* oc.list();
-    const running = new Set(yield* oc.active());
-    const current = yield* serviceNow;
+  /** One look at every session, and at the answers waiting to be applied; one at a time. */
+  const pass = passing.withPermits(1)(
+    Effect.gen(function* () {
+      if (!rebuilt) yield* rebuild;
 
-    // The service is new when its registration changed, or when a call lost
-    // it and it's back; a turn running then was cut off
-    const restarted =
-      lost ||
-      (current !== undefined && service !== undefined && current !== service);
+      const now = yield* Clock.currentTimeMillis;
+      const listed = yield* oc.list();
+      const running = new Set(yield* oc.active());
+      const current = yield* serviceNow;
 
-    lost = false;
-    service = current ?? service;
+      // The service is new when its registration changed, or when a call lost
+      // it and it's back; a turn running then was cut off
+      const restarted =
+        lost ||
+        (current !== undefined && service !== undefined && current !== service);
 
-    // Every session OpenCode has here, not only the ones Upkeep marked: a
-    // session linked from the plugin, or a subagent, has none
-    const byId = new Map(listed.map((info) => [info.id, info] as const));
+      lost = false;
+      service = current ?? service;
 
-    for (const id of unknown.keys()) if (!byId.has(id)) unknown.delete(id);
+      // Every session OpenCode has here, not only the ones Upkeep marked: a
+      // session linked from the plugin, or a subagent, has none
+      const byId = new Map(listed.map((info) => [info.id, info] as const));
 
-    for (const id of contextAt.keys()) if (!byId.has(id)) contextAt.delete(id);
+      for (const id of unknown.keys()) if (!byId.has(id)) unknown.delete(id);
 
-    const ids = new Set([
-      ...byId.keys(),
-      ...memories.keys(),
-      ...[...holds.values()].map((hold) => hold.session),
-    ]);
+      for (const id of contextAt.keys())
+        if (!byId.has(id)) contextAt.delete(id);
 
-    yield* Effect.forEach(
-      ids,
-      (id) =>
-        watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
-          Effect.catchTags({
-            OpenCodeUnavailable: () =>
-              Effect.sync(() => {
-                lost = true;
-              }),
-            OpenCodeRejected: () => Effect.void,
-          }),
-        ),
-      { discard: true },
-    );
+      const ids = new Set([
+        ...byId.keys(),
+        ...memories.keys(),
+        ...[...holds.values()].map((hold) => hold.session),
+      ]);
 
-    yield* Effect.forEach(
-      [...holds.keys()],
-      (id) =>
-        held.get({ held: id }).pipe(
-          Effect.flatMap(apply),
-          Effect.catchTag("HeldNotFound", () =>
-            Effect.sync(() => holds.delete(id)),
+      yield* Effect.forEach(
+        ids,
+        (id) =>
+          watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
+            Effect.catchTags({
+              OpenCodeUnavailable: () =>
+                Effect.sync(() => {
+                  lost = true;
+                }),
+              OpenCodeRejected: () => Effect.void,
+            }),
           ),
-        ),
-      { discard: true },
-    );
-  }).pipe(
-    Effect.catchTags({
-      OpenCodeUnavailable: () =>
-        Effect.sync(() => {
-          lost = true;
-        }),
-      OpenCodeRejected: () => Effect.void,
-    }),
+        { discard: true },
+      );
+
+      yield* Effect.forEach(
+        [...holds.keys()],
+        (id) =>
+          held.get({ held: id }).pipe(
+            Effect.flatMap(apply),
+            Effect.catchTag("HeldNotFound", () =>
+              Effect.sync(() => holds.delete(id)),
+            ),
+          ),
+        { discard: true },
+      );
+    }).pipe(
+      Effect.catchTags({
+        OpenCodeUnavailable: () =>
+          Effect.sync(() => {
+            lost = true;
+          }),
+        OpenCodeRejected: () => Effect.void,
+      }),
+    ),
   );
 
   /** His answers as they come, resubscribing after the link drops. */
@@ -607,7 +629,26 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  return { pass, listen };
+  /**
+   * A pass soon after each of OpenCode's events in `changes`, from its one
+   * stream across sessions, reconnecting as a follower's does; every
+   * reconnect is a reason to look too, for what happened while it was down.
+   */
+  const watch = oc.events(undefined, changes).pipe(
+    Stream.retry(
+      Schedule.min([
+        Schedule.exponential("1 second"),
+        Schedule.spaced("30 seconds"),
+      ]),
+    ),
+    Stream.repeat(Schedule.spaced("1 second")),
+    Stream.groupedWithin(64, gather),
+    Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    Stream.runForEach(() => pass.pipe(Effect.catchCause(() => Effect.void))),
+    Effect.catchCause(() => Effect.void),
+  );
+
+  return { pass, listen, watch };
 });
 
 /** The relay running for as long as the layer lives. */
@@ -623,6 +664,8 @@ export const layer = Layer.effectDiscard(
         ),
       ),
     );
+
+    yield* Effect.forkScoped(relay.watch);
 
     yield* Effect.forkScoped(relay.listen);
   }),

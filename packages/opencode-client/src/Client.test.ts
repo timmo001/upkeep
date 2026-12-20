@@ -2,8 +2,8 @@
  * The client's pure parts as properties: a session's path escapes any id and
  * parses back to the same id as one segment, lenient decoding ignores extra
  * fields and refuses a missing required one, the event stream's frames are
- * kept only for their own session, and an assistant message's text is its
- * text parts joined.
+ * kept only for their own session (or every one, asked for none), and an
+ * assistant message's text is its text parts joined.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -107,6 +107,7 @@ propTest(
 
       expect(Option.isSome(eventOf(frame(mine), mine))).toBe(true);
       expect(Option.isSome(eventOf(frame(other), mine))).toBe(other === mine);
+      expect(Option.isSome(eventOf(frame(other), undefined))).toBe(true);
       expect(Option.isNone(eventOf("not json", mine))).toBe(true);
     },
   ),

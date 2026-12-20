@@ -1,7 +1,10 @@
 /**
  * The relay against an in-memory OpenCode and Held's real `layerSql`: a
- * permission whose withdraw failed stays held, and is withdrawn on a later
- * pass instead of being forgotten with an open item left behind; and an
+ * permission is held on the first pass that sees it, and one whose withdraw
+ * failed stays held, and is withdrawn on a later
+ * pass instead of being forgotten with an open item left behind; an event on
+ * OpenCode's stream brings a pass of its own (events that come together
+ * share one), and passes never overlap; and an
  * answer seen by two passes at once is replied to OpenCode once. A session
  * the server doesn't know yet is looked at again while its own time says it's
  * live, whether or not it's marked, and cost the server one look and OpenCode
@@ -22,7 +25,13 @@ import {
 import { Duration, Effect, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
 import { coordinatorSession, layer, newRecording, start } from "./testing.ts";
-import { learnWithin, lookAgainEvery, make, nudgeText } from "./Watcher.ts";
+import {
+  gather,
+  learnWithin,
+  lookAgainEvery,
+  make,
+  nudgeText,
+} from "./Watcher.ts";
 
 const replyRoute = "POST api/session/:id/permission/:id/reply";
 const permissionRoute = "GET api/session/:id/permission";
@@ -89,8 +98,6 @@ test("a permission whose withdraw failed stays held and is withdrawn on a later 
   fake.ask(session.id, "Run ls");
 
   await base.runPromise(pass);
-  await base.runPromise(TestClock.adjust("70 seconds"));
-  await base.runPromise(pass);
 
   expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
     "open",
@@ -113,6 +120,115 @@ test("a permission whose withdraw failed stays held and is withdrawn on a later 
   expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
     "withdrawn",
   ]);
+
+  await base.dispose();
+});
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const until = async (condition: () => boolean) => {
+  for (let waited = 0; waited < 2_000 && !condition(); waited += 10)
+    await delay(10);
+};
+
+const listRoute = "GET api/session";
+
+test("an event on OpenCode's stream brings a pass of its own, events that come together share one, and a permission is held when raised and withdrawn when answered in the session, with the timer never moving", async () => {
+  const { base, relay, session } = open(0);
+  const { watch } = await base.runPromise(relay);
+
+  base.runFork(watch);
+
+  await until(() => fake.subscribers() >= 1);
+  await delay(50);
+
+  // Opening the stream is a reason to look too
+  await base.runPromise(TestClock.adjust(gather));
+  await until(() => fake.count(listRoute) >= 1);
+
+  const before = fake.count(listRoute);
+
+  fake.ask(session.id, "Run ls");
+  fake.emit(session.id, "session.idle");
+  fake.emit(session.id, "session.idle");
+
+  await delay(50);
+  await base.runPromise(TestClock.adjust(gather));
+  await until(() => fake.count(listRoute) > before);
+  await delay(50);
+
+  expect(fake.count(listRoute)).toBe(before + 1);
+  expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
+    "open",
+  ]);
+
+  fake.dismiss(session.id);
+
+  await delay(50);
+  await base.runPromise(TestClock.adjust(gather));
+  await until(() => fake.count(listRoute) > before + 1);
+  await delay(50);
+
+  expect((await base.runPromise(held)).map((item) => item.state)).toEqual([
+    "withdrawn",
+  ]);
+
+  await base.dispose();
+});
+
+test("passes never overlap: a second asked for while one is inside Held waits for it and finds the permission held", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  let inside = 0;
+  let most = 0;
+  let holds = 0;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+
+  const { pass } = await base.runPromise(
+    Effect.gen(function* () {
+      const real = yield* HeldService;
+
+      const slow = HeldService.of({
+        ...real,
+        hold: (input) =>
+          Effect.gen(function* () {
+            holds += 1;
+            inside += 1;
+            most = Math.max(most, inside);
+            yield* Effect.promise(() => gate);
+            inside -= 1;
+
+            return yield* real.hold(input);
+          }),
+      });
+
+      return yield* make.pipe(Effect.provideService(HeldService, slow));
+    }),
+  );
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  recording.known.add(session.id);
+  fake.ask(session.id, "Run ls");
+
+  const both = base.runPromise(
+    Effect.all([pass, pass], { concurrency: "unbounded" }),
+  );
+
+  await delay(100);
+
+  expect(most).toBe(1);
+
+  release();
+  await both;
+
+  expect(holds).toBe(1);
+  expect(await base.runPromise(held)).toHaveLength(1);
 
   await base.dispose();
 });
@@ -376,8 +492,6 @@ test("an answer two passes see at once is replied to OpenCode once", async () =>
 
   fake.ask(session.id, "Run ls");
 
-  await base.runPromise(pass);
-  await base.runPromise(TestClock.adjust("70 seconds"));
   await base.runPromise(pass);
 
   const [item] = await base.runPromise(held);

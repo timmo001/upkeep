@@ -21,7 +21,8 @@
  * OpenCode doesn't have fails `NotRunningHere` and one to a service that's
  * down fails `RunnerFailed`, never a defect; that a permission has at most
  * one open held item; that after a pass no held item waits on a prompt that
- * is gone; that every reply sent to OpenCode is the one his answer maps
+ * is gone, and every pending prompt of a session the server knows is held;
+ * that every reply sent to OpenCode is the one his answer maps
  * to; that a session the server learns of is observed by a pass while its own
  * time says it's live (updated in the last two minutes, or within five of
  * the server learning of it while updated in the last half hour); that
@@ -727,6 +728,24 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           ),
       );
 
+      // A prompt pending on a session the server knows is held by the first
+      // pass that looks, whether or not it has waited
+      const items = viewHeld(await heldItems(app));
+
+      const unheld = [...app.fake.sessions.values()].filter(
+        (session) =>
+          app.recording.known.has(session.id) &&
+          !session.archived &&
+          session.permissions.some(
+            (permission) =>
+              !items.some(
+                (item) =>
+                  item.session === session.id &&
+                  item.permission === permission.id,
+              ),
+          ),
+      );
+
       return {
         ...base,
         result:
@@ -736,7 +755,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
               ? "wasted"
               : stale.length > 0
                 ? "stale"
-                : "ok",
+                : unheld.length > 0
+                  ? "unheld"
+                  : "ok",
       };
     }
   }
@@ -985,6 +1006,11 @@ export default test<Act, State, { runners: typeof modelHost }>({
     assert(
       raw.result !== "stale",
       "after-a-pass-no-held-item-waits-on-a-prompt-that-is-gone",
+      raw.op,
+    );
+    assert(
+      raw.result !== "unheld",
+      "after-a-pass-every-pending-prompt-of-a-known-session-is-held",
       raw.op,
     );
 

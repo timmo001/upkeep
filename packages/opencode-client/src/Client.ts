@@ -159,13 +159,14 @@ export class OpenCode extends Context.Service<
     /** The chat models the service serves, as `provider/model`. */
     readonly models: () => Effect.Effect<ReadonlyArray<string>, CallError>;
     /**
-     * The service's event stream for one session, limited to the event
-     * `types` given when there are any. The first element, `connected`,
-     * says the stream is open, so a caller can read what it missed before it.
-     * It ends when the connection does.
+     * The service's event stream for one session, or for every session when
+     * `session` is undefined, limited to the event `types` given when there
+     * are any. The first element, `connected`, says the stream is open, so a
+     * caller can read what it missed before it. It ends when the connection
+     * does.
      */
     readonly events: (
-      session: string,
+      session: string | undefined,
       types?: ReadonlyArray<string>,
     ) => Stream.Stream<Wire.Event, CallError>;
   }
@@ -395,7 +396,7 @@ export class OpenCode extends Context.Service<
       };
 
       const events = (
-        session: string,
+        session: string | undefined,
         types: ReadonlyArray<string> = [],
       ): Stream.Stream<Wire.Event, CallError> =>
         Stream.unwrap(
@@ -665,16 +666,18 @@ const Inner = Schema.Struct({ sessionID: Schema.String });
 
 const decodeInner = Schema.decodeUnknownOption(Inner);
 
-/** An event off the stream, when it's for this session. */
+/** An event off the stream, when it's for this session, or any when there's none. */
 export const eventOf = (
   text: string,
-  session: string,
+  session: string | undefined,
 ): Option.Option<Wire.Event> =>
   decodeBody(text).pipe(
-    Option.filter((body) =>
-      decodeInner(body.data).pipe(
-        Option.exists((inner) => inner.sessionID === session),
-      ),
+    Option.filter(
+      (body) =>
+        session === undefined ||
+        decodeInner(body.data).pipe(
+          Option.exists((inner) => inner.sessionID === session),
+        ),
     ),
   );
 
