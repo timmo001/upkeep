@@ -9,18 +9,29 @@
  * a local TLS server standing in for the push service, maps a 410 to a
  * deleted subscription and a 500 to a kept one; connected machines with
  * `notify-send` get `worker.notify`, whose failure is swallowed; and
- * concurrent notifications with one key send once.
+ * concurrent notifications with one key send once; an urgent permission
+ * pushes with Allow once, Deny and an expiry and is taken back when it's
+ * answered, withdrawn or superseded; a device gets only its categories; and
+ * work running reaches only the devices opted into live, and is taken back
+ * when idle. A refused push's log line says what the push service answered.
  */
 import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { createECDH, randomBytes } from "node:crypto";
 import { Agent } from "node:https";
 import { Service as Held } from "@upkeep/api/held/Service";
-import { CoordinatorId } from "@upkeep/api/ids";
+import {
+  AutomationId,
+  CoordinatorId,
+  type HeldId,
+  RunId,
+} from "@upkeep/api/ids";
+import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
+import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import { Decision, type Notification } from "@upkeep/api/notifier/Schema";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
-import { DateTime, Effect, FileSystem, Layer, Ref } from "effect";
+import { DateTime, Effect, FileSystem, Layer, PubSub, Ref } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestClock } from "effect/testing";
 import { layer as heldLayer } from "../held/testing.ts";
@@ -31,7 +42,9 @@ import { layerSql } from "./Sql.ts";
 import {
   type Desktop,
   desktops,
+  fakeLive,
   fixedCalendar,
+  LiveFeed,
   recordingSender,
   type Sent,
 } from "./testing.ts";
@@ -54,7 +67,7 @@ interface Options {
 
 const run = <A, E>(
   sent: Array<Sent>,
-  body: Effect.Effect<A, E, Notifier | Held>,
+  body: Effect.Effect<A, E, Notifier | Held | LiveFeed | Log>,
   options: Options = {},
 ) =>
   Effect.runPromise(
@@ -64,6 +77,7 @@ const run = <A, E>(
           Layer.provideMerge(
             Layer.mergeAll(
               options.sender ?? recordingSender(sent),
+              fakeLive(),
               fixedCalendar({
                 workTime: options.workTime ?? true,
                 away: options.away ?? false,
@@ -275,10 +289,14 @@ interface Requested {
   readonly auth: string;
 }
 
-/** What the stand-in push service answers each path with; anything else is a 201. */
-const answers = new Map([
-  ["/gone", 410],
-  ["/broken", 500],
+/** What the stand-in push service answers each path with, as a status and a body; anything else is a 201. */
+const answers = new Map<string, readonly [number, string]>([
+  ["/gone", [410, ""]],
+  ["/broken", [500, "the push service is having a bad day"]],
+  [
+    "/refused",
+    [403, "the VAPID credentials do not match those used to subscribe"],
+  ],
 ]);
 
 /**
@@ -331,7 +349,9 @@ const pushServer = Effect.gen(function* () {
             auth: request.headers.get("authorization") ?? "",
           });
 
-          return new Response(null, { status: answers.get(path) ?? 201 });
+          const [status, body] = answers.get(path) ?? [201, ""];
+
+          return new Response(body === "" ? null : body, { status });
         },
       }),
     ),
@@ -350,7 +370,7 @@ const realKeys = () => ({
   auth: randomBytes(16).toString("base64url"),
 });
 
-test("the real web-push sender maps a 410 to a deleted subscription and a 500 to a kept one", async () => {
+test("the real web-push sender maps a 410 to a deleted subscription, and a 500 or 403 to a kept one whose log line says what the push service answered", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
       const service = yield* pushServer;
@@ -360,6 +380,7 @@ test("the real web-push sender maps a 410 to a deleted subscription and a 500 to
           [],
           Effect.gen(function* () {
             const notifier = yield* Notifier;
+            const log = yield* Log;
 
             const subscribe = (path: string) =>
               notifier.subscribe({
@@ -370,13 +391,20 @@ test("the real web-push sender maps a 410 to a deleted subscription and a 500 to
 
             yield* subscribe("/gone");
             yield* subscribe("/broken");
+            yield* subscribe("/refused");
             yield* subscribe("/live");
 
             const decision = yield* notifier.notify(
               notification({ urgent: true }),
             );
 
-            return { decision, after: yield* notifier.subscriptions() };
+            return {
+              decision,
+              after: yield* notifier.subscriptions(),
+              logged: (yield* log.read({ limit: 20 })).entries.map(
+                (entry) => entry.text,
+              ),
+            };
           }),
           { sender: layerWebPushWith(service.agent) },
         ),
@@ -387,17 +415,29 @@ test("the real web-push sender maps a 410 to a deleted subscription and a 500 to
       expect(result.after.map((each) => each.label).toSorted()).toEqual([
         "/broken",
         "/live",
+        "/refused",
       ]);
 
       expect(service.requests.map((each) => each.path).toSorted()).toEqual([
         "/broken",
         "/gone",
         "/live",
+        "/refused",
       ]);
 
       expect(
         service.requests.every((each) => each.auth.startsWith("vapid ")),
       ).toBe(true);
+
+      const failed = result.logged.find((text) => text.includes("/broken"));
+      const refused = result.logged.find((text) => text.includes("/refused"));
+
+      expect(failed).toContain("(500)");
+      expect(failed).toContain("the push service is having a bad day");
+      expect(refused).toContain("refused (403)");
+      expect(refused).toContain("VAPID key");
+      expect(refused).toContain("do not match those used to subscribe");
+      expect(result.logged.some((text) => text.includes("/live"))).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   );
 });
@@ -464,4 +504,326 @@ test("two concurrent notifications with one key send once", async () => {
   ]);
 
   expect(sent).toHaveLength(1);
+});
+
+const ticks = Effect.gen(function* () {
+  for (let tick = 0; tick < 50; tick++) yield* Effect.yieldNow;
+});
+
+const permission = (title: string, supersedes: ReadonlyArray<HeldId> = []) =>
+  Effect.gen(function* () {
+    const held = yield* Held;
+
+    return yield* held.hold({
+      kind: "permission",
+      coordinator: CoordinatorId.make("general"),
+      title,
+      summary: `${title} wants to run a command`,
+      choices: [],
+      about: {},
+      urgent: true,
+      supersedes,
+    });
+  });
+
+const settling: ReadonlyArray<
+  readonly [string, (id: HeldId) => Effect.Effect<unknown, unknown, Held>]
+> = [
+  [
+    "answered",
+    (id) =>
+      Effect.flatMap(Held, (held) =>
+        held.answer({ held: id, from: "dashboard", choice: "allow-once" }),
+      ),
+  ],
+  [
+    "withdrawn",
+    (id) => Effect.flatMap(Held, (held) => held.withdraw({ held: id })),
+  ],
+  ["superseded", (id) => permission("Replacement", [id])],
+];
+
+for (const [how, settle] of settling) {
+  test(`an urgent permission pushes with Allow once, Deny and an expiry, and is taken back when it's ${how}`, async () => {
+    const sent: Array<Sent> = [];
+
+    const id = await run(
+      sent,
+      Effect.gen(function* () {
+        const notifier = yield* Notifier;
+
+        yield* notifier.subscribe(phone("https://push.example/a"));
+
+        const item = yield* permission("Run it");
+
+        yield* ticks;
+
+        const first = JSON.parse(sent[0]?.payload ?? "{}");
+
+        expect(first).toMatchObject({
+          title: "Run it",
+          tag: `held:${item.id}`,
+          level: "alert",
+          data: {
+            held: item.id,
+            expires: String(start + 30 * 60 * 1000),
+          },
+        });
+
+        expect(
+          first.actions.map(
+            (action: { title: string; request: { body: unknown } }) => [
+              action.title,
+              action.request.body,
+            ],
+          ),
+        ).toEqual([
+          ["Allow once", { held: item.id, choice: "allow-once" }],
+          ["Deny", { held: item.id, choice: "deny" }],
+        ]);
+
+        expect(sent[0]?.delivery).toEqual({ ttlSeconds: 1800, urgent: true });
+
+        yield* settle(item.id);
+        yield* ticks;
+
+        return item.id;
+      }),
+    );
+
+    const closes = sent.filter(
+      (each) => each.payload === JSON.stringify({ close: [`held:${id}`] }),
+    );
+
+    expect(closes).toHaveLength(1);
+  });
+}
+
+test("an item that never pushed isn't taken back when it settles", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const held = yield* Held;
+
+      yield* notifier.subscribe(phone("https://push.example/a"));
+
+      const calm = yield* held.hold({
+        kind: "decision",
+        coordinator: CoordinatorId.make("general"),
+        title: "Calm",
+        summary: "Whenever",
+        choices: [{ id: "yes", label: "Yes" }],
+        about: {},
+      });
+
+      yield* held.answer({ held: calm.id, from: "dashboard", choice: "yes" });
+      yield* ticks;
+    }),
+  );
+
+  expect(sent).toEqual([]);
+});
+
+test("a device gets only its categories, one that never chose gets all but live, and changing them takes effect at once", async () => {
+  const sent: Array<Sent> = [];
+
+  const result = await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+
+      yield* notifier.subscribe(phone("https://push.example/everything"));
+
+      const decisions = yield* notifier.subscribe({
+        ...phone("https://push.example/decisions"),
+        categories: ["decisions"],
+      });
+
+      yield* notifier.subscribe({
+        ...phone("https://push.example/permissions-and-live"),
+        categories: ["permissions", "live"],
+      });
+
+      yield* notifier.notify(
+        notification({ key: "p1", urgent: true, category: "permissions" }),
+      );
+
+      yield* notifier.notify(
+        notification({ key: "d1", urgent: true, category: "decisions" }),
+      );
+
+      const untagged = yield* notifier.notify(
+        notification({ key: "u1", urgent: true }),
+      );
+
+      const changed = yield* notifier.setCategories({
+        id: decisions.id,
+        categories: ["permissions"],
+      });
+
+      yield* notifier.notify(
+        notification({ key: "p2", urgent: true, category: "permissions" }),
+      );
+
+      const missing = yield* notifier
+        .setCategories({ id: "sub_nope", categories: [] })
+        .pipe(Effect.flip);
+
+      return {
+        untagged,
+        changed,
+        missing,
+        listed: yield* notifier.subscriptions(),
+      };
+    }),
+  );
+
+  const who = (key: string) =>
+    sent
+      .flatMap((each) =>
+        JSON.parse(each.payload).tag === key
+          ? [each.destination.endpoint.split("/").at(-1) ?? ""]
+          : [],
+      )
+      .toSorted();
+
+  expect(who("p1")).toEqual(["everything", "permissions-and-live"]);
+  expect(who("d1")).toEqual(["decisions", "everything"]);
+  expect(who("u1")).toEqual([
+    "decisions",
+    "everything",
+    "permissions-and-live",
+  ]);
+  expect(who("p2")).toEqual([
+    "decisions",
+    "everything",
+    "permissions-and-live",
+  ]);
+  expect(result.changed.categories).toEqual(["permissions"]);
+  expect(result.missing._tag).toBe("SubscriptionNotFound");
+
+  expect(
+    Object.fromEntries(
+      result.listed.map((each) => [
+        each.label.split("/").at(-1),
+        each.categories,
+      ]),
+    ),
+  ).toEqual({
+    everything: ["permissions", "decisions", "failures", "reports"],
+    decisions: ["permissions"],
+    "permissions-and-live": ["permissions", "live"],
+  });
+});
+
+const runItem = (id: string, started: number, step?: string) =>
+  LiveItem.cases.Run.make({
+    coordinator: CoordinatorId.make("general"),
+    why: "Checking a thing",
+    since: DateTime.makeUnsafe(started),
+    run: RunId.make(id),
+    automation: AutomationId.make("check-a-thing"),
+    ...(step !== undefined && { step }),
+  });
+
+test("work running reaches only the devices that opted into live, replacing itself and no more than every 15 seconds, and is taken back when it's idle", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const feed = yield* LiveFeed;
+
+      yield* notifier.subscribe(phone("https://push.example/quiet"));
+
+      yield* notifier.subscribe({
+        ...phone("https://push.example/live"),
+        categories: ["live"],
+      });
+
+      // The subscribe above asks for the work running now, which is none
+      yield* ticks;
+      yield* TestClock.adjust(15_000);
+      yield* ticks;
+
+      expect(sent).toEqual([]);
+
+      const publish = (change: LiveChange) =>
+        PubSub.publish(feed, change).pipe(Effect.andThen(ticks));
+
+      yield* publish(
+        LiveChange.cases.Upsert.make({
+          item: runItem("run_1", start, "agent"),
+        }),
+      );
+      yield* TestClock.adjust(15_000);
+      yield* ticks;
+
+      // A second run inside the window, and a queued one that isn't working
+      yield* publish(
+        LiveChange.cases.Upsert.make({
+          item: runItem("run_2", start + 5_000, "agent"),
+        }),
+      );
+      yield* publish(
+        LiveChange.cases.Upsert.make({ item: runItem("run_3", start) }),
+      );
+      yield* publish(
+        LiveChange.cases.Upsert.make({
+          item: runItem("run_2", start + 5_000, "agent"),
+        }),
+      );
+      yield* TestClock.adjust(15_000);
+      yield* ticks;
+
+      yield* publish(LiveChange.cases.Remove.make({ key: "run:run_1" }));
+      yield* publish(LiveChange.cases.Remove.make({ key: "run:run_2" }));
+      yield* TestClock.adjust(15_000);
+      yield* ticks;
+    }),
+  );
+
+  const pushes = sent.map((each) => [
+    each.destination.endpoint.split("/").at(-1),
+    JSON.parse(each.payload),
+    each.delivery,
+  ]);
+
+  expect(pushes.slice(0, 2)).toEqual([
+    [
+      "live",
+      {
+        title: "Upkeep",
+        level: "passive",
+        tag: "live",
+        ongoing: { id: "live", status: "1 run working", started: start },
+      },
+      { ttlSeconds: 60, urgent: false },
+    ],
+    [
+      "live",
+      {
+        title: "Upkeep",
+        level: "passive",
+        tag: "live",
+        ongoing: { id: "live", status: "2 runs working", started: start },
+      },
+      { ttlSeconds: 60, urgent: false },
+    ],
+  ]);
+
+  // Idle takes the update back from every device, whether or not it opted in
+  expect(
+    pushes
+      .slice(2)
+      .map(([who, payload]) => [who, payload])
+      .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+  ).toEqual([
+    ["live", { close: ["live"] }],
+    ["quiet", { close: ["live"] }],
+  ]);
 });

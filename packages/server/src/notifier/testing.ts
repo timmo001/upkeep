@@ -9,6 +9,8 @@
  */
 import { WorkerRpcs } from "@upkeep/api/channel";
 import { MachineId } from "@upkeep/api/ids";
+import type { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
+import * as Live from "@upkeep/api/live/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import {
@@ -17,6 +19,7 @@ import {
   Effect,
   Layer,
   Option,
+  PubSub,
   Ref,
   Scope,
   Stream,
@@ -24,27 +27,59 @@ import {
 import { RpcTest } from "effect/rpc";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
-import { type Destination, PushGone, PushSender } from "./Push.ts";
+import {
+  type Delivery,
+  type Destination,
+  PushGone,
+  PushSender,
+} from "./Push.ts";
 
 export interface Sent {
   readonly destination: Destination;
   readonly payload: string;
+  readonly delivery: Delivery;
 }
 
 export const recordingSender = (sent: Array<Sent>) =>
   Layer.succeed(
     PushSender,
     PushSender.of({
-      send: (destination, payload) =>
+      send: (destination, payload, _vapid, delivery) =>
         destination.endpoint.includes("gone")
           ? Effect.fail(new PushGone({ endpoint: destination.endpoint }))
           : Effect.sync(() => {
-              sent.push({ destination, payload });
+              sent.push({ destination, payload, delivery });
             }),
       generateKeys: Effect.succeed({
         publicKey: "public-key",
         privateKey: "private-key",
       }),
+    }),
+  );
+
+/** Where a test says what Live changed: the feed behind `fakeLive`. */
+export class LiveFeed extends Context.Service<
+  LiveFeed,
+  PubSub.PubSub<LiveChange>
+>()("@upkeep/server/notifier/LiveFeed") {}
+
+/**
+ * A Live with a given snapshot whose changes are whatever a test publishes to
+ * `LiveFeed`, so a test needs no Sessions, Runs or Checks.
+ */
+export const fakeLive = (snapshot: ReadonlyArray<LiveItem> = []) =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const feed = yield* PubSub.unbounded<LiveChange>();
+
+      return Context.make(
+        Live.Service,
+        Live.Service.of({
+          snapshot: () => Effect.succeed(snapshot),
+          changes: () => Stream.fromPubSub(feed),
+          explain: () => Effect.die("Not used by the Notifier"),
+        }),
+      ).pipe(Context.add(LiveFeed, feed));
     }),
   );
 

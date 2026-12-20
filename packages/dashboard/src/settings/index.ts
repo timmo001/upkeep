@@ -35,7 +35,7 @@ import {
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
-import type { Subscribed } from "@upkeep/api/notifier/Schema";
+import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { patched } from "../search/patched.ts";
@@ -65,7 +65,10 @@ import {
   sheetStyles,
   valueOf,
 } from "../search/sheet.ts";
+import { buildVersion } from "../shell/build-version.ts";
+import { serverUrl } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
+import { serverVersion } from "../shell/version.ts";
 import {
   candidate,
   type ProfilesForm,
@@ -132,6 +135,15 @@ const previewColumns: Array<TableColumn> = [
   },
 ];
 
+/** What each group of pushes is called beside its switch. */
+const categoryLabels: Readonly<Record<Category, string>> = {
+  permissions: "Permissions",
+  decisions: "Decisions",
+  failures: "Failures",
+  live: "Live updates",
+  reports: "Reports",
+};
+
 const scopes: ReadonlyArray<TokenScope> = [
   "dashboard",
   "cli",
@@ -177,6 +189,8 @@ export class SettingsSheet extends Sheet {
     backups: { state: true },
     machines: { state: true },
     subscriptions: { state: true },
+    running: { state: true },
+    deviceName: { state: true },
     issued: { state: true },
     pairing: { state: true },
     tokenForm: { state: true },
@@ -249,6 +263,13 @@ export class SettingsSheet extends Sheet {
         overflow-wrap: anywhere;
       }
 
+      .categories {
+        display: flex;
+        flex: 1 0 100%;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2) var(--gw-space-4);
+      }
+
       .coordinator {
         display: grid;
         gap: var(--gw-space-3);
@@ -269,6 +290,8 @@ export class SettingsSheet extends Sheet {
   declare private backups: ReadonlyArray<Backup>;
   declare private machines: ReadonlyArray<Machine>;
   declare private subscriptions: ReadonlyArray<Subscribed>;
+  declare private running: string | undefined;
+  declare private deviceName: string;
   declare private issued: IssuedToken | undefined;
   declare private pairing: Pairing | undefined;
   declare private tokenForm: Scoped;
@@ -313,6 +336,8 @@ export class SettingsSheet extends Sheet {
     this.backups = [];
     this.machines = [];
     this.subscriptions = [];
+    this.running = undefined;
+    this.deviceName = "";
     this.issued = undefined;
     this.pairing = undefined;
     this.tokenForm = { scope: "cli", machine: "" };
@@ -382,6 +407,12 @@ export class SettingsSheet extends Sheet {
             ),
             (subscriptions) => {
               this.subscriptions = subscriptions;
+            },
+          ),
+          part(
+            Effect.promise(() => serverVersion(serverUrl(location))),
+            (version) => {
+              this.running = version;
             },
           ),
         ],
@@ -1177,6 +1208,9 @@ export class SettingsSheet extends Sheet {
   private machinesSection() {
     return html`<section data-section="machines">
       <h3>Machines</h3>
+      <p class="muted" data-versions>
+        Server ${this.running ?? "unknown"}, this dashboard ${buildVersion}
+      </p>
       <ul data-machines>
         ${this.machines.map(
           (machine) =>
@@ -1224,9 +1258,140 @@ export class SettingsSheet extends Sheet {
     </section>`;
   }
 
+  /** Subscribes this browser to pushes: asks for permission, then subscribes with the server's key (replacing one made with another) and tells the server. */
+  private subscribeHere() {
+    if (
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window) ||
+      !("Notification" in window)
+    ) {
+      this.say("notifications", {
+        tone: "bad",
+        text: "This browser can't receive notifications.",
+      });
+
+      return;
+    }
+
+    const label = this.deviceName.trim() || "This browser";
+
+    // Only a press may ask for permission, so it asks before anything else runs
+    void Notification.requestPermission().then((permission) => {
+      if (permission !== "granted") {
+        this.say("notifications", {
+          tone: "bad",
+          text: "Notifications are blocked for this site in the browser.",
+        });
+
+        return;
+      }
+
+      this.call(
+        "notifications",
+        Effect.gen(function* () {
+          const service = yield* Notifier.Service;
+          const key = yield* service.publicKey();
+
+          const registration = yield* Effect.tryPromise({
+            try: () => navigator.serviceWorker.getRegistration(),
+            catch: () => "The browser has no service worker for this page.",
+          });
+
+          if (registration === undefined)
+            return yield* Effect.fail(
+              "The browser has no service worker for this page.",
+            );
+
+          const made = yield* Effect.tryPromise({
+            try: async () => {
+              // One made with another key, such as the server's last, can't be reused
+              await (
+                await registration.pushManager.getSubscription()
+              )?.unsubscribe();
+
+              return registration.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: key,
+              });
+            },
+            catch: () => "The browser couldn't subscribe to pushes.",
+          });
+
+          const { endpoint, keys } = made.toJSON();
+          const p256dh = keys?.["p256dh"];
+          const auth = keys?.["auth"];
+
+          if (
+            endpoint === undefined ||
+            p256dh === undefined ||
+            auth === undefined
+          )
+            return yield* Effect.fail("The browser gave no push keys.");
+
+          return yield* service.subscribe({
+            endpoint,
+            keys: { p256dh, auth },
+            label,
+          });
+        }),
+        (subscribed) => {
+          this.subscriptions = [
+            ...this.subscriptions.filter((each) => each.id !== subscribed.id),
+            subscribed,
+          ];
+
+          return "This device is subscribed.";
+        },
+        (error) => error,
+      );
+    });
+  }
+
+  /** Turns one group of pushes on or off for one device. */
+  private setCategory(
+    subscription: Subscribed,
+    category: Category,
+    on: boolean,
+  ) {
+    const now = subscription.categories ?? [];
+
+    const categories = Category.literals.filter((each) =>
+      each === category ? on : now.includes(each),
+    );
+
+    this.call(
+      "notifications",
+      Effect.flatMap(Notifier.Service, (service) =>
+        service.setCategories({ id: subscription.id, categories }),
+      ),
+      (subscribed) => {
+        this.subscriptions = this.subscriptions.map((each) =>
+          each.id === subscribed.id ? subscribed : each,
+        );
+
+        return undefined;
+      },
+      () => "That device is no longer subscribed.",
+    );
+  }
+
   private notificationsSection() {
     return html`<section data-section="notifications">
       <h3>Notifications</h3>
+      <div class="fields">
+        ${this.text(
+          "device-name",
+          "This device's name",
+          this.deviceName,
+          (value) => {
+            this.deviceName = value;
+          },
+          { hint: "Shown in this list. Defaults to This browser." },
+        )}
+        <gw-button data-subscribe-here @click=${() => this.subscribeHere()}
+          >Subscribe this device</gw-button
+        >
+      </div>
       <ul data-subscriptions>
         ${this.subscriptions.map(
           (subscription) =>
@@ -1249,13 +1414,32 @@ export class SettingsSheet extends Sheet {
                   })}
                 >Unsubscribe</gw-button
               >
+              <div class="categories" data-categories>
+                ${Category.literals.map(
+                  (category) =>
+                    html`<gw-switch
+                      label=${categoryLabels[category]}
+                      data-category=${category}
+                      .checked=${live(
+                        (subscription.categories ?? []).includes(category),
+                      )}
+                      @change=${(event: Event) =>
+                        this.setCategory(
+                          subscription,
+                          category,
+                          checkedOf(event),
+                        )}
+                    ></gw-switch>`,
+                )}
+              </div>
             </li>`,
         )}
       </ul>
       ${
         this.subscriptions.length === 0
           ? html`<gw-empty-state heading="No device is subscribed"
-              >Subscribe a device from its own dashboard.</gw-empty-state
+              >Subscribe this device above, or another from its own
+              dashboard.</gw-empty-state
             >`
           : nothing
       }

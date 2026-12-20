@@ -11,7 +11,10 @@
  * issued it, and that the page's tokens and backups are the server's.
  *
  * Every check here is on what an answer to the page's own call put on it, so
- * all of them hold whatever has been pressed.
+ * all of them hold whatever has been pressed. Two seeded devices each have
+ * a switch per group of pushes (one never chose, so it has every group but
+ * Live updates), and turning one on or off leaves the page showing exactly
+ * the groups the server sends that device.
  */
 import { expect } from "@anomaly/tear/mbt";
 import { route } from "@upkeep/api/coordinators/route";
@@ -24,6 +27,8 @@ import {
   Profiles,
   Settings,
 } from "@upkeep/api/infra/Schema";
+import { Category, Subscribed } from "@upkeep/api/notifier/Schema";
+import * as Notifier from "@upkeep/api/notifier/Service";
 import { roles } from "./settings/form.ts";
 import { patched } from "./search/patched.ts";
 import { parseRemit } from "./settings/remit.ts";
@@ -45,6 +50,22 @@ const seed = Effect.gen(function* () {
       coordinators: {},
     }),
   );
+
+  const notifier = yield* Notifier.Service;
+
+  // One device that never chose, so it has every group but Live updates, and one that did
+  yield* notifier.subscribe({
+    endpoint: "https://push.example/suite-phone",
+    keys: { p256dh: "p256dh", auth: "auth" },
+    label: "Suite phone",
+  });
+
+  yield* notifier.subscribe({
+    endpoint: "https://push.example/suite-laptop",
+    keys: { p256dh: "p256dh", auth: "auth" },
+    label: "Suite laptop",
+    categories: ["permissions", "live"],
+  });
 }).pipe(Effect.orDie);
 
 type Act = never;
@@ -55,6 +76,7 @@ const ServerView = Schema.Struct({
   coordinators: Schema.Array(Coordinator),
   tokens: Schema.Array(AccessToken),
   backups: Schema.Array(Backup),
+  subscriptions: Schema.Array(Subscribed),
 });
 
 const observe = Effect.gen(function* () {
@@ -68,6 +90,9 @@ const observe = Effect.gen(function* () {
     ),
     tokens: Schema.encodeSync(Schema.Array(AccessToken))(yield* infra.tokens()),
     backups: Schema.encodeSync(Schema.Array(Backup))(yield* infra.backups()),
+    subscriptions: Schema.encodeSync(Schema.Array(Subscribed))(
+      yield* (yield* Notifier.Service).subscriptions(),
+    ),
   };
 });
 
@@ -116,6 +141,12 @@ const ViewSchema = Schema.Struct({
   issuedHere: Schema.Boolean,
   tokenNote: Note,
   backups: Schema.Number,
+  devices: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      categories: Schema.Record(Schema.String, Schema.Boolean),
+    }),
+  ),
 });
 
 type Scope = string;
@@ -136,7 +167,13 @@ type DriveAct =
   | { readonly kind: "issue"; readonly name: string; readonly scope: string }
   | { readonly kind: "done" }
   | { readonly kind: "revoke"; readonly token: string }
-  | { readonly kind: "backup" };
+  | { readonly kind: "backup" }
+  | {
+      readonly kind: "category";
+      readonly device: string;
+      readonly category: string;
+      readonly on: boolean;
+    };
 
 type Edit = readonly [field: string, values: ReadonlyArray<string>];
 
@@ -388,6 +425,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         issuedHere: root?.host.hasAttribute("data-tear-issued") ?? false,
         tokenNote: noteOf(root?.querySelector('[data-section="access"]')),
         backups: root?.querySelectorAll("li[data-backup]").length ?? 0,
+        devices: [
+          ...(root?.querySelectorAll("li[data-subscription]") ?? []),
+        ].map((li) => ({
+          id: li.getAttribute("data-subscription") ?? "",
+          categories: Object.fromEntries(
+            [...li.querySelectorAll("[data-category]")].map((each) => [
+              each.getAttribute("data-category") ?? "",
+              "checked" in each && each.checked === true,
+            ]),
+          ),
+        })),
       };
     }),
   drive: async (page, action) => {
@@ -494,6 +542,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       case "backup":
         return press("[data-backup-now]");
+
+      case "category":
+        return page.evaluate(({ device, category, on }) => {
+          const target = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")
+            ?.shadowRoot?.querySelector(
+              `[data-subscription="${device}"] [data-category="${category}"]`,
+            );
+
+          if (target === null || target === undefined) return;
+
+          Object.assign(target, { checked: on });
+          target.dispatchEvent(new Event("change", { bubbles: true }));
+        }, action);
     }
   },
   choices: (_w, _snap, view) => {
@@ -599,6 +662,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         );
 
     out.push(step(drive<DriveAct, Act>({ kind: "backup" })));
+
+    for (const device of view.devices)
+      for (const category of Category.literals)
+        for (const on of [true, false])
+          out.push(
+            step(
+              drive<DriveAct, Act>({
+                kind: "category",
+                device: device.id,
+                category,
+                on,
+              }),
+            ),
+          );
 
     return out;
   },
@@ -773,5 +850,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     expect(view.backups, "backups-shown-are-the-servers").toEqual(
       server.backups.length,
     );
+
+    expect(
+      view.devices.map((device) => device.id).toSorted(),
+      "devices-shown-are-the-servers",
+    ).toEqual(server.subscriptions.map((each) => each.id).toSorted());
+
+    for (const device of view.devices) {
+      const held = server.subscriptions.find((each) => each.id === device.id);
+
+      expect(
+        Object.entries(device.categories)
+          .filter(([, on]) => on)
+          .map(([category]) => category)
+          .toSorted(),
+        "a-devices-switches-show-the-groups-the-server-sends-it",
+      ).toEqual((held?.categories ?? []).toSorted());
+    }
   },
 });

@@ -1,7 +1,10 @@
 /**
  * The service worker, bundled to `sw.js`: keeps the app shell so the app
  * starts offline, and shows Web Push notifications for installed web PWAs and
- * opens their link on click. Each notification closes itself once the
+ * opens their link on click. A button that carries an answer for a held item
+ * (Allow once, Deny) answers it in place instead, as the dashboard, from what
+ * the page last kept (`worker-session.ts`), and opens the dashboard at the
+ * item only when that fails. Each notification closes itself once the
  * `data.expires` its push carried has passed. Each build's worker carries its
  * own version, so it replaces the last one and its cache, and takes over open
  * pages by itself.
@@ -13,7 +16,13 @@ import {
   type PushWorkerScope,
   type ShellWorkerScope,
 } from "@timmo001/groundwork-pwa/worker";
+import { Option } from "effect";
 import config from "../pwa.config.ts";
+import {
+  answerInPlace,
+  decodeAnswer,
+  workerSession,
+} from "./shell/worker-session.ts";
 
 declare const self: ShellWorkerScope & PushWorkerScope;
 
@@ -41,6 +50,45 @@ serveShell(self, config, {
         ? fetch(request)
         : undefined,
   ],
+});
+
+// Registered before the push worker's own tap handler, which opens a button's
+// link, so an answer the button carries takes the tap first
+self.addEventListener("notificationclick", (event) => {
+  const payload = decodePushPayload(JSON.stringify(event.notification.data));
+
+  const action =
+    event.action === undefined || event.action === ""
+      ? undefined
+      : payload?.actions?.[Number(event.action)];
+
+  const answer = Option.flatMap(
+    Option.fromNullishOr(action?.request),
+    (request) =>
+      request.path === "held.answer"
+        ? decodeAnswer(request.body)
+        : Option.none(),
+  );
+
+  if (Option.isNone(answer)) return;
+
+  event.stopImmediatePropagation();
+  event.notification.close();
+
+  event.waitUntil(
+    workerSession()
+      .then((session) =>
+        session === undefined ? "failed" : answerInPlace(session, answer.value),
+      )
+      .then((outcome) =>
+        outcome === "answered"
+          ? undefined
+          : self.clients.openWindow(
+              new URL(action?.link ?? payload?.link ?? "./", self.location.href)
+                .href,
+            ),
+      ),
+  );
 });
 
 servePush(self, config);

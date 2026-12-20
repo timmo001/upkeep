@@ -21,7 +21,7 @@ import { layerSql as inboxLayer } from "@upkeep/server/inbox/Sql";
 import { sessionsLayer } from "@upkeep/server/inbox/testing";
 import * as Machines from "@upkeep/server/machines/Sql";
 import { layerSql as notifierLayer } from "@upkeep/server/notifier/Sql";
-import { recordingSender } from "@upkeep/server/notifier/testing";
+import { fakeLive, recordingSender } from "@upkeep/server/notifier/testing";
 import { layerSql as runsLayer } from "@upkeep/server/runs/Sql";
 import { layerFrom as calendarLayer } from "@upkeep/server/runs/WorkTimeCalendar";
 import { layer as wikiLayer } from "@upkeep/server/wiki/testing";
@@ -37,6 +37,7 @@ export const layer = () =>
     inboxLayer.pipe(Layer.provide(sessionsLayer)),
   ).pipe(
     Layer.provideMerge(recordingSender([])),
+    Layer.provideMerge(fakeLive()),
     Layer.provideMerge(
       Layer.mergeAll(tokensLayer, searchLayer).pipe(
         Layer.provide(recordedHttp(() => ({ status: 404, body: {} }))),
