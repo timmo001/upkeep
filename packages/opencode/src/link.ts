@@ -42,6 +42,8 @@ export interface Created {
   readonly directory: string;
   readonly parentID?: string | undefined;
   readonly title?: string | undefined;
+  /** The OpenCode agent the session runs as, such as `quick` or `explore`. */
+  readonly agent?: string | undefined;
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
 }
 
@@ -82,11 +84,23 @@ const upkeepOf = (created: Created) =>
  * named; the work, coordinator and role come only from what Upkeep set on a
  * session without a parent. A session Upkeep didn't start, and a child of
  * another, links with none of them, and the server owns it by its parent or
- * gives it to General.
+ * gives it to General. A child OpenCode made (a subagent) is the exception
+ * for what it is: it takes the agent's name as its role when that is one of
+ * Upkeep's, and always as its reason, so it isn't listed as a builder Linked
+ * from OpenCode.
  */
 export const linkInput = (created: Created, where: Where): LinkInput => {
   const upkeep = Option.getOrUndefined(upkeepOf(created));
   const parent = created.parentID ?? upkeep?.parent;
+
+  const agent = created.parentID === undefined ? undefined : created.agent;
+
+  const named = roles.find((role) => role === agent && role !== "coordinator");
+
+  const role = upkeep?.role ?? named;
+
+  const why =
+    upkeep?.why ?? (agent === undefined ? undefined : `${agent} subagent`);
 
   return {
     session: created.sessionID,
@@ -95,8 +109,8 @@ export const linkInput = (created: Created, where: Where): LinkInput => {
     ...(upkeep?.coordinator === undefined
       ? {}
       : { coordinator: upkeep.coordinator }),
-    ...(upkeep?.role === undefined ? {} : { role: upkeep.role }),
-    ...(upkeep?.why === undefined ? {} : { why: upkeep.why }),
+    ...(role === undefined ? {} : { role }),
+    ...(why === undefined ? {} : { why }),
     machine: where.machine,
     runner: upkeep?.runner ?? where.runner,
     directory: created.directory,

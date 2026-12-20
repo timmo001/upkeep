@@ -98,6 +98,30 @@ test("the parent Upkeep named is used when OpenCode has none", () => {
   ).toBe("ses_named");
 });
 
+test("a subagent takes its agent's name: as its role when it's one of Upkeep's, always as its reason", () => {
+  const child = { sessionID: "ses_c", directory: "/work", parentID: "ses_p" };
+
+  expect(linkInput({ ...child, agent: "quick" }, where)).toMatchObject({
+    role: "quick",
+    why: "quick subagent",
+  });
+
+  const explore = linkInput({ ...child, agent: "explore" }, where);
+
+  expect(explore.role).toBeUndefined();
+  expect(explore.why).toBe("explore subagent");
+
+  // The primary agent of a session nobody's parent isn't a subagent, and the coordinator role isn't borrowed
+  expect(
+    linkInput({ sessionID: "ses_d", directory: "/work", agent: "build" }, where)
+      .why,
+  ).toBeUndefined();
+
+  expect(
+    linkInput({ ...child, agent: "coordinator" }, where).role,
+  ).toBeUndefined();
+});
+
 test("a session Upkeep didn't start links with no work or coordinator, and never guesses one", () => {
   expect(
     linkInput(

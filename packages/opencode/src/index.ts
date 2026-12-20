@@ -84,6 +84,7 @@ export default Plugin.define({
                     directory: event.data.location.directory,
                     parentID: event.data.parentID,
                     title: event.data.title,
+                    agent: event.data.agent,
                     metadata: event.data.metadata,
                   })
                 : sessions.onCompacted(event.data.sessionID),
