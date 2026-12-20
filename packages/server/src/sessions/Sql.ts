@@ -59,6 +59,7 @@ import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
 import { WorkNotFound } from "@upkeep/api/work/Schema";
 import {
+  Context,
   DateTime,
   Duration,
   Effect,
@@ -86,6 +87,7 @@ import {
   type OwnerRequest,
   type Refusal,
 } from "./owner.ts";
+import { type Placement, Relocation } from "./Relocation.ts";
 import {
   activityOf,
   checkStuckEvery,
@@ -221,8 +223,7 @@ const noRunner = (row: { readonly runner: string; readonly machine: string }) =>
     machine: MachineId.make(row.machine),
   });
 
-export const layerSql = Layer.effect(
-  Service,
+export const layerSql = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const log = yield* Log.Service;
@@ -960,29 +961,6 @@ export const layerSql = Layer.effect(
       const owner = chosen.success;
 
       if (known !== undefined) {
-        // A link that names no owner of a session Upkeep already has says
-        // where it is now, as a move to another machine does: the owner stays
-        if (
-          input.parent === undefined &&
-          input.work === undefined &&
-          input.coordinator === undefined
-        ) {
-          if (
-            known.machine !== input.machine ||
-            known.runner !== input.runner ||
-            known.directory !== input.directory
-          ) {
-            yield* sql`UPDATE sessions SET machine = ${input.machine}, runner = ${input.runner},
-              directory = ${input.directory} WHERE id = ${known.id}`.pipe(
-              Effect.orDie,
-            );
-
-            yield* publish(known.id);
-          }
-
-          return toSession(yield* requireRow(input.session).pipe(Effect.orDie));
-        }
-
         if (ownerKey(toOwner(known)) === ownerKey(owner))
           return toSession(known);
 
@@ -2184,23 +2162,48 @@ export const layerSql = Layer.effect(
     yield* Effect.yieldNow;
     yield* catchUpAnswers.pipe(logged("catching up answers"));
 
-    return Service.of({
-      start,
-      get,
-      list,
-      ownerOf,
-      link,
-      wake,
-      compact,
-      fresh,
-      end,
-      interrupt,
-      observe,
-      transcript,
-      follow,
-      say,
-      search,
-      changes: () => Stream.fromPubSub(pubsub),
+    const relocate = Effect.fn("Sessions.relocate")(function* (
+      placement: Placement,
+    ) {
+      const known = yield* rowOf(placement.session);
+
+      if (
+        known === undefined ||
+        known.state === "ended" ||
+        (known.machine === placement.machine &&
+          known.runner === placement.runner &&
+          known.directory === placement.directory)
+      )
+        return;
+
+      yield* sql`UPDATE sessions SET machine = ${placement.machine}, runner = ${placement.runner},
+        directory = ${placement.directory} WHERE id = ${known.id} AND state != 'ended'`.pipe(
+        Effect.orDie,
+      );
+
+      yield* publish(known.id);
     });
+
+    return Context.make(
+      Service,
+      Service.of({
+        start,
+        get,
+        list,
+        ownerOf,
+        link,
+        wake,
+        compact,
+        fresh,
+        end,
+        interrupt,
+        observe,
+        transcript,
+        follow,
+        say,
+        search,
+        changes: () => Stream.fromPubSub(pubsub),
+      }),
+    ).pipe(Context.add(Relocation, Relocation.of({ relocate })));
   }),
 );

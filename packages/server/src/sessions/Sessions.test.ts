@@ -44,6 +44,7 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { Fixture, layer, type Options } from "./testing.ts";
+import { Relocation } from "./Relocation.ts";
 
 type Services = Layer.Success<ReturnType<typeof layer>>;
 
@@ -430,6 +431,76 @@ test("link returns a known session as it is, refuses another owner and a worker'
     coordinator: general,
     flagged: "unowned",
   });
+});
+
+test("an ownerless link to a session that has an owner is refused, whether it's live or ended, and only Moves' relocation re-points a live one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const relocation = yield* Relocation;
+      const work = yield* newWork(kestrel);
+      const id = SessionId.make("ses_owned_live");
+      const gone = SessionId.make("ses_owned_ended");
+
+      const owned = {
+        session: id,
+        work: work.id,
+        machine: alpha,
+        runner: "headless",
+        directory: "/work",
+      } as const;
+
+      const takeOver = (session: SessionId) =>
+        Effect.flip(
+          sessions.link({
+            session,
+            machine: beta,
+            runner: "headless",
+            directory: "/elsewhere",
+          }),
+        );
+
+      yield* sessions.link(owned);
+      yield* sessions.link({ ...owned, session: gone });
+      yield* sessions.end({ session: gone });
+
+      const live = yield* takeOver(id);
+      const ended = yield* takeOver(gone);
+
+      const placement = (session: SessionId, directory: string) => ({
+        session,
+        machine: beta,
+        runner: "headless" as const,
+        directory,
+      });
+
+      yield* relocation.relocate(placement(gone, "/landed"));
+      yield* relocation.relocate(placement(id, "/landed"));
+      yield* relocation.relocate(
+        placement(SessionId.make("ses_unknown"), "/landed"),
+      );
+
+      return {
+        live,
+        ended,
+        endedAfter: yield* sessions.get({ session: gone }),
+        moved: yield* sessions.get({ session: id }),
+      };
+    }),
+  );
+
+  expect(result.live).toMatchObject({ _tag: "LinkFailed", reason: "conflict" });
+  expect(result.ended).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "conflict",
+  });
+  expect(result.endedAfter.machine).toBe(alpha);
+  expect(result.endedAfter.directory).toBe("/work");
+  expect(result.moved.machine).toBe(beta);
+  expect(result.moved.directory).toBe("/landed");
+  expect(result.moved.owner.coordinator).toBe(kestrel);
 });
 
 test("say passes attachments and steer to the worker, and an interrupt stops a running turn, leaving the session idle and open", async () => {
