@@ -1502,10 +1502,10 @@ export const layerSql = Layer.effect(
           key: input.key,
           session: input.session,
           message: input.text,
-          ...(input.attachments === undefined
-            ? {}
-            : { attachments: input.attachments }),
-          ...(input.steer === undefined ? {} : { steer: input.steer }),
+          ...(input.attachments !== undefined && {
+            attachments: input.attachments,
+          }),
+          ...(input.steer !== undefined && { steer: input.steer }),
         }),
       ).pipe(
         Effect.catchTag("NotRunningHere", () =>

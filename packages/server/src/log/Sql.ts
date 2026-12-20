@@ -447,9 +447,8 @@ const make = Effect.gen(function* () {
   });
 
   // release-17: Part C lists `log_reports` here (3f)
-  const reports = Effect.fn("Log.reports")(function* (_input: Reports) {
-    return [] as ReadonlyArray<Report>;
-  });
+  const reports = (_input: Reports): Effect.Effect<ReadonlyArray<Report>> =>
+    Effect.succeed([]);
 
   return Service.of({
     append,

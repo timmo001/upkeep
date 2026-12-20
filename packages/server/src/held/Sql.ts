@@ -331,7 +331,7 @@ export const layerSql = Layer.effect(
                       encodeDetail({
                         ...input.detail,
                         patch: capped.patch,
-                        ...(capped.partial ? { partial: true } : {}),
+                        ...(capped.partial && { partial: true }),
                       }),
                     )}
                   )`;
