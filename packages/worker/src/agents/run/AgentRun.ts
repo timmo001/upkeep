@@ -90,6 +90,12 @@ export interface AgentRequest {
    * Request changes.
    */
   readonly resume?: { readonly session: SessionId; readonly worktree: string };
+  /**
+   * Work in this checkout, which the caller made and prepared (a review's
+   * Start fresh applies the earlier change to it first), instead of making
+   * one. It lives until the caller's scope closes, unless the run ends held.
+   */
+  readonly on?: Worktree;
   /** Hold the change for review whatever the repository's push policy says. */
   readonly reviewFirst?: boolean;
 }
@@ -904,15 +910,17 @@ export const make = Effect.gen(function* () {
 
     const execute = Effect.gen(function* () {
       const workspace =
-        request.resume === undefined
-          ? yield* workspaces.open({
-              kind: request.workspace,
-              ...(request.repo !== undefined && { repo: request.repo }),
-              ...(request.ref !== undefined && { ref: request.ref }),
-              name: request.key,
-              run: current.run.id,
-            })
-          : yield* workspaces.reopen(request.resume.worktree);
+        request.resume !== undefined
+          ? yield* workspaces.reopen(request.resume.worktree)
+          : request.on !== undefined
+            ? workspaces.of(request.on)
+            : yield* workspaces.open({
+                kind: request.workspace,
+                ...(request.repo !== undefined && { repo: request.repo }),
+                ...(request.ref !== undefined && { ref: request.ref }),
+                name: request.key,
+                run: current.run.id,
+              });
 
       return yield* Effect.scoped(
         Effect.gen(function* () {

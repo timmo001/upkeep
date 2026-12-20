@@ -21,13 +21,23 @@
  *   else's commit on the origin, once), so the push is rejected, applied
  *   again on the new tip after the backoff, and lands on top of it.
  * - `invalid`: a failing validation lands nothing and holds the review
- *   again with the command's output, its change and its choices intact.
+ *   again with the command's output as the error in its change (which the
+ *   sheet shows), its summary and choices intact, and Approve no longer the
+ *   recommendation.
  * - `partial`: a change with a binary file is stored partly, so Approve lands
  *   it from the worktree its builder kept, binary file and all.
+ * - `changed`: the builder's session goes on in that worktree after he looked,
+ *   so Approve lands nothing, and the review is held again saying the change
+ *   moved, with the commits it has now.
+ * - `rebase`: a kept worktree whose change `git am` refuses (a hook says no)
+ *   lands anyway by rebasing its commits over a main that has moved.
  * - `reviseResume`: Request changes with a note, resuming the builder,
  *   prompts the builder's own session with the note and nothing else.
  * - `reviseFresh`: Request changes, starting fresh, starts a new builder
- *   whose prompt carries the note and the earlier attempt.
+ *   on a fresh checkout with the earlier change applied, and a prompt that
+ *   carries the note.
+ * - `freshAway`: the same for a change whose builder's machine isn't there:
+ *   it isn't pinned to it, and any worker starts the fresh builder.
  * - `drop`: Drop removes the kept worktree and lands nothing.
  *
  * Across the trial: no settle run fails, no origin moves but by a landing or
@@ -38,6 +48,7 @@ import { BunServices } from "@effect/platform-bun";
 import { Service as Held } from "@upkeep/api/held/Service";
 import {
   CoordinatorId,
+  MachineId,
   RepoSlug,
   type RunId,
   SessionId,
@@ -64,8 +75,11 @@ const scenarios = [
   "moved",
   "invalid",
   "partial",
+  "changed",
+  "rebase",
   "reviseResume",
   "reviseFresh",
+  "freshAway",
   "drop",
 ] as const;
 
@@ -80,6 +94,7 @@ interface State {
 const general = Schema.decodeSync(CoordinatorId)("general");
 const repoSlug = Schema.decodeSync(RepoSlug);
 const sessionId = Schema.decodeSync(SessionId);
+const machineId = Schema.decodeSync(MachineId);
 
 const note = "Please also cover the empty case.";
 
@@ -88,6 +103,23 @@ interface Landed {
   readonly subjects: ReadonlyArray<string>;
   readonly trailer: string;
   readonly files: ReadonlyArray<string>;
+}
+
+/** What a held-again review says: why, what it shows and what it offers. */
+interface Again {
+  readonly summary: string;
+  readonly error: string | undefined;
+  readonly recommendation: string | undefined;
+  readonly choices: ReadonlyArray<string>;
+  readonly commits: number;
+  readonly patch: string;
+  readonly hasDetail: boolean;
+}
+
+/** A fresh builder's prompt, and whether its checkout had the earlier change applied. */
+interface Fresh {
+  readonly text: string;
+  readonly applied: boolean;
 }
 
 type Reply =
@@ -109,11 +141,7 @@ type Reply =
       readonly op: "invalid";
       readonly result: string | undefined;
       readonly moved: boolean;
-      readonly again: ReadonlyArray<{
-        readonly summary: string;
-        readonly choices: ReadonlyArray<string>;
-        readonly hasDetail: boolean;
-      }>;
+      readonly again: ReadonlyArray<Again>;
       readonly left: number;
     }
   | {
@@ -125,15 +153,30 @@ type Reply =
       readonly kept: boolean;
     }
   | {
+      readonly op: "changed";
+      readonly result: string | undefined;
+      readonly moved: boolean;
+      readonly again: ReadonlyArray<Again>;
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "rebase";
+      readonly result: string | undefined;
+      readonly landed: Landed;
+      readonly refused: string;
+      readonly builderTrailers: string;
+      readonly kept: boolean;
+    }
+  | {
       readonly op: "reviseResume";
       readonly result: string | undefined;
       readonly prompts: ReadonlyArray<string>;
       readonly moved: boolean;
     }
   | {
-      readonly op: "reviseFresh";
+      readonly op: "reviseFresh" | "freshAway";
       readonly result: string | undefined;
-      readonly prompts: ReadonlyArray<string>;
+      readonly prompts: ReadonlyArray<Fresh>;
       readonly moved: boolean;
     }
   | {
@@ -448,10 +491,23 @@ const open = async (ctx: { readonly seed: bigint }): Promise<Suite> => {
         "\temail = worker@example.com",
         "[commit]",
         "\tgpgsign = false",
+        "[core]",
+        `\thooksPath = ${app.folder}/hooks`,
         "",
       ].join("\n"),
     );
   }
+
+  // `rebase` makes `git am` refuse by creating the marker; nothing else defines a hook
+  await write(
+    `${app.folder}/hooks/pre-applypatch`,
+    `#!/bin/sh\nif [ -e ${app.folder}/refuse-am ]; then echo x >> ${app.folder}/refused-am; exit 1; fi\nexit 0\n`,
+  );
+  await io(
+    Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.chmod(`${app.folder}/hooks/pre-applypatch`, 0o755),
+    ),
+  );
 
   await git(app.folder, ["init", "--quiet", `${app.folder}/work`]);
 
@@ -544,6 +600,41 @@ const moved = async (app: Suite): Promise<Reply> => {
   };
 };
 
+/** The review held again for `repo`, once it is, with what it says and shows. */
+const heldAgain = async (app: Suite, repo: string): Promise<Array<Again>> => {
+  const again = await waitFor("the review to be held again", async () => {
+    const open = await on(
+      app,
+      Effect.flatMap(Held, (held) =>
+        held.list({ states: ["open"], kinds: ["review"] }),
+      ),
+    );
+
+    const found = open.filter((each) => each.about.repo === repoSlug(repo));
+
+    return found.length > 0 ? found : undefined;
+  });
+
+  return Promise.all(
+    again.map(async (each) => {
+      const detail = await on(
+        app,
+        Effect.flatMap(Held, (held) => held.detail({ held: each.id })),
+      );
+
+      return {
+        summary: each.summary,
+        error: detail?.error,
+        recommendation: each.recommendation,
+        choices: each.choices.map((one) => one.id),
+        commits: detail?.commits.length ?? 0,
+        patch: detail?.patch ?? "",
+        hasDetail: detail !== null,
+      };
+    }),
+  );
+};
+
 const invalid = async (app: Suite): Promise<Reply> => {
   const repo = "acme/invalid";
   const kept = await worktreesLeft(app);
@@ -561,45 +652,18 @@ const invalid = async (app: Suite): Promise<Reply> => {
 
   const ended = await settled(app, item, "approve");
 
-  const again = await waitFor("the review to be held again", async () => {
-    const open = await on(
-      app,
-      Effect.flatMap(Held, (held) =>
-        held.list({ states: ["open"], kinds: ["review"] }),
-      ),
-    );
-
-    const found = open.filter((each) => each.about.repo === repoSlug(repo));
-
-    return found.length > 0 ? found : undefined;
-  });
-
-  const details = await Promise.all(
-    again.map((each) =>
-      on(
-        app,
-        Effect.flatMap(Held, (held) => held.detail({ held: each.id })),
-      ),
-    ),
-  );
-
   return {
     op: "invalid",
     result: ended?.result,
     moved: (await tip(app, repo)) !== before,
-    again: again.map((each, index) => ({
-      summary: each.summary,
-      choices: each.choices.map((one) => one.id),
-      hasDetail: details[index] !== null,
-    })),
+    again: await heldAgain(app, repo),
     left: (await worktreesLeft(app)) - kept,
   };
 };
 
-const partial = async (app: Suite): Promise<Reply> => {
-  const repo = "acme/partial";
-
-  await makeOrigin(app, repo);
+/** A kept worktree on `worker-a` holding the logo's commit, a binary file, so its patch is stored partly. */
+const loggedBuilder = async (app: Suite, repo: string) => {
+  const { origin } = await makeOrigin(app, repo);
 
   // The builder's own worktree, kept on `worker-a`, holds its commit
   const tree = await keptWorktree(app, workerA, repo);
@@ -619,14 +683,24 @@ const partial = async (app: Suite): Promise<Reply> => {
     "Upkeep-Run: run_builder",
   ]);
 
-  const item = await hold(
-    app,
-    repo,
-    await detailOf(tree.path, tree.base, repo, {
-      worktree: tree.path,
-      machine: workerA,
-    }),
-  );
+  return { origin, tree };
+};
+
+const keptDetail = (
+  repo: string,
+  tree: Checkouts.Worktree,
+  more: Partial<ReviewDetail> = {},
+) =>
+  detailOf(tree.path, tree.base, repo, {
+    worktree: tree.path,
+    machine: workerA,
+    ...more,
+  });
+
+const partial = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/partial";
+  const { tree } = await loggedBuilder(app, repo);
+  const item = await hold(app, repo, await keptDetail(repo, tree));
 
   const stored = await on(
     app,
@@ -648,6 +722,75 @@ const partial = async (app: Suite): Promise<Reply> => {
       "-s",
       "main:logo.bin",
     ]).catch(() => "none"),
+    kept: await dirExists(tree.path),
+  };
+};
+
+const changed = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/changed";
+  const { tree } = await loggedBuilder(app, repo);
+  const before = await tip(app, repo);
+  const item = await hold(app, repo, await keptDetail(repo, tree));
+
+  // The builder's session goes on in its worktree after he looked at the change
+  await write(`${tree.path}/src/late.txt`, "late\n");
+  await git(tree.path, ["add", "-A"]);
+  await git(tree.path, ["commit", "--quiet", "-m", "Something he never saw"]);
+
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "changed",
+    result: ended?.result,
+    moved: (await tip(app, repo)) !== before,
+    again: await heldAgain(app, repo),
+    kept: await dirExists(tree.path),
+  };
+};
+
+const rebase = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/rebase";
+  const { origin, tree } = await loggedBuilder(app, repo);
+
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, { validateCmd: "true" }),
+  );
+
+  // A hook makes `git am` refuse the change, as its failing for any other reason would; rebasing the commits doesn't run it
+  await write(`${app.folder}/refuse-am`, "");
+
+  // Someone else lands on main first
+  const other = `${app.folder}/work/other-rebase`;
+
+  await git(app.folder, ["clone", "--quiet", origin, other]);
+  await write(`${other}/other.txt`, "other\n");
+  await git(other, ["add", "-A"]);
+  await git(other, ["commit", "--quiet", "-m", "Someone else"]);
+  await git(other, ["push", "--quiet", "origin", "HEAD:main"]);
+
+  app.expectedMoves.add(repo);
+
+  const ended = await settled(app, item, "approve").finally(() =>
+    io(
+      Effect.flatMap(FileSystem.FileSystem, (fs) =>
+        fs.remove(`${app.folder}/refuse-am`, { force: true }),
+      ),
+    ),
+  );
+
+  return {
+    op: "rebase",
+    result: ended?.result,
+    landed: await landedOn(app, repo),
+    refused: await read(`${app.folder}/refused-am`).catch(() => ""),
+    builderTrailers: await git(origin, [
+      "log",
+      "--grep=run_builder",
+      "--format=%h",
+      "main",
+    ]),
     kept: await dirExists(tree.path),
   };
 };
@@ -733,12 +876,44 @@ const reviseResume = async (app: Suite): Promise<Reply> => {
   };
 };
 
+/** The stand-in OpenCode of every worker, so a fresh builder is answered on whichever one runs it. */
+const answeringEverywhere = (app: Suite, summary: string) => {
+  const stops = workers.map((machine) =>
+    answering(app.opencode.get(machine)?.fake, summary),
+  );
+
+  return () => {
+    for (const stop of stops) stop();
+  };
+};
+
+/** The prompts that started fresh builders, on any worker, with whether the checkout they were started in has the earlier change. */
+const freshPrompts = (app: Suite) =>
+  Promise.all(
+    workers.flatMap((machine) => {
+      const fake = app.opencode.get(machine)?.fake;
+
+      return (fake?.prompts ?? [])
+        .filter((prompt) => prompt.text.includes("An earlier builder made one"))
+        .map(async (prompt): Promise<Fresh> => {
+          const directory = fake?.sessions.get(prompt.session)?.directory;
+
+          return {
+            text: prompt.text,
+            applied:
+              directory !== undefined &&
+              (await dirExists(`${directory}/src/feature.txt`)),
+          };
+        });
+    }),
+  );
+
 const reviseFresh = async (app: Suite): Promise<Reply> => {
   const repo = "acme/fresh";
   const { item } = await builder(app, repo);
   const before = await tip(app, repo);
-  const fake = app.opencode.get(workerA)?.fake;
-  const stop = answering(fake, "Covered it");
+  const already = (await freshPrompts(app)).length;
+  const stop = answeringEverywhere(app, "Covered it");
 
   const ended = await settled(app, item, "revise-fresh", {
     text: note,
@@ -748,9 +923,36 @@ const reviseFresh = async (app: Suite): Promise<Reply> => {
   return {
     op: "reviseFresh",
     result: ended?.result,
-    prompts: (fake?.prompts ?? [])
-      .filter((prompt) => prompt.text.includes("An earlier builder made one"))
-      .map((prompt) => prompt.text),
+    prompts: (await freshPrompts(app)).slice(already),
+    moved: (await tip(app, repo)) !== before,
+  };
+};
+
+const freshAway = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/away";
+  const { work } = await makeOrigin(app, repo);
+  const base = await commitChange(work, { "src/feature.txt": "feature\n" });
+
+  // Its builder's machine isn't connected, so a run pinned to it would never be placed
+  const item = await hold(
+    app,
+    repo,
+    await detailOf(work, base, repo, { machine: machineId("worker-gone") }),
+  );
+
+  const before = await tip(app, repo);
+  const already = (await freshPrompts(app)).length;
+  const stop = answeringEverywhere(app, "Covered it");
+
+  const ended = await settled(app, item, "revise-fresh", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  return {
+    op: "freshAway",
+    result: ended?.result,
+    prompts: (await freshPrompts(app)).slice(already),
     moved: (await tip(app, repo)) !== before,
   };
 };
@@ -774,8 +976,11 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   moved,
   invalid,
   partial,
+  changed,
+  rebase,
   reviseResume,
   reviseFresh,
+  freshAway,
   drop,
 };
 
@@ -852,6 +1057,16 @@ const judge = (reply: Reply) => {
         "invalid-says-why-and-keeps-the-change",
         JSON.stringify(reply.again),
       );
+      assert(
+        reply.again.every(
+          (each) =>
+            each.error?.startsWith("It didn't land") === true &&
+            each.error.includes("lint says no") &&
+            each.recommendation !== "approve",
+        ),
+        "invalid-error-is-in-the-change-and-approve-isnt-recommended",
+        JSON.stringify(reply.again),
+      );
       expect(reply.left, "invalid-leaves-no-worktree").toEqual(0);
 
       return;
@@ -866,6 +1081,50 @@ const judge = (reply: Reply) => {
       assert(!reply.kept, "partial-releases-the-kept-worktree", "still there");
 
       return;
+    case "changed":
+      expect(reply.result, "changed-holds").toEqual("held");
+      assert(!reply.moved, "changed-pushes-nothing", "the origin moved");
+      expect(reply.again.length, "changed-holds-one-review-again").toEqual(1);
+      assert(
+        reply.again.every(
+          (each) =>
+            each.error?.includes("The change moved since you saw it") ===
+              true &&
+            each.error.includes("Something he never saw") &&
+            each.commits === 2 &&
+            each.patch.includes("late.txt") &&
+            each.recommendation !== "approve",
+        ),
+        "changed-says-it-moved-and-shows-the-new-commits",
+        JSON.stringify(reply.again),
+      );
+      assert(reply.kept, "changed-keeps-the-worktree", "it was removed");
+
+      return;
+    case "rebase":
+      expect(reply.result, "rebase-lands").toEqual("done");
+      expect(reply.landed.subjects, "rebase-lands-over-the-move").toEqual([
+        "Add the logo",
+        "Someone else",
+        "Start",
+      ]);
+      assert(
+        reply.refused !== "",
+        "rebase-is-the-fallback",
+        "git am was never refused, so the commits weren't rebased",
+      );
+      expect(
+        reply.builderTrailers,
+        "rebase-drops-the-builders-trailer",
+      ).toEqual("");
+      assert(
+        reply.landed.trailer !== "",
+        "rebase-stamps-the-settle-run",
+        "no trailer",
+      );
+      assert(!reply.kept, "rebase-releases-the-kept-worktree", "still there");
+
+      return;
     case "reviseResume":
       expect(reply.result, "resume-ends").toEqual("held");
       expect(
@@ -876,16 +1135,22 @@ const judge = (reply: Reply) => {
 
       return;
     case "reviseFresh":
-      expect(reply.result, "fresh-ends").toEqual("nothing");
+    case "freshAway":
+      expect(reply.result, `${reply.op}-holds-the-new-change`).toEqual("held");
+      expect(reply.prompts.length, `${reply.op}-starts-one-builder`).toEqual(1);
       assert(
         reply.prompts.every(
-          (text) =>
-            text.includes("+feature") && text.includes("What he asked for"),
+          (each) =>
+            each.applied &&
+            each.text.includes("What he asked for") &&
+            each.text.includes(note) &&
+            each.text.includes("already in this checkout") &&
+            !each.text.includes("diff --git"),
         ),
-        "fresh-builder-gets-the-note-and-the-attempt",
+        `${reply.op}-builder-starts-on-the-applied-change-not-a-pasted-patch`,
         JSON.stringify(reply.prompts),
       );
-      assert(!reply.moved, "fresh-lands-nothing", "the origin moved");
+      assert(!reply.moved, `${reply.op}-lands-nothing`, "the origin moved");
 
       return;
     case "drop":

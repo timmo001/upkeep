@@ -125,6 +125,8 @@ export const ReviewDetail = Schema.Struct({
   session: Schema.optionalKey(SessionId),
   /** What to run before landing; the repository's `mise run check` when absent. */
   validateCmd: Schema.optionalKey(Schema.NonEmptyString),
+  /** Why the last Approve or Request changes didn't go through, for the sheet to say. */
+  error: Schema.optionalKey(Schema.String),
   /**
    * Who settles the answer. Shepherd's own held fixes name it, so the
    * `review-settle` step leaves them to Shepherd's loop.

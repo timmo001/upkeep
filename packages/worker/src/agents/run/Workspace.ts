@@ -155,5 +155,5 @@ export const make = Effect.gen(function* () {
   ): Effect.Effect<Workspace, StepFailed, Scope.Scope> =>
     input.kind === "checkout" ? checkout(input) : scratch(input);
 
-  return { open, reopen };
+  return { open, reopen, of };
 });

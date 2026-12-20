@@ -5,14 +5,18 @@
  *
  * - `approve` applies the stored patch with `git am --3way` onto a fresh
  *   checkout of the branch it was made for (the kept worktree's own commits
- *   when the stored patch was cut to the cap), validates it, and pushes under
- *   the repository's lock. Main having moved is met by applying again on its
- *   new tip, up to four more times, waiting twice as long each time. Anything
- *   else that goes wrong holds the review again with the error, so it never
- *   just vanishes.
+ *   when the stored patch was cut to the cap, which are first checked to be
+ *   the ones he was shown), validates it, and pushes under the repository's
+ *   lock. A patch that no longer applies is met by rebasing the kept
+ *   worktree's commits over the branch, when it's on this machine. Main having
+ *   moved is met by applying again on its new tip, up to four more times,
+ *   waiting twice as long each time. Anything else that goes wrong holds the
+ *   review again, with the error for the sheet to show in its change, so it
+ *   never just vanishes.
  * - `revise-resume` sends the note to the builder's own session in its kept
- *   worktree; `revise-fresh` starts a new builder on a fresh checkout with the
- *   note. Either holds the new change as a review.
+ *   worktree; `revise-fresh` starts a new builder, on any machine, on a fresh
+ *   checkout with the earlier change applied and the note. Either holds the
+ *   new change as a review.
  * - `drop` releases the kept worktree and ends the builder.
  *
  * The step is queued only for items that nobody else settles: Shepherd's held
@@ -20,6 +24,8 @@
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
+import { ReviewCommit } from "@upkeep/api/held/Schema";
+import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { HeldId } from "@upkeep/api/ids";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import {
@@ -33,9 +39,13 @@ import {
 } from "@upkeep/api/steps";
 import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
-import { AgentRun, reviewChoices } from "../../agents/run/AgentRun.ts";
+import {
+  AgentRun,
+  type AgentRequest,
+  reviewChoices,
+} from "../../agents/run/AgentRun.ts";
 import { patchOf } from "../../agents/run/Patch.ts";
-import { Checkouts } from "../../checkouts/Checkouts.ts";
+import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
@@ -54,13 +64,20 @@ class Moved extends Schema.TaggedError<Moved>()("Moved", {
   message: Schema.String,
 }) {}
 
+/**
+ * The kept worktree no longer holds the commits he was shown. What it holds
+ * now comes with the error, so the review can be held again with that.
+ */
+class Changed extends Schema.TaggedError<Changed>()("Changed", {
+  message: Schema.String,
+  commits: Schema.Array(ReviewCommit),
+  patch: Schema.String,
+}) {}
+
 /** What Runs puts in the firing's payload. */
 const Fired = Schema.Struct({ held: HeldId });
 
 const decodeFired = Schema.decodeUnknownOption(Fired);
-
-/** The most of the earlier attempt a fresh builder is shown. */
-const shownBytes = 60 * 1024;
 
 const retries = 4;
 const backoff = "2 seconds";
@@ -160,28 +177,53 @@ const releaseBuilder = Effect.fnUntraced(function* (detail: ReviewDetail) {
   return Option.isSome(kept);
 });
 
-/** Holds the review again, with why it didn't go through, for him to answer once more. */
+/** What a re-held review recommends: sending it back, never Approve, which just failed. */
+const recommendAfterFailure = (
+  detail: ReviewDetail,
+  choices: ReadonlyArray<{ readonly id: string }>,
+) =>
+  [
+    ...(detail.session !== undefined && detail.worktree !== undefined
+      ? ["revise-resume"]
+      : []),
+    "revise-fresh",
+  ].find((id) => choices.some((choice) => choice.id === id));
+
+/**
+ * Holds the review again, with why it didn't go through in its change for the
+ * sheet to say, for him to answer once more. `changed` is what the change is
+ * now, when it isn't what he saw.
+ */
 const rehold = Effect.fnUntraced(function* (
   answered: Answered,
   context: StepContext,
   why: string,
+  changed: Partial<ReviewDetail> = {},
 ) {
   const held = yield* Held;
   const log = yield* RunLog;
   const { item, detail } = answered;
+
+  const choices = item.choices.length > 0 ? item.choices : reviewChoices;
+  const next: ReviewDetail = Object.assign({}, detail, changed, { error: why });
+  const recommendation = recommendAfterFailure(next, choices);
+
+  // An earlier failure's line on the summary goes, so they don't stack
+  const before =
+    detail.error !== undefined && item.summary.startsWith(`${detail.error}\n\n`)
+      ? item.summary.slice(detail.error.length + 2)
+      : item.summary;
 
   const made = yield* held.hold({
     key: `${context.run}:settle`,
     kind: "review",
     coordinator: item.coordinator,
     title: item.title,
-    summary: `${why}\n\n${item.summary}`,
-    choices: item.choices.length > 0 ? item.choices : reviewChoices,
-    ...(item.recommendation !== undefined && {
-      recommendation: item.recommendation,
-    }),
+    summary: `${why}\n\n${before}`,
+    choices,
+    ...(recommendation !== undefined && { recommendation }),
     about: { ...item.about, run: context.run },
-    detail,
+    detail: next,
   });
 
   yield* log.warn(`Held again: ${why}`);
@@ -211,23 +253,138 @@ const lastLines = (text: string) =>
     .slice(-10)
     .join("\n");
 
-/** The change to apply: the stored patch, or all of the kept worktree's commits when the store cut it short. */
-const patchFor = Effect.fnUntraced(function* (detail: ReviewDetail) {
-  if (detail.partial !== true) return withoutRunTrailers(detail.patch);
+const describeCommits = (commits: ReadonlyArray<ReviewCommit>) =>
+  commits.map((each) => `${each.sha.slice(0, 8)} ${each.subject}`).join("\n");
 
+/**
+ * The kept worktree's commits as they are now, which must be the very ones he
+ * was shown (`detail.commits`) before anything is pushed from it: the builder's
+ * session stays open on it and may have gone on. The patch is cut at the
+ * commit that was checked, so nothing newer can slip in after.
+ */
+const verified = Effect.fnUntraced(function* (detail: ReviewDetail) {
+  const checkouts = yield* Checkouts;
   const git = yield* Git.make;
   const kept = yield* keptWorktree(detail);
 
   if (Option.isNone(kept))
     return yield* new Cannot({
-      message: `Only part of the change was kept, and the worktree it was made in isn't on this machine any more (${detail.worktree ?? "none was kept"})`,
+      message: `The worktree it was made in isn't on this machine any more (${detail.worktree ?? "none was kept"})`,
     });
 
-  return withoutRunTrailers(
-    yield* patchOf(git, kept.value).pipe(
-      Effect.mapError((error) => new Cannot({ message: error.message })),
+  const worktree = kept.value;
+
+  const commits = yield* checkouts.commits(worktree).pipe(
+    Effect.map((list) =>
+      list.map((each) => ({ sha: each.sha, subject: each.subject })),
     ),
+    Effect.mapError((error) => new Cannot({ message: error.message })),
   );
+
+  const patch = yield* patchOf(
+    git,
+    worktree,
+    worktree.base,
+    commits.at(-1)?.sha,
+  ).pipe(Effect.mapError((error) => new Cannot({ message: error.message })));
+
+  const same =
+    commits.length === detail.commits.length &&
+    commits.every((each, at) => each.sha === detail.commits[at]?.sha);
+
+  if (!same)
+    return yield* new Changed({
+      message: `The change moved since you saw it. The kept worktree now has:\n${describeCommits(commits)}`,
+      commits,
+      patch,
+    });
+
+  return { worktree, head: commits.at(-1)?.sha, patch };
+});
+
+/** The change to apply: the stored patch, or all of the kept worktree's commits when the store cut it short. */
+const patchFor = Effect.fnUntraced(function* (detail: ReviewDetail) {
+  if (detail.partial !== true) return withoutRunTrailers(detail.patch);
+
+  return withoutRunTrailers(
+    (yield* verified(detail).pipe(
+      Effect.mapError((error) =>
+        error instanceof Cannot
+          ? new Cannot({
+              message: `Only part of the change was kept. ${error.message}`,
+            })
+          : error,
+      ),
+    )).patch,
+  );
+});
+
+/**
+ * Puts the kept worktree's commits onto the fresh checkout by rebasing them
+ * over its tip, for a patch that `git am` couldn't apply. The commits are
+ * checked against what he was shown first, and lose the builder's run trailer
+ * as the patch does.
+ */
+const rebased = Effect.fnUntraced(function* (
+  detail: ReviewDetail,
+  tree: Worktree,
+  env: Readonly<Record<string, string>>,
+) {
+  const git = yield* Git.make;
+  const { head } = yield* verified(detail);
+
+  if (head === undefined)
+    return yield* new Cannot({ message: "The kept worktree has no commits" });
+
+  const done = yield* git.attempt(
+    [
+      "rebase",
+      "--quiet",
+      "--onto",
+      "HEAD",
+      detail.base,
+      head,
+      "--exec",
+      `git log -1 --format=%B | grep -v '^${madeByTrailer}:' | git commit --quiet --no-verify --allow-empty --amend -F -`,
+    ],
+    { cwd: tree.path, env },
+  );
+
+  if (done.exitCode !== 0) {
+    yield* git.attempt(["rebase", "--abort"], { cwd: tree.path });
+
+    return yield* new Cannot({
+      message: `The change doesn't apply to ${detail.branch} any more, even rebased: ${lastLines(`${done.stdout}\n${done.stderr}`)}`,
+    });
+  }
+});
+
+/**
+ * Applies `git format-patch` output onto a checkout with `git am --3way`,
+ * leaving it clean when it doesn't apply. Says how it went; it only fails
+ * when git can't run.
+ */
+const applyPatch = Effect.fnUntraced(function* (
+  tree: Worktree,
+  patch: string,
+  author: Readonly<Record<string, string>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const git = yield* Git.make;
+
+  const file = yield* fs.makeTempFileScoped({ suffix: ".patch" });
+
+  yield* fs.writeFileString(file, patch);
+
+  const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
+    cwd: tree.path,
+    env: author,
+  });
+
+  if (applied.exitCode !== 0)
+    yield* git.attempt(["am", "--abort"], { cwd: tree.path });
+
+  return applied;
 });
 
 /**
@@ -240,7 +397,6 @@ const attempt = Effect.fnUntraced(function* (
   context: StepContext,
 ) {
   const checkouts = yield* Checkouts;
-  const fs = yield* FileSystem.FileSystem;
   const git = yield* Git.make;
   const log = yield* RunLog;
 
@@ -262,21 +418,22 @@ const attempt = Effect.fnUntraced(function* (
           ),
         );
 
-      const file = yield* fs.makeTempFileScoped({ suffix: ".patch" });
+      const author = yield* identity(git, tree.path);
 
-      yield* fs.writeFileString(file, patch);
-
-      const applied = yield* git.attempt(["am", "--3way", "--quiet", file], {
-        cwd: tree.path,
-        env: yield* identity(git, tree.path),
-      });
+      const applied = yield* applyPatch(tree, patch, author);
 
       if (applied.exitCode !== 0) {
-        yield* git.attempt(["am", "--abort"], { cwd: tree.path });
+        // The kept worktree is here: its commits can be rebased over the new tip instead
+        if (Option.isNone(yield* keptWorktree(detail)))
+          return yield* new Cannot({
+            message: `The change doesn't apply to ${detail.branch} any more: ${lastLines(`${applied.stdout}\n${applied.stderr}`)}`,
+          });
 
-        return yield* new Cannot({
-          message: `The change doesn't apply to ${detail.branch} any more: ${lastLines(`${applied.stdout}\n${applied.stderr}`)}`,
-        });
+        yield* log.info(
+          `The patch doesn't apply to ${detail.branch}, rebasing the kept worktree's commits over it`,
+        );
+
+        yield* rebased(detail, tree, author);
       }
 
       const env = {
@@ -379,12 +536,17 @@ const approve = Effect.fnUntraced(function* (
     Effect.result,
   );
 
-  if (Result.isFailure(landed))
-    return yield* rehold(
-      answered,
-      context,
-      `It didn't land: ${landed.failure.message}`,
-    );
+  if (Result.isFailure(landed)) {
+    const error = landed.failure;
+
+    // The change isn't what he saw: held again showing what it is now
+    return error instanceof Changed
+      ? yield* rehold(answered, context, `It didn't land: ${error.message}`, {
+          commits: error.commits,
+          patch: error.patch,
+        })
+      : yield* rehold(answered, context, `It didn't land: ${error.message}`);
+  }
 
   if (!("sha" in landed.success)) {
     yield* log.info("Held: the change would have gone to the branch");
@@ -414,13 +576,8 @@ const drop = Effect.fnUntraced(function* (answered: Answered) {
 });
 
 /** What a fresh builder is told: the earlier attempt, and what he asked for. */
-const freshPrompt = (answered: Answered, note: string) => {
+const freshPrompt = (answered: Answered, note: string, applied: boolean) => {
   const { item, detail } = answered;
-
-  const patch =
-    detail.patch.length > shownBytes
-      ? `${detail.patch.slice(0, shownBytes)}\n… cut here, ${detail.patch.length - shownBytes} more characters`
-      : detail.patch;
 
   return [
     `You're making a change to ${detail.repo}, for the branch ${detail.branch}. An earlier builder made one, and it was sent back.`,
@@ -430,10 +587,83 @@ const freshPrompt = (answered: Answered, note: string) => {
       ? []
       : [`What a reviewer raised about it:\n${detail.reviewNotes}`]),
     `What he asked for:\n${note === "" ? "(no note: make it right)" : note}`,
-    `The earlier attempt, as git format-patch output, for you to build on or redo:\n${patch}`,
+    applied
+      ? `The earlier attempt's commits are already in this checkout (see git log), for you to build on or redo:\n${describeCommits(detail.commits)}`
+      : `The earlier attempt couldn't be applied to ${detail.branch}'s current tip, so this checkout doesn't have it. Its commits were:\n${describeCommits(detail.commits)}`,
     "Make the change in this checkout, commit it, and end with your outcome block.",
   ].join("\n\n");
 };
+
+/** The earlier change as a patch to apply: the stored one, or the kept worktree's own when the store cut it short and it's here. */
+const earlier = Effect.fnUntraced(function* (detail: ReviewDetail) {
+  if (detail.partial !== true)
+    return Option.some(withoutRunTrailers(detail.patch));
+
+  const found = yield* verified(detail).pipe(Effect.result);
+
+  if (Result.isSuccess(found))
+    return Option.some(withoutRunTrailers(found.success.patch));
+
+  return found.failure instanceof Changed
+    ? Option.some(withoutRunTrailers(found.failure.patch))
+    : Option.none<string>();
+});
+
+/**
+ * A fresh builder on a new checkout of the branch with the earlier change
+ * applied to it (`git am --3way`), on whichever machine runs this. When it
+ * doesn't apply the builder starts on the clean checkout and is told so.
+ */
+const startFresh = Effect.fnUntraced(function* (
+  answered: Answered,
+  context: StepContext,
+  note: string,
+  base: Omit<AgentRequest, "prompt" | "on">,
+) {
+  const agent = yield* AgentRun;
+  const checkouts = yield* Checkouts;
+  const git = yield* Git.make;
+  const log = yield* RunLog;
+  const { detail } = answered;
+
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const tree = yield* checkouts
+        .worktree({
+          repo: detail.repo,
+          ref: detail.branch,
+          name: "revise",
+          run: context.run,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            failure(
+              `Couldn't check out ${detail.repo} ${detail.branch}: ${error.message}`,
+            ),
+          ),
+        );
+
+      const patch = yield* earlier(detail);
+
+      const applied =
+        Option.isSome(patch) &&
+        (yield* applyPatch(tree, patch.value, yield* identity(git, tree.path)))
+          .exitCode === 0;
+
+      yield* log.info(
+        applied
+          ? "Applied the earlier change, starting a new builder on it"
+          : "The earlier change doesn't apply, starting a new builder on the clean branch",
+      );
+
+      return yield* agent.run({
+        ...base,
+        prompt: freshPrompt(answered, note, applied),
+        on: tree,
+      });
+    }),
+  );
+});
 
 const revise = Effect.fnUntraced(function* (
   answered: Answered,
@@ -488,9 +718,9 @@ const revise = Effect.fnUntraced(function* (
 
   yield* log.info("Starting a new builder with the note");
 
-  const fresh = yield* Effect.scoped(
-    agent.run({ ...base, prompt: freshPrompt(answered, note) }),
-  ).pipe(Effect.result);
+  const fresh = yield* startFresh(answered, context, note, base).pipe(
+    Effect.result,
+  );
 
   if (Result.isFailure(fresh))
     return yield* rehold(

@@ -10,7 +10,8 @@ export const patchOf = (
   git: Git.Git,
   worktree: Worktree,
   from: string = worktree.base,
+  to = "HEAD",
 ) =>
-  git.run(["format-patch", "--stdout", "--binary", `${from}..HEAD`], {
+  git.run(["format-patch", "--stdout", "--binary", `${from}..${to}`], {
     cwd: worktree.path,
   });
