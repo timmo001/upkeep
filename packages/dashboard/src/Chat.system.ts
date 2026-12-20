@@ -27,6 +27,7 @@ import { choice, expect } from "@anomaly/tear/mbt";
 import {
   CoordinatorId,
   MachineId,
+  RepoSlug,
   SessionId,
   type WorkId,
 } from "@upkeep/api/ids";
@@ -113,6 +114,9 @@ const below = new Map([
   ["ses_up", ["ses_up", "ses_sub1", "ses_sub2", "ses_w1", "ses_wk"]],
 ]);
 
+/** The agents under each agent of that chat, at any depth: a card says when one of them waits on a permission. */
+const under = new Map([["ses_sub1", ["ses_sub2"]]]);
+
 /** What each seeded permission asks to run. */
 const commands = new Map([
   ["ses_sub2", "mise run check"],
@@ -127,7 +131,7 @@ const lines = (prefix: string, count: number): ReadonlyArray<Line> =>
     text: `${prefix} message ${index + 1} v0`,
   }));
 
-const seed = Effect.gen(function* () {
+export const seed = Effect.gen(function* () {
   const asked = yield* Effect.flatMap(Held.Service, (held) =>
     held.hold({
       key: "chat-asked",
@@ -147,6 +151,7 @@ const seed = Effect.gen(function* () {
       title: "Wire the chat",
       stages: ["build"],
       coordinator: coordinator("upkeep"),
+      repos: [RepoSlug.make("acme/thing")],
     }),
   );
 
@@ -270,6 +275,7 @@ type Server =
       readonly text: string;
     }
   | { readonly kind: "append"; readonly session: string; readonly id: string }
+  | { readonly kind: "end"; readonly session: string }
   | {
       readonly kind: "observe";
       readonly session: string;
@@ -279,6 +285,14 @@ type Server =
 
 const act = (change: Server) =>
   Effect.gen(function* () {
+    if (change.kind === "end") {
+      yield* Effect.flatMap(SessionsService.Service, (sessions) =>
+        sessions.end({ session: session(change.session) }),
+      ).pipe(Effect.ignore);
+
+      return;
+    }
+
     if (change.kind === "observe") {
       yield* Effect.flatMap(SessionsService.Service, (sessions) =>
         sessions.observe({
@@ -332,6 +346,8 @@ const View = Schema.Struct({
   permissions: Schema.Array(
     Schema.Struct({ id: Schema.String, session: Schema.String }),
   ),
+  /** The sessions that have ended. */
+  ended: Schema.Array(Schema.String),
 });
 
 const observe = Effect.gen(function* () {
@@ -370,6 +386,10 @@ const observe = Effect.gen(function* () {
     service.messages({ coordinator: each.id }),
   );
 
+  const sessions = yield* Effect.flatMap(SessionsService.Service, (all) =>
+    all.list({}),
+  );
+
   return {
     sessions: Object.fromEntries(transcripts),
     coordinators: coordinators.map((each) => ({
@@ -382,6 +402,9 @@ const observe = Effect.gen(function* () {
     permissions: asked
       .filter((each) => each.kind === "permission")
       .map((each) => ({ id: each.id, session: each.about.session ?? "" })),
+    ended: sessions
+      .filter((each) => each.state === "ended")
+      .map((each) => each.id),
   };
 });
 
@@ -492,6 +515,13 @@ export default areaTest<Server>({
           page: { kind: "foot-answer", held: item.id, answer: "allow-once" },
         }),
       ),
+      ...(quiet
+        ? [
+            choice<Action<ChatAction, Server>>({
+              server: { kind: "end", session: "ses_w1" },
+            }),
+          ]
+        : []),
       ...(quiet
         ? (["running", "idle"] as const).map((state) =>
             choice<Action<ChatAction, Server>>({
@@ -761,11 +791,56 @@ export default areaTest<Server>({
         .flatMap((section) => section.sessions)
         .find((each) => each.id === card.id);
 
-      if (row !== undefined)
+      if (row !== undefined) {
         expect(card.state, `${card.id}-card-says-what-the-column-says`).toEqual(
           row.state,
         );
+
+        // Its repository's name too: the card is badged as the row is
+        expect(
+          card.title,
+          `${card.id}-card-is-named-as-the-column-names-it`,
+        ).toEqual(row.label);
+      }
     }
+
+    // A card says when an agent under it waits on a permission, as the column nests it
+    const waiting = (id: string) =>
+      !view.ended.includes(id) &&
+      view.permissions.some((each) => each.session === id);
+
+    const waitingUnder = (id: string) =>
+      (under.get(id) ?? []).filter(waiting).length;
+
+    for (const card of started)
+      expect(
+        card.below !== "",
+        `${card.id}-card-says-when-an-agent-under-it-waits`,
+      ).toEqual(waitingUnder(card.id) > 0);
+
+    // A fold counts agents, never prompts, and names the ended ones
+    for (const row of chat.agents)
+      if (row.folded !== null && row.open) {
+        const asking = row.cards.filter(
+          (card) => waiting(card.id) || waitingUnder(card.id) > 0,
+        ).length;
+
+        const ended = row.cards.filter((card) =>
+          view.ended.includes(card.id),
+        ).length;
+
+        const parts = row.summary === "" ? [] : row.summary.split(" · ");
+
+        expect(
+          parts.find((part) => part.endsWith("on a permission")) ?? "",
+          "a-fold-counts-the-agents-on-a-permission",
+        ).toEqual(asking === 0 ? "" : `${asking} on a permission`);
+
+        expect(
+          parts.find((part) => part.endsWith("ended")) ?? "",
+          "a-fold-names-the-agents-that-ended",
+        ).toEqual(ended === 0 ? "" : `${ended} ended`);
+      }
 
     expect(
       new Set(startedIds).size === startedIds.length,

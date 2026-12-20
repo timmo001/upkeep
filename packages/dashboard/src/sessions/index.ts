@@ -38,7 +38,7 @@ import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
+import type { Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
 import {
   type Cause,
@@ -76,6 +76,7 @@ import {
   applySession,
   buildTree,
   emptyTree,
+  openWork,
   type Row,
   type Tree,
   withCoordinators,
@@ -105,13 +106,6 @@ const liveStates: ReadonlyArray<SessionState> = [
   "waiting",
   "idle",
   "compacting",
-];
-
-const openWork: ReadonlyArray<WorkState> = [
-  "backlog",
-  "todo",
-  "in-progress",
-  "review",
 ];
 
 /** A coordinator's unread messages; one the server no longer finds has none. */

@@ -15,7 +15,7 @@ import type { SessionId } from "@upkeep/api/ids";
 import { css, html, nothing, render } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
-import { type Card, foldFrom, summaryOf } from "./agents.ts";
+import { type Card, foldFrom, summaryOf, waiting } from "./agents.ts";
 
 /** What the chat tells the cards it draws. */
 export interface AgentsView {
@@ -42,7 +42,7 @@ const cardView = (card: Card, view: AgentsView) =>
     description=${card.ran === undefined ? card.role : `${card.role} · ran ${card.ran}`}
     data-agent=${card.id}
     data-state=${card.state}
-    ?data-asking=${card.asking > 0}
+    ?data-asking=${waiting(card)}
     ${ref((element) => view.drawn(card.id, element))}
   >
     <a
@@ -61,6 +61,13 @@ const cardView = (card: Card, view: AgentsView) =>
         working(card) && card.asking === 0
           ? html`<gw-spinner label="At work"></gw-spinner>`
           : nothing
+      }
+      ${
+        card.below === 0
+          ? nothing
+          : html`<gw-chip size="xs" tone="danger" data-below
+              >${card.below > 1 ? `permission ×${card.below} below` : "permission below"}</gw-chip
+            >`
       }
       <gw-chip size="xs" tone=${card.tone} data-chip>${card.chip}</gw-chip>
     </span>

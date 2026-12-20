@@ -2,13 +2,21 @@
  * Properties of which agents a chat owns: a session is in the chat's chain
  * exactly when walking up its parents reaches the chat's session, however
  * deep, whatever loops or unknown parents the sessions point at, and a card
- * lands at the last row that had begun when its agent started, once.
+ * lands at the last row that had begun when its agent started, once. A fold
+ * counts agents, never prompts, and names the ones that ended.
  */
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { SessionId } from "@upkeep/api/ids";
-import { chainOf, type Kin, parentsOf, placeAgents } from "./agents.ts";
+import {
+  type Card,
+  chainOf,
+  type Kin,
+  parentsOf,
+  placeAgents,
+  summaryOf,
+} from "./agents.ts";
 
 const ids = Array.from({ length: 8 }, (_, index) =>
   SessionId.make(`s${index}`),
@@ -146,4 +154,46 @@ propTest(
       }
     },
   ),
+);
+
+const states = ["running", "starting", "idle", "waiting", "ended"] as const;
+
+const cardGen = gen.record({
+  state: gen.constantFrom(...states),
+  asking: gen.int({ min: 0, max: 3 }),
+  below: gen.int({ min: 0, max: 2 }),
+});
+
+propTest(
+  "a fold counts agents, not prompts, and names the ones that ended",
+  property(gen.array(cardGen, { minLength: 0, maxLength: 8 }), (entries) => {
+    const cards = entries.map((entry, index): Card => ({
+      id: ids[index] ?? SessionId.make("s0"),
+      badge: undefined,
+      title: "agent",
+      role: "worker",
+      state: entry.state,
+      chip: entry.state,
+      tone: "neutral",
+      asking: entry.asking,
+      below: entry.below,
+      doing: "",
+      ran: undefined,
+    }));
+
+    const summary = summaryOf(cards);
+    const asking = cards.filter((card) => card.asking + card.below > 0).length;
+    const ended = cards.filter((card) => card.state === "ended").length;
+
+    expect(summary.heading).toBe(`${cards.length} agents`);
+    expect(summary.asking).toBe(asking);
+
+    const parts = summary.detail === "" ? [] : summary.detail.split(" · ");
+
+    expect(parts.includes(`${asking} on a permission`)).toBe(asking > 0);
+    expect(parts.includes(`${ended} ended`)).toBe(ended > 0);
+    expect(parts.some((part) => part.endsWith("on a permission"))).toBe(
+      asking > 0,
+    );
+  }),
 );

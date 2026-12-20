@@ -44,7 +44,11 @@ import type {
   CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { type CoordinatorId, type SessionId } from "@upkeep/api/ids";
+import {
+  type CoordinatorId,
+  type SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type {
@@ -87,9 +91,11 @@ import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
 import { reconnecting } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
+import { openWork } from "../sessions/tree.ts";
 import {
   phArrowClockwise,
   phArrowDown,
+  phArrowLeft,
   phCheck,
   phCopy,
   phPencilSimple,
@@ -97,6 +103,7 @@ import {
 } from "../icons.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import {
+  askingUnder,
   cardOf,
   chainOf,
   parentsOf,
@@ -158,6 +165,8 @@ interface View {
   readonly busy: number | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
   readonly family: ReadonlyMap<SessionId, Session> | undefined;
+  /** The repositories each piece of open work touches, as the left column reads them for an agent's name. */
+  readonly repos: ReadonlyMap<WorkId, ReadonlyArray<string>>;
 }
 
 /** A session left behind, with where he had scrolled to, so switching back returns there. */
@@ -191,6 +200,7 @@ const none: View = {
   successor: undefined,
   busy: undefined,
   family: undefined,
+  repos: new Map(),
 };
 
 const loading: View = { ...none, status: "loading" };
@@ -1082,6 +1092,27 @@ export class Chat extends LitElement {
         family: new Map(all.map((each) => [each.id, each])),
       }));
 
+    /** A change to a piece of work: its repositories while it's open, nothing once it isn't. */
+    const workChanged = (item: Work) =>
+      this.revise(id, (view) => {
+        const repos = new Map(view.repos);
+
+        if (openWork.includes(item.state)) repos.set(item.id, item.repos);
+        else repos.delete(item.id);
+
+        return { ...view, repos };
+      });
+
+    /** The open work listed, except what a change has already said. */
+    const listedWork = (items: ReadonlyArray<Work>) =>
+      this.revise(id, (view) => ({
+        ...view,
+        repos: new Map([
+          ...items.map((item) => [item.id, item.repos] as const),
+          ...view.repos,
+        ]),
+      }));
+
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
@@ -1138,6 +1169,14 @@ export class Chat extends LitElement {
           : Option.getOrUndefined(
               yield* Effect.option(works.get({ work: session.owner.work })),
             );
+
+      // The open work's repositories, which an agent's card is badged by as the left column's row is
+      yield* works.changes().pipe(
+        Stream.runForEach((item) => Effect.sync(() => workChanged(item))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+
+      listedWork(yield* works.list({ states: openWork }));
 
       const page = yield* sessions
         .transcript({ session: id, limit: pageSize })
@@ -1752,7 +1791,7 @@ export class Chat extends LitElement {
 
   /** The agents the session started where one of them did: a card each, or a fold when there are many. */
   private agentRow(key: string, ids: ReadonlyArray<SessionId>) {
-    const { family, session, work } = this.view;
+    const { family, session, repos } = this.view;
 
     const owner = session?.owner.coordinator;
 
@@ -1764,6 +1803,7 @@ export class Chat extends LitElement {
 
     const now = Date.now();
     const asking = this.asking(this.held);
+    const parents = this.parents(family, this.adopter);
 
     const cards = ids.flatMap((id) => {
       const agent = family.get(id);
@@ -1775,10 +1815,11 @@ export class Chat extends LitElement {
               agent,
               coordinator,
               this.repositories,
-              agent.owner.work !== undefined && agent.owner.work === work?.id
-                ? work.repos
-                : [],
+              (agent.owner.work === undefined
+                ? undefined
+                : repos.get(agent.owner.work)) ?? [],
               asking.get(id) ?? 0,
+              askingUnder(id, parents, family, asking),
               now,
             ),
           ];
@@ -1944,13 +1985,15 @@ export class Chat extends LitElement {
             : html` · <span data-work>${work.title}</span>`
         }
         · read only, write to ${coordinator.name} below ·
-        <button
-          type="button"
-          class="link"
+        <gw-button
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phArrowLeft}
+          data-back
           @click=${() => selected?.select(coordinator.id)}
+          >Back to ${coordinator.name}</gw-button
         >
-          Back to ${coordinator.name}
-        </button>
       </p>
     </header>`;
   }

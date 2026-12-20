@@ -63,12 +63,16 @@ const AgentCard = Schema.Struct({
   title: Schema.String,
   state: Schema.String,
   chip: Schema.String,
+  /** The chip saying an agent under it waits on a permission, empty when none does. */
+  below: Schema.String,
   doing: Schema.String,
 });
 
 /** The agents started in one place: folded into one row with a count, or each as a card. */
 const AgentsRow = Schema.Struct({
   folded: Schema.NullOr(Schema.Number),
+  /** What a fold says beside its count: how many run, wait on a permission or have ended. */
+  summary: Schema.String,
   open: Schema.Boolean,
   cards: Schema.Array(AgentCard),
 });
@@ -604,6 +608,7 @@ const extra = (page: Page) =>
               row.getAttribute("data-folded") === null
                 ? null
                 : Number(row.getAttribute("data-folded")),
+            summary: row.getAttribute("description") ?? "",
             open: row.hasAttribute("open"),
             cards: [...row.querySelectorAll("[data-agent]")].map((card) => ({
               id: card.getAttribute("data-agent") ?? "",
@@ -611,6 +616,7 @@ const extra = (page: Page) =>
               state:
                 text(card.querySelector("[data-chip]")).split(" ")[0] ?? "",
               chip: text(card.querySelector("[data-chip]")),
+              below: text(card.querySelector("[data-below]")),
               doing: text(card.querySelector("[data-doing]")),
             })),
           }),

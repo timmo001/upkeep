@@ -8,7 +8,8 @@
  * state, as a worker's hello would: the server then reaches it the way it
  * reaches a real one. It keeps each session's transcript, answers the
  * newest page first with a cursor, replays nothing on `follow`, and takes
- * what he says as a user message. A suite also makes the runner write: a
+ * what he says as a user message, and stops a session it holds when the
+ * server ends one. A suite also makes the runner write: a
  * `worker.message` whose key is `write:<role>:<id>` is the runner's own
  * output, put in the transcript under that id and followed live, so the same
  * id written again is a rewrite, as OpenCode streams one.
@@ -162,7 +163,7 @@ export const connect = Effect.fnUntraced(function* (
         ),
       ),
     "worker.compact": unused,
-    "worker.stopSession": unused,
+    "worker.stopSession": () => Effect.void,
     "worker.notify": unused,
     "worker.inboxSend": unused,
     "worker.inboxWithdraw": unused,

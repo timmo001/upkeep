@@ -12,8 +12,16 @@ import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId, SessionId, WorkId } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
-import type { Work } from "@upkeep/api/work/Schema";
+import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
 import { DateTime, Predicate } from "effect";
+
+/** The states of work the left column lists, and the agent cards read a repository from. */
+export const openWork: ReadonlyArray<WorkState> = [
+  "backlog",
+  "todo",
+  "in-progress",
+  "review",
+];
 
 /** What the column shows of one session. */
 export interface Row {

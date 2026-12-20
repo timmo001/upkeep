@@ -72,7 +72,8 @@ export class Permissions extends Sheet implements AnswerHost {
 
     :host([foot]) ul {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(28rem, 100%), 1fr));
+      align-items: start;
       box-sizing: border-box;
       max-block-size: 40dvh;
       overflow-y: auto;

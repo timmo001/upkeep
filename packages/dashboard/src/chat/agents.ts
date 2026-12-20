@@ -143,13 +143,29 @@ export interface Card {
   /** The left column's chip: the state and how long it has run, or the permission it waits on. */
   readonly chip: string;
   readonly tone: ReturnType<typeof chipOf>["tone"];
-  /** Whether it's waiting on a permission the page can answer. */
+  /** How many permissions it's waiting on that the page can answer. */
   readonly asking: number;
+  /** How many agents under it, at any depth, are waiting on one. */
+  readonly below: number;
   /** What it's doing now, when the session says. */
   readonly doing: string;
   /** How long it ran, once it has ended. */
   readonly ran: string | undefined;
 }
+
+/** How many agents under `root`, at any depth, are waiting on a permission: an ended one no longer is. */
+export const askingUnder = (
+  root: SessionId,
+  parents: ReadonlyMap<SessionId, SessionId | undefined>,
+  family: ReadonlyMap<SessionId, Session>,
+  asking: ReadonlyMap<SessionId, number>,
+): number =>
+  [...chainOf(root, parents)].filter(
+    (id) =>
+      id !== root &&
+      family.get(id)?.state !== "ended" &&
+      (asking.get(id) ?? 0) > 0,
+  ).length;
 
 export const cardOf = (
   session: Session,
@@ -157,6 +173,7 @@ export const cardOf = (
   repositories: ReadonlyArray<Repository>,
   slugs: ReadonlyArray<string>,
   asking: number,
+  below: number,
   now: number,
 ): Card => {
   const row = rowOf(session);
@@ -173,6 +190,7 @@ export const cardOf = (
     chip: ended ? "ended" : chip.chip,
     tone: ended ? "neutral" : chip.tone,
     asking: ended ? 0 : asking,
+    below,
     doing: (session.until ?? session.why).trim(),
     ran:
       ended && session.endedAt !== undefined
@@ -184,19 +202,26 @@ export const cardOf = (
   };
 };
 
-/** What a folded row says of its agents: how many, and who needs a look. */
-export const summaryOf = (cards: ReadonlyArray<Card>) => {
-  const running = cards.filter(
-    (card) => card.state === "running" || card.state === "starting",
-  ).length;
+/** Whether an agent, or any under it, is on a permission. */
+export const waiting = (card: Card) => card.asking > 0 || card.below > 0;
 
-  const asking = cards.reduce((sum, card) => sum + card.asking, 0);
+/** What a folded row says of its agents: how many, who is at work, who is on a permission and who has ended. Each counts agents, never prompts. */
+export const summaryOf = (cards: ReadonlyArray<Card>) => {
+  const count = (test: (card: Card) => boolean) => cards.filter(test).length;
+
+  const running = count(
+    (card) => card.state === "running" || card.state === "starting",
+  );
+
+  const asking = count(waiting);
+  const ended = count((card) => card.state === "ended");
 
   return {
     heading: `${cards.length} agents`,
     detail: [
       running === 0 ? undefined : `${running} running`,
       asking === 0 ? undefined : `${asking} on a permission`,
+      ended === 0 ? undefined : `${ended} ended`,
     ]
       .filter((part) => part !== undefined)
       .join(" · "),
