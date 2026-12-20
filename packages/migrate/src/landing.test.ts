@@ -42,11 +42,11 @@ describe("the landing", () => {
     const alone = automations(build(empty));
     const two = automations(build({ ...empty, machines }));
 
-    // 25 built-ins and 4 suggested ones, with no machine stages
-    expect(alone).toHaveLength(29);
+    // 26 built-ins and 4 suggested ones, with no machine stages
+    expect(alone).toHaveLength(30);
 
     // 10 stages for a machine with no packages repository, 11 for one with
-    expect(two).toHaveLength(29 + 10 + 11);
+    expect(two).toHaveLength(30 + 10 + 11);
     expect(new Set(two.map((file) => file.path)).size).toBe(two.length);
   });
 
