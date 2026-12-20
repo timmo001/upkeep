@@ -105,8 +105,12 @@ export class HeldCard extends LitElement {
       margin-block: calc(var(--gw-space-2, 0.5rem) * -1);
     }
 
-    .meta .apart + .apart {
-      margin-inline-start: 0;
+    /* Always directly under the summary, at the start edge, on every card */
+    .more {
+      display: block;
+      margin-block-start: var(--gw-space-1, 0.25rem);
+      margin-inline-start: calc(var(--gw-space-2, 0.5rem) * -1);
+      width: fit-content;
     }
 
     .meta .urgent {
@@ -539,20 +543,6 @@ export class HeldCard extends LitElement {
                   ? html`<span class="urgent">Urgent</span>`
                   : nothing
               }
-              ${
-                this.fixed || (!this.clamped && !shortened && !this.expanded)
-                  ? nothing
-                  : html`<gw-button
-                      class="apart"
-                      size="xs"
-                      appearance="plain"
-                      variant="neutral"
-                      data-more-text
-                      aria-expanded=${this.expanded}
-                      @click=${() => this.say("toggle")}
-                      >${this.expanded ? "Show less" : "Show more"}</gw-button
-                    >`
-              }
               ${item === undefined ? nothing : this.overflow(item)}
             </div>
             <h4 class=${clip} data-title>
@@ -565,6 +555,20 @@ export class HeldCard extends LitElement {
         : body === ""
           ? nothing
           : html`<p class="text ${clip}" data-summary>${body}</p>`
+    }
+    ${
+      this.bare || this.fixed || (!this.clamped && !shortened && !this.expanded)
+        ? nothing
+        : html`<gw-button
+            class="more"
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            data-more-text
+            aria-expanded=${this.expanded}
+            @click=${() => this.say("toggle")}
+            >${this.expanded ? "Show less" : "Show more"}</gw-button
+          >`
     }
     ${
       this.expanded && recommended !== undefined && !permission

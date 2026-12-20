@@ -19,19 +19,21 @@
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import { sheetQuery } from "@timmo001/groundwork-ui";
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import type { HeldId } from "@upkeep/api/ids";
 import * as Runs from "@upkeep/api/runs/Service";
 import { Clock, DateTime, Duration, Effect } from "effect";
-import { css, html, nothing } from "lit";
+import { css, html, nothing, unsafeCSS } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { phMagnifyingGlass } from "../icons.ts";
+import { phMagnifyingGlass, phX } from "../icons.ts";
 import { memoised } from "../live/support.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -85,6 +87,9 @@ const splitLabels: ReadonlyArray<{
   { id: "all", label: "All" },
 ];
 
+/** The phone layout, where the search is a button that opens its field. */
+const phone = unsafeCSS(sheetQuery());
+
 /** Fields and controls that own their keys: the list's own keys leave them alone. */
 const owns =
   "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
@@ -101,6 +106,7 @@ export class Decisions extends Sheet implements AnswerHost {
     focused: { state: true },
     armed: { state: true },
     targeted: { state: true },
+    searching: { state: true },
   };
 
   static override readonly styles = [
@@ -129,6 +135,41 @@ export class Decisions extends Sheet implements AnswerHost {
       /* A short search, so the area and the search fit one row under the kinds */
       gw-input {
         inline-size: 8rem;
+      }
+
+      .find,
+      .close-find {
+        display: none;
+      }
+
+      /* On a phone the search is a button that opens the field in the area's place, so the bar stays two rows */
+      @media ${phone} {
+        .find {
+          display: inline-flex;
+        }
+
+        gw-input {
+          display: none;
+        }
+
+        [data-searching] .find {
+          display: none;
+        }
+
+        [data-searching] gw-input {
+          display: block;
+          flex: 1 1 auto;
+          inline-size: auto;
+          min-inline-size: 10rem;
+        }
+
+        [data-searching] .close-find {
+          display: inline-flex;
+        }
+
+        [data-searching] [data-split-bar] {
+          display: none;
+        }
       }
 
       /* The count the kind and area buttons already show, said to a screen reader as the list changes */
@@ -213,6 +254,7 @@ export class Decisions extends Sheet implements AnswerHost {
   declare private armed:
     { readonly id: string; readonly choice: string } | undefined;
   declare private targeted: string | undefined;
+  declare private searching: boolean;
 
   private readonly roster = new Roster(this);
   private readonly answers = new HeldAnswers(this);
@@ -242,6 +284,7 @@ export class Decisions extends Sheet implements AnswerHost {
     this.focused = undefined;
     this.armed = undefined;
     this.targeted = undefined;
+    this.searching = false;
 
     new ContextConsumer(this, {
       context: heldContext,
@@ -615,7 +658,11 @@ export class Decisions extends Sheet implements AnswerHost {
         ? this.filter.category
         : "all";
 
-    return html`<div class="bar" data-bar>
+    return html`<div
+        class="bar"
+        data-bar
+        ?data-searching=${this.searching || this.filter.query !== ""}
+      >
         <gw-control-bar label="Filter decisions">
           <gw-segmented
             slot="start"
@@ -671,6 +718,23 @@ export class Decisions extends Sheet implements AnswerHost {
                   >Only ${this.roster.nameOf(selected)}</gw-button
                 >`
           }
+          <gw-button
+            slot="end"
+            class="find"
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            labels="hide"
+            label="Search decisions"
+            icon=${phMagnifyingGlass}
+            data-search-open
+            @click=${() => {
+              this.searching = true;
+              void this.updateComplete.then(() => {
+                this.renderRoot.querySelector("gw-input")?.focus();
+              });
+            }}
+          ></gw-button>
           <gw-input
             slot="end"
             size="small"
@@ -684,6 +748,21 @@ export class Decisions extends Sheet implements AnswerHost {
               this.filter = { ...this.filter, query: valueOf(event) };
             }}
           ></gw-input>
+          <gw-button
+            slot="end"
+            class="close-find"
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Close search"
+            icon=${phX}
+            data-search-close
+            @click=${() => {
+              this.searching = false;
+              this.filter = { ...this.filter, query: "" };
+            }}
+          ></gw-button>
           <span slot="end" class="count" data-count role="status"
             >${shown.length}</span
           >
