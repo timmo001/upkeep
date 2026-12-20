@@ -78,6 +78,9 @@ export const failureOf = (title: string) => {
 /** A failed step that ran out of GitHub's rate limit, primary or secondary. */
 export const rateLimited = /API rate limit exceeded|secondary rate limit/i;
 
+/** How many lines before a step's `##[error]` count as what made it fail. */
+export const failureLines = 10;
+
 const timestamp = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
 
 const tidyGroup = /^##\[group\](Post |Complete job$|Set up job$)/;
@@ -197,6 +200,29 @@ export type Red = Data.TaggedEnum<{
 export const Red = Data.taggedEnum<Red>();
 
 /**
+ * Whether a failed job's log only ran out of GitHub's rate limit: each
+ * `##[error]` in it names the limit, on its own line or in the few lines
+ * before it. A mention anywhere else, such as a passing test's name, isn't
+ * what failed.
+ */
+const limitedLog = (raw: string) => {
+  const lines = plainLog(raw).split("\n");
+
+  const errors = lines.flatMap((line, index) =>
+    line.startsWith("##[error]") ? [index] : [],
+  );
+
+  return (
+    errors.length > 0 &&
+    errors.every((index) =>
+      lines
+        .slice(Math.max(0, index - failureLines), index + 1)
+        .some((line) => rateLimited.test(line)),
+    )
+  );
+};
+
+/**
  * A red run whose failed jobs all ran out of GitHub's rate limit is nothing to
  * fix and is tried again later, not a finding.
  */
@@ -204,6 +230,6 @@ export const redOrLimited = (
   failed: ReadonlyArray<RunInfo>,
   logs: ReadonlyArray<string>,
 ): Red =>
-  logs.length > 0 && logs.every((log) => rateLimited.test(log))
+  logs.length > 0 && logs.every(limitedLog)
     ? Red.Limited()
     : Red.Red({ failed });

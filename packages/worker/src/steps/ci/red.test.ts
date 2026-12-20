@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import {
   Decision,
   decide,
+  failureLines,
   failureOf,
   latest,
   logTail,
@@ -206,17 +207,46 @@ propTest(
       const failed = [run("Build", "failure")];
 
       const limited = noise.map(
-        (text) => `${text}\nAPI rate limit exceeded for user`,
+        (text) =>
+          `${text}\nAPI rate limit exceeded for user\n##[error]Process completed with exit code 1.`,
       );
 
       expect(redOrLimited(failed, limited)._tag).toBe("Limited");
 
-      const logs = mixed ? [...limited, "error: tests failed"] : limited;
+      const logs = mixed
+        ? [
+            ...limited,
+            "error: tests failed\n##[error]Process completed with exit code 1.",
+          ]
+        : limited;
 
       expect(redOrLimited(failed, logs)._tag).toBe(mixed ? "Red" : "Limited");
     },
   ),
 );
+
+propTest(
+  "a rate limit named anywhere but just before the failure, such as a passing test's name, is red",
+  property(gen.int({ min: 0, max: 200 }), (gap) => {
+    const log = [
+      "(pass) GitHub: API rate limit exceeded for installation (HTTP 403) is rate-limit",
+      ...Array.from(
+        { length: failureLines + gap },
+        (_, index) => `(pass) test ${index}`,
+      ),
+      "(fail) a hidden page asks nothing",
+      "##[error]Process completed with exit code 1.",
+    ].join("\n");
+
+    expect(redOrLimited([run("Build", "failure")], [log])._tag).toBe("Red");
+  }),
+);
+
+test("a log with no failure line in it isn't limited, whatever it says", () => {
+  expect(
+    redOrLimited([run("Build", "failure")], ["API rate limit exceeded"])._tag,
+  ).toBe("Red");
+});
 
 test("only the latest finished run of each workflow counts", () => {
   const { failed, passing } = latest([
