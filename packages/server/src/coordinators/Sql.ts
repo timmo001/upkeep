@@ -55,6 +55,7 @@ import { firstClash } from "./clash.ts";
 import { CoordinatorHooks } from "./Hooks.ts";
 import { promptFor } from "./prompt.ts";
 import { seeds } from "./seed.ts";
+import { wakeText } from "./wake.ts";
 
 interface CoordinatorRow {
   readonly id: string;
@@ -519,7 +520,7 @@ export const layerSql = Layer.effect(
         yield* hooks.wake({
           coordinator: message.to,
           reason: message.kind === "ask" ? "ask" : "handover",
-          message: message.body,
+          message: wakeText(message),
         });
       }
 
@@ -738,7 +739,7 @@ export const layerSql = Layer.effect(
         yield* hooks.wake({
           coordinator: general,
           reason: "handover",
-          message: outcome.forwarded.body,
+          message: wakeText(outcome.forwarded),
         });
       } else {
         if (message.work !== undefined) {

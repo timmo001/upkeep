@@ -159,7 +159,11 @@ test("a handover wakes its receiver, is accepted and moves the work; an FYI neve
         {
           coordinator: id("kestrel"),
           reason: "handover",
-          message: "Please take this",
+          message: [
+            `Handover ${handover.id} from upkeep: Please take this`,
+            "",
+            `Take it with coordinators.accept({ message: "${handover.id}" }), or turn it down with coordinators.decline({ message: "${handover.id}", by: "kestrel", reason }).`,
+          ].join("\n"),
         },
       ]);
 
@@ -222,6 +226,14 @@ test("an ask is answered by one reply, which never invites another", async () =>
         "ask",
         "reply",
       ]);
+
+      expect((yield* Ref.get(wakes))[0]?.message).toBe(
+        [
+          `Ask ${ask.id} from upkeep: Which disk?`,
+          "",
+          `Answer it with coordinators.reply({ message: "${ask.id}", from: "machines", body }), not in this session's text, so upkeep receives it.`,
+        ].join("\n"),
+      );
 
       for (const message of [ask.id, answer.id]) {
         const error = yield* coordinators

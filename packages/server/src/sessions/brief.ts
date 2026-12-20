@@ -88,7 +88,7 @@ const render = (
       "Unread messages",
       messages.map(
         (message) =>
-          `- ${message.kind} from ${message.from} at ${DateTime.formatIso(message.at)}: ${message.body}`,
+          `- ${message.kind} ${message.id} from ${message.from} at ${DateTime.formatIso(message.at)}: ${message.body}`,
       ),
     ),
     ...section(

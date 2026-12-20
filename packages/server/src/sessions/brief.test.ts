@@ -180,3 +180,32 @@ propTest(
     },
   ),
 );
+
+propTest(
+  "unread messages show their id, kind and sender, so one can be answered or accepted by id",
+  property(gen.int({ min: 1, max: 4 }), (count) => {
+    const rendered = renderBrief(
+      briefOf({
+        name: "",
+        description: "",
+        prompt: "",
+        others: [],
+        work: [],
+        onRepos: [],
+        wiki: [],
+        held: [],
+        messages: Array.from({ length: count }, (_, index) => ({
+          kind: kinds[index % kinds.length] ?? "ask",
+          body: `Body ${index}`,
+        })),
+      }),
+      now,
+    );
+
+    for (let index = 0; index < count; index++) {
+      const kind = kinds[index % kinds.length];
+
+      expect(rendered).toContain(`- ${kind} msg-${index} from dotfiles at `);
+    }
+  }),
+);
