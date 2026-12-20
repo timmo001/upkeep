@@ -707,7 +707,7 @@ export class Chat extends LitElement {
   private readonly agentsView: AgentsView = {
     open: (key, fallback) => this.toggled.get(key) ?? fallback,
     toggled: (key, open, fallback) => this.remember(key, open, fallback),
-    href: () => this.agentHref(),
+    href: (id) => this.agentHref(id),
     pick: (event, id) => {
       // A key that asks for a new tab or window gets the link as it is
       if (
@@ -1754,8 +1754,8 @@ export class Chat extends LitElement {
     </article>`;
   }
 
-  /** Where the agent's chat is kept: the page's address, which holds only the coordinator. */
-  private agentHref() {
+  /** Where the agent's chat is kept: the page's address with the coordinator and the agent's session, so a new tab or a copied link opens it. */
+  private agentHref(id: SessionId) {
     const url = new URL(location.href);
 
     const coordinator =
@@ -1763,6 +1763,8 @@ export class Chat extends LitElement {
 
     if (coordinator !== undefined)
       url.searchParams.set("coordinator", coordinator);
+
+    url.searchParams.set("session", id);
 
     return url.toString();
   }
@@ -2008,27 +2010,27 @@ export class Chat extends LitElement {
         ${
           successor === undefined
             ? nothing
-            : html`<button
-                type="button"
-                class="link"
+            : html`<gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
                 data-successor=${successor}
                 @click=${() =>
                   successor === coordinator?.session
                     ? selected?.select(coordinator.id)
                     : selected?.selectSession(successor)}
-              >
-                Go to its successor
-              </button>`
+                >Go to its successor</gw-button
+              >`
         }
         ${
           selected?.session !== undefined && coordinator !== undefined
-            ? html`<button
-                type="button"
-                class="link"
+            ? html`<gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
                 @click=${() => selected.select(coordinator.id)}
-              >
-                Back to ${coordinator.name}
-              </button>`
+                >Back to ${coordinator.name}</gw-button
+              >`
             : nothing
         }
       </p>`;

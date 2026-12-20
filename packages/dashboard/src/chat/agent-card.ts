@@ -23,7 +23,7 @@ export interface AgentsView {
   readonly open: (key: string, fallback: boolean) => boolean;
   readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
   /** Where the agent's chat is, for the heading's link. */
-  readonly href: () => string;
+  readonly href: (id: SessionId) => string;
   /** A press on an agent's link: opens its chat unless a key asks for a new tab. */
   readonly pick: (event: MouseEvent, id: SessionId) => void;
   /** An agent's card has been drawn, for the chat to fade in the ones that are new. */
@@ -47,7 +47,7 @@ const cardView = (card: Card, view: AgentsView) =>
   >
     <a
       slot="heading"
-      href=${view.href()}
+      href=${view.href(card.id)}
       data-open-agent=${card.id}
       @click=${(event: MouseEvent) => view.pick(event, card.id)}
       >${

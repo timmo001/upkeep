@@ -798,6 +798,13 @@ export default areaTest<Server>({
       "only-the-agents-it-started-are-cards",
     ).toEqual(true);
 
+    // A card's link carries the agent's session, so a new tab or a copied link opens its chat
+    for (const card of started)
+      expect(
+        new URL(card.href, "http://upkeep.invalid").searchParams.get("session"),
+        `${card.id}-card-links-its-own-chat`,
+      ).toEqual(card.id);
+
     // What a card says is what the left column's row for the same agent says
     for (const card of started) {
       const row = sections

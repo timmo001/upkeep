@@ -62,6 +62,8 @@ const MessageRow = Schema.Struct({
 const AgentCard = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
+  /** Where the card's link points: the agent's own chat, so a new tab or a copied link opens it. */
+  href: Schema.String,
   state: Schema.String,
   chip: Schema.String,
   /** The chip saying an agent under it waits on a permission, empty when none does. */
@@ -672,6 +674,9 @@ const extra = (page: Page) =>
             cards: [...row.querySelectorAll("[data-agent]")].map((card) => ({
               id: card.getAttribute("data-agent") ?? "",
               title: text(card.querySelector("[data-open-agent]")),
+              href:
+                card.querySelector("[data-open-agent]")?.getAttribute("href") ??
+                "",
               state:
                 text(card.querySelector("[data-chip]")).split(" ")[0] ?? "",
               chip: text(card.querySelector("[data-chip]")),
