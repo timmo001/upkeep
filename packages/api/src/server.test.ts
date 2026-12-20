@@ -13,6 +13,7 @@ import { Rpcs as Infra } from "./infra/Rpc.ts";
 import { Rpcs as Live } from "./live/Rpc.ts";
 import { Rpcs as Log } from "./log/Rpc.ts";
 import { Rpcs as Machines } from "./machines/Rpc.ts";
+import { Rpcs as Moves } from "./moves/Rpc.ts";
 import { Rpcs as Notifier } from "./notifier/Rpc.ts";
 import { Rpcs as Runs } from "./runs/Rpc.ts";
 import { ServerRpcs } from "./server.ts";
@@ -31,6 +32,7 @@ const groups = {
   live: Live,
   log: Log,
   machines: Machines,
+  moves: Moves,
   notifier: Notifier,
   runs: Runs,
   sessions: Sessions,
