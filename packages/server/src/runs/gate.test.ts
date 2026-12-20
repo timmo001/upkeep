@@ -550,6 +550,28 @@ test("twelve runs queued in the last hour defer the next to an hour after the ol
   });
 });
 
+test("his answers to reviews are never held back by the hourly cap, though firings that aren't his still are", () => {
+  const recent = Array.from({ length: 40 }, (_, index) => at(-50 + index));
+
+  expect(
+    gate(
+      input({
+        fired: firedOf({ _tag: "Upkeep", event: "review.answered", repo }),
+        queuedLastHour: recent,
+      }),
+    ),
+  ).toEqual({ _tag: "Queued" });
+
+  expect(
+    gate(
+      input({
+        fired: firedOf({ _tag: "Upkeep", event: "release.found", repo }),
+        queuedLastHour: recent,
+      }),
+    )._tag,
+  ).toBe("Deferred");
+});
+
 const firstParty = automationOf({
   id: "machine-alpha-first-party",
   coordinator: "machines",

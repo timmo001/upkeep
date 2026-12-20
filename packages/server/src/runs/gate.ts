@@ -13,7 +13,8 @@
  * deferred to the next one it does (fixes may run overnight, reads wait); a
  * release burst waits to gather; then backoff defers an automation that
  * keeps failing or firing (a machine's `first-party` update is never held
- * back for firing too often, only for failing: a pushed fix must go live);
+ * back for firing too often, only for failing: a pushed fix must go live, and
+ * a review he answered settles at once, however many he answers in an hour);
  * anything else is queued. By hand and Try it are never merged, deferred or
  * backed off: he's there.
  */
@@ -201,7 +202,15 @@ export const gate: Gate = (input) => {
     backoffs.push(DateTime.addDuration(newestFailure, wait));
   }
 
-  if (!isFirstParty(definition) && input.queuedLastHour.length >= hourlyCap) {
+  // His own answers settle at once, however many he gives in an hour
+  const answered =
+    Predicate.isTagged(fired, "Upkeep") && fired.event === "review.answered";
+
+  if (
+    !isFirstParty(definition) &&
+    !answered &&
+    input.queuedLastHour.length >= hourlyCap
+  ) {
     const oldest = input.queuedLastHour.reduce((a, b) =>
       DateTime.isLessThan(b, a) ? b : a,
     );
