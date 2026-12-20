@@ -117,6 +117,8 @@ export class FakeInbox {
   readonly afterPickedRefusal: Array<() => void> = [];
   /** The folders the Inbox has projects for. */
   readonly roots: Array<string> = [];
+  /** Folders that don't exist on this machine, which a listing refuses. */
+  readonly absent = new Set<string>();
   /** A thread by the session that posted it with the Inbox's own tool, and the folder it filed it under. */
   readonly posters = new Map<string, { session: string; root: string }>();
   /** Sessions that later wrote in a thread another posted, from a folder of their own. */
@@ -487,6 +489,9 @@ export class FakeInbox {
         return refuse(
           "validation_error: a listing needs a session and a project",
         );
+
+      if (this.absent.has(input.project_path))
+        return refuse("validation_error: project_path: no such folder.");
 
       const rows = [...this.threads].flatMap(([id, list]) => {
         const poster = this.posters.get(id);

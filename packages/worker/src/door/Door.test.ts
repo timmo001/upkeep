@@ -357,7 +357,7 @@ test("a thread the server made a row for is read as the session's, not again as 
   await runtime.dispose();
 });
 
-test("a live coordinator is also looked for in every folder of the Inbox, every two minutes, and a worker only in its own", async () => {
+test("a live coordinator is also looked for in every folder of the Inbox, every ten minutes, and a worker only in its own", async () => {
   server.sessions = [coordinator(), builder()];
 
   const runtime = open();
@@ -372,13 +372,74 @@ test("a live coordinator is also looked for in every folder of the Inbox, every 
 
   inbox.person(inbox.postAs("ses_coord", "/repo/other", "Second"), "three");
 
-  for (const _ of [1, 2, 3]) await passes(runtime);
+  for (const _ of Array.from({ length: 19 })) await passes(runtime);
 
   expect(heard()).toHaveLength(1);
 
   await passes(runtime);
 
   expect(heardFrom()).toEqual(["ses_coord", "ses_coord"]);
+
+  await runtime.dispose();
+});
+
+test("the folders a coordinator is looked for in are spread over the passes of the ten minutes, each listed once", async () => {
+  server.sessions = [coordinator()];
+
+  const folders = Array.from({ length: 38 }, (_, n) => `/repo/f${n}`);
+
+  for (const folder of folders) inbox.postAs("ses_other", folder, "Elsewhere");
+
+  const runtime = open();
+
+  const listed = () =>
+    inbox.listings.filter(
+      (one) => one.session === "ses_coord" && one.root !== "/repo/a",
+    );
+
+  await passes(runtime);
+
+  expect(listed()).toHaveLength(2);
+
+  for (const _ of Array.from({ length: 18 })) await passes(runtime);
+
+  expect(listed()).toHaveLength(38);
+  expect(new Set(listed().map((one) => one.root)).size).toBe(38);
+
+  for (const _ of Array.from({ length: 20 })) await passes(runtime);
+
+  expect(listed()).toHaveLength(76);
+
+  await runtime.dispose();
+});
+
+test("a folder the Inbox says isn't here is left alone for ten minutes, for a coordinator and for an ended session", async () => {
+  server.sessions = [
+    coordinator(),
+    sessionOf("ses_gone", {
+      role: "builder",
+      state: "ended",
+      directory: "/repo/gone",
+      endedAt: start - 3_600_000,
+    }),
+  ];
+
+  inbox.postAs("ses_other", "/repo/ghost", "Elsewhere");
+  inbox.absent.add("/repo/ghost");
+  inbox.absent.add("/repo/gone");
+
+  const runtime = open();
+
+  const tried = (root: string) =>
+    inbox.listings.filter((one) => one.root === root).length;
+
+  for (const _ of Array.from({ length: 20 })) await passes(runtime);
+
+  expect([tried("/repo/ghost"), tried("/repo/gone")]).toEqual([1, 1]);
+
+  await passes(runtime);
+
+  expect([tried("/repo/ghost"), tried("/repo/gone")]).toEqual([2, 2]);
 
   await runtime.dispose();
 });

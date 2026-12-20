@@ -16,10 +16,12 @@
  * and which hold something he wrote that no agent has read yet. For each
  * live session of this machine, and each that ended in the last 24 hours (its
  * owner takes its replies), it lists its own folder, the live ones every pass
- * and the ended ones every two minutes, as each listing is a process and
- * there are many more ended sessions than live ones; a live coordinator is
- * listed in every folder the Inbox has a project for too, every two minutes,
- * as it may post about any repository. The Inbox lists only one session's
+ * and the ended ones every two minutes; a live coordinator is listed in
+ * every folder the Inbox has a project for too, every ten minutes, as it may
+ * post about any repository. Each listing is a process, so the ended ones and
+ * the coordinators' folders are spread over the passes of their period
+ * (`schedule.ts`), and a folder that doesn't exist here is left alone for
+ * ten minutes after the Inbox says so. The Inbox lists only one session's
  * threads, in one folder, per call, so there is no one call for several.
  * A reply found that way carries the
  * session, so the server links the thread to it. A thread the server already
@@ -56,21 +58,34 @@ import { Identity } from "../runtime/Hello.ts";
 import { DoorConfig } from "./Door.ts";
 import { runningElsewhere } from "./Elsewhere.ts";
 import { make as makePlannotator } from "./Plannotator.ts";
+import { due } from "./schedule.ts";
 
 export const every = Duration.seconds(30);
 
 /** How far back the first look at a thread goes. */
 export const lookBack = Duration.hours(24);
 
-/** How often a live coordinator is listed in every folder, not only its own. */
-export const wideEvery = Duration.minutes(2);
+/**
+ * How often a live coordinator is listed in every folder, not only its own:
+ * each (coordinator, folder) pair once, the pairs spread over the passes of
+ * the period (`spreadOver`) so no pass carries the lot.
+ */
+export const wideEvery = Duration.minutes(10);
 
 /**
- * How often the sessions that ended are listed. Each listing is a process of
- * its own, so the many ended ones are looked at less often than the live
- * ones; a reply to one waits that long at most.
+ * How often the sessions that ended are listed, spread over the passes of the
+ * period like the wide scan. Each listing is a process of its own, so the many
+ * ended ones are looked at less often than the live ones; a reply to one
+ * waits that long at most.
  */
 export const endedEvery = Duration.minutes(2);
+
+/** How long the folders the Inbox has projects for are kept before it's asked again. */
+export const projectsEvery = Duration.minutes(2);
+
+/** The passes a round of listings is spread over: one fewer than fit in its period, so a round is done a pass before the next is due. */
+const spreadOver = (period: Duration.Duration) =>
+  Math.max(1, Duration.toMillis(period) / Duration.toMillis(every) - 1);
 
 /**
  * How long a reply for a session the Inbox itself wakes is left to that wake
@@ -223,8 +238,49 @@ export const make = Effect.gen(function* () {
   /** Threads found under a session whose read or ingest failed, looked at again whatever the Inbox lists. */
   const pending = new Map<string, Found>();
 
-  let lastWide = Number.NEGATIVE_INFINITY;
-  let lastEnded = Number.NEGATIVE_INFINITY;
+  /** One listing of a session's threads in a folder; `mark` is where it is recorded as made, for those that come round on a period. */
+  interface Listing {
+    readonly session: Session["id"];
+    readonly root: string;
+    readonly mark?: {
+      readonly last: Map<string, number>;
+      readonly key: string;
+    };
+  }
+
+  /** When each ended session, and each (coordinator, folder) pair, was last listed. */
+  const lastEnded = new Map<string, number>();
+  const lastWide = new Map<string, number>();
+
+  /** Folders the Inbox said don't exist on this machine, and when: they are left alone for `wideEvery`. */
+  const absent = new Map<string, number>();
+
+  /** The folders the Inbox has projects for, as last asked. */
+  let known:
+    { readonly at: number; readonly roots: ReadonlyArray<string> } | undefined;
+
+  const present = (root: string, now: number) =>
+    now - (absent.get(root) ?? Number.NEGATIVE_INFINITY) >=
+    Duration.toMillis(wideEvery);
+
+  /** The folders a coordinator may have posted in, from the Inbox's projects when they were last read more than `projectsEvery` ago. */
+  const wideRoots = Effect.fnUntraced(function* (now: number) {
+    if (
+      known === undefined ||
+      now - known.at >= Duration.toMillis(projectsEvery)
+    ) {
+      const listed = yield* projects.pipe(
+        Effect.map((all) => [
+          ...new Set(all.filter((root) => !scratch.test(root))),
+        ]),
+        Effect.option,
+      );
+
+      if (Option.isSome(listed)) known = { at: now, roots: listed.value };
+    }
+
+    return known?.roots ?? [];
+  });
 
   /**
    * Reads one thread and ingests his messages in it. `session` is the Upkeep
@@ -445,21 +501,17 @@ export const make = Effect.gen(function* () {
   ]);
 
   /**
-   * The sessions on this machine whose threads are looked for: the live ones,
-   * coordinators first, then, on the passes that are due for them (`ended`),
-   * those that ended in the last 24 hours, whose owner takes their replies.
+   * The sessions on this machine whose threads are looked for: the live ones
+   * and those that ended in the last 24 hours (whose owner takes their
+   * replies), coordinators first.
    */
-  const sessionsToWatch = Effect.fnUntraced(function* (
-    now: number,
-    ended: boolean,
-  ) {
+  const sessionsToWatch = Effect.fnUntraced(function* (now: number) {
     const all = yield* sessions.list({ machine: identity.machine });
 
     const wanted = all.filter(
       (session) =>
         liveStates.has(session.state) ||
-        (ended &&
-          session.endedAt !== undefined &&
+        (session.endedAt !== undefined &&
           now - DateTime.toEpochMillis(session.endedAt) <=
             Duration.toMillis(lookBack)),
     );
@@ -476,53 +528,114 @@ export const make = Effect.gen(function* () {
    * agent has read, each under the first session that lists it.
    */
   const sessionThreads = Effect.fnUntraced(function* (now: number) {
-    const wide = now - lastWide >= Duration.toMillis(wideEvery);
+    const watching = yield* sessionsToWatch(now);
 
-    if (wide) lastWide = now;
+    const endedHere = watching.filter(
+      (session) =>
+        !liveStates.has(session.state) && present(session.directory, now),
+    );
 
-    const ended = now - lastEnded >= Duration.toMillis(endedEvery);
+    const endedDue = new Set(
+      due(
+        endedHere.map((session) => session.id),
+        lastEnded,
+        now,
+        Duration.toMillis(endedEvery),
+        spreadOver(endedEvery),
+      ),
+    );
 
-    if (ended) lastEnded = now;
+    const coordinators = watching.filter(
+      (session) =>
+        session.role === "coordinator" && liveStates.has(session.state),
+    );
 
-    const wideRoots = wide
-      ? yield* projects.pipe(
-          Effect.map((all) => all.filter((root) => !scratch.test(root))),
-          Effect.orElseSucceed(() => []),
-        )
-      : [];
+    const roots = coordinators.length === 0 ? [] : yield* wideRoots(now);
+
+    const pairs = coordinators.flatMap((coordinator) =>
+      roots
+        .filter((root) => root !== coordinator.directory && present(root, now))
+        .map((root) => ({
+          key: `${coordinator.id}\n${root}`,
+          session: coordinator.id,
+          root,
+        })),
+    );
+
+    const wideDue = new Set(
+      due(
+        pairs.map((pair) => pair.key),
+        lastWide,
+        now,
+        Duration.toMillis(wideEvery),
+        spreadOver(wideEvery),
+      ),
+    );
+
+    for (const key of lastEnded.keys())
+      if (!endedHere.some((session) => session.id === key))
+        lastEnded.delete(key);
+
+    for (const key of lastWide.keys())
+      if (!pairs.some((pair) => pair.key === key)) lastWide.delete(key);
+
+    const tasks = watching.flatMap((session): Array<Listing> => [
+      ...(liveStates.has(session.state)
+        ? present(session.directory, now)
+          ? [{ session: session.id, root: session.directory }]
+          : []
+        : endedDue.has(session.id)
+          ? [
+              {
+                session: session.id,
+                root: session.directory,
+                mark: { last: lastEnded, key: session.id },
+              },
+            ]
+          : []),
+      ...pairs
+        .filter((pair) => pair.session === session.id && wideDue.has(pair.key))
+        .map((pair) => ({
+          session: pair.session,
+          root: pair.root,
+          mark: { last: lastWide, key: pair.key },
+        })),
+    ]);
 
     const found = new Map<string, Found>();
 
+    // A listing counts as made when the Inbox answered, or said the folder
+    // isn't here: any other failure is made again on the next pass
     const listings = (yield* Effect.forEach(
-      yield* sessionsToWatch(now, ended),
-      (session) =>
-        Effect.forEach(
-          [
-            ...new Set([
-              session.directory,
-              ...(wide &&
-              session.role === "coordinator" &&
-              liveStates.has(session.state)
-                ? wideRoots
-                : []),
-            ]),
-          ],
-          (root) =>
-            call(
-              "read_thread",
-              { project_path: root, include_resolved: true, limit: 30 },
-              Listed,
-              session.id,
-            ).pipe(
-              Effect.map(({ threads }) =>
-                threads.map((thread) => ({ session: session.id, thread })),
-              ),
-              Effect.orElseSucceed(() => []),
-            ),
-          { concurrency: 4 },
+      tasks,
+      (task) =>
+        call(
+          "read_thread",
+          { project_path: task.root, include_resolved: true, limit: 30 },
+          Listed,
+          task.session,
+        ).pipe(
+          Effect.map(({ threads }) => {
+            task.mark?.last.set(task.mark.key, now);
+
+            return threads.map((thread) => ({ session: task.session, thread }));
+          }),
+          Effect.catchTag("PlannotatorFailed", (failed) =>
+            Effect.sync(() => {
+              if (
+                failed.code === "validation_error" &&
+                failed.message.includes("no such folder")
+              ) {
+                absent.set(task.root, now);
+                task.mark?.last.set(task.mark.key, now);
+              }
+
+              return [];
+            }),
+          ),
         ),
-      { concurrency: 2 },
-    )).flat(2);
+      { concurrency: 4 },
+    )).flat();
 
     // Threads with something of his the Inbox lists as unread by every
     // agent. The flag is one for all agents, so a reply a worker or reviewer

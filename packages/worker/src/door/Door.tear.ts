@@ -7,22 +7,25 @@
  * with the Inbox's own tool, outside the door, his replies arriving (some with
  * answered questions, some with a draft he hasn't sent), those sessions
  * writing in their threads again without reading his reply, or reading it
- * first, the Inbox going down
+ * first, the live coordinator posting about a folder that isn't its own, the
+ * Inbox going down
  * and back, the server dropping the ingest of a reply found under a session,
  * the watcher restarting and its
- * passes with the clock moved. Calls run together; restarts, outages and
- * passes run alone afterwards, in order.
+ * passes with the clock moved, one at a time or ten minutes of them. Calls run
+ * together; restarts, outages and passes run alone afterwards, in order.
  *
  * It checks that a key posts once (a repeat answers the first send, and the
  * Inbox holds one message for it); that every reply he wrote in a thread
  * Upkeep sent into, and the newest in one a live or just ended session posted
  * in that no agent has read, whatever an agent wrote after it, is
  * ingested at least once, as he wrote it, with the session that posted when
- * there is one, and routed exactly once, across restarts (a session that
- * ended is listed every two minutes, a live one every pass, so a reply to an
- * ended one is owed once a listing of it has reached the Inbox since he wrote
- * it, and the listings themselves come at most and at least two minutes
- * apart within a watcher run); and that a down
+ * there is one, and routed exactly once, across restarts (a live session is
+ * listed every pass, one that ended every two minutes and a live coordinator in
+ * each other folder every ten, so a reply is owed once a listing of its
+ * session in its folder has reached the Inbox since he wrote it, and the
+ * listings themselves come at most that often, and at least that often, a
+ * pass late, within a watcher run, from when the folder was known and the
+ * Inbox up); and that a down
  * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
  * does.
  */
@@ -93,6 +96,7 @@ type Act =
   | { op: "send"; key: string; into: number }
   | { op: "withdraw"; n: number }
   | { op: "post"; who: number }
+  | { op: "postElsewhere" }
   | { op: "reply"; thread: number; answered: boolean; draft: boolean }
   | { op: "replyPosted"; n: number }
   | { op: "agentWrites"; n: number }
@@ -101,7 +105,8 @@ type Act =
   | { op: "down" }
   | { op: "back" }
   | { op: "restart" }
-  | { op: "tick" };
+  | { op: "tick" }
+  | { op: "soak" };
 
 const Reply = Schema.Struct({
   op: Schema.String,
@@ -167,15 +172,22 @@ interface App {
       answers: Record<string, string>;
       /** The session that posted in the thread outside the door, if one did. */
       session: string | undefined;
+      /** The folder that session posted it under. */
+      root: string | undefined;
       /** The model's clock when he wrote it. */
       at: number;
     }
   >;
   /** The threads sessions posted in with the Inbox's own tool, outside the door. */
-  readonly posted: Array<{ thread: string; session: string }>;
+  readonly posted: Array<{ thread: string; session: string; root: string }>;
   /** How many dropped ingests the last tick had already accounted for. */
   accounted: number;
   clock: number;
+  /** When the current watcher run began, and when the Inbox last came up, on the model's clock. */
+  epochStart: number;
+  upSince: number;
+  /** When each folder first became known to the Inbox. */
+  readonly rootSince: Map<string, number>;
 }
 
 const makeRuntime = (parts: {
@@ -233,9 +245,11 @@ const sendFor = (
  * The messages of his the door still owes the server: every one in a thread
  * Upkeep sent into, and in a thread a session posted in the newest one that
  * no agent has read (the Inbox lists only that one as unread; a waked agent
- * reads the thread for the rest), that were never ingested. A session that
- * ended is listed only every two minutes, so a reply to one is owed only once
- * a listing of it has reached the Inbox since he wrote it.
+ * reads the thread for the rest), that were never ingested. A reply in a
+ * thread a session posted in is owed once a listing of that session in that
+ * folder has reached the Inbox since he wrote it: the live ones are listed
+ * every pass, the ended ones every two minutes, and a live coordinator in
+ * every other folder every ten.
  */
 const owedAndMissed = (app: App) =>
   [...app.wrote].flatMap(([id, wrote]) => {
@@ -244,14 +258,11 @@ const owedAndMissed = (app: App) =>
 
     if (wrote.session === undefined) return [id];
 
-    const ended =
-      sessions.find((one) => one.id === wrote.session)?.state === "ended";
-
     if (
-      ended &&
       !app.inbox.listings.some(
         (listing) =>
           listing.session === wrote.session &&
+          listing.root === wrote.root &&
           listing.up &&
           listing.at > wrote.at,
       )
@@ -267,31 +278,62 @@ const owedAndMissed = (app: App) =>
       : [];
   });
 
-/** How often a session that ended is listed, whatever the pass cadence. */
+/** How often an ended session, and a live coordinator in another folder, is listed, whatever the pass cadence. */
 const endedEvery = 120_000;
+const wideEvery = 600_000;
+const pass = 30_000;
 
-/**
- * Whether the ended session was listed too soon after its last listing, or has
- * gone without one for too long, by this watcher run's own listings.
- */
-const endedCadence = (app: App) => {
-  const mine = app.inbox.listings.filter(
+/** The listings of a session in a folder that reached the Inbox in this watcher run. */
+const listingsOf = (app: App, session: string, root: string) =>
+  app.inbox.listings.filter(
     (listing) =>
-      listing.session === "ses_ended" && listing.epoch === app.inbox.epoch,
+      listing.session === session &&
+      listing.root === root &&
+      listing.up &&
+      listing.epoch === app.inbox.epoch,
   );
 
-  const last = mine.at(-1);
+const tooSoon = (list: ReadonlyArray<{ readonly at: number }>, every: number) =>
+  list.some(
+    (listing, n) => n > 0 && listing.at - (list[n - 1]?.at ?? 0) < every,
+  );
 
-  if (
-    mine.some(
-      (listing, n) => n > 0 && listing.at - (mine[n - 1]?.at ?? 0) < endedEvery,
+/**
+ * Whether the listings of the ended session, and of the live coordinator in
+ * the other folders, came too soon after their last, or are overdue: an ended
+ * session is listed every two minutes, and a coordinator in each other folder
+ * every ten minutes, found at most a pass late from when the folder was known
+ * and the Inbox up.
+ */
+const cadence = (app: App) => {
+  const ended = listingsOf(app, "ses_ended", "/work/ended");
+
+  if (tooSoon(ended, endedEvery)) return "endedEarly";
+
+  if (ended.length === 0 || app.clock - (ended.at(-1)?.at ?? 0) >= endedEvery)
+    return "endedStale";
+
+  for (const root of app.inbox.roots) {
+    if (root === "/work/coordinator") continue;
+
+    const list = listingsOf(app, "ses_coordinator", root);
+
+    if (tooSoon(list, wideEvery)) return "wideEarly";
+
+    const since = Math.max(
+      app.epochStart,
+      app.upSince,
+      app.rootSince.get(root) ?? app.clock,
+    );
+
+    if (
+      app.clock - Math.max(since, list.at(-1)?.at ?? since) >
+      wideEvery + pass
     )
-  )
-    return "endedEarly";
+      return "wideStale";
+  }
 
-  return last === undefined || app.clock - last.at >= endedEvery
-    ? "endedStale"
-    : "ok";
+  return "ok";
 };
 
 const perform = async (app: App, a: Act): Promise<Reply> => {
@@ -388,27 +430,30 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
             ]),
           ),
           session: undefined,
+          root: undefined,
           at: app.clock,
         });
 
       return { ...base, result: "ok" };
     }
 
-    case "post": {
-      const who = sessions[a.who % sessions.length];
+    case "post":
+    case "postElsewhere": {
+      // The live coordinator may also post about another folder, which only its wide listing finds
+      const who = sessions[a.op === "post" ? a.who % sessions.length : 0];
 
       if (who === undefined || !app.inbox.up)
         return { ...base, result: "none" };
 
       app.counter.n += 1;
 
-      const thread = app.inbox.postAs(
-        who.id,
-        who.directory,
-        `posted ${app.counter.n}`,
-      );
+      const root = a.op === "post" ? who.directory : "/work/elsewhere";
 
-      app.posted.push({ thread, session: who.id });
+      const thread = app.inbox.postAs(who.id, root, `posted ${app.counter.n}`);
+
+      if (!app.rootSince.has(root)) app.rootSince.set(root, app.clock);
+
+      app.posted.push({ thread, session: who.id, root });
 
       return { ...base, result: "ok" };
     }
@@ -428,6 +473,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           body: message.body,
           answers: {},
           session: target.session,
+          root: target.root,
           at: app.clock,
         });
 
@@ -481,6 +527,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
     case "back": {
       app.inbox.up = true;
+      app.upSince = app.clock;
 
       return { ...base, up: true, result: "ok" };
     }
@@ -488,45 +535,69 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     case "restart": {
       await app.runtime.dispose();
       app.inbox.epoch += 1;
+      app.epochStart = app.clock;
       app.runtime = makeRuntime(app);
 
       return { ...base, result: "ok" };
     }
 
-    case "tick": {
-      app.clock += 30_000;
-      app.inbox.now = app.clock;
+    case "tick":
+      return await tick(app, a.op);
 
-      const exit = await on(
-        app,
-        Effect.flatMap(Watch, (watch) => watch.pass).pipe(
-          Effect.andThen(TestClock.adjust("30 seconds")),
-        ),
-      );
+    // Ten minutes of passes, the length of a round of the wide scan
+    case "soak": {
+      for (let n = 0; n < 20; n += 1) {
+        const reply = await tick(app, a.op);
 
-      if (!Exit.isSuccess(exit)) return { ...base, result: tagOf(exit) };
-
-      const cadence = endedCadence(app);
-
-      if (cadence !== "ok") return { ...base, result: cadence };
-
-      if (!app.inbox.up) return { ...base, result: "ok" };
-
-      // A reply whose ingest was dropped is looked at again on the next pass
-      if (app.server.failures > app.accounted) {
-        app.accounted = app.server.failures;
-
-        return { ...base, result: "ok" };
+        if (reply.result !== "ok") return reply;
       }
 
-      const missed = owedAndMissed(app);
-
-      return { ...base, result: missed.length > 0 ? "missed" : "ok" };
+      return { ...base, result: "ok" };
     }
   }
 };
 
-const sequential = new Set(["down", "back", "restart", "tick", "dropIngest"]);
+/** One pass with the clock moved 30 seconds, and what it must have done. */
+const tick = async (app: App, op: string): Promise<Reply> => {
+  const base = { op, up: app.inbox.up, detail: "" };
+
+  app.clock += pass;
+  app.inbox.now = app.clock;
+
+  const exit = await on(
+    app,
+    Effect.flatMap(Watch, (watch) => watch.pass).pipe(
+      Effect.andThen(TestClock.adjust("30 seconds")),
+    ),
+  );
+
+  if (!Exit.isSuccess(exit) || !app.inbox.up)
+    return { ...base, result: tagOf(exit) };
+
+  const late = cadence(app);
+
+  if (late !== "ok") return { ...base, result: late };
+
+  // A reply whose ingest was dropped is looked at again on the next pass
+  if (app.server.failures > app.accounted) {
+    app.accounted = app.server.failures;
+
+    return { ...base, result: "ok" };
+  }
+
+  const missed = owedAndMissed(app);
+
+  return { ...base, result: missed.length > 0 ? "missed" : "ok" };
+};
+
+const sequential = new Set([
+  "down",
+  "back",
+  "restart",
+  "tick",
+  "soak",
+  "dropIngest",
+]);
 
 const modelHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
@@ -553,6 +624,9 @@ const modelHost = host<App, Act, Reply, Snap>({
       posted: [],
       accounted: 0,
       clock: start,
+      epochStart: start,
+      upSince: start,
+      rootSince: new Map(),
     };
   },
   act: (app, a) => perform(app, a),
@@ -644,12 +718,14 @@ export default test<Act, State, { door: typeof modelHost }>({
     const fixed: Array<Choice<Act>> = [
       ...keys.map((key) => choice<Act>({ op: "send", key, into: -1 }, 3)),
       ...sessions.map((_, who) => choice<Act>({ op: "post", who }, 2)),
+      choice<Act>({ op: "postElsewhere" }, 2),
       choice<Act>({ op: "withdraw", n: -1 }),
       choice<Act>({ op: "down" }),
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "restart" }),
       choice<Act>({ op: "dropIngest" }),
       choice<Act>({ op: "tick" }, 3),
+      choice<Act>({ op: "soak" }, 2),
     ];
 
     const targeted = [
@@ -676,7 +752,7 @@ export default test<Act, State, { door: typeof modelHost }>({
 
     assert(raw.result !== "defect", "no-call-fails-as-a-defect", raw.op);
 
-    if (raw.op === "tick") w.state.passes += 1;
+    if (raw.op === "tick" || raw.op === "soak") w.state.passes += 1;
 
     if (raw.op === "send" || raw.op === "withdraw")
       assert(
@@ -685,7 +761,7 @@ export default test<Act, State, { door: typeof modelHost }>({
         `${raw.op}: ${raw.result}`,
       );
 
-    if (raw.op === "tick") {
+    if (raw.op === "tick" || raw.op === "soak") {
       assert(
         raw.result !== "endedEarly",
         "a-session-that-ended-is-listed-at-most-every-two-minutes",
@@ -694,6 +770,16 @@ export default test<Act, State, { door: typeof modelHost }>({
       assert(
         raw.result !== "endedStale",
         "a-session-that-ended-is-listed-at-least-every-two-minutes",
+        raw.result,
+      );
+      assert(
+        raw.result !== "wideEarly",
+        "a-coordinator-is-listed-in-each-other-folder-at-most-every-ten-minutes",
+        raw.result,
+      );
+      assert(
+        raw.result !== "wideStale",
+        "a-coordinator-is-listed-in-each-other-folder-within-ten-minutes-and-a-pass",
         raw.result,
       );
       assert(
