@@ -85,6 +85,9 @@ export abstract class Sheet extends LitElement {
 
   protected abstract opened(remote: Remote): void;
 
+  /** The shell moves a column between its dock and its drawer; what it follows goes on. */
+  connectedMoveCallback() {}
+
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.calls.stop();

@@ -267,6 +267,9 @@ export class Sessions extends LitElement {
     this.refreshing = setInterval(() => void this.refresh(), refreshEvery);
   }
 
+  /** The shell moves the column between its dock and its drawer; the feed and the timer go on. */
+  connectedMoveCallback() {}
+
   override disconnectedCallback() {
     super.disconnectedCallback();
     clearInterval(this.refreshing);

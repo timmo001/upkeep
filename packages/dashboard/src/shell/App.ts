@@ -13,9 +13,11 @@
  * from the start where Groundwork's sheet rule says so (a phone), and the
  * panel from the end a little before that, below the width where both docked
  * at their least would leave the chat under its room (55rem), its header
- * button staying at the far right and opening it. Crossing a width puts a
- * column's areas in or out of its sheet, so they start again there; the chat
- * never moves.
+ * button staying at the far right and opening it. Crossing a width moves a
+ * column between its dock and its sheet with `moveBefore`, so its areas stay
+ * connected and keep their feeds, scroll and typed text; the chat never moves.
+ * A browser without `moveBefore` (Safari) takes the column off the page and
+ * puts it back, and its areas start again there.
  *
  * Every sheet over the page is a `gw-sheet`: scrim, chevron close, Escape,
  * focus kept inside, slide and fade.
@@ -100,6 +102,8 @@ const dockedRem = chatMinRem + limits.left.min + limits.right.min;
 
 const storage = getStorage();
 
+/** Chromium 133 and Firefox 144 have it; Safari doesn't yet. */
+const movesNodes = "moveBefore" in Element.prototype;
 const widthKey = (side: Drawer) => `upkeep.dock.${side}.width`;
 
 const collapsedKey = (side: Drawer) => `upkeep.dock.${side}.collapsed`;
@@ -433,6 +437,7 @@ export class App extends LitElement {
 
   override willUpdate() {
     this.handoverProvider.setValue(this.roster.handovers.length);
+    this.park();
   }
 
   override disconnectedCallback() {
@@ -645,8 +650,18 @@ export class App extends LitElement {
     this.selectedProvider.setValue(value);
   }
 
-  /** Each place's element, made once and moved between its dock and its sheet. Its areas are disconnected and connected again there, so they start again, as the header says. */
+  /**
+   * Each place's element, made once. The chat's stays where the template puts
+   * it; a side's is moved by `settle` between its dock and its drawer, so the
+   * template never owns it and never takes it off the page.
+   */
   private readonly placed = new Map<Place, HTMLDivElement>();
+
+  /** Where a column waits, in the page, while its dock or drawer is swapped for the other. */
+  private readonly parking = createRef<HTMLDivElement>();
+
+  /** Each side's scroll while it had a box to scroll in, put back when it gets one again. */
+  private readonly scrolled = new Map<Place, number>();
 
   private place(place: Place) {
     const found = this.placed.get(place);
@@ -656,11 +671,73 @@ export class App extends LitElement {
       node.className = "place";
       node.dataset["place"] = place;
       this.placed.set(place, node);
+
+      if (place !== "main")
+        node.addEventListener("scroll", () => {
+          if (node.clientHeight > 0) this.scrolled.set(place, node.scrollTop);
+        });
     }
 
     render(html`${areasIn(place).map(element)}`, node);
 
     return node;
+  }
+
+  private restoreScroll(side: Drawer) {
+    const top = this.scrolled.get(side);
+    const node = this.placed.get(side);
+
+    if (top !== undefined && node !== undefined) node.scrollTop = top;
+  }
+
+  /** Where a side's column is now: its dock, or its drawer. */
+  private home(side: Drawer) {
+    const home = this.renderRoot.querySelector(
+      this.docked(side) ? `.column.${side}` : `gw-sheet[data-name="${side}"]`,
+    );
+
+    return home instanceof HTMLElement ? home : null;
+  }
+
+  /**
+   * Before a dock or a drawer is taken off the page, a column that is leaving
+   * it waits in the parking element. Moving a node with `moveBefore` leaves
+   * it connected, so its areas keep their feeds, their scroll and what was
+   * typed (`connectedMoveCallback` on the elements that follow something does
+   * nothing); taking it off the page and putting it back would close every
+   * feed and open it again.
+   */
+  private park() {
+    const parking = this.parking.value;
+
+    if (parking === undefined || !movesNodes) return;
+
+    for (const side of sides) {
+      const node = this.placed.get(side);
+
+      if (
+        node?.isConnected !== true ||
+        node.parentElement?.classList.contains("column") === this.docked(side)
+      )
+        continue;
+
+      parking.moveBefore(node, null);
+    }
+  }
+
+  /** Puts each side's column into its dock or its drawer, moving it if it's already on the page. */
+  private settle() {
+    for (const side of sides) {
+      const home = this.home(side);
+      const node = this.place(side);
+
+      if (home === null || node.parentElement === home) continue;
+
+      if (movesNodes && node.isConnected) home.moveBefore(node, null);
+      else home.append(node);
+
+      this.restoreScroll(side);
+    }
   }
 
   /** The Groundwork sheets drawn, by name: the sheet over the page and each drawer. */
@@ -688,7 +765,13 @@ export class App extends LitElement {
 
       if (found === undefined) continue;
 
-      if (open && !found.open) found.show();
+      if (open && !found.open) {
+        found.show();
+
+        const side = sides.find((each) => each === name);
+
+        if (side !== undefined) this.restoreScroll(side);
+      }
 
       if (!open && found.open) found.close();
     }
@@ -700,6 +783,7 @@ export class App extends LitElement {
 
     this.dataset["drawers"] = this.drawers.join(" ");
     this.dataset["collapsed"] = this.collapsed.join(" ");
+    this.settle();
     this.syncSheets();
   }
 
@@ -817,9 +901,7 @@ export class App extends LitElement {
       aria-label=${drawerHeading[side]}
       ?data-collapsed=${this.collapsed.includes(side)}
       style=${`--width: ${fit.width}px`}
-    >
-      ${this.place(side)}
-    </aside>`;
+    ></aside>`;
   }
 
   override render() {
@@ -865,8 +947,7 @@ export class App extends LitElement {
               side=${side === "left" ? "start" : "end"}
               live
               @close=${this.drawerClosed(side)}
-              >${this.place(side)}</gw-sheet
-            >`
+            ></gw-sheet>`
           : nothing,
       )}
       <gw-sheet
@@ -878,6 +959,7 @@ export class App extends LitElement {
         @close=${this.sheetClosed}
         >${shown === undefined ? nothing : element(shown)}</gw-sheet
       >
+      <div class="parking" hidden ${ref(this.parking)}></div>
     `;
   }
 }
