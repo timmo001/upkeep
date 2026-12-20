@@ -301,6 +301,8 @@ export const standIns = Layer.effectContext(
             Scope.provide(scope),
           );
 
+          const now = yield* DateTime.now;
+
           const record: Machine = {
             id,
             version: "0.0.0",
@@ -319,7 +321,8 @@ export const standIns = Layer.effectContext(
               herdrHome: false,
             },
             connected: true,
-            lastSeen: yield* DateTime.now,
+            lastSeen: now,
+            startedAt: now,
           };
 
           yield* Ref.update(connections, (all) =>

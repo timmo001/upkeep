@@ -348,6 +348,7 @@ export const attachDoor = Effect.fnUntraced(function* (
     machine,
     protocol,
     version: "1.0.0",
+    instance: `${machine}-process`,
     capabilities: { ...capabilities, tools },
   });
 

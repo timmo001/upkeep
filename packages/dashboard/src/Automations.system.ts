@@ -130,6 +130,7 @@ const seed = Effect.gen(function* () {
       machine: machineId("workerA"),
       protocol,
       version: "0.0.0-test",
+      instance: "workerA-process",
       capabilities: {
         os: "linux",
         arch: "x64",

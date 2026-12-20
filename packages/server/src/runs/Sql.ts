@@ -71,6 +71,7 @@ import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { coalesceKey, gate, isFirstParty, supersedes } from "./gate.ts";
 import { due } from "./schedule.ts";
+import { cutByRestart } from "./restart.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
 interface Row {
@@ -239,6 +240,9 @@ export const layerSql = Layer.effect(
     const hooks = yield* AutomationHooks;
     const { zone, hold } = yield* ServerConfig;
     const scope = yield* Effect.scope;
+
+    // When this server process started: a run last heard from before it was cut off by the restart
+    const bootedAt = yield* DateTime.now;
 
     const changes = yield* Effect.acquireRelease(
       PubSub.unbounded<RunChange>(),
@@ -1130,21 +1134,21 @@ export const layerSql = Layer.effect(
         Effect.orDie,
       );
 
-      const seen = new Map<string, number>(
+      const started = new Map<string, number>(
         (yield* machines.list()).map((machine) => [
           machine.id,
-          DateTime.toEpochMillis(machine.lastSeen),
+          DateTime.toEpochMillis(machine.startedAt),
         ]),
       );
 
       let requeued = false;
 
       for (const row of lapsed) {
-        // A running run whose machine's link closed, or said hello again,
-        // after the run's last heartbeat was cut off by a restart of the
-        // worker or the server: nothing it did is lost to a fault, so it
-        // closes as interrupted, which heals nothing, and the next run
-        // catches up
+        // A running run cut off by a restart (its worker came back as a new
+        // process, or this server started after its last heartbeat) loses
+        // nothing to a fault, so it closes as interrupted, which heals
+        // nothing, and the next run catches up. A link that merely dropped
+        // and came back as the same process is no restart: that run beats on
         const lastBeat =
           row.lease_until === null
             ? 0
@@ -1154,7 +1158,11 @@ export const layerSql = Layer.effect(
         if (
           row.state === "running" &&
           row.lease_machine !== null &&
-          (seen.get(row.lease_machine) ?? 0) > lastBeat
+          cutByRestart({
+            lastBeat,
+            workerStartedAt: started.get(row.lease_machine),
+            serverStartedAt: DateTime.toEpochMillis(bootedAt),
+          })
         ) {
           yield* close(toRun(row), {
             result: "interrupted",

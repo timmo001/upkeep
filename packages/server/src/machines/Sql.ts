@@ -69,6 +69,8 @@ interface Row {
   readonly capabilities: string;
   readonly placement: string;
   readonly last_seen: string;
+  readonly instance: string | null;
+  readonly started_at: string | null;
 }
 
 const capabilitiesJson = Schema.fromJsonString(Capabilities);
@@ -93,6 +95,8 @@ const toMachine = (row: Row, connected: boolean): Machine =>
     placement: JSON.parse(row.placement),
     connected,
     lastSeen: row.last_seen,
+    // A machine stored before its start was kept is taken to have started long ago, so it cuts nothing off
+    startedAt: row.started_at ?? "1970-01-01T00:00:00.000Z",
   });
 
 export const layerService = Layer.effect(
@@ -164,10 +168,12 @@ export const layerService = Layer.effect(
             const existing =
               (yield* sql<Row>`SELECT * FROM machines WHERE id = ${input.machine}`)[0];
 
-            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen)
-              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now})
+            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen, instance, started_at)
+              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now}, ${input.instance}, ${now})
               ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
-                capabilities = excluded.capabilities, last_seen = excluded.last_seen`;
+                capabilities = excluded.capabilities, last_seen = excluded.last_seen,
+                started_at = CASE WHEN machines.instance IS excluded.instance THEN machines.started_at ELSE excluded.started_at END,
+                instance = excluded.instance`;
 
             yield* Ref.set(before, existing);
           }),

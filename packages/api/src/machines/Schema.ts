@@ -39,6 +39,8 @@ export const Machine = Schema.Struct({
   placement: Placement,
   connected: Schema.Boolean,
   lastSeen: Instant,
+  /** When the worker's current process first said hello: a link that dropped and came back leaves it alone, a restart moves it. */
+  startedAt: Instant,
 });
 
 export interface Machine extends Schema.Schema.Type<typeof Machine> {}
@@ -53,6 +55,8 @@ export const Hello = Schema.Struct({
   protocol: Schema.Int,
   version: Schema.String,
   capabilities: Capabilities,
+  /** Names this process of the worker, so the server can tell a dropped link that came back from a worker that restarted. */
+  instance: Schema.NonEmptyString,
 });
 
 export interface Hello extends Schema.Schema.Type<typeof Hello> {}

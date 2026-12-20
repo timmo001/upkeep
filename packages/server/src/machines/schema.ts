@@ -3,6 +3,8 @@
  * these in its fixed order; no other service reads or writes them. Whether a
  * machine is connected is live state in memory, never stored.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS machines (
     id TEXT PRIMARY KEY,
@@ -12,4 +14,10 @@ export const statements: ReadonlyArray<string> = [
     placement TEXT NOT NULL,
     last_seen TEXT NOT NULL
   ) STRICT`,
+];
+
+/** The worker process that last said hello, and when its first hello came; stores from before have neither. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "machines", name: "instance", type: "TEXT" },
+  { table: "machines", name: "started_at", type: "TEXT" },
 ];

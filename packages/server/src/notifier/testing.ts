@@ -177,6 +177,7 @@ export const desktops = (
           },
           connected: true,
           lastSeen: now,
+          startedAt: now,
         });
       }
 

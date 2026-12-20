@@ -1,7 +1,8 @@
 /**
  * What the worker says when a link comes up, and what the server answers. On
  * every new link it calls `machines.hello` with its machine, protocol,
- * version and capabilities, retrying a link that isn't carrying calls yet,
+ * version, instance (one id per process, so a dropped link that comes back
+ * isn't taken for a restart) and capabilities, retrying a link that isn't carrying calls yet,
  * and the answer sets its state: connected with a placement, or refused (a
  * protocol the server doesn't speak, or a token that names another machine),
  * in which case it claims nothing but keeps the link open, so the server can
@@ -13,6 +14,7 @@ import { Capabilities } from "@upkeep/api/machines/Schema";
 import type { Placement } from "@upkeep/api/machines/Schema";
 import { protocol } from "@upkeep/api/protocol";
 import {
+  Clock,
   Config,
   Context,
   Data,
@@ -22,6 +24,7 @@ import {
   Option,
   Path,
   Predicate,
+  Random,
   Schedule,
   Schema,
   Stream,
@@ -153,6 +156,15 @@ export const layer = Layer.effect(
 
     const state = yield* SubscriptionRef.make<State>(State.Down());
 
+    // Names this process: a link that drops and comes back says the same one, a restarted worker a new one
+    const instance = [
+      yield* Clock.currentTimeMillis,
+      yield* Random.nextIntBetween(0, 0xfffffffe),
+      yield* Random.nextIntBetween(0, 0xfffffffe),
+    ]
+      .map((part) => part.toString(36))
+      .join("-");
+
     const capabilities = Effect.fnUntraced(function* () {
       return {
         os,
@@ -170,6 +182,7 @@ export const layer = Layer.effect(
         protocol,
         version: identity.version,
         capabilities: yield* capabilities(),
+        instance,
       }).pipe(
         Effect.retry({
           while: Predicate.isTagged("RpcClientError"),

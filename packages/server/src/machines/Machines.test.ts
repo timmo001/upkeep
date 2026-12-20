@@ -48,6 +48,53 @@ const placement = {
   herdrHome: false,
 };
 
+test("a hello with the same instance keeps when the process started, and a new instance moves it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const first = yield* attach(machineId("box"));
+
+      yield* sayHello(first, { instance: "one" });
+
+      const started = (yield* machines.get({ machine: machineId("box") }))
+        .startedAt;
+
+      yield* first.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+      yield* Effect.sleep("20 millis");
+
+      // The same process, its link back
+      const again = yield* attach(machineId("box"));
+
+      yield* sayHello(again, { instance: "one" });
+
+      const reconnected = yield* machines.get({ machine: machineId("box") });
+
+      yield* again.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+      yield* Effect.sleep("20 millis");
+
+      // A restarted worker
+      const restarted = yield* attach(machineId("box"));
+
+      yield* sayHello(restarted, { instance: "two" });
+
+      const after = yield* machines.get({ machine: machineId("box") });
+
+      return {
+        started: started.epochMilliseconds,
+        reconnectedStart: reconnected.startedAt.epochMilliseconds,
+        reconnectedSeen: reconnected.lastSeen.epochMilliseconds,
+        afterStart: after.startedAt.epochMilliseconds,
+      };
+    }),
+  );
+
+  expect(result.reconnectedStart).toBe(result.started);
+  expect(result.reconnectedSeen).toBeGreaterThan(result.started);
+  expect(result.afterStart).toBeGreaterThan(result.started);
+});
+
 test("a hello adds the machine with the default placement, and only a new machine or version is notable", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -311,6 +358,7 @@ test("a hello over plain HTTP, with no channel connection, is Unauthorized and s
         machine: machineId("box"),
         protocol,
         version: "1.0.0",
+        instance: "box-process",
         capabilities,
       }).pipe(
         Effect.provideService(CurrentCaller, {

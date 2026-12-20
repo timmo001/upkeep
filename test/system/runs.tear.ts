@@ -525,6 +525,7 @@ const mismatch = async (app: App): Promise<Reply> => {
         machine: stranger,
         protocol: protocol - 1,
         version: "0.0.0-test",
+        instance: "stranger-process",
         capabilities: {
           os: "linux",
           arch: "x64",

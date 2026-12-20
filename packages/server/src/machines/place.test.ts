@@ -115,6 +115,7 @@ const asMachines = (specs: ReadonlyArray<Spec>): ReadonlyArray<Machine> => {
         },
         connected: spec.connected,
         lastSeen: "2026-12-18T12:00:00.000Z",
+        startedAt: "2026-12-18T12:00:00.000Z",
       }),
     ];
   });

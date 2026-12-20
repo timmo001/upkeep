@@ -83,6 +83,8 @@ export interface ConnectOptions {
   readonly runners?: ReadonlyArray<Runner>;
   readonly lanes?: number;
   readonly takesRuns?: boolean;
+  /** The worker came back as a new process, not as the one whose link dropped. */
+  readonly restarted?: boolean;
 }
 
 interface Connection {
@@ -199,6 +201,9 @@ export const standIns = Layer.effectContext(
             Scope.provide(scope),
           );
 
+          const now = yield* DateTime.now;
+          const before = (yield* Ref.get(connections)).get(machine);
+
           const record: Machine = {
             id,
             version: "0.0.0",
@@ -217,7 +222,11 @@ export const standIns = Layer.effectContext(
               herdrHome: false,
             },
             connected: true,
-            lastSeen: yield* DateTime.now,
+            lastSeen: now,
+            startedAt:
+              options.restarted === true || before === undefined
+                ? now
+                : before.machine.startedAt,
           };
 
           yield* Ref.update(connections, (all) =>

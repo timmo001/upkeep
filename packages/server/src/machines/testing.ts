@@ -339,13 +339,17 @@ export const capabilities: Hello["capabilities"] = {
 export const sayHello = (
   worker: StandIn,
   overrides: Partial<
-    Pick<Hello, "machine" | "protocol" | "version" | "capabilities">
+    Pick<
+      Hello,
+      "machine" | "protocol" | "version" | "capabilities" | "instance"
+    >
   > = {},
 ) =>
   worker.server["machines.hello"]({
     machine: worker.machine,
     protocol,
     version: "1.0.0",
+    instance: `${worker.machine}-process`,
     capabilities,
     ...overrides,
   });

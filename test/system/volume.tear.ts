@@ -197,6 +197,7 @@ const register = (app: App) =>
         machine: drainer,
         protocol,
         version: "x2-volume",
+        instance: "drainer-process",
         capabilities: {
           os: "linux",
           arch: "x64",

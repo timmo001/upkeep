@@ -312,6 +312,7 @@ export const handlers = (
           placement: sim.placement,
           connected: true,
           lastSeen: at(now),
+          startedAt: at(now),
         };
       }),
   });

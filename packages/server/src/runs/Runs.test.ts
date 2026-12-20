@@ -1106,11 +1106,12 @@ test("a running run whose worker restarted lapses as interrupted, not failed, he
           return claim;
         });
 
-      // One run on alpha, which then restarts and so closes its link
+      // One run on alpha, which then restarts: its link closes and a new process says hello
       const cut = yield* startRun(alpha, "cut:0");
 
       yield* TestClock.adjust(minutes(1));
       yield* fixture.disconnect("alpha");
+      yield* fixture.connect("alpha", { restarted: true });
       yield* TestClock.adjust(minutes(11));
 
       const afterRestart = yield* runs.list({});
@@ -1138,6 +1139,79 @@ test("a running run whose worker restarted lapses as interrupted, not failed, he
   // The one that stopped beating on a link that stayed up is requeued as before
   expect(result.afterStuck.map((open) => open.id)).toEqual([result.stuck.id]);
   expect(result.afterStuck[0]?.state).toBe("queued");
+});
+
+test("a link that dropped and came back as the same process keeps its run, which heartbeats on and finishes done; a new process closes it interrupted", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      const startRun = (machine: MachineId, key: string) =>
+        Effect.gen(function* () {
+          yield* runs.queue({ automation: noop, fired: byHand });
+
+          const [claim] = yield* runs.claim({ machine, lanes: 1 });
+
+          if (claim === undefined) throw new Error("nothing claimed");
+
+          yield* runs.progress({ key, run: claim.id, machine, step: 0 });
+
+          return claim;
+        });
+
+      // Alpha's link drops and the same process reconnects, a few times, while its run goes on
+      const kept = yield* startRun(alpha, "kept:0");
+
+      for (let drop = 0; drop < 3; drop++) {
+        yield* TestClock.adjust(minutes(4));
+        yield* fixture.disconnect("alpha");
+        yield* fixture.connect("alpha");
+        yield* runs.heartbeat({ run: kept.id, machine: alpha });
+      }
+
+      // Time passes past the lease the first beat took, and the run is still its own
+      yield* TestClock.adjust(minutes(8));
+      yield* runs.heartbeat({ run: kept.id, machine: alpha });
+      yield* TestClock.adjust(minutes(8));
+
+      const during = yield* runs.get({ run: kept.id });
+
+      yield* runs.finish(finished("kept", kept.id, alpha));
+
+      const open = yield* runs.list({});
+
+      // Beta's run lapses after it came back as a new process
+      const cut = yield* startRun(beta, "cut:0");
+
+      yield* TestClock.adjust(minutes(1));
+      yield* fixture.disconnect("beta");
+      yield* fixture.connect("beta", { restarted: true });
+      yield* TestClock.adjust(minutes(11));
+
+      const rows = (yield* runLog).entries;
+
+      return { kept, during, open, cut, rows };
+    }),
+  );
+
+  expect(result.during.state).toBe("running");
+  expect(result.open.map((each) => each.id)).not.toContain(result.kept.id);
+
+  expect(result.rows.find((row) => row.run === result.kept.id)?.text).toContain(
+    "finished",
+  );
+  expect(
+    result.rows.find((row) => row.run === result.kept.id)?.text,
+  ).not.toContain("interrupted");
+
+  expect(result.rows.find((row) => row.run === result.cut.id)?.text).toContain(
+    "was interrupted",
+  );
 });
 
 test("a heartbeat or progress keeps a lease from lapsing", async () => {
