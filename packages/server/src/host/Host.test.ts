@@ -297,6 +297,7 @@ const hello = Schema.decodeUnknownSync(Hello)({
   machine: "box",
   protocol,
   version: "0.0.0",
+  instance: "host-test",
   capabilities: { os: "linux", arch: "x64", runners: [], tools: [], steps: [] },
 });
 
