@@ -818,9 +818,9 @@ test("work running reaches only the devices that opted into live, replacing itse
   ]);
 
   // Idle takes the update back only from the device that was shown it; the one that never opted in gets nothing
-  expect(
-    pushes.slice(2).map(([who, payload]) => [who, payload]),
-  ).toEqual([["live", { close: ["live"] }]]);
+  expect(pushes.slice(2).map(([who, payload]) => [who, payload])).toEqual([
+    ["live", { close: ["live"] }],
+  ]);
 });
 
 test("a take-back reaches only the devices that were sent the push", async () => {

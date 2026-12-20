@@ -288,10 +288,7 @@ export const layerSql = Layer.effect(
 
     /** The subscription ids a send recorded in its `notify_keys` row. */
     const recipientsOf = (stored: string | null | undefined) =>
-      Option.getOrElse(
-        decodePhones(stored),
-        (): ReadonlyArray<string> => [],
-      );
+      Option.getOrElse(decodePhones(stored), (): ReadonlyArray<string> => []);
 
     /**
      * Tells the devices that were sent the notification with this key to close

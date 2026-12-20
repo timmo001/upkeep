@@ -633,6 +633,7 @@ test("a real RpcClient over HTTP is refused with a 426 when it names another bui
     Effect.gen(function* () {
       const { dashboard } = yield* tokens;
       const list = Effect.flatMap(WorkService, (work) => work.projects());
+
       const named = (version?: string) =>
         Effect.gen(function* () {
           const statuses: Array<number> = [];
