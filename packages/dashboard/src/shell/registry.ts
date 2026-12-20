@@ -141,7 +141,7 @@ export const areas = [
   },
   {
     id: "wiki",
-    title: "Wiki page",
+    title: "Wiki",
     place: "sheet",
     tag: "upkeep-wiki",
     launcher: false,

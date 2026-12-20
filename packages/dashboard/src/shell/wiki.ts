@@ -5,7 +5,7 @@
  * titles, summaries and paths, and the one picked is on the right, read with
  * `wiki.page` as its Markdown on Groundwork's `gw-markdown`, with the
  * decisions recorded on it. A wide screen opens on the page the link names,
- * else the list alone; a narrow one shows the list, and the page as one of its
+ * else the first in the list; a narrow one shows the list, and the page as one of its
  * own with a chevron back (`Picked` keeps the history, Esc and focus).
  * It's the shell's own, as the About popover's knowledge list and the command
  * menu both open pages here, with `open({ area: "wiki", params: { path } })`.
@@ -81,7 +81,6 @@ export class WikiSheet extends LitElement {
       flex: 1 1 auto;
       flex-direction: column;
       min-height: 0;
-      margin: calc(var(--gw-space-4) * -1);
       padding: 0;
       color: var(--gw-color-text-primary);
     }
@@ -148,24 +147,32 @@ export class WikiSheet extends LitElement {
         var(--gw-color-border-quiet);
     }
 
-    gw-button.row {
-      display: block;
-      padding: var(--gw-space-1) var(--gw-space-2);
-    }
-
-    gw-button.row::part(button) {
-      width: 100%;
-      height: auto;
-      min-height: var(--gw-target-min);
-      padding-block: var(--gw-space-2);
-      justify-content: flex-start;
-      text-align: start;
-      white-space: normal;
-    }
-
-    .row span {
+    .row {
       display: grid;
       gap: var(--gw-space-1);
+      min-height: var(--gw-target-min, 2.25rem);
+      padding: var(--gw-space-2) var(--gw-space-3);
+      cursor: pointer;
+      border-block-end: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    .row:hover {
+      background: var(--gw-color-fill-neutral-hovered);
+    }
+
+    .row[aria-current="true"] {
+      background: var(--gw-color-fill-accent-quiet);
+    }
+
+    .row:focus-visible {
+      outline: var(--gw-focus-width) solid var(--gw-color-focus);
+      outline-offset: calc(-1 * var(--gw-focus-width));
+    }
+
+    .title {
+      color: var(--gw-color-text-strong);
+      overflow-wrap: anywhere;
     }
 
     .muted {
@@ -178,7 +185,7 @@ export class WikiSheet extends LitElement {
       min-height: 0;
       overflow: hidden auto;
       overscroll-behavior: contain;
-      padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-4);
+      padding-block: var(--gw-space-3) var(--gw-space-4);
     }
 
     .back {
@@ -292,6 +299,20 @@ export class WikiSheet extends LitElement {
     });
   }
 
+  /** Every page the query leaves, in the order the list shows them. */
+  private paths() {
+    return this.groups().flatMap((group) =>
+      group.entries.map((entry): string => entry.path),
+    );
+  }
+
+  /** The row a Tab into the list lands on: the one picked, else the first. */
+  private tabbable() {
+    const paths = this.paths();
+
+    return paths.find((path) => path === this.picked.selected) ?? paths[0];
+  }
+
   private loadList() {
     const remote = this.remote.value;
 
@@ -376,11 +397,26 @@ export class WikiSheet extends LitElement {
       return;
     }
 
+    if (event.key === "Enter" || event.key === " ") {
+      const row = event
+        .composedPath()
+        .find(
+          (target) =>
+            target instanceof HTMLElement &&
+            target.dataset["wikiRow"] !== undefined,
+        );
+
+      if (row instanceof HTMLElement) {
+        event.preventDefault();
+        this.picked.pick(row.dataset["wikiRow"] ?? "");
+      }
+
+      return;
+    }
+
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 
-    const paths = this.groups().flatMap((group) =>
-      group.entries.map((entry): string => entry.path),
-    );
+    const paths = this.paths();
 
     const from = event
       .composedPath()
@@ -418,6 +454,14 @@ export class WikiSheet extends LitElement {
       if (target.params.path !== undefined)
         this.picked.pick(target.params.path);
     }
+
+    // A wide screen always has one to show: the first in the list
+    if (
+      this.picked.selected === undefined &&
+      !this.picked.narrow &&
+      this.listing.kind === "ready"
+    )
+      this.picked.select(this.paths()[0]);
 
     this.loadPage(
       Option.getOrUndefined(
@@ -472,36 +516,25 @@ export class WikiSheet extends LitElement {
                       group.entries,
                       (entry) => entry.path,
                       (entry) =>
-                        html`<li>
-                          <gw-button
-                            class="row"
-                            appearance=${
-                              this.picked.selected === entry.path
-                                ? "filled"
-                                : "outlined"
-                            }
-                            variant=${
-                              this.picked.selected === entry.path
-                                ? "brand"
-                                : "neutral"
-                            }
-                            aria-current=${
-                              this.picked.selected === entry.path
-                                ? "true"
-                                : "false"
-                            }
-                            data-wiki-row=${entry.path}
-                            @click=${() => this.picked.pick(entry.path)}
-                            ><span
-                              ><strong>${entry.title}</strong>${
-                                entry.summary === ""
-                                  ? nothing
-                                  : html`<span class="muted"
-                                      >${entry.summary}</span
-                                    >`
-                              }</span
-                            ></gw-button
-                          >
+                        html`<li
+                          class="row"
+                          data-wiki-row=${entry.path}
+                          aria-current=${
+                            this.picked.selected === entry.path
+                              ? "true"
+                              : "false"
+                          }
+                          tabindex=${this.tabbable() === entry.path ? 0 : -1}
+                          @click=${() => this.picked.pick(entry.path)}
+                        >
+                          <span class="title">${entry.title}</span>
+                          ${
+                            entry.summary === ""
+                              ? nothing
+                              : html`<span class="muted"
+                                  >${entry.summary}</span
+                                >`
+                          }
                         </li>`,
                     )}`,
               )}

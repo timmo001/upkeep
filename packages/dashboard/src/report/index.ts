@@ -24,7 +24,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
-import { phArrowLeft } from "../icons.ts";
+import { phCaretLeft } from "../icons.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import { Picked, within } from "../shell/picked.ts";
 import "../shell/split.ts";
@@ -71,7 +71,6 @@ export class ReportSheet extends LitElement {
       flex: 1 1 auto;
       flex-direction: column;
       min-height: 0;
-      margin: calc(var(--gw-space-4) * -1);
       padding: 0;
       color: var(--gw-color-text-primary);
     }
@@ -105,15 +104,17 @@ export class ReportSheet extends LitElement {
       min-height: 0;
       overflow: hidden auto;
       overscroll-behavior: contain;
-      padding: var(--gw-space-2) var(--gw-space-3) var(--gw-space-4);
+      padding-block-end: var(--gw-space-4);
     }
 
     ul {
-      margin: 0 0 var(--gw-space-3);
+      margin: 0;
       padding: 0;
       list-style: none;
-      display: grid;
-      gap: var(--gw-space-2);
+    }
+
+    [data-action="more"] {
+      margin: var(--gw-space-3);
     }
 
     .detail {
@@ -135,10 +136,6 @@ export class ReportSheet extends LitElement {
       padding: var(--gw-space-2) 0;
     }
 
-    :host([data-narrow]) header {
-      padding-inline: var(--gw-space-3);
-    }
-
     header strong {
       min-width: 0;
       overflow: hidden;
@@ -156,23 +153,32 @@ export class ReportSheet extends LitElement {
       background: var(--gw-color-surface-raised);
     }
 
-    gw-button.row {
-      display: block;
-    }
-
-    gw-button.row::part(button) {
-      width: 100%;
-      height: auto;
-      min-height: var(--gw-target-min);
-      padding-block: var(--gw-space-2);
-      justify-content: flex-start;
-      text-align: start;
-      white-space: normal;
-    }
-
-    .row span {
+    .row {
       display: grid;
       gap: var(--gw-space-1);
+      min-height: var(--gw-target-min, 2.25rem);
+      padding: var(--gw-space-2) var(--gw-space-3);
+      cursor: pointer;
+      border-block-end: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    .row:hover {
+      background: var(--gw-color-fill-neutral-hovered);
+    }
+
+    .row[aria-current="true"] {
+      background: var(--gw-color-fill-accent-quiet);
+    }
+
+    .row:focus-visible {
+      outline: var(--gw-focus-width) solid var(--gw-color-focus);
+      outline-offset: calc(-1 * var(--gw-focus-width));
+    }
+
+    .title {
+      color: var(--gw-color-text-strong);
+      overflow-wrap: anywhere;
     }
 
     .muted {
@@ -276,6 +282,13 @@ export class ReportSheet extends LitElement {
 
   private rows() {
     return this.listing.kind === "ready" ? this.listing.reports : [];
+  }
+
+  /** The row a Tab into the list lands on: the one picked, else the first. */
+  private tabbable() {
+    const ids = this.rows().map((report) => report.id);
+
+    return ids.find((id) => id === this.picked.selected) ?? ids[0];
   }
 
   private loadList() {
@@ -391,8 +404,6 @@ export class ReportSheet extends LitElement {
       return;
     }
 
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-
     const from = event
       .composedPath()
       .find(
@@ -403,9 +414,19 @@ export class ReportSheet extends LitElement {
 
     if (!(from instanceof HTMLElement)) return;
 
+    const id = from.dataset["reportRow"] ?? "";
+
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      this.picked.pick(id);
+
+      return;
+    }
+
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+
     const ids = this.rows().map((report) => report.id);
-    const at = ids.indexOf(from.dataset["reportRow"] ?? "");
-    const next = ids[at + (event.key === "ArrowDown" ? 1 : -1)];
+    const next = ids[ids.indexOf(id) + (event.key === "ArrowDown" ? 1 : -1)];
 
     event.preventDefault();
 
@@ -448,13 +469,16 @@ export class ReportSheet extends LitElement {
       ${
         this.picked.narrow
           ? html`<gw-button
-              appearance="outlined"
-              variant="neutral"
               size="small"
+              appearance="plain"
+              variant="neutral"
+              labels="hide"
+              label="Back to the reports"
+              title="Back to the reports"
+              icon=${phCaretLeft}
               data-action="back"
-              icon=${phArrowLeft}
               @click=${() => this.picked.back()}
-              >All reports</gw-button
+              >Back to the reports</gw-button
             >`
           : nothing
       }
@@ -489,32 +513,18 @@ export class ReportSheet extends LitElement {
                 <ul>
                   ${listing.reports.map(
                     (report) =>
-                      html`<li>
-                        <gw-button
-                          class="row"
-                          appearance=${
-                            this.picked.selected === report.id
-                              ? "filled"
-                              : "outlined"
-                          }
-                          variant=${
-                            this.picked.selected === report.id
-                              ? "brand"
-                              : "neutral"
-                          }
-                          aria-current=${
-                            this.picked.selected === report.id
-                              ? "true"
-                              : "false"
-                          }
-                          data-report-row=${report.id}
-                          @click=${() => this.picked.pick(report.id)}
-                          ><span
-                            ><strong>${report.title}</strong
-                            ><span class="muted"
-                              >${when.format(DateTime.toDate(report.at))}</span
-                            ></span
-                          ></gw-button
+                      html`<li
+                        class="row"
+                        data-report-row=${report.id}
+                        aria-current=${
+                          this.picked.selected === report.id ? "true" : "false"
+                        }
+                        tabindex=${this.tabbable() === report.id ? 0 : -1}
+                        @click=${() => this.picked.pick(report.id)}
+                      >
+                        <span class="title">${report.title}</span>
+                        <span class="muted"
+                          >${when.format(DateTime.toDate(report.at))}</span
                         >
                       </li>`,
                   )}
