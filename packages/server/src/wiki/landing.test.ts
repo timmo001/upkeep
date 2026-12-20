@@ -4,19 +4,22 @@
  * a time in order gives, with no entry twice and no whole-page row beside
  * another row for its page inside a batch; and a failed commit or push is
  * told as a check's (a row can fix it) or as git's or the remote's (none can)
- * by what it prints; and a refusal is a row's to answer for only when every
- * markdownlint finding in it names that row's own page.
+ * by what it prints; a refusal is a row's to answer for only when every
+ * finding in it names exactly that row's own page file; and a finding the page
+ * already had, wherever its line has moved to, isn't new with the row.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { named, nextLanding } from "@upkeep/api/wiki/landing";
 import { expect } from "bun:test";
 import {
   findingOf,
+  findingsOf,
   isCheckFailure,
-  nextLanding,
-  ownFinding,
+  newFindings,
+  ownFindings,
 } from "./landing.ts";
-import { named, rewrite } from "./rewrite.ts";
+import { rewrite } from "./rewrite.ts";
 
 interface Row {
   readonly id: number;
@@ -158,17 +161,6 @@ propTest(
   ).cover("a check", 20),
 );
 
-const own = [
-  "wiki/repos/a.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
-  "repos/a.md:9 error MD001/heading-increment Heading levels should only increment",
-];
-
-const other = [
-  "wiki/repos/ab.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
-  "wiki/xrepos/a.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
-  "wiki/notes/broken.md:2:5 error MD034/no-bare-urls Bare URL used",
-];
-
 const noise = [
   "hk: pre-push markdownlint",
   "Summary: 1 issue in 1 file",
@@ -176,24 +168,127 @@ const noise = [
   "error: failed to push some refs to 'git@example.com:x/y.git'",
 ];
 
+/** A page's path, from a few names so pages often share a tail or a head. */
+const pageOf = gen
+  .array(gen.constantFrom("a", "b", "notes", "interests", "repos"), {
+    minLength: 1,
+    maxLength: 3,
+  })
+  .map((parts) => parts.join("/"));
+
+const vaultAt = gen.constantFrom("", "wiki/");
+
+/** Each way a finding can name a file that isn't the row's, beside the row's own. */
+const namings = [
+  "its own file",
+  "the same name deeper",
+  "a page below it",
+  "a longer name",
+  "another vault folder",
+  "any other page",
+] as const;
+
+const fileFor = (
+  naming: (typeof namings)[number],
+  page: string,
+  vault: string,
+  other: string,
+) => {
+  switch (naming) {
+    case "its own file":
+      return `${vault}${page}.md`;
+    case "the same name deeper":
+      return `${vault}notes/${page}.md`;
+    case "a page below it":
+      return `${vault}${page}/b.md`;
+    case "a longer name":
+      return `${vault}${page}b.md`;
+    case "another vault folder":
+      return `${vault === "" ? "wiki/" : ""}${page}.md`;
+    case "any other page":
+      return `${vault}${other}.md`;
+  }
+};
+
+const printed = (file: string, check: boolean, line: number) =>
+  check
+    ? `${file}: no frontmatter`
+    : `${file}:${line}:7 error MD033/no-inline-html Inline HTML [Element: x]`;
+
 propTest(
-  "a row owns a refusal only when every finding names its own page, and the finding drops the noise",
+  "a row owns a refusal only when every finding names exactly its own page file, whichever check printed it",
   property(
-    gen.array(gen.constantFrom(...own), { minLength: 0, maxLength: 2 }),
-    gen.array(gen.constantFrom(...other), { minLength: 0, maxLength: 2 }),
+    pageOf,
+    vaultAt,
+    gen.array(
+      gen.tuple(
+        gen.constantFrom(
+          ...namings,
+          "its own file",
+          "its own file",
+          "its own file",
+        ),
+        pageOf,
+        gen.bool(),
+        gen.int({ min: 1, max: 30 }),
+      ),
+      { minLength: 0, maxLength: 3 },
+    ),
     gen.array(gen.constantFrom(...noise), { minLength: 0, maxLength: 3 }),
-    (mine, theirs, quiet, cx) => {
-      const lines = [...quiet, ...mine, ...theirs].toSorted();
-      const found = ownFinding(lines.join("\n"), "repos/a");
-      const owned = mine.length > 0 && theirs.length === 0;
+    (page, vault, found, quiet, cx) => {
+      const file = `${vault}${page}.md`;
+
+      const files = found.map(([naming, other]) =>
+        fileFor(naming, page, vault, other),
+      );
+
+      const lines = [
+        ...quiet,
+        ...found.map(([, , check, line], at) =>
+          printed(files[at] ?? "", check, line),
+        ),
+      ];
+
+      const owned = files.length > 0 && files.every((each) => each === file);
 
       cx.collect(owned ? "own" : "not own");
 
-      expect(found !== undefined).toBe(owned);
+      expect(ownFindings(lines.join("\n"), file) !== undefined).toBe(owned);
 
-      if (mine.length + theirs.length > 0)
+      if (files.length > 0)
         for (const line of quiet)
           expect(findingOf(lines.join("\n"))).not.toContain(line);
     },
-  ).cover("own", 10),
+  ).cover("own", 5),
+);
+
+const whats = [
+  "MD033/no-inline-html Inline HTML [Element: x]",
+  "MD001/heading-increment Heading levels should only increment by one level at a time",
+  "MD034/no-bare-urls Bare URL used",
+];
+
+propTest(
+  "the findings new with a row are what it added to the page, wherever their lines are",
+  property(
+    gen.array(gen.constantFrom(...whats), { minLength: 0, maxLength: 3 }),
+    gen.array(gen.constantFrom(...whats), { minLength: 0, maxLength: 3 }),
+    gen.int({ min: 1, max: 20 }),
+    gen.int({ min: 1, max: 20 }),
+    (before, added, was, now) => {
+      const printedAt = (each: ReadonlyArray<string>, line: number) =>
+        findingsOf(
+          each.map((what) => `wiki/a.md:${line}:1 error ${what}`).join("\n"),
+        );
+
+      const fresh = newFindings(
+        printedAt([...before, ...added], now),
+        printedAt(before, was),
+      );
+
+      expect(fresh.map((found) => found.what).toSorted()).toEqual(
+        added.toSorted(),
+      );
+    },
+  ),
 );

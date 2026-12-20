@@ -4,14 +4,11 @@
  * never stacks history, which is git's. Everything else in the page stays
  * byte for byte, and applying the same text twice gives the same page.
  */
+import { named } from "@upkeep/api/wiki/landing";
 import { frontMatterEnd, headingsOf, linesOf, sectionEnd } from "./sections.ts";
 
 /** The text without leading blank lines or trailing space. */
 const clean = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
-
-/** A proposal's heading as the entry it names: without its `#`s and space. */
-export const named = (heading: string) =>
-  heading.replace(/^#+[ \t]*/, "").trim();
 
 /** The page with `text` as its `### <heading>` entry, or as its body when there's no heading. */
 export const rewrite = (

@@ -148,8 +148,38 @@ export const allowPushes = Effect.gen(function* () {
   yield* fs.remove(`${remote}/hooks/pre-receive`, { force: true });
 });
 
-/** The checkout's pre-push hook refuses, like the vault's lint, every push whose pages hold `<bad>`: with hk's noise, then markdownlint's finding for each file (`wiki/<page>.md:<line>:<column> error MD033 ...`). */
-export const lintPushes = Effect.gen(function* () {
+/**
+ * The checkout's pre-push hook refuses, like the vault's lint, every push whose pages hold `<bad>`: with hk's noise, then markdownlint's finding for each file (`<page>.md:<line>:<column> error MD033 ...`, relative to the repository's root, which here is the wiki's folder). It looks at every page, as a lint of the whole vault does, or with `"pushed"` only at the pages the push changes, as hk's pre-push does.
+ */
+export const lintPushes = (scope: "everything" | "pushed" = "everything") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { checkout } = yield* Repos;
+    const hook = `${checkout}/.git/hooks/pre-push`;
+
+    yield* fs.writeFileString(
+      hook,
+      [
+        "#!/bin/sh",
+        ...(scope === "everything"
+          ? [`if found=$(git grep -n '<bad>' HEAD -- '*.md'); then`]
+          : [
+              `files=$(git diff --name-only '@{u}..HEAD' -- '*.md')`,
+              `if [ -n "$files" ] && found=$(git grep -n '<bad>' HEAD -- $files); then`,
+            ]),
+        `  echo "hk: pre-push markdownlint" >&2`,
+        `  echo "$found" | sed -E 's|^HEAD:([^:]+):([0-9]+):.*|\\1:\\2:7 error MD033/no-inline-html Inline HTML [Element: bad]|' >&2`,
+        `  echo "Summary: 1 issue in 1 file" >&2`,
+        "  exit 1",
+        "fi",
+        "",
+      ].join("\n"),
+    );
+    yield* fs.chmod(hook, 0o755);
+  });
+
+/** The checkout's pre-push hook refuses, like the vault's wiki check, every push whose pages hold `<nofront>`, saying `<page>.md: no frontmatter` for each, with no line and no rule. */
+export const wikiCheckPushes = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const { checkout } = yield* Repos;
   const hook = `${checkout}/.git/hooks/pre-push`;
@@ -158,10 +188,8 @@ export const lintPushes = Effect.gen(function* () {
     hook,
     [
       "#!/bin/sh",
-      `if found=$(git grep -n '<bad>' HEAD -- '*.md'); then`,
-      `  echo "hk: pre-push markdownlint" >&2`,
-      `  echo "$found" | sed -E 's|^HEAD:([^:]+):([0-9]+):.*|wiki/\\1:\\2:7 error MD033/no-inline-html Inline HTML [Element: bad]|' >&2`,
-      `  echo "Summary: 1 issue in 1 file" >&2`,
+      `if found=$(git grep -l '<nofront>' HEAD -- '*.md'); then`,
+      `  echo "$found" | sed -E 's|^HEAD:(.*)$|\\1: no frontmatter|' >&2`,
       "  exit 1",
       "fi",
       "",

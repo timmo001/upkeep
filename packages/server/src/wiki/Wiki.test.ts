@@ -50,6 +50,7 @@ import {
   refusePushes,
   remoteHead,
   Woken,
+  wikiCheckPushes,
 } from "./testing.ts";
 
 const coordinator = (id: string) => CoordinatorId.make(id);
@@ -539,7 +540,9 @@ test("a failed push leaves the proposals queued and the checkout clean, and the 
       ]);
       expect(
         (yield* wikiTexts).some((line) =>
-          line.startsWith("Landing 2 wiki changes failed"),
+          line.startsWith(
+            "Landing 2 wiki changes failed: 0 landed, 0 set aside, 2 failed:",
+          ),
         ),
       ).toBe(true);
 
@@ -624,7 +627,7 @@ test("a check refusing one row sets that row aside with a held failure, and the 
       const held = yield* Held;
       const before = yield* commitCount;
 
-      yield* lintPushes;
+      yield* lintPushes();
 
       const make = (at: string, heading: string, text: string) =>
         wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
@@ -633,8 +636,8 @@ test("a check refusing one row sets that row aside with a held failure, and the 
 
       const bad = yield* make(
         "repos/timmo001/upkeep",
-        "Bun",
-        "Kind: fact\nSays: Use <bad> here.",
+        "### Bun",
+        `Kind: fact\nSays: Use <bad> here, in a sentence long enough that a hundred-character excerpt would have cut it short before this: ${"and on ".repeat(20)}the end.`,
       );
 
       const also = yield* make("sources/bun", "Extra", "- also fine");
@@ -660,10 +663,18 @@ test("a check refusing one row sets that row aside with a held failure, and the 
 
       expect(failures).toHaveLength(1);
       expect(failures[0]?.coordinator).toBe(coordinator("machines"));
-      expect(failures[0]?.title).toContain("repos/timmo001/upkeep Bun");
+      expect(failures[0]?.title).toBe(
+        "A wiki change to repos/timmo001/upkeep Bun was set aside",
+      );
+
+      // What its proposer needs to fix it and propose again: all of it
       expect(failures[0]?.summary).toContain(bad.id);
+      expect(failures[0]?.summary).toContain("fix");
+      expect(failures[0]?.summary).toContain("machines");
+      expect(failures[0]?.summary).toContain("it changed");
+      expect(failures[0]?.summary).toContain(bad.text);
       expect(failures[0]?.summary).toContain("MD033");
-      expect(failures[0]?.summary).toContain("wiki/repos/timmo001/upkeep.md:");
+      expect(failures[0]?.summary).toContain("repos/timmo001/upkeep.md:");
       expect(failures[0]?.summary).not.toContain("hk:");
       expect(failures[0]?.summary).not.toContain("Summary: 1 issue");
 
@@ -672,7 +683,7 @@ test("a check refusing one row sets that row aside with a held failure, and the 
       expect(
         texts.some(
           (line) =>
-            line.startsWith("Set aside fix to repos/timmo001/upkeep Bun") &&
+            line.startsWith("Set aside fix to repos/timmo001/upkeep Bun:") &&
             line.includes("MD033"),
         ),
       ).toBe(true);
@@ -689,7 +700,7 @@ test("a check refusing every row over another file sets nothing aside: the landi
       const head = yield* checkoutHead;
 
       yield* pushElsewhere("notes/broken.md", "# Broken\n\nUse <bad> here.\n");
-      yield* lintPushes;
+      yield* lintPushes();
 
       const make = (at: string, heading: string, text: string) =>
         wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
@@ -702,7 +713,7 @@ test("a check refusing every row over another file sets nothing aside: the landi
       const failed = yield* Effect.flip(wiki.land({}));
 
       expect(failed).toBeInstanceOf(LandingFailed);
-      expect(failed.message).toContain("wiki/notes/broken.md:");
+      expect(failed.message).toContain("notes/broken.md:");
       expect(failed.message).not.toContain("hk:");
       expect((yield* wiki.proposals()).map((p) => [p.id, p.state])).toEqual(
         ids.map((id) => [id, "queued"]),
@@ -723,7 +734,7 @@ test("a failure that isn't a row's sets nothing aside: the landing fails and eve
       const held = yield* Held;
       const head = yield* checkoutHead;
 
-      yield* lintPushes;
+      yield* lintPushes();
       yield* refusePushes;
 
       const make = (at: string, heading: string, text: string) =>
@@ -751,6 +762,202 @@ test("a failure that isn't a row's sets nothing aside: the landing fails and eve
       ).toEqual([]);
       expect(yield* checkoutHead).toBe(head);
       expect(yield* dirty).toBe("");
+    }),
+  );
+});
+
+test("a broken page of the same name elsewhere isn't the row's: the clean row stays queued and nothing is set aside", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const head = yield* checkoutHead;
+
+      yield* pushElsewhere(
+        "notes/interests.md",
+        "# Interests\n\nUse <bad> here.\n",
+      );
+      yield* lintPushes();
+
+      const clean = yield* wiki.propose(
+        proposal({
+          path: path("interests"),
+          kind: "fix",
+          heading: "Extra",
+          text: "- totally valid",
+        }),
+      );
+
+      const failed = yield* Effect.flip(wiki.land({}));
+
+      expect(failed).toBeInstanceOf(LandingFailed);
+      expect(failed.message).toContain("notes/interests.md:");
+      expect((yield* wiki.proposals()).map((p) => [p.id, p.state])).toEqual([
+        [clean.id, "queued"],
+      ]);
+      expect(
+        yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
+      ).toEqual([]);
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("");
+
+      yield* pushElsewhere("notes/interests.md", "# Interests\n\nFine.\n");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([clean.id]);
+      expect(yield* read("interests.md")).toContain("- totally valid");
+    }),
+  );
+});
+
+test("a page that already fails the checks doesn't reject clean rows to it, only rows that add a finding", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      yield* pushElsewhere(
+        "repos/timmo001/kestrel.md",
+        [
+          "# Kestrel",
+          "",
+          "Cameras and recordings.",
+          "",
+          "### Notes",
+          "",
+          "- old",
+          "",
+          "### Later",
+          "",
+          "Use <bad> here.",
+          "",
+        ].join("\n"),
+      );
+      yield* lintPushes();
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const states = Effect.map(wiki.proposals(), (all) =>
+        all.map((p) => [p.id, p.state]),
+      );
+
+      const open = held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      // The clean row lengthens its entry, so the page's old finding moves down a few lines
+      const clean = yield* make(
+        "repos/timmo001/kestrel",
+        "Notes",
+        "- one\n- two\n- three",
+      );
+
+      const head = yield* checkoutHead;
+      const failed = yield* Effect.flip(wiki.land({}));
+
+      expect(failed).toBeInstanceOf(LandingFailed);
+      expect(failed.message).toContain("repos/timmo001/kestrel.md:");
+      expect(failed.message).toContain("fails the wiki's checks without this");
+      expect(yield* states).toEqual([[clean.id, "queued"]]);
+      expect(yield* open).toEqual([]);
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("repos/timmo001/kestrel.upkeep-probe.md")).toBe(
+        undefined,
+      );
+
+      // The checks only look at what a push changes, as hk does: the page's row fails the landing, and the row behind it on another page still lands
+      yield* wiki.reject({ proposal: clean.id });
+      yield* lintPushes("pushed");
+
+      const again = yield* make("repos/timmo001/kestrel", "Notes", "- one");
+
+      yield* make("sources/bun", "Extra", "- also fine");
+
+      const partial = yield* Effect.flip(wiki.land({}));
+
+      expect(partial).toBeInstanceOf(LandingFailed);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(yield* states).toEqual([[again.id, "queued"]]);
+      expect(yield* read("sources/bun.md")).toContain("- also fine");
+      expect(
+        (yield* wikiTexts).some(
+          (line) =>
+            line.startsWith("Landing 2 wiki changes failed:") &&
+            line.includes("1 landed, 0 set aside, 1 failed"),
+        ),
+      ).toBe(true);
+
+      // A row that adds a finding of its own is set aside, whatever the page had
+      yield* wiki.reject({ proposal: again.id });
+
+      const worse = yield* make(
+        "repos/timmo001/kestrel",
+        "Notes",
+        "- one <bad> two",
+      );
+
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect(yield* states).toEqual([]);
+      expect(yield* dirty).toBe("");
+
+      const failures = yield* open;
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.summary).toContain(worse.id);
+      expect(failures[0]?.summary).toContain("- one <bad> two");
+      expect(failures[0]?.summary).toContain("MD033");
+    }),
+  );
+});
+
+test("a row whose own page fails the wiki check is set aside like a lint failure, and the rest land", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const before = yield* commitCount;
+
+      yield* wikiCheckPushes;
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const good = yield* make("repos/timmo001/kestrel", "Notes", "- fine");
+      const bad = yield* make("sources/bun", "Extra", "- <nofront> here");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([good.id]);
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("sources/bun.md")).not.toContain("<nofront>");
+      expect(yield* read("sources/bun.upkeep-probe.md")).toBe(undefined);
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const failures = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.title).toBe(
+        "A wiki change to sources/bun Extra was set aside",
+      );
+      expect(failures[0]?.summary).toContain(bad.id);
+      expect(failures[0]?.summary).toContain("sources/bun.md: no frontmatter");
+      expect(failures[0]?.summary).toContain("- <nofront> here");
+      expect(
+        (yield* wikiTexts).some((line) =>
+          line.startsWith("Set aside fix to sources/bun Extra:"),
+        ),
+      ).toBe(true);
     }),
   );
 });

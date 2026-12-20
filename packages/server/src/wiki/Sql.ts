@@ -16,15 +16,19 @@
  * made with its own `at`, writes none and is held at the next batching.
  * Rows are written after the write they describe has committed.
  *
- * A landing takes each entry once (`landing.ts`): a later proposal for the
- * same entry, or a whole-page one beside others for its page, waits for the
- * next landing. When a check (the vault's lint or wiki check) refuses the
- * commit or push, each row is tried alone: the one that fails alone, with
- * every finding naming its own page file, is
- * rejected with the finding in the Log (a notable warning) and one held
- * failure to its coordinator, and the rest land. A failure that isn't a
- * row's (the pull, the remote, or a finding about another file or none, as a
- * vault-wide breakage gives) fails the landing and sets nothing aside.
+ * A landing takes each entry once (`@upkeep/api/wiki/landing`): a later
+ * proposal for the same entry, or a whole-page one beside others for its
+ * page, waits for the next landing. When a check (the vault's lint or wiki
+ * check) refuses the commit or push, each row is tried alone: the one that
+ * fails alone, with every finding naming exactly its own page file and at
+ * least one the page didn't already have at `HEAD`, is rejected with the
+ * finding in the Log (a notable warning) and one held failure to its
+ * coordinator carrying everything needed to fix and propose it again, and the
+ * rest land. A failure that isn't a row's (the pull, the remote, or a finding
+ * about another file or none, as a vault-wide breakage gives) fails the
+ * landing at once and sets nothing more aside. A row whose page already fails
+ * without it stays queued and fails the landing too, once the rows behind it
+ * have been tried.
  */
 import {
   CoordinatorId,
@@ -65,6 +69,7 @@ import {
   type Stamp,
 } from "@upkeep/api/wiki/Schema";
 import { Service } from "@upkeep/api/wiki/Service";
+import { nextLanding, named } from "@upkeep/api/wiki/landing";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
   Clock,
@@ -88,10 +93,12 @@ import { orDieSql } from "../store/Store.ts";
 import { GitFailed, make as makeGit } from "./Git.ts";
 import {
   CheckFailed,
+  type Finding,
   findingOf,
+  findingsOf,
   isCheckFailure,
-  nextLanding,
-  ownFinding,
+  newFindings,
+  ownFindings,
 } from "./landing.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
 import { rewrite } from "./rewrite.ts";
@@ -209,6 +216,10 @@ const isSafe = (path: string) =>
 const excerpt = (text: string, length: number) =>
   text.replaceAll(/\s+/g, " ").trim().slice(0, length);
 
+/** The end of the text on one line, where git and the remote say why. */
+const ending = (text: string, length: number) =>
+  text.replaceAll(/\s+/g, " ").trim().slice(-length);
+
 const hour = 3_600_000;
 const day = 24 * hour;
 const factsFresh = 30 * day;
@@ -219,6 +230,12 @@ const pullEvery = "30 minutes";
 /** The checkout's file for a page path or a saved file's path. */
 const fileOf = (dir: string, path: string) =>
   `${dir}/${path.endsWith(".md") ? path : `${path}.md`}`;
+
+/** What a row that failed alone has to answer for: the findings new with it; that its page already fails without it; or why it isn't the row's at all. */
+type Answer =
+  | { readonly fresh: ReadonlyArray<Finding> }
+  | { readonly already: string }
+  | { readonly failure: string };
 
 /** What a git or file step failed with. */
 interface Failure {
@@ -927,24 +944,30 @@ export const layerSql = Layer.effect(
       if (out.exitCode === 0) return;
 
       const command = `git ${args.join(" ")}`;
-      const output = out.stderr.trim() || out.stdout.trim();
+
+      // Both streams: git's own error goes to stderr whatever the hook wrote where
+      const output = [out.stdout, out.stderr]
+        .flatMap((part) => (part.trim() === "" ? [] : [part.trim()]))
+        .join("\n");
 
       if (isCheckFailure(output))
-        return yield* new CheckFailed({
-          command,
-          message: output.slice(-4000),
-        });
+        return yield* new CheckFailed({ command, message: output });
 
       return yield* new GitFailed({ command, message: output.slice(-1000) });
     });
 
-    /** Pulls, writes each change, and commits and pushes them as one commit; undone if any step fails. */
+    /**
+     * Pulls, writes each change, and commits and pushes them as one commit;
+     * undone if any step fails. A `probe` pushes with `--dry-run`, which still
+     * runs the push checks, and is undone even when it passes.
+     */
     const commitChanges = Effect.fnUntraced(function* (
       subject: string,
       trailers: ReadonlyArray<string>,
       changes: (
         created: Array<string>,
       ) => Effect.Effect<ReadonlyArray<string>, Failure>,
+      probe = false,
     ) {
       const before = (yield* git.run(["rev-parse", "HEAD"])).trim();
       const created: Array<string> = [];
@@ -966,14 +989,16 @@ export const layerSql = Layer.effect(
           subject,
           ...(trailers.length === 0 ? [] : ["-m", trailers.join("\n")]),
         ]);
-        yield* gated(["push"]);
+        yield* gated(probe ? ["push", "--dry-run"] : ["push"]);
 
         return (yield* git.run(["rev-parse", "HEAD"])).trim();
       });
 
       return yield* steps.pipe(
         Effect.onExit((exit) =>
-          Exit.isSuccess(exit) ? Effect.void : recover(() => before, created),
+          Exit.isSuccess(exit) && !probe
+            ? Effect.void
+            : recover(() => before, created),
         ),
       );
     });
@@ -1030,13 +1055,104 @@ export const layerSql = Layer.effect(
       );
 
     /**
-     * A row the checks refuse on its own, with every finding about its own page: rejected with the finding in
-     * the Log, and one held failure to its coordinator naming it, so its
-     * proposer can fix the text and propose again.
+     * The page's findings as `HEAD` has them, which is what its row didn't
+     * cause. The checks only look at what a push changes, so a copy of the
+     * page, as `HEAD` has it, is committed beside it and pushed with
+     * `--dry-run` for the checks to run on, then undone; its findings are
+     * read back as the page's own. A page that isn't there yet had none.
+     */
+    const findingsAtHead = Effect.fnUntraced(function* (
+      row: ProposalRow,
+      prefix: string,
+    ) {
+      if (row.kind === "new-page") return [];
+
+      const page = fileOf(config.wikiDir, row.path);
+      const copy = `${row.path}.upkeep-probe`;
+      const copied = `${prefix}${copy}.md`;
+
+      const probed = yield* Effect.result(
+        commitChanges(
+          `Probe the checks on ${row.path}`,
+          [],
+          (created) =>
+            Effect.gen(function* () {
+              const file = fileOf(config.wikiDir, copy);
+
+              yield* fs.writeFileString(
+                file,
+                (yield* fs.exists(page)) ? yield* fs.readFileString(page) : "",
+              );
+              created.push(file);
+
+              return [`${copy}.md`];
+            }),
+          true,
+        ),
+      );
+
+      if (Result.isSuccess(probed)) return [];
+
+      if (!(probed.failure instanceof CheckFailed))
+        return yield* new GitFailed({
+          command: "probing the checks",
+          message: probed.failure.message,
+        });
+
+      return findingsOf(probed.failure.message).flatMap(
+        (found): ReadonlyArray<Finding> =>
+          found.file === copied
+            ? [
+                {
+                  ...found,
+                  file: `${prefix}${row.path}.md`,
+                  what: found.what.replaceAll(copy, row.path),
+                },
+              ]
+            : [],
+      );
+    });
+
+    /**
+     * What a row that failed alone with `message` has to answer for: the
+     * findings new with it, when every finding names exactly its own page
+     * file (repo-relative, as the checks print it) and at least one is new; or
+     * why it isn't the row's to answer for.
+     */
+    const answerFor = (row: ProposalRow, message: string) =>
+      Effect.gen(function* () {
+        const prefix = (yield* git.run(["rev-parse", "--show-prefix"])).trim();
+        const own = ownFindings(message, `${prefix}${row.path}.md`);
+
+        if (own === undefined)
+          return { failure: excerpt(findingOf(message), 600) } satisfies Answer;
+
+        const fresh = newFindings(own, yield* findingsAtHead(row, prefix));
+
+        return fresh.length > 0
+          ? ({ fresh } satisfies Answer)
+          : ({
+              already: excerpt(
+                `${row.path} fails the wiki's checks without this change too: ${own.map((found) => found.text).join("; ")}`,
+                600,
+              ),
+            } satisfies Answer);
+      }).pipe(
+        Effect.catchTag("GitFailed", (error) =>
+          Effect.succeed({ failure: error.message } satisfies Answer),
+        ),
+      );
+
+    /**
+     * A row the checks refuse on its own, with findings the page didn't have:
+     * rejected with the finding in the Log, and one held failure to its
+     * coordinator, whose summary (the item has no other text field) carries
+     * what its proposer needs to fix the text and propose again: the entry,
+     * kind, proposer, why, the findings and the full text.
      */
     const setAside = Effect.fnUntraced(function* (
       row: ProposalRow,
-      finding: string,
+      findings: ReadonlyArray<Finding>,
     ) {
       const flipped =
         yield* sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
@@ -1045,11 +1161,11 @@ export const layerSql = Layer.effect(
       if (flipped[0] === undefined) return;
 
       const proposal = proposalOf(flipped[0]);
-      const entry = `${proposal.path}${proposal.heading === undefined ? "" : ` ${proposal.heading}`}`;
-      const reason = excerpt(finding, 600);
+      const entry = `${proposal.path}${proposal.heading === undefined ? "" : ` ${named(proposal.heading)}`}`;
+      const found = findings.map((each) => each.text).join("; ");
 
       yield* note(
-        `Set aside ${proposal.kind} to ${entry}: the wiki's checks refused it: ${reason}`,
+        `Set aside ${proposal.kind} to ${entry}: the wiki's checks refused it: ${excerpt(found, 600)}`,
         {
           path: proposal.path,
           coordinator: proposal.by.coordinator,
@@ -1057,12 +1173,22 @@ export const layerSql = Layer.effect(
         },
       );
 
+      const by =
+        proposal.by.session === undefined
+          ? proposal.by.coordinator
+          : `${proposal.by.coordinator} (session ${proposal.by.session})`;
+
       yield* held.hold({
         key: `wiki-set-aside:${proposal.id}`,
         kind: "failure",
         coordinator: proposal.by.coordinator,
         title: `A wiki change to ${entry} was set aside`,
-        summary: `${proposal.id} (${proposal.kind}, "${excerpt(proposal.text, 100)}") failed the wiki's checks on its own, so it was rejected and nothing of it landed. The finding: ${reason}`,
+        summary: [
+          `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, failed the wiki's checks on its own, so it was rejected and nothing of it landed.`,
+          `Why it was proposed: ${proposal.why}`,
+          `The finding: ${excerpt(found, 2000)}`,
+          `Its full text, to fix and propose again:\n\n${proposal.text}`,
+        ].join("\n\n"),
         choices: [],
         about: {
           wiki: proposal.path,
@@ -1074,17 +1200,17 @@ export const layerSql = Layer.effect(
     });
 
     const land = Effect.fn("Wiki.land")(function* (input: Land) {
-      const named = input.proposals;
+      const chosen = input.proposals;
 
       const taken = yield* checkout.withPermit(
         Effect.gen(function* () {
           const queued = (yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
             WHERE state = 'queued' ORDER BY at, rowid`).filter(
-            (row) => named === undefined || named.includes(row.id),
+            (row) => chosen === undefined || chosen.includes(row.id),
           );
 
           const limited =
-            named === undefined && input.batch !== undefined
+            chosen === undefined && input.batch !== undefined
               ? queued.slice(0, Math.max(0, input.batch))
               : queued;
 
@@ -1104,6 +1230,7 @@ export const layerSql = Layer.effect(
             readonly commit: string | undefined;
           }> = [];
 
+          let asideCount = 0;
           let failure: string | undefined;
 
           const whole = yield* Effect.result(landRows(rows));
@@ -1114,7 +1241,7 @@ export const layerSql = Layer.effect(
             for (const row of rows)
               written.push({ row, commit: whole.success });
           } else if (!(whole.failure instanceof CheckFailed)) {
-            failure = whole.failure.message;
+            failure = ending(whole.failure.message, 300);
           } else {
             // A check refused the batch: try each row on its own, so the one
             // it's about is set aside and the rest land. Anything else going
@@ -1130,16 +1257,22 @@ export const layerSql = Layer.effect(
                 yield* markLanded([row]);
                 written.push({ row, commit: alone.success });
               } else if (alone.failure instanceof CheckFailed) {
-                const own = ownFinding(alone.failure.message, row.path);
+                const answer = yield* answerFor(row, alone.failure.message);
 
-                if (own === undefined) {
-                  failure = findingOf(alone.failure.message);
+                if ("fresh" in answer) {
+                  yield* setAside(row, answer.fresh);
+                  asideCount += 1;
+                } else if ("already" in answer) {
+                  // Its page was broken before it: the row stays queued and
+                  // the landing fails for heal, but the rows behind it on
+                  // other pages are still tried
+                  failure ??= answer.already;
+                } else {
+                  failure = answer.failure;
                   break;
                 }
-
-                yield* setAside(row, own);
               } else {
-                failure = alone.failure.message;
+                failure = ending(alone.failure.message, 300);
                 break;
               }
             }
@@ -1147,7 +1280,7 @@ export const layerSql = Layer.effect(
 
           if (failure !== undefined)
             yield* note(
-              `Landing ${rows.length} wiki changes failed: ${failure}`,
+              `Landing ${rows.length} wiki changes failed: ${written.length} landed, ${asideCount} set aside, ${rows.length - written.length - asideCount} failed: ${failure}`,
               { level: "warn" },
             );
 

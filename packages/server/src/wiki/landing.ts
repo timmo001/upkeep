@@ -1,78 +1,13 @@
 /**
- * What one landing may take, and what a failed commit or push was about.
- * Pure: rows in, rows out, so both are property-tested without a checkout.
+ * What a failed commit or push was about. Pure: output in, findings out, so
+ * it's property-tested without a checkout. (What one landing may take is
+ * `@upkeep/api/wiki/landing`, shared with the `wiki-filing` step's pick.)
  *
- * A landing writes each page once per entry. Two rows for the same entry, or a
- * whole-page row (a new page, or a fix with no heading) beside anything else
- * for its page, would overwrite each other inside one commit, so the first
- * is taken and the rest wait for the next landing, each applied to the page as
- * the one before left it. The page after landing in batches is therefore the
- * page after applying the rows one at a time, in order.
+ * A check's refusal is a row's to answer for only when every finding in it
+ * names exactly that row's page file, and only the findings the page didn't
+ * already have before the row are the row's.
  */
 import { Schema } from "effect";
-import { named } from "./rewrite.ts";
-
-export interface Landable {
-  readonly path: string;
-  readonly kind: string;
-  readonly heading: string | null;
-}
-
-/** Whether the row rewrites its whole page rather than one entry. */
-const wholePage = (row: Landable) =>
-  row.kind === "new-page" || row.heading === null;
-
-/**
- * The rows, in order, that one landing takes: per page, the longest run from
- * its first row in which no entry repeats and no whole-page row shares the
- * page. The run stops at the first row that doesn't fit, so a later row never
- * lands ahead of an earlier one for the same page. The first row always fits,
- * so repeated landings always finish.
- */
-export const nextLanding = <Row extends Landable>(
-  rows: ReadonlyArray<Row>,
-): ReadonlyArray<Row> => {
-  interface Page {
-    taken: number;
-    whole: boolean;
-    closed: boolean;
-    readonly entries: Set<string>;
-  }
-
-  const pages = new Map<string, Page>();
-  const taking: Array<Row> = [];
-
-  for (const row of rows) {
-    const page = pages.get(row.path) ?? {
-      taken: 0,
-      whole: false,
-      closed: false,
-      entries: new Set<string>(),
-    };
-
-    pages.set(row.path, page);
-
-    if (page.closed) continue;
-
-    const entry = row.heading === null ? "" : named(row.heading);
-
-    const clashes = wholePage(row)
-      ? page.taken > 0
-      : page.whole || page.entries.has(entry);
-
-    if (clashes) {
-      page.closed = true;
-      continue;
-    }
-
-    page.taken += 1;
-    page.whole = wholePage(row);
-    page.entries.add(entry);
-    taking.push(row);
-  }
-
-  return taking;
-};
 
 /** The vault's checks (its lint, its wiki check) refused the commit or push, as opposed to git or the remote failing. */
 export class CheckFailed extends Schema.TaggedError<CheckFailed>()(
@@ -91,40 +26,74 @@ export const isCheckFailure = (output: string) =>
     output,
   );
 
-/** A markdownlint finding: `<file>.md:<line>[:<column>] <rule> <what>`, as markdownlint-cli2 prints it. */
-const lintLine = /^(\S+\.md):\d+(?::\d+)?\s.*\bMD\d{3}\b/;
+/** One finding of a check: the file it names, what it says without where, and the line as printed. */
+export interface Finding {
+  readonly file: string;
+  readonly what: string;
+  readonly text: string;
+}
 
-/** The markdownlint findings in a check's output, one per line, without the hook's own boilerplate. */
-const findingsOf = (output: string) =>
-  output
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => lintLine.test(line));
+/** A markdownlint finding: `<file>.md:<line>[:<column>] [error] <rule> <what>`, as markdownlint-cli2 prints it. */
+const lintLine =
+  /^(\S+\.md):\d+(?::\d+)?\s+(?:(?:error|warning)\s+)?(.*\bMD\d{3}\b.*)$/;
 
-/** What to say about a check's refusal: its markdownlint findings, or the end of its output when it has none. */
+/** A wiki check finding: `<file>.md: <what>`, as `checks/wiki.ts` prints it. */
+const checkLine = /^(\S+\.md): (.+)$/;
+
+/** The findings in a check's output, without the hook's own boilerplate. */
+export const findingsOf = (output: string): ReadonlyArray<Finding> =>
+  output.split("\n").flatMap((raw) => {
+    const text = raw.trim();
+    const found = lintLine.exec(text) ?? checkLine.exec(text);
+
+    return found?.[1] === undefined || found[2] === undefined
+      ? []
+      : [{ file: found[1], what: found[2], text }];
+  });
+
+/** What to say about a check's refusal: its findings, or the end of its output when it has none. */
 export const findingOf = (output: string) => {
   const findings = findingsOf(output);
 
   return findings.length > 0
-    ? findings.join("; ")
+    ? findings.map((found) => found.text).join("; ")
     : output.replaceAll(/\s+/g, " ").trim().slice(-300);
 };
 
 /**
- * The finding that is about this page's own file, or undefined when the
- * refusal isn't the row's to answer for: no file named at all, or any finding
- * naming another file, which a vault-wide breakage would do to every row.
+ * The findings, when the refusal is about this page's own file (the
+ * repo-relative path the checks print, exactly): at least one, and none naming
+ * another file, which a vault-wide breakage would do to every row.
  */
-export const ownFinding = (output: string, path: string) => {
+export const ownFindings = (output: string, file: string) => {
   const findings = findingsOf(output);
 
-  const own = (line: string) => {
-    const file = lintLine.exec(line)?.[1] ?? "";
-
-    return file === `${path}.md` || file.endsWith(`/${path}.md`);
-  };
-
-  return findings.length > 0 && findings.every(own)
-    ? findings.join("; ")
+  return findings.length > 0 && findings.every((found) => found.file === file)
+    ? findings
     : undefined;
+};
+
+/**
+ * The findings the page didn't already have: each of `findings` that `before`
+ * (the page's findings without the row) doesn't account for, by what it says
+ * and not where, so a line moving down the page doesn't make it new.
+ */
+export const newFindings = (
+  findings: ReadonlyArray<Finding>,
+  before: ReadonlyArray<Finding>,
+) => {
+  const left = new Map<string, number>();
+
+  for (const found of before)
+    left.set(found.what, (left.get(found.what) ?? 0) + 1);
+
+  return findings.filter((found) => {
+    const count = left.get(found.what) ?? 0;
+
+    if (count === 0) return true;
+
+    left.set(found.what, count - 1);
+
+    return false;
+  });
 };
