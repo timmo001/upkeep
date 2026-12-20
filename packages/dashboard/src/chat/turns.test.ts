@@ -44,7 +44,8 @@ const build = (
   }>,
 ): ReadonlyArray<TranscriptMessage> =>
   all.map((each, index): TranscriptMessage => {
-    const role = each.role === "user" ? ("user" as const) : ("assistant" as const);
+    const role =
+      each.role === "user" ? ("user" as const) : ("assistant" as const);
 
     const base = {
       id: `m${index}`,

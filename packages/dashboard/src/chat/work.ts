@@ -204,18 +204,27 @@ const thoughtLabel = (thought: Thought, view: WorkView) => {
   return spent === undefined ? "Thought" : `Thought for ${duration(spent)}`;
 };
 
-const thoughtRow = (thought: Thought, view: WorkView) => {
-  const key = `thought:${thought.key}`;
+const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
+  const key =
+    alone === undefined ? `thought:${thought.key}` : `work:${alone.key}`;
+
   const label = thoughtLabel(thought, view);
+  const own = alone === undefined ? "step" : "work";
+  const work = alone === undefined ? nothing : alone.key;
 
   if (!hasDetail(thought))
-    return html`<div class="step static" data-thought=${thought.key}>
+    return html`<div
+      class="${own} static"
+      data-thought=${thought.key}
+      data-work=${work}
+    >
       ${glyph(phBrain, false)}<span class="heading">${label}</span>
     </div>`;
 
   return html`<gw-expansion
-    class="step thought"
+    class="${own} thought"
     data-thought=${thought.key}
+    data-work=${work}
     heading=${label}
     ?open=${view.open(key, view.display === "expanded")}
     .draw=${(target: HTMLElement) =>
@@ -281,6 +290,12 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
       }
     </div>`;
 
+  const [only] = group.items;
+
+  // A group that is one thought is that thought's own row, not a row around it
+  if (group.items.length === 1 && only?.kind === "thought")
+    return thoughtRow(only, view, group);
+
   return html`<gw-expansion
     class="work"
     data-work=${group.key}
@@ -335,9 +350,8 @@ export const workStyles = css`
   }
 
   .step::part(heading) {
-    flex: 1 1 0;
-    min-width: 0;
     overflow: hidden;
+    contain: inline-size;
     color: var(--gw-color-text-secondary, GrayText);
     font-weight: var(--gw-font-weight-regular, 400);
     text-overflow: ellipsis;
