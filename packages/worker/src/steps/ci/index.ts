@@ -1,12 +1,13 @@
 /**
  * The `ci` step: what a finished workflow run on the default branch means.
  * `check` reads the runs on the commit the event named and decides (`red.ts`):
- * nothing for another branch or a commit that isn't the head any more, a
- * transient failure while a run goes on or when it only ran out of GitHub's
- * rate limit, a green finding when a failure was open, and a red finding per
- * failed workflow with the tail of its log. `act` clears what went green, or
- * runs the repository's checks at the commit so the agent after it can tell a
- * real failure from one only CI sees, and records the open failure.
+ * nothing for another branch, a commit that isn't the head any more or a
+ * workflow rerun after the event, a transient failure while a run goes on or
+ * when it only ran out of GitHub's rate limit, a green finding when a failure
+ * was open, and a red finding per failed workflow with the tail of its log.
+ * `act` clears what went green, or runs the repository's checks at the commit
+ * so the agent after it can tell a real failure from one only CI sees, and
+ * records the open failure.
  */
 import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";

@@ -154,6 +154,30 @@ propTest(
 );
 
 propTest(
+  "the named workflow running again after its event says nothing, its rerun fires again",
+  property(
+    gen.constantFrom(...workflows),
+    gen.constantFrom(...greens, ...reds),
+    gen.bool(),
+    (workflow, conclusion, opened) => {
+      const open = opened ? new Map([[workflow, sha("9")]]) : new Map();
+
+      const decision = decide(
+        situation(
+          [
+            run(workflow, null, { attempt: 2 }),
+            run(workflow, conclusion, { attempt: 1 }),
+          ],
+          { workflow, open },
+        ),
+      );
+
+      expect(decision._tag).toBe("Nothing");
+    },
+  ),
+);
+
+propTest(
   "another branch's runs, and runs of a workflow the input didn't name, say nothing",
   property(gen.constantFrom(...reds), (conclusion) => {
     expect(
