@@ -26,6 +26,7 @@ import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
@@ -66,6 +67,18 @@ interface Row {
 }
 
 const day = 24 * 60 * 60 * 1000;
+
+/** A kind's tag colour: which sort of thing the row is, never how it's going. */
+const toneOf = (kind: string) => {
+  switch (kind) {
+    case "Run":
+      return "info";
+    case "Session":
+      return "accent";
+    default:
+      return "neutral";
+  }
+};
 
 /** What a row is called on the page. */
 const describe = (item: LiveItem) =>
@@ -371,6 +384,7 @@ export class LivePanel extends LitElement {
     const fresh = freshness(this.checks, item, now);
 
     return html`<li
+      class="item"
       data-row=${each.key}
       data-kind=${each.kind}
       data-coordinator=${item.coordinator}
@@ -381,16 +395,16 @@ export class LivePanel extends LitElement {
       data-fresh=${fresh?.state ?? ""}
     >
       <div class="line">
-        <gw-chip tone="neutral">${each.kind}</gw-chip>
+        <gw-chip size="xs" tone=${toneOf(each.kind)}>${each.kind}</gw-chip>
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
-          class="grow"
           data-explain
           @click=${() => this.explain(each.key)}
           >${each.label}</gw-button
         >
-        <span class="quiet"
+        <span class="quiet age"
           >${since(DateTime.toEpochMillis(item.since), now)}</span
         >
       </div>
@@ -414,8 +428,9 @@ export class LivePanel extends LitElement {
       case "shown":
         return html`<ul>
           ${[detail.explained.item, ...detail.explained.chain].map(
-            (item) =>
+            (item, index) =>
               html`<li data-link=${keyOf(item)}>
+                ${index === 0 ? nothing : html`<gw-divider></gw-divider>`}
                 <div class="line">
                   <strong>${describe(item).label}</strong>
                   <span class="quiet">${item.coordinator}</span>
@@ -446,13 +461,15 @@ export class LivePanel extends LitElement {
     if (detail === undefined) return nothing;
 
     return html`<section
+      class="item"
       data-row=${`detail:${detail.kind === "shown" ? keyOf(detail.explained.item) : detail.key}`}
       data-detail=${detail.kind}
     >
       <header>
         <h3>Why it's running</h3>
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
           @click=${() => this.closeDetail()}
           >Close</gw-button
@@ -508,7 +525,8 @@ export class LivePanel extends LitElement {
           : html`<div class="line quiet" data-work-filter=${work}>
               Showing ${work}
               <gw-button
-                appearance="plain"
+                appearance="outlined"
+                variant="neutral"
                 size="small"
                 @click=${() => {
                   this.workCleared = true;

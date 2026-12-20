@@ -108,13 +108,8 @@ export class LogPanel extends LitElement {
         left: 0;
         box-sizing: border-box;
         width: 100%;
-        padding: var(--gw-space-2, 0.5rem);
-        border-radius: var(--gw-radius-control, 0.5rem);
-        overflow-wrap: anywhere;
-      }
-
-      .entry[data-focused="true"] {
-        background: var(--gw-color-fill-info-quiet, transparent);
+        /* The gap under a card is inside the row, so the list measures it */
+        padding-block-end: var(--gw-space-2, 0.5rem);
       }
     `,
   ];
@@ -501,32 +496,37 @@ export class LogPanel extends LitElement {
       style="transform: translateY(${start}px)"
       ${ref(this.measure)}
     >
-      <div class="line">
-        <gw-chip tone=${tones[entry.level]}>${entry.kind}</gw-chip>
-        <span class="quiet grow">
-          ${since(DateTime.toEpochMillis(entry.at), now)} ago
-          ${entry.coordinator === undefined ? "" : `· ${entry.coordinator}`}
-        </span>
+      <div class="item" ?data-open=${focus}>
+        <div class="line">
+          <gw-chip size="xs" tone=${tones[entry.level]}>${entry.kind}</gw-chip>
+          <span class="quiet grow">
+            ${since(DateTime.toEpochMillis(entry.at), now)} ago
+            ${entry.coordinator === undefined ? "" : `· ${entry.coordinator}`}
+          </span>
+        </div>
+        ${
+          talk === undefined
+            ? nothing
+            : html`<div class="quiet" data-talk>
+                ${entry.coordinator ?? "?"} to ${talk.to}, ${talk.kind}
+              </div>`
+        }
+        <div data-text>${entry.text}</div>
+        ${
+          run !== undefined && (entry.level === "error" || ended(entry))
+            ? html`<div class="line">
+                <gw-button
+                  appearance="outlined"
+                  variant="neutral"
+                  size="small"
+                  data-action="raw"
+                  @click=${() => this.openRaw(run)}
+                  >Raw log</gw-button
+                >
+              </div>`
+            : nothing
+        }
       </div>
-      ${
-        talk === undefined
-          ? nothing
-          : html`<div class="quiet" data-talk>
-              ${entry.coordinator ?? "?"} to ${talk.to}, ${talk.kind}
-            </div>`
-      }
-      <div data-text>${entry.text}</div>
-      ${
-        run !== undefined && (entry.level === "error" || ended(entry))
-          ? html`<gw-button
-              appearance="plain"
-              size="small"
-              data-action="raw"
-              @click=${() => this.openRaw(run)}
-              >Raw log</gw-button
-            >`
-          : nothing
-      }
     </div>`;
   }
 
@@ -559,11 +559,12 @@ export class LogPanel extends LitElement {
 
     if (raw === undefined) return nothing;
 
-    return html`<section data-row="raw" data-raw=${raw.kind}>
+    return html`<section class="item" data-row="raw" data-raw=${raw.kind}>
       <header>
         <h3>Raw log</h3>
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
           @click=${() => (this.raw = undefined)}
           >Close</gw-button
@@ -626,7 +627,8 @@ export class LogPanel extends LitElement {
           : html`<div class="line quiet" data-filter>
               Showing ${filters.join(", ")}
               <gw-button
-                appearance="plain"
+                appearance="outlined"
+                variant="neutral"
                 size="small"
                 @click=${() => {
                   this.cleared = true;
@@ -680,7 +682,8 @@ export class LogPanel extends LitElement {
         ${
           this.next !== undefined && this.shown.length > 0
             ? html`<gw-button
-                appearance="plain"
+                appearance="outlined"
+                variant="neutral"
                 size="small"
                 data-action="older"
                 ?loading=${this.paging}

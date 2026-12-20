@@ -283,7 +283,8 @@ export class GitHubPanel extends LitElement {
       <header>
         <h2>GitHub</h2>
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
           data-action="refresh"
           ?loading=${this.refreshing}
@@ -331,6 +332,7 @@ export class GitHubPanel extends LitElement {
                   (item) => item.url,
                   (item) =>
                     html`<li
+                      class="item"
                       data-row=${item.url}
                       data-kind=${item.kind}
                       data-asks-you=${item.asksYou}
@@ -339,7 +341,10 @@ export class GitHubPanel extends LitElement {
                       data-linked=${linkOf(item.url) !== undefined}
                     >
                       <div class="line">
-                        <gw-chip tone=${item.asksYou ? "important" : "neutral"}>
+                        <gw-chip
+                          size="xs"
+                          tone=${item.asksYou ? "important" : "neutral"}
+                        >
                           ${item.asksYou ? "Asks you" : item.kind}
                         </gw-chip>
                         ${
@@ -354,7 +359,7 @@ export class GitHubPanel extends LitElement {
                                 ${item.title}
                               </a>`
                         }
-                        <span class="quiet"
+                        <span class="quiet age"
                           >${since(DateTime.toEpochMillis(item.updatedAt), now)}</span
                         >
                       </div>
@@ -364,13 +369,16 @@ export class GitHubPanel extends LitElement {
                       </div>
                       ${
                         item.asksYou
-                          ? html`<gw-button
-                              appearance="plain"
-                              size="small"
-                              data-action="decisions"
-                              @click=${() => this.toDecisions(item)}
-                              >Open in Decisions</gw-button
-                            >`
+                          ? html`<div class="line">
+                              <gw-button
+                                appearance="outlined"
+                                variant="neutral"
+                                size="small"
+                                data-action="decisions"
+                                @click=${() => this.toDecisions(item)}
+                                >Open in Decisions</gw-button
+                              >
+                            </div>`
                           : nothing
                       }
                     </li>`,
