@@ -11,6 +11,7 @@ import {
   HeldClosed,
   HeldNotFound,
   InvalidAnswer,
+  maxPatchBytes,
 } from "@upkeep/api/held/Schema";
 import type { NewHeld } from "@upkeep/api/held/Schema";
 import { Service } from "@upkeep/api/held/Service";
@@ -723,5 +724,63 @@ test("changes delivers every state change in order", async () => {
     "B:open",
     "B:answered",
     "C:open",
+  ]);
+});
+
+test("a review's change is kept apart from the item, read back with held.detail, and capped to the patch limit", async () => {
+  const bigFile = `diff --git a/big.txt b/big.txt\n@@ -0,0 +1 @@\n+${"x".repeat(maxPatchBytes)}\n`;
+
+  const patch = [
+    "From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001",
+    "Subject: [PATCH] Change",
+    "",
+    "---",
+    "diff --git a/a.txt b/a.txt",
+    "@@ -0,0 +1 @@",
+    "+small",
+    bigFile,
+  ].join("\n");
+
+  const seen = await run(() =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      const item = yield* service.hold({
+        kind: "review",
+        coordinator: coordinator("general"),
+        title: "Review a change",
+        summary: "A change",
+        choices: [{ id: "approve", label: "Approve & push" }],
+        about: {},
+        detail: {
+          repo: repoSlug("acme/thing"),
+          branch: "main",
+          base: "a".repeat(40),
+          commits: [{ sha: "b".repeat(40), subject: "Change" }],
+          patch,
+        },
+      });
+
+      const plain = yield* service.hold(decision("Plain"));
+
+      return {
+        item,
+        listed: yield* service.list({ states: ["open"] }),
+        detail: yield* service.detail({ held: item.id }),
+        plain: yield* service.detail({ held: plain.id }),
+        gone: yield* Effect.flip(service.detail({ held: heldId("nope") })),
+      };
+    }),
+  );
+
+  expect(JSON.stringify(seen.listed)).not.toContain("diff --git");
+  expect(seen.plain).toBeNull();
+  expect(seen.gone).toBeInstanceOf(HeldNotFound);
+  expect(seen.detail?.partial).toBe(true);
+  expect(seen.detail?.patch).toContain("+small");
+  expect(seen.detail?.patch).not.toContain("xxxx");
+  expect(seen.detail?.patch).toContain("# Upkeep kept none of this file");
+  expect(seen.detail?.commits).toEqual([
+    { sha: "b".repeat(40), subject: "Change" },
   ]);
 });
