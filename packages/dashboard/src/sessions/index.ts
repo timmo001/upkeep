@@ -173,6 +173,15 @@ export class Sessions extends LitElement {
       display: block;
       margin: 0 0 var(--gw-space-2, 0.5rem);
     }
+
+    /* The facts read in a column of their own width, not the width of the
+       longest line of what the agent is doing */
+    .peek {
+      width: min(24rem, 80vw);
+      max-height: 60dvh;
+      overflow: auto;
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
   `;
 
   declare private tree: Tree;
@@ -644,9 +653,11 @@ export class Sessions extends LitElement {
         data-peek
         ${ref(this.panel)}
       >
-        <gw-facts
-          .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now())}
-        ></gw-facts>
+        <div class="peek">
+          <gw-facts
+            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now())}
+          ></gw-facts>
+        </div>
         <gw-button
           slot="actions"
           size="small"
