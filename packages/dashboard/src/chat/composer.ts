@@ -1,0 +1,627 @@
+/**
+ * The composer, `<upkeep-composer>`: the card under the chat that he writes
+ * to a coordinator in. It grows with what's typed up to a cap and then
+ * scrolls; Enter sends, Shift+Enter writes a new line, and Ctrl or Cmd+Enter
+ * sends from anywhere in the text (on a touch screen Enter writes a line and
+ * only Ctrl or Cmd+Enter sends, as OpenCode's desktop app does). ArrowUp at
+ * the start of the box and ArrowDown at its end walk back and forward
+ * through what was sent, Escape clears the box and a second one leaves it.
+ * The draft and the history are kept per coordinator in the browser, so they
+ * outlast a reload and a switch of chat.
+ *
+ * It sends nothing itself: it tells the chat what he wrote
+ * (`composer-send`), which queues it in the outbox and shows it as a
+ * pending bubble, so the box is empty and focused again at once. A session
+ * that is at work shows on the card (the working lane, with its clock), and
+ * a coordinator with no session says what Send will do. The textarea is
+ * the app's own: Groundwork's `gw-input` is a labelled, bordered field that
+ * doesn't grow, so a composer card with one inside it would carry two
+ * borders (see `groundwork-gaps.md`).
+ */
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
+import { Option, Schema } from "effect";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { createRef, ref } from "lit/directives/ref.js";
+import { phArrowUp } from "../icons.ts";
+import { clock, keyboardInset, type Lane } from "./lane.ts";
+import {
+  idle,
+  newer,
+  older,
+  remember,
+  type Recall,
+  type Step,
+} from "./history.ts";
+
+const storage = getStorage();
+
+const draftKey = (scope: string) => `upkeep.chat.draft.${scope}`;
+
+const historyKey = (scope: string) => `upkeep.chat.history.${scope}`;
+
+const Text = Schema.String;
+
+const Texts = Schema.Array(Schema.String);
+
+/** The unsent text kept for a coordinator's chat. */
+export const readDraft = (scope: string) =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Text)(storage.get(draftKey(scope))),
+    () => "",
+  );
+
+/** Keeps the unsent text for a coordinator's chat; an empty one is forgotten. */
+export const writeDraft = (scope: string, text: string) =>
+  storage.set(draftKey(scope), text === "" ? undefined : text);
+
+const readHistory = (scope: string): ReadonlyArray<string> =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Texts)(storage.get(historyKey(scope))),
+    () => [],
+  );
+
+/** A touch screen, where Enter is for writing a new line and the button sends. */
+const touchFirst = () =>
+  window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+export interface ComposerSend {
+  readonly text: string;
+}
+
+export class Composer extends LitElement {
+  static override readonly properties = {
+    name: {},
+    scope: {},
+    starts: { type: Boolean },
+    blocked: {},
+    lane: { attribute: false },
+    since: { type: Number },
+    until: {},
+    announce: {},
+    text: { state: true },
+    focused: { state: true },
+  };
+
+  static override readonly styles = css`
+    :host {
+      display: block;
+      flex: none;
+      box-sizing: border-box;
+      padding-block: var(--gw-space-2, 0.5rem)
+        max(var(--gw-space-3, 0.75rem), env(safe-area-inset-bottom));
+      padding-inline: max(var(--gw-space-3, 0.75rem), env(safe-area-inset-left))
+        max(var(--gw-space-3, 0.75rem), env(safe-area-inset-right));
+      margin-block-end: var(--keyboard, 0px);
+    }
+
+    form {
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      max-inline-size: 60rem;
+      margin-inline: auto;
+      border: var(--gw-border-width, 1px) solid
+        var(--gw-color-border-normal, GrayText);
+      border-radius: var(--gw-radius-panel, 0.5rem);
+      background: var(--gw-color-surface-raised, Canvas);
+      box-shadow: var(--gw-shadow-s, none);
+      transition:
+        border-color var(--gw-motion-instant, 100ms)
+          var(--gw-motion-easing, ease),
+        box-shadow var(--gw-motion-instant, 100ms) var(--gw-motion-easing, ease);
+    }
+
+    form:focus-within {
+      border-color: var(--gw-color-focus, Highlight);
+      box-shadow: 0 0 0 var(--gw-border-width, 1px)
+        var(--gw-color-focus, Highlight);
+    }
+
+    form[data-blocked] {
+      background: var(--gw-color-fill-neutral-disabled, transparent);
+    }
+
+    .lane {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      margin: 0;
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
+      color: var(--gw-color-text-secondary, GrayText);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    .lane gw-spinner {
+      --gw-spinner-size: 1rem;
+      --gw-motion-delay: 0ms;
+    }
+
+    .lane .clock {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .lane[data-starts],
+    .lane[data-blocked] {
+      color: var(--gw-color-text-primary, CanvasText);
+    }
+
+    textarea {
+      display: block;
+      box-sizing: border-box;
+      inline-size: 100%;
+      min-block-size: var(--gw-space-12, 3rem);
+      max-block-size: min(14rem, 40dvh);
+      padding: var(--gw-space-3, 0.75rem) var(--gw-space-3, 0.75rem)
+        var(--gw-space-1, 0.25rem);
+      border: 0;
+      background: transparent;
+      color: var(--gw-color-text-primary, CanvasText);
+      font: inherit;
+      font-size: var(--gw-font-size-m, 1rem);
+      line-height: 1.5;
+      resize: none;
+      outline: none;
+      overflow-y: auto;
+      field-sizing: content;
+    }
+
+    textarea::placeholder {
+      color: var(--gw-color-text-secondary, GrayText);
+    }
+
+    textarea:disabled {
+      color: var(--gw-color-text-disabled, GrayText);
+    }
+
+    .bar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: var(--gw-space-2, 0.5rem);
+      padding: 0 var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem);
+    }
+
+    .hint {
+      margin-inline-end: auto;
+      padding-inline: var(--gw-space-1, 0.25rem);
+      color: var(--gw-color-text-secondary, GrayText);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      opacity: 0;
+      transition: opacity var(--gw-motion-fast, 150ms)
+        var(--gw-motion-easing, ease);
+    }
+
+    .hint[data-shown] {
+      opacity: 1;
+    }
+
+    kbd {
+      font: inherit;
+      font-weight: var(--gw-font-weight-strong, 600);
+    }
+
+    .sr {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      .hint {
+        display: none;
+      }
+    }
+
+    @media (max-height: 30rem) {
+      :host {
+        padding-block-start: var(--gw-space-1, 0.25rem);
+      }
+
+      /* Send sits beside the box, so a phone on its side keeps its height for the transcript */
+      form {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: end;
+      }
+
+      .lane {
+        grid-column: 1 / -1;
+        padding-block-start: var(--gw-space-1, 0.25rem);
+      }
+
+      textarea {
+        min-block-size: 2.25rem;
+        max-block-size: 6rem;
+        padding-block: var(--gw-space-2, 0.5rem);
+      }
+
+      .bar {
+        padding-block-end: var(--gw-space-1, 0.25rem);
+      }
+
+      .hint {
+        display: none;
+      }
+    }
+  `;
+
+  /** Who it writes to, for the placeholder and the label. */
+  declare name: string;
+  /** What the draft and history are kept under: the coordinator's id. */
+  declare scope: string;
+  /** There is no running session: Send starts one with the message. */
+  declare starts: boolean;
+  /** Why nothing can be sent, when that's so. */
+  declare blocked: string | undefined;
+  /** The session is busy: what it's doing, with a clock when it runs. */
+  declare lane: Lane | undefined;
+  /** When the session's busy stretch began, in epoch milliseconds. */
+  declare since: number | undefined;
+  /** Why it's waiting, when it is. */
+  declare until: string | undefined;
+  /** What the outbox says for assistive technology: sent, sending, failed. */
+  declare announce: string;
+  declare private text: string;
+  declare private focused: boolean;
+
+  private loaded: string | undefined;
+  private history: ReadonlyArray<string> = [];
+  private recall: Recall = idle;
+  private unsubscribe: (() => void) | undefined;
+  private ticking: number | undefined;
+  private laneShown = false;
+
+  private readonly box = createRef<HTMLTextAreaElement>();
+  private readonly laneRef = createRef<HTMLElement>();
+
+  constructor() {
+    super();
+    this.name = "";
+    this.scope = "";
+    this.starts = false;
+    this.blocked = undefined;
+    this.lane = undefined;
+    this.since = undefined;
+    this.until = undefined;
+    this.announce = "";
+    this.text = "";
+    this.focused = false;
+  }
+
+  /** Moves the keyboard to the box. */
+  override focus() {
+    // On its first render the box isn't there yet
+    if (this.box.value === undefined)
+      void this.updateComplete.then(() => this.box.value?.focus());
+    else this.box.value.focus();
+  }
+
+  private readonly onViewport = () => {
+    const visual = window.visualViewport;
+
+    if (visual === null) return;
+
+    const inset = keyboardInset(window.innerHeight, visual);
+
+    this.style.setProperty("--keyboard", `${inset}px`);
+  };
+
+  private readonly onHide = () => this.keep();
+
+  override connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("pagehide", this.onHide);
+    window.visualViewport?.addEventListener("resize", this.onViewport);
+    window.visualViewport?.addEventListener("scroll", this.onViewport);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("pagehide", this.onHide);
+    window.visualViewport?.removeEventListener("resize", this.onViewport);
+    window.visualViewport?.removeEventListener("scroll", this.onViewport);
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.loaded = undefined;
+    window.clearInterval(this.ticking);
+    this.ticking = undefined;
+  }
+
+  /** Keeps the box's text under the coordinator it was written for. */
+  private keep() {
+    if (this.loaded !== undefined) writeDraft(this.loaded, this.text);
+  }
+
+  /** Shows the coordinator's own draft and history, after setting the last one's aside. */
+  private load() {
+    this.unsubscribe?.();
+    this.keep();
+
+    this.loaded = this.scope;
+    this.text = readDraft(this.scope);
+    this.history = readHistory(this.scope);
+    this.recall = idle;
+
+    // Another part of the page writing the draft, such as a share landing in it
+    this.unsubscribe = storage.subscribe(draftKey(this.scope), () => {
+      const now = readDraft(this.scope);
+
+      if (now !== this.text) {
+        this.text = now;
+        this.recall = idle;
+      }
+    });
+  }
+
+  override willUpdate(changed: PropertyValues<this>) {
+    if (changed.has("scope") || this.loaded === undefined) this.load();
+  }
+
+  private readonly onInput = (event: Event) => {
+    if (!(event.target instanceof HTMLTextAreaElement)) return;
+
+    this.text = event.target.value;
+    this.recall = idle;
+    this.keep();
+  };
+
+  private put(step: Step) {
+    this.text = step.text;
+    this.recall = step.recall;
+    this.keep();
+
+    void this.updateComplete.then(() => {
+      const box = this.box.value;
+
+      if (box === undefined) return;
+
+      const at = step.caret === "start" ? 0 : box.value.length;
+
+      box.setSelectionRange(at, at);
+    });
+  }
+
+  private send() {
+    const text = this.text.trim();
+
+    if (this.blocked !== undefined || text === "") return;
+
+    this.history = remember(this.history, text);
+    storage.set(historyKey(this.scope), [...this.history]);
+
+    this.text = "";
+    this.recall = idle;
+    this.keep();
+
+    this.dispatchEvent(
+      new CustomEvent<ComposerSend>("composer-send", {
+        detail: { text },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+
+    // The pointer or the Send button had the focus; typing carries on from here
+    this.box.value?.focus();
+  }
+
+  private readonly onKey = (event: KeyboardEvent) => {
+    // Enter that picks an IME candidate is the IME's
+    if (event.isComposing || event.keyCode === 229) return;
+
+    const box = event.currentTarget;
+
+    if (!(box instanceof HTMLTextAreaElement)) return;
+
+    if (event.key === "Enter") {
+      const chord = event.ctrlKey || event.metaKey;
+
+      if (chord || (!event.shiftKey && !event.altKey && !touchFirst())) {
+        event.preventDefault();
+
+        // Holding the key down doesn't send the next message too
+        if (!event.repeat) this.send();
+      }
+
+      return;
+    }
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+
+      if (this.text === "") box.blur();
+      else {
+        this.text = "";
+        this.recall = idle;
+        this.keep();
+      }
+
+      return;
+    }
+
+    if (
+      (event.key !== "ArrowUp" && event.key !== "ArrowDown") ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      box.selectionStart !== box.selectionEnd
+    )
+      return;
+
+    // Once a message is recalled, the arrows keep walking from any caret on its first or last line
+    const walking = this.recall.index !== idle.index;
+
+    const atStart =
+      box.selectionStart === 0 ||
+      (walking && !box.value.slice(0, box.selectionStart).includes("\n"));
+
+    const atEnd =
+      box.selectionStart === box.value.length ||
+      (walking && !box.value.slice(box.selectionStart).includes("\n"));
+
+    const step =
+      event.key === "ArrowUp"
+        ? atStart
+          ? older(this.history, this.recall, this.text)
+          : undefined
+        : atEnd
+          ? newer(this.history, this.recall)
+          : undefined;
+
+    if (step === undefined) return;
+
+    event.preventDefault();
+    this.put(step);
+  };
+
+  private readonly onSubmit = (event: Event) => {
+    event.preventDefault();
+    this.send();
+  };
+
+  override updated() {
+    const box = this.box.value;
+
+    // Where `field-sizing` isn't known the box is sized to its text here
+    if (box !== undefined && !CSS.supports("field-sizing", "content")) {
+      box.style.blockSize = "auto";
+      box.style.blockSize = `${box.scrollHeight}px`;
+    }
+
+    const lane = this.laneRef.value;
+
+    if (lane !== undefined && !this.laneShown) {
+      fadeIn(lane, { duration: motionDuration(lane, "--gw-motion-fast", 150) });
+    }
+
+    this.laneShown = lane !== undefined;
+
+    const running = this.lane?.clock === true && this.since !== undefined;
+
+    if (running && this.ticking === undefined)
+      this.ticking = window.setInterval(() => this.requestUpdate(), 1000);
+
+    if (!running && this.ticking !== undefined) {
+      window.clearInterval(this.ticking);
+      this.ticking = undefined;
+    }
+  }
+
+  private laneView() {
+    if (this.blocked !== undefined)
+      return html`<p class="lane" data-blocked ${ref(this.laneRef)}>
+        ${this.blocked}
+      </p>`;
+
+    if (this.starts)
+      return html`<p
+        class="lane"
+        data-starts
+        data-no-session
+        ${ref(this.laneRef)}
+      >
+        ${this.name} isn't running right now. Send starts a new session with
+        your message.
+      </p>`;
+
+    const lane = this.lane;
+
+    if (lane === undefined) return nothing;
+
+    return html`<p class="lane" data-lane role="status" ${ref(this.laneRef)}>
+      <gw-spinner label=${lane.label}></gw-spinner>
+      <span>${lane.label}</span>
+      ${
+        lane.clock && this.since !== undefined
+          ? html`<span class="clock" data-clock
+              >${clock(Date.now() - this.since)}</span
+            >`
+          : nothing
+      }
+      ${
+        this.until === undefined || this.until === ""
+          ? nothing
+          : html`<span>${this.until}</span>`
+      }
+    </p>`;
+  }
+
+  override render() {
+    const empty = this.text.trim() === "";
+    const touch = touchFirst();
+    const who = this.name === "" ? "the coordinator" : this.name;
+
+    const shortcut = touch
+      ? "Ctrl+Enter sends"
+      : "Enter sends, Shift+Enter adds a new line";
+
+    const title = this.starts
+      ? `Start ${who} with this message`
+      : `Send to ${who}`;
+
+    return html`<form
+      class="composer"
+      ?data-blocked=${this.blocked !== undefined}
+      @submit=${this.onSubmit}
+    >
+      ${this.laneView()}
+      <textarea
+        data-composer
+        rows="1"
+        enterkeyhint=${touch ? "enter" : "send"}
+        aria-label=${`Message ${who}`}
+        aria-describedby="how"
+        placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
+        ?disabled=${this.blocked !== undefined}
+        .value=${this.text}
+        @input=${this.onInput}
+        @keydown=${this.onKey}
+        @focus=${() => (this.focused = true)}
+        @blur=${() => (this.focused = false)}
+        ${ref(this.box)}
+      ></textarea>
+      <div class="bar">
+        <span
+          class="hint"
+          ?data-shown=${this.focused && !empty}
+          aria-hidden="true"
+        >
+          <kbd>Enter</kbd> to send · <kbd>Shift+Enter</kbd> for a new line
+        </span>
+        <gw-button
+          type="submit"
+          data-send
+          size="small"
+          icon=${phArrowUp}
+          labels="hide"
+          label=${title}
+          title=${`${title} (${touch ? "Ctrl+Enter" : "Enter"})`}
+          ?disabled=${empty || this.blocked !== undefined}
+          >${this.starts ? "Start" : "Send"}</gw-button
+        >
+      </div>
+      <span class="sr" id="how"
+        >${shortcut}. Up and Down arrows at the start and end of the box recall
+        earlier messages. Escape clears the box.</span
+      >
+      <span class="sr" role="status" aria-live="polite" data-announce
+        >${this.announce}</span
+      >
+    </form>`;
+  }
+}
+
+customElements.define("upkeep-composer", Composer);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-composer": Composer;
+  }
+}

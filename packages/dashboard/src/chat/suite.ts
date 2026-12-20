@@ -37,6 +37,8 @@ export type ChatAction =
   | { kind: "coordinator"; id: string }
   | { kind: "worker"; id: string }
   | { kind: "type"; text: string }
+  | { kind: "newline" }
+  | { kind: "escape" }
   | { kind: "send" }
   | { kind: "say"; text: string; to: string | null }
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
@@ -85,6 +87,8 @@ const ChatView = Schema.Struct({
   divider: Schema.NullOr(Schema.String),
   noSession: Schema.Boolean,
   note: Schema.NullOr(Schema.String),
+  /** The pending bubbles' statuses, oldest first: queued, sending, sent or failed. */
+  pending: Schema.Array(Schema.String),
   draft: Schema.NullOr(Schema.String),
   /** What the last `type` put in the selected coordinator's composer, or null when it was never typed or has been sent since. */
   typed: Schema.NullOr(Schema.String),
@@ -123,6 +127,8 @@ const extraKinds: ReadonlyArray<string> = [
   "coordinator",
   "worker",
   "type",
+  "newline",
+  "escape",
   "send",
   "say",
   "scroll",
@@ -214,6 +220,28 @@ const doChat = async (page: Page, action: ChatAction) => {
     }, action.text);
   }
 
+  if (action.kind === "newline" || action.kind === "escape") {
+    const box = page.locator("upkeep-chat textarea[data-composer]");
+    const before = await box.inputValue();
+
+    await box.press(action.kind === "newline" ? "Shift+Enter" : "Escape");
+
+    // Shift+Enter adds a line and sends nothing; Escape clears what's written
+    return page.evaluate(
+      ([expected]) => {
+        const chat = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat");
+
+        const coordinator = chat?.getAttribute("data-coordinator");
+
+        if (chat != null && coordinator != null)
+          chat.setAttribute(`data-tear-typed-${coordinator}`, expected ?? "");
+      },
+      [action.kind === "newline" ? `${before}\n` : ""],
+    );
+  }
+
   if (action.kind === "send" || action.kind === "say") {
     if (action.kind === "say" && action.to === null)
       await page
@@ -225,7 +253,10 @@ const doChat = async (page: Page, action: ChatAction) => {
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-chat");
 
-      const form = chat?.shadowRoot?.querySelector("form.composer");
+      const form = chat?.shadowRoot
+        ?.querySelector("upkeep-composer")
+        ?.shadowRoot?.querySelector("form.composer");
+
       const coordinator = chat?.getAttribute("data-coordinator");
 
       // Whether the text stays depends on whether it went, which only the server knows
@@ -331,7 +362,8 @@ const extra = (page: Page) =>
       Number(element.getAttribute("data-tear-edits") ?? "0");
 
     const scroller = chatRoot?.querySelector("[data-scroller]");
-    const composer = chatRoot?.querySelector("textarea[data-composer]");
+    const composerRoot = chatRoot?.querySelector("upkeep-composer")?.shadowRoot;
+    const composer = composerRoot?.querySelector("textarea[data-composer]");
     const session = chat?.getAttribute("data-session") ?? "";
     const coordinator = chat?.getAttribute("data-coordinator") ?? "";
     const left = chat?.getAttribute(`data-tear-left-${session}`) ?? null;
@@ -413,15 +445,18 @@ const extra = (page: Page) =>
           chatRoot?.querySelector("[data-divider]"),
           "data-divider",
         ),
-        noSession: chatRoot?.querySelector("[data-no-session]") != null,
+        noSession: composerRoot?.querySelector("[data-no-session]") != null,
         note:
           chatRoot?.querySelector("[data-note]") == null
             ? null
             : text(chatRoot.querySelector("[data-note]")),
+        pending: [...(chatRoot?.querySelectorAll("article.pending") ?? [])].map(
+          (entry) => attr(entry, "data-status") ?? "",
+        ),
         draft: composer instanceof HTMLTextAreaElement ? composer.value : null,
         typed: typed === "?" ? null : typed,
         sent: typed === "?",
-        focused: composer != null && chatRoot?.activeElement === composer,
+        focused: composer != null && composerRoot?.activeElement === composer,
         last: document.documentElement.dataset["tearLast"] ?? "",
         scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,
         scrollHeight:
@@ -460,6 +495,29 @@ const chatPage = browser<void, PageAction | ChatAction, Full>({
     if (isChatAction(action)) return doChat(page, action);
 
     await noting(page, action.kind);
+
+    // Escape in a focused box clears what's written there
+    if (action.kind === "close")
+      await page.evaluate(() => {
+        const chat = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat");
+
+        const root =
+          chat?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+        const box = root?.querySelector("textarea[data-composer]");
+        const coordinator = chat?.getAttribute("data-coordinator");
+
+        if (
+          chat != null &&
+          coordinator != null &&
+          box instanceof HTMLTextAreaElement &&
+          root?.activeElement === box &&
+          box.value !== ""
+        )
+          chat.setAttribute(`data-tear-typed-${coordinator}`, "");
+      });
 
     return options.act?.(page, action, ctx, app);
   },

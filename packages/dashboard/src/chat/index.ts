@@ -14,23 +14,33 @@
  * card here, since there is one Decisions section. Every open permission is
  * pinned above the transcript, with its answers, whenever the Needs-you column
  * isn't showing (collapsed, or a sheet on a phone).
+ *
+ * What he writes goes through the outbox: the composer hands each message
+ * over, it shows as a pending bubble at the end of the transcript, goes out
+ * one at a time in order, and stays until the transcript shows it, or, when it
+ * didn't go, until he retries it or takes it back into the box.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "./about.ts";
+import "./composer.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
+import { getStorage } from "@timmo001/groundwork-ui";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
 import { VirtualizerController } from "@tanstack/lit-virtual";
 import type {
   Coordinator,
   CoordinatorChange,
+  CoordinatorNotFound,
+  CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { HeldId, type CoordinatorId, type SessionId } from "@upkeep/api/ids";
 import { unauthorized } from "@upkeep/api/remote";
 import type {
+  LinkFailed,
   NoRunner,
   Session,
   SessionEnded,
@@ -64,7 +74,28 @@ import {
 import type { Remote } from "../shell/remote.ts";
 import { reconnecting } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
+import { phArrowClockwise, phPencilSimple } from "../icons.ts";
+import {
+  type Composer,
+  type ComposerSend,
+  readDraft,
+  writeDraft,
+} from "./composer.ts";
+import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
+import {
+  decode,
+  encode,
+  enqueue,
+  type Entry,
+  mark,
+  next as nextEntry,
+  pending as pendingOf,
+  remove,
+  retried,
+  sentGrace,
+  settle,
+} from "./outbox.ts";
 import { enrich } from "./rich.ts";
 import {
   applyMessage,
@@ -85,6 +116,8 @@ interface View {
   readonly transcript: Transcript;
   /** The session that took over from an ended one, when there is one. */
   readonly successor: SessionId | undefined;
+  /** When the session's busy stretch began, while it's at work. */
+  readonly busy: number | undefined;
 }
 
 /** A session left behind, with where he had scrolled to, so switching back returns there. */
@@ -96,20 +129,13 @@ interface Kept {
 
 type Item =
   | { readonly key: string; readonly divider: SessionId }
-  | { readonly key: string; readonly message: TranscriptMessage };
+  | { readonly key: string; readonly message: TranscriptMessage }
+  | { readonly key: string; readonly pending: Entry };
 
 interface Rendered {
   readonly print: string;
   readonly html: string;
   readonly renders: number;
-}
-
-interface Draft {
-  readonly text: string;
-  /** Made once for the message being written, so a retry sends it once. */
-  readonly key: string | undefined;
-  /** Why the last send of this coordinator's message didn't go, until he writes again. */
-  readonly note: string | undefined;
 }
 
 type Connection =
@@ -121,6 +147,7 @@ const none: View = {
   work: undefined,
   transcript: empty,
   successor: undefined,
+  busy: undefined,
 };
 
 const loading: View = { ...none, status: "loading" };
@@ -161,32 +188,49 @@ const roleName = (role: TranscriptMessage["role"]) =>
     Match.exhaustive,
   );
 
-type SendError = SessionNotFound | SessionEnded | NoRunner;
+type SendError =
+  | SessionNotFound
+  | SessionEnded
+  | NoRunner
+  | CoordinatorNotFound
+  | CoordinatorRetired
+  | LinkFailed;
 
-/** What the composer says when the message didn't go; a dropped link is a defect, so it has no error. */
+const outboxKey = "upkeep.chat.outbox";
+
+const storage = getStorage();
+
+/** Why a message didn't go; a dropped link is a defect, so it has no error. */
 const refusal = (name: string, error: SendError | undefined) =>
   Option.match(Option.fromNullishOr(error), {
-    onNone: () => `${name}'s machine isn't reachable. Your message is kept.`,
+    onNone: () => "Couldn't reach the server.",
     onSome: (known) =>
       Match.value(known).pipe(
         Match.tags({
-          NoRunner: () =>
-            `${name}'s machine isn't reachable. Your message is kept.`,
-          SessionEnded: () =>
-            `${name}'s session has ended. Your message is kept.`,
-          SessionNotFound: () =>
-            `${name}'s session isn't there. Your message is kept.`,
+          NoRunner: () => `${name}'s machine isn't reachable.`,
+          SessionEnded: () => `${name}'s session has ended.`,
+          SessionNotFound: () => `${name}'s session isn't there.`,
+          CoordinatorNotFound: () => `${name} isn't there any more.`,
+          CoordinatorRetired: () => `${name} has been retired.`,
+          LinkFailed: (failed) =>
+            `${name}'s session couldn't be started: ${failed.message}`,
         }),
         Match.exhaustive,
       ),
   });
 
+/** The texts of the user messages a transcript holds, trimmed, to tell when a sent one has landed. */
+const usersOf = (transcript: Transcript) =>
+  transcript.messages.flatMap((message) =>
+    message.role === "user" ? [message.text.trim()] : [],
+  );
+
 export class Chat extends LitElement {
   static override readonly properties = {
     coordinators: { state: true },
     view: { state: true },
-    drafts: { state: true },
-    sending: { state: true },
+    outbox: { state: true },
+    announce: { state: true },
     connection: { state: true },
   };
 
@@ -288,18 +332,21 @@ export class Chat extends LitElement {
       color: var(--gw-color-text-secondary, GrayText);
     }
 
-    .message {
+    .message,
+    .pending {
       max-width: 60rem;
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-radius: var(--gw-radius-panel, 0.5rem);
       background: var(--gw-color-surface-lower, rgb(128 128 128 / 0.08));
     }
 
-    .message[data-role="user"] {
+    .message[data-role="user"],
+    .pending {
       background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.15));
     }
 
-    .message > header {
+    .message > header,
+    .pending > header {
       display: flex;
       gap: var(--gw-space-2, 0.5rem);
       align-items: baseline;
@@ -369,53 +416,46 @@ export class Chat extends LitElement {
       border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
     }
 
-    form.composer {
-      flex: none;
+    .pending {
+      border: 1px dashed var(--gw-color-border-quiet, GrayText);
+    }
+
+    .pending[data-status="failed"] {
+      border-color: var(--gw-color-border-danger, GrayText);
+    }
+
+    .pending .status {
+      margin-inline-start: auto;
+      color: var(--gw-color-text-secondary, GrayText);
+      font-weight: normal;
+    }
+
+    .pending .text {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .pending .failure {
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-end;
+      align-items: center;
       gap: var(--gw-space-2, 0.5rem);
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
-
-    textarea {
-      flex: 1 1 14rem;
-      box-sizing: border-box;
-      min-height: var(--gw-target-min, 2.75rem);
-      max-height: 40dvh;
-      padding: var(--gw-space-2, 0.5rem);
-      border: 1px solid var(--gw-color-border-normal, GrayText);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: var(--gw-color-surface-lower, Field);
-      color: inherit;
-      font: inherit;
-      field-sizing: content;
-      resize: none;
-    }
-
-    textarea:focus-visible {
-      outline: 2px solid var(--gw-color-focus, Highlight);
-    }
-
-    .note {
-      flex-basis: 100%;
-      margin: 0;
-      color: var(--gw-color-warning, GrayText);
+      margin-block-start: var(--gw-space-2, 0.5rem);
+      color: var(--gw-color-danger, GrayText);
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
-    .no-session {
-      flex: 1;
+    .pending .failure p {
+      flex: 1 1 auto;
       margin: 0;
-      color: var(--gw-color-text-secondary, GrayText);
     }
   `;
 
   declare private coordinators: ReadonlyMap<CoordinatorId, Coordinator>;
   declare private view: View;
-  declare private drafts: ReadonlyMap<CoordinatorId, Draft>;
-  declare private sending: boolean;
+  declare private outbox: ReadonlyArray<Entry>;
+  declare private announce: string;
   declare private connection: Connection;
 
   private remote: Remote | undefined;
@@ -426,15 +466,23 @@ export class Chat extends LitElement {
   private readonly kept = new Map<SessionId, Kept>();
   private readonly rendered = new Map<string, Rendered>();
   private items: ReadonlyArray<Item> = [];
-  private itemsOf: { messages: unknown; replaces: unknown } | undefined;
+  private itemsOf:
+    | {
+        messages: unknown;
+        replaces: unknown;
+        pending: unknown;
+        scope: unknown;
+      }
+    | undefined;
   private pinned = true;
   private top = 0;
   private restore:
     { readonly top: number; readonly pinned: boolean } | undefined;
   private loadingOlder = false;
+  private announced = 0;
 
   private readonly scroller = createRef<HTMLElement>();
-  private readonly composer = createRef<HTMLTextAreaElement>();
+  private readonly composer = createRef<Composer>();
 
   private readonly selectedConsumer = new ContextConsumer(this, {
     context: selectedContext,
@@ -461,8 +509,8 @@ export class Chat extends LitElement {
     super();
     this.coordinators = new Map();
     this.view = none;
-    this.drafts = new Map();
-    this.sending = false;
+    this.outbox = decode(storage.get(outboxKey));
+    this.announce = "";
     this.connection = "unpaired";
 
     new ContextConsumer(this, {
@@ -515,9 +563,9 @@ export class Chat extends LitElement {
 
     if (coordinator === undefined) return;
 
-    const known = this.drafts.get(coordinator)?.text ?? "";
+    const known = readDraft(coordinator);
 
-    this.setDraft(coordinator, known === "" ? text : `${known}\n\n${text}`);
+    writeDraft(coordinator, known === "" ? text : `${known}\n\n${text}`);
   }
 
   private stop() {
@@ -694,12 +742,39 @@ export class Chat extends LitElement {
         readonly next?: string | undefined;
       },
     ) =>
+      this.revise(id, (view) => {
+        const sent = page.messages.find((each) => each.role === "user");
+
+        return {
+          ...view,
+          session,
+          work,
+          transcript: mergeLatest(view.transcript, page),
+          status: session.state === "ended" ? "ended" : "live",
+          busy: busySince(
+            view.session === undefined
+              ? undefined
+              : { state: view.session.state, since: view.busy },
+            session.state,
+            Date.now(),
+            sent === undefined ? undefined : DateTime.toEpochMillis(sent.at),
+          ),
+        };
+      });
+
+    const changed = (session: Session) =>
       this.revise(id, (view) => ({
         ...view,
         session,
-        work,
-        transcript: mergeLatest(view.transcript, page),
-        status: session.state === "ended" ? "ended" : "live",
+        status: session.state === "ended" ? "ended" : view.status,
+        busy: busySince(
+          view.session === undefined
+            ? undefined
+            : { state: view.session.state, since: view.busy },
+          session.state,
+          Date.now(),
+          undefined,
+        ),
       }));
 
     const successor = (found: SessionId | undefined) =>
@@ -732,6 +807,14 @@ export class Chat extends LitElement {
               ),
               Effect.forkScoped({ startImmediately: true }),
             );
+
+      // The session's own state, as it changes, for the composer's working lane
+      if (session.state !== "ended")
+        yield* sessions.changes().pipe(
+          Stream.filter((each) => each.id === id),
+          Stream.runForEach((each) => Effect.sync(() => changed(each))),
+          Effect.forkScoped({ startImmediately: true }),
+        );
 
       const work =
         session.owner.work === undefined
@@ -834,108 +917,153 @@ export class Chat extends LitElement {
     );
   }
 
-  private setDraft(coordinator: CoordinatorId, text: string) {
-    const known = this.drafts.get(coordinator);
+  private setOutbox(entries: ReadonlyArray<Entry>) {
+    this.outbox = entries;
 
-    this.drafts = new Map(this.drafts).set(coordinator, {
-      text,
-      key: known?.text === text ? known.key : undefined,
-      note: undefined,
-    });
+    const kept = encode(entries);
+
+    storage.set(outboxKey, kept.length === 0 ? undefined : [...kept]);
   }
 
-  private setNote(coordinator: CoordinatorId, note: string | undefined) {
-    const known = this.drafts.get(coordinator);
-
-    this.drafts = new Map(this.drafts).set(coordinator, {
-      text: known?.text ?? "",
-      key: known?.key,
-      note,
-    });
+  private say(text: string) {
+    // A repeat of the same text, or one on a loud page, still reads as an announcement
+    this.announced += 1;
+    this.announce = this.announced % 2 === 0 ? `${text}\u00a0` : text;
   }
 
-  private readonly onInput = (event: Event) => {
-    const coordinator = this.selectedConsumer.value?.coordinator;
+  /** What he wrote lands in the outbox as a pending bubble, and goes out behind anything already waiting. */
+  private readonly onSend = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
 
-    if (
-      coordinator === undefined ||
-      !(event.target instanceof HTMLTextAreaElement)
-    )
-      return;
-
-    this.setDraft(coordinator, event.target.value);
-  };
-
-  private readonly onKey = (event: KeyboardEvent) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      this.send();
-    }
-  };
-
-  private readonly onSubmit = (event: Event) => {
-    event.preventDefault();
-    this.send();
-  };
-
-  private send() {
-    const { remote } = this;
     const coordinator = this.coordinator;
 
-    if (remote === undefined || coordinator === undefined || this.sending)
+    if (coordinator === undefined) return;
+
+    const detail: ComposerSend = event.detail;
+    const mine = this.view.session?.id === coordinator.session;
+
+    this.pinned = true;
+    this.setOutbox(
+      enqueue(this.outbox, {
+        key: `say_${crypto.randomUUID()}`,
+        scope: coordinator.id,
+        text: detail.text,
+        at: Date.now(),
+        users: mine ? usersOf(this.view.transcript) : [],
+      }),
+    );
+    this.say(`Sending to ${coordinator.name}`);
+    this.pump(coordinator.id);
+  };
+
+  /** Sends the oldest message waiting for a coordinator, then the next once it has gone. */
+  private pump(scope: string) {
+    const { remote } = this;
+    const entry = nextEntry(this.outbox, scope);
+
+    const coordinator = this.coordinators
+      .values()
+      .find((each) => each.id === scope);
+
+    if (entry === undefined) return;
+
+    if (remote === undefined || coordinator === undefined) {
+      this.setOutbox(
+        mark(this.outbox, entry.key, "failed", "Not connected to the server."),
+      );
+
       return;
+    }
 
+    this.setOutbox(mark(this.outbox, entry.key, "sending"));
+
+    const { key, text } = entry;
     const session = coordinator.session;
-    const draft = this.drafts.get(coordinator.id);
-    const text = draft?.text.trim() ?? "";
 
-    if (session === undefined || text === "") return;
+    const start = (id: CoordinatorId) =>
+      Effect.gen(function* () {
+        const coordinators = yield* Coordinators.Service;
 
-    const key = draft?.key ?? `say_${crypto.randomUUID()}`;
+        yield* coordinators.freshSession({
+          coordinator: id,
+          handover: text,
+          reason: "by-hand",
+        });
+      });
 
-    this.drafts = new Map(this.drafts).set(coordinator.id, {
-      text: draft?.text ?? "",
-      key,
-      note: undefined,
-    });
-    this.sending = true;
-
+    // With no session to say it to, or one that is over, the message starts one
     const sent = Effect.gen(function* () {
+      if (session === undefined)
+        return yield* start(coordinator.id).pipe(Effect.as("started" as const));
+
       const sessions = yield* SessionsService.Service;
 
-      yield* sessions.say({ key, session, text });
+      return yield* sessions.say({ key, session, text }).pipe(
+        Effect.as("said" as const),
+        Effect.catchTags({
+          SessionEnded: () =>
+            start(coordinator.id).pipe(Effect.as("started" as const)),
+          SessionNotFound: () =>
+            start(coordinator.id).pipe(Effect.as("started" as const)),
+        }),
+      );
     }).pipe(
       Effect.matchCause({
-        onSuccess: () => {
-          // What he typed since stays
-          const now = this.drafts.get(coordinator.id);
+        onSuccess: (how) => {
+          // A started session shows the message as its first; nothing to wait for
+          this.setOutbox(
+            how === "started"
+              ? remove(this.outbox, key)
+              : mark(this.outbox, key, "sent"),
+          );
+          this.say(`Sent to ${coordinator.name}`);
 
-          if (now?.key === key) {
-            this.drafts = new Map(this.drafts).set(coordinator.id, {
-              text: "",
-              key: undefined,
-              note: undefined,
-            });
-          } else this.setNote(coordinator.id, undefined);
+          window.setTimeout(() => this.requestUpdate(), sentGrace + 100);
         },
         onFailure: (cause) => {
-          this.setNote(
-            coordinator.id,
-            refusal(
-              coordinator.name,
-              Option.getOrUndefined(Cause.findErrorOption(cause)),
+          this.setOutbox(
+            mark(
+              this.outbox,
+              key,
+              "failed",
+              refusal(
+                coordinator.name,
+                Option.getOrUndefined(Cause.findErrorOption(cause)),
+              ),
             ),
           );
+          this.say(`The message to ${coordinator.name} did not send`);
         },
       }),
-      Effect.ensuring(
-        Effect.sync(() => {
-          this.sending = false;
-        }),
-      ),
+      Effect.ensuring(Effect.sync(() => this.pump(scope))),
     );
 
     void remote.runFork(sent);
+  }
+
+  private retry(key: string) {
+    const entry = this.outbox.find((each) => each.key === key);
+
+    if (entry === undefined) return;
+
+    this.setOutbox(retried(this.outbox, key));
+    this.pump(entry.scope);
+  }
+
+  /** Takes a message back into the box, ahead of whatever is written there now. */
+  private edit(key: string) {
+    const entry = this.outbox.find((each) => each.key === key);
+
+    if (entry === undefined) return;
+
+    const known = readDraft(entry.scope);
+
+    writeDraft(
+      entry.scope,
+      known === "" ? entry.text : `${entry.text}\n\n${known}`,
+    );
+    this.setOutbox(remove(this.outbox, key));
+    void this.updateComplete.then(() => this.composer.value?.focus());
   }
 
   private focused = false;
@@ -953,15 +1081,48 @@ export class Chat extends LitElement {
     if (scroller.scrollTop < 240) this.loadOlder();
   };
 
+  /** The coordinator whose own chat is open, which is the one pending messages show in. */
+  private get bubbles(): CoordinatorId | undefined {
+    const selected = this.selectedConsumer.value;
+
+    return selected?.session === undefined ? selected?.coordinator : undefined;
+  }
+
   override willUpdate() {
     const { transcript, session } = this.view;
     const replaces = session?.replaces;
+    const scope = this.bubbles;
+
+    // Messages the transcript now shows no longer need a bubble of their own
+    if (this.outbox.some((each) => each.status === "sent")) {
+      const own =
+        scope !== undefined &&
+        session?.id === this.coordinators.get(scope)?.session
+          ? scope
+          : undefined;
+
+      const settled = settle(
+        this.outbox,
+        own ?? "",
+        own === undefined ? [] : usersOf(transcript),
+        Date.now(),
+      );
+
+      if (settled.length !== this.outbox.length) this.setOutbox(settled);
+    }
 
     if (
       this.itemsOf?.messages !== transcript.messages ||
-      this.itemsOf.replaces !== replaces
+      this.itemsOf.replaces !== replaces ||
+      this.itemsOf.pending !== this.outbox ||
+      this.itemsOf.scope !== scope
     ) {
-      this.itemsOf = { messages: transcript.messages, replaces };
+      this.itemsOf = {
+        messages: transcript.messages,
+        replaces,
+        pending: this.outbox,
+        scope,
+      };
 
       const items: ReadonlyArray<Item> = [
         ...(replaces === undefined
@@ -971,6 +1132,9 @@ export class Chat extends LitElement {
           key: message.id,
           message,
         })),
+        ...(scope === undefined ? [] : pendingOf(this.outbox, scope)).map(
+          (entry) => ({ key: `pending:${entry.key}`, pending: entry }),
+        ),
       ];
 
       this.items = items;
@@ -1083,8 +1247,59 @@ export class Chat extends LitElement {
     </article>`;
   }
 
+  /** A message he sent that the transcript doesn't show yet, with where it is on its way. */
+  private pendingBubble(entry: Entry) {
+    const status = Match.value(entry.status).pipe(
+      Match.when("queued", () => "Waiting to send"),
+      Match.when("sending", () => "Sending"),
+      Match.when("sent", () => "Sent"),
+      Match.when("failed", () => "Not sent"),
+      Match.exhaustive,
+    );
+
+    return html`<article
+      class="pending"
+      data-id=${entry.key}
+      data-status=${entry.status}
+      data-pending
+    >
+      <header>
+        <span>You</span>
+        <span class="status" data-status-text>${status}</span>
+      </header>
+      <p class="text">${entry.text}</p>
+      ${
+        entry.status === "failed"
+          ? html`<div class="failure">
+              <p data-note role="alert">${entry.error ?? "It didn't send."}</p>
+              <gw-button
+                size="small"
+                appearance="filled"
+                variant="neutral"
+                icon=${phArrowClockwise}
+                data-retry
+                @click=${() => this.retry(entry.key)}
+                >Retry</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phPencilSimple}
+                data-edit
+                @click=${() => this.edit(entry.key)}
+                >Edit</gw-button
+              >
+            </div>`
+          : nothing
+      }
+    </article>`;
+  }
+
   private row(item: Item) {
     if ("message" in item) return this.message(item.message);
+
+    if ("pending" in item) return this.pendingBubble(item.pending);
 
     const selected = this.selectedConsumer.value;
 
@@ -1192,7 +1407,7 @@ export class Chat extends LitElement {
 
   private list() {
     const virtualizer = this.virtualizer.getVirtualizer();
-    const { status, transcript } = this.view;
+    const { status } = this.view;
 
     return html`<div
       class="scroll"
@@ -1201,7 +1416,7 @@ export class Chat extends LitElement {
       @scroll=${this.onScroll}
     >
       ${
-        transcript.messages.length === 0 && status !== "loading"
+        this.items.length === 0 && status !== "loading"
           ? html`<p class="empty">
               ${status === "none" ? "Nothing to show yet." : "No messages yet."}
             </p>`
@@ -1236,40 +1451,34 @@ export class Chat extends LitElement {
   private form(coordinator: Coordinator | undefined) {
     if (coordinator === undefined) return nothing;
 
-    if (coordinator.session === undefined)
-      return html`<form class="composer">
-        <p class="no-session" data-no-session>
-          ${coordinator.name} has no running session.
-        </p>
-      </form>`;
+    const { session, status, busy } = this.view;
 
-    const draft = this.drafts.get(coordinator.id);
-    const text = draft?.text ?? "";
-    const note = draft?.note;
+    // The lane and the clock are the coordinator's own session, not a worker's shown beside it
+    const own = session?.id === coordinator.session && status === "live";
 
-    return html`<form class="composer" @submit=${this.onSubmit}>
-      <textarea
-        data-composer
-        rows="1"
-        aria-label=${`Message ${coordinator.name}`}
-        placeholder=${`Message ${coordinator.name}`}
-        .value=${text}
-        @input=${this.onInput}
-        @keydown=${this.onKey}
-        ${ref(this.composer)}
-      ></textarea>
-      <gw-button
-        type="submit"
-        data-send
-        ?disabled=${this.sending || text.trim() === ""}
-        >Send</gw-button
-      >
-      ${
-        note === undefined
-          ? nothing
-          : html`<p class="note" role="status" data-note>${note}</p>`
+    const lane =
+      own && session !== undefined ? laneOf(session.state) : undefined;
+
+    const starts =
+      coordinator.session === undefined ||
+      (session?.id === coordinator.session && status === "ended");
+
+    return html`<upkeep-composer
+      .name=${coordinator.name}
+      .scope=${coordinator.id}
+      ?starts=${starts}
+      .blocked=${
+        coordinator.state === "retired"
+          ? `${coordinator.name} has been retired, so it can't be written to.`
+          : undefined
       }
-    </form>`;
+      .lane=${lane}
+      .since=${busy}
+      .until=${lane === undefined ? undefined : session?.until}
+      .announce=${this.announce}
+      @composer-send=${this.onSend}
+      ${ref(this.composer)}
+    ></upkeep-composer>`;
   }
 
   override render() {

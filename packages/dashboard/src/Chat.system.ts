@@ -298,17 +298,19 @@ export default areaTest<Server>({
       choice<Action<ChatAction, Server>>({
         page: { kind: "scroll", to: "top" },
       }),
-      ...(chat.draft === null
-        ? []
-        : [
-            choice<Action<ChatAction, Server>>({
-              page: { kind: "type", text: typing },
-            }),
-          ]),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "type", text: typing },
+      }),
       ...(quiet && chat.draft !== null && chat.draft !== ""
+        ? [
+            choice<Action<ChatAction, Server>>({ page: { kind: "newline" } }),
+            choice<Action<ChatAction, Server>>({ page: { kind: "escape" } }),
+          ]
+        : []),
+      ...(quiet && !chat.noSession && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
         : []),
-      ...(quiet && chat.draft !== null
+      ...(quiet && !chat.noSession && chat.draft !== null
         ? [
             choice<Action<ChatAction, Server>>({
               page: {
@@ -412,10 +414,8 @@ export default areaTest<Server>({
       );
     }
 
-    // The composer is always the coordinator's: there when it has a session, with a notice when it doesn't
-    expect(chat.draft !== null, "composer-when-it-has-a-session").toEqual(
-      owned?.session !== null,
-    );
+    // The composer is always the coordinator's: always there, saying what Send does when it has no session
+    expect(chat.draft !== null, "the-composer-is-always-there").toEqual(true);
     expect(chat.noSession, "no-session-notice-when-it-has-none").toEqual(
       owned?.session === null,
     );
@@ -423,14 +423,22 @@ export default areaTest<Server>({
     if (chat.typed !== null && chat.draft !== null)
       expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
 
-    if ((chat.last === "send" || chat.last === "say") && chat.draft !== null) {
+    if (chat.last === "send" || chat.last === "say") {
+      // What he sent leaves the box at once, wherever it ends up
+      expect(chat.draft, "a-sent-message-leaves-the-composer").toEqual("");
+
       if (known.includes(owned?.session ?? "")) {
-        expect(chat.draft, "a-sent-message-leaves-the-composer").toEqual("");
         expect(chat.note, "a-sent-message-has-no-note").toEqual(null);
+        expect(
+          chat.pending.includes("failed"),
+          "a-sent-message-is-not-shown-as-failed",
+        ).toEqual(false);
       } else {
-        expect(chat.draft === "", "a-message-that-didnt-go-is-kept").toEqual(
-          false,
-        );
+        // Nothing is lost: a message that didn't go stays as a failed bubble with a retry
+        expect(
+          chat.pending.includes("failed"),
+          "a-message-that-didnt-go-stays-as-a-bubble",
+        ).toEqual(true);
         expect(chat.note !== null, "a-message-that-didnt-go-says-so").toEqual(
           true,
         );
@@ -444,12 +452,7 @@ export default areaTest<Server>({
     ).toEqual(true);
 
     // Nothing else has the focus before the first press, so the composer does
-    if (
-      snap.inputs === 0 &&
-      snap.sheet === null &&
-      chat.last === "" &&
-      chat.draft !== null
-    )
+    if (snap.inputs === 0 && snap.sheet === null && chat.last === "")
       expect(
         chat.focused,
         "the-composer-is-focused-when-the-page-opens",
