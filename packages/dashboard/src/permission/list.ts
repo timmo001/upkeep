@@ -1,31 +1,37 @@
 /**
- * The open permission prompts, `<upkeep-permissions>`: one `<upkeep-permission>`
- * for each, from the page's held feed (`heldContext`), answered with
- * `held.answer`. The Needs-you column draws it at its top, and the chat draws
- * it pinned over the transcript while that column is collapsed or a sheet, so
- * a prompt is in front of him at every width and either answers the same held
- * item the same way; the first answer stands wherever it came from.
+ * The open permission prompts, `<upkeep-permissions>`: one
+ * `<upkeep-held-card>` for each, from the page's held feed (`heldContext`),
+ * answered with `held.answer` through `HeldAnswers`, the same way Decisions
+ * and the rail answer it. The Needs-you column draws it at its top, and the
+ * chat draws it pinned over the transcript while that column is collapsed or
+ * a sheet, so a prompt is in front of him at every width and either answers
+ * the same held item the same way; the first answer stands wherever it came
+ * from. An answered prompt fades, and what sits under it slides up.
  */
 import { ContextConsumer } from "@lit/context";
-import type { Held } from "@upkeep/api/held/Schema";
-import * as HeldService from "@upkeep/api/held/Service";
+import type { InboxPayload } from "@upkeep/api/held/Schema";
 import type { HeldId } from "@upkeep/api/ids";
-import { Effect, Match } from "effect";
+import { DateTime, type Effect } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { askerOf, needsOf } from "../needs/groups.ts";
-import { Sheet } from "../search/sheet.ts";
+import { type AnswerHost, HeldAnswers } from "../decisions/answers.ts";
+import { type CardAnswer } from "../decisions/card.ts";
+import "../decisions/card.ts";
+import { leave } from "../decisions/leave.ts";
+import { Roster } from "../decisions/roster.ts";
+import { ageText, Entry } from "../decisions/view.ts";
+import { needsOf } from "../needs/groups.ts";
+import { Sheet, type Services } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
-import "./index.ts";
-import type { PermissionAnswer } from "./index.ts";
 
-export class Permissions extends Sheet {
+/** What sits beside the prompts in the column slides with them: the shadow root they're in. */
+const outerOf = (root: Node) => (root instanceof ShadowRoot ? root : undefined);
+
+export class Permissions extends Sheet implements AnswerHost {
   static override readonly properties = {
     pinned: { type: Boolean, reflect: true },
     needing: { state: true },
-    busy: { state: true },
-    errors: { state: true },
   };
 
   static override readonly styles = css`
@@ -40,6 +46,13 @@ export class Permissions extends Sheet {
       margin: 0;
       padding: 0;
       list-style: none;
+    }
+
+    li {
+      border: var(--gw-border-width, 1px) solid
+        var(--gw-color-border-warning, var(--gw-color-border-normal));
+      border-radius: var(--gw-radius-panel, 1rem);
+      background: var(--gw-color-surface-raised);
     }
 
     /* Pinned over the chat: its own band under the title, scrolling inside
@@ -64,15 +77,14 @@ export class Permissions extends Sheet {
 
   declare pinned: boolean;
   declare private needing: OpenHeld;
-  declare private busy: ReadonlySet<HeldId>;
-  declare private errors: ReadonlyMap<HeldId, string>;
+
+  private readonly answers = new HeldAnswers(this);
+  private readonly roster = new Roster(this);
 
   constructor() {
     super();
     this.pinned = false;
     this.needing = { items: [], connection: "unpaired" };
-    this.busy = new Set();
-    this.errors = new Map();
 
     new ContextConsumer(this, {
       context: heldContext,
@@ -83,73 +95,68 @@ export class Permissions extends Sheet {
     });
   }
 
-  protected override opened(_remote: Remote) {}
+  protected override opened(remote: Remote) {
+    this.roster.start(remote);
+  }
 
-  private answer(item: Held, answer: PermissionAnswer) {
+  run(effect: Effect.Effect<unknown, unknown, Services>) {
     const remote = this.remote.value;
 
-    if (remote === undefined || this.busy.has(item.id)) return;
+    if (remote !== undefined) this.calls.run(remote, effect);
+  }
 
-    this.busy = new Set(this.busy).add(item.id);
-    this.errors = new Map([...this.errors].filter(([id]) => id !== item.id));
+  async depart(id: HeldId, remove: () => void | Promise<void>) {
+    const row = this.renderRoot.querySelector(`li[data-held="${id}"]`);
 
-    const settled = () => {
-      const rest = new Set(this.busy);
-
-      rest.delete(item.id);
-      this.busy = rest;
-    };
-
-    const fail = (message: string) => {
-      this.errors = new Map(this.errors).set(item.id, message);
-    };
-
-    this.calls.run(
-      remote,
-      Effect.flatMap(HeldService.Service, (held) =>
-        held.answer({ held: item.id, from: "dashboard", ...answer }),
-      ).pipe(
-        Effect.match({
-          onSuccess: () => undefined,
-          onFailure: (error) =>
-            Match.value(error).pipe(
-              Match.tagsExhaustive({
-                // The feed takes the item off once it hears the answer that stood
-                AlreadyAnswered: () => fail("Already answered somewhere else."),
-                HeldClosed: () => fail("No longer open."),
-                HeldNotFound: () => fail("The server no longer has this."),
-                InvalidAnswer: (invalid) => fail(invalid.message),
-              }),
-            ),
-        }),
-        Effect.catchCause(() =>
-          Effect.sync(() => fail("The server didn't answer. Try again.")),
-        ),
-        Effect.ensuring(Effect.sync(settled)),
-      ),
+    // What sits under the prompts in the column slides up with it; over the chat, the transcript stays put
+    await leave(
+      row,
+      this.renderRoot.querySelector("ul"),
+      async () => {
+        await remove();
+        await this.updateComplete;
+      },
+      this.pinned ? undefined : outerOf(this.getRootNode()),
     );
   }
 
   override render() {
-    const { permissions } = needsOf(this.needing.items);
+    const { permissions } = needsOf(this.answers.shown(this.needing.items));
 
     if (permissions.length === 0) return nothing;
+
+    const now = Date.now();
 
     return html`<ul data-permissions aria-label="Permissions">
       ${repeat(
         permissions,
         (item) => item.id,
-        (item) =>
-          html`<li data-held=${item.id} data-kind="permission">
-            <upkeep-permission
-              .item=${item}
-              .agent=${askerOf(item)}
-              .busy=${this.busy.has(item.id)}
-              .error=${this.errors.get(item.id)}
-              @answer=${(event: CustomEvent<PermissionAnswer>) =>
-                this.answer(item, event.detail)}
-            ></upkeep-permission>
-          </li>`,
+        (item) => {
+          const entry = Entry.Held({ id: item.id, item });
+
+          return html`<li
+            data-key=${item.id}
+            data-held=${item.id}
+            data-kind="permission"
+          >
+            <upkeep-held-card
+              .entry=${entry}
+              .name=${this.roster.nameOf(item.coordinator)}
+              .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
+              .expanded=${true}
+              .fixed=${true}
+              .busy=${this.answers.busy.has(item.id)}
+              .sending=${this.answers.sending.get(item.id)}
+              .sent=${this.answers.sent.get(item.id)}
+              @answer=${(event: CustomEvent<CardAnswer>) =>
+                this.answers.answer(item, event.detail)}
+              @preview=${() => this.answers.preview(item)}
+              @send=${(event: CustomEvent<InboxPayload>) =>
+                this.answers.send(item, event.detail)}
+              @cancel-send=${() => this.answers.cancelSending(item.id)}
+            ></upkeep-held-card>
+          </li>`;
+        },
       )}
     </ul>`;
   }

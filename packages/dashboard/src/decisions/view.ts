@@ -12,7 +12,15 @@ import type {
   HeldKind,
   PermissionScope,
 } from "@upkeep/api/held/Schema";
-import type { CoordinatorId } from "@upkeep/api/ids";
+import type { Message } from "@upkeep/api/coordinators/Schema";
+import type {
+  CoordinatorId,
+  RunId,
+  SessionId,
+  WikiPath,
+  WorkId,
+} from "@upkeep/api/ids";
+import { Data, DateTime } from "effect";
 
 export const kindLabel: Readonly<Record<HeldKind, string>> = {
   decision: "Decision",
@@ -116,4 +124,384 @@ export const applyHeld = (
     return present ? list.filter((item) => item.id !== held.id) : list;
 
   return heldOrder([...list.filter((item) => item.id !== held.id), held]);
+};
+
+/** What the list is made of: the kinds he thinks in, not the server's. */
+export type Category =
+  | "permission"
+  | "failure"
+  | "skill"
+  | "review"
+  | "wiki"
+  | "asks"
+  | "session"
+  | "handover";
+
+/** The categories in the order the list groups them, with the heading of each group and its short name for the filter. */
+export const categories: ReadonlyArray<{
+  readonly id: Category;
+  readonly heading: string;
+  readonly short: string;
+}> = [
+  { id: "permission", heading: "Permissions", short: "Permissions" },
+  { id: "failure", heading: "Failures", short: "Failures" },
+  { id: "skill", heading: "Skill changes", short: "Skills" },
+  { id: "review", heading: "Reviews and decisions", short: "Reviews" },
+  { id: "wiki", heading: "Wiki changes", short: "Wiki" },
+  { id: "asks", heading: "GitHub asks you", short: "GitHub" },
+  { id: "session", heading: "Unowned sessions", short: "Sessions" },
+  { id: "handover", heading: "Handovers", short: "Handovers" },
+];
+
+/** A skill change names its skill in `about.subject` (`skills:<title>`), or in the title the older steps gave it. */
+const isSkillChange = (item: Held) =>
+  item.about.subject?.startsWith("skills:") === true ||
+  /^skill change/i.test(item.title);
+
+export const categoryOf = (item: Held): Exclude<Category, "handover"> => {
+  if (isSkillChange(item)) return "skill";
+
+  switch (item.kind) {
+    case "permission":
+      return "permission";
+    case "failure":
+      return "failure";
+    case "wiki-change":
+      return "wiki";
+    case "asks-you":
+      return "asks";
+    case "unowned-session":
+      return "session";
+    case "decision":
+    case "review":
+    case "output":
+    case "landing":
+      return "review";
+  }
+};
+
+/** One thing in the list: an open held item, or a handover a coordinator hasn't read. */
+export type Entry = Data.TaggedEnum<{
+  Held: { readonly id: string; readonly item: Held };
+  Handover: { readonly id: string; readonly message: Message };
+}>;
+
+export const Entry = Data.taggedEnum<Entry>();
+
+/** Every open item, in the server's order, then the unread handovers, newest first. */
+export const entriesOf = (
+  items: ReadonlyArray<Held>,
+  handovers: ReadonlyArray<Message>,
+): ReadonlyArray<Entry> => [
+  ...items.flatMap((item) =>
+    item.state === "open" ? [Entry.Held({ id: item.id, item })] : [],
+  ),
+  ...handovers.map((message) => Entry.Handover({ id: message.id, message })),
+];
+
+/** The held item an entry is, if it is one. */
+export const heldOf = (entry: Entry): Held | undefined =>
+  Entry.$match(entry, {
+    Held: ({ item }) => item,
+    Handover: () => undefined,
+  });
+
+/** Who an entry is for. */
+export const coordinatorOf = (entry: Entry): CoordinatorId =>
+  Entry.$match(entry, {
+    Held: ({ item }) => item.coordinator,
+    Handover: ({ message }) => message.to,
+  });
+
+/** When it came, in epoch milliseconds. */
+export const createdOf = (entry: Entry) =>
+  DateTime.toEpochMillis(
+    Entry.$match(entry, {
+      Held: ({ item }) => item.createdAt,
+      Handover: ({ message }) => message.at,
+    }),
+  );
+
+export const categoryOfEntry = (entry: Entry): Category =>
+  Entry.$match(entry, {
+    Held: ({ item }) => categoryOf(item),
+    Handover: (): Category => "handover",
+  });
+
+/** The first line of a text, trimmed. */
+export const firstLine = (text: string) => text.split("\n")[0]?.trim() ?? "";
+
+/** What an entry is called: a held item's title, a handover's first line. */
+export const titleOfEntry = (entry: Entry) =>
+  Entry.$match(entry, {
+    Held: ({ item }) => item.title,
+    Handover: ({ message }) => firstLine(message.body) || "Handover",
+  });
+
+/** What an entry says: a held item's summary, a handover's body after its first line. */
+export const textOfEntry = (entry: Entry) =>
+  Entry.$match(entry, {
+    Held: ({ item }) => item.summary,
+    Handover: ({ message }) =>
+      message.body.split("\n").slice(1).join("\n").trim(),
+  });
+
+/**
+ * The line under a title: when another entry has the same title, the first
+ * line of what it says (so four "Skill change needs you" rows tell
+ * themselves apart by the skill the server wrote in their summary), else who
+ * it is for.
+ */
+export const detailOf = (
+  entry: Entry,
+  all: ReadonlyArray<Entry>,
+  nameOf: (id: CoordinatorId) => string,
+  ageNow: string,
+) => {
+  const title = titleOfEntry(entry);
+
+  const shared = all.some(
+    (other) => other.id !== entry.id && titleOfEntry(other) === title,
+  );
+
+  const who = nameOf(coordinatorOf(entry));
+  const said = firstLine(textOfEntry(entry));
+
+  return shared && said !== "" ? `${who} · ${said}` : `${who} · ${ageNow}`;
+};
+
+/** What a card's chip calls it: what it is, not the server's kind it was held as (a skill change isn't a Failure). */
+export const chipOf = (entry: Entry) =>
+  Entry.$match(entry, {
+    Handover: () => "Handover",
+    Held: ({ item }) =>
+      categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind],
+  });
+
+/** An item that asks a question gets a field to answer in; any other with no choices gets its real actions, not a box. */
+export const asksQuestion = (item: Held) =>
+  item.choices.length === 0 &&
+  (item.kind === "asks-you" ||
+    item.kind === "decision" ||
+    item.recommendation !== undefined);
+
+const slugs = /[\w.-]+\/[\w.-]+/g;
+
+/**
+ * A title with a long list of repositories in it, shortened to say how many:
+ * "A fix for Dependencies on a/b, c/d, e/f and g/h needs you" reads "A fix
+ * for Dependencies on 4 repos needs you". The whole title stays on the card
+ * behind Show more.
+ */
+export const shortTitle = (title: string) => {
+  const found = [...title.matchAll(slugs)];
+  const first = found[0];
+  const last = found.at(-1);
+
+  if (found.length < 4 || first === undefined || last === undefined)
+    return title;
+
+  return `${title.slice(0, first.index)}${found.length} repos${title.slice(last.index + last[0].length)}`;
+};
+
+/** Somewhere an item's own data points: where Open goes. */
+export type Place =
+  | { readonly kind: "run"; readonly run: RunId }
+  | { readonly kind: "work"; readonly work: WorkId }
+  | { readonly kind: "session"; readonly session: SessionId }
+  | { readonly kind: "wiki"; readonly path: WikiPath }
+  | { readonly kind: "github"; readonly href: string };
+
+export interface Link {
+  readonly label: string;
+  readonly place: Place;
+}
+
+/** What an item is about, as the Open buttons it offers, in the order they'd most likely be wanted. */
+export const linksOf = (about: Held["about"]): ReadonlyArray<Link> => {
+  const repo = about.repo;
+
+  return [
+    ...(about.run === undefined
+      ? []
+      : [
+          {
+            label: "Open run",
+            place: { kind: "run", run: about.run },
+          } as const,
+        ]),
+    ...(about.work === undefined
+      ? []
+      : [
+          {
+            label: "Open work",
+            place: { kind: "work", work: about.work },
+          } as const,
+        ]),
+    ...(repo !== undefined && about.number !== undefined
+      ? [
+          {
+            label: `Open #${about.number}`,
+            place: {
+              kind: "github",
+              href: `https://github.com/${repo}/issues/${about.number}`,
+            },
+          } as const,
+        ]
+      : repo === undefined
+        ? []
+        : [
+            {
+              label: "Open repo",
+              place: { kind: "github", href: `https://github.com/${repo}` },
+            } as const,
+          ]),
+    ...(about.wiki === undefined
+      ? []
+      : [
+          {
+            label: "Open page",
+            place: { kind: "wiki", path: about.wiki },
+          } as const,
+        ]),
+    ...(about.session === undefined
+      ? []
+      : [
+          {
+            label: "Open session",
+            place: { kind: "session", session: about.session },
+          } as const,
+        ]),
+  ];
+};
+
+export interface EntryFilter {
+  /** His own pick of the split; unset follows the default. */
+  readonly split: Split | undefined;
+  readonly coordinator: CoordinatorId | undefined;
+  readonly category: Category | undefined;
+  readonly query: string;
+}
+
+export const everything: EntryFilter = {
+  split: undefined,
+  coordinator: undefined,
+  category: undefined,
+  query: "",
+};
+
+const mentions = (
+  entry: Entry,
+  query: string,
+  nameOf: (id: CoordinatorId) => string,
+) => {
+  const needle = query.trim().toLowerCase();
+
+  if (needle === "") return true;
+
+  const text = [
+    titleOfEntry(entry),
+    Entry.$match(entry, {
+      Held: ({ item }) => item.summary,
+      Handover: ({ message }) => message.body,
+    }),
+    nameOf(coordinatorOf(entry)),
+  ];
+
+  return text.some((part) => part.toLowerCase().includes(needle));
+};
+
+const inSplit = (entry: Entry, split: Split) =>
+  split === "all" || (heldOf(entry)?.area ?? split) === split;
+
+const forCoordinator = (entry: Entry, coordinator: CoordinatorId | undefined) =>
+  coordinator === undefined || coordinatorOf(entry) === coordinator;
+
+/**
+ * The entries the filter lets through, in order. `category` is left out when
+ * counting, so each category's count says what choosing it would show.
+ */
+export const shownEntries = (
+  entries: ReadonlyArray<Entry>,
+  filter: EntryFilter,
+  workTime: WorkTime,
+  nameOf: (id: CoordinatorId) => string,
+  options: { readonly ignoreCategory?: boolean } = {},
+): ReadonlyArray<Entry> => {
+  const split = splitOf(filter, workTime);
+
+  return entries.filter(
+    (entry) =>
+      inSplit(entry, split) &&
+      forCoordinator(entry, filter.coordinator) &&
+      mentions(entry, filter.query, nameOf) &&
+      (options.ignoreCategory === true ||
+        filter.category === undefined ||
+        categoryOfEntry(entry) === filter.category),
+  );
+};
+
+export interface Group {
+  readonly category: Category;
+  readonly heading: string;
+  readonly entries: ReadonlyArray<Entry>;
+}
+
+/** The entries in a group for each category that has one, in the categories' order, each in the order it came in. */
+export const groupsOf = (entries: ReadonlyArray<Entry>): ReadonlyArray<Group> =>
+  categories.flatMap(({ id, heading }) => {
+    const found = entries.filter((entry) => categoryOfEntry(entry) === id);
+
+    return found.length === 0
+      ? []
+      : [{ category: id, heading, entries: found }];
+  });
+
+/** How many entries each category would show. */
+export const countsOf = (
+  entries: ReadonlyArray<Entry>,
+): ReadonlyMap<Category, number> =>
+  entries.reduce(
+    (counts, entry) =>
+      counts.set(
+        categoryOfEntry(entry),
+        (counts.get(categoryOfEntry(entry)) ?? 0) + 1,
+      ),
+    new Map<Category, number>(),
+  );
+
+/**
+ * The filter to open the list on for an entry he asked for: his own when it
+ * already shows it, else everything, so the entry is there however the list
+ * was last set. It never keeps a search, a category or a coordinator that
+ * would hide it.
+ */
+export const revealing = (
+  filter: EntryFilter,
+  entries: ReadonlyArray<Entry>,
+  wanted: string,
+  workTime: WorkTime,
+  nameOf: (id: CoordinatorId) => string,
+): EntryFilter =>
+  shownEntries(entries, filter, workTime, nameOf).some(
+    (entry) => entry.id === wanted,
+  )
+    ? filter
+    : { ...everything, split: "all" };
+
+/** The choice a first Enter arms: the recommended one, when it's a single press (not Allow for…, which needs a scope). */
+export const recommendedChoice = (item: Held) =>
+  item.choices.find(
+    (choice) => choice.id === item.recommendation && choice.id !== "allow-for",
+  );
+
+/** The entry after or before `from` in the order shown, staying on the ends. */
+export const neighbour = (
+  shown: ReadonlyArray<string>,
+  from: string | undefined,
+  by: 1 | -1,
+) => {
+  const at = from === undefined ? -1 : shown.indexOf(from);
+
+  return shown[Math.min(Math.max(at + by, 0), shown.length - 1)];
 };

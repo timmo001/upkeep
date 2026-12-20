@@ -1,16 +1,19 @@
 /**
  * The Decisions sheet's browser suite, over a store seeded with an item of
- * every kind, a superseded one and a withdrawn one, and an unowned session.
- * Its actions answer from the page, switch the personal, work and All split,
- * open an "Allow for" scope, press Send to Inbox, and (on the server) answer
- * from the session side, hold, withdraw and mark an item sent. It checks the
- * list against the server's own held order, that a permission offers its
- * three allows with Deny set apart and its three scopes, that the Needs-you
- * column holds exactly the open permissions with the same answers on them
- * (pressed from there too), that an answer made
- * anywhere shows the answer that stands, that assigning an unowned session
- * moves it, and that a change to the stream moves one row and refetches
- * nothing.
+ * every kind, a superseded one and a withdrawn one, items with no choices (a
+ * skill change, a branch drift) and an unowned session. Its actions answer
+ * from the page, switch the personal, work and All split, open an "Allow
+ * for" scope, dismiss, press Send to Inbox in the overflow menu, and (on the
+ * server) answer from the session side, hold, withdraw and mark an item sent.
+ * It checks the list, grouped by kind, against the server's own held order,
+ * that a permission offers its three allows with Deny set apart and its
+ * three scopes, that a chip says what an item is, that only an item that
+ * asks gets a text box and one with no choices can always be answered, that
+ * no answered list is added to the sheet (a toast says it over the page), that
+ * the Needs-you column holds exactly the open permissions with the same
+ * answers on them (pressed from there too) and an All button, that assigning
+ * an unowned session moves it, and that a change to the stream moves one row
+ * and refetches nothing.
  *
  * Under tear-browser 0.4.0 an open stream stops reaching the page after a
  * real press, and only the harness's own `open` and `close` make one, so the
@@ -31,7 +34,7 @@ import {
 } from "@upkeep/api/ids";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
-import { visible } from "./decisions/view.ts";
+import { entriesOf, groupsOf, visible } from "./decisions/view.ts";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { serverView } from "./system-harness.ts";
 
@@ -47,7 +50,7 @@ const item = (
   extra: Partial<
     Pick<
       NewHeld,
-      "choices" | "recommendation" | "urgent" | "area" | "supersedes"
+      "choices" | "recommendation" | "urgent" | "area" | "supersedes" | "about"
     >
   > = {},
 ): NewHeld =>
@@ -116,6 +119,14 @@ const seed = Effect.gen(function* () {
       choices: choices("land", "hold"),
     }),
   );
+
+  // Imported and step-held items that carry no choices: Open and Dismiss, not a text box
+  yield* held.hold(
+    item("skill", "failure", "Skill change needs you", {
+      about: { subject: "skills:plannotator" },
+    }),
+  );
+  yield* held.hold(item("drift", "failure", "Branch drift needs you"));
 
   const old = yield* held.hold(
     item("old", "decision", "Old question", { choices: choices("a", "b") }),
@@ -223,35 +234,35 @@ const Split = Schema.Literals(["personal", "work", "all"]);
 const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
   split: Schema.NullOr(Schema.String),
+  kind: Schema.NullOr(Schema.String),
   count: Schema.NullOr(Schema.Number),
   items: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       title: Schema.String,
+      chip: Schema.String,
       kind: Schema.String,
       answers: Schema.Array(Schema.String),
       scopes: Schema.Array(Schema.String),
       denyApart: Schema.Boolean,
       textField: Schema.Boolean,
+      dismiss: Schema.Boolean,
       sendIdle: Schema.Boolean,
       sendPanel: Schema.Boolean,
       sendFailed: Schema.NullOr(Schema.String),
       thread: Schema.NullOr(Schema.String),
     }),
   ),
-  outcomes: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      from: Schema.String,
-      choice: Schema.String,
-      standing: Schema.Boolean,
-    }),
-  ),
+  /** The Answered list answers used to add to a card: gone, a toast says it instead. */
+  outcomeRows: Schema.Number,
+  /** The page's toasters; the toast is the page's one, kept on the body. */
+  toasters: Schema.Number,
   /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
   needs: Schema.Struct({
     present: Schema.Boolean,
     count: Schema.NullOr(Schema.Number),
     countIsBadge: Schema.Boolean,
+    all: Schema.Boolean,
     permissions: Schema.Array(
       Schema.Struct({
         id: Schema.String,
@@ -286,6 +297,7 @@ type DriveAct =
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
   | { readonly kind: "text"; readonly held: string }
+  | { readonly kind: "dismiss"; readonly held: string }
   | {
       readonly kind: "send";
       readonly held: string;
@@ -299,10 +311,21 @@ const scopes = ["all-repos", "globally", "these-repos"];
 const splits: ReadonlyArray<typeof Split.Type> = ["personal", "work", "all"];
 
 const sendButtons = {
-  preview: "[data-send-preview]",
   confirm: "[data-send-confirm]",
   cancel: "[data-send-cancel]",
 };
+
+/** What each server kind is called on its chip. */
+const chips = new Map([
+  ["decision", "Decision"],
+  ["permission", "Permission"],
+  ["review", "Review"],
+  ["failure", "Failure"],
+  ["output", "Output"],
+  ["wiki-change", "Wiki change"],
+  ["asks-you", "Asks you"],
+  ["landing", "Landing"],
+]);
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "decisions",
@@ -314,23 +337,53 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   view: ViewSchema,
   look: (page) =>
     page.evaluate(() => {
-      const root = document
-        .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
-
-      const needs = document
-        .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-needs")?.shadowRoot;
-
       const app = document.querySelector("upkeep-app");
 
-      const rows = (list: Element | null | undefined) =>
-        [
+      const root =
+        app?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
+
+      const needs = app?.shadowRoot?.querySelector("upkeep-needs")?.shadowRoot;
+
+      const text = (element: Element | null | undefined) =>
+        element?.textContent?.trim() ?? null;
+
+      const valueOf = (bar: Element | null | undefined) =>
+        [...(bar?.shadowRoot?.querySelectorAll("input") ?? [])].find(
+          (input) => input.checked,
+        )?.value ?? null;
+
+      const menuValues = (menu: Element | null | undefined) =>
+        menu !== null && menu !== undefined && "items" in menu
+          ? Array.isArray(menu.items)
+            ? menu.items.map((each: { value?: unknown }) => String(each.value))
+            : []
+          : [];
+
+      const sentLabel = (menu: Element | null | undefined) =>
+        menu !== null &&
+        menu !== undefined &&
+        "items" in menu &&
+        Array.isArray(menu.items)
+          ? (menu.items.find(
+              (each: { value?: unknown }) => each.value === "sent",
+            )?.label ?? null)
+          : null;
+
+      const isBusy = (li: Element) => {
+        const card = li.querySelector("upkeep-held-card");
+
+        return card !== null && "busy" in card && card.busy === true;
+      };
+
+      const rows = (list: Element | null | undefined) => {
+        const open = [
           ...(list?.shadowRoot?.querySelectorAll(
             "[data-permissions] > li[data-held]",
           ) ?? []),
-        ].map((li) => {
-          const card = li.querySelector("upkeep-permission")?.shadowRoot;
+        ].filter((li) => !isBusy(li));
+
+        return open.map((li) => {
+          const card = li.querySelector("upkeep-held-card")?.shadowRoot;
 
           return {
             id: li.getAttribute("data-held") ?? "",
@@ -340,10 +393,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             scopeMenu:
               card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
               null,
-            command:
-              card?.querySelector("[data-command]")?.textContent?.trim() ?? "",
+            command: text(card?.querySelector("[data-command]")) ?? "",
           };
         });
+      };
 
       const away = (
         app instanceof HTMLElement
@@ -354,56 +407,57 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         .split(" ")
         .includes("right");
 
-      const text = (element: Element | null | undefined) =>
-        element?.textContent?.trim() ?? null;
-
       const count = text(root?.querySelector("[data-count]"));
       const needsCount = text(needs?.querySelector("[data-count]"));
 
+      const sheetRows = [
+        ...(root?.querySelectorAll("li.item[data-held]") ?? []),
+      ];
+
+      const leaving = sheetRows.filter(isBusy).length;
+      const idleRows = sheetRows.filter((li) => !isBusy(li));
+
       return {
         present: root != null,
-        split:
-          root
-            ?.querySelector("[data-split][pressed]")
-            ?.getAttribute("data-split") ?? null,
-        count: count === null ? null : Number(count),
-        items: [...(root?.querySelectorAll("li.item[data-held]") ?? [])].map(
-          (li) => ({
+        split: valueOf(root?.querySelector("[data-split-bar]")),
+        kind: valueOf(root?.querySelector("[data-kind-bar]")),
+        count: count === null ? null : Number(count) - leaving,
+        items: idleRows.map((li) => {
+          const card = li.querySelector("upkeep-held-card")?.shadowRoot;
+          const more = card?.querySelector("[data-more]");
+
+          return {
             id: li.getAttribute("data-held") ?? "",
-            title: text(li.querySelector("h4")) ?? "",
+            title: text(card?.querySelector("[data-title]")) ?? "",
+            chip: text(card?.querySelector(".kind")) ?? "",
             kind: li.getAttribute("data-kind") ?? "",
-            answers: [...li.querySelectorAll("[data-answer]")]
+            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
               .map((each) => each.getAttribute("data-answer") ?? "")
               .toSorted(),
-            scopes: [...li.querySelectorAll("[data-scope]")]
-              .map((each) => each.getAttribute("data-scope") ?? "")
-              .toSorted(),
+            scopes: menuValues(
+              card?.querySelector("gw-menu-button[data-answer=allow-for]"),
+            ).toSorted(),
             denyApart:
-              li
-                .querySelector('[data-answer="deny"]')
-                ?.classList.contains("deny") ?? false,
-            textField: li.querySelector("[data-text-for]") !== null,
-            sendIdle: li.querySelector("[data-send-preview]") !== null,
-            sendPanel: li.querySelector("[data-send-panel]") !== null,
-            sendFailed: text(li.querySelector("[data-send-failed]")),
-            thread:
-              li.querySelector("[data-thread]")?.getAttribute("data-thread") ??
-              null,
-          }),
-        ),
-        outcomes: [...(root?.querySelectorAll("[data-outcome]") ?? [])].map(
-          (each) => ({
-            id: each.getAttribute("data-held") ?? "",
-            from: each.getAttribute("data-from") ?? "",
-            choice: each.getAttribute("data-choice") ?? "",
-            standing: each.hasAttribute("data-standing"),
-          }),
-        ),
+              card
+                ?.querySelector('[data-answer="deny"]')
+                ?.classList.contains("apart") ?? false,
+            textField: card?.querySelector("[data-text-for]") != null,
+            dismiss: card?.querySelector("[data-dismiss]") != null,
+            sendIdle: menuValues(more).includes("send"),
+            sendPanel: card?.querySelector("[data-send-panel]") != null,
+            sendFailed: text(card?.querySelector("[data-send-failed]")),
+            thread: sentLabel(more)?.replace("In the Inbox: ", "") ?? null,
+          };
+        }),
+        outcomeRows:
+          root?.querySelectorAll("[data-outcome], [data-answered]").length ?? 0,
+        toasters: document.querySelectorAll("gw-toaster").length,
         needs: {
           present: needs != null,
           count: needsCount === null ? null : Number(needsCount),
           countIsBadge:
             needs?.querySelector("[data-count]")?.localName === "gw-badge",
+          all: needs?.querySelector("[data-open-decisions]") != null,
           permissions: rows(needs?.querySelector("upkeep-permissions")),
         },
         away,
@@ -415,19 +469,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
-    const press = (selector: string, held?: string) =>
+    const press = (selector: string, held: string) =>
       page.evaluate(
         ({ selector, held }) => {
-          const root = document
+          const card = document
             .querySelector("upkeep-app")
-            ?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
+            ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector(
+              `li[data-held="${held}"] upkeep-held-card`,
+            )?.shadowRoot;
 
-          const scope =
-            held === undefined
-              ? root
-              : root?.querySelector(`li[data-held="${held}"]`);
-
-          const target = scope?.querySelector(selector);
+          const target = card?.querySelector(selector);
 
           if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
             target.click();
@@ -435,20 +487,48 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         { selector, held },
       );
 
+    // Menus take a picked item as a `select` event, as Groundwork's menu button sends it
+    const choose = (selector: string, held: string, value: string) =>
+      page.evaluate(
+        ({ selector, held, value }) => {
+          const card = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector(
+              `li[data-held="${held}"] upkeep-held-card`,
+            )?.shadowRoot;
+
+          card
+            ?.querySelector(selector)
+            ?.dispatchEvent(new CustomEvent("select", { detail: { value } }));
+        },
+        { selector, held, value },
+      );
+
     switch (action.kind) {
       case "split":
-        return press(`[data-split="${action.to}"]`);
+        return page.evaluate((to) => {
+          const bar = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector("[data-split-bar]");
+
+          [...(bar?.shadowRoot?.querySelectorAll("input") ?? [])]
+            .find((input) => input.value === to)
+            ?.click();
+        }, action.to);
       case "answer":
         return press(`[data-answer="${action.answer}"]`, action.held);
       case "scope":
-        await press('[data-answer="allow-for"]', action.held);
-
-        return press(`[data-scope="${action.scope}"]`, action.held);
+        return choose('[data-answer="allow-for"]', action.held, action.scope);
       case "text":
         await page.evaluate((held) => {
           const field = document
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector(
+              `li[data-held="${held}"] upkeep-held-card`,
+            )
             ?.shadowRoot?.querySelector(`[data-text-for="${held}"]`);
 
           if (field instanceof HTMLElement) {
@@ -458,8 +538,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         }, action.held);
 
         return press("[data-answer-text]", action.held);
+      case "dismiss":
+        return press("[data-dismiss]", action.held);
       case "send":
-        return press(sendButtons[action.step], action.held);
+        return action.step === "preview"
+          ? choose("[data-more]", action.held, "send")
+          : press(sendButtons[action.step], action.held);
       case "pinned":
         return page.evaluate(
           ({ held, answer }) => {
@@ -468,7 +552,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.shadowRoot?.querySelector("upkeep-chat")
               ?.shadowRoot?.querySelector("upkeep-permissions[pinned]")
               ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
               )?.shadowRoot;
 
             const target = card?.querySelector(`[data-answer="${answer}"]`);
@@ -489,7 +573,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.shadowRoot?.querySelector("upkeep-needs")
               ?.shadowRoot?.querySelector("upkeep-permissions")
               ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
               )?.shadowRoot;
 
             const target = card?.querySelector(`[data-answer="${answer}"]`);
@@ -510,7 +594,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.shadowRoot?.querySelector("upkeep-needs")
               ?.shadowRoot?.querySelector("upkeep-permissions")
               ?.shadowRoot?.querySelector(
-                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+                `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
               )
               ?.shadowRoot?.querySelector(
                 "gw-menu-button[data-answer=allow-for]",
@@ -602,6 +686,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       if (row.textField)
         out.push(step(drive<DriveAct, Act>({ kind: "text", held: row.id })));
 
+      if (row.dismiss)
+        out.push(step(drive<DriveAct, Act>({ kind: "dismiss", held: row.id })));
+
       if (row.sendIdle)
         out.push(
           step(
@@ -659,6 +746,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     for (const row of view.items) {
+      expect(
+        row.chip,
+        "a-chip-says-what-the-item-is-not-the-server's-kind-it-was-held-as",
+      ).toEqual(
+        row.kind === "failure" && row.title.startsWith("Skill change")
+          ? "Skill change"
+          : (chips.get(row.kind) ?? row.chip),
+      );
+
       if (row.kind === "permission") {
         expect(row.answers, "permission-offers-three-allows-and-deny").toEqual(
           permissionAnswers,
@@ -669,6 +765,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       if (row.scopes.length > 0)
         expect(row.scopes, "allow-for-offers-three-scopes").toEqual(scopes);
 
+      // A text box only for an item that asks; one with no choices and no question gets Dismiss
+      if (row.textField)
+        expect(row.answers, "a-text-box-is-never-beside-choices").toEqual([]);
+
+      if (row.answers.length === 0)
+        expect(
+          row.textField || row.dismiss,
+          "an-item-with-no-choices-has-a-way-to-answer-it",
+        ).toEqual(true);
+
       if (row.sendFailed !== null)
         expect(
           row.sendFailed.includes("reachable"),
@@ -676,19 +782,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ).toEqual(true);
     }
 
-    for (const outcome of view.outcomes) {
-      const held = stateOf.get(outcome.id);
-
-      if (held?.answer === undefined) continue;
-
-      expect(
-        outcome.from,
-        "outcome-shows-the-standing-answer's-source",
-      ).toEqual(held.answer.from);
-      expect(outcome.choice, "outcome-shows-the-standing-answer").toEqual(
-        held.answer.choice ?? "",
-      );
-    }
+    // Feedback is a toast over the page, never a row added to the list
+    expect(view.outcomeRows, "no-answered-list-moves-the-sheet").toEqual(0);
+    expect(view.toasters < 2, "at-most-one-toaster-on-the-page").toEqual(true);
 
     for (const held of server.held) {
       const session = held.about.session;
@@ -710,18 +806,24 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     const open = server.held.filter((held) => held.state === "open");
 
+    // Grouped by kind, each group in the server's order
     expect(
       view.items.map((row) => row.id),
-      "decisions-in-held-order",
+      "decisions-grouped-by-kind-in-held-order",
     ).toEqual(
-      visible(
-        server.held,
-        {
-          split: splits.find((each) => each === view.split),
-          coordinator: undefined,
-        },
-        { follows: false, working: false },
-      ).map((held) => held.id),
+      groupsOf(
+        entriesOf(
+          visible(
+            server.held,
+            {
+              split: splits.find((each) => each === view.split),
+              coordinator: undefined,
+            },
+            { follows: false, working: false },
+          ),
+          [],
+        ),
+      ).flatMap((group) => group.entries.map((entry) => entry.id)),
     );
     expect(view.count, "count-is-the-rows-shown").toEqual(view.items.length);
     expect(snap.heldCount, "header-counts-every-open-item").toEqual(
@@ -757,12 +859,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       view.needs.countIsBadge,
       "the-needs-count-is-a-groundwork-badge",
     ).toEqual(true);
-    // The page's held feed, the Decisions sheet and the command menu each read
-    // the list once, as they're given the server; a change refetches nothing
+    expect(view.needs.all, "the-needs-heading-has-an-all-button").toEqual(true);
+    // The page's held feed (the Needs-you column, the Decisions sheet and the
+    // permission prompts all draw from it) and the command menu each read the
+    // list once; a change refetches nothing
     expect(
       snap.rpcCalls["held.list"],
       "stream-changes-refetch-nothing",
-    ).toEqual(3);
+    ).toEqual(2);
 
     for (const row of view.items) {
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(

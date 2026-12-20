@@ -1,0 +1,256 @@
+/**
+ * Answering a held item, once, for everything that draws one: the Needs-you
+ * column, the Decisions sheet and the permission prompts pinned over the
+ * chat. It makes the `held.answer` call as the dashboard, says what came of it
+ * in a toast (never a row in the list, so nothing shifts), and has the item
+ * leave its list with motion. The first answer stands wherever it came from:
+ * answering one that was already answered says so and takes it away too.
+ *
+ * It also holds the Send to Inbox panel of each item, the text a free-text
+ * answer is being typed, and which items are mid-call (their buttons show
+ * `loading`), as state of the element that made it.
+ */
+import type {
+  Answer,
+  Held,
+  InboxPayload,
+  PermissionScope,
+} from "@upkeep/api/held/Schema";
+import * as HeldService from "@upkeep/api/held/Service";
+import type { HeldId } from "@upkeep/api/ids";
+import * as Inbox from "@upkeep/api/inbox/Service";
+import { Effect, Match, Predicate } from "effect";
+import type { ReactiveControllerHost } from "lit";
+import type { Services } from "../search/sheet.ts";
+import { announce } from "./toast.ts";
+
+/** The Send to Inbox panel of one item. */
+export type Sending =
+  | { readonly step: "loading" }
+  | { readonly step: "ready"; readonly payload: InboxPayload }
+  | { readonly step: "sending"; readonly payload: InboxPayload }
+  | { readonly step: "failed"; readonly message: string };
+
+export interface Given {
+  readonly choice?: string;
+  readonly text?: string;
+  readonly scope?: PermissionScope;
+}
+
+const sources: Readonly<Record<Answer["from"], string>> = {
+  dashboard: "the dashboard",
+  inbox: "the Inbox",
+  session: "a session",
+  cli: "the CLI",
+};
+
+/** What a host gives the controller: a way to run a call, and to take a row out of its list. */
+export interface AnswerHost extends ReactiveControllerHost {
+  run(effect: Effect.Effect<unknown, unknown, Services>): void;
+  /** Fades the item's row out and closes the gap it leaves, running `remove` as it goes. */
+  depart(id: HeldId, remove: () => void | Promise<void>): Promise<void>;
+}
+
+const labelOf = (item: Held, choice: string | undefined) =>
+  item.choices.find((found) => found.id === choice)?.label ?? choice;
+
+export class HeldAnswers {
+  busy: ReadonlySet<HeldId> = new Set();
+  /** The items answered here, whatever the feed has said yet. */
+  gone: ReadonlySet<HeldId> = new Set();
+  sending: ReadonlyMap<HeldId, Sending> = new Map();
+  drafts: ReadonlyMap<HeldId, string> = new Map();
+  sent: ReadonlyMap<HeldId, NonNullable<Held["sent"]>> = new Map();
+
+  constructor(private readonly host: AnswerHost) {}
+
+  private change(next: Partial<HeldAnswers>) {
+    Object.assign(this, next);
+    this.host.requestUpdate();
+  }
+
+  private last: ReadonlyArray<Held> = [];
+
+  /**
+   * The feed's items without what was answered here, and with what is being
+   * answered here kept until its row has left: the server's change often
+   * reaches the page before its answer does, and the row would vanish with
+   * no motion.
+   */
+  shown(items: ReadonlyArray<Held>): ReadonlyArray<Held> {
+    const live = items.filter((item) => !this.gone.has(item.id));
+
+    const kept = this.last.flatMap((item, at) =>
+      this.busy.has(item.id) &&
+      !this.gone.has(item.id) &&
+      !live.some((found) => found.id === item.id)
+        ? [{ item, at }]
+        : [],
+    );
+
+    const out = [...live];
+
+    for (const { item, at } of kept)
+      out.splice(Math.min(at, out.length), 0, item);
+
+    this.last = out;
+
+    return out;
+  }
+
+  private flag(id: HeldId, on: boolean) {
+    const next = new Set(this.busy);
+
+    if (on) next.add(id);
+    else next.delete(id);
+
+    this.change({ busy: next });
+  }
+
+  /** Takes the item out of the list it was answered in. */
+  private close(id: HeldId) {
+    return this.host.depart(id, () =>
+      this.change({ gone: new Set(this.gone).add(id) }),
+    );
+  }
+
+  draft(id: HeldId, text: string) {
+    this.change({ drafts: new Map(this.drafts).set(id, text) });
+  }
+
+  answer(item: Held, given: Given) {
+    if (this.busy.has(item.id)) return;
+
+    this.flag(item.id, true);
+
+    const said = (text: string, tone: "success" | "warning") =>
+      announce(`${item.title}: ${text}`, tone);
+
+    this.host.run(
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.answer({ held: item.id, from: "dashboard", ...given }),
+      ).pipe(
+        Effect.matchEffect({
+          onSuccess: () => {
+            announce(
+              `${labelOf(item, given.choice) ?? given.text ?? "Answered"}: ${item.title}`,
+              "success",
+            );
+
+            return Effect.promise(() => this.close(item.id));
+          },
+          onFailure: (error) =>
+            Match.value(error).pipe(
+              Match.tagsExhaustive({
+                AlreadyAnswered: (standing) => {
+                  said(
+                    `already answered from ${sources[standing.answer.from]}: ${labelOf(item, standing.answer.choice) ?? standing.answer.text ?? "an answer"}`,
+                    "warning",
+                  );
+
+                  return Effect.promise(() => this.close(item.id));
+                },
+                HeldClosed: (closed) => {
+                  said(`no longer open (${closed.state})`, "warning");
+
+                  return Effect.promise(() => this.close(item.id));
+                },
+                HeldNotFound: () => {
+                  said("the server no longer has this item", "warning");
+
+                  return Effect.promise(() => this.close(item.id));
+                },
+                InvalidAnswer: (invalid) =>
+                  Effect.sync(() =>
+                    announce(`${item.title}: ${invalid.message}`, "danger"),
+                  ),
+              }),
+            ),
+        }),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            announce(
+              `${item.title}: the server didn't answer. Try again.`,
+              "danger",
+            ),
+          ),
+        ),
+        Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),
+      ),
+    );
+  }
+
+  private setSending(id: HeldId, state: Sending | undefined) {
+    const next = new Map(this.sending);
+
+    if (state === undefined) next.delete(id);
+    else next.set(id, state);
+
+    this.change({ sending: next });
+  }
+
+  cancelSending(id: HeldId) {
+    this.setSending(id, undefined);
+  }
+
+  /** Shows the message Send to Inbox would send, made by the server without an agent. */
+  preview(item: Held) {
+    this.setSending(item.id, { step: "loading" });
+    this.host.run(
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.inboxPayload({ held: item.id }),
+      ).pipe(
+        Effect.match({
+          onSuccess: (payload) =>
+            this.setSending(item.id, { step: "ready", payload }),
+          onFailure: () =>
+            this.setSending(item.id, {
+              step: "failed",
+              message: "This item is gone.",
+            }),
+        }),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            this.setSending(item.id, {
+              step: "failed",
+              message: "The server didn't answer.",
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** Sends the previewed message, only now that he pressed Send. */
+  send(item: Held, payload: InboxPayload) {
+    this.setSending(item.id, { step: "sending", payload });
+    this.host.run(
+      Effect.flatMap(Inbox.Service, (inbox) =>
+        inbox.sendHeld({ held: item.id }),
+      ).pipe(
+        Effect.match({
+          onSuccess: (sent) => {
+            this.setSending(item.id, undefined);
+            this.change({ sent: new Map(this.sent).set(item.id, sent) });
+            announce(`${item.title}: sent to the Inbox`, "success");
+          },
+          onFailure: (error) =>
+            this.setSending(item.id, {
+              step: "failed",
+              message: Predicate.isTagged(error, "InboxUnreachable")
+                ? `The Inbox isn't reachable: ${error.message}`
+                : "This item is gone.",
+            }),
+        }),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            this.setSending(item.id, {
+              step: "failed",
+              message: "The server didn't answer.",
+            }),
+          ),
+        ),
+      ),
+    );
+  }
+}

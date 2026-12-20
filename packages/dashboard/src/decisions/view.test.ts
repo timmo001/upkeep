@@ -12,7 +12,27 @@ import type { Held, HeldKind, HeldState } from "@upkeep/api/held/Schema";
 import { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import { DateTime, Schema } from "effect";
 import { patched } from "../search/patched.ts";
-import { applyHeld, defaultSplit, visible, type Split } from "./view.ts";
+import {
+  applyHeld,
+  asksQuestion,
+  type Category,
+  categories,
+  categoryOf,
+  chipOf,
+  countsOf,
+  defaultSplit,
+  Entry,
+  entriesOf,
+  type EntryFilter,
+  groupsOf,
+  neighbour,
+  revealing,
+  shortTitle,
+  shownEntries,
+  type Split,
+  visible,
+  type WorkTime,
+} from "./view.ts";
 
 const kinds: ReadonlyArray<HeldKind> = [
   "decision",
@@ -151,5 +171,116 @@ propTest(
 
     if (!present && change.state !== "open")
       expect(applyHeld(list, change)).toBe(list);
+  }),
+);
+
+const open = item.map((held) => patched(held, { state: "open" as const }));
+
+const listed = gen.array(open, { minLength: 1, maxLength: 10 }).map((list) =>
+  entriesOf(
+    list.filter(
+      (held, index) =>
+        list.findIndex((other) => other.id === held.id) === index,
+    ),
+    [],
+  ),
+);
+
+const nameOf = (id: CoordinatorId) => id;
+const quiet: WorkTime = { follows: false, working: false };
+
+propTest(
+  "opening the list for an entry always shows it, whatever the filter was",
+  property(
+    listed,
+    gen.int({ min: 0, max: 9 }),
+    gen.constantFrom<Split | undefined>(undefined, ...splits),
+    gen.int({ min: 0, max: coordinators.length - 1 }),
+    gen.constantFrom<Category | undefined>(
+      undefined,
+      ...categories.map((each) => each.id),
+    ),
+    gen.constantFrom("", "item", "zzz"),
+    (entries, at, split, only, category, query) => {
+      const wanted = entries[at % entries.length];
+
+      if (wanted === undefined) return;
+
+      const filter: EntryFilter = {
+        split,
+        coordinator: coordinators[only] ?? general,
+        category,
+        query,
+      };
+
+      const next = revealing(filter, entries, wanted.id, quiet, nameOf);
+
+      expect(
+        shownEntries(entries, next, quiet, nameOf).map((entry) => entry.id),
+      ).toContain(wanted.id);
+    },
+  ),
+);
+
+propTest(
+  "every entry is in exactly one group, and the counts add up to the entries",
+  property(listed, (entries) => {
+    const groups = groupsOf(entries);
+
+    expect(
+      groups.flatMap((group) => group.entries.map((entry) => entry.id)).sort(),
+    ).toEqual(entries.map((entry) => entry.id).sort());
+
+    const counts = countsOf(entries);
+
+    for (const group of groups)
+      expect(counts.get(group.category)).toBe(group.entries.length);
+  }),
+);
+
+propTest(
+  "stepping through the shown ids stays on them and never leaves the ends",
+  property(
+    gen.array(gen.int({ min: 0, max: 20 }), { minLength: 1, maxLength: 8 }),
+    gen.int({ min: -1, max: 9 }),
+    gen.constantFrom<1 | -1>(1, -1),
+    (numbers, from, by) => {
+      const ids = [...new Set(numbers)].map(String);
+      const start = ids[from];
+
+      expect(ids).toContain(neighbour(ids, start, by) ?? "");
+    },
+  ),
+);
+
+propTest(
+  "a skill change is never called a failure, and a no-choice item that asks nothing gets no text box",
+  property(item, gen.bool(), (held, skill) => {
+    const made = patched(held, {
+      kind: "failure" as const,
+      choices: [],
+      title: skill ? "Skill change needs you" : held.title,
+    });
+
+    const entry = Entry.Held({ id: made.id, item: made });
+
+    expect(chipOf(entry)).toBe(skill ? "Skill change" : "Failure");
+    expect(categoryOf(made)).toBe(skill ? "skill" : "failure");
+    expect(asksQuestion(made)).toBe(false);
+  }),
+);
+
+propTest(
+  "a title is only shortened when it lists four or more repos, and never lengthened",
+  property(gen.int({ min: 0, max: 8 }), (count) => {
+    const repos = Array.from({ length: count }, (_, at) => `own/repo${at}`);
+    const title = `A fix for Dependencies on ${repos.join(", ")} needs you`;
+    const shown = shortTitle(title);
+
+    if (count < 4) expect(shown).toBe(title);
+    else
+      expect(shown).toBe(`A fix for Dependencies on ${count} repos needs you`);
+
+    expect(shown.length).toBeLessThanOrEqual(title.length);
   }),
 );

@@ -1,86 +1,80 @@
 /**
- * The Decisions sheet, `<upkeep-decisions>`: everything waiting on him, in
- * one list, in the server's `HeldOrder`. It loads the open items once with
- * `held.list`, then applies `held.changes` one item at a time (a new item is
- * placed, an answered, superseded or withdrawn one leaves), so a change
- * redraws one row and refetches nothing. Each item shows its summary and
- * recommendation, and answers through `held.answer` as the dashboard: the
- * first answer stands, so a second shows the one that already did. A
- * permission offers its three allows, "Allow for" with its three scopes, and
- * Deny set apart. Send to Inbox shows the message made without an agent, and
- * sends only when he presses Send. The personal/work split follows work time
- * when the setting says so; All is always there.
+ * The Decisions sheet, `<upkeep-decisions>`: everything waiting on him, the
+ * same things the Needs-you column lists, in one place with room to find
+ * them. A bar stays at the top (Personal, Work and All, a kind filter with
+ * counts, and a search); under it the list is grouped by kind, a heading for
+ * each, one compact card per item (`<upkeep-held-card>`, the card the rail
+ * uses). Only the open card grows. The held items come from the page's one
+ * feed; the unread handovers beside them from the same stream the rail uses.
+ *
+ * Opening it for an item always shows that item: the filter is changed to one
+ * that includes it, the item is opened, scrolled to, highlighted and focused.
+ *
+ * Answering says so in a toast, never in the list: the answered card fades and
+ * the ones after it close the gap, and focus moves on to the next card, so a
+ * run of answers never shoves anything down. Keys, while the list has focus:
+ * j, k or the arrows move between cards, Space opens or closes one, Enter
+ * arms the recommended answer and a second Enter gives it, Esc backs out of
+ * that first, then closes the open card, then the sheet.
  */
-import { heldOrder } from "@upkeep/api/held/order";
-import type {
-  Answer,
-  Held,
-  InboxPayload,
-  PermissionScope,
-} from "@upkeep/api/held/Schema";
-import * as HeldService from "@upkeep/api/held/Service";
-import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
-import * as Inbox from "@upkeep/api/inbox/Service";
-import * as Coordinators from "@upkeep/api/coordinators/Service";
-import * as Infra from "@upkeep/api/infra/Service";
-import { unauthorized } from "@upkeep/api/remote";
-import * as Runs from "@upkeep/api/runs/Service";
-import {
-  Clock,
-  DateTime,
-  Duration,
-  Effect,
-  Fiber,
-  Match,
-  Option,
-  Predicate,
-  Schedule,
-  Stream,
-} from "effect";
-import { html, nothing } from "lit";
-import { repeat } from "lit/directives/repeat.js";
+import { ContextConsumer } from "@lit/context";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
-import { patched } from "../search/patched.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import * as Infra from "@upkeep/api/infra/Service";
+import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
+import type { HeldId } from "@upkeep/api/ids";
+import * as Runs from "@upkeep/api/runs/Service";
+import { Clock, DateTime, Duration, Effect } from "effect";
+import { css, html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { phMagnifyingGlass } from "../icons.ts";
+import { memoised } from "../live/support.ts";
+import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
-import { Sheet, sheetStyles, valueOf } from "../search/sheet.ts";
-import { css } from "lit";
+import { Sheet, sheetStyles, valueOf, type Services } from "../search/sheet.ts";
+import { type AnswerHost, HeldAnswers } from "./answers.ts";
+import { type CardAnswer } from "./card.ts";
+import "./card.ts";
+import { leave } from "./leave.ts";
+import { followLink } from "./links.ts";
+import { Roster } from "./roster.ts";
 import {
   ageText,
-  applyHeld,
-  type Filter,
-  kindLabel,
-  permissionGroups,
-  scopes,
+  categories,
+  coordinatorOf,
+  countsOf,
+  createdOf,
+  type Entry,
+  entriesOf,
+  type EntryFilter,
+  everything,
+  groupsOf,
+  heldOf,
+  type Link,
+  neighbour,
+  recommendedChoice,
+  revealing,
   type Split,
+  shownEntries,
   splitOf,
-  visible,
   type WorkTime,
 } from "./view.ts";
 
-/** What just happened to an answer he gave, or one that already stood. */
-interface Outcome {
-  readonly id: HeldId;
-  readonly title: string;
-  readonly text: string;
-  readonly from: Answer["from"];
-  readonly choice: string | undefined;
-  readonly standing: boolean;
-}
-
-/** The Send to Inbox panel of one item. */
-type Sending =
-  | { readonly step: "loading" }
-  | { readonly step: "ready"; readonly payload: InboxPayload }
-  | { readonly step: "sending"; readonly payload: InboxPayload }
-  | { readonly step: "failed"; readonly message: string };
-
-const sources: Readonly<Record<Answer["from"], string>> = {
-  dashboard: "the dashboard",
-  inbox: "the Inbox",
-  session: "a session",
-  cli: "the CLI",
+const problems: Partial<Record<OpenHeld["connection"], string>> = {
+  refused: "The server refused this page's token. Pair it again.",
+  unreachable: "The server isn't answering. Trying again.",
 };
+
+/** A wait that can't spin: at least a minute, and never more than a timer can hold. */
+const untilChange = (changesAtMs: number, nowMs: number) =>
+  Duration.millis(Math.min(Math.max(changesAtMs - nowMs, 60_000), 2 ** 31 - 1));
+
+/** How long a first Enter waits for its second. */
+const armedFor = 4000;
 
 const splitLabels: ReadonlyArray<{
   readonly id: Split;
@@ -91,190 +85,207 @@ const splitLabels: ReadonlyArray<{
   { id: "all", label: "All" },
 ];
 
-/** A wait that can't spin: at least a minute, and never more than a timer can hold. */
-const untilChange = (changesAtMs: number, nowMs: number) =>
-  Duration.millis(Math.min(Math.max(changesAtMs - nowMs, 60_000), 2 ** 31 - 1));
+/** Fields and controls that own their keys: the list's own keys leave them alone. */
+const owns =
+  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
 
-export class Decisions extends Sheet {
+/** Controls Space and Enter press. */
+const presses = "button, a[href], gw-button, summary, [role=button]";
+
+export class Decisions extends Sheet implements AnswerHost {
   static override readonly properties = {
-    items: { state: true },
-    loaded: { state: true },
-    problem: { state: true },
+    needing: { state: true },
     workTime: { state: true },
-    pick: { state: true },
-    onlySelected: { state: true },
-    names: { state: true },
-    outcomes: { state: true },
-    sending: { state: true },
-    scoping: { state: true },
-    drafts: { state: true },
-    busy: { state: true },
-    errors: { state: true },
+    filter: { state: true },
+    openId: { state: true },
+    focused: { state: true },
+    armed: { state: true },
+    targeted: { state: true },
   };
 
   static override readonly styles = [
     sheetStyles,
     css`
+      :host {
+        margin: calc(var(--gw-space-4) * -1);
+        padding: 0;
+      }
+
+      /* The bar holds its place while the list scrolls under it, up to the sheet's own padding so nothing shows above it */
+      .bar {
+        position: sticky;
+        inset-block-start: calc(var(--gw-space-4) * -1);
+        z-index: 1;
+        padding: var(--gw-space-2) var(--gw-space-4);
+        background: var(--gw-color-surface-default);
+        border-block-end: 1px solid var(--gw-color-border-quiet);
+      }
+
+      gw-control-bar {
+        --gw-control-bar-gap: var(--gw-space-2);
+        --gw-control-bar-row-gap: var(--gw-space-2);
+      }
+
+      /* A short search, so the area and the search fit one row under the kinds */
+      gw-input {
+        inline-size: 8rem;
+      }
+
+      /* The count the kind and area buttons already show, said to a screen reader as the list changes */
+      .count {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-6);
+      }
+
+      .heading {
+        margin-block: var(--gw-space-2) 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .heading:first-child {
+        margin-block-start: 0;
+      }
+
       .item {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: var(--gw-space-3);
-        padding: var(--gw-space-4);
+        scroll-margin-block: 4.5rem var(--gw-space-4);
         background: var(--gw-color-surface-raised);
         border: 1px solid var(--gw-color-border-normal);
         border-radius: var(--gw-radius-panel);
+      }
+
+      .item:focus-visible {
+        outline: var(--gw-focus-width, 2px) solid var(--gw-color-focus);
+        outline-offset: var(--gw-focus-offset, 2px);
       }
 
       .item[data-urgent] {
         border-color: var(--gw-color-border-danger);
       }
 
+      .item[data-open] {
+        border-color: var(--gw-color-border-accent);
+      }
+
+      /* The item he asked for, marked for a moment */
       .item[data-target] {
+        animation: target var(--gw-motion-slow, 350ms) ease-out 2 alternate;
         outline: 2px solid var(--gw-color-border-accent);
       }
 
-      .item h4 {
-        margin: 0;
-        font-size: var(--gw-font-size-m);
-        color: var(--gw-color-text-strong);
-        overflow-wrap: anywhere;
+      @keyframes target {
+        from {
+          background: var(--gw-color-fill-accent-quiet);
+        }
       }
 
-      .list {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: var(--gw-space-3);
+      @media (prefers-reduced-motion: reduce) {
+        .item[data-target] {
+          animation: none;
+        }
       }
 
-      .answers {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--gw-space-2);
-      }
-
-      .deny {
-        margin-inline-start: auto;
-        padding-inline-start: var(--gw-space-4);
-        border-inline-start: 1px solid var(--gw-color-border-normal);
-      }
-
-      .preview {
-        display: grid;
-        gap: var(--gw-space-2);
-        padding: var(--gw-space-3);
-        background: var(--gw-color-surface-low);
-        border-radius: var(--gw-radius-control);
-      }
-
-      .preview pre {
-        margin: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-family: var(--gw-font-mono);
-        font-size: var(--gw-font-size-xs);
-        max-height: 14rem;
-        overflow: auto;
+      gw-alert {
+        margin: var(--gw-space-3) var(--gw-space-4) 0;
       }
     `,
   ];
 
-  declare private items: ReadonlyArray<Held>;
-  declare private loaded: boolean;
-  declare private problem: string | undefined;
+  declare private needing: OpenHeld;
   declare private workTime: WorkTime;
-  declare private pick: Split | undefined;
-  declare private onlySelected: boolean;
-  declare private names: ReadonlyMap<CoordinatorId, string>;
-  declare private outcomes: ReadonlyArray<Outcome>;
-  declare private sending: ReadonlyMap<HeldId, Sending>;
-  declare private scoping: ReadonlySet<HeldId>;
-  declare private drafts: ReadonlyMap<HeldId, string>;
-  declare private busy: ReadonlySet<HeldId>;
-  declare private errors: ReadonlyMap<HeldId, string>;
+  declare private filter: EntryFilter;
+  declare private openId: string | undefined;
+  declare private focused: string | undefined;
+  declare private armed:
+    { readonly id: string; readonly choice: string } | undefined;
+  declare private targeted: string | undefined;
 
-  /** The last list shown, so the same inputs reuse it. */
-  private memo:
-    | {
-        readonly items: ReadonlyArray<Held>;
-        readonly filter: Filter;
-        readonly workTime: WorkTime;
-        readonly shown: ReadonlyArray<Held>;
-      }
-    | undefined;
+  private readonly roster = new Roster(this);
+  private readonly answers = new HeldAnswers(this);
+  private armTimer: ReturnType<typeof setTimeout> | undefined;
+  private handled: unknown;
 
-  private scrolled: HeldId | undefined;
+  private readonly entries = memoised(
+    (items: ReadonlyArray<Held>, handovers: Roster["handovers"]) =>
+      entriesOf(items, handovers),
+  );
+
+  private readonly shown = memoised(
+    (
+      entries: ReadonlyArray<Entry>,
+      filter: EntryFilter,
+      workTime: WorkTime,
+      _names: Roster["names"],
+    ) => shownEntries(entries, filter, workTime, this.roster.nameOf, {}),
+  );
 
   constructor() {
     super();
-    this.items = [];
-    this.loaded = false;
-    this.problem = undefined;
+    this.needing = { items: [], connection: "unpaired" };
     this.workTime = { follows: false, working: false };
-    this.pick = undefined;
-    this.onlySelected = false;
-    this.names = new Map();
-    this.outcomes = [];
-    this.sending = new Map();
-    this.scoping = new Set();
-    this.drafts = new Map();
-    this.busy = new Set();
-    this.errors = new Map();
+    this.filter = everything;
+    this.openId = undefined;
+    this.focused = undefined;
+    this.armed = undefined;
+    this.targeted = undefined;
+
+    new ContextConsumer(this, {
+      context: heldContext,
+      subscribe: true,
+      callback: (value) => {
+        this.needing = value;
+      },
+    });
   }
 
   protected override opened(remote: Remote) {
-    this.calls.run(remote, this.follow());
+    this.roster.start(remote);
     this.calls.run(remote, this.watchWorkTime());
-    this.calls.run(remote, this.loadNames());
   }
 
-  /** The open items, then every change to them; a dropped stream reconnects and loads again. */
-  private follow() {
-    const take = (item: Held) => {
-      this.items = applyHeld(this.items, item);
-    };
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    clearTimeout(this.armTimer);
+  }
 
-    return Effect.gen({ self: this }, function* () {
-      const held = yield* HeldService.Service;
-      // Changes that land before the list does are applied over it
-      const early: Array<Held> = [];
-      let listed = false;
+  run(effect: Effect.Effect<unknown, unknown, Services>) {
+    const remote = this.remote.value;
 
-      const following = yield* held.changes().pipe(
-        Stream.runForEach((item) =>
-          Effect.sync(() => (listed ? take(item) : early.push(item))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      );
+    if (remote !== undefined) this.calls.run(remote, effect);
+  }
 
-      const open = yield* held.list({ states: ["open"] });
+  async depart(id: HeldId, remove: () => void | Promise<void>) {
+    const order = this.order();
+    const at = order.indexOf(id);
+    const next = order[at + 1] ?? order[at - 1];
+    const held = this.card(id)?.matches(":focus-within") === true;
 
-      this.items = heldOrder(open.filter((item) => item.state === "open"));
-      this.loaded = true;
-      this.problem = undefined;
-
-      for (const item of early) take(item);
-
-      listed = true;
-
-      yield* Fiber.join(following);
-    }).pipe(
-      Effect.scoped,
-      Effect.tapCause((cause) =>
-        Effect.sync(() => {
-          this.problem = Option.isSome(unauthorized(cause))
-            ? "The server refused this page's token. Pair it again."
-            : "The server isn't answering. Trying again.";
-        }),
-      ),
-      Effect.sandbox,
-      Effect.retry({
-        schedule: Schedule.spaced("5 seconds"),
-        while: (cause) => Option.isNone(unauthorized(cause)),
-      }),
-      Effect.repeat(Schedule.spaced("1 second")),
-      Effect.ignore,
+    await leave(
+      this.card(id),
+      this.renderRoot.querySelector("[data-items]"),
+      async () => {
+        await remove();
+        await this.updateComplete;
+      },
     );
+
+    if (this.openId === id) this.openId = undefined;
+
+    if (held && next !== undefined) this.focusCard(next);
   }
 
   /** Whether it's work time, read now and again when it next changes. */
@@ -299,572 +310,421 @@ export class Decisions extends Sheet {
     }).pipe(Effect.ignore);
   }
 
-  private loadNames() {
-    return Effect.flatMap(Coordinators.Service, (coordinators) =>
-      coordinators.list(),
-    ).pipe(
-      Effect.tap((list) =>
-        Effect.sync(() => {
-          this.names = new Map(list.map((found) => [found.id, found.name]));
-        }),
-      ),
-      Effect.ignore,
+  /** Everything open and unread, minus what was just answered here. */
+  private all() {
+    return this.entries(
+      this.answers.shown(this.needing.items),
+      this.roster.handovers,
     );
   }
 
-  private nameOf(id: CoordinatorId) {
-    return this.names.get(id) ?? id;
+  private visibleNow() {
+    return this.shown(
+      this.all(),
+      this.filter,
+      this.workTime,
+      this.roster.names,
+    );
   }
 
-  private labelOf(item: Held, choice: string | undefined) {
-    return item.choices.find((found) => found.id === choice)?.label ?? choice;
+  /** The ids in the order they're drawn. */
+  private order() {
+    return groupsOf(this.visibleNow()).flatMap((group) =>
+      group.entries.map((entry) => entry.id),
+    );
   }
 
-  private note(outcome: Outcome) {
-    this.outcomes = [
-      outcome,
-      ...this.outcomes.filter((each) => each.id !== outcome.id),
-    ];
+  private card(id: string) {
+    return this.renderRoot.querySelector(`li[data-held="${id}"]`);
   }
 
-  private flag(id: HeldId, on: boolean) {
-    const next = new Set(this.busy);
+  private focusCard(id: string) {
+    this.focused = id;
+    void this.updateComplete.then(() => {
+      const row = this.card(id);
 
-    if (on) next.add(id);
-    else next.delete(id);
-
-    this.busy = next;
+      if (row instanceof HTMLElement) {
+        row.focus();
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
   }
 
-  private fail(id: HeldId, message: string | undefined) {
-    const next = new Map(this.errors);
-
-    if (message === undefined) next.delete(id);
-    else next.set(id, message);
-
-    this.errors = next;
-  }
-
-  private answer(
-    item: Held,
-    given: {
-      readonly choice?: string;
-      readonly text?: string;
-      readonly scope?: PermissionScope;
-    },
+  private arm(
+    next: { readonly id: string; readonly choice: string } | undefined,
   ) {
-    const remote = this.remote.value;
+    clearTimeout(this.armTimer);
+    this.armed = next;
 
-    if (remote === undefined || this.busy.has(item.id)) return;
+    if (next !== undefined)
+      this.armTimer = setTimeout(() => {
+        this.armed = undefined;
+      }, armedFor);
+  }
 
-    this.flag(item.id, true);
-    this.fail(item.id, undefined);
+  private toggle(id: string) {
+    const opening = this.openId !== id;
 
-    const closed = (held: Held, outcome: Outcome) => {
-      this.items = applyHeld(this.items, held);
-      this.note(outcome);
-    };
+    this.openId = opening ? id : undefined;
+    this.arm(undefined);
 
-    this.calls.run(
-      remote,
-      Effect.flatMap(HeldService.Service, (held) =>
-        held.answer({ held: item.id, from: "dashboard", ...given }),
-      ).pipe(
-        Effect.match({
-          onSuccess: (answered) =>
-            closed(answered, {
-              id: item.id,
-              title: item.title,
-              from: "dashboard",
-              choice: given.choice,
-              standing: false,
-              text: `Answered ${this.labelOf(item, given.choice) ?? given.text ?? ""}`,
-            }),
-          onFailure: (error) =>
-            Match.value(error).pipe(
-              Match.tagsExhaustive({
-                AlreadyAnswered: (standing) =>
-                  closed(
-                    patched(item, {
-                      state: "answered",
-                      answer: standing.answer,
-                    }),
-                    {
-                      id: item.id,
-                      title: item.title,
-                      from: standing.answer.from,
-                      choice: standing.answer.choice,
-                      standing: true,
-                      text: `Already answered from ${sources[standing.answer.from]}: ${this.labelOf(item, standing.answer.choice) ?? standing.answer.text ?? "an answer"}`,
-                    },
-                  ),
-                HeldClosed: (closedItem) =>
-                  closed(patched(item, { state: closedItem.state }), {
-                    id: item.id,
-                    title: item.title,
-                    from: "dashboard",
-                    choice: undefined,
-                    standing: true,
-                    text: `No longer open (${closedItem.state})`,
-                  }),
-                HeldNotFound: () =>
-                  closed(patched(item, { state: "withdrawn" as const }), {
-                    id: item.id,
-                    title: item.title,
-                    from: "dashboard",
-                    choice: undefined,
-                    standing: true,
-                    text: "The server no longer has this item",
-                  }),
-                InvalidAnswer: (invalid) => this.fail(item.id, invalid.message),
-              }),
-            ),
-        }),
-        Effect.catchCause(() =>
-          Effect.sync(() =>
-            this.fail(item.id, "The server didn't answer. Try again."),
-          ),
-        ),
-        Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),
-      ),
+    if (opening)
+      void this.updateComplete.then(() =>
+        this.card(id)?.scrollIntoView({ block: "nearest" }),
+      );
+  }
+
+  private entry(id: string) {
+    return this.all().find((each) => each.id === id);
+  }
+
+  private answer(entry: Entry, answer: CardAnswer) {
+    const item = heldOf(entry);
+
+    if (item !== undefined) this.answers.answer(item, answer);
+  }
+
+  private follow(link: Link, entry: Entry) {
+    followLink(
+      link,
+      heldOf(entry)?.coordinator,
+      this.open.value,
+      this.selected.value,
     );
   }
 
-  private setSending(id: HeldId, state: Sending | undefined) {
-    const next = new Map(this.sending);
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing)
+      return;
 
-    if (state === undefined) next.delete(id);
-    else next.set(id, state);
+    const path = event
+      .composedPath()
+      .filter((target) => target instanceof Element);
 
-    this.sending = next;
-  }
+    const inside = (selector: string) =>
+      path.some((target) => target.matches(selector));
 
-  /** Shows the message Send to Inbox would send, made by the server without an agent. */
-  private preview(item: Held) {
-    const remote = this.remote.value;
-
-    if (remote === undefined) return;
-
-    this.setSending(item.id, { step: "loading" });
-    this.calls.run(
-      remote,
-      Effect.flatMap(HeldService.Service, (held) =>
-        held.inboxPayload({ held: item.id }),
-      ).pipe(
-        Effect.match({
-          onSuccess: (payload) =>
-            this.setSending(item.id, { step: "ready", payload }),
-          onFailure: () =>
-            this.setSending(item.id, {
-              step: "failed",
-              message: "This item is gone.",
-            }),
-        }),
-        Effect.catchCause(() =>
-          Effect.sync(() =>
-            this.setSending(item.id, {
-              step: "failed",
-              message: "The server didn't answer.",
-            }),
-          ),
-        ),
-      ),
+    const item = path.find(
+      (target) =>
+        target instanceof HTMLElement && target.dataset["held"] !== undefined,
     );
-  }
 
-  /** Sends the previewed message, only now that he pressed Send. */
-  private send(item: Held, payload: InboxPayload) {
-    const remote = this.remote.value;
+    const id = item instanceof HTMLElement ? item.dataset["held"] : undefined;
 
-    if (remote === undefined) return;
+    if (event.key === "Escape") {
+      if (this.armed !== undefined) this.arm(undefined);
+      else if (this.openId !== undefined) this.openId = undefined;
+      else return;
 
-    this.setSending(item.id, { step: "sending", payload });
-    this.calls.run(
-      remote,
-      Effect.flatMap(Inbox.Service, (inbox) =>
-        inbox.sendHeld({ held: item.id }),
-      ).pipe(
-        Effect.match({
-          onSuccess: (sent) => {
-            this.setSending(item.id, undefined);
+      event.stopPropagation();
+      event.preventDefault();
 
-            const current = this.items.find((each) => each.id === item.id);
-
-            if (current !== undefined)
-              this.items = applyHeld(this.items, patched(current, { sent }));
-          },
-          onFailure: (error) =>
-            this.setSending(item.id, {
-              step: "failed",
-              message: Predicate.isTagged(error, "InboxUnreachable")
-                ? `The Inbox isn't reachable: ${error.message}`
-                : "This item is gone.",
-            }),
-        }),
-        Effect.catchCause(() =>
-          Effect.sync(() =>
-            this.setSending(item.id, {
-              step: "failed",
-              message: "The server didn't answer.",
-            }),
-          ),
-        ),
-      ),
-    );
-  }
-
-  private toggleScoping(id: HeldId) {
-    const next = new Set(this.scoping);
-
-    if (!next.delete(id)) next.add(id);
-
-    this.scoping = next;
-  }
-
-  private draft(id: HeldId, text: string) {
-    this.drafts = new Map(this.drafts).set(id, text);
-  }
-
-  private shown(filter: Filter) {
-    const last = this.memo;
-
-    if (
-      last !== undefined &&
-      last.items === this.items &&
-      last.workTime === this.workTime &&
-      last.filter.split === filter.split &&
-      last.filter.coordinator === filter.coordinator
-    )
-      return last.shown;
-
-    const shown = visible(this.items, filter, this.workTime);
-
-    this.memo = { items: this.items, filter, workTime: this.workTime, shown };
-
-    return shown;
-  }
-
-  private choiceButton(item: Held, choice: Held["choices"][number]) {
-    const recommended = item.recommendation === choice.id;
-
-    return html`<gw-button
-      size="small"
-      appearance=${recommended ? "accent" : "filled"}
-      variant=${recommended ? "brand" : "neutral"}
-      data-answer=${choice.id}
-      ?disabled=${this.busy.has(item.id)}
-      @click=${() => this.answer(item, { choice: choice.id })}
-      >${choice.label}${
-        choice.detail === undefined || choice.detail === ""
-          ? nothing
-          : html` <span class="muted">${choice.detail}</span>`
-      }</gw-button
-    >`;
-  }
-
-  private answers(item: Held) {
-    if (item.choices.length === 0) {
-      const text = this.drafts.get(item.id) ?? "";
-
-      return html`<div class="row">
-        <gw-input
-          class="grow"
-          label="Your answer"
-          multiline
-          rows="2"
-          data-text-for=${item.id}
-          .value=${text}
-          @input=${(event: Event) => this.draft(item.id, valueOf(event))}
-        ></gw-input>
-        <gw-button
-          size="small"
-          data-answer-text
-          ?disabled=${this.busy.has(item.id) || text.trim() === ""}
-          @click=${() => this.answer(item, { text })}
-          >Answer</gw-button
-        >
-      </div>`;
+      return;
     }
 
-    if (item.kind === "permission") {
-      const groups = permissionGroups(item.choices);
-      const scoping = this.scoping.has(item.id);
+    if (inside(owns)) return;
 
-      return html`<div class="answers">
-          ${groups.allow.map((choice) =>
-            choice.id === "allow-for"
-              ? html`<gw-button
-                  size="small"
-                  appearance="filled"
-                  variant="neutral"
-                  toggle
-                  ?pressed=${scoping}
-                  data-answer="allow-for"
-                  @click=${() => this.toggleScoping(item.id)}
-                  >${choice.label}</gw-button
-                >`
-              : this.choiceButton(item, choice),
-          )}
-          ${groups.other.map((choice) => this.choiceButton(item, choice))}
-          ${groups.deny.map(
-            (choice) =>
-              html`<gw-button
-                class="deny"
-                size="small"
-                appearance="outlined"
-                variant="danger"
-                data-answer=${choice.id}
-                ?disabled=${this.busy.has(item.id)}
-                @click=${() => this.answer(item, { choice: choice.id })}
-                >${choice.label}</gw-button
-              >`,
-          )}
-        </div>
-        ${
-          scoping
-            ? html`<div class="row" data-scopes>
-                <span class="muted">Allow for</span>
-                ${scopes.map(
-                  (scope) =>
-                    html`<gw-button
-                      size="small"
-                      appearance="outlined"
-                      data-scope=${scope.id}
-                      ?disabled=${this.busy.has(item.id)}
-                      @click=${() =>
-                        this.answer(item, {
-                          choice: "allow-for",
-                          scope: scope.id,
-                        })}
-                      >${scope.label}</gw-button
-                    >`,
-                )}
-              </div>`
-            : nothing
-        }`;
+    const step = ["ArrowDown", "j"].includes(event.key)
+      ? 1
+      : ["ArrowUp", "k"].includes(event.key)
+        ? -1
+        : undefined;
+
+    if (step !== undefined) {
+      const next = neighbour(this.order(), id ?? this.focused, step);
+
+      if (next !== undefined) this.focusCard(next);
+
+      event.preventDefault();
+
+      return;
     }
 
-    return html`<div class="answers">
-      ${item.choices.map((choice) => this.choiceButton(item, choice))}
-    </div>`;
-  }
+    if (id === undefined || inside(presses)) return;
 
-  private inbox(item: Held) {
-    if (item.sent !== undefined)
-      return html`<gw-chip tone="success" data-thread=${item.sent.thread}
-        >In the Inbox: ${item.sent.thread}</gw-chip
-      >`;
+    if (event.key === " ") {
+      this.toggle(id);
+      event.preventDefault();
+    }
 
-    const sending = this.sending.get(item.id);
+    if (event.key === "Enter") {
+      const entry = this.entry(id);
+      const held = entry === undefined ? undefined : heldOf(entry);
 
-    if (sending === undefined)
-      return html`<gw-button
-        size="small"
-        appearance="plain"
-        variant="neutral"
-        data-send-preview
-        @click=${() => this.preview(item)}
-        >Send to Inbox</gw-button
-      >`;
+      const recommended =
+        held === undefined ? undefined : recommendedChoice(held);
 
-    if (sending.step === "loading")
-      return html`<p class="muted" aria-busy="true">Making the message</p>`;
+      event.preventDefault();
 
-    if (sending.step === "failed")
-      return html`<div class="error" data-send-failed>
-        ${sending.message}
-        <gw-button
-          size="small"
-          appearance="plain"
-          data-send-cancel
-          @click=${() => this.setSending(item.id, undefined)}
-          >Close</gw-button
-        >
-      </div>`;
+      if (entry === undefined || recommended === undefined)
+        return this.toggle(id);
 
-    const { payload } = sending;
+      if (this.armed?.id === id) {
+        this.arm(undefined);
+        this.answer(entry, { choice: recommended.id });
+      } else this.arm({ id, choice: recommended.id });
+    }
+  };
 
-    return html`<div class="preview" data-send-panel>
-      <strong>${payload.subject}</strong>
-      <pre>${payload.body}</pre>
-      <div class="row">
-        <gw-button
-          size="small"
-          data-send-confirm
-          ?loading=${sending.step === "sending"}
-          @click=${() => this.send(item, payload)}
-          >Send</gw-button
-        >
-        <gw-button
-          size="small"
-          appearance="plain"
-          variant="neutral"
-          data-send-cancel
-          ?disabled=${sending.step === "sending"}
-          @click=${() => this.setSending(item.id, undefined)}
-          >Cancel</gw-button
-        >
-      </div>
-    </div>`;
-  }
-
-  private row(item: Held, target: HeldId | undefined, nowMs: number) {
-    const recommendation = item.recommendation;
-
-    const recommended =
-      recommendation === undefined
-        ? undefined
-        : (this.labelOf(item, recommendation) ?? recommendation);
-
-    const error = this.errors.get(item.id);
+  private cardFor(entry: Entry, order: ReadonlyArray<string>) {
+    const now = Date.now();
+    const open = this.openId === entry.id;
+    const item = heldOf(entry);
+    const name = this.roster.nameOf(coordinatorOf(entry));
 
     return html`<li
       class="item"
-      data-held=${item.id}
-      data-kind=${item.kind}
-      data-area=${item.area}
-      ?data-urgent=${item.urgent}
-      ?data-target=${item.id === target}
+      data-key=${entry.id}
+      data-held=${entry.id}
+      data-kind=${item?.kind ?? "handover"}
+      data-area=${item?.area ?? ""}
+      ?data-urgent=${item?.urgent === true}
+      ?data-open=${open}
+      ?data-target=${this.targeted === entry.id}
+      tabindex=${(this.focused !== undefined && order.includes(this.focused) ? this.focused : order[0]) === entry.id ? 0 : -1}
+      @focus=${() => {
+        this.focused = entry.id;
+      }}
     >
-      <div class="row">
-        <gw-chip size="small" tone="accent">${kindLabel[item.kind]}</gw-chip>
-        <gw-chip size="small">${this.nameOf(item.coordinator)}</gw-chip>
-        <gw-chip size="small">${item.area}</gw-chip>
-        ${
-          item.urgent
-            ? html`<gw-chip size="small" tone="danger">Urgent</gw-chip>`
-            : nothing
-        }
-        <span class="muted"
-          >${ageText(nowMs, DateTime.toEpochMillis(item.createdAt))}</span
-        >
-      </div>
-      <h4>${item.title}</h4>
-      ${
-        item.summary === ""
-          ? nothing
-          : html`<p data-summary>${item.summary}</p>`
-      }
-      ${
-        recommended === undefined
-          ? nothing
-          : html`<p data-recommendation>
-              <span class="muted">Recommended:</span> ${recommended}
-            </p>`
-      }
-      ${this.answers(item)}
-      ${
-        error === undefined
-          ? nothing
-          : html`<p class="error" data-error>${error}</p>`
-      }
-      ${this.inbox(item)}
+      <upkeep-held-card
+        .entry=${entry}
+        .name=${name}
+        .age=${ageText(now, createdOf(entry))}
+        .expanded=${open}
+        .busy=${item !== undefined && this.answers.busy.has(item.id)}
+        .armed=${this.armed?.id === entry.id ? this.armed.choice : undefined}
+        .draft=${(item && this.answers.drafts.get(item.id)) ?? ""}
+        .sending=${item && this.answers.sending.get(item.id)}
+        .sent=${item && this.answers.sent.get(item.id)}
+        @toggle=${() => this.toggle(entry.id)}
+        @answer=${(event: CustomEvent<CardAnswer>) =>
+          this.answer(entry, event.detail)}
+        @draft=${(event: CustomEvent<string>) => {
+          if (item !== undefined) this.answers.draft(item.id, event.detail);
+        }}
+        @preview=${() => {
+          if (item !== undefined) this.answers.preview(item);
+        }}
+        @send=${(event: CustomEvent<InboxPayload>) => {
+          if (item !== undefined) this.answers.send(item, event.detail);
+        }}
+        @cancel-send=${() => {
+          if (item !== undefined) this.answers.cancelSending(item.id);
+        }}
+        @open-link=${(event: CustomEvent<Link>) =>
+          this.follow(event.detail, entry)}
+        @open-chat=${() => {
+          this.selected.value?.select(coordinatorOf(entry));
+          this.open.value?.open("chat");
+        }}
+      ></upkeep-held-card>
     </li>`;
   }
 
-  protected override updated() {
+  /** An item he asked for is shown: the filter changes to include it, and it opens, scrolls into view, takes the focus and is marked. */
+  override willUpdate() {
     const target = this.open.value?.target;
 
     const wanted =
       target?.area === "decisions" ? target.params.held : undefined;
 
-    if (wanted === undefined || this.scrolled === wanted) return;
+    if (wanted === undefined || this.handled === target) return;
 
-    const row = this.renderRoot.querySelector(`[data-held="${wanted}"]`);
+    const everyone = this.all();
 
-    if (row instanceof HTMLElement) {
-      this.scrolled = wanted;
-      row.scrollIntoView({ block: "nearest" });
-    }
+    if (!everyone.some((entry) => entry.id === wanted)) return;
+
+    this.handled = target;
+    this.filter = revealing(
+      this.filter,
+      everyone,
+      wanted,
+      this.workTime,
+      this.roster.nameOf,
+    );
+    this.openId = wanted;
+    this.focused = wanted;
+    this.targeted = wanted;
+
+    void this.updateComplete.then(() => {
+      const row = this.card(wanted);
+
+      if (row instanceof HTMLElement) {
+        row.scrollIntoView({ block: "center" });
+        row.focus({ preventScroll: true });
+      }
+
+      setTimeout(() => {
+        if (this.targeted === wanted) this.targeted = undefined;
+      }, 2500);
+    });
+  }
+
+  private options(entries: ReadonlyArray<Entry>) {
+    const countIn = (split: Split) =>
+      shownEntries(
+        entries,
+        { ...this.filter, split },
+        this.workTime,
+        this.roster.nameOf,
+      ).length;
+
+    const byKind = countsOf(
+      shownEntries(entries, this.filter, this.workTime, this.roster.nameOf, {
+        ignoreCategory: true,
+      }),
+    );
+
+    const total = [...byKind.values()].reduce((sum, count) => sum + count, 0);
+
+    return {
+      split: splitLabels.map((option): Segment => ({
+        value: option.id,
+        label: `${option.label} ${countIn(option.id)}`,
+      })),
+      kinds: [
+        { value: "all", label: `All ${total}` },
+        ...categories.flatMap(({ id, short }): Segment[] => {
+          const count = byKind.get(id) ?? 0;
+
+          return count === 0 ? [] : [{ value: id, label: `${short} ${count}` }];
+        }),
+      ],
+    };
   }
 
   override render() {
+    const entries = this.all();
+    const shown = this.visibleNow();
+    const groups = groupsOf(shown);
+
+    const order = groups.flatMap((group) =>
+      group.entries.map((entry) => entry.id),
+    );
+
+    const choices = this.options(entries);
     const selected = this.selected.value?.coordinator;
+    const split = splitOf(this.filter, this.workTime);
+    const connected = this.needing.connection === "connected";
 
-    const filter: Filter = {
-      split: this.pick,
-      coordinator: this.onlySelected ? selected : undefined,
-    };
+    const problem = problems[this.needing.connection];
 
-    const split = splitOf(filter, this.workTime);
-    const items = this.shown(filter);
-    const target = this.open.value?.target;
-    const asked = target?.area === "decisions" ? target.params.held : undefined;
-    const nowMs = Date.now();
+    const kind =
+      this.filter.category !== undefined &&
+      choices.kinds.some((each) => each.value === this.filter.category)
+        ? this.filter.category
+        : "all";
 
-    return html`<div class="stack">
-      <div class="row" data-bar>
-        ${splitLabels.map(
-          (option) =>
-            html`<gw-button
-              size="small"
-              appearance="filled"
-              variant="neutral"
-              toggle
-              ?pressed=${split === option.id}
-              data-split=${option.id}
-              @click=${() => {
-                this.pick = option.id;
-              }}
-              >${option.label}</gw-button
-            >`,
-        )}
-        ${
-          selected === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                toggle
-                ?pressed=${this.onlySelected}
-                data-only-selected
-                @click=${() => {
-                  this.onlySelected = !this.onlySelected;
-                }}
-                >Only ${this.nameOf(selected)}</gw-button
-              >`
-        }
-        <gw-chip size="small" data-count>${items.length}</gw-chip>
+    return html`<div class="bar" data-bar>
+        <gw-control-bar label="Filter decisions">
+          <gw-segmented
+            slot="start"
+            size="small"
+            label="Area"
+            data-split-bar
+            .options=${choices.split}
+            .value=${split}
+            @change=${(event: Event) => {
+              this.filter = {
+                ...this.filter,
+                split: splitLabels.find((each) => each.id === valueOf(event))
+                  ?.id,
+              };
+            }}
+          ></gw-segmented>
+          <gw-segmented
+            overflow
+            size="small"
+            label="Kind"
+            data-kind-bar
+            .options=${choices.kinds}
+            .value=${kind}
+            @change=${(event: Event) => {
+              this.filter = {
+                ...this.filter,
+                category: categories.find((each) => each.id === valueOf(event))
+                  ?.id,
+              };
+            }}
+          ></gw-segmented>
+          ${
+            selected === undefined
+              ? nothing
+              : html`<gw-button
+                  slot="end"
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  toggle
+                  ?pressed=${this.filter.coordinator !== undefined}
+                  data-only-selected
+                  data-overflow
+                  @click=${() => {
+                    this.filter = {
+                      ...this.filter,
+                      coordinator:
+                        this.filter.coordinator === undefined
+                          ? selected
+                          : undefined,
+                    };
+                  }}
+                  >Only ${this.roster.nameOf(selected)}</gw-button
+                >`
+          }
+          <gw-input
+            slot="end"
+            size="small"
+            type="search"
+            label="Search decisions"
+            label-hidden
+            placeholder="Search"
+            icon=${phMagnifyingGlass}
+            .value=${this.filter.query}
+            @input=${(event: Event) => {
+              this.filter = { ...this.filter, query: valueOf(event) };
+            }}
+          ></gw-input>
+          <span slot="end" class="count" data-count role="status"
+            >${shown.length}</span
+          >
+        </gw-control-bar>
       </div>
       ${
-        this.problem === undefined
+        problem === undefined
           ? nothing
-          : html`<p class="warn" data-problem>${this.problem}</p>`
+          : html`<gw-alert tone="warning" data-problem>${problem}</gw-alert>`
       }
       ${
-        this.outcomes.length === 0
-          ? nothing
-          : html`<ul class="list" data-outcomes>
-              ${this.outcomes.map(
-                (outcome) =>
-                  html`<li
-                    class="note"
-                    data-outcome
-                    data-held=${outcome.id}
-                    data-from=${outcome.from}
-                    data-choice=${outcome.choice ?? ""}
-                    ?data-standing=${outcome.standing}
-                  >
-                    <strong>${outcome.title}</strong>: ${outcome.text}
-                  </li>`,
-              )}
-            </ul>`
-      }
-      ${
-        items.length === 0 && this.loaded
+        shown.length === 0 && connected
           ? html`<gw-empty-state heading="Nothing waiting on you"
               >Nothing is held under this view.</gw-empty-state
             >`
-          : html`<ul class="list" data-items aria-busy=${!this.loaded}>
+          : html`<ul
+              class="list"
+              data-items
+              aria-busy=${!connected}
+              @keydown=${this.onKey}
+            >
               ${repeat(
-                items,
-                (item) => item.id,
-                (item) => this.row(item, asked, nowMs),
+                groups,
+                (group) => group.category,
+                (group) =>
+                  html`<li
+                      class="heading"
+                      data-key=${`heading:${group.category}`}
+                      data-heading=${group.category}
+                      role="presentation"
+                    >
+                      ${group.heading} · ${group.entries.length}
+                    </li>
+                    ${repeat(
+                      group.entries,
+                      (entry) => entry.id,
+                      (entry) => this.cardFor(entry, order),
+                    )}`,
               )}
             </ul>`
-      }
-    </div>`;
+      }`;
   }
 }
 

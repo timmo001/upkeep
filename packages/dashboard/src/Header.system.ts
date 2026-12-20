@@ -272,10 +272,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : [],
         decisions: {
           count: count === null ? null : Number(count),
-          split:
-            decisions
-              ?.querySelector("[data-split][pressed]")
-              ?.getAttribute("data-split") ?? null,
+          split: (() => {
+            const bar = decisions?.querySelector("[data-split-bar]");
+
+            return (
+              [...(bar?.shadowRoot?.querySelectorAll("input") ?? [])].find(
+                (input) => input.checked,
+              )?.value ?? null
+            );
+          })(),
         },
         wikiText: text(wiki),
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
