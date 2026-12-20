@@ -4,8 +4,20 @@
  * and workers report, and whether the installed package already contains the
  * swapped commit (so the first-party stage would hand the machine back).
  */
-import { buildOf, checkoutOf } from "../../packages/api/src/swap.ts";
-import { health, machines, paths, readState, run, systemctl } from "./lib.ts";
+import {
+  Containment,
+  buildOf,
+  checkoutOf,
+} from "../../packages/api/src/swap.ts";
+import {
+  containmentIn,
+  health,
+  machines,
+  paths,
+  readState,
+  run,
+  systemctl,
+} from "./lib.ts";
 import { packageVersion } from "./rollback.ts";
 
 const state = readState();
@@ -21,21 +33,20 @@ if (state !== undefined) {
   const pkg = buildOf(installed)?.commit;
 
   if (pkg !== undefined) {
-    const fetched = await run([
-      "git",
-      `--git-dir=${state.gitDir}`,
-      "merge-base",
-      "--is-ancestor",
+    const contained = await containmentIn(
+      [`--git-dir=${state.gitDir}`],
       state.commit,
       pkg,
-    ]);
+    );
 
     console.log(
-      fetched.code === 0
+      Containment.guards.Ancestor(contained)
         ? "The package contains the swapped commit: the next first-party run hands over to it"
-        : fetched.code === 1
-          ? "The package doesn't contain the swapped commit: the swap stays"
-          : "The package's commit isn't known here yet (fetch origin): the swap stays",
+        : Containment.guards.Equivalent(contained)
+          ? "The package contains the swapped commit rebased: the next first-party run hands over to it"
+          : Containment.guards.Missing(contained)
+            ? "The package doesn't contain the swapped commit: the swap stays"
+            : "The package's commit isn't known here yet (fetch origin): the swap stays",
     );
   }
 }

@@ -207,11 +207,48 @@ export const CatchUp = Schema.TaggedUnion({
 
 export type CatchUp = typeof CatchUp.Type;
 
+/**
+ * Whether a commit is contained in a ref: an ancestor of it, or rebased onto
+ * it, which is every commit the commit has beyond their merge-base being
+ * patch-equivalent to one in the ref (`git cherry <ref> <commit>` prints no
+ * `+` line). `Missing` says how many aren't, `Unknown` that git couldn't say.
+ */
+export const Containment = Schema.TaggedUnion({
+  Ancestor: {},
+  Equivalent: {},
+  Missing: { unmatched: Schema.Number },
+  Unknown: {},
+});
+
+export type Containment = typeof Containment.Type;
+
+export const containmentOf = (
+  /** The exit code of `git merge-base --is-ancestor <commit> <ref>`. */
+  ancestor: number | undefined,
+  /** The output of `git cherry <ref> <commit>`; undefined when it failed. */
+  cherry: string | undefined,
+): Containment => {
+  if (ancestor === 0) return Containment.cases.Ancestor.make({});
+
+  if (cherry === undefined) return Containment.cases.Unknown.make({});
+
+  const unmatched = cherry
+    .split("\n")
+    .filter((line) => line.startsWith("+")).length;
+
+  return unmatched === 0
+    ? Containment.cases.Equivalent.make({})
+    : Containment.cases.Missing.make({ unmatched });
+};
+
+export const isContained = (containment: Containment) =>
+  Containment.guards.Ancestor(containment) ||
+  Containment.guards.Equivalent(containment);
+
 export const catchUpOf = (
   state: SwapState | undefined,
   installed: string | undefined,
-  /** The exit code of `git merge-base --is-ancestor <swapped> <installed>`. */
-  ancestor: number | undefined,
+  containment: Containment,
 ): CatchUp => {
   if (state === undefined) return CatchUp.cases.NoSwap.make({});
 
@@ -220,13 +257,15 @@ export const catchUpOf = (
       why: "the installed package has no commit in its version",
     });
 
-  if (ancestor === 0) return CatchUp.cases.TakeOver.make({ commit: installed });
+  if (isContained(containment))
+    return CatchUp.cases.TakeOver.make({ commit: installed });
+
+  const swapped = state.commit.slice(0, 7);
 
   return CatchUp.cases.Keep.make({
-    why:
-      ancestor === 1
-        ? `package ${installed} doesn't contain the swapped commit ${state.commit.slice(0, 7)}`
-        : `couldn't tell whether package ${installed} contains the swapped commit ${state.commit.slice(0, 7)}`,
+    why: Containment.guards.Missing(containment)
+      ? `package ${installed} doesn't contain the swapped commit ${swapped}: it isn't an ancestor, and ${containment.unmatched} of its commits aren't patch-equivalent to one in the package`
+      : `couldn't tell whether package ${installed} contains the swapped commit ${swapped}`,
   });
 };
 

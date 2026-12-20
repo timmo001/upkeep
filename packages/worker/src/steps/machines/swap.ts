@@ -20,6 +20,7 @@ import {
   buildOf,
   catchUpOf,
   CatchUp,
+  containmentOf,
   decodeState,
   keepFolders,
   pluginNote,
@@ -257,19 +258,31 @@ export const catchUp = Effect.fn("machine-stages.catchUp")(function* (
     "origin",
   ]);
 
+  const gitDir = `--git-dir=${state.gitDir}`;
+
   const ancestor =
     installed === undefined
       ? undefined
       : (yield* exec([
           commands.git,
-          `--git-dir=${state.gitDir}`,
+          gitDir,
           "merge-base",
           "--is-ancestor",
           state.commit,
           installed,
         ])).code;
 
-  const verdict = catchUpOf(state, installed, ancestor);
+  // A rebased swap isn't an ancestor: its commits may still be in the package
+  const cherry =
+    installed === undefined || ancestor === 0
+      ? undefined
+      : yield* exec([commands.git, gitDir, "cherry", installed, state.commit]);
+
+  const verdict = catchUpOf(
+    state,
+    installed,
+    containmentOf(ancestor, cherry?.code === 0 ? cherry.stdout : undefined),
+  );
 
   if (!CatchUp.guards.TakeOver(verdict)) return { verdict } satisfies Handed;
 

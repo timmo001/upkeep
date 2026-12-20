@@ -4,16 +4,19 @@
  * back to the package only when git says the package contains it, and a
  * protocol change names exactly the other machines it would refuse.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import {
   buildOf,
   catchUpOf,
+  CatchUp,
   checkoutOf,
+  containmentOf,
   decodeState,
   dropIn,
   encodeState,
+  isContained,
   isNamedFresh,
   keepFolders,
   PluginSync,
@@ -100,26 +103,57 @@ propTest(
 );
 
 propTest(
-  "a swap is handed to the package only when the package contains its commit",
+  "a swap is handed to the package only when it is an ancestor of it or patch-equivalent to it",
   { maxRuns: 100 },
   property(
     hex,
     hex,
     gen.constantFrom(0, 1, 128, undefined),
-    (commit, installed, ancestor) => {
-      const verdict = catchUpOf(state(commit), installed.slice(0, 7), ancestor);
+    gen.constantFrom("", "- a\n- b\n", "+ a\n- b\n", undefined),
+    (commit, installed, ancestor, cherry) => {
+      const containment = containmentOf(ancestor, cherry);
 
-      expect(verdict._tag).toBe(ancestor === 0 ? "TakeOver" : "Keep");
-      expect(catchUpOf(undefined, installed, ancestor)._tag).toBe("NoSwap");
+      const verdict = catchUpOf(
+        state(commit),
+        installed.slice(0, 7),
+        containment,
+      );
+
+      const contained =
+        ancestor === 0 || (cherry !== undefined && !cherry.includes("+"));
+
+      expect(verdict._tag).toBe(contained ? "TakeOver" : "Keep");
+      expect(isContained(containment)).toBe(contained);
+      expect(catchUpOf(undefined, installed, containment)._tag).toBe("NoSwap");
     },
   ),
 );
+
+test("a kept swap says which test failed", () => {
+  const why = (ancestor: number | undefined, cherry: string | undefined) => {
+    const verdict = catchUpOf(
+      state("a".repeat(40)),
+      "bbbbbbb",
+      containmentOf(ancestor, cherry),
+    );
+
+    return CatchUp.guards.Keep(verdict) ? verdict.why : "";
+  };
+
+  expect(why(1, "+ x\n- y\n+ z\n")).toContain(
+    "isn't an ancestor, and 2 of its commits aren't patch-equivalent",
+  );
+  expect(why(1, undefined)).toContain("couldn't tell");
+  expect(why(undefined, undefined)).toContain("couldn't tell");
+});
 
 propTest(
   "a package with no commit in its version leaves the swap in place",
   { maxRuns: 20 },
   property(hex, (commit) => {
-    expect(catchUpOf(state(commit), undefined, 0)._tag).toBe("Keep");
+    expect(
+      catchUpOf(state(commit), undefined, containmentOf(0, undefined))._tag,
+    ).toBe("Keep");
   }),
 );
 

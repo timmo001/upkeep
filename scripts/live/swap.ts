@@ -8,7 +8,8 @@
  * records it), the build's protocol matches the live one (or `--allow-protocol`
  * accepts what that breaks; a live server that doesn't answer is no match
  * either), no run is mid-step, and the live swap, if any, is on `origin/main`
- * or in this build's history (or `--force` replaces it anyway). It then
+ * (as the commit or rebased onto it) or in this build's history (or `--force`
+ * replaces it anyway). It then
  * builds, and under the swap lock (shared with `live:rollback` and the
  * first-party stage's catch-up) checks for runs and the live swap again,
  * installs the binary under `~/.local/lib/upkeep/<version>/`
@@ -16,7 +17,7 @@
  * restarts the server, brings the worker up on it and waits for both to be
  * healthy on the new version. A swap that doesn't come up is rolled back at
  * once, to the build before it. The first-party stage removes the drop-ins
- * when the package it installs contains this commit.
+ * when the package it installs contains this commit, or a rebase of it.
  */
 import {
   chmodSync,

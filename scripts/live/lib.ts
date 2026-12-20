@@ -16,14 +16,17 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import {
+  containmentOf,
   decodeState,
   dropIn,
   encodeState,
+  isContained,
   keepFolders,
   ProtocolCheck,
   swapPaths,
   units,
   workerStepsOf,
+  type Containment,
   type SwapState,
   type Unit,
 } from "../../packages/api/src/swap.ts";
@@ -182,9 +185,31 @@ export const underLock = async <A>(
 };
 
 /**
+ * Whether `commit` is in `ref`: an ancestor of it, or rebased onto it with
+ * every commit of its own patch-equivalent to one in `ref`. `gitArgs` picks
+ * the repository, such as `["-C", dir]` or `["--git-dir=..."]`.
+ */
+export const containmentIn = async (
+  gitArgs: ReadonlyArray<string>,
+  commit: string,
+  ref: string,
+): Promise<Containment> => {
+  const ancestor = (
+    await run(["git", ...gitArgs, "merge-base", "--is-ancestor", commit, ref])
+  ).code;
+
+  if (ancestor === 0) return containmentOf(ancestor, undefined);
+
+  const cherry = await run(["git", ...gitArgs, "cherry", ref, commit]);
+
+  return containmentOf(ancestor, cherry.code === 0 ? cherry.stdout : undefined);
+};
+
+/**
  * Refuses to swap over a live swap that would be lost: one whose commit is
  * neither on `origin/main` (fetched first, so a push that just landed counts)
- * nor in the history of the commit being swapped. Someone else's tested build
+ * nor in the history of the commit being swapped, either as an ancestor or
+ * rebased (patch-equivalent commits). Someone else's tested build
  * that isn't published yet, and that this branch doesn't include, would be
  * replaced for nothing. `force` skips it. A fetch that fails leaves the
  * `origin/main` this clone has, which can only refuse more, never less.
@@ -207,17 +232,7 @@ export const guardLiveSwap = async (
     );
 
   const contains = async (descendant: string) =>
-    (
-      await run([
-        "git",
-        "-C",
-        root,
-        "merge-base",
-        "--is-ancestor",
-        was.commit,
-        descendant,
-      ])
-    ).code === 0;
+    isContained(await containmentIn(["-C", root], was.commit, descendant));
 
   if ((await contains("origin/main")) || (await contains(commit))) return;
 
