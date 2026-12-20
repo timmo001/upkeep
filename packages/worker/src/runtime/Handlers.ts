@@ -14,7 +14,7 @@ import { WorkerConfig } from "./Config.ts";
 import { Executor } from "./Executor.ts";
 import { Identity } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
-import { Door, SessionRunner } from "./Ports.ts";
+import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
 import { type StopReason, Worker } from "./Worker.ts";
 
@@ -69,6 +69,7 @@ export const layer = WorkerRpcs.toLayer(
     const log = yield* RunLog;
     const runner = yield* SessionRunner;
     const door = yield* Door;
+    const mover = yield* SessionMover;
     const config = yield* WorkerConfig;
     const worker = yield* Worker;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -204,6 +205,8 @@ export const layer = WorkerRpcs.toLayer(
       "worker.compact": (input) => runner.compact(input),
       "worker.stopSession": (input) => runner.stop(input),
       "worker.interruptSession": (input) => runner.interrupt(input),
+      "worker.packSession": (input) => mover.pack(input),
+      "worker.unpackSession": (input) => mover.unpack(input),
       "worker.notify": notify,
       "worker.inboxSend": inboxSend,
       "worker.inboxWithdraw": (input) => door.withdraw(input),

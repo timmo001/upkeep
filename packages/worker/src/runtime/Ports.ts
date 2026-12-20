@@ -17,6 +17,13 @@ import {
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
+import {
+  MoveStepFailed,
+  type Pack,
+  type PackRequest,
+  type Unpacked,
+  type UnpackRequest,
+} from "@upkeep/api/moves/Schema";
 import type {
   FollowSession,
   ReadTranscript,
@@ -74,6 +81,32 @@ export class SessionRunner extends Context.Service<
       interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
     }),
   );
+}
+
+/**
+ * The third port: what a move asks of this machine (`worker.packSession` and
+ * `worker.unpackSession`). Where OpenCode is a tool it's W-Moves' implementation
+ * over this machine's OpenCode and git; elsewhere it says it can't.
+ */
+export class SessionMover extends Context.Service<
+  SessionMover,
+  {
+    readonly pack: (input: PackRequest) => Effect.Effect<Pack, MoveStepFailed>;
+    readonly unpack: (
+      input: UnpackRequest,
+    ) => Effect.Effect<Unpacked, MoveStepFailed>;
+  }
+>()("@upkeep/worker/runtime/Ports/SessionMover") {
+  /** No mover: a move can't pack or land anything here. */
+  static readonly layerNone = Layer.sync(SessionMover, () => {
+    const none = Effect.fail(
+      new MoveStepFailed({
+        message: "This machine has no OpenCode to move sessions with",
+      }),
+    );
+
+    return SessionMover.of({ pack: () => none, unpack: () => none });
+  });
 }
 
 export class Door extends Context.Service<

@@ -16,6 +16,7 @@ import * as InboxHandlers from "../inbox/Handlers.ts";
 import * as LiveHandlers from "../live/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
 import * as MachinesHandlers from "../machines/Handlers.ts";
+import * as MovesHandlers from "../moves/Handlers.ts";
 import * as NotifierHandlers from "../notifier/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
 import * as RunsHandlers from "../runs/Handlers.ts";
@@ -38,6 +39,7 @@ export const handlers = Layer.mergeAll(
   ChecksHandlers.layer,
   AutomationsHandlers.layer,
   MachinesHandlers.layer,
+  MovesHandlers.layer,
   RunsHandlers.layer,
   GitHubHandlers.layer,
   NotifierHandlers.layer,

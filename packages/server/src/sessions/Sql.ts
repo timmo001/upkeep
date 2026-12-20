@@ -960,6 +960,29 @@ export const layerSql = Layer.effect(
       const owner = chosen.success;
 
       if (known !== undefined) {
+        // A link that names no owner of a session Upkeep already has says
+        // where it is now, as a move to another machine does: the owner stays
+        if (
+          input.parent === undefined &&
+          input.work === undefined &&
+          input.coordinator === undefined
+        ) {
+          if (
+            known.machine !== input.machine ||
+            known.runner !== input.runner ||
+            known.directory !== input.directory
+          ) {
+            yield* sql`UPDATE sessions SET machine = ${input.machine}, runner = ${input.runner},
+              directory = ${input.directory} WHERE id = ${known.id}`.pipe(
+              Effect.orDie,
+            );
+
+            yield* publish(known.id);
+          }
+
+          return toSession(yield* requireRow(input.session).pipe(Effect.orDie));
+        }
+
         if (ownerKey(toOwner(known)) === ownerKey(owner))
           return toSession(known);
 

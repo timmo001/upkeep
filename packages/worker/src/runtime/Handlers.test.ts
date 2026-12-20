@@ -28,7 +28,7 @@ import { machineId, runId } from "./fixtures.ts";
 import { layer as handlers } from "./Handlers.ts";
 import { Identity } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
-import { Door, SessionRunner } from "./Ports.ts";
+import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { layerWith as runLogLayer, RunLog } from "./RunLog.ts";
 import { Worker, layer as workerLayer } from "./Worker.ts";
 
@@ -96,6 +96,7 @@ const served = (
         lanesLayer,
         runLogLayer(),
         SessionRunner.layerNone,
+        SessionMover.layerNone,
         door,
         layerOf(update ? { selfUpdate: [process.execPath, "--version"] } : {}),
         workerLayer,

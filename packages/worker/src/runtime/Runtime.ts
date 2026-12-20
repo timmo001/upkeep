@@ -61,7 +61,7 @@ import { layer as handlersLayer } from "./Handlers.ts";
 import { Identity, layer as helloLayer, toolsOf } from "./Hello.ts";
 import { layer as lanesLayer } from "./Lanes.ts";
 import * as Link from "./Link.ts";
-import { Door, SessionRunner } from "./Ports.ts";
+import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { layer as runLogLayer, RunLog } from "./RunLog.ts";
 import {
   layerClient,
@@ -151,7 +151,7 @@ export const layerOn = <E, EL>(
         ? Layer.merge(InboxDoor.layer, DoorWatcher.layer)
         : Door.layerNone;
 
-      return Layer.merge(runner, door);
+      return Layer.mergeAll(runner, door, SessionMover.layerNone);
     }),
   ).pipe(Layer.provideMerge(base));
 

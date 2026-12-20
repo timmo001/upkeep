@@ -1,0 +1,109 @@
+/**
+ * What Moves decides without touching anything, so it can be property-tested:
+ * which sessions go with the one asked for, why a start is refused, whether a
+ * move can still be cancelled, and which moves the list shows.
+ */
+import type { MachineId, SessionId } from "@upkeep/api/ids";
+import { type Move, type MoveState, moveEnded } from "@upkeep/api/moves/Schema";
+
+/** A machine's name as a sentence starts it: `station` is `Station`. */
+export const capitalise = (machine: string) =>
+  machine === ""
+    ? machine
+    : `${machine.slice(0, 1).toUpperCase()}${machine.slice(1)}`;
+
+/** The part of a session row that decides who moves with whom. */
+export interface Placed {
+  readonly id: SessionId;
+  readonly parent: SessionId | undefined;
+  readonly machine: MachineId;
+  readonly ended: boolean;
+}
+
+/**
+ * The workers under `root` on `machine`: the live sessions it started, and
+ * theirs, parents first. A worker on another machine stays where it is, and so
+ * does everything under it.
+ */
+export const workersOf = (
+  root: SessionId,
+  sessions: ReadonlyArray<Placed>,
+  machine: MachineId,
+): ReadonlyArray<SessionId> => {
+  const found: Array<SessionId> = [];
+  const seen = new Set<SessionId>([root]);
+  const queue: Array<SessionId> = [root];
+
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    const parent = next;
+
+    for (const session of sessions) {
+      if (
+        session.parent !== parent ||
+        session.ended ||
+        session.machine !== machine ||
+        seen.has(session.id)
+      )
+        continue;
+
+      seen.add(session.id);
+      found.push(session.id);
+      queue.push(session.id);
+    }
+  }
+
+  return found;
+};
+
+export interface StartFacts {
+  readonly title: string;
+  readonly from: MachineId;
+  readonly to: MachineId;
+  /** The machines a session can move to. */
+  readonly targets: ReadonlyArray<MachineId>;
+  readonly connected: ReadonlyArray<MachineId>;
+  /** The move of this session that hasn't ended, if there is one. */
+  readonly clash: Pick<Move, "to"> | undefined;
+}
+
+/** Why a start can't go ahead, or nothing when it can. The first reason found. */
+export const startRefusal = (facts: StartFacts): string | undefined => {
+  if (facts.from === facts.to) return `It's already on ${capitalise(facts.to)}`;
+
+  if (!facts.targets.includes(facts.to))
+    return `${capitalise(facts.to)} isn't a machine sessions move to`;
+
+  if (facts.clash !== undefined)
+    return `${facts.title} is already moving to ${capitalise(facts.clash.to)}`;
+
+  if (!facts.connected.includes(facts.from))
+    return `${capitalise(facts.from)} is offline, so its sessions can't move until it's back`;
+
+  return undefined;
+};
+
+/** Why a move can't be cancelled, or nothing for one that waits. */
+export const cancelRefusal = (state: MoveState): string | undefined => {
+  switch (state) {
+    case "waiting":
+      return undefined;
+    case "moving":
+      return "That move is landing now, so it can't be cancelled";
+    case "landed":
+      return "That move has landed, so it can't be cancelled";
+    default:
+      return `That move is already ${state}`;
+  }
+};
+
+/** How long an ended move stays in the list. */
+export const shownFor = 60 * 60 * 1000;
+
+/** The moves going on and those that ended in the last hour, newest first. */
+export const visible = (
+  moves: ReadonlyArray<Move>,
+  now: number,
+): ReadonlyArray<Move> =>
+  moves
+    .filter((move) => !moveEnded(move.state) || now - move.updatedAt < shownFor)
+    .toSorted((a, b) => b.createdAt - a.createdAt);

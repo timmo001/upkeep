@@ -13,6 +13,11 @@ import { MachineNotFound, type Machine } from "@upkeep/api/machines/Schema";
 import { NoMachine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import {
+  MoveStepFailed,
+  type PackRequest,
+  type UnpackRequest,
+} from "@upkeep/api/moves/Schema";
+import {
   Profile,
   type Runner,
   type Session,
@@ -49,6 +54,8 @@ export interface ConnectOptions {
   readonly runners?: ReadonlyArray<Runner>;
   readonly lanes?: number;
   readonly takesSessions?: boolean;
+  /** The tools the machine says it has, such as `opencode` for a machine a session can move to. */
+  readonly tools?: ReadonlyArray<string>;
 }
 
 export interface Delivery {
@@ -107,6 +114,20 @@ export class Fixture extends Context.Service<
     /** The worker no longer runs this session: calls for it fail `NotRunningHere`. */
     readonly forget: (session: string) => Effect.Effect<void>;
     readonly transcript: Ref.Ref<ReadonlyArray<TranscriptMessage>>;
+    /** Every `worker.packSession` call, by the machine it reached. */
+    readonly packs: Effect.Effect<
+      ReadonlyArray<{ readonly machine: string } & PackRequest>
+    >;
+    /** Every `worker.unpackSession` call, by the machine it reached. */
+    readonly unpacks: Effect.Effect<
+      ReadonlyArray<{ readonly machine: string } & UnpackRequest>
+    >;
+    /** `packSession` fails with this reason while it's set. */
+    readonly packFails: Ref.Ref<string | undefined>;
+    /** `unpackSession` fails with this reason while it's set. */
+    readonly unpackFails: Ref.Ref<string | undefined>;
+    /** What the workers were asked to do for moves, in order: `pack`, `unpack` and `stop`, each with its machine and session. */
+    readonly events: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@upkeep/server/sessions/testing/Fixture") {}
 
@@ -140,6 +161,18 @@ export const standIns = Layer.effectContext(
     const runnerFails = yield* Ref.make(false);
 
     const transcript = yield* Ref.make<ReadonlyArray<TranscriptMessage>>([]);
+
+    const packs = yield* Ref.make<
+      ReadonlyArray<{ readonly machine: string } & PackRequest>
+    >([]);
+
+    const unpacks = yield* Ref.make<
+      ReadonlyArray<{ readonly machine: string } & UnpackRequest>
+    >([]);
+
+    const packFails = yield* Ref.make<string | undefined>(undefined);
+    const unpackFails = yield* Ref.make<string | undefined>(undefined);
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const changes = yield* Effect.acquireRelease(
       PubSub.unbounded<Change>(),
@@ -236,6 +269,12 @@ export const standIns = Layer.effectContext(
           hereOrGone(machine, session).pipe(
             Effect.andThen(Ref.update(stops, (all) => [...all, session])),
             Effect.andThen(
+              Ref.update(events, (all) => [
+                ...all,
+                `stop ${machine} ${session}`,
+              ]),
+            ),
+            Effect.andThen(
               Ref.update(running, (all) => {
                 const next = new Map(all);
 
@@ -253,6 +292,72 @@ export const standIns = Layer.effectContext(
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
         "worker.selfUpdate": unused,
+        "worker.packSession": ({ move, session, members }) =>
+          Effect.gen(function* () {
+            yield* Ref.update(packs, (all) => [
+              ...all,
+              { machine, move, session, members },
+            ]);
+
+            const failure = yield* Ref.get(packFails);
+
+            if (failure !== undefined)
+              return yield* new MoveStepFailed({ message: failure });
+
+            const ids = [session, ...members];
+
+            for (const id of ids)
+              yield* hereOrGone(machine, id).pipe(
+                Effect.tapError(Effect.logError),
+                Effect.mapError(
+                  () =>
+                    new MoveStepFailed({
+                      message: `${id} isn't on ${machine}`,
+                    }),
+                ),
+              );
+
+            yield* Ref.update(events, (all) => [
+              ...all,
+              ...ids.map((id) => `pack ${machine} ${id}`),
+            ]);
+
+            return {
+              sessions: ids.map((id, index) => ({
+                id,
+                parent: index === 0 ? null : session,
+                title: `Session ${id}`,
+                directory: "/work",
+                running: false,
+                transcript: { info: { id }, messages: [] },
+              })),
+              folders: [{ _tag: "Plain" as const, directory: "/work" }],
+            };
+          }),
+        "worker.unpackSession": ({ move, session, from, pack }) =>
+          Effect.gen(function* () {
+            yield* Ref.update(unpacks, (all) => [
+              ...all,
+              { machine, move, session, from, pack },
+            ]);
+
+            const failure = yield* Ref.get(unpackFails);
+
+            if (failure !== undefined)
+              return yield* new MoveStepFailed({ message: failure });
+
+            yield* Ref.update(events, (all) => [
+              ...all,
+              ...pack.sessions.map((each) => `unpack ${machine} ${each.id}`),
+            ]);
+
+            return {
+              sessions: pack.sessions.map((each) => ({
+                id: each.id,
+                directory: `/landed/${each.id}`,
+              })),
+            };
+          }),
       } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
     /** The client, but its next calls to start or message a session fail as a dropped link does while `drop` is above 0. */
@@ -311,7 +416,7 @@ export const standIns = Layer.effectContext(
               os: "linux",
               arch: "x64",
               runners: options.runners ?? ["headless"],
-              tools: [],
+              tools: options.tools ?? [],
               steps: [],
             },
             placement: {
@@ -377,6 +482,11 @@ export const standIns = Layer.effectContext(
           return next;
         }),
       transcript,
+      packs: Ref.get(packs),
+      unpacks: Ref.get(unpacks),
+      packFails,
+      unpackFails,
+      events: Ref.get(events),
     });
 
     const machinesService = Machines.Service.of({

@@ -1,0 +1,352 @@
+/**
+ * Moves on its real `layerSql` over S1's `:memory:` store, with Sessions'
+ * real `layerSql` beside it and the stand-in workers of Sessions' tests
+ * (which record each pack, unpack and stop) on a test clock: a move that
+ * packs, lands, points the session at the new machine and archives the
+ * original, children first; every refusal and its words; one to a machine
+ * that's away waiting and landing when it's back; a landed move waiting for
+ * its originals' machine; what a cancel can and can't take back; and a
+ * failing pack or landing leaving the originals alone.
+ */
+import { expect, test } from "bun:test";
+import { MachineId, SessionId } from "@upkeep/api/ids";
+import { moveEnded, type Move } from "@upkeep/api/moves/Schema";
+import { Service } from "@upkeep/api/moves/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import { Effect, type Layer, Ref } from "effect";
+import { TestClock } from "effect/testing";
+import { Fixture, layer } from "./testing.ts";
+
+type Services = Layer.Success<typeof layer>;
+
+const run = <A, E>(body: Effect.Effect<A, E, Services>) =>
+  Effect.runPromise(body.pipe(Effect.provide(layer)));
+
+const alpha = MachineId.make("alpha");
+const beta = MachineId.make("beta");
+
+const machine = { tools: ["opencode"] };
+
+/** Lets the background work of a move run. */
+const settle = Effect.gen(function* () {
+  yield* TestClock.adjust("4 seconds");
+
+  for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+});
+
+const connected = Effect.gen(function* () {
+  const fixture = yield* Fixture;
+
+  yield* fixture.connect("alpha", machine);
+  yield* fixture.connect("beta", machine);
+
+  return fixture;
+});
+
+const worker = (parent?: SessionId) =>
+  Sessions.Service.use((sessions) =>
+    sessions.start({
+      title: parent === undefined ? "Session" : "Worker",
+      role: parent === undefined ? "coordinator" : "builder",
+      why: "To be moved",
+      prompt: "go",
+      machine: alpha,
+      ...(parent !== undefined && { parent }),
+    }),
+  );
+
+const moveOf = (id: Move["id"]) =>
+  Service.use((moves) => moves.list()).pipe(
+    Effect.map((all) => all.moves.find((move) => move.id === id)),
+  );
+
+test("a move packs on the old machine, lands on the new, points the session at it and archives the originals children first", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const sessions = yield* Sessions.Service;
+      const root = yield* worker();
+      const child = yield* worker(root.id);
+
+      const started = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      return {
+        started,
+        move: yield* moveOf(started.id),
+        packs: yield* fixture.packs,
+        unpacks: yield* fixture.unpacks,
+        stops: yield* fixture.stops,
+        root: yield* sessions.get({ session: root.id }),
+        child: yield* sessions.get({ session: child.id }),
+        rootId: root.id,
+        childId: child.id,
+      };
+    }),
+  );
+
+  expect(result.started.state).toBe("moving");
+  expect(result.started.from).toBe(alpha);
+  expect(result.move?.state).toBe("done");
+  expect(result.move?.message).toBe("Moved to Beta");
+  expect(result.move?.sessions).toEqual([result.rootId, result.childId]);
+  expect(result.packs.map((pack) => [pack.machine, pack.members])).toEqual([
+    ["alpha", [result.childId]],
+  ]);
+  expect(result.unpacks.map((unpack) => unpack.machine)).toEqual(["beta"]);
+  expect(result.stops).toEqual([result.childId, result.rootId]);
+  expect(result.root.machine).toBe(beta);
+  expect(result.root.directory).toBe(`/landed/${result.rootId}`);
+  expect(result.child.machine).toBe(beta);
+});
+
+test("a start is refused with its reason: the same machine, a machine nothing moves to, one that's away, and a session already moving", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const root = yield* worker();
+      const third = yield* worker();
+
+      yield* fixture.connect("gamma", { tools: [] });
+
+      const refusal = (to: string) =>
+        moves.start({ session: root.id, to: MachineId.make(to) }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        );
+
+      const same = yield* refusal("alpha");
+      const unknown = yield* refusal("gamma");
+
+      yield* fixture.disconnect("beta");
+      yield* moves.start({ session: root.id, to: beta });
+      yield* settle;
+
+      const again = yield* refusal("beta");
+
+      yield* fixture.disconnect("alpha");
+
+      const offline = yield* moves.start({ session: third.id, to: beta }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+
+      return { same, unknown, again, offline };
+    }),
+  );
+
+  expect(result.same).toBe("It's already on Alpha");
+  expect(result.unknown).toBe("Gamma isn't a machine sessions move to");
+  expect(result.again).toBe("Session is already moving to Beta");
+  expect(result.offline).toContain("Alpha is offline");
+});
+
+test("a move to a machine that's away waits with the session held, and lands when it's back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const root = yield* worker();
+
+      yield* fixture.disconnect("beta");
+
+      const started = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      const waiting = yield* moveOf(started.id);
+      const stopsWhileWaiting = yield* fixture.stops;
+      const unpacksWhileWaiting = yield* fixture.unpacks;
+
+      yield* fixture.connect("beta", machine);
+      yield* settle;
+
+      return {
+        waiting,
+        stopsWhileWaiting,
+        unpacksWhileWaiting,
+        done: yield* moveOf(started.id),
+        stops: yield* fixture.stops,
+        id: root.id,
+      };
+    }),
+  );
+
+  expect(result.waiting?.state).toBe("waiting");
+  expect(result.waiting?.message).toBe("Waiting for Beta to come back");
+  expect(result.stopsWhileWaiting).toEqual([]);
+  expect(result.unpacksWhileWaiting).toEqual([]);
+  expect(result.done?.state).toBe("done");
+  expect(result.stops).toEqual([result.id]);
+});
+
+test("only a waiting move can be cancelled, which leaves the original where it is", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const sessions = yield* Sessions.Service;
+      const root = yield* worker();
+      const other = yield* worker();
+
+      yield* fixture.disconnect("beta");
+
+      const waiting = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      const cancelled = yield* moves.cancel({ move: waiting.id });
+
+      const again = yield* moves.cancel({ move: waiting.id }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+
+      yield* fixture.connect("beta", machine);
+      yield* settle;
+
+      // A move that landed with its originals' machine away is past cancelling
+      yield* fixture.disconnect("beta");
+
+      const landing = yield* moves.start({ session: other.id, to: beta });
+
+      yield* settle;
+      yield* fixture.disconnect("alpha");
+      yield* fixture.connect("beta", machine);
+      yield* settle;
+
+      const landed = yield* moveOf(landing.id);
+
+      const tooLate = yield* moves.cancel({ move: landing.id }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+
+      yield* fixture.connect("alpha", machine);
+      yield* settle;
+
+      return {
+        cancelled,
+        again,
+        stops: yield* fixture.stops,
+        original: yield* sessions.get({ session: root.id }),
+        landed,
+        tooLate,
+        done: yield* moveOf(landing.id),
+        other: other.id,
+      };
+    }),
+  );
+
+  expect(result.cancelled.state).toBe("cancelled");
+  expect(result.again).toBe("That move is already cancelled");
+  expect(result.original.machine).toBe(alpha);
+  expect(result.landed?.state).toBe("landed");
+  expect(result.tooLate).toBe("That move has landed, so it can't be cancelled");
+  expect(result.done?.state).toBe("done");
+  expect(result.stops).toEqual([result.other]);
+});
+
+test("a pack or a landing that fails ends the move with its reason and leaves the originals alone", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const sessions = yield* Sessions.Service;
+      const root = yield* worker();
+      const other = yield* worker();
+
+      yield* Ref.set(fixture.packFails, "Its OpenCode can't be reached");
+
+      const packing = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+      yield* Ref.set(fixture.packFails, undefined);
+      yield* Ref.set(fixture.unpackFails, "The folder is in the way");
+
+      const landing = yield* moves.start({ session: other.id, to: beta });
+
+      yield* settle;
+
+      return {
+        packed: yield* moveOf(packing.id),
+        landed: yield* moveOf(landing.id),
+        stops: yield* fixture.stops,
+        root: yield* sessions.get({ session: root.id }),
+        other: yield* sessions.get({ session: other.id }),
+      };
+    }),
+  );
+
+  expect(result.packed?.state).toBe("failed");
+  expect(result.packed?.message).toBe("Its OpenCode can't be reached");
+  expect(result.landed?.state).toBe("failed");
+  expect(result.landed?.message).toBe(
+    "Couldn't land on Beta: The folder is in the way",
+  );
+  expect(result.stops).toEqual([]);
+  expect(result.root.machine).toBe(alpha);
+  expect(result.other.machine).toBe(alpha);
+});
+
+test("a session Upkeep doesn't know moves too, found on the machine that has it, and is not linked", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const sessions = yield* Sessions.Service;
+      const id = SessionId.make("ses_plain");
+
+      yield* fixture.adopt("alpha", id);
+
+      const started = yield* moves.start({ session: id, to: beta });
+
+      yield* settle;
+
+      return {
+        started,
+        move: yield* moveOf(started.id),
+        known: yield* sessions.get({ session: id }).pipe(Effect.option),
+        stops: yield* fixture.stops,
+      };
+    }),
+  );
+
+  expect(result.started.from).toBe(alpha);
+  expect(result.started.title).toBe("ses_plain");
+  expect(result.move?.state).toBe("done");
+  expect(result.known._tag).toBe("None");
+  expect(result.stops).toEqual(["ses_plain"]);
+});
+
+test("an ended move stays in the list for an hour", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const root = yield* worker();
+
+      yield* Ref.set(fixture.packFails, "Its OpenCode can't be reached");
+
+      const started = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      const soon = yield* moves.list();
+
+      yield* TestClock.adjust("2 hours");
+
+      const later = yield* moves.list();
+
+      return { started, soon, later };
+    }),
+  );
+
+  expect(result.soon.moves.map((move) => move.id)).toEqual([result.started.id]);
+  expect(result.soon.moves.every((move) => moveEnded(move.state))).toBe(true);
+  expect(result.later.moves).toEqual([]);
+  expect(result.later.targets).toEqual([alpha, beta]);
+});

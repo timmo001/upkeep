@@ -21,6 +21,7 @@ import * as inbox from "../inbox/schema.ts";
 import * as live from "../live/schema.ts";
 import * as log from "../log/schema.ts";
 import * as machines from "../machines/schema.ts";
+import * as moves from "../moves/schema.ts";
 import * as notifier from "../notifier/schema.ts";
 import * as pairing from "../pairing/schema.ts";
 import * as runs from "../runs/schema.ts";
@@ -44,6 +45,7 @@ export const order = [
   ["automations", automations],
   ["runs", runs],
   ["machines", machines],
+  ["moves", moves],
   ["github", github],
   ["notifier", notifier],
   ["sessions", sessions],

@@ -27,6 +27,13 @@ import {
   SessionId,
 } from "./ids.ts";
 import { Send as InboxSend, InboxUnreachable } from "./inbox/Schema.ts";
+import {
+  MoveStepFailed,
+  Pack,
+  PackRequest,
+  Unpacked,
+  UnpackRequest,
+} from "./moves/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
 import {
   Attachments,
@@ -196,6 +203,27 @@ export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.interruptSession", {
     payload: WorkerSessionRef,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /**
+   * Stops the turns of a move's sessions and their subagents and reads them,
+   * with each folder's commit, unpushed commits and uncommitted changes. It
+   * changes nothing else, so it's safe to repeat.
+   */
+  Rpc.make("worker.packSession", {
+    payload: PackRequest,
+    success: Pack,
+    error: MoveStepFailed,
+  }),
+  /**
+   * Lands a move's pack: fresh worktrees at the same commit with the changes in
+   * them, the sessions imported parents first, and each given its handoff. It
+   * undoes what it did when it fails, and a repeat for the same move finds the
+   * sessions it already landed.
+   */
+  Rpc.make("worker.unpackSession", {
+    payload: UnpackRequest,
+    success: Unpacked,
+    error: MoveStepFailed,
   }),
   Rpc.make("worker.notify", { payload: Notification }),
   Rpc.make("worker.inboxSend", {

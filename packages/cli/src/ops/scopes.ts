@@ -68,6 +68,8 @@ export const restricted: Readonly<
   "machines.setPlacement": operators,
   "machines.place": people,
   "machines.forget": operators,
+  "moves.start": people,
+  "moves.cancel": people,
   "runs.claim": ["worker"],
   "runs.heartbeat": ["worker"],
   "runs.progress": ["worker"],

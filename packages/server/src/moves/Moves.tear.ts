@@ -1,0 +1,495 @@
+/**
+ * A Tear model of Moves over its real `layerSql` and Sessions' real one,
+ * tables in memory, with stand-in workers on two machines that record each
+ * pack, unpack and stop in order, and a test clock. Seeded, overlapping
+ * calls: sessions starting on either machine, moves between them, machines
+ * dropping and coming back, a pack or a landing failing, cancels and clock
+ * advances. Each call runs under a `Random` seeded by the trial and the
+ * call's turn, so a replay makes the same ids.
+ *
+ * It checks the state machine: a move that ended never changes again; an
+ * original is never archived before its copy has landed; a waiting, failed
+ * or cancelled move has neither landed nor archived anything; a done move has
+ * both and its session points at the new machine; any other move still has
+ * its session on the old one until it lands; and a start of a session that's
+ * already moving is refused.
+ */
+/* oxlint-disable anti-slop-effect/no-manual-tag-comparison -- the model reads replies by tag */
+import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
+import { MachineId, SessionId } from "@upkeep/api/ids";
+import { MoveId, moveEnded, type MoveState } from "@upkeep/api/moves/Schema";
+import { Service } from "@upkeep/api/moves/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Random,
+  Ref,
+  Result,
+  Schema,
+  Scope,
+} from "effect";
+import { TestClock } from "effect/testing";
+import { Fixture, layer } from "./testing.ts";
+
+const machines = ["alpha", "beta"] as const;
+
+type Machine = (typeof machines)[number];
+
+type Act =
+  | { op: "session"; machine: Machine }
+  | { op: "move"; n: number; to: Machine }
+  | { op: "again"; n: number; to: Machine }
+  | { op: "cancel"; k: number }
+  | { op: "link"; machine: Machine; up: boolean }
+  | { op: "fail"; step: "pack" | "unpack"; on: boolean }
+  | { op: "advance"; minutes: number };
+
+const Reply = Schema.Struct({ op: Schema.String, outcome: Schema.String });
+
+const decodeReply = Schema.decodeUnknownSync(Reply);
+
+interface MoveView {
+  readonly k: number;
+  readonly session: number;
+  readonly from: string;
+  readonly to: string;
+  readonly state: MoveState;
+}
+
+interface Snap {
+  readonly sessions: ReadonlyArray<{
+    readonly n: number;
+    readonly id: string;
+    readonly machine: string;
+  }>;
+  readonly moves: ReadonlyArray<MoveView>;
+  readonly events: ReadonlyArray<string>;
+  readonly changedAfterEnd: ReadonlyArray<string>;
+}
+
+type Out = Layer.Success<typeof layer>;
+
+interface App {
+  readonly seed: string;
+  readonly calls: { n: number };
+  readonly scope: Scope.Closeable;
+  readonly context: Context.Context<Out>;
+  inflight: number;
+  readonly ids: Array<string>;
+  readonly moveIds: Array<string>;
+  readonly ended: Map<string, MoveState>;
+  readonly changed: Array<string>;
+}
+
+const tick = (n: number) =>
+  Effect.runPromise(
+    Effect.forEach(Array.from({ length: n }), () => Effect.yieldNow),
+  );
+
+const on = async <A, E>(app: App, effect: Effect.Effect<A, E, Out>) =>
+  Effect.runPromiseExit(
+    effect.pipe(
+      Random.withSeed(`${app.seed}:${app.calls.n++}`),
+      Effect.provide(app.context),
+    ),
+  );
+
+const number = (app: App, id: string) => {
+  const known = app.ids.indexOf(id);
+
+  if (known >= 0) return known;
+
+  app.ids.push(id);
+
+  return app.ids.length - 1;
+};
+
+const moveNumber = (app: App, id: string) => {
+  const known = app.moveIds.indexOf(id);
+
+  if (known >= 0) return known;
+
+  app.moveIds.push(id);
+
+  return app.moveIds.length - 1;
+};
+
+const opencode = { tools: ["opencode"] };
+
+const movesHost = host<App, Act, typeof Reply.Type, Snap>({
+  open: async (ctx) => {
+    const seed = ctx.seed.toString();
+    const scope = await Effect.runPromise(Scope.make());
+
+    const context = await Effect.runPromise(
+      Layer.buildWithScope(layer, scope).pipe(Random.withSeed(`${seed}:base`)),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fixture = yield* Fixture;
+
+        yield* Effect.forEach(machines, (machine) =>
+          fixture.connect(machine, opencode),
+        );
+      }).pipe(Effect.provide(context)),
+    );
+
+    return {
+      seed,
+      calls: { n: 0 },
+      scope,
+      context,
+      inflight: 0,
+      ids: [],
+      moveIds: [],
+      ended: new Map(),
+      changed: [],
+    };
+  },
+  act: async (app, a) => {
+    app.inflight += 1;
+
+    try {
+      return await call(app, a);
+    } finally {
+      app.inflight -= 1;
+    }
+  },
+  observe: async (app): Promise<Snap> => {
+    while (app.inflight > 0) await tick(1);
+
+    await tick(60);
+
+    const exit = await on(
+      app,
+      Effect.gen(function* () {
+        const sessions = yield* Sessions.Service;
+        const moves = yield* Service;
+        const fixture = yield* Fixture;
+
+        return {
+          sessions: yield* sessions.list({}),
+          listed: yield* moves.list(),
+          events: yield* fixture.events,
+        };
+      }),
+    );
+
+    if (!Exit.isSuccess(exit)) throw new Error("observe failed");
+
+    const { sessions, listed, events } = exit.value;
+
+    for (const move of listed.moves) {
+      const before = app.ended.get(move.id);
+
+      if (before !== undefined && before !== move.state)
+        app.changed.push(`${move.id} went from ${before} to ${move.state}`);
+
+      if (moveEnded(move.state)) app.ended.set(move.id, move.state);
+    }
+
+    return {
+      sessions: sessions
+        .filter((session) => app.ids.includes(session.id))
+        .map((session) => ({
+          n: number(app, session.id),
+          id: session.id,
+          machine: session.machine,
+        }))
+        .toSorted((a, b) => a.n - b.n),
+      moves: listed.moves
+        .map((move) => ({
+          k: moveNumber(app, move.id),
+          session: number(app, move.session),
+          from: move.from,
+          to: move.to,
+          state: move.state,
+        }))
+        .toSorted((a, b) => a.k - b.k),
+      events,
+      changedAfterEnd: [...app.changed],
+    };
+  },
+  close: async (app) => {
+    await Effect.runPromise(Scope.close(app.scope, Exit.void));
+  },
+});
+
+const call = async (app: App, a: Act) => {
+  switch (a.op) {
+    case "session": {
+      const exit = await on(
+        app,
+        Effect.flatMap(Sessions.Service, (sessions) =>
+          Effect.result(
+            sessions.start({
+              title: `Session ${app.calls.n}`,
+              role: "builder",
+              why: "A model session",
+              prompt: "go",
+              machine: MachineId.make(a.machine),
+            }),
+          ),
+        ),
+      );
+
+      if (!Exit.isSuccess(exit)) throw new Error("start failed");
+
+      if (Result.isSuccess(exit.value)) number(app, exit.value.success.id);
+
+      return {
+        op: a.op,
+        outcome: Result.isSuccess(exit.value) ? "ok" : exit.value.failure._tag,
+      };
+    }
+
+    case "move":
+    case "again": {
+      const session = SessionId.make(app.ids[a.n] ?? "ses_unknown");
+
+      const exit = await on(
+        app,
+        Effect.flatMap(Service, (moves) =>
+          Effect.result(moves.start({ session, to: MachineId.make(a.to) })),
+        ),
+      );
+
+      if (!Exit.isSuccess(exit)) throw new Error("move failed");
+
+      if (Result.isSuccess(exit.value)) moveNumber(app, exit.value.success.id);
+
+      return {
+        op: a.op,
+        outcome: Result.isSuccess(exit.value) ? "ok" : exit.value.failure._tag,
+      };
+    }
+
+    case "cancel": {
+      const move = MoveId.make(app.moveIds[a.k] ?? "mv_unknown");
+
+      const exit = await on(
+        app,
+        Effect.flatMap(Service, (moves) =>
+          Effect.result(moves.cancel({ move })),
+        ),
+      );
+
+      if (!Exit.isSuccess(exit)) throw new Error("cancel failed");
+
+      return {
+        op: a.op,
+        outcome: Result.isSuccess(exit.value) ? "ok" : exit.value.failure._tag,
+      };
+    }
+
+    case "link": {
+      const exit = await on(
+        app,
+        Effect.flatMap(Fixture, (fixture) =>
+          a.up
+            ? fixture.connect(a.machine, opencode)
+            : fixture.disconnect(a.machine),
+        ),
+      );
+
+      if (!Exit.isSuccess(exit)) throw new Error("link failed");
+
+      await tick(40);
+
+      return { op: a.op, outcome: "ok" };
+    }
+
+    case "fail": {
+      await on(
+        app,
+        Effect.flatMap(Fixture, (fixture) =>
+          Ref.set(
+            a.step === "pack" ? fixture.packFails : fixture.unpackFails,
+            a.on ? `${a.step} fails` : undefined,
+          ),
+        ),
+      );
+
+      return { op: a.op, outcome: "ok" };
+    }
+
+    case "advance": {
+      await on(app, TestClock.adjust(Duration.minutes(a.minutes)));
+      await tick(10);
+
+      return { op: a.op, outcome: "ok" };
+    }
+  }
+};
+
+const allowed = new Map<string, ReadonlyArray<string>>([
+  ["session", ["ok", "NoRunner", "LinkFailed"]],
+  ["move", ["ok", "MoveRefused"]],
+  ["again", ["MoveRefused", "ok"]],
+  ["cancel", ["ok", "MoveRefused"]],
+  ["link", ["ok"]],
+  ["fail", ["ok"]],
+  ["advance", ["ok"]],
+]);
+
+const seen = (events: ReadonlyArray<string>, kind: string, id: string) =>
+  events.findIndex((event) => {
+    const [what, , session] = event.split(" ");
+
+    return what === kind && session === id;
+  });
+
+export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
+  id: "moves",
+  maxSteps: 30,
+  concurrency: 3,
+  hosts: { moves: movesHost },
+  state: () => ({}),
+  choices(w): Array<Choice<Act>> {
+    const sessions = w.snapshots.moves?.sessions ?? [];
+    const moves = w.snapshots.moves?.moves ?? [];
+    const moved = new Set(moves.map((move) => move.session));
+
+    const fixed: Array<Choice<Act>> = [
+      ...machines.flatMap((machine) => [
+        choice<Act>({ op: "session", machine }, 3),
+        choice<Act>({ op: "link", machine, up: false }, 2),
+        choice<Act>({ op: "link", machine, up: true }, 3),
+      ]),
+      choice<Act>({ op: "fail", step: "pack", on: true }),
+      choice<Act>({ op: "fail", step: "pack", on: false }, 2),
+      choice<Act>({ op: "fail", step: "unpack", on: true }),
+      choice<Act>({ op: "fail", step: "unpack", on: false }, 2),
+      choice<Act>({ op: "advance", minutes: 1 }),
+    ];
+
+    const starts = sessions
+      .filter((session) => !moved.has(session.n))
+      .map((session) =>
+        choice<Act>(
+          {
+            op: "move",
+            n: session.n,
+            to: session.machine === "alpha" ? "beta" : "alpha",
+          },
+          4,
+        ),
+      );
+
+    const clashes = moves
+      .filter((move) => !moveEnded(move.state))
+      .map((move) =>
+        choice<Act>({
+          op: "again",
+          n: move.session,
+          to: move.to === "alpha" ? "alpha" : "beta",
+        }),
+      );
+
+    const cancels = moves.map((move) =>
+      choice<Act>({ op: "cancel", k: move.k }, 2),
+    );
+
+    return [...fixed, ...starts, ...clashes, ...cancels];
+  },
+  act(w, a) {
+    w.hosts.moves.send(a);
+  },
+  reply(_w, _sent, rawReply) {
+    const reply = decodeReply(rawReply);
+
+    assert(
+      (allowed.get(reply.op) ?? []).includes(reply.outcome),
+      "calls-fail-only-as-told",
+      `${reply.op} answered ${reply.outcome}`,
+    );
+  },
+  check(w) {
+    const { sessions, moves, events, changedAfterEnd } = w.snapshots.moves;
+
+    for (const change of changedAfterEnd)
+      assert(false, "an-ended-move-never-changes", change);
+
+    for (const session of sessions) {
+      const going = moves.filter(
+        (move) => move.session === session.n && !moveEnded(move.state),
+      );
+
+      assert(
+        going.length <= 1,
+        "a-session-is-never-moving-twice",
+        `session ${session.n} has ${going.length} moves going`,
+      );
+    }
+
+    // The ledger is in the order the workers were asked
+    for (const [index, event] of events.entries()) {
+      const [kind, , id = ""] = event.split(" ");
+
+      if (kind !== "stop") continue;
+
+      const landed = seen(events, "unpack", id);
+
+      assert(
+        landed >= 0 && landed < index,
+        "an-original-is-never-archived-before-its-copy-landed",
+        `${id} was archived with no landing before it`,
+      );
+    }
+
+    for (const move of moves) {
+      const session = sessions.find((each) => each.n === move.session);
+      const id = session?.id ?? "";
+      const landed = seen(events, "unpack", id);
+      const archived = seen(events, "stop", id);
+
+      assert(
+        session !== undefined,
+        "every-move-has-its-session",
+        `move ${move.k} has no session`,
+      );
+
+      // A session moved again after a cancel or a failure shares its ledger
+      if (moves.filter((other) => other.session === move.session).length > 1)
+        continue;
+
+      if (move.state === "done") {
+        assert(
+          landed >= 0 && archived > landed,
+          "a-done-move-landed-and-archived-the-original",
+          `move ${move.k} is done with landing at ${landed} and archive at ${archived}`,
+        );
+      } else if (move.state === "landed") {
+        assert(
+          landed >= 0,
+          "a-landed-move-has-landed",
+          `move ${move.k} is landed with no landing`,
+        );
+      } else if (move.state !== "moving") {
+        assert(
+          landed < 0 && archived < 0,
+          "a-waiting-failed-or-cancelled-move-changed-nothing",
+          `move ${move.k} is ${move.state} but landing was ${landed} and archive ${archived}`,
+        );
+      }
+
+      if (move.state === "done" || move.state === "landed")
+        assert(
+          session?.machine === move.to,
+          "a-landed-session-is-pointed-at-its-new-machine",
+          `move ${move.k} landed on ${move.to} but its session is on ${session?.machine}`,
+        );
+      else if (move.state !== "moving")
+        assert(
+          session?.machine === move.from,
+          "a-session-stays-where-it-was-until-it-lands",
+          `move ${move.k} is ${move.state} but its session is on ${session?.machine}`,
+        );
+    }
+  },
+});

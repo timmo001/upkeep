@@ -38,6 +38,7 @@ import * as InboxReports from "../inbox/reports.ts";
 import * as Live from "../live/Live.ts";
 import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
+import * as Moves from "../moves/Sql.ts";
 import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
 import * as Repositories from "../repositories/Repositories.ts";
@@ -58,7 +59,9 @@ const services = Layer.mergeAll(
     Layer.mergeAll(GitHubTokens.layer, GitHubSearch.layer, Push.layerWebPush),
   ),
   Layer.provide(FetchHttpClient.layer),
-  Layer.provideMerge(Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql)),
+  Layer.provideMerge(
+    Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql, Moves.layerSql),
+  ),
   Layer.provideMerge(Sessions.layerSql),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(
