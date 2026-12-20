@@ -17,7 +17,8 @@
  * restarts the server, brings the worker up on it and waits for both to be
  * healthy on the new version. A swap that doesn't come up is rolled back at
  * once, to the build before it. The first-party stage removes the drop-ins
- * when the package it installs contains this commit, or a rebase of it.
+ * when the package it installs contains this commit, or a rebase of it. A swap
+ * of the commit that is already live does nothing and says so, unless `--force`.
  */
 import {
   chmodSync,
@@ -95,6 +96,21 @@ const isFresh = async (query: Record<string, unknown>) =>
     checkName,
   );
 
+/** Says so, and is true, when `commit` is already the live swap and `--force` didn't ask for it again. */
+const alreadyLive = (
+  was: SwapState | undefined,
+  commit: string,
+  force: boolean,
+) => {
+  if (force || was?.commit !== commit) return false;
+
+  say(
+    `${was.version} is already live: nothing built or restarted. Rerun with --force to swap it again`,
+  );
+
+  return true;
+};
+
 export const swap = async (options: {
   readonly check: boolean;
   readonly force: boolean;
@@ -114,6 +130,9 @@ export const swap = async (options: {
     );
 
   const commit = (await git(root, "rev-parse", "HEAD")).trim();
+
+  // A retry of what's live would restart the server and worker for nothing
+  if (alreadyLive(readState(), commit, options.force)) return undefined;
 
   // Early, so a swap that will be refused doesn't first spend a check; again
   // under the lock, as another can land while this one checks and builds
@@ -245,6 +264,8 @@ export const swap = async (options: {
 
     const was = readState();
 
+    if (alreadyLive(was, commit, options.force)) return undefined;
+
     await guardLiveSwap(root, commit, was, options.force);
 
     mkdirSync(dirname(target), { recursive: true });
@@ -306,6 +327,8 @@ export const swap = async (options: {
   });
 
   // Once it's healthy, so a swap that is rolled back never moves the checkout
+  if (live === undefined) return undefined;
+
   const plugin = await syncPlugin(gitDir, commit);
 
   logEvent("plugin", { commit, note: plugin });
