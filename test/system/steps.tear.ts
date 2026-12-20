@@ -21,7 +21,7 @@
  * catalogue sets them. Each trial runs every scenario once, in an order the
  * seed picks:
  *
- * - `definitions`: all 40 definitions loaded, and each validates through the
+ * - `definitions`: all 41 definitions loaded, and each validates through the
  *   real Automations service.
  * - `tryIt`: `releases` on a quiet repository and on one with a fresh release,
  *   and `bump` to a tag of `acme/workflows` its consumers are behind, each in
@@ -1373,9 +1373,9 @@ const system = host<App, Act, Reply, Snap>({
 const judge = (reply: Reply) => {
   switch (reply.op) {
     case "definitions":
-      expect(reply.loaded, "every-definition-loads").toEqual(40);
+      expect(reply.loaded, "every-definition-loads").toEqual(41);
       expect(reply.invalid, "no-definition-invalid").toEqual([]);
-      expect(reply.listed, "every-definition-listed").toEqual(40);
+      expect(reply.listed, "every-definition-listed").toEqual(41);
       expect(reply.refused, "every-definition-validates").toEqual([]);
       expect(reply.count, "validated-41").toEqual(41);
       expect(reply.unique, "ids-unique").toEqual(41);
