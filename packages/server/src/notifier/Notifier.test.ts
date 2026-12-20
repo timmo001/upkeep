@@ -11,9 +11,10 @@
  * `notify-send` get `worker.notify`, whose failure is swallowed; and
  * concurrent notifications with one key send once; an urgent permission
  * pushes with Allow once, Deny and an expiry and is taken back when it's
- * answered, withdrawn or superseded; a device gets only its categories; and
- * work running reaches only the devices opted into live, and is taken back
- * when idle. A refused push's log line says what the push service answered.
+ * answered, withdrawn or superseded, from the devices that were sent it and no
+ * others; a device gets only its categories; and work running reaches only
+ * the devices opted into live, and is taken back from those when idle. A
+ * refused push's log line says what the push service answered.
  */
 import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
@@ -816,14 +817,94 @@ test("work running reaches only the devices that opted into live, replacing itse
     ],
   ]);
 
-  // Idle takes the update back from every device, whether or not it opted in
+  // Idle takes the update back only from the device that was shown it; the one that never opted in gets nothing
   expect(
-    pushes
-      .slice(2)
-      .map(([who, payload]) => [who, payload])
-      .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+    pushes.slice(2).map(([who, payload]) => [who, payload]),
+  ).toEqual([["live", { close: ["live"] }]]);
+});
+
+test("a take-back reaches only the devices that were sent the push", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+
+      yield* notifier.subscribe(phone("https://push.example/permissions"));
+
+      yield* notifier.subscribe({
+        ...phone("https://push.example/decisions-only"),
+        categories: ["decisions"],
+      });
+
+      const item = yield* permission("Run it");
+
+      yield* ticks;
+
+      // Subscribed after the push went out, so it never showed it
+      yield* notifier.subscribe(phone("https://push.example/late"));
+
+      yield* Effect.flatMap(Held, (held) =>
+        held.answer({ held: item.id, from: "dashboard", choice: "allow-once" }),
+      );
+
+      yield* ticks;
+    }),
+  );
+
+  expect(
+    sent.map((each) => [
+      each.destination.endpoint.split("/").at(-1),
+      Object.keys(JSON.parse(each.payload)),
+    ]),
   ).toEqual([
-    ["live", { close: ["live"] }],
-    ["quiet", { close: ["live"] }],
+    ["permissions", expect.arrayContaining(["title", "tag"])],
+    ["permissions", ["close"]],
+  ]);
+});
+
+test("a device that never showed the Live Update isn't sent a close when it changes its groups, and one that did is", async () => {
+  const sent: Array<Sent> = [];
+
+  await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const feed = yield* LiveFeed;
+
+      const never = yield* notifier.subscribe(
+        phone("https://push.example/never"),
+      );
+
+      const shown = yield* notifier.subscribe({
+        ...phone("https://push.example/shown"),
+        categories: ["live"],
+      });
+
+      yield* PubSub.publish(
+        feed,
+        LiveChange.cases.Upsert.make({
+          item: runItem("run_1", start, "agent"),
+        }),
+      );
+
+      yield* ticks;
+      yield* TestClock.adjust(15_000);
+      yield* ticks;
+
+      yield* notifier.setCategories({ id: never.id, categories: ["reports"] });
+      yield* notifier.setCategories({ id: shown.id, categories: ["reports"] });
+    }),
+  );
+
+  expect(
+    sent.map((each) => [
+      each.destination.endpoint.split("/").at(-1),
+      Object.keys(JSON.parse(each.payload)),
+    ]),
+  ).toEqual([
+    ["shown", expect.arrayContaining(["ongoing"])],
+    ["shown", ["close"]],
   ]);
 });

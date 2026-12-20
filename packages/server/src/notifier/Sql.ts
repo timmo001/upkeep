@@ -12,8 +12,9 @@
  * An urgent item Held opens notifies by itself, with an expiry and, for a
  * permission, Allow once and Deny buttons the service worker answers in
  * place; when the item is answered, withdrawn or superseded the push is taken
- * back. A device that opted into `live` also gets one Live Update while work
- * runs (from Live), at most once in a while, taken back when it's idle.
+ * back, from the devices it was sent to and no others. A device that opted
+ * into `live` also gets one Live Update while work runs (from Live), at most
+ * once in a while, taken back from those devices when it's idle.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
@@ -86,6 +87,10 @@ interface SubscriptionRow {
 
 const decodeCategories = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Category)),
+);
+
+const decodePhones = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
 );
 
 /** A device's groups: what it chose, else every group but the opt-in ones. */
@@ -281,9 +286,30 @@ export const layerSql = Layer.effect(
         );
       });
 
-    /** Tells every phone to close the notification with this key; the ones it never reached ignore it. */
+    /** The subscription ids a send recorded in its `notify_keys` row. */
+    const recipientsOf = (stored: string | null | undefined) =>
+      Option.getOrElse(
+        decodePhones(stored),
+        (): ReadonlyArray<string> => [],
+      );
+
+    /**
+     * Tells the devices that were sent the notification with this key to close
+     * it, and no others: a device that showed nothing has nothing to close, and
+     * a push that shows nothing costs the site its push in some browsers.
+     */
     const takeBack = Effect.fn("Notifier.takeBack")(function* (key: string) {
-      const phones = yield* subscriptionRows;
+      const kept = yield* sql<{
+        readonly phones: string | null;
+      }>`DELETE FROM notify_keys WHERE key = ${key} RETURNING phones`.pipe(
+        Effect.orDie,
+      );
+
+      const sentTo = recipientsOf(kept[0]?.phones);
+
+      const phones = (yield* subscriptionRows).filter((row) =>
+        sentTo.includes(row.id),
+      );
 
       if (phones.length === 0)
         return Decision.cases.Quiet.make({ reason: "muted" });
@@ -340,12 +366,26 @@ export const layerSql = Layer.effect(
             recentKeys: recent.map((row) => row.key),
           });
 
-          if (Predicate.isTagged(decision, "Sent"))
-            yield* sql`INSERT INTO notify_keys (key, at)
-              VALUES (${notification.key}, ${DateTime.formatIso(now)})
-              ON CONFLICT (key) DO UPDATE SET at = excluded.at`.pipe(
+          if (Predicate.isTagged(decision, "Sent")) {
+            const earlier = yield* sql<{
+              readonly phones: string | null;
+            }>`SELECT phones FROM notify_keys WHERE key = ${notification.key}`.pipe(
               Effect.orDie,
             );
+
+            const sentTo = JSON.stringify([
+              ...new Set([
+                ...recipientsOf(earlier[0]?.phones),
+                ...phones.map((row) => row.id),
+              ]),
+            ]);
+
+            yield* sql`INSERT INTO notify_keys (key, at, phones)
+              VALUES (${notification.key}, ${DateTime.formatIso(now)}, ${sentTo})
+              ON CONFLICT (key) DO UPDATE SET at = excluded.at, phones = excluded.phones`.pipe(
+              Effect.orDie,
+            );
+          }
 
           return decision;
         }),
@@ -380,40 +420,63 @@ export const layerSql = Layer.effect(
 
     /** Work running, as Live last said, and what the opted-in devices were last shown of it. */
     const liveItems = yield* Ref.make<ReadonlyMap<string, LiveItem>>(new Map());
-    const liveShown = yield* Ref.make("");
+
+    /** The status the devices were last shown, and which devices were sent it, so only they are told to close it. */
+    const liveShown = yield* Ref.make<{
+      readonly status: string;
+      readonly devices: ReadonlyArray<string>;
+    }>({ status: "", devices: [] });
+
     const liveSignal = yield* Queue.sliding<void>(1);
 
     const askLive = Queue.offer(liveSignal, undefined);
 
-    /** Forgets what devices were shown, so the work running now reaches whoever opted in since. */
-    const refreshLive = Ref.set(liveShown, "").pipe(Effect.andThen(askLive));
+    /** Forgets what status was shown, so the work running now reaches whoever opted in since. */
+    const refreshLive = Ref.update(liveShown, (shown) => ({
+      ...shown,
+      status: "",
+    })).pipe(Effect.andThen(askLive));
 
     const liveDelivery = {
       ttlSeconds: Duration.toSeconds(liveTtl),
       urgent: false,
     } satisfies Delivery;
 
-    /** Shows each opted-in device the work running now, or takes the update back when it's idle. */
+    /** Shows each opted-in device the work running now, or takes the update back from the devices that were shown it when it's idle. */
     const liveUpdate = Effect.gen(function* () {
       const running = runningOf((yield* Ref.get(liveItems)).values());
       const status = running?.status ?? "";
+      const shown = yield* Ref.get(liveShown);
 
-      if (status === (yield* Ref.get(liveShown))) return;
-
-      yield* Ref.set(liveShown, status);
+      if (
+        status === shown.status &&
+        (running !== undefined || shown.devices.length === 0)
+      )
+        return;
 
       const phones = yield* subscriptionRows;
 
-      if (phones.length === 0) return;
+      const targets =
+        running === undefined
+          ? []
+          : phones.filter((row) => wants(categoriesOf(row), "live"));
 
-      if (running === undefined)
-        return yield* deliverAll(phones, closePayload(liveTag), liveDelivery);
-
-      yield* deliverAll(
-        phones.filter((row) => wants(categoriesOf(row), "live")),
-        livePayload(running),
-        liveDelivery,
+      const stale = phones.filter(
+        (row) =>
+          shown.devices.includes(row.id) &&
+          !targets.some((target) => target.id === row.id),
       );
+
+      yield* Ref.set(liveShown, {
+        status,
+        devices: targets.map((row) => row.id),
+      });
+
+      if (stale.length > 0)
+        yield* deliverAll(stale, closePayload(liveTag), liveDelivery);
+
+      if (running !== undefined && targets.length > 0)
+        yield* deliverAll(targets, livePayload(running), liveDelivery);
     });
 
     const subscribe = Effect.fn("Notifier.subscribe")(function* (
@@ -484,11 +547,19 @@ export const layerSql = Layer.effect(
         return yield* new SubscriptionNotFound({ id: input.id });
 
       // A device that just opted out stops showing the update, and one that just opted in gets the work running now
+      const shown = yield* Ref.get(liveShown);
+
       if (
-        (yield* Ref.get(liveShown)) !== "" &&
+        shown.devices.includes(row.id) &&
         !categoriesOf(row).includes("live")
-      )
+      ) {
+        yield* Ref.set(liveShown, {
+          ...shown,
+          devices: shown.devices.filter((id) => id !== row.id),
+        });
+
         yield* deliverAll([row], closePayload(liveTag), liveDelivery);
+      }
 
       yield* refreshLive;
 
@@ -519,9 +590,7 @@ export const layerSql = Layer.effect(
 
       if (!(yield* sentBefore(key))) return;
 
-      // Once it's taken back a second change to the closed item has nothing to close
-      yield* sql`DELETE FROM notify_keys WHERE key = ${key}`.pipe(Effect.orDie);
-
+      // Taking it back forgets the key, so a second change to the closed item has nothing to close
       yield* notify({
         title: item.title,
         body: "",

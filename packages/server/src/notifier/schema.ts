@@ -26,7 +26,12 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
 ];
 
-/** release-17: 3k. A device's groups as JSON; none stored means every one. */
+/**
+ * release-17: 3k. A device's groups as JSON, none stored meaning every one;
+ * and the devices a notification was sent to, as a JSON array of
+ * subscription ids, so taking it back reaches only them, even after a restart.
+ */
 export const columns: ReadonlyArray<Column> = [
   { table: "push_subscriptions", name: "categories", type: "TEXT" },
+  { table: "notify_keys", name: "phones", type: "TEXT" },
 ];
