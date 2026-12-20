@@ -27,6 +27,7 @@ import * as Host from "@upkeep/server/host/Host";
 import * as GitHubConfig from "@upkeep/server/github/config";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
 import * as Services from "@upkeep/server/host/services";
+import { Repositories } from "@upkeep/server/repositories/Repositories";
 import { baseline, generation } from "@upkeep/server/store/baseline";
 import * as Config from "@upkeep/server/store/Config";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
@@ -99,6 +100,32 @@ export const decodeServer = Schema.decodeUnknownSync(ServerSnapshot);
 export type ServerServices =
   SqlClient.SqlClient | Layer.Success<typeof Services.layer>;
 
+/**
+ * The repositories `dot` lists in a trial, invented: a stand-in for it where
+ * the server would spawn `dot`, which Tear's clock refuses. One is named as
+ * a coordinator is (`Upkeep`), one isn't (`[XX] Thing`); a suite seeds
+ * sessions in these folders, or elsewhere for none.
+ */
+const repositories = Layer.succeed(
+  Repositories,
+  Repositories.of({
+    list: Effect.succeed([
+      {
+        name: "Upkeep",
+        path: "/work/upkeep",
+        slug: "acme/upkeep",
+        aliases: [],
+      },
+      {
+        name: "[XX] Thing",
+        path: "/work/xx/thing",
+        slug: "acme/thing",
+        aliases: ["xt"],
+      },
+    ]),
+  }),
+);
+
 export interface ServerOptions<S = never> {
   /**
    * Rows a suite starts from, written after the baseline and the services'
@@ -167,6 +194,7 @@ export const serverHost = <S = never>(options: ServerOptions<S> = {}) =>
         seeded,
       ).pipe(
         Layer.provide(streamingServer(tear.httpServer)),
+        Layer.provide(repositories),
         Layer.provideMerge(Services.layer),
         Layer.provide(GitHubConfig.layerTest()),
         Layer.provide(Secrets.layerRandom),

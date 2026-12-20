@@ -3,7 +3,8 @@
  * and the system harness: each service's `layerSql` over the store: Infra,
  * the Log, Work, Held, Checks, Coordinators with its hooks, Automations with
  * its hooks, Machines and its worker channel, Runs over the channel and the
- * work-time calendar (filling in Try it and run times), Sessions over Runs
+ * work-time calendar (filling in Try it and run times), the repositories
+ * `dot` lists, Sessions over Runs
  * and the channel (filling in the coordinator hooks' wake and fresh
  * session), Live over Sessions, Runs and Checks, the Inbox over Sessions,
  * Held and the channel's doors, the Wiki over its checkout (filling in the
@@ -38,6 +39,7 @@ import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
 import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
+import * as Repositories from "../repositories/Repositories.ts";
 import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
 import * as Sessions from "../sessions/Sql.ts";
@@ -55,7 +57,11 @@ const services = Layer.mergeAll(GitHub.layerSql, Notifier.layerSql).pipe(
   Layer.provideMerge(Sessions.layerSql),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(
-    Layer.mergeAll(WorkTimeCalendar.layer, Machines.layerChannel),
+    Layer.mergeAll(
+      WorkTimeCalendar.layer,
+      Machines.layerChannel,
+      Repositories.layer,
+    ),
   ),
   Layer.provideMerge(
     Layer.mergeAll(
