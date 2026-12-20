@@ -74,7 +74,7 @@ import {
 import type { Remote } from "../shell/remote.ts";
 import { reconnecting } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
-import { phArrowClockwise, phPencilSimple } from "../icons.ts";
+import { phArrowClockwise, phPencilSimple, phX } from "../icons.ts";
 import {
   type Composer,
   type ComposerSend,
@@ -450,6 +450,14 @@ export class Chat extends LitElement {
       flex: 1 1 auto;
       margin: 0;
     }
+
+    /* Retry and Edit, or Edit and Cancel, wrap as one group */
+    .pending .actions {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+    }
   `;
 
   declare private coordinators: ReadonlyMap<CoordinatorId, Coordinator>;
@@ -743,6 +751,7 @@ export class Chat extends LitElement {
       },
     ) =>
       this.revise(id, (view) => {
+        // A transcript page is newest first, so the first user message is the last one he sent
         const sent = page.messages.find((each) => each.role === "user");
 
         return {
@@ -1063,7 +1072,14 @@ export class Chat extends LitElement {
       known === "" ? entry.text : `${entry.text}\n\n${known}`,
     );
     this.setOutbox(remove(this.outbox, key));
+    // What was waiting behind it carries on rather than stalling
+    this.pump(entry.scope);
     void this.updateComplete.then(() => this.composer.value?.focus());
+  }
+
+  /** Drops a message that hasn't gone out. */
+  private cancel(key: string) {
+    this.setOutbox(remove(this.outbox, key));
   }
 
   private focused = false;
@@ -1257,6 +1273,58 @@ export class Chat extends LitElement {
       Match.exhaustive,
     );
 
+    const edit = html`<gw-button
+      size="small"
+      appearance="plain"
+      variant="neutral"
+      icon=${phPencilSimple}
+      data-edit
+      @click=${() => this.edit(entry.key)}
+      >Edit</gw-button
+    >`;
+
+    // What he can do with it: try again or take it back, or take it back or drop it while it waits
+    const actions = Match.value(entry.status).pipe(
+      Match.when(
+        "failed",
+        () =>
+          html`<div class="failure">
+            <p data-note role="alert">${entry.error ?? "It didn't send."}</p>
+            <div class="actions">
+              <gw-button
+                size="small"
+                appearance="filled"
+                variant="neutral"
+                icon=${phArrowClockwise}
+                data-retry
+                @click=${() => this.retry(entry.key)}
+                >Retry</gw-button
+              >
+              ${edit}
+            </div>
+          </div>`,
+      ),
+      Match.when(
+        "queued",
+        () =>
+          html`<div class="failure">
+            <div class="actions">
+              ${edit}
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phX}
+                data-cancel
+                @click=${() => this.cancel(entry.key)}
+                >Cancel</gw-button
+              >
+            </div>
+          </div>`,
+      ),
+      Match.orElse(() => nothing),
+    );
+
     return html`<article
       class="pending"
       data-id=${entry.key}
@@ -1268,31 +1336,7 @@ export class Chat extends LitElement {
         <span class="status" data-status-text>${status}</span>
       </header>
       <p class="text">${entry.text}</p>
-      ${
-        entry.status === "failed"
-          ? html`<div class="failure">
-              <p data-note role="alert">${entry.error ?? "It didn't send."}</p>
-              <gw-button
-                size="small"
-                appearance="filled"
-                variant="neutral"
-                icon=${phArrowClockwise}
-                data-retry
-                @click=${() => this.retry(entry.key)}
-                >Retry</gw-button
-              >
-              <gw-button
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                icon=${phPencilSimple}
-                data-edit
-                @click=${() => this.edit(entry.key)}
-                >Edit</gw-button
-              >
-            </div>`
-          : nothing
-      }
+      ${actions}
     </article>`;
   }
 
