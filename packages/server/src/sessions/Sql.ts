@@ -34,6 +34,7 @@ import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
 import {
   type Fresh,
+  type FollowSession,
   type Link,
   LinkFailed,
   NoRunner,
@@ -115,6 +116,8 @@ interface Row {
   readonly ended_at: string | null;
   readonly replaces: string | null;
   readonly compacted_at: string | null;
+  readonly activity: string | null;
+  readonly context_pct: number | null;
 }
 
 interface WakeRow {
@@ -162,6 +165,8 @@ const toSession = (row: Row): Session =>
       ["startedAt", row.started_at],
       ["endedAt", row.ended_at],
       ["replaces", row.replaces],
+      ["activity", row.activity],
+      ["contextPct", row.context_pct],
     ]),
   );
 
@@ -1186,6 +1191,14 @@ export const layerSql = Layer.effect(
       yield* note(`Ended ${row.role} ${row.title}`, row);
     });
 
+    // release-17: Part B. Stops the turn through the worker's `interruptSession`
+    // and leaves the session open
+    const interrupt = Effect.fn("Sessions.interrupt")(function* (
+      _input: SessionRef,
+    ) {
+      return yield* Effect.die("not built yet: sessions.interrupt");
+    });
+
     // ---- observing ------------------------------------------------------
 
     const coordinatorIdle = Effect.fnUntraced(function* (row: Row) {
@@ -1396,7 +1409,9 @@ export const layerSql = Layer.effect(
         .withTransaction(
           Effect.gen(function* () {
             yield* sql`UPDATE sessions SET state = ${input.state}, until = ${input.until ?? null},
-              title = ${title}, ended_at = ${endedAt} WHERE id = ${before.id}`;
+              title = ${title}, ended_at = ${endedAt},
+              activity = ${input.activity ?? null}, context_pct = ${input.contextPct ?? null}
+              WHERE id = ${before.id}`;
 
             if (title !== before.title) {
               yield* sql`DELETE FROM sessions_search WHERE id = ${before.id}`;
@@ -1448,7 +1463,7 @@ export const layerSql = Layer.effect(
     });
 
     const follow = (
-      input: SessionRef,
+      input: FollowSession,
     ): Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner> =>
       Stream.unwrap(
         requireRow(input.session).pipe(
@@ -1458,9 +1473,9 @@ export const layerSql = Layer.effect(
                 Option.match({
                   onNone: () => Stream.fail(noRunner(row)),
                   onSome: (worker) =>
-                    worker["worker.followSession"]({
-                      session: input.session,
-                    }).pipe(Stream.mapError(() => noRunner(row))),
+                    worker["worker.followSession"](input).pipe(
+                      Stream.mapError(() => noRunner(row)),
+                    ),
                 }),
               ),
             ),
@@ -1487,6 +1502,10 @@ export const layerSql = Layer.effect(
           key: input.key,
           session: input.session,
           message: input.text,
+          ...(input.attachments === undefined
+            ? {}
+            : { attachments: input.attachments }),
+          ...(input.steer === undefined ? {} : { steer: input.steer }),
         }),
       ).pipe(
         Effect.catchTag("NotRunningHere", () =>
@@ -2076,6 +2095,7 @@ export const layerSql = Layer.effect(
       compact,
       fresh,
       end,
+      interrupt,
       observe,
       transcript,
       follow,

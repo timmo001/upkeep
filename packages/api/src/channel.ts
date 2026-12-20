@@ -29,6 +29,8 @@ import {
 import { Send as InboxSend, InboxUnreachable } from "./inbox/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
 import {
+  Attachments,
+  FollowSession,
   Profile,
   ReadTranscript,
   Session,
@@ -65,6 +67,10 @@ export const SessionMessage = Schema.Struct({
   key: Schema.NonEmptyString,
   session: SessionId,
   message: Schema.String,
+  /** Files or images that come with it (release-17: 2a). */
+  attachments: Schema.optionalKey(Attachments),
+  /** Interrupt the running turn first, then send (release-17: 2c). */
+  steer: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface SessionMessage extends Schema.Schema.Type<
@@ -168,7 +174,7 @@ export class WorkerRpcs extends RpcGroup.make(
   }),
   /** New transcript messages as the runner writes them. */
   Rpc.make("worker.followSession", {
-    payload: WorkerSessionRef,
+    payload: FollowSession,
     success: TranscriptMessage,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
     stream: true,
@@ -180,6 +186,11 @@ export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.stopSession", {
     payload: WorkerSessionRef,
     error: NotRunningHere,
+  }),
+  /** Stops the turn that's running, leaving the session and its pane open (release-17: 2b). */
+  Rpc.make("worker.interruptSession", {
+    payload: WorkerSessionRef,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   Rpc.make("worker.notify", { payload: Notification }),
   Rpc.make("worker.inboxSend", {

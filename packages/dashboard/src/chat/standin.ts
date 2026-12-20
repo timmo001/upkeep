@@ -164,6 +164,7 @@ export const connect = Effect.fnUntraced(function* (
       ),
     "worker.compact": unused,
     "worker.stopSession": () => Effect.void,
+    "worker.interruptSession": () => Effect.void,
     "worker.notify": unused,
     "worker.inboxSend": unused,
     "worker.inboxWithdraw": unused,

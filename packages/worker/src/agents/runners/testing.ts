@@ -151,6 +151,7 @@ export const sessionsLayer = (recording: Recording) =>
       compact: unused,
       fresh: unused,
       end: unused,
+      interrupt: unused,
       observe: (input) => {
         if (!recording.known.has(input.session))
           return Effect.fail(new SessionNotFound({ session: input.session }));

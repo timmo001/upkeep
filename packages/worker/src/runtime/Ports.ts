@@ -18,6 +18,7 @@ import {
 import type { SessionId } from "@upkeep/api/ids";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
 import type {
+  FollowSession,
   ReadTranscript,
   Runner,
   Session,
@@ -41,7 +42,7 @@ export class SessionRunner extends Context.Service<
       input: ReadTranscript,
     ) => Effect.Effect<Transcript, NotRunningHere | RunnerFailed>;
     readonly follow: (
-      input: WorkerSessionRef,
+      input: FollowSession,
     ) => Stream.Stream<TranscriptMessage, NotRunningHere | RunnerFailed>;
     readonly compact: (
       input: WorkerSessionRef,
@@ -49,6 +50,10 @@ export class SessionRunner extends Context.Service<
     readonly stop: (
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere>;
+    /** Stops the running turn and leaves the session and its pane open. */
+    readonly interrupt: (
+      input: WorkerSessionRef,
+    ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
   }
 >()("@upkeep/worker/runtime/Ports/SessionRunner") {
   /** No runner: it starts nothing, and knows no session. */
@@ -66,6 +71,7 @@ export class SessionRunner extends Context.Service<
       follow: ({ session }) => Stream.fail(new NotRunningHere({ session })),
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
     }),
   );
 }

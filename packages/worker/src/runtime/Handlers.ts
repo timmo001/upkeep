@@ -203,6 +203,7 @@ export const layer = WorkerRpcs.toLayer(
       "worker.followSession": (input) => runner.follow(input),
       "worker.compact": (input) => runner.compact(input),
       "worker.stopSession": (input) => runner.stop(input),
+      "worker.interruptSession": (input) => runner.interrupt(input),
       "worker.notify": notify,
       "worker.inboxSend": inboxSend,
       "worker.inboxWithdraw": (input) => door.withdraw(input),

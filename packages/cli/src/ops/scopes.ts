@@ -94,6 +94,7 @@ export const restricted: Readonly<
   "sessions.compact": people,
   "sessions.fresh": people,
   "sessions.end": people,
+  "sessions.interrupt": people,
   "sessions.say": operators,
   "sessions.observe": ["worker"],
   "wiki.propose": writers,

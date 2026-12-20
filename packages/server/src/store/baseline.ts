@@ -58,6 +58,20 @@ const meta = `CREATE TABLE IF NOT EXISTS meta (
   value TEXT NOT NULL
 ) STRICT`;
 
+/**
+ * A column added to a table a store may already have. A service lists these
+ * as `columns` in its `schema.ts`, after the `CREATE TABLE` it belongs to,
+ * and the baseline adds each one that's missing, so a fresh store and an
+ * older one end up the same. Only nullable columns, or ones with a constant
+ * default, can be added this way.
+ */
+export interface Column {
+  readonly table: string;
+  readonly name: string;
+  /** The type and any default, as in a `CREATE TABLE`: `TEXT`, `INTEGER NOT NULL DEFAULT 0`. */
+  readonly type: string;
+}
+
 export const baseline = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
@@ -67,6 +81,17 @@ export const baseline = Effect.gen(function* () {
 
       for (const [, schema] of order) {
         for (const statement of schema.statements) yield* sql.unsafe(statement);
+
+        for (const column of "columns" in schema ? schema.columns : []) {
+          const present = yield* sql.unsafe<{
+            readonly name: string;
+          }>(`PRAGMA table_info(${column.table})`);
+
+          if (!present.some((each) => each.name === column.name))
+            yield* sql.unsafe(
+              `ALTER TABLE ${column.table} ADD COLUMN ${column.name} ${column.type}`,
+            );
+        }
       }
 
       yield* sql`INSERT INTO meta (key, value) VALUES ('generation', ${schemaGeneration})

@@ -11,6 +11,7 @@ import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
   Fresh,
+  FollowSession,
   Link,
   LinkFailed,
   NoRunner,
@@ -74,6 +75,11 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([SessionNotFound, NoRunner]),
   }),
   Rpc.make("sessions.end", { payload: SessionRef, error: SessionNotFound }),
+  /** Stops the turn that's running and leaves the session open (release-17: 2b). */
+  Rpc.make("sessions.interrupt", {
+    payload: SessionRef,
+    error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
+  }),
   Rpc.make("sessions.observe", {
     payload: Observed,
     success: Session,
@@ -85,7 +91,7 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([SessionNotFound, NoRunner]),
   }),
   Rpc.make("sessions.follow", {
-    payload: SessionRef,
+    payload: FollowSession,
     success: TranscriptMessage,
     error: Schema.Union([SessionNotFound, NoRunner]),
     stream: true,
@@ -116,6 +122,7 @@ export const layerRemote = Layer.effect(
       compact: (input) => call(client["sessions.compact"](input)),
       fresh: (input) => call(client["sessions.fresh"](input)),
       end: (input) => call(client["sessions.end"](input)),
+      interrupt: (input) => call(client["sessions.interrupt"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),

@@ -16,6 +16,7 @@ import {
   SessionId,
   WorkId,
 } from "../ids.ts";
+import { ContextPct } from "../sessions/Schema.ts";
 
 const common = {
   coordinator: CoordinatorId,
@@ -36,6 +37,9 @@ export const LiveItem = Schema.TaggedUnion({
     role: Schema.String,
     state: Schema.String,
     parent: Schema.optionalKey(SessionId),
+    /** The tool or step it's on now (release-17: 3b). */
+    activity: Schema.optionalKey(Schema.String),
+    contextPct: Schema.optionalKey(ContextPct),
   },
   Run: {
     ...common,

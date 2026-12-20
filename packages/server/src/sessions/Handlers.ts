@@ -1,7 +1,7 @@
 /**
  * The Sessions tags' handlers on the server's one RPC group. Reads and the
  * streams are open to any authenticated caller; starting, linking,
- * compacting and freshening are for the dashboard, CLI and plugin; starting
+ * compacting, interrupting and freshening are for the dashboard, CLI and plugin; starting
  * and ending are theirs too, and a worker's for an agent step (it starts a
  * session on its own machine for a run whose lease it holds, owned by that
  * run's coordinator, and ends only a session of a run it still holds the lease
@@ -134,6 +134,11 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("sessions.end", (input) =>
         requireEnd(input).pipe(Effect.andThen(sessions.end(input))),
+      ),
+      ServerRpcs.toLayerHandler("sessions.interrupt", (input) =>
+        requireScope(...editors).pipe(
+          Effect.andThen(sessions.interrupt(input)),
+        ),
       ),
       ServerRpcs.toLayerHandler("sessions.say", (input) =>
         requireScope("dashboard", "cli").pipe(

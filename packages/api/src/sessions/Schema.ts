@@ -64,6 +64,11 @@ export const SessionState = Schema.Literals([
 
 export type SessionState = typeof SessionState.Type;
 
+/** A percentage of the context window used, 0 to 100. */
+export const ContextPct = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 100 }),
+);
+
 export const Session = Schema.Struct({
   id: SessionId,
   title: Schema.String,
@@ -82,6 +87,10 @@ export const Session = Schema.Struct({
   endedAt: Schema.optionalKey(Instant),
   /** The session this one replaced, after a fresh-session handover. */
   replaces: Schema.optionalKey(SessionId),
+  /** The tool or step it's on now, from what the worker observed (release-17: 3b). */
+  activity: Schema.optionalKey(Schema.String),
+  /** How much of its context window it has used, 0 to 100. */
+  contextPct: Schema.optionalKey(ContextPct),
 });
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}
@@ -106,6 +115,20 @@ export interface StartSpec extends Schema.Schema.Type<typeof StartSpec> {}
 export const SessionRef = Schema.Struct({ session: SessionId });
 
 export interface SessionRef extends Schema.Schema.Type<typeof SessionRef> {}
+
+/**
+ * Follows a session's transcript. `live` also streams the reply as it is
+ * written, as rewrites of one message under its id; left out, a message
+ * arrives once, when it's complete (release-17: 3a).
+ */
+export const FollowSession = Schema.Struct({
+  session: SessionId,
+  live: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface FollowSession extends Schema.Schema.Type<
+  typeof FollowSession
+> {}
 
 export const SessionFilter = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
@@ -170,6 +193,12 @@ export const TranscriptMessage = Schema.Struct({
   text: Schema.String,
   /** Tool calls and other parts, as OpenCode gives them. */
   parts: Schema.optionalKey(Json),
+  /**
+   * The sessions this message's tool calls started (a subagent's own session),
+   * so the chat can place and link each agent card where it began
+   * (release-17: 3c).
+   */
+  children: Schema.optionalKey(Schema.Array(SessionId)),
   at: Instant,
 });
 
@@ -196,13 +225,62 @@ export const Transcript = Schema.Struct({
 
 export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
 
+/** The most one attached file holds, decoded: 10 MiB. */
+export const maxAttachmentBytes = 10 * 1024 * 1024;
+
+/** The most one message's attachments hold together, decoded: 25 MiB. */
+export const maxAttachmentsBytes = 25 * 1024 * 1024;
+
+const base64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/** The bytes base64 text decodes to, without decoding it. */
+export const base64Bytes = (data: string) =>
+  Math.floor((data.length * 3) / 4) -
+  (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+
+/** A file or image attached to a message, its bytes base64 (release-17: 2a). */
+export const Attachment = Schema.Struct({
+  name: Schema.NonEmptyString,
+  mime: Schema.NonEmptyString,
+  data: Schema.String.check(
+    Schema.makeFilter((data) =>
+      data.length % 4 !== 0 || !base64.test(data)
+        ? "An attachment's data is base64"
+        : base64Bytes(data) > maxAttachmentBytes
+          ? `An attachment holds at most ${maxAttachmentBytes} bytes`
+          : undefined,
+    ),
+  ),
+});
+
+export interface Attachment extends Schema.Schema.Type<typeof Attachment> {}
+
+export const Attachments = Schema.Array(Attachment).check(
+  Schema.makeFilter((attachments) =>
+    attachments.reduce((total, each) => total + base64Bytes(each.data), 0) >
+    maxAttachmentsBytes
+      ? `A message's attachments hold at most ${maxAttachmentsBytes} bytes together`
+      : undefined,
+  ),
+);
+
 /** A message he sends a session from the dashboard or CLI. */
 export const Say = Schema.Struct({
   /** Repeating a key sends nothing new. */
   key: Schema.NonEmptyString,
   session: SessionId,
-  text: Schema.NonEmptyString,
-});
+  /** Empty only when attachments come with it. */
+  text: Schema.String,
+  attachments: Schema.optionalKey(Attachments),
+  /** Interrupt the turn that's running and send this now, rather than after it (release-17: 2c). */
+  steer: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter((say) =>
+    say.text === "" && (say.attachments ?? []).length === 0
+      ? "Say something, or attach a file"
+      : undefined,
+  ),
+);
 
 export interface Say extends Schema.Schema.Type<typeof Say> {}
 
@@ -212,6 +290,9 @@ export const Observed = Schema.Struct({
   state: SessionState,
   until: Schema.optionalKey(Schema.String),
   title: Schema.optionalKey(Schema.String),
+  /** The tool or step it's on now; left out when it isn't on one (release-17: 3b). */
+  activity: Schema.optionalKey(Schema.String),
+  contextPct: Schema.optionalKey(ContextPct),
 });
 
 export interface Observed extends Schema.Schema.Type<typeof Observed> {}

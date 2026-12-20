@@ -15,6 +15,7 @@ import type { SearchQuery } from "../search.ts";
 import type { WorkNotFound } from "../work/Schema.ts";
 import type {
   Fresh,
+  FollowSession,
   Link,
   LinkFailed,
   NoRunner,
@@ -62,6 +63,10 @@ export interface Interface {
     input: Fresh,
   ) => Effect.Effect<Session, SessionNotFound | NoRunner>;
   readonly end: (input: SessionRef) => Effect.Effect<void, SessionNotFound>;
+  /** Stops the turn that's running and leaves the session open and idle. */
+  readonly interrupt: (
+    input: SessionRef,
+  ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
   /** A worker's report of what it saw on a session. */
   readonly observe: (
     input: Observed,
@@ -72,7 +77,7 @@ export interface Interface {
   ) => Effect.Effect<Transcript, SessionNotFound | NoRunner>;
   /** New transcript messages as they're written, from its machine. */
   readonly follow: (
-    input: SessionRef,
+    input: FollowSession,
   ) => Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner>;
   /** Sends the session his message, through its machine to its runner. */
   readonly say: (

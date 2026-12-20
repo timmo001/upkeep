@@ -77,6 +77,10 @@ const sessionItem = (session: Session): LiveItem =>
     role: session.role,
     state: session.state,
     ...(session.owner.parent !== undefined && { parent: session.owner.parent }),
+    ...(session.activity !== undefined && { activity: session.activity }),
+    ...(session.contextPct !== undefined && {
+      contextPct: session.contextPct,
+    }),
   });
 
 const checkItem = (check: Check, coordinator: LiveItem["coordinator"]) =>

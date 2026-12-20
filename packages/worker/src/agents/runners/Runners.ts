@@ -200,6 +200,7 @@ export const layer = Layer.effect(
         ),
       start: (input) => lock.withPermits(1)(begin(input)),
       message: ({ key, session, message }) =>
+        // release-17: Part B forwards `attachments` (2a) and acts on `steer` (2c)
         messageLock.withPermits(1)(
           Effect.suspend(() =>
             sent.has(key)
@@ -213,6 +214,7 @@ export const layer = Layer.effect(
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
       follow: ({ session }) =>
+        // release-17: Part B streams deltas when `live` is set (3a)
         Transcript.follow(oc, session).pipe(streamOnSession(session)),
       compact: ({ session }) => oc.compact(session).pipe(onSession(session)),
       stop: ({ session }) =>
@@ -233,6 +235,9 @@ export const layer = Layer.effect(
           Effect.tapError(Effect.logError),
           Effect.mapError(() => new NotRunningHere({ session })),
         ),
+      interrupt: () =>
+        // release-17: Part B calls `oc.interrupt` without archiving or closing Herdr (2b)
+        Effect.die("not built yet: worker.interruptSession"),
     });
   }),
 );

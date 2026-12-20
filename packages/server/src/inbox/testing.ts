@@ -112,6 +112,7 @@ export const sessionsLayer = Layer.effect(
       compact: unused("compact"),
       fresh: unused("fresh"),
       end: unused("end"),
+      interrupt: unused("interrupt"),
       observe: unused("observe"),
       transcript: unused("transcript"),
       follow: () =>
@@ -170,6 +171,7 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.followSession",
   "worker.compact",
   "worker.stopSession",
+  "worker.interruptSession",
   "worker.notify",
   "worker.selfUpdate",
 );

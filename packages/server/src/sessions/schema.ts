@@ -12,6 +12,8 @@
  * and `session_wakes` the wakes waiting on a machine, each with the key its
  * delivery will carry.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -61,4 +63,10 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+];
+
+/** release-17: 3b. What the worker last saw the session on, and its context use. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "sessions", name: "activity", type: "TEXT" },
+  { table: "sessions", name: "context_pct", type: "INTEGER" },
 ];

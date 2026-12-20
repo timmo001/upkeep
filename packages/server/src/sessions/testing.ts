@@ -240,6 +240,7 @@ export const standIns = Layer.effectContext(
               }),
             ),
           ),
+        "worker.interruptSession": unused,
         "worker.notify": unused,
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
