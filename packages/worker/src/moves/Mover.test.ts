@@ -21,7 +21,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { BunServices } from "@effect/platform-bun";
 import { MachineId, SessionId } from "@upkeep/api/ids";
-import { MoveId, type Pack } from "@upkeep/api/moves/Schema";
+import { MoveId, Pack } from "@upkeep/api/moves/Schema";
 import {
   FakeOpenCode,
   layerClient,
@@ -37,6 +37,7 @@ import { layerOf } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { SessionMover } from "../runtime/Ports.ts";
 import { layer as moverLayer } from "./Mover.ts";
+import * as Transfer from "./Transfer.ts";
 
 const move = Schema.decodeUnknownSync(MoveId);
 const session = Schema.decodeUnknownSync(SessionId);
@@ -48,7 +49,11 @@ let root = "";
 let alpha = new FakeOpenCode("a");
 let beta = new FakeOpenCode("b");
 
+/** The server's keeping of each move's pack, as the JSON a worker uploads. */
+let kept = new Map<string, string>();
+
 beforeEach(() => {
+  kept = new Map();
   root = mkdtempSync(`${tmpdir()}/upkeep-moves-`);
   alpha = new FakeOpenCode("a");
   beta = new FakeOpenCode("b");
@@ -85,13 +90,20 @@ const on = (name: string, fake: FakeOpenCode) => {
     Layer.provideMerge(TestClock.layer()),
   );
 
-  return ManagedRuntime.make(moverLayer.pipe(Layer.provideMerge(base)));
+  return ManagedRuntime.make(
+    moverLayer.pipe(
+      Layer.provide(Transfer.layerMemory(kept)),
+      Layer.provideMerge(base),
+    ),
+  );
 };
 
 const mover = (name: string, fake: FakeOpenCode) => {
   const runtime = on(name, fake);
 
   return {
+    check: (input: Parameters<(typeof SessionMover)["Service"]["check"]>[0]) =>
+      runtime.runPromise(Effect.flatMap(SessionMover, (it) => it.check(input))),
     pack: (input: Parameters<(typeof SessionMover)["Service"]["pack"]>[0]) =>
       runtime.runPromise(Effect.flatMap(SessionMover, (it) => it.pack(input))),
     packFails: (
@@ -178,24 +190,33 @@ const request = (top: string, members: ReadonlyArray<string>) => ({
   members: members.map((id) => session(id)),
 });
 
-const landed = (packed: Pack, from = "alpha") => ({
+/** The pack the old machine uploaded, as the server holds it. */
+const uploaded = (): Pack =>
+  Schema.decodeUnknownSync(Schema.fromJsonString(Pack))(kept.get("mv_one"));
+
+const landed = (
+  packed: { readonly sessions: ReadonlyArray<{ readonly id: SessionId }> },
+  from = "alpha",
+) => ({
   move: move("mv_one"),
   session: packed.sessions[0]?.id ?? session("none"),
   from: machine(from),
-  pack: packed,
 });
 
 test("a session with its subagent and worker packs with its turn stopped and each folder read", async () => {
   const clone = checkout();
   const { top, child, worker } = seed(clone);
 
-  const packed = await mover("alpha", alpha).pack(request(top.id, [worker.id]));
+  const result = await mover("alpha", alpha).pack(request(top.id, [worker.id]));
 
-  expect(packed.sessions.map((each) => String(each.id))).toEqual([
+  const packed = uploaded();
+
+  expect(result.sessions.map((each) => String(each.id))).toEqual([
     top.id,
     child.id,
     worker.id,
   ]);
+  expect(result.leftBehind).toEqual([]);
   expect(packed.sessions.map((each) => each.running)).toEqual([
     true,
     false,
@@ -316,4 +337,133 @@ test("a session OpenCode doesn't have can't be packed", async () => {
   );
 
   expect(failure.message).toContain("isn't on this machine");
+});
+
+test("untracked secrets stay on the old machine and are named; tracked ones and examples travel", async () => {
+  const clone = checkout();
+  const { top, worker } = seed(clone);
+
+  mkdirSync(`${clone}/certs`);
+  writeFileSync(`${clone}/.env`, "TOKEN=hunter2\n");
+  writeFileSync(`${clone}/.env.local`, "TOKEN=hunter3\n");
+  writeFileSync(`${clone}/.env.example`, "TOKEN=\n");
+  writeFileSync(`${clone}/certs/id_ed25519`, "PRIVATE-KEY-BYTES\n");
+  writeFileSync(`${clone}/tracked.pem`, "TRACKED-PEM\n");
+  sh(clone, ["add", "-f", "tracked.pem"]);
+  sh(clone, ["commit", "--quiet", "-m", "A tracked one"]);
+
+  const result = await mover("alpha", alpha).pack(request(top.id, [worker.id]));
+
+  expect(result.leftBehind).toEqual([".env", ".env.local", "certs/id_ed25519"]);
+  expect(kept.get("mv_one")).not.toContain("hunter");
+
+  const folder = uploaded().folders[0];
+
+  const patch =
+    folder?._tag === "Git"
+      ? Buffer.from(folder.patch, "base64").toString()
+      : "";
+
+  expect(patch).toContain(".env.example");
+  expect(patch).not.toContain("hunter");
+  expect(patch).not.toContain("PRIVATE-KEY-BYTES");
+
+  const landing = await mover("beta", beta).unpack(landed(result));
+  const worktree = landing.sessions[0]?.directory ?? "";
+
+  expect(readFileSync(`${worktree}/tracked.pem`, "utf8")).toBe("TRACKED-PEM\n");
+  expect(readFileSync(`${worktree}/.env.example`, "utf8")).toBe("TOKEN=\n");
+  expect(() => readFileSync(`${worktree}/.env`)).toThrow();
+});
+
+test("a subagent can't move on its own, and nothing is stopped for asking", async () => {
+  const clone = checkout();
+  const { top, child } = seed(clone);
+
+  const checked = await mover("alpha", alpha).check({
+    session: session(child.id),
+    members: [],
+  });
+
+  expect(checked.refusal).toBe(
+    "A subagent can't move on its own: send its parent",
+  );
+
+  const failure = await mover("alpha", alpha).packFails(request(child.id, []));
+
+  expect(failure.message).toContain("A subagent can't move on its own");
+  expect(alpha.trail.some((entry) => entry.startsWith("interrupt"))).toBe(
+    false,
+  );
+  expect(top.busy).toBe(true);
+  expect(kept.size).toBe(0);
+});
+
+test("more changes than a move carries are refused before the turn is stopped", async () => {
+  const clone = checkout();
+  const { top, worker } = seed(clone);
+
+  writeFileSync(`${clone}/big.bin`, Buffer.alloc(65 * 1024 * 1024));
+
+  const checked = await mover("alpha", alpha).check(
+    request(top.id, [worker.id]),
+  );
+
+  expect(checked.refusal).toContain("MiB of changes");
+  expect(checked.refusal).toContain("more than the 64 MiB a move takes");
+
+  const failure = await mover("alpha", alpha).packFails(
+    request(top.id, [worker.id]),
+  );
+
+  expect(failure.message).toContain("more than the 64 MiB a move takes");
+  expect(alpha.trail.some((entry) => entry.startsWith("interrupt"))).toBe(
+    false,
+  );
+  expect(top.busy).toBe(true);
+  expect(kept.size).toBe(0);
+});
+
+test("a checkout whose submodule has changes of its own is refused by name, a clean one moves", async () => {
+  const clone = checkout();
+  const { top, worker } = seed(clone);
+  const source = `${root}/sub-src`;
+
+  mkdirSync(source);
+  sh(source, ["init", "--quiet"]);
+  writeFileSync(`${source}/a.txt`, "a\n");
+  sh(source, ["add", "-A"]);
+  sh(source, ["commit", "--quiet", "-m", "Init"]);
+  sh(clone, [
+    "-c",
+    "protocol.file.allow=always",
+    "submodule",
+    "add",
+    "--quiet",
+    source,
+    "libs/sub",
+  ]);
+  sh(clone, ["commit", "--quiet", "-m", "Add the submodule"]);
+
+  const target = mover("alpha", alpha);
+
+  expect((await target.check(request(top.id, [worker.id]))).refusal).toBeNull();
+
+  writeFileSync(`${clone}/libs/sub/a.txt`, "changed\n");
+
+  const dirty = await target.check(request(top.id, [worker.id]));
+
+  expect(dirty.refusal).toBe(
+    "libs/sub has changes a move can't carry: commit and push them first",
+  );
+
+  sh(`${clone}/libs/sub`, ["checkout", "--quiet", "--", "a.txt"]);
+  writeFileSync(`${clone}/libs/sub/b.txt`, "b\n");
+  sh(`${clone}/libs/sub`, ["add", "-A"]);
+  sh(`${clone}/libs/sub`, ["commit", "--quiet", "-m", "Local"]);
+
+  const ahead = await target.check(request(top.id, [worker.id]));
+
+  expect(ahead.refusal).toContain("libs/sub has changes a move can't carry");
+  expect(top.busy).toBe(true);
 });

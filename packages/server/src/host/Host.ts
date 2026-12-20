@@ -1,6 +1,6 @@
 /**
  * The server's front door: HTTP for the dashboard, health, backup download,
- * the repositories `dot` lists and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * the repositories `dot` lists, a move's pack (`moves/Http.ts`) and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
  * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
  * channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
@@ -23,6 +23,7 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as BackupsHttp from "../backups/Http.ts";
 import * as ChannelHttp from "../machines/Http.ts";
+import * as MovesHttp from "../moves/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import * as RepositoriesHttp from "../repositories/Http.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
@@ -76,6 +77,7 @@ export const layer = HttpRouter.serve(
     BackupsHttp.route,
     RepositoriesHttp.route,
     ChannelHttp.route(ServerRpcs),
+    MovesHttp.route,
     dashboard,
     Guard.layer,
   ),

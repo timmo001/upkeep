@@ -194,6 +194,7 @@ export const StandInRpcs = WorkerRpcs.omit(
   "worker.compact",
   "worker.stopSession",
   "worker.interruptSession",
+  "worker.checkMove",
   "worker.packSession",
   "worker.unpackSession",
   "worker.notify",

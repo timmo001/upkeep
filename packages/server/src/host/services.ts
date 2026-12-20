@@ -11,7 +11,8 @@
  * coordinator hooks' brief pages and Automations' saving, and reloading
  * Automations when a landing changes them), and GitHub and the Notifier
  * over all of them, reaching GitHub over its own `fetch` client (kept inside,
- * so a caller's `HttpClient` is never replaced). The
+ * so a caller's `HttpClient` is never replaced). Moves keeps its packs as
+ * files under the state folder (`Packs`). The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
  * and each worker's channel take them from this layer.
  *
@@ -39,6 +40,7 @@ import * as Live from "../live/Live.ts";
 import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
 import * as Moves from "../moves/Sql.ts";
+import * as Packs from "../moves/Packs.ts";
 import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
 import * as Repositories from "../repositories/Repositories.ts";
@@ -63,6 +65,7 @@ const services = Layer.mergeAll(
     Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql, Moves.layerSql),
   ),
   Layer.provideMerge(Sessions.layerSql),
+  Layer.provideMerge(Packs.layer),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(
     Layer.mergeAll(

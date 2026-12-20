@@ -31,6 +31,7 @@ const git = (head: string, commits: number, files: number) =>
     files,
     bundle: "",
     patch: "",
+    left: [],
   });
 
 propTest(

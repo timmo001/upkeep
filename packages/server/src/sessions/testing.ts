@@ -43,6 +43,7 @@ import {
   type WorkerClient,
 } from "../machines/Channel.ts";
 import { place } from "../machines/place.ts";
+import { Packs, layerMemory as packsMemory } from "../moves/Packs.ts";
 import * as RunsTesting from "../runs/testing.ts";
 import { layerSql } from "./Sql.ts";
 
@@ -122,11 +123,19 @@ export class Fixture extends Context.Service<
     readonly unpacks: Effect.Effect<
       ReadonlyArray<{ readonly machine: string } & UnpackRequest>
     >;
+    /** `checkMove` refuses with this reason while it's set. */
+    readonly checkRefuses: Ref.Ref<string | undefined>;
+    /** Every `worker.checkMove` call, by the machine it reached. */
+    readonly checks: Effect.Effect<ReadonlyArray<string>>;
     /** `packSession` fails with this reason while it's set. */
     readonly packFails: Ref.Ref<string | undefined>;
     /** `unpackSession` fails with this reason while it's set. */
     readonly unpackFails: Ref.Ref<string | undefined>;
-    /** What the workers were asked to do for moves, in order: `pack`, `unpack` and `stop`, each with its machine and session. */
+    /** The next this many `unpackSession` calls make their copies and then fail as a dropped link does. */
+    readonly unpackDrops: Ref.Ref<number>;
+    /** What `packSession` says it left behind. */
+    readonly leftBehind: Ref.Ref<ReadonlyArray<string>>;
+    /** What a worker was asked to do for moves, in order: `check`, `pack`, `import` (a copy made), `unpack` and `stop`, each with its machine and session. */
     readonly events: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@upkeep/server/sessions/testing/Fixture") {}
@@ -162,17 +171,31 @@ export const standIns = Layer.effectContext(
 
     const transcript = yield* Ref.make<ReadonlyArray<TranscriptMessage>>([]);
 
-    const packs = yield* Ref.make<
+    const packFails = yield* Ref.make<string | undefined>(undefined);
+    const unpackFails = yield* Ref.make<string | undefined>(undefined);
+    const unpackDrops = yield* Ref.make(0);
+    const checkRefuses = yield* Ref.make<string | undefined>(undefined);
+    const checks = yield* Ref.make<ReadonlyArray<string>>([]);
+    const leftBehind = yield* Ref.make<ReadonlyArray<string>>([]);
+    const events = yield* Ref.make<ReadonlyArray<string>>([]);
+
+    // The sessions each move packed, and the copies made on the new machine, as the real workers keep them
+    const packed = yield* Ref.make<
+      ReadonlyMap<string, ReadonlyArray<SessionId>>
+    >(new Map());
+
+    const copies = yield* Ref.make<ReadonlySet<string>>(new Set());
+
+    // A pack goes to the server as a file, as a worker's upload does
+    const packs = yield* Packs;
+
+    const packsOf = yield* Ref.make<
       ReadonlyArray<{ readonly machine: string } & PackRequest>
     >([]);
 
-    const unpacks = yield* Ref.make<
+    const unpacksOf = yield* Ref.make<
       ReadonlyArray<{ readonly machine: string } & UnpackRequest>
     >([]);
-
-    const packFails = yield* Ref.make<string | undefined>(undefined);
-    const unpackFails = yield* Ref.make<string | undefined>(undefined);
-    const events = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const changes = yield* Effect.acquireRelease(
       PubSub.unbounded<Change>(),
@@ -292,9 +315,19 @@ export const standIns = Layer.effectContext(
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
         "worker.selfUpdate": unused,
+        "worker.checkMove": ({ session, members }) =>
+          Effect.gen(function* () {
+            yield* Ref.update(checks, (all) => [...all, machine]);
+            yield* Ref.update(events, (all) => [
+              ...all,
+              ...[session, ...members].map((id) => `check ${machine} ${id}`),
+            ]);
+
+            return { refusal: (yield* Ref.get(checkRefuses)) ?? null };
+          }),
         "worker.packSession": ({ move, session, members }) =>
           Effect.gen(function* () {
-            yield* Ref.update(packs, (all) => [
+            yield* Ref.update(packsOf, (all) => [
               ...all,
               { machine, move, session, members },
             ]);
@@ -321,40 +354,87 @@ export const standIns = Layer.effectContext(
               ...all,
               ...ids.map((id) => `pack ${machine} ${id}`),
             ]);
+            yield* Ref.update(packed, (all) => new Map(all).set(move, ids));
+
+            yield* packs
+              .write(
+                move,
+                Stream.make(new TextEncoder().encode(`pack of ${move}`)),
+              )
+              .pipe(Effect.orDie);
 
             return {
-              sessions: ids.map((id, index) => ({
-                id,
-                parent: index === 0 ? null : session,
-                title: `Session ${id}`,
-                directory: "/work",
-                running: false,
-                transcript: { info: { id }, messages: [] },
-              })),
-              folders: [{ _tag: "Plain" as const, directory: "/work" }],
+              sessions: ids.map((id) => ({ id, title: `Session ${id}` })),
+              leftBehind: yield* Ref.get(leftBehind),
             };
           }),
-        "worker.unpackSession": ({ move, session, from, pack }) =>
+        "worker.unpackSession": ({ move, session, from }) =>
           Effect.gen(function* () {
-            yield* Ref.update(unpacks, (all) => [
+            yield* Ref.update(unpacksOf, (all) => [
               ...all,
-              { machine, move, session, from, pack },
+              { machine, move, session, from },
             ]);
 
             const failure = yield* Ref.get(unpackFails);
 
-            if (failure !== undefined)
+            if (failure !== undefined) {
+              // A refusal leaves no copy here, as the real worker's undo does
+              const ids = (yield* Ref.get(packed)).get(move) ?? [session];
+
+              for (const id of ids) {
+                const key = `${move}:${id}`;
+
+                if (!(yield* Ref.get(copies)).has(key)) continue;
+
+                yield* Ref.update(
+                  copies,
+                  (all) => new Set([...all].filter((each) => each !== key)),
+                );
+                yield* Ref.update(events, (all) => [
+                  ...all,
+                  `undo ${machine} ${id}`,
+                ]);
+              }
+
               return yield* new MoveStepFailed({ message: failure });
+            }
+
+            const kept = yield* packs.read(move);
+
+            if (Option.isNone(kept))
+              return yield* new MoveStepFailed({
+                message: `${move} has no pack to land`,
+              });
+
+            yield* Stream.runDrain(kept.value);
+
+            const ids = (yield* Ref.get(packed)).get(move) ?? [session];
+
+            const made: Array<string> = [];
+
+            // A copy a landing made stays: a repeat finds it and makes none
+            for (const id of ids) {
+              const key = `${move}:${id}`;
+
+              if ((yield* Ref.get(copies)).has(key)) continue;
+
+              made.push(id);
+              yield* Ref.update(copies, (all) => new Set(all).add(key));
+              yield* Ref.update(events, (all) => [
+                ...all,
+                `import ${machine} ${id}`,
+              ]);
+            }
 
             yield* Ref.update(events, (all) => [
               ...all,
-              ...pack.sessions.map((each) => `unpack ${machine} ${each.id}`),
+              ...made.map((id) => `unpack ${machine} ${id}`),
             ]);
 
             return {
-              sessions: pack.sessions.map((each) => ({
-                id: each.id,
-                directory: `/landed/${each.id}`,
+              sessions: ids.map((id) => ({
+                id,
+                directory: `/landed/${id}`,
               })),
             };
           }),
@@ -391,6 +471,21 @@ export const standIns = Layer.effectContext(
                     Effect.andThen(Effect.fail(droppedLink())),
                   )
                 : client["worker.message"](input, options),
+            ),
+          ),
+        // The landing happens, and its answer is lost with the link
+        "worker.unpackSession": (input, options) =>
+          client["worker.unpackSession"](input, options).pipe(
+            Effect.flatMap((landed) =>
+              Ref.get(unpackDrops).pipe(
+                Effect.flatMap((left) =>
+                  left > 0
+                    ? Ref.set(unpackDrops, left - 1).pipe(
+                        Effect.andThen(Effect.fail(droppedLink())),
+                      )
+                    : Effect.succeed(landed),
+                ),
+              ),
             ),
           ),
       };
@@ -482,10 +577,14 @@ export const standIns = Layer.effectContext(
           return next;
         }),
       transcript,
-      packs: Ref.get(packs),
-      unpacks: Ref.get(unpacks),
+      packs: Ref.get(packsOf),
+      unpacks: Ref.get(unpacksOf),
+      checkRefuses,
+      checks: Ref.get(checks),
       packFails,
       unpackFails,
+      unpackDrops,
+      leftBehind,
       events: Ref.get(events),
     });
 
@@ -565,11 +664,14 @@ export const sessionId = Schema.decodeUnknownSync(SessionId);
 /**
  * Sessions' `layerSql` over its stand-in worker, the real Checks and
  * `RunsTesting.layer`, which brings the real Runs, Log, Work, Held,
- * Coordinators and Infra, all exposed. `Fixture` drives the machines.
+ * Coordinators and Infra, all exposed, and `Packs` in memory, where the
+ * stand-in worker keeps a move's pack as a real worker's upload would.
+ * `Fixture` drives the machines.
  */
 export const layer = (options: RunsTesting.Options = {}) =>
   layerSql.pipe(
     Layer.provideMerge(standIns),
+    Layer.provideMerge(packsMemory),
     Layer.provideMerge(checksLayer),
     Layer.provideMerge(RunsTesting.layer(options)),
   );

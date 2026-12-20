@@ -1,9 +1,12 @@
 /**
- * The `SessionMover` port over this machine's OpenCode and its folders. `pack`
+ * The `SessionMover` port over this machine's OpenCode and its folders. `check`
+ * says, without changing anything, whether a move can be carried. `pack`
  * reads a session and everything under it, its workers and every subagent:
  * a running turn is stopped, each session is exported whole and each folder
- * packed. It changes nothing else, so it can run again. `unpack` lands what
- * `pack` made: the folders first, then each session imported parents first
+ * packed, and the pack goes to the server over HTTP. It changes nothing else,
+ * so it can run again, and it refuses what `check` would before it stops
+ * anything. `unpack` downloads that pack and lands it: the folders first, then
+ * each session imported parents first
  * into its folder, then a handoff for the sessions at the top, the one the
  * move was asked for resuming by itself. A failure undoes what it made, and a
  * second run finds the copies it already made by the move they carry. A
@@ -11,6 +14,7 @@
  */
 import { SessionId } from "@upkeep/api/ids";
 import {
+  type MoveCheck,
   MoveStepFailed,
   type PackedSession,
   type PackRequest,
@@ -30,7 +34,9 @@ import { Identity } from "../runtime/Hello.ts";
 import { SessionMover } from "../runtime/Ports.ts";
 import { type Folders, make as makeFolders, type Landed } from "./Folders.ts";
 import { handoffOf } from "./handoff.ts";
+import { sizeRefusal } from "./limits.ts";
 import { movedOf, retarget, wasArchived } from "./placement.ts";
+import { Transfer } from "./Transfer.ts";
 
 /** The most sessions one move carries, so a runaway tree can't fill a message. */
 export const mostSessions = 200;
@@ -58,6 +64,7 @@ export const layer = Layer.effect(
     const oc = yield* OpenCode;
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
+    const transfer = yield* Transfer;
 
     const folders: Folders = yield* makeFolders(
       yield* config.section("checkouts", CheckoutsConfig),
@@ -85,11 +92,13 @@ export const layer = Layer.effect(
       return found;
     });
 
-    const pack = Effect.fn("Mover.pack")(function* (input: PackRequest) {
-      const active = new Set(
-        yield* oc.active().pipe(failing("Couldn't read which sessions work")),
-      );
+    /** The folders of a tree's sessions, each once. */
+    const directoriesOf = (all: ReadonlyArray<Wire.SessionInfo>) => [
+      ...new Set(all.map((info) => info.location.directory)),
+    ];
 
+    /** The sessions a move carries: the one asked for and its workers, with their subagents, parents first. */
+    const gather = Effect.fnUntraced(function* (input: MoveCheck) {
       const all: Array<Wire.SessionInfo> = [];
 
       for (const top of [input.session, ...input.members])
@@ -100,6 +109,59 @@ export const layer = Layer.effect(
         return yield* new MoveStepFailed({
           message: `${input.session} has more than ${mostSessions} sessions under it`,
         });
+
+      return all;
+    });
+
+    /**
+     * Why this machine can't carry the move, or nothing when it can. It reads
+     * and changes nothing, so it runs before anything is stopped.
+     */
+    const refusalOf = Effect.fnUntraced(function* (
+      input: MoveCheck,
+      all: ReadonlyArray<Wire.SessionInfo>,
+    ) {
+      const root = all.find((info) => info.id === input.session);
+
+      if (
+        root !== undefined &&
+        root.parentID !== undefined &&
+        root.parentID !== null
+      )
+        return "A subagent can't move on its own: send its parent";
+
+      let bytes = 0;
+
+      for (const directory of directoriesOf(all)) {
+        const found = yield* folders.inspect(directory);
+
+        if (found.refusal !== undefined) return found.refusal;
+
+        bytes += found.bytes;
+      }
+
+      return sizeRefusal(bytes);
+    });
+
+    const check = Effect.fn("Mover.check")(function* (input: MoveCheck) {
+      const refusal = yield* refusalOf(input, yield* gather(input));
+
+      return { refusal: refusal ?? null };
+    });
+
+    const pack = Effect.fn("Mover.pack")(function* (input: PackRequest) {
+      const active = new Set(
+        yield* oc.active().pipe(failing("Couldn't read which sessions work")),
+      );
+
+      const all = yield* gather(input);
+
+      // Asked again here, since the checkouts may have changed since the move
+      // began: nothing is stopped for a move it can't carry
+      const refusal = yield* refusalOf(input, all);
+
+      if (refusal !== undefined)
+        return yield* new MoveStepFailed({ message: refusal });
 
       // The turns stop before anything is read, so the copy is the conversation as it ended
       yield* Effect.forEach(
@@ -128,13 +190,21 @@ export const layer = Layer.effect(
         ),
       );
 
-      const directories = [
-        ...new Set(sessions.map((session) => session.directory)),
-      ];
+      const packed = yield* Effect.forEach(directoriesOf(all), folders.pack);
+
+      yield* transfer.upload(String(input.move), {
+        sessions,
+        folders: packed,
+      });
 
       return {
-        sessions,
-        folders: yield* Effect.forEach(directories, folders.pack),
+        sessions: sessions.map((session) => ({
+          id: session.id,
+          title: session.title,
+        })),
+        leftBehind: packed.flatMap((folder) =>
+          Predicate.isTagged(folder, "Git") ? folder.left : [],
+        ),
       };
     });
 
@@ -150,19 +220,35 @@ export const layer = Layer.effect(
       const imported: Array<string> = [];
       const landed = new Map<string, Landed>();
 
-      const undo = Effect.gen(function* () {
-        for (const id of imported.toReversed())
-          yield* oc.interrupt(id).pipe(Effect.ignore);
+      const pack = yield* transfer.download(move);
 
-        for (const id of imported.toReversed())
-          yield* oc.remove(id).pipe(Effect.ignore);
+      // A refusal leaves no copy of the move here, including one an earlier
+      // run of it made whose answer was lost with the link
+      const undo = Effect.gen(function* () {
+        const ours: Array<string> = [];
+
+        for (const session of pack.sessions.toReversed()) {
+          const copy = yield* known(session.id).pipe(
+            Effect.orElseSucceed(() => Option.none()),
+          );
+
+          if (
+            imported.includes(session.id) ||
+            (Option.isSome(copy) && movedOf(copy.value.metadata) === move)
+          )
+            ours.push(session.id);
+        }
+
+        for (const id of ours) yield* oc.interrupt(id).pipe(Effect.ignore);
+
+        for (const id of ours) yield* oc.remove(id).pipe(Effect.ignore);
 
         for (const each of landed.values())
           if (each.made !== undefined) yield* folders.remove(each.made);
       });
 
       const land = Effect.gen(function* () {
-        const copies = yield* Effect.forEach(input.pack.sessions, (session) =>
+        const copies = yield* Effect.forEach(pack.sessions, (session) =>
           known(session.id).pipe(failing(`Couldn't read ${session.id}`)),
         );
 
@@ -175,7 +261,7 @@ export const layer = Layer.effect(
 
         if (already)
           return {
-            sessions: input.pack.sessions.map((session, index) => ({
+            sessions: pack.sessions.map((session, index) => ({
               id: session.id,
               directory:
                 Option.getOrUndefined(copies[index] ?? Option.none())?.location
@@ -183,13 +269,13 @@ export const layer = Layer.effect(
             })),
           } satisfies Unpacked;
 
-        for (const folder of input.pack.folders)
+        for (const folder of pack.folders)
           landed.set(folder.directory, yield* folders.land(move, folder));
 
         const directoryOf = (session: PackedSession) =>
           landed.get(session.directory)?.directory ?? session.directory;
 
-        for (const session of input.pack.sessions) {
+        for (const session of pack.sessions) {
           const there = yield* known(session.id).pipe(
             failing(`Couldn't read ${session.id}`),
           );
@@ -234,9 +320,7 @@ export const layer = Layer.effect(
               .pipe(failing(`Couldn't archive ${session.id}`));
         }
 
-        const tops = input.pack.sessions.filter(
-          (session) => session.parent === null,
-        );
+        const tops = pack.sessions.filter((session) => session.parent === null);
 
         for (const session of tops) {
           const isRoot = session.id === input.session;
@@ -250,7 +334,7 @@ export const layer = Layer.effect(
                 to,
                 running: session.running,
                 landing: folder,
-                pack: input.pack.folders.find(
+                pack: pack.folders.find(
                   (each) => each.directory === session.directory,
                 ),
                 workers: isRoot
@@ -269,16 +353,21 @@ export const layer = Layer.effect(
         }
 
         return {
-          sessions: input.pack.sessions.map((session) => ({
+          sessions: pack.sessions.map((session) => ({
             id: session.id,
             directory: directoryOf(session),
           })),
         } satisfies Unpacked;
       });
 
-      return yield* land.pipe(Effect.tapError(() => undo));
+      // A link that drops mid-landing doesn't stop it: the landing finishes
+      // (or undoes itself), so the repeat the server asks for finds it done
+      return yield* land.pipe(
+        Effect.tapError(() => undo),
+        Effect.uninterruptible,
+      );
     });
 
-    return SessionMover.of({ pack, unpack });
+    return SessionMover.of({ check, pack, unpack });
   }),
 );

@@ -128,9 +128,11 @@ propTest(
 );
 
 propTest(
-  "only a waiting move can be cancelled, and every other state says why",
-  property(gen.constantFrom(...states), (state) => {
-    expect(cancelRefusal(state) === undefined).toBe(state === "waiting");
+  "only a waiting move that hasn't started landing can be cancelled, and every other state says why",
+  property(gen.constantFrom(...states), gen.bool(), (state, landing) => {
+    expect(cancelRefusal(state, landing) === undefined).toBe(
+      state === "waiting" && !landing,
+    );
   }),
 );
 

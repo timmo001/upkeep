@@ -16,6 +16,7 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, type Layer, Ref } from "effect";
 import { TestClock } from "effect/testing";
 import { Fixture, layer } from "./testing.ts";
+import { Packs } from "./Packs.ts";
 
 type Services = Layer.Success<typeof layer>;
 
@@ -349,4 +350,153 @@ test("an ended move stays in the list for an hour", async () => {
   expect(result.soon.moves.every((move) => moveEnded(move.state))).toBe(true);
   expect(result.later.moves).toEqual([]);
   expect(result.later.targets).toEqual([alpha, beta]);
+});
+
+test("a move the old machine refuses at its check never starts: nothing is packed, no move is listed", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const root = yield* worker();
+
+      yield* Ref.set(
+        fixture.checkRefuses,
+        "Its checkouts have 70 MiB of changes to carry",
+      );
+
+      const refusal = yield* moves
+        .start({ session: root.id, to: beta })
+        .pipe(Effect.flip);
+
+      yield* settle;
+
+      return {
+        refusal,
+        listed: yield* moves.list(),
+        packs: yield* fixture.packs,
+        checks: yield* fixture.checks,
+        events: yield* fixture.events,
+      };
+    }),
+  );
+
+  expect(result.refusal.message).toBe(
+    "Its checkouts have 70 MiB of changes to carry",
+  );
+  expect(result.listed.moves).toEqual([]);
+  expect(result.checks).toEqual(["alpha"]);
+  expect(result.packs).toEqual([]);
+  expect(result.events.some((event) => event.startsWith("pack"))).toBe(false);
+});
+
+test("a link to the new machine that drops after it landed leaves the move waiting with the pack kept, and lands once when it's back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const packs = yield* Packs;
+      const sessions = yield* Sessions.Service;
+      const root = yield* worker();
+
+      // The first ask and its three retries all lose their answer
+      yield* Ref.set(fixture.unpackDrops, 4);
+
+      const started = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      const waiting = yield* moveOf(started.id);
+      const keptWhileWaiting = yield* packs.read(started.id);
+      const whileWaiting = yield* sessions.get({ session: root.id });
+      const eventsWhileWaiting = yield* fixture.events;
+
+      yield* fixture.disconnect("beta");
+      yield* fixture.connect("beta", machine);
+      yield* settle;
+
+      return {
+        waiting,
+        keptWhileWaiting,
+        whileWaiting,
+        eventsWhileWaiting,
+        done: yield* moveOf(started.id),
+        keptAfter: yield* packs.read(started.id),
+        events: yield* fixture.events,
+        stops: yield* fixture.stops,
+        root: yield* sessions.get({ session: root.id }),
+        id: root.id,
+      };
+    }),
+  );
+
+  expect(result.waiting?.state).toBe("waiting");
+  expect(result.waiting?.message).toBe("Waiting for Beta to come back");
+  expect(result.keptWhileWaiting._tag).toBe("Some");
+  expect(result.whileWaiting.machine).toBe(alpha);
+  expect(
+    result.eventsWhileWaiting.filter((event) => event.startsWith("import")),
+  ).toEqual([`import beta ${result.id}`]);
+  expect(result.done?.state).toBe("done");
+  expect(result.keptAfter._tag).toBe("None");
+  expect(result.events.filter((event) => event.startsWith("import"))).toEqual([
+    `import beta ${result.id}`,
+  ]);
+  expect(result.stops).toEqual([result.id]);
+  expect(result.root.machine).toBe(beta);
+});
+
+test("a move can't be cancelled once the new machine was asked to land, and a refusal from it fails the move and drops the pack", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const packs = yield* Packs;
+      const root = yield* worker();
+      const other = yield* worker();
+
+      yield* Ref.set(fixture.unpackDrops, 4);
+
+      const landing = yield* moves.start({ session: root.id, to: beta });
+
+      yield* settle;
+
+      const cancel = yield* moves.cancel({ move: landing.id }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+
+      yield* Ref.set(fixture.unpackDrops, 0);
+      yield* Ref.set(fixture.unpackFails, "The folder is in the way");
+      yield* fixture.disconnect("beta");
+      yield* fixture.connect("beta", machine);
+      yield* settle;
+
+      const refused = yield* moveOf(landing.id);
+
+      yield* Ref.set(fixture.unpackFails, undefined);
+
+      const ended = yield* moves.start({ session: other.id, to: beta });
+
+      yield* settle;
+
+      return {
+        cancel,
+        refused,
+        keptRefused: yield* packs.read(landing.id),
+        ended: yield* moveOf(ended.id),
+        keptDone: yield* packs.read(ended.id),
+      };
+    }),
+  );
+
+  expect(result.cancel).toBe(
+    "That move has started landing, so it can't be cancelled",
+  );
+  expect(result.refused?.state).toBe("failed");
+  expect(result.refused?.message).toBe(
+    "Couldn't land on Beta: The folder is in the way",
+  );
+  expect(result.keptRefused._tag).toBe("None");
+  expect(result.ended?.state).toBe("done");
+  expect(result.keptDone._tag).toBe("None");
 });

@@ -2,15 +2,23 @@
  * The Moves service over the store: `layerSql`, the one implementation. It
  * owns the `session_moves` table and an in-process `PubSub` of every move as
  * it changes. A move goes on in the background once `start` has answered:
- * the old machine stops the running turns and packs the session, its workers
- * and their subagents with their folders' changes; the server holds that
- * copy (it survives a restart) until the new machine has it; the new machine
- * lands it and gives each session its handoff; the sessions Upkeep knows are
- * re-pointed at it; and the originals are archived, children first, once the
- * copy has landed. A new machine that's away leaves the move `waiting`, and
- * a move picks up where it stopped when a machine connects or the server
+ * the old machine stops the running turns, packs the session, its workers
+ * and their subagents with their folders' changes, and uploads the pack; the
+ * server keeps it as a file (`Packs.ts`, never in the store) until the move
+ * is over; the new machine downloads it, lands it and gives each session its
+ * handoff; the sessions Upkeep knows are re-pointed at it; and the originals
+ * are archived, children first, once the copy has landed. A new machine
+ * that's away leaves the move `waiting`, and so does a link to it that drops
+ * while it lands, since a copy may be there already: the pack is kept and
+ * the landing, which a repeat finds its work in, is asked again when the
+ * machine connects. Only the new machine refusing ends a move `failed`. A
+ * move picks up where it stopped when a machine connects or the server
  * starts. Everything the move does to a machine goes through the worker
  * channel; nothing here touches OpenCode or git.
+ *
+ * `start` asks the old machine first (`worker.checkMove`) and refuses what it
+ * can't carry before anything is stopped, so a refused move never interrupts
+ * the agent.
  *
  * Each move takes turns with itself (one permit per id), and every step
  * re-reads the row, so a connect event and a start can both call `drive`
@@ -34,8 +42,6 @@ import {
   type MoveStart,
   MoveState,
   MoveStepFailed,
-  Pack,
-  type Pack as PackType,
   moveEnded,
 } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
@@ -55,10 +61,13 @@ import {
 } from "effect";
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
+import { Relocation } from "../sessions/Relocation.ts";
 import { newId } from "../store/ids.ts";
+import { Packs } from "./Packs.ts";
 import {
   cancelRefusal,
   capitalise,
+  leftBehindNote,
   startRefusal,
   visible,
   workersOf,
@@ -75,7 +84,6 @@ interface Row {
   readonly members: string;
   readonly message: string | null;
   readonly progress: string;
-  readonly held: string | null;
   readonly created_at: number;
   readonly updated_at: number;
 }
@@ -84,6 +92,12 @@ const Ids = Schema.Array(SessionId);
 
 /** What a move has done so far, so a repeated step skips it. */
 const Progress = Schema.Struct({
+  /** The old machine has packed and uploaded: the pack is on the server. */
+  packed: Schema.Boolean,
+  /** What the pack left behind, as the old machine named it. */
+  left: Schema.Array(Schema.String),
+  /** The new machine was asked to land, so a copy may be there already and the move can't be taken back. */
+  landing: Schema.Boolean,
   /** Where each session landed, once the new machine has them. */
   landed: Schema.NullOr(
     Schema.Array(Schema.Struct({ id: SessionId, directory: Schema.String })),
@@ -96,18 +110,22 @@ const Progress = Schema.Struct({
 
 type Progress = typeof Progress.Type;
 
-const fresh: Progress = { landed: null, relinked: false, archived: [] };
+const fresh: Progress = {
+  packed: false,
+  left: [],
+  landing: false,
+  landed: null,
+  relinked: false,
+  archived: [],
+};
 
 const idsJson = Schema.fromJsonString(Ids);
 const progressJson = Schema.fromJsonString(Progress);
-const packJson = Schema.fromJsonString(Pack);
 
 const decodeIds = Schema.decodeUnknownSync(idsJson);
 const encodeIds = Schema.encodeSync(idsJson);
 const decodeProgress = Schema.decodeUnknownSync(progressJson);
 const encodeProgress = Schema.encodeSync(progressJson);
-const decodePack = Schema.decodeUnknownSync(packJson);
-const encodePack = Schema.encodeSync(packJson);
 const decodeState = Schema.decodeUnknownSync(MoveState);
 const decodeMoveId = Schema.decodeUnknownSync(MoveIdSchema);
 const decodeMachine = Schema.decodeUnknownSync(MachineIdSchema);
@@ -129,6 +147,14 @@ const toMove = (row: Row): Move => ({
 const isTransport = (error: { readonly _tag: string }) =>
   Predicate.isTagged(error, "RpcClientError");
 
+/**
+ * A machine that couldn't be reached: no worker of it is connected, or the
+ * link to it dropped. That says nothing of what it did, so it's not a refusal.
+ */
+class Unreachable extends Schema.TaggedError<Unreachable>()("Unreachable", {
+  message: Schema.String,
+}) {}
+
 /** What a step changes on a move's row. Left out, a field stays. */
 interface Patch {
   readonly state?: Move["state"];
@@ -136,8 +162,6 @@ interface Patch {
   readonly sessions?: ReadonlyArray<SessionId>;
   readonly message?: string | null;
   readonly progress?: Progress;
-  /** The pack to hold, or null once it's no longer needed. */
-  readonly held?: PackType | null;
 }
 
 export const layerSql = Layer.effect(
@@ -147,6 +171,8 @@ export const layerSql = Layer.effect(
     const log = yield* Log.Service;
     const machines = yield* Machines.Service;
     const sessions = yield* Sessions.Service;
+    const relocation = yield* Relocation;
+    const packs = yield* Packs;
     const channel = yield* Channel;
     const scope = yield* Effect.scope;
 
@@ -202,22 +228,18 @@ export const layerSql = Layer.effect(
 
       const now = yield* Clock.currentTimeMillis;
 
-      const held =
-        patch.held === undefined
-          ? row.held
-          : patch.held === null
-            ? null
-            : encodePack(patch.held);
-
       yield* sql`UPDATE session_moves SET
           state = ${patch.state ?? row.state},
           title = ${patch.title ?? row.title},
           sessions = ${patch.sessions === undefined ? row.sessions : encodeIds(patch.sessions)},
           message = ${patch.message === undefined ? row.message : patch.message},
           progress = ${patch.progress === undefined ? row.progress : encodeProgress(patch.progress)},
-          held = ${held},
           updated_at = ${now}
         WHERE id = ${id}`.pipe(Effect.orDie);
+
+      // A move that's over has no use for its pack, whichever way it ended
+      if (patch.state !== undefined && moveEnded(patch.state))
+        yield* packs.remove(id);
 
       const after = yield* rowOf(id);
 
@@ -229,18 +251,23 @@ export const layerSql = Layer.effect(
     const isConnected = (machine: string) =>
       Effect.map(connected, (all) => all.some((each) => each === machine));
 
-    /** A call on a machine's worker, retried over a dropped link; no worker or a dead link is a failed step. */
+    /**
+     * A call on a machine's worker, retried over a dropped link. A machine
+     * with no worker connected or a link that's dead is `Unreachable`, which
+     * says nothing of what the call did; the worker's own failure is
+     * `MoveStepFailed`, its refusal.
+     */
     const onWorker = <A, E extends { readonly _tag: string }>(
       machine: MachineId,
       call: (
         client: WorkerClient,
       ) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
-    ): Effect.Effect<A, MoveStepFailed> =>
+    ): Effect.Effect<A, MoveStepFailed | Unreachable> =>
       Effect.gen(function* () {
         const client = yield* channel.worker(machine);
 
         if (Option.isNone(client))
-          return yield* new MoveStepFailed({
+          return yield* new Unreachable({
             message: `${capitalise(machine)} is offline`,
           });
 
@@ -253,10 +280,10 @@ export const layerSql = Layer.effect(
         }),
         Effect.mapError((error) =>
           Predicate.isTagged(error, "RpcClientError")
-            ? new MoveStepFailed({
+            ? new Unreachable({
                 message: `The link to ${capitalise(machine)} dropped`,
               })
-            : error instanceof MoveStepFailed
+            : error instanceof MoveStepFailed || error instanceof Unreachable
               ? error
               : new MoveStepFailed({
                   message:
@@ -269,7 +296,7 @@ export const layerSql = Layer.effect(
       );
 
     const fail = Effect.fnUntraced(function* (row: Row, message: string) {
-      yield* update(row.id, { state: "failed", message, held: null });
+      yield* update(row.id, { state: "failed", message });
       yield* note(
         `Moving ${row.title} to ${capitalise(row.to_machine)} failed: ${message}`,
         decodeSession(row.session),
@@ -315,9 +342,7 @@ export const layerSql = Layer.effect(
       const session = decodeSession(row.session);
       let progress = decodeProgress(row.progress);
 
-      let held = row.held === null ? undefined : decodePack(row.held);
-
-      if (held === undefined) {
+      if (!progress.packed) {
         yield* update(id, {
           state: "moving",
           message: `Stopping and packing ${row.title}`,
@@ -334,14 +359,18 @@ export const layerSql = Layer.effect(
         if (Result.isFailure(packed))
           return yield* fail(row, packed.failure.message);
 
-        held = packed.success;
+        progress = {
+          ...progress,
+          packed: true,
+          left: packed.success.leftBehind,
+        };
 
         yield* update(id, {
           title:
-            held.sessions.find((each) => each.id === session)?.title ??
-            row.title,
-          sessions: held.sessions.map((each) => each.id),
-          held,
+            packed.success.sessions.find((each) => each.id === session)
+              ?.title ?? row.title,
+          sessions: packed.success.sessions.map((each) => each.id),
+          progress,
         });
       }
 
@@ -355,9 +384,13 @@ export const layerSql = Layer.effect(
           return;
         }
 
+        // From the moment it's asked, a copy may be on the new machine
+        progress = { ...progress, landing: true };
+
         yield* update(id, {
           state: "moving",
           message: `Landing on ${capitalise(to)}`,
+          progress,
         });
 
         const landed = yield* onWorker(to, (client) =>
@@ -365,15 +398,28 @@ export const layerSql = Layer.effect(
             move: decodeMoveId(id),
             session,
             from,
-            pack: held,
           }),
         ).pipe(Effect.result);
 
-        if (Result.isFailure(landed))
+        if (Result.isFailure(landed)) {
+          // A link that dropped says nothing of what the new machine did, and
+          // a landing run again finds what it made: so the pack stays, and
+          // the move waits and asks again when the machine is back. Only its
+          // own refusal, which undid what it made, ends the move.
+          if (landed.failure instanceof Unreachable) {
+            yield* update(id, {
+              state: "waiting",
+              message: `Waiting for ${capitalise(to)} to come back`,
+            });
+
+            return;
+          }
+
           return yield* fail(
             row,
             `Couldn't land on ${capitalise(to)}: ${landed.failure.message}`,
           );
+        }
 
         progress = { ...progress, landed: landed.success.sessions };
 
@@ -381,28 +427,13 @@ export const layerSql = Layer.effect(
       }
 
       if (!progress.relinked) {
-        for (const each of progress.landed ?? []) {
-          const known = yield* sessions
-            .get({ session: each.id })
-            .pipe(Effect.option);
-
-          if (Option.isNone(known)) continue;
-
-          yield* sessions
-            .link({
-              session: each.id,
-              machine: to,
-              runner: "headless",
-              directory: each.directory,
-            })
-            .pipe(
-              Effect.catchTag("LinkFailed", (error) =>
-                Effect.logWarning(
-                  `Moves: ${each.id} landed but wasn't pointed at ${to}: ${error.message}`,
-                ),
-              ),
-            );
-        }
+        for (const each of progress.landed ?? [])
+          yield* relocation.relocate({
+            session: each.id,
+            machine: to,
+            runner: "headless",
+            directory: each.directory,
+          });
 
         progress = { ...progress, relinked: true };
 
@@ -422,12 +453,11 @@ export const layerSql = Layer.effect(
 
       yield* update(id, {
         state: "done",
-        message: `Moved to ${capitalise(to)}`,
-        held: null,
+        message: `Moved to ${capitalise(to)}${leftBehindNote(progress.left)}`,
       });
 
       yield* note(
-        `Moved ${row.title} from ${capitalise(from)} to ${capitalise(to)}`,
+        `Moved ${row.title} from ${capitalise(from)} to ${capitalise(to)}${leftBehindNote(progress.left)}`,
         session,
       );
     });
@@ -525,11 +555,19 @@ export const layerSql = Layer.effect(
       const id = yield* newId("mv");
       const now = yield* Clock.currentTimeMillis;
 
+      // The old machine says whether it can carry the move before anything is
+      // stopped: a refused move leaves the agent working
+      const checked = yield* onWorker(from, (client) =>
+        client["worker.checkMove"]({ session: input.session, members }),
+      ).pipe(Effect.mapError((error) => refused(error.message)));
+
+      if (checked.refusal !== null) return yield* refused(checked.refusal);
+
       yield* sql`INSERT INTO session_moves
-        (id, session, title, from_machine, to_machine, state, sessions, members, message, progress, held, created_at, updated_at)
+        (id, session, title, from_machine, to_machine, state, sessions, members, message, progress, created_at, updated_at)
         VALUES (${id}, ${input.session}, ${title}, ${from}, ${input.to}, 'moving',
           ${encodeIds([input.session, ...members])}, ${encodeIds(members)},
-          ${`Stopping and packing ${title}`}, ${encodeProgress(fresh)}, ${null}, ${now}, ${now})`.pipe(
+          ${`Stopping and packing ${title}`}, ${encodeProgress(fresh)}, ${now}, ${now})`.pipe(
         Effect.orDie,
       );
 
@@ -566,7 +604,10 @@ export const layerSql = Layer.effect(
       if (before === undefined)
         return yield* refused(`There's no move ${input.move}`);
 
-      const early = cancelRefusal(decodeState(before.state));
+      const early = cancelRefusal(
+        decodeState(before.state),
+        decodeProgress(before.progress).landing,
+      );
 
       if (early !== undefined) return yield* refused(early);
 
@@ -577,14 +618,16 @@ export const layerSql = Layer.effect(
           if (row === undefined)
             return yield* refused(`There's no move ${input.move}`);
 
-          const late = cancelRefusal(decodeState(row.state));
+          const late = cancelRefusal(
+            decodeState(row.state),
+            decodeProgress(row.progress).landing,
+          );
 
           if (late !== undefined) return yield* refused(late);
 
           yield* update(input.move, {
             state: "cancelled",
             message: `Cancelled; ${row.title} is still on ${capitalise(row.from_machine)}`,
-            held: null,
           });
 
           yield* note(
@@ -599,10 +642,16 @@ export const layerSql = Layer.effect(
       );
     });
 
+    // Packs of moves that aren't going on are of no use to anyone
+    yield* packs.sweep(new Set((yield* openRows).map((row) => row.id)));
+
     // Moves that stopped with the server carry on, and waiting ones land if
     // their machine is back
     for (const row of yield* openRows) yield* background(row.id);
 
+    // A move mid-landing is carried on too: its link may have dropped, with
+    // the machine back before the call that failed was heard of; the move's
+    // own turn takes the repeat after the step in hand
     yield* channel.changes.pipe(
       Stream.filter((change) => change.connected),
       Stream.runForEach((change) =>
@@ -611,7 +660,7 @@ export const layerSql = Layer.effect(
             Effect.forEach(
               rows.filter(
                 (row) =>
-                  (row.state === "waiting" &&
+                  ((row.state === "waiting" || row.state === "moving") &&
                     row.to_machine === change.machine) ||
                   (row.state === "landed" &&
                     row.from_machine === change.machine),

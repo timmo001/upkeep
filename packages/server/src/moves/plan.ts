@@ -82,11 +82,20 @@ export const startRefusal = (facts: StartFacts): string | undefined => {
   return undefined;
 };
 
-/** Why a move can't be cancelled, or nothing for one that waits. */
-export const cancelRefusal = (state: MoveState): string | undefined => {
+/**
+ * Why a move can't be cancelled, or nothing for one that waits. A move whose
+ * new machine was asked to land has maybe made its copy there, so cancelling
+ * it, even while it waits for that machine again, could leave two.
+ */
+export const cancelRefusal = (
+  state: MoveState,
+  landing = false,
+): string | undefined => {
   switch (state) {
     case "waiting":
-      return undefined;
+      return landing
+        ? "That move has started landing, so it can't be cancelled"
+        : undefined;
     case "moving":
       return "That move is landing now, so it can't be cancelled";
     case "landed":
@@ -95,6 +104,10 @@ export const cancelRefusal = (state: MoveState): string | undefined => {
       return `That move is already ${state}`;
   }
 };
+
+/** What a move's message adds when the old machine left files behind, so he knows to copy them: ". Left behind: .env, certs/a.pem", or nothing. */
+export const leftBehindNote = (left: ReadonlyArray<string>): string =>
+  left.length === 0 ? "" : `. Left behind: ${left.join(", ")}`;
 
 /** How long an ended move stays in the list. */
 export const shownFor = 60 * 60 * 1000;

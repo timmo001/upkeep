@@ -19,8 +19,10 @@ import type { SessionId } from "@upkeep/api/ids";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
 import {
   MoveStepFailed,
-  type Pack,
+  type Packed,
   type PackRequest,
+  type MoveCheck,
+  type Checked,
   type Unpacked,
   type UnpackRequest,
 } from "@upkeep/api/moves/Schema";
@@ -84,14 +86,20 @@ export class SessionRunner extends Context.Service<
 }
 
 /**
- * The third port: what a move asks of this machine (`worker.packSession` and
- * `worker.unpackSession`). Where OpenCode is a tool it's W-Moves' implementation
- * over this machine's OpenCode and git; elsewhere it says it can't.
+ * The third port: what a move asks of this machine (`worker.checkMove`,
+ * `worker.packSession` and `worker.unpackSession`). Where OpenCode is a tool
+ * it's W-Moves' implementation over this machine's OpenCode and git;
+ * elsewhere it says it can't.
  */
 export class SessionMover extends Context.Service<
   SessionMover,
   {
-    readonly pack: (input: PackRequest) => Effect.Effect<Pack, MoveStepFailed>;
+    readonly check: (
+      input: MoveCheck,
+    ) => Effect.Effect<Checked, MoveStepFailed>;
+    readonly pack: (
+      input: PackRequest,
+    ) => Effect.Effect<Packed, MoveStepFailed>;
     readonly unpack: (
       input: UnpackRequest,
     ) => Effect.Effect<Unpacked, MoveStepFailed>;
@@ -105,7 +113,11 @@ export class SessionMover extends Context.Service<
       }),
     );
 
-    return SessionMover.of({ pack: () => none, unpack: () => none });
+    return SessionMover.of({
+      check: () => none,
+      pack: () => none,
+      unpack: () => none,
+    });
   });
 }
 

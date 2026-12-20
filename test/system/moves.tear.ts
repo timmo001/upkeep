@@ -26,7 +26,7 @@
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files and git, outside the code under test */
 import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
-import { CoordinatorId, MachineId, type SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { type Move, MoveId } from "@upkeep/api/moves/Schema";
 import { Service as Moves } from "@upkeep/api/moves/Service";
@@ -42,13 +42,22 @@ import {
   FileSystem,
   Layer,
   ManagedRuntime,
+  Option,
   Random,
   Schema,
   Scope,
 } from "effect";
 import { HttpServer } from "effect/http";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Connections } from "@upkeep/server/machines/Connections";
 import {
   io,
   type ServedOpenCode,
@@ -59,7 +68,14 @@ import {
   waitFor,
 } from "./local.ts";
 
-const scenarios = ["lands", "offline", "refused"] as const;
+const scenarios = [
+  "lands",
+  "offline",
+  "refused",
+  "big",
+  "refusals",
+  "dropped",
+] as const;
 
 type Scenario = (typeof scenarios)[number];
 
@@ -70,6 +86,7 @@ interface State {
 }
 
 const machineId = Schema.decodeSync(MachineId);
+const sessionOf = Schema.decodeSync(SessionId);
 
 const workerA = machineId("worker-a");
 const workerB = machineId("worker-b");
@@ -120,6 +137,35 @@ type Reply =
       readonly op: "refused";
       readonly same: string;
       readonly unknown: string;
+    }
+  | {
+      readonly op: "big";
+      readonly state: Move["state"];
+      readonly message: string | null;
+      readonly sizeOnTarget: number;
+      readonly sameBytes: boolean;
+      readonly secretOnTarget: boolean;
+      readonly exampleOnTarget: boolean;
+      readonly leaked: ReadonlyArray<string>;
+      readonly packsLeft: number;
+    }
+  | {
+      readonly op: "refusals";
+      readonly toobig: string;
+      readonly subagent: string;
+      readonly submodule: string;
+      readonly untouched: boolean;
+      readonly moves: number;
+    }
+  | {
+      readonly op: "dropped";
+      readonly state: Move["state"];
+      readonly closed: boolean;
+      readonly aliveOn: ReadonlyArray<string>;
+      readonly imports: number;
+      readonly originalArchived: boolean;
+      readonly handoffResumes: ReadonlyArray<boolean>;
+      readonly machine: string;
     };
 
 interface App {
@@ -333,9 +379,16 @@ const start = (app: App, spec: StartSpec) =>
   );
 
 /** A builder on `worker-a`, in a checkout of its own, mid-turn. */
-const running = async (app: App, name: string) => {
+const running = async (
+  app: App,
+  name: string,
+  prepare?: (clone: string) => void,
+) => {
   const n = ++app.turn;
   const clone = checkout(app, `${name}-${n}`);
+
+  prepare?.(clone);
+
   const work = await newWork(app, `${name} ${n}`);
 
   const session = await start(app, {
@@ -549,10 +602,237 @@ const refused = async (app: App): Promise<Reply> => {
   };
 };
 
+/** A file of random bytes, which no compression makes smaller. */
+const randomFile = (file: string, bytes: number) => {
+  const data = new Uint8Array(bytes);
+
+  for (let at = 0; at < bytes; at += 65536)
+    crypto.getRandomValues(data.subarray(at, Math.min(at + 65536, bytes)));
+
+  writeFileSync(file, data);
+
+  return createHash("sha1").update(data).digest("hex");
+};
+
+const sha = (file: string) => {
+  try {
+    return createHash("sha1").update(readFileSync(file)).digest("hex");
+  } catch {
+    return "";
+  }
+};
+
+const size = (file: string) => {
+  try {
+    return statSync(file).size;
+  } catch {
+    return -1;
+  }
+};
+
+/** Every file under `folder` that holds `needle`. */
+const holding = (folder: string, needle: string): ReadonlyArray<string> =>
+  readdirSync(folder, { recursive: true, withFileTypes: true }).flatMap(
+    (entry) => {
+      if (!entry.isFile()) return [];
+
+      const file = `${entry.parentPath}/${entry.name}`;
+
+      return readFileSync(file).includes(needle) ? [file] : [];
+    },
+  );
+
+const packsIn = (app: App) => {
+  try {
+    return readdirSync(`${app.folder}/state/moves`).length;
+  } catch {
+    return 0;
+  }
+};
+
+const secret = "TOKEN=hunter2-never-leaves-worker-a";
+
+/** 50 MiB of incompressible change with an untracked, unignored `.env`: it lands, the secret stays behind and out of the server. */
+const big = async (app: App): Promise<Reply> => {
+  let hash = "";
+
+  const { session } = await running(app, "Big", (made) => {
+    hash = randomFile(`${made}/big.bin`, 50 * 1024 * 1024);
+    writeFileSync(`${made}/.env`, `${secret}\n`);
+    writeFileSync(`${made}/.env.example`, "TOKEN=\n");
+  });
+
+  const move = await begin(app, session.id, workerB);
+  const done = await reaches(app, move.id, ["done", "failed", "cancelled"]);
+  const worktree = fakeOf(app, workerB).sessions.get(session.id)?.directory;
+
+  return {
+    op: "big",
+    state: done.state,
+    message: done.message,
+    sizeOnTarget: size(`${worktree}/big.bin`),
+    sameBytes: sha(`${worktree}/big.bin`) === hash,
+    secretOnTarget: size(`${worktree}/.env`) >= 0,
+    exampleOnTarget: size(`${worktree}/.env.example`) >= 0,
+    leaked: holding(`${app.folder}/state`, secret),
+    packsLeft: packsIn(app),
+  };
+};
+
+/** What a move refuses before anything is stopped: too much to carry, a subagent on its own, a submodule with changes. */
+const refusals = async (app: App): Promise<Reply> => {
+  const fake = fakeOf(app, workerA);
+  const trailed = fake.trail.length;
+
+  const before = (
+    await on(
+      app,
+      Effect.flatMap(Moves, (moves) => moves.list()),
+    )
+  ).moves.length;
+
+  const tooBig = await running(app, "TooBig", (made) => {
+    randomFile(`${made}/huge.bin`, 70 * 1024 * 1024);
+  });
+
+  const toobig = await refusal(
+    app,
+    Effect.flatMap(Moves, (moves) =>
+      moves.start({ session: tooBig.session.id, to: workerB }),
+    ),
+  );
+
+  const parent = await running(app, "Parent");
+
+  const child = fake.seed({
+    title: "Subagent",
+    directory: parent.clone,
+    metadata: {},
+    parentID: parent.session.id,
+  });
+
+  const subagent = await refusal(
+    app,
+    Effect.flatMap(Moves, (moves) =>
+      moves.start({ session: sessionOf(child.id), to: workerB }),
+    ),
+  );
+
+  const withSub = await running(app, "Submodule", (made) => {
+    const source = `${app.folder}/sub-src-${app.turn}`;
+
+    mkdirSync(source);
+    sh(source, ["init", "--quiet"]);
+    writeFileSync(`${source}/a.txt`, "a\n");
+    sh(source, ["add", "-A"]);
+    sh(source, ["commit", "--quiet", "-m", "Init"]);
+    sh(made, [
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "add",
+      "--quiet",
+      source,
+      "libs/sub",
+    ]);
+    sh(made, ["commit", "--quiet", "-m", "Add the submodule"]);
+    writeFileSync(`${made}/libs/sub/a.txt`, "changed\n");
+  });
+
+  const submodule = await refusal(
+    app,
+    Effect.flatMap(Moves, (moves) =>
+      moves.start({ session: withSub.session.id, to: workerB }),
+    ),
+  );
+
+  const busy = [tooBig.session.id, parent.session.id, withSub.session.id].every(
+    (id) => fake.sessions.get(id)?.busy === true,
+  );
+
+  return {
+    op: "refusals",
+    toobig,
+    subagent,
+    submodule,
+    untouched:
+      busy &&
+      child.busy === false &&
+      !fake.trail.slice(trailed).some((entry) => entry.startsWith("interrupt")),
+    moves:
+      (
+        await on(
+          app,
+          Effect.flatMap(Moves, (moves) => moves.list()),
+        )
+      ).moves.length - before,
+  };
+};
+
+/** The new machine's socket is closed as its landing imports the session: the move ends with the one copy. */
+const dropped = async (app: App): Promise<Reply> => {
+  const { session } = await running(app, "Drops");
+  const target = fakeOf(app, workerB);
+  const move = await begin(app, session.id, workerB);
+
+  let closed = false;
+
+  await waitFor(
+    "the import on worker-b",
+    () =>
+      target.trail.some((entry) => entry === `import ${session.id}`)
+        ? true
+        : undefined,
+    60_000,
+  );
+
+  await on(
+    app,
+    Effect.flatMap(Connections, (connections) =>
+      connections.get(workerB).pipe(
+        Effect.flatMap((found) => {
+          closed = Option.isSome(found);
+
+          return Option.isSome(found) ? found.value.close : Effect.void;
+        }),
+      ),
+    ),
+  );
+
+  const done = await reaches(app, move.id, ["done", "failed", "cancelled"]);
+
+  const after = await on(
+    app,
+    Effect.flatMap(Sessions, (sessions) =>
+      sessions.get({ session: session.id }),
+    ),
+  );
+
+  return {
+    op: "dropped",
+    state: done.state,
+    closed,
+    aliveOn: [...app.opencode].flatMap(([machine, served]) =>
+      served.fake.sessions.get(session.id)?.archived === false ? [machine] : [],
+    ),
+    imports: target.trail.filter((entry) => entry === `import ${session.id}`)
+      .length,
+    originalArchived:
+      fakeOf(app, workerA).sessions.get(session.id)?.archived === true,
+    handoffResumes: target.handoffs
+      .filter((each) => each.session === session.id)
+      .map((each) => each.resume),
+    machine: after.machine ?? "",
+  };
+};
+
 const scenario: Record<Scenario, (app: App) => Promise<Reply>> = {
   lands,
   offline,
   refused,
+  big,
+  refusals,
+  dropped,
 };
 
 const observe = async (app: App): Promise<Snap> => {
@@ -661,6 +941,60 @@ const judge = (reply: Reply) => {
         reply.unknown.includes("isn't a machine sessions move to"),
         "unknown-machine-refused",
         `it said: ${reply.unknown}`,
+      );
+
+      return;
+
+    case "big":
+      expect(reply.state, "big-move-done").toEqual("done");
+      expect(reply.sizeOnTarget, "50-mib-change-landed").toEqual(
+        50 * 1024 * 1024,
+      );
+      expect(reply.sameBytes, "50-mib-change-is-the-same-bytes").toEqual(true);
+      expect(reply.secretOnTarget, "untracked-secret-left-behind").toEqual(
+        false,
+      );
+      expect(reply.exampleOnTarget, "env-example-travels").toEqual(true);
+      assert(
+        reply.message?.includes("Left behind: .env") === true,
+        "left-behind-is-named",
+        `it says: ${reply.message}`,
+      );
+      expect(reply.leaked, "secret-never-reaches-the-server").toEqual([]);
+      expect(reply.packsLeft, "pack-deleted-once-done").toEqual(0);
+
+      return;
+
+    case "refusals":
+      assert(
+        reply.toobig.includes("MiB of changes to carry"),
+        "too-big-refused-with-a-reason",
+        `it said: ${reply.toobig}`,
+      );
+      expect(reply.subagent, "subagent-refused").toEqual(
+        "A subagent can't move on its own: send its parent",
+      );
+      expect(reply.submodule, "dirty-submodule-refused-by-name").toEqual(
+        "libs/sub has changes a move can't carry: commit and push them first",
+      );
+      expect(reply.untouched, "refused-moves-never-stop-the-agent").toEqual(
+        true,
+      );
+      expect(reply.moves, "refused-moves-are-never-listed").toEqual(0);
+
+      return;
+
+    case "dropped":
+      expect(reply.closed, "target-socket-was-closed").toEqual(true);
+      expect(reply.state, "dropped-move-done").toEqual("done");
+      expect(reply.aliveOn, "one-live-copy").toEqual([workerB]);
+      expect(reply.imports, "imported-once").toEqual(1);
+      expect(reply.originalArchived, "original-archived-once-landed").toEqual(
+        true,
+      );
+      expect(reply.handoffResumes, "handoff-sent-once").toEqual([true]);
+      expect(reply.machine, "row-follows-the-session-after-a-drop").toEqual(
+        workerB,
       );
   }
 };

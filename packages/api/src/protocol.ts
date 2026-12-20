@@ -46,6 +46,13 @@ export const bearerProtocol = (token: string) =>
  */
 export const channelPath = "/api/channel";
 
+/**
+ * A move's pack, as one file over plain HTTP with a worker token, too big for
+ * a message: the old machine `PUT`s it, the new one `GET`s it, and the server
+ * keeps it only until the move is over.
+ */
+export const movePackPath = (move: string) => `/api/moves/${move}/pack`;
+
 /** Pairing, over plain HTTP: a new device has no token yet. */
 export const pairingPaths = {
   /** POST `StartPairing` with a dashboard token; answers `Pairing`. */

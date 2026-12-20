@@ -147,6 +147,7 @@ const handlers = (
     "worker.compact": unused,
     "worker.stopSession": unused,
     "worker.interruptSession": unused,
+    "worker.checkMove": unused,
     "worker.packSession": unused,
     "worker.unpackSession": unused,
     "worker.notify": unused,

@@ -4,15 +4,17 @@
  * pack, unpack and stop in order, and a test clock. Seeded, overlapping
  * calls: sessions starting on either machine, moves between them, machines
  * dropping and coming back, a pack or a landing failing, cancels and clock
- * advances. Each call runs under a `Random` seeded by the trial and the
+ * advances, and the new machine's link dropping right after it has landed (the
+ * copy made, its answer lost), and the old machine refusing at its check. Each call runs under a `Random` seeded by the trial and the
  * call's turn, so a replay makes the same ids.
  *
  * It checks the state machine: a move that ended never changes again; an
- * original is never archived before its copy has landed; a waiting, failed
- * or cancelled move has neither landed nor archived anything; a done move has
+ * original is never archived before its copy has landed; a failed
+ * or cancelled move has neither landed nor archived anything; a waiting one
+ * has archived nothing and made its copy once; a done move has
  * both and its session points at the new machine; any other move still has
- * its session on the old one until it lands; and a start of a session that's
- * already moving is refused.
+ * its session on the old one until it lands; a start of a session that's
+ * already moving is refused; and one the old machine refuses never starts.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tag-comparison -- the model reads replies by tag */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
@@ -46,6 +48,8 @@ type Act =
   | { op: "cancel"; k: number }
   | { op: "link"; machine: Machine; up: boolean }
   | { op: "fail"; step: "pack" | "unpack"; on: boolean }
+  | { op: "drop"; times: number }
+  | { op: "refuse"; on: boolean }
   | { op: "advance"; minutes: number };
 
 const Reply = Schema.Struct({ op: Schema.String, outcome: Schema.String });
@@ -83,6 +87,8 @@ interface App {
   readonly moveIds: Array<string>;
   readonly ended: Map<string, MoveState>;
   readonly changed: Array<string>;
+  /** The old machine is refusing every move at its check, so every start must be refused. */
+  refusing: boolean;
 }
 
 const tick = (n: number) =>
@@ -149,6 +155,7 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
       moveIds: [],
       ended: new Map(),
       changed: [],
+      refusing: false,
     };
   },
   act: async (app, a) => {
@@ -263,6 +270,10 @@ const call = async (app: App, a: Act) => {
 
       if (Result.isSuccess(exit.value)) moveNumber(app, exit.value.success.id);
 
+      // A machine that refuses at its check never lets a move start
+      if (app.refusing && Result.isSuccess(exit.value))
+        return { op: a.op, outcome: "started-while-refused" };
+
       return {
         op: a.op,
         outcome: Result.isSuccess(exit.value) ? "ok" : exit.value.failure._tag,
@@ -318,6 +329,33 @@ const call = async (app: App, a: Act) => {
       return { op: a.op, outcome: "ok" };
     }
 
+    case "drop": {
+      await on(
+        app,
+        Effect.flatMap(Fixture, (fixture) =>
+          Ref.set(fixture.unpackDrops, a.times),
+        ),
+      );
+
+      return { op: a.op, outcome: "ok" };
+    }
+
+    case "refuse": {
+      await on(
+        app,
+        Effect.flatMap(Fixture, (fixture) =>
+          Ref.set(
+            fixture.checkRefuses,
+            a.on ? "It has more changes than a move takes" : undefined,
+          ),
+        ),
+      );
+
+      app.refusing = a.on;
+
+      return { op: a.op, outcome: "ok" };
+    }
+
     case "advance": {
       await on(app, TestClock.adjust(Duration.minutes(a.minutes)));
       await tick(10);
@@ -334,8 +372,18 @@ const allowed = new Map<string, ReadonlyArray<string>>([
   ["cancel", ["ok", "MoveRefused"]],
   ["link", ["ok"]],
   ["fail", ["ok"]],
+  ["drop", ["ok"]],
+  ["refuse", ["ok"]],
   ["advance", ["ok"]],
 ]);
+
+/** The copies of a session standing on a new machine: those imported, less those a refusal took back. */
+const live = (events: ReadonlyArray<string>, id: string) =>
+  events.filter(
+    (event) => event.endsWith(` ${id}`) && event.startsWith("import"),
+  ).length -
+  events.filter((event) => event.endsWith(` ${id}`) && event.startsWith("undo"))
+    .length;
 
 const seen = (events: ReadonlyArray<string>, kind: string, id: string) =>
   events.findIndex((event) => {
@@ -365,6 +413,11 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
       choice<Act>({ op: "fail", step: "pack", on: false }, 2),
       choice<Act>({ op: "fail", step: "unpack", on: true }),
       choice<Act>({ op: "fail", step: "unpack", on: false }, 2),
+      choice<Act>({ op: "drop", times: 1 }),
+      choice<Act>({ op: "drop", times: 4 }, 2),
+      choice<Act>({ op: "drop", times: 0 }, 2),
+      choice<Act>({ op: "refuse", on: true }),
+      choice<Act>({ op: "refuse", on: false }, 3),
       choice<Act>({ op: "advance", minutes: 1 }),
     ];
 
@@ -470,13 +523,29 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
           "a-landed-move-has-landed",
           `move ${move.k} is landed with no landing`,
         );
+      } else if (move.state === "waiting") {
+        // A link that dropped while landing leaves a copy and the move waiting:
+        // the original is still there, and the copy is the one, made once
+        assert(
+          archived < 0,
+          "a-waiting-move-archived-nothing",
+          `move ${move.k} is waiting but archive was ${archived}`,
+        );
       } else if (move.state !== "moving") {
         assert(
-          landed < 0 && archived < 0,
-          "a-waiting-failed-or-cancelled-move-changed-nothing",
-          `move ${move.k} is ${move.state} but landing was ${landed} and archive ${archived}`,
+          live(events, id) === 0 && archived < 0,
+          "a-failed-or-cancelled-move-leaves-no-copy-and-archives-nothing",
+          `move ${move.k} is ${move.state} but ${live(events, id)} copies are on and archive was ${archived}`,
         );
       }
+
+      assert(
+        events.filter((event) => event === `import beta ${id}`).length +
+          events.filter((event) => event === `import alpha ${id}`).length <=
+          1,
+        "a-session-is-imported-once-per-move",
+        `${id} was imported more than once by one move`,
+      );
 
       if (move.state === "done" || move.state === "landed")
         assert(

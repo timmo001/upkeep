@@ -205,6 +205,7 @@ export const layer = WorkerRpcs.toLayer(
       "worker.compact": (input) => runner.compact(input),
       "worker.stopSession": (input) => runner.stop(input),
       "worker.interruptSession": (input) => runner.interrupt(input),
+      "worker.checkMove": (input) => mover.check(input),
       "worker.packSession": (input) => mover.pack(input),
       "worker.unpackSession": (input) => mover.unpack(input),
       "worker.notify": notify,

@@ -4,9 +4,9 @@
  *
  * `sessions` is the whole tree as JSON once it's packed, parents first;
  * `members` the Upkeep workers that go with the session, found when the move
- * starts; `progress` what has been done, so a move picks up where it stopped;
- * `held` the pack while the target machine is away, and until the originals
- * are archived.
+ * starts; `progress` what has been done, so a move picks up where it stopped.
+ * The pack itself isn't here: it's a file the server keeps until the move is
+ * over (`Packs.ts`).
  */
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS session_moves (
@@ -20,7 +20,6 @@ export const statements: ReadonlyArray<string> = [
     members TEXT NOT NULL,
     message TEXT,
     progress TEXT NOT NULL,
-    held TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   ) STRICT`,

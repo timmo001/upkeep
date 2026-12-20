@@ -228,6 +228,7 @@ export const connect = Effect.fnUntraced(function* (
       known(session).pipe(
         Effect.andThen(Ref.update(interrupted, (all) => [...all, session])),
       ),
+    "worker.checkMove": unused,
     "worker.packSession": unused,
     "worker.unpackSession": unused,
     "worker.notify": unused,

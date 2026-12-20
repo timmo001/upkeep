@@ -57,6 +57,7 @@ import { CheckoutsConfig } from "../checkouts/Config.ts";
 import * as InboxDoor from "../door/Door.ts";
 import * as DoorWatcher from "../door/Watcher.ts";
 import * as SessionMovers from "../moves/Mover.ts";
+import * as Transfers from "../moves/Transfer.ts";
 import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
@@ -110,9 +111,13 @@ export type StepServices =
   | SessionRunner
   | Door;
 
-/** The runtime over any link: the real WebSocket's, or a test's in-memory one. */
+/**
+ * The runtime over any link: the real WebSocket's, or a test's in-memory one.
+ * With the server's URL a move's pack goes over HTTP to it; without, a move
+ * can't send one.
+ */
 export const layerOn = <E, EL>(
-  options: Omit<Options, "server">,
+  options: Omit<Options, "server"> & { readonly server?: string },
   link: Layer.Layer<Link.Link, EL>,
   steps: Layer.Layer<StepRegistry, E, StepServices>,
 ) => {
@@ -210,7 +215,17 @@ export const layerOn = <E, EL>(
       const tools = yield* toolsOf(yield* WorkerConfig);
 
       return tools.includes("opencode")
-        ? SessionMovers.layer.pipe(Layer.provide(OpenCode.layer))
+        ? SessionMovers.layer.pipe(
+            Layer.provide(OpenCode.layer),
+            Layer.provide(
+              options.server === undefined
+                ? Transfers.layerNone
+                : Transfers.layer({
+                    server: options.server,
+                    token: options.token,
+                  }),
+            ),
+          )
         : SessionMover.layerNone;
     }),
   ).pipe(Layer.provideMerge(agents));

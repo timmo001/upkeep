@@ -28,8 +28,10 @@ import {
 } from "./ids.ts";
 import { Send as InboxSend, InboxUnreachable } from "./inbox/Schema.ts";
 import {
+  Checked,
+  MoveCheck,
   MoveStepFailed,
-  Pack,
+  Packed,
   PackRequest,
   Unpacked,
   UnpackRequest,
@@ -205,20 +207,34 @@ export class WorkerRpcs extends RpcGroup.make(
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   /**
-   * Stops the turns of a move's sessions and their subagents and reads them,
-   * with each folder's commit, unpushed commits and uncommitted changes. It
-   * changes nothing else, so it's safe to repeat.
+   * Whether this machine can carry the move, before anything is stopped: the
+   * session isn't a subagent, no submodule has changes a move can't carry,
+   * and what the checkouts would carry fits under the most a move takes.
+   * It reads only, so a refusal leaves the agent working.
    */
-  Rpc.make("worker.packSession", {
-    payload: PackRequest,
-    success: Pack,
+  Rpc.make("worker.checkMove", {
+    payload: MoveCheck,
+    success: Checked,
     error: MoveStepFailed,
   }),
   /**
-   * Lands a move's pack: fresh worktrees at the same commit with the changes in
-   * them, the sessions imported parents first, and each given its handoff. It
-   * undoes what it did when it fails, and a repeat for the same move finds the
-   * sessions it already landed.
+   * Stops the turns of a move's sessions and their subagents and reads them,
+   * with each folder's commit, unpushed commits and uncommitted changes, and
+   * uploads the whole to the server (`movePackPath`). It checks the move
+   * again first and stops nothing it can't carry, and changes nothing else,
+   * so it's safe to repeat.
+   */
+  Rpc.make("worker.packSession", {
+    payload: PackRequest,
+    success: Packed,
+    error: MoveStepFailed,
+  }),
+  /**
+   * Lands a move's pack, downloaded from the server: fresh worktrees at the
+   * same commit with the changes in them, the sessions imported parents
+   * first, and each given its handoff. It undoes what it did when it fails,
+   * and a repeat for the same move, after a dropped link or a restart, finds
+   * what it already landed and finishes the rest.
    */
   Rpc.make("worker.unpackSession", {
     payload: UnpackRequest,

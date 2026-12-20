@@ -111,6 +111,8 @@ export const CheckoutPack = Schema.TaggedUnion({
     files: Schema.Int,
     bundle: Schema.String,
     patch: Schema.String,
+    /** Files that look like secrets and no commit tracks, left on the old machine; names within the checkout. */
+    left: Schema.Array(Schema.String),
   },
   Plain: { directory: Schema.String },
 });
@@ -133,7 +135,12 @@ export interface PackedSession extends Schema.Schema.Type<
   typeof PackedSession
 > {}
 
-/** Everything one machine hands over for a move: sessions parents first, and their folders. */
+/**
+ * Everything one machine hands over for a move: sessions parents first, and
+ * their folders. It's too big for a message, so it travels as a file over
+ * HTTP (`movePackPath`): the old machine uploads it, the server keeps it
+ * until the move is over, and the new machine downloads it.
+ */
 export const Pack = Schema.Struct({
   sessions: Schema.Array(PackedSession),
   folders: Schema.Array(CheckoutPack),
@@ -141,23 +148,42 @@ export const Pack = Schema.Struct({
 
 export interface Pack extends Schema.Schema.Type<typeof Pack> {}
 
+/** The session the move is asked for and the workers of it that move with it; their subagents are found on the machine. */
+export const MoveCheck = Schema.Struct({
+  session: SessionId,
+  members: Schema.Array(SessionId),
+});
+
+export interface MoveCheck extends Schema.Schema.Type<typeof MoveCheck> {}
+
+/** Why the machine can't carry the move, in a sentence a person reads, or none when it can. */
+export const Checked = Schema.Struct({ refusal: Schema.NullOr(Schema.String) });
+
+export interface Checked extends Schema.Schema.Type<typeof Checked> {}
+
 /** What the old machine is asked to pack: the move, the sessions at its top, and the one asked for. */
 export const PackRequest = Schema.Struct({
   move: MoveId,
-  /** The session the move was asked for. */
-  session: SessionId,
-  /** Workers of it that move with it; their subagents are found on the machine. */
-  members: Schema.Array(SessionId),
+  ...MoveCheck.fields,
 });
 
 export interface PackRequest extends Schema.Schema.Type<typeof PackRequest> {}
 
-/** What the new machine is asked to land: the pack, and where it came from. */
+/** What the old machine says it packed and uploaded: the sessions it holds now, and what it left behind. */
+export const Packed = Schema.Struct({
+  sessions: Schema.Array(
+    Schema.Struct({ id: SessionId, title: Schema.String }),
+  ),
+  leftBehind: Schema.Array(Schema.String),
+});
+
+export interface Packed extends Schema.Schema.Type<typeof Packed> {}
+
+/** What the new machine is asked to land: the move whose pack it downloads, and where it came from. */
 export const UnpackRequest = Schema.Struct({
   move: MoveId,
   session: SessionId,
   from: MachineId,
-  pack: Pack,
 });
 
 export interface UnpackRequest extends Schema.Schema.Type<

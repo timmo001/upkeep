@@ -2,7 +2,10 @@
  * The folders of sessions that move to another machine. On the old machine
  * `pack` reads a Git checkout's commit, the commits on no remote as a bundle,
  * and its uncommitted changes, untracked files included, as a binary patch,
- * through a throwaway index so the real one isn't touched. On the new one
+ * through a throwaway index so the real one isn't touched. Untracked files
+ * that look like secrets stay where they are and are named in the pack
+ * (`left`). `inspect` measures what a move would carry, and finds what it
+ * can't, without changing anything. On the new one
  * `land` makes a fresh worktree of the same repository, from the mirror the
  * worker keeps, at that commit and on the same branch when it's free there,
  * with those changes in it. A folder that isn't a GitHub checkout carries
@@ -31,6 +34,7 @@ import { type CheckoutsConfig, resolve } from "../checkouts/Config.ts";
 import * as Git from "../checkouts/Git.ts";
 import * as Paths from "../checkouts/paths.ts";
 import type { Landing } from "./handoff.ts";
+import { looksSecret, submoduleRefusal } from "./limits.ts";
 import { repoOfRemote } from "./remote.ts";
 
 type GitPack = Extract<CheckoutPack, { readonly _tag: "Git" }>;
@@ -44,6 +48,14 @@ const failed = (what: string) => (error: { readonly message: string }) =>
   new MoveStepFailed({ message: `${what}: ${error.message}` });
 
 const short = (commit: string) => commit.slice(0, 7);
+
+/** What a move would carry from a folder, and why it can't, if it can't. */
+export interface Inspected {
+  readonly bytes: number;
+  readonly refusal: string | undefined;
+}
+
+const nothing: Inspected = { bytes: 0, refusal: undefined };
 
 const commitPattern = /^[0-9a-f]{40,64}$/;
 
@@ -95,28 +107,153 @@ export const make = (config: CheckoutsConfig) =>
         Effect.orElseSucceed(() => false),
       );
 
+    /** The names a `-z` command lists, as git writes them, relative to `root`. */
+    const names = (args: ReadonlyArray<string>, root: string) =>
+      git
+        .run(args, { cwd: root })
+        .pipe(
+          Effect.map((out) => out.split("\0").filter((each) => each !== "")),
+        );
+
+    /** The checkout a folder is in, when it's one of a GitHub repository: its top and the repository. */
+    const checkoutOf = Effect.fnUntraced(function* (directory: string) {
+      const top = yield* git
+        .attempt(["rev-parse", "--show-toplevel"], { cwd: directory })
+        .pipe(Effect.orElseSucceed(() => undefined));
+
+      if (top === undefined || top.exitCode !== 0) return undefined;
+
+      const root = top.stdout.trim();
+
+      const origin = yield* git
+        .attempt(["remote", "get-url", "origin"], { cwd: root })
+        .pipe(Effect.orElseSucceed(() => undefined));
+
+      const repo =
+        origin === undefined || origin.exitCode !== 0
+          ? undefined
+          : repoOfRemote(origin.stdout);
+
+      return repo === undefined ? undefined : { root, repo };
+    });
+
+    /** Files that look like secrets and the checkout doesn't track: they stay where they are. */
+    const secretsOf = (root: string) =>
+      names(["ls-files", "--others", "--exclude-standard", "-z"], root).pipe(
+        Effect.map((untracked) => untracked.filter(looksSecret)),
+      );
+
+    /** The initialised submodules of a checkout that have commits on no remote or changes a move can't carry. */
+    const changedSubmodules = Effect.fnUntraced(function* (root: string) {
+      const listed = yield* git
+        .attempt(
+          [
+            "submodule",
+            "foreach",
+            "--quiet",
+            "--recursive",
+            'printf "%s\\n" "$displaypath"',
+          ],
+          { cwd: root },
+        )
+        .pipe(Effect.orElseSucceed(() => undefined));
+
+      if (listed === undefined || listed.exitCode !== 0) return [];
+
+      const changed: Array<string> = [];
+
+      for (const name of listed.stdout.split("\n")) {
+        if (name === "") continue;
+
+        const cwd = path.join(root, name);
+
+        const status = yield* git
+          .attempt(["status", "--porcelain"], { cwd })
+          .pipe(Effect.orElseSucceed(() => undefined));
+
+        const ahead = yield* git
+          .attempt(["rev-list", "--count", "HEAD", "--not", "--remotes"], {
+            cwd,
+          })
+          .pipe(Effect.orElseSucceed(() => undefined));
+
+        if (
+          status?.stdout.trim() !== "" ||
+          (ahead !== undefined && Number(ahead.stdout.trim()) > 0)
+        )
+          changed.push(name);
+      }
+
+      return changed;
+    });
+
+    /**
+     * What a move would carry from a folder, in bytes, and why it can't carry
+     * it, read without changing anything: the size of the changed and new
+     * files, the secrets it leaves behind not counted, and of the commits on
+     * no remote, and the submodules with changes of their own.
+     */
+    const inspect = Effect.fn("Folders.inspect")(
+      function* (directory: string) {
+        const found = yield* checkoutOf(directory);
+
+        if (found === undefined) return nothing;
+
+        const { root } = found;
+        const left = new Set(yield* secretsOf(root));
+
+        const files = [
+          ...(yield* names(["diff", "--name-only", "-z", "HEAD"], root)),
+          ...(yield* names(
+            ["ls-files", "--others", "--exclude-standard", "-z"],
+            root,
+          )).filter((each) => !left.has(each)),
+        ];
+
+        const sizes = yield* Effect.forEach(
+          files,
+          (file) =>
+            fs.stat(path.join(root, file)).pipe(
+              Effect.map((info) => Number(info.size)),
+              Effect.orElseSucceed(() => 0),
+            ),
+          { concurrency: 16 },
+        );
+
+        const unpushed = Number(
+          (yield* read(
+            [
+              "rev-list",
+              "--objects",
+              "--disk-usage",
+              "HEAD",
+              "--not",
+              "--remotes",
+            ],
+            root,
+          )) || "0",
+        );
+
+        return {
+          bytes: sizes.reduce((total, size) => total + size, 0) + unpushed,
+          refusal: submoduleRefusal(yield* changedSubmodules(root)),
+        };
+      },
+      (effect, directory) =>
+        effect.pipe(
+          Effect.mapError(failed(`Couldn't read ${directory} to move it`)),
+        ),
+    );
+
     const pack = Effect.fn("Folders.pack")(
       function* (directory: string) {
         const plain = CheckoutPack.cases.Plain.make({ directory });
 
-        const top = yield* git
-          .attempt(["rev-parse", "--show-toplevel"], { cwd: directory })
-          .pipe(Effect.orElseSucceed(() => undefined));
+        const found = yield* checkoutOf(directory);
 
-        if (top === undefined || top.exitCode !== 0) return plain;
+        if (found === undefined) return plain;
 
-        const root = top.stdout.trim();
-
-        const origin = yield* git
-          .attempt(["remote", "get-url", "origin"], { cwd: root })
-          .pipe(Effect.orElseSucceed(() => undefined));
-
-        const repo =
-          origin === undefined || origin.exitCode !== 0
-            ? undefined
-            : repoOfRemote(origin.stdout);
-
-        if (repo === undefined) return plain;
+        const { root, repo } = found;
 
         const head = yield* read(["rev-parse", "HEAD"], root);
 
@@ -161,11 +298,23 @@ export const make = (config: CheckoutsConfig) =>
           );
 
         // A throwaway index of everything here, untracked files included, so
-        // the patch carries them without touching the real one
+        // the patch carries them without touching the real one. Secrets git
+        // doesn't track stay out of it, and so out of the pack and the
+        // server's keeping
         const index = { GIT_INDEX_FILE: path.join(scratch, "index") };
+        const left = yield* secretsOf(root);
 
         yield* git.run(["read-tree", "HEAD"], { cwd: root, env: index });
-        yield* git.run(["add", "--all"], { cwd: root, env: index });
+        yield* git.run(
+          [
+            "add",
+            "--all",
+            "--",
+            ".",
+            ...left.map((each) => `:(exclude,literal)${each}`),
+          ],
+          { cwd: root, env: index },
+        );
 
         const files = (yield* git.run(
           ["diff", "--cached", "--name-only", "HEAD"],
@@ -182,7 +331,7 @@ export const make = (config: CheckoutsConfig) =>
             { cwd: root, env: index },
           );
 
-        const found = CheckoutPack.cases.Git.make({
+        const packed = CheckoutPack.cases.Git.make({
           directory,
           repo,
           subdirectory: path.relative(root, directory),
@@ -193,9 +342,10 @@ export const make = (config: CheckoutsConfig) =>
           bundle:
             commits > 0 ? Base64.encode(yield* fs.readFile(bundleFile)) : "",
           patch: files > 0 ? Base64.encode(yield* fs.readFile(patchFile)) : "",
+          left,
         });
 
-        return found;
+        return packed;
       },
       Effect.scoped,
       (effect, directory) =>
@@ -466,7 +616,7 @@ export const make = (config: CheckoutsConfig) =>
         ),
     );
 
-    return { pack, land, remove };
+    return { inspect, pack, land, remove };
   });
 
 export type Folders = Effect.Success<ReturnType<typeof make>>;
