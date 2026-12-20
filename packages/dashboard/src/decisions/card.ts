@@ -660,7 +660,8 @@ export class HeldCard extends LitElement {
         ${sending.message}
         <gw-button
           size="small"
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           data-send-cancel
           @click=${() => this.say("cancel-send")}
           >Close</gw-button
@@ -682,7 +683,7 @@ export class HeldCard extends LitElement {
         >
         <gw-button
           size="small"
-          appearance="plain"
+          appearance="outlined"
           variant="neutral"
           data-send-cancel
           ?disabled=${sending.step === "sending"}

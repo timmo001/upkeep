@@ -96,6 +96,8 @@ import {
   phArrowClockwise,
   phArrowDown,
   phArrowLeft,
+  phCaretDown,
+  phCaretUp,
   phCheck,
   phCopy,
   phPencilSimple,
@@ -1983,9 +1985,10 @@ export class Chat extends LitElement {
         long
           ? html`<gw-button
               class="more"
-              size="xs"
-              appearance="plain"
+              size="small"
+              appearance="outlined"
               variant="neutral"
+              icon=${folded ? phCaretDown : phCaretUp}
               data-more
               @click=${() => {
                 if (folded) this.unfolded.add(message.id);
@@ -2001,8 +2004,8 @@ export class Chat extends LitElement {
         held === undefined
           ? nothing
           : html`<gw-button
-              size="xs"
-              appearance="plain"
+              size="small"
+              appearance="outlined"
               variant="neutral"
               data-held=${held}
               @click=${() =>
@@ -2145,7 +2148,7 @@ export class Chat extends LitElement {
 
     const edit = html`<gw-button
       size="small"
-      appearance="plain"
+      appearance="outlined"
       variant="neutral"
       icon=${phPencilSimple}
       data-edit
@@ -2182,7 +2185,7 @@ export class Chat extends LitElement {
               ${edit}
               <gw-button
                 size="small"
-                appearance="plain"
+                appearance="outlined"
                 variant="neutral"
                 icon=${phX}
                 data-cancel
@@ -2304,7 +2307,7 @@ export class Chat extends LitElement {
             ? nothing
             : html`<gw-button
                 size="small"
-                appearance="plain"
+                appearance="outlined"
                 variant="neutral"
                 data-successor=${successor}
                 @click=${() =>
@@ -2318,7 +2321,7 @@ export class Chat extends LitElement {
           selected?.session !== undefined && coordinator !== undefined
             ? html`<gw-button
                 size="small"
-                appearance="plain"
+                appearance="outlined"
                 variant="neutral"
                 @click=${() => selected.select(coordinator.id)}
                 >Back to ${coordinator.name}</gw-button

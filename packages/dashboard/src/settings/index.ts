@@ -597,7 +597,7 @@ export class SettingsSheet extends Sheet {
             html`<gw-button
               toggle
               size="small"
-              appearance="plain"
+              appearance="outlined"
               variant="brand"
               label=${day.name}
               data-field=${`day-${day.id}`}

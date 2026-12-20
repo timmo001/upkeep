@@ -304,7 +304,7 @@ export class ReportSheet extends LitElement {
   private bar(title: string) {
     return html`<header>
       <gw-button
-        appearance="plain"
+        appearance="outlined"
         variant="neutral"
         size="small"
         data-action="back"
@@ -366,7 +366,8 @@ export class ReportSheet extends LitElement {
               ${
                 shown.reports.length < shown.total
                   ? html`<gw-button
-                      appearance="plain"
+                      appearance="outlined"
+                      variant="neutral"
                       size="small"
                       data-action="more"
                       ?loading=${shown.paging}

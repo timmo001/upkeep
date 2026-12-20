@@ -733,7 +733,7 @@ export class WorkSheet extends Sheet {
               <span>${linkText(link)}</span>
               <gw-button
                 size="xs"
-                appearance="plain"
+                appearance="outlined"
                 variant="neutral"
                 data-unlink
                 ?disabled=${busy}
@@ -893,7 +893,7 @@ export class WorkSheet extends Sheet {
         >
         <gw-button
           size="small"
-          appearance="plain"
+          appearance="outlined"
           variant="neutral"
           @click=${() => {
             this.creating = undefined;

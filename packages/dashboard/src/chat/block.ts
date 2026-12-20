@@ -8,6 +8,7 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, LitElement, nothing } from "lit";
+import { phCaretDown, phCaretUp } from "../icons.ts";
 
 const clampLines = 8;
 const clampChars = 600;
@@ -90,9 +91,10 @@ export class CodeBlock extends LitElement {
       ${
         this.long
           ? html`<gw-button
-              size="xs"
-              appearance="plain"
+              size="small"
+              appearance="outlined"
               variant="neutral"
+              icon=${this.more ? phCaretUp : phCaretDown}
               data-more-toggle
               @click=${() => {
                 this.more = !this.more;

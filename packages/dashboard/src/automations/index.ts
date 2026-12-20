@@ -797,7 +797,8 @@ export class AutomationsSheet extends LitElement {
 
     if (editor?.id !== automation.definition.id)
       return html`<gw-button
-        appearance="plain"
+        appearance="outlined"
+        variant="neutral"
         size="small"
         data-action="edit"
         @click=${() => this.openEditor(automation)}
@@ -832,7 +833,8 @@ export class AutomationsSheet extends LitElement {
       <header class="row">
         <h3 class="grow">${editor.path}</h3>
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
           @click=${() => (this.editor = undefined)}
           >Close</gw-button
@@ -964,7 +966,8 @@ export class AutomationsSheet extends LitElement {
     >
       <div class="row">
         <gw-button
-          appearance="plain"
+          appearance="outlined"
+          variant="neutral"
           size="small"
           data-action="history"
           @click=${() =>
