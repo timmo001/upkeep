@@ -1,7 +1,7 @@
 /**
  * The shared harness of the dashboard's Tear browser suites, one suite per
  * area (`Chat`, `Sessions`, `Now`, `Work`, `Decisions`, `Automations`,
- * `Log`, `GitHub`, `Settings` and `Header`, as `<Area>.system.ts`), so a
+ * `Log`, `GitHub`, `Settings`, `Header` and `App`, as `<Area>.system.ts`), so a
  * change runs only its own area's suite with `mise run test:tear:dashboard
  * <Area>`.
  *
@@ -94,6 +94,10 @@ const SnapSchema = Schema.Struct({
   inputs: Schema.Number,
   /** The header's shown controls that run past either edge of the window, by label: none at any width. */
   headerClipped: Schema.Array(Schema.String),
+  /** What the Android app's bridge stand-in (`appInitScript`) has been asked, in order, across reloads: nothing on a page without one. */
+  bridgeCalls: Schema.Array(Schema.String),
+  /** Whether the page's own storage holds a token. */
+  tokenStored: Schema.Boolean,
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -102,13 +106,10 @@ export const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
 
 /**
  * Records page errors on the root element, where `observe` reads them back,
- * and gives the page the dashboard token the server was seeded with, as
- * pairing leaves it, so its calls are authenticated from the first one. It
- * also counts each RPC the page sends by its tag, from the NDJSON request
+ * and counts each RPC the page sends by its tag, from the NDJSON request
  * lines in each `fetch` body, without changing what's sent.
  */
-const initScript = `
-  localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
+export const monitorScript = `
   const calls = {};
   const sent = window.fetch;
   const decoder = new TextDecoder();
@@ -156,6 +157,56 @@ const initScript = `
       ":root { --gw-motion-normal: 0ms; --gw-motion-fast: 0ms; --gw-motion-slow: 0ms; }";
     document.head.append(still);
   });
+`;
+
+/**
+ * The page's own initial script: the monitor, and the dashboard token the
+ * server was seeded with in its `localStorage`, as pairing leaves it in a
+ * browser, so its calls are authenticated from the first one.
+ */
+const initScript = `
+  localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
+  ${monitorScript}
+`;
+
+/**
+ * The Android app's side of the bridge, as the app answers it: a stand-in for
+ * `groundworkShell` which holds the dashboard token the server was seeded
+ * with in its own store (`sessionStorage`, which a reload keeps, as the
+ * app's preferences outlive one) and gives it for `token` until `clearToken`
+ * forgets it. The page's own `localStorage` starts empty. The requests it
+ * has seen are kept for `observe` (`bridgeCalls`).
+ */
+export const appInitScript = `
+  const bridge = JSON.parse(
+    sessionStorage.getItem("tear.bridge") ??
+      JSON.stringify({ token: ${JSON.stringify(dashboardSecret)}, calls: [] }),
+  );
+  const keep = () => sessionStorage.setItem("tear.bridge", JSON.stringify(bridge));
+  const answers = {
+    info: () => ({ dev: false, version: "tear" }),
+    token: () => ({ token: bridge.token }),
+    clearToken: () => {
+      bridge.token = null;
+      return true;
+    },
+  };
+  globalThis.groundworkShell = {
+    onmessage: null,
+    postMessage(text) {
+      const { id, name } = JSON.parse(text);
+      bridge.calls.push(name);
+      const value = (answers[name] ?? (() => true))();
+      keep();
+      queueMicrotask(() =>
+        globalThis.groundworkShell.onmessage?.({
+          data: JSON.stringify({ type: "reply", id, ok: true, value }),
+        }),
+      );
+    },
+  };
+  keep();
+  ${monitorScript}
 `;
 
 /**
@@ -209,7 +260,7 @@ export const page = browser<void, PageAction, Snap>({
   },
   observe: async (page) =>
     decodeSnap(
-      await page.evaluate(() => {
+      await page.evaluate((tokenKeyInPage) => {
         const root = document.documentElement;
         const app = document.querySelector("upkeep-app")?.shadowRoot;
         const chat = app?.querySelector("upkeep-chat");
@@ -278,6 +329,10 @@ export const page = browser<void, PageAction, Snap>({
             count?.textContent == null ? null : Number(count.textContent),
           rpcCalls: rawCalls,
           inputs: Number(root.dataset["tearInputs"] ?? "0"),
+          bridgeCalls: JSON.parse(
+            sessionStorage.getItem("tear.bridge") ?? '{"calls":[]}',
+          ).calls,
+          tokenStored: localStorage.getItem(tokenKeyInPage) !== null,
           headerClipped: [
             ...(header?.shadowRoot?.querySelectorAll(
               "gw-button, upkeep-search",
@@ -291,7 +346,7 @@ export const page = browser<void, PageAction, Snap>({
               : [];
           }),
         };
-      }),
+      }, tokenKey),
     ),
 });
 
@@ -302,6 +357,20 @@ const hosts = <S>(options: ServerOptions<S>) => ({
 
 export type DashboardWorld = World;
 
+/**
+ * Where the page stands on signing out, from what the app's bridge stand-in
+ * was asked: `none` before it, `pending` once told to clear its token but
+ * before the page has reloaded (which asks for the token again), `reloaded`
+ * after.
+ */
+export const signOutStage = (snap: Snap) => {
+  const cleared = snap.bridgeCalls.lastIndexOf("clearToken");
+
+  if (cleared < 0) return "none";
+
+  return snap.bridgeCalls.includes("token", cleared) ? "reloaded" : "pending";
+};
+
 /** The invariants that hold whichever area a suite drives. */
 export const checkEverywhere = (snap: Snap) => {
   expect(snap.pageErrors, "no-page-errors").toEqual([]);
@@ -311,7 +380,12 @@ export const checkEverywhere = (snap: Snap) => {
   );
   expect(snap.chatsSeen <= 1, "chat-never-redrawn-whole").toEqual(true);
   expect(snap.headerClipped, "every-header-control-fits-the-width").toEqual([]);
-  expect(snap.remote, "page-authenticated").toEqual("connected");
+  const stage = signOutStage(snap);
+
+  if (stage !== "pending")
+    expect(snap.remote, "page-authenticated").toEqual(
+      stage === "reloaded" ? "unpaired" : "connected",
+    );
 };
 
 /** A step: something done to the page, or to the server's services. */

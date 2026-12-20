@@ -58,6 +58,8 @@ export interface SheetSuite<A, S, V> {
   readonly maxSteps: number;
   /** The sheet that opens with the page, by its id in the registry. */
   readonly sheet?: string;
+  /** The page's own initial script, where it isn't the harness's (which holds the token in `localStorage`). */
+  readonly initScript?: string;
   readonly seed?: ServerOptions<S>["seed"];
   readonly act?: ServerOptions<S>["act"];
   readonly observe?: ServerOptions<S>["observe"];
@@ -87,6 +89,7 @@ export const sheetTest = <A, S = never, V = never>(
 
   const host = browser<void, PageAction | Drive<A>, Snap & { view: V }>({
     ...base,
+    ...(suite.initScript !== undefined && { initScript: suite.initScript }),
     url: (ctx) => pageUrl(ctx.urls["server"], suite.sheet),
     act: async (current, action, ctx, app) => {
       await current.evaluate(() => {
