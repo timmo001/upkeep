@@ -494,7 +494,7 @@ test("an imported decision change writes no row, and is held at the next batchin
       });
 
       expect(batched?.held).toBe(item?.id);
-      expect(item?.title).toBe("1 wiki decision changes");
+      expect(item?.title).toBe("1 wiki decision change");
     }),
   );
 });
@@ -907,7 +907,7 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
       expect(urgentItem).toMatchObject({
         coordinator: "groundwork",
         urgent: true,
-        title: "1 wiki decision changes",
+        title: "1 wiki decision change",
       });
       expect(urgentItem?.about.wiki).toBe(path("notes/decision-groundwork-20"));
 

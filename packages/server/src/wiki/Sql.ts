@@ -679,7 +679,7 @@ export const layerSql = Layer.effect(
             key: `wiki-change:${first.id}:${rows.length}`,
             kind: "wiki-change",
             coordinator,
-            title: `${rows.length} wiki decision changes`,
+            title: `${rows.length} wiki decision ${rows.length === 1 ? "change" : "changes"}`,
             summary: rows
               .map(
                 (row) =>
