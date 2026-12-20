@@ -194,6 +194,8 @@ export const Send = Schema.Struct({
   wiki: Schema.optionalKey(Schema.Array(WikiPath)),
   /** Only for imported messages, which keep their original time. */
   at: Schema.optionalKey(Instant),
+  /** The session a message comes from. A worker's message must carry it, stamped by the plugin or the CLI, for the server to check it speaks for its own coordinator; other callers need not. */
+  session: Schema.optionalKey(SessionId),
 });
 
 export interface Send extends Schema.Schema.Type<typeof Send> {}

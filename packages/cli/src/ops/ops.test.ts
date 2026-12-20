@@ -10,10 +10,10 @@ import { type Gen, gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { ServerRpcs } from "@upkeep/api/server";
 import { expect, test } from "bun:test";
-import { Effect, Exit, Predicate, Schema } from "effect";
+import { ConfigProvider, Effect, Exit, Predicate, Schema } from "effect";
 import { toolTags, tools } from "../tools/manifest.ts";
 import { codecOf, decodeInput, parseJson } from "./codec.ts";
-import { withKey } from "./run.ts";
+import { withKey, withSession } from "./run.ts";
 import { restricted } from "./scopes.ts";
 import { find, operations } from "./table.ts";
 
@@ -158,3 +158,32 @@ propTest(
     },
   ),
 );
+
+test("a message to a coordinator takes the session from OPENCODE_SESSION_ID when the shell has one and none was given", () => {
+  const send = find("coordinators.send");
+  const other = find("coordinators.messages");
+
+  if (send === undefined || other === undefined)
+    throw new Error("the ops table lacks coordinators.send or messages");
+
+  const stamped = (op: typeof send, json: unknown, env: Readonly<Record<string, string>>) =>
+    Effect.runSync(
+      withSession(op, json).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
+      ),
+    );
+
+  const env = { OPENCODE_SESSION_ID: "ses_shell" };
+
+  expect(stamped(send, { to: "kestrel" }, env)).toEqual({
+    to: "kestrel",
+    session: "ses_shell",
+  });
+  expect(stamped(send, { session: "ses_given" }, env)).toEqual({
+    session: "ses_given",
+  });
+  expect(stamped(send, { to: "kestrel" }, {})).toEqual({ to: "kestrel" });
+  expect(stamped(other, { coordinator: "kestrel" }, env)).toEqual({
+    coordinator: "kestrel",
+  });
+});

@@ -1,12 +1,13 @@
 /**
  * Runs one operation from JSON to JSON: fills a `key` where the contract
  * takes one and the caller gave none, decodes the input with the contract's
- * schema, calls the server and encodes the answer. Every failure arrives as
+ * schema, calls the server and encodes the answer. A message to a coordinator
+ * carries the session it comes from when the shell names one. Every failure arrives as
  * `OpFailed` carrying its JSON form (`_tag` and fields), so the CLI prints
  * it and the plugin hands it to the agent as the failed tool call's reason.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters -- the runner is generic over every operation, and decodes its JSON input through that operation's schema */
-import { Effect, Predicate, Schema, Stream } from "effect";
+import { Config, Effect, Option, Predicate, Schema, Stream } from "effect";
 import {
   Api,
   type CallError,
@@ -37,13 +38,30 @@ export const withKey = Effect.fnUntraced(function* (
   return { ...json, key: yield* newKey };
 });
 
+/** The input of a message to a coordinator with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks that a worker's message speaks for its own coordinator. */
+export const withSession = Effect.fnUntraced(function* (
+  op: Operation,
+  json: unknown,
+) {
+  if (op.tag !== "coordinators.send" || !Predicate.isObject(json)) return json;
+
+  if ("session" in json) return json;
+
+  const session = yield* Config.option(Config.String("OPENCODE_SESSION_ID"));
+
+  return Option.isSome(session) ? { ...json, session: session.value } : json;
+});
+
 const failed = (op: Operation) => (error: CallError | InputInvalid) =>
   encodeFailure(op, error).pipe(
     Effect.flatMap((failure) => new OpFailed({ op: op.tag, failure })),
   );
 
 const prepare = Effect.fnUntraced(function* (op: Operation, json: unknown) {
-  return yield* decodeInput(op, yield* withKey(op, json));
+  return yield* decodeInput(
+    op,
+    yield* withSession(op, yield* withKey(op, json)),
+  );
 });
 
 /** One call of a non-stream operation. */

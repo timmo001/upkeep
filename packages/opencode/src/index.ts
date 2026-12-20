@@ -21,7 +21,7 @@ import { hostname } from "node:os";
 import * as Inbox from "./inbox";
 import * as Reviews from "./reviews";
 import { make } from "./sessions";
-import { call, loadManifest, usable } from "./upkeep";
+import { call, inputOf, loadManifest, usable } from "./upkeep";
 
 /** Tool input as JSON, read for the Inbox calls it adds to. */
 const decodeInput = Schema.decodeUnknownOption(
@@ -57,18 +57,11 @@ export default Plugin.define({
               description: tool.description,
               input: tool.input,
               output: Schema.Unknown,
-              execute: (input: unknown) =>
+              execute: (input: unknown, toolContext: Tool.Context) =>
                 call(
                   tool.service,
                   tool.op,
-                  tool.empty
-                    ? null
-                    : {
-                        ...(typeof input === "object" && input !== null
-                          ? input
-                          : {}),
-                        ...tool.fixed,
-                      },
+                  inputOf(tool, input, toolContext.sessionID),
                 ).pipe(Effect.map((output) => ({ output }))),
             });
         });

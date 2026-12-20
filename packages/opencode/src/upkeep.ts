@@ -6,7 +6,7 @@
  * token (`UPKEEP_PLUGIN_TOKEN`) sends it as the binary's `UPKEEP_TOKEN`;
  * without one the binary uses the machine's own pairing.
  */
-/* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
+/* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
 import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema } from "effect";
 import { failureMessage } from "./link";
@@ -73,6 +73,20 @@ export const execute = (args: ReadonlyArray<string>) =>
 const decodeJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Unknown),
 );
+
+/** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator the session it was called from, whatever the agent said, as that is what lets the server check the message speaks for the session's own coordinator. */
+export const inputOf = (
+  tool: Pick<ManifestTool, "tag" | "empty" | "fixed">,
+  input: unknown,
+  sessionID: string,
+): object | null =>
+  tool.empty
+    ? null
+    : {
+        ...(typeof input === "object" && input !== null ? input : {}),
+        ...tool.fixed,
+        ...(tool.tag === "coordinators.send" && { session: sessionID }),
+      };
 
 /** `<service> <op>` with a JSON input: the call's output, or a failed tool call carrying the reason. */
 export const call = (service: string, op: string, input: object | null) =>

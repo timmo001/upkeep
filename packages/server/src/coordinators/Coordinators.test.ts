@@ -18,7 +18,11 @@ import {
 import { CannotRetire } from "@upkeep/api/coordinators/Schema";
 import * as Held from "@upkeep/api/held/Service";
 import type { Caller } from "@upkeep/api/infra/Schema";
-import { Profile, type Session } from "@upkeep/api/sessions/Schema";
+import {
+  Profile,
+  SessionNotFound,
+  type Session,
+} from "@upkeep/api/sessions/Schema";
 import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
 import {
   DateTime,
@@ -1146,39 +1150,52 @@ test("accepting an ask or an FYI closes it without moving any work", async () =>
   );
 });
 
-const sessionOn = (coordinator: string, machine: string, session: string) =>
-  ({
-    id: SessionId.make(session),
-    title: session,
-    role: "builder",
-    owner: { coordinator: id(coordinator) },
-    why: "a test",
-    profile: Profile.make("github-copilot/claude-opus-5.5#high"),
-    machine: MachineId.make(machine),
-    runner: "headless",
-    directory: "/tmp",
-    state: "running",
-    startedAt: DateTime.makeUnsafe(0),
-  }) satisfies Session;
+const sessionOn = (
+  coordinator: string,
+  machine: string,
+  session: string,
+  extra: Partial<Session> = {},
+): Session => ({
+  id: SessionId.make(session),
+  title: session,
+  role: "builder",
+  owner: { coordinator: id(coordinator) },
+  why: "a test",
+  profile: Profile.make("github-copilot/claude-opus-5.5#high"),
+  machine: MachineId.make(machine),
+  runner: "headless",
+  directory: "/tmp",
+  state: "running",
+  startedAt: DateTime.makeUnsafe(0),
+  ...extra,
+});
 
-test("a worker's token sends an FYI or an ask to its own coordinator, and nothing else", async () => {
+test("a worker's token sends an FYI or an ask for the session it names, to that session's own coordinator, and nothing else", async () => {
   const sessions: Array<Session> = [
-    sessionOn("kestrel", "station", "ses_here"),
-    sessionOn("machines", "laptop", "ses_there"),
-    { ...sessionOn("upkeep", "station", "ses_gone"), state: "ended" },
+    sessionOn("kestrel", "station", "ses_kestrel"),
+    sessionOn("machines", "station", "ses_machines"),
+    sessionOn("machines", "laptop", "ses_laptop"),
+    sessionOn("upkeep", "station", "ses_gone", { state: "ended" }),
+    sessionOn("general", "station", "ses_orphan", {
+      owner: { coordinator: id("general"), flagged: "unowned" },
+    }),
   ];
 
-  const list: Pick<SessionsInterface, "list"> = {
-    list: (filter) =>
-      Effect.succeed(
-        sessions.filter(
-          (each) =>
-            (filter.coordinator === undefined ||
-              each.owner.coordinator === filter.coordinator) &&
-            (filter.machine === undefined || each.machine === filter.machine) &&
-            (filter.states === undefined || filter.states.includes(each.state)),
-        ),
-      ),
+  const list: Pick<SessionsInterface, "get" | "ownerOf"> = {
+    get: ({ session }) => {
+      const found = sessions.find((each) => each.id === session);
+
+      return found === undefined
+        ? Effect.fail(new SessionNotFound({ session }))
+        : Effect.succeed(found);
+    },
+    ownerOf: ({ session }) => {
+      const found = sessions.find((each) => each.id === session);
+
+      return found === undefined
+        ? Effect.fail(new SessionNotFound({ session }))
+        : Effect.succeed(found.owner);
+    },
   };
 
   const worker = (machine: string): Caller => ({
@@ -1196,9 +1213,16 @@ test("a worker's token sends an FYI or an ask to its own coordinator, and nothin
         kind: "fyi" | "ask" | "handover",
         from: string,
         to: string,
+        session?: string,
       ) =>
         Effect.gen(function* () {
-          const input = { kind, from: id(from), to: id(to), body: "Hello" };
+          const input = {
+            kind,
+            from: id(from),
+            to: id(to),
+            body: "Hello",
+            ...(session !== undefined && { session: SessionId.make(session) }),
+          };
 
           yield* guardSend(caller, input, list);
           yield* coordinators.send(input);
@@ -1212,46 +1236,82 @@ test("a worker's token sends an FYI or an ask to its own coordinator, and nothin
 
       const station = worker("station");
 
-      // Its own coordinator: an FYI and an ask both arrive
-      expect(yield* attempt(station, "fyi", "kestrel", "kestrel")).toBe("sent");
-      expect(yield* attempt(station, "ask", "kestrel", "kestrel")).toBe("sent");
-
+      // Its own coordinator, through its own session: an FYI and an ask both arrive
       expect(
-        (yield* coordinators.messages({ coordinator: id("kestrel") }))
-          .map((message) => message.kind)
-          .toSorted(),
-      ).toEqual(["ask", "fyi"]);
+        yield* attempt(station, "fyi", "kestrel", "kestrel", "ses_kestrel"),
+      ).toBe("sent");
+      expect(
+        yield* attempt(station, "ask", "kestrel", "kestrel", "ses_kestrel"),
+      ).toBe("sent");
 
-      // Another coordinator, as itself or as its own coordinator
-      expect(yield* attempt(station, "fyi", "machines", "machines")).toBe(
-        "refused",
-      );
-      expect(yield* attempt(station, "fyi", "kestrel", "machines")).toBe(
-        "refused",
-      );
-      expect(yield* attempt(station, "ask", "machines", "kestrel")).toBe(
-        "refused",
-      );
+      // Another session of the machine is its own coordinator's, not kestrel's
+      expect(
+        yield* attempt(station, "fyi", "machines", "machines", "ses_machines"),
+      ).toBe("sent");
+      expect(
+        yield* attempt(station, "fyi", "kestrel", "kestrel", "ses_machines"),
+      ).toBe("refused");
+      expect(
+        yield* attempt(station, "fyi", "machines", "machines", "ses_kestrel"),
+      ).toBe("refused");
+
+      // Between two coordinators, whatever the session
+      expect(
+        yield* attempt(station, "fyi", "kestrel", "machines", "ses_kestrel"),
+      ).toBe("refused");
+      expect(
+        yield* attempt(station, "ask", "machines", "kestrel", "ses_kestrel"),
+      ).toBe("refused");
 
       // A handover, even to its own coordinator
-      expect(yield* attempt(station, "handover", "kestrel", "kestrel")).toBe(
-        "refused",
-      );
-
-      // A machine with no live session of that coordinator, and a coordinator whose session ended
       expect(
-        yield* attempt(worker("laptop"), "fyi", "kestrel", "kestrel"),
+        yield* attempt(
+          station,
+          "handover",
+          "kestrel",
+          "kestrel",
+          "ses_kestrel",
+        ),
       ).toBe("refused");
-      expect(yield* attempt(station, "fyi", "upkeep", "upkeep")).toBe(
+
+      // No session, one the server doesn't have, one that ended, and one on another machine
+      expect(yield* attempt(station, "fyi", "kestrel", "kestrel")).toBe(
         "refused",
       );
-
-      // Only the two that were allowed were ever stored
       expect(
-        (yield* Effect.forEach(["kestrel", "machines", "upkeep"], (each) =>
-          coordinators.messages({ coordinator: id(each) }),
+        yield* attempt(station, "fyi", "kestrel", "kestrel", "ses_nowhere"),
+      ).toBe("refused");
+      expect(
+        yield* attempt(station, "fyi", "upkeep", "upkeep", "ses_gone"),
+      ).toBe("refused");
+      expect(
+        yield* attempt(station, "fyi", "machines", "machines", "ses_laptop"),
+      ).toBe("refused");
+      expect(
+        yield* attempt(
+          worker("laptop"),
+          "fyi",
+          "kestrel",
+          "kestrel",
+          "ses_kestrel",
+        ),
+      ).toBe("refused");
+
+      // A session nothing owned is General's, and tells General only
+      expect(
+        yield* attempt(station, "fyi", "general", "general", "ses_orphan"),
+      ).toBe("sent");
+      expect(
+        yield* attempt(station, "fyi", "kestrel", "kestrel", "ses_orphan"),
+      ).toBe("refused");
+
+      // Only the four that were allowed were ever stored
+      expect(
+        (yield* Effect.forEach(
+          ["kestrel", "machines", "upkeep", "general"],
+          (each) => coordinators.messages({ coordinator: id(each) }),
         )).flat(),
-      ).toHaveLength(2);
+      ).toHaveLength(4);
 
       // The plugin's, the CLI's and the dashboard's tokens are asked nothing more
       for (const scope of ["plugin", "cli", "dashboard"] as const)
