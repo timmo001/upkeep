@@ -74,6 +74,10 @@ const filePanel = (file: FileChange, index: number) =>
     <gw-expansion
       heading=${file.path}
       ?open=${startsOpen(file, index)}
+      @toggle=${(event: Event) => {
+        // Its toggle event bubbles out to the sheet, which reads it as its own and closes
+        event.stopPropagation();
+      }}
       .draw=${(target: HTMLElement) => {
         void import("@timmo001/groundwork-ui/define/gw-code.ts");
         render(

@@ -95,6 +95,8 @@ const ViewSchema = Schema.Struct({
   footer: Schema.Array(Schema.String),
   approve: Schema.NullOr(Schema.String),
   drop: Schema.NullOr(Schema.String),
+  /** The sheet the address says is open: a file panel's toggle must not close it. */
+  sheet: Schema.NullOr(Schema.String),
 });
 
 type DriveAct =
@@ -140,6 +142,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         ),
         approve: named("approve"),
         drop: named("drop"),
+        sheet: new URL(location.href).searchParams.get("sheet"),
       };
     }),
   drive: (page, action) =>
@@ -201,6 +204,11 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
   check: (w, _snap, view) => {
     const server = serverView(w, ServerView);
     const open = server.items.some((each) => each.state === "open");
+
+    if (open)
+      expect(view.sheet, "the-sheet-stays-open-while-the-item-is-open").toEqual(
+        "review",
+      );
 
     if (view.present && open) {
       expect(view.facts, "the-change-draws-its-facts").toEqual(true);
