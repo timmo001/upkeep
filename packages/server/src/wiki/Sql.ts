@@ -10,11 +10,15 @@
  * decision changes into held items takes a lock of its own, so two proposals
  * at once make one item.
  *
- * Log rows (all `wiki`): proposing, rejecting, landing (one per notice, with
- * the commit), saving and stamping are notable; a failed landing or save is a
- * notable warning, a failed periodic pull a plain one. An imported proposal,
+ * Log rows (all `wiki`): proposing, rejecting, landing (one notable row per
+ * landing with its commit; each landed change's own row is not notable when
+ * a landing has more than one), saving and stamping are notable; a failed
+ * landing or save is a notable warning, a failed periodic pull a plain one. An
+ * imported proposal,
  * made with its own `at`, writes none and is held at the next batching.
- * Rows are written after the write they describe has committed.
+ * Rows are written after the write they describe has committed. A landing
+ * tells each coordinator one FYI listing every change it relies on, and wakes
+ * it at most once.
  *
  * A landing takes each entry once (`@upkeep/api/wiki/landing`): a later
  * proposal for the same entry, or a whole-page one beside others for its
@@ -1298,6 +1302,17 @@ export const layerSql = Layer.effect(
       const landed: Array<Proposal> = [];
       const told: Array<Notice> = [];
 
+      interface Change {
+        readonly from: CoordinatorId;
+        readonly path: WikiPath;
+        readonly summary: string;
+        readonly held: boolean;
+      }
+
+      // What each coordinator is told about this landing: every change it
+      // relies on, in one message
+      const changes = new Map<CoordinatorId, Array<Change>>();
+
       for (const { row, commit } of written) {
         const proposal = proposalOf(yield* storedProposal(row.id));
 
@@ -1338,39 +1353,90 @@ export const layerSql = Layer.effect(
         landed.push(proposal);
         told.push(notice);
 
+        // One notable row for the landing, below; each change's own row is
+        // for the page's history
         yield* note(
           commit === undefined
             ? summary
             : `${summary} (commit ${commit.slice(0, 7)})`,
-          { path: row.path, coordinator: proposal.by.coordinator },
+          {
+            path: row.path,
+            coordinator: proposal.by.coordinator,
+            notable: written.length === 1,
+          },
         );
 
         for (const to of recipients) {
-          yield* coordinators
-            .send({
-              kind: "fyi",
-              from: proposal.by.coordinator,
-              to,
-              body: summary,
-              wiki: [notice.path],
-            })
-            .pipe(
-              Effect.catchTags({
-                CoordinatorNotFound: () =>
-                  note(`Couldn't tell ${to} about ${row.path}`, {
-                    level: "warn",
-                    notable: false,
-                  }),
-                CoordinatorRetired: () =>
-                  note(`Couldn't tell ${to} about ${row.path}`, {
-                    level: "warn",
-                    notable: false,
-                  }),
-              }),
-            );
+          const mine = changes.get(to) ?? [];
 
-          if (row.held !== null) yield* wakeIfBusy(to, summary);
+          mine.push({
+            from: proposal.by.coordinator,
+            path: notice.path,
+            summary,
+            held: row.held !== null,
+          });
+          changes.set(to, mine);
         }
+      }
+
+      if (written.length > 1) {
+        const proposers = new Set(landed.map((each) => each.by.coordinator));
+        const paths = new Set(landed.map((each) => each.path));
+
+        const commits = [
+          ...new Set(
+            written.flatMap(({ commit }) =>
+              commit === undefined ? [] : [commit.slice(0, 7)],
+            ),
+          ),
+        ];
+
+        yield* note(
+          `Landed ${written.length} wiki changes on ${paths.size} ${paths.size === 1 ? "page" : "pages"}${commits.length === 0 ? "" : ` (commit ${commits.join(", ")})`}`,
+          {
+            ...(paths.size === 1 && { path: [...paths][0] }),
+            ...(proposers.size === 1 && { coordinator: [...proposers][0] }),
+          },
+        );
+      }
+
+      for (const [to, mine] of changes) {
+        const [first] = mine;
+
+        if (first === undefined) continue;
+
+        const body =
+          mine.length === 1
+            ? first.summary
+            : [
+                `${mine.length} wiki changes landed:`,
+                ...mine.map((change) => `- ${change.summary}`),
+              ].join("\n");
+
+        yield* coordinators
+          .send({
+            kind: "fyi",
+            from: first.from,
+            to,
+            body,
+            wiki: [...new Set(mine.map((change) => change.path))],
+          })
+          .pipe(
+            Effect.catchTags({
+              CoordinatorNotFound: () =>
+                note(`Couldn't tell ${to} about ${mine.length} wiki changes`, {
+                  level: "warn",
+                  notable: false,
+                }),
+              CoordinatorRetired: () =>
+                note(`Couldn't tell ${to} about ${mine.length} wiki changes`, {
+                  level: "warn",
+                  notable: false,
+                }),
+            }),
+          );
+
+        if (mine.some((change) => change.held)) yield* wakeIfBusy(to, body);
       }
 
       const result: Mutable<Landed> = { proposals: landed, notices: told };

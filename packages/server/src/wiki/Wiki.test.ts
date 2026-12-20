@@ -1244,6 +1244,102 @@ test("a decision change reaches the checkout only after his approve answer, then
   );
 });
 
+test("one landing tells each coordinator once, in one FYI listing every change it relies on, wakes it at most once, and keeps one notable Log row", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const log = yield* Log;
+      const coordinators = yield* Coordinators;
+      const works = yield* Work;
+      const woken = yield* Woken;
+      const upkeep = path("repos/timmo001/upkeep");
+
+      yield* coordinators.attachSession({
+        coordinator: coordinator("upkeep"),
+        session: SessionId.make("session-1"),
+      });
+      yield* wiki.rely({ coordinator: coordinator("kestrel"), path: upkeep });
+
+      const busy = yield* works.create({
+        kind: "task",
+        title: "In flight",
+        stages: [],
+        coordinator: coordinator("upkeep"),
+      });
+
+      yield* works.update({ work: busy.id, patch: { state: "in-progress" } });
+
+      const decisions = yield* Effect.forEach(["First", "Second"], (name) =>
+        wiki.propose(
+          proposal({
+            path: upkeep,
+            kind: "decision",
+            heading: `${name} idea`,
+            text: `Kind: design decision, set by him on 2026-12-19\nSays: ${name} way.`,
+            urgent: true,
+          }),
+        ),
+      );
+
+      const fix = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Runs on Bun 1.5.0.",
+        }),
+      );
+
+      for (const each of decisions) {
+        if (each.held === undefined) return yield* Effect.die("not held");
+
+        yield* held.answer({
+          held: each.held,
+          choice: "approve",
+          from: "dashboard",
+        });
+        yield* wiki.approve({ proposal: each.id });
+      }
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals).toHaveLength(3);
+      expect(landed.proposals.map((each) => each.id)).toContain(fix.id);
+
+      for (const to of ["kestrel", "upkeep"]) {
+        const fyis = (yield* coordinators.messages({
+          coordinator: coordinator(to),
+        })).filter((message) => message.kind === "fyi");
+
+        expect(fyis).toHaveLength(1);
+        expect(fyis[0]?.body.split("\n")).toHaveLength(4);
+        expect(fyis[0]?.body).toContain("3 wiki changes landed:");
+        expect(fyis[0]?.body).toContain("Bun now:");
+        expect(fyis[0]?.wiki?.map(String)).toEqual([String(upkeep)]);
+      }
+
+      expect(
+        (yield* Ref.get(woken)).map((each) => [
+          String(each.session),
+          each.reason,
+        ]),
+      ).toEqual([["session-1", "wiki-change"]]);
+
+      const rows = (yield* log.read({ kinds: ["wiki"], limit: 200 })).entries;
+
+      expect(
+        rows.filter(
+          (entry) => entry.notable && entry.text.startsWith("Landed 3 "),
+        ),
+      ).toHaveLength(1);
+      expect(
+        rows.filter((entry) => entry.notable && entry.text.includes(" now: ")),
+      ).toEqual([]);
+    }),
+  );
+});
+
 test("rejecting every proposal in an item withdraws it, and Reject all rejects them", async () => {
   await run(
     Effect.gen(function* () {
