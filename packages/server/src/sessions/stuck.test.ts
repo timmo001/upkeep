@@ -4,9 +4,12 @@
  * exactly when its newest activity (or, with none read, when it was first
  * seen) is at least `runningStuckAfter` old, one waiting on a permission
  * exactly when it has waited `waitingStuckAfter`, and nothing else ever is;
- * and the activity of a message is never older than the message.
+ * and the activity of a message is never older than the message. A turn ends
+ * `waiting` only on a short status about something the agent started, and
+ * `report` for everything else it says, including the live cases that went
+ * unseen when any waiting word in the last 300 characters counted.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { DateTime, Duration } from "effect";
@@ -111,17 +114,23 @@ propTest(
   ),
 );
 
-const closing = gen.constantFrom(
+const statuses = gen.constantFrom(
   "Waiting on background checks.",
   "Still running the suite, will check back.",
   "Standing by for CI.",
-  "Awaiting your reply.",
+  "Pushing waits until the publish run finishes; waiting on it.",
 );
 
 const finished = gen.constantFrom(
   "All done: tests pass and it is pushed.",
   "Fixed, committed and pushed as abc123.",
   "Nothing to change.",
+);
+
+const outcomes = gen.constantFrom(
+  "All done: tests pass and it is pushed.",
+  "Fixed, committed and pushed as abc123.",
+  "CI passed on the branch.",
 );
 
 const said = (text: string) => ({
@@ -132,30 +141,48 @@ const said = (text: string) => ({
   at: DateTime.makeUnsafe(start),
 });
 
+const toYou = gen.constantFrom(
+  "Awaiting your reply.",
+  "I'm waiting for your wake.",
+  "Waiting on your go-ahead.",
+  "Waiting for you.",
+  "Please confirm.",
+  "Let me know which one.",
+  "Say if you want it rebased.",
+);
+
 propTest(
-  "a turn that closes by saying it is waiting is waiting, never a report or a stop, however much comes before, and a finished one is a report",
-  property(finished, closing, (done, waiting) => {
+  "a short status that waits on something the agent started is waiting, and nothing else is: a result, a long message, a question or a wait on the coordinator makes it a report",
+  property(statuses, outcomes, toYou, (waiting, done, you) => {
+    expect(endingOf(said(waiting))).toBe("waiting");
     expect(endingOf(said(done))).toBe("report");
-    expect(endingOf(said(`${done} ${waiting}`))).toBe("waiting");
-    expect(endingOf(said(`${waiting} ${"x".repeat(400)} ${done}`))).toBe(
-      "report",
-    );
+    expect(endingOf(said(`${done} ${waiting}`))).toBe("report");
+    expect(endingOf(said(`${waiting} ${done}`))).toBe("report");
+    expect(endingOf(said(`${waiting} ${you}`))).toBe("report");
+    expect(endingOf(said(`${waiting} Which branch next?`))).toBe("report");
+    expect(endingOf(said(`${waiting} ${"x".repeat(400)}`))).toBe("report");
+    expect(endingOf(said(`${waiting}\n\n- one\n- two`))).toBe("report");
   }),
 );
 
 propTest(
-  "a turn with no text, a person's last message or an unfinished tool call is stopped, not waiting",
-  property(finished, gen.constantFrom("running", "pending"), (done, status) => {
-    expect(endingOf(undefined)).toBe("stopped");
-    expect(endingOf(said(""))).toBe("stopped");
-    expect(endingOf({ ...said(done), role: "user" as const })).toBe("stopped");
-    expect(
-      endingOf({
-        ...said(done),
-        parts: [{ type: "tool", name: "shell", state: { status } }],
-      }),
-    ).toBe("stopped");
-  }),
+  "a turn with no text, a person's last message or an unfinished tool call is stopped, even when its words say it is waiting",
+  property(
+    finished,
+    statuses,
+    gen.constantFrom("running", "pending"),
+    (done, waiting, status) => {
+      const unfinished = [{ type: "tool", name: "shell", state: { status } }];
+
+      expect(endingOf(undefined)).toBe("stopped");
+      expect(endingOf(said(""))).toBe("stopped");
+      expect(endingOf({ ...said(done), role: "user" as const })).toBe(
+        "stopped",
+      );
+      expect(endingOf({ ...said(done), parts: unfinished })).toBe("stopped");
+      expect(endingOf({ ...said(waiting), parts: unfinished })).toBe("stopped");
+    },
+  ),
 );
 
 const asks = gen.constantFrom(
@@ -163,13 +190,113 @@ const asks = gen.constantFrom(
   "I need the token before I can go on.",
   "Need you to approve the deploy.",
   "Tell me which one you prefer.",
+  "Please confirm the version.",
+  "Let me know if that works.",
+  "Say if you want it rebased.",
+  "Awaiting your reply.",
+  "Waiting on your approval.",
+  "I'm waiting for your wake with the version.",
 );
 
 propTest(
-  "a message asks the coordinator something only when its last 300 characters do",
+  "a message asks the coordinator something wherever it says so in its own words, and not in code or a quote",
   property(finished, asks, (done, ask) => {
     expect(asksYou(done)).toBe(false);
     expect(asksYou(`${done} ${ask}`)).toBe(true);
-    expect(asksYou(`${ask} ${"x".repeat(400)} ${done}`)).toBe(false);
+    expect(asksYou(`${ask} ${"x".repeat(400)} ${done}`)).toBe(true);
+    expect(asksYou(`${done}\n\`\`\`\n${ask}\n\`\`\`\n${done}`)).toBe(false);
+    expect(asksYou(`${done}\n> ${ask}`)).toBe(false);
+    expect(asksYou(`${done} See https://example.com/a?b=1 for it.`)).toBe(
+      false,
+    );
   }),
 );
+
+const rowSix = [
+  "Both review findings are fixed in the worktree. They're uncommitted and unpushed, and will go out with the badge or popover change, whichever lands first.",
+  "",
+  "**1. Nearest-ancestor repository match** (`names.ts`)",
+  "- It now walks from the session's folder upwards and takes the nearest folder that is one of three things:",
+  "  - a repository's own path;",
+  "  - Upkeep's worktree of one, `…/<owner-name>/upkeep-<id>`;",
+  "  - a sibling `<repo-dir>-wt-<branch>` worktree.",
+  "- A session in a subfolder of any of these now gets the repository.",
+  "- The old longest-path-wins rule for nested repositories is kept, since the nearest ancestor is the longest path.",
+  "- `names.test.ts` has a new case for subfolders and sibling worktrees. The old expectation that `/work/apps-wt-a` matches no repository is now `Apps`.",
+  "",
+  "**2. Failure caching and output cap** (`Repositories.ts`)",
+  "- A good answer is kept for 15 minutes as before.",
+  "- A failed run (no `dot`, a non-zero exit, a timeout, or more than 1 MiB of output) is kept for 1 minute. During that minute the last good list still shows, or none if there never was one.",
+  "- Output past 1 MiB is read and dropped, so `dot` never blocks on a full pipe.",
+  '- New test: fail first, then recover after about a minute, then fail again at 16 minutes and keep the last good list. The "no list" test now also covers output over the cap.',
+  "",
+  "**Checks:** the server `repositories` tests (7), the dashboard `sessions` tests (23) and lint (which includes the type check) pass in both packages. I haven't re-run the full `mise run check` or the browser suites on these two changes.",
+  "",
+  "I'm waiting for your wake with the Groundwork version, and for the stage 4 popover to land for the Repository row.",
+].join("\n");
+
+const rowSeven = [
+  "CI passed on `65bea8ad`, which is on `main`. The CI run `50561998473` was all green: Build (check, test, build and smoke test), markdownlint, jsonlint, yamllint and actionlint.",
+  "",
+  "Still outstanding:",
+  "- **Groundwork badge:** waiting on your wake with the Groundwork version that adds `badge`/`badgeTone`. I'll then bump `@timmo001/groundwork-ui`, draw the repository name as that badge, and remove the first-line label and its `pre-line` CSS.",
+  "- **Repository row:** waiting on the stage 4 popover landing on origin/main, then I apply `about-repository-row.patch`.",
+  "- **Worktree:** `/home/aidan/repos/upkeep-wt-reponames` stays until both are pushed; I'll remove it without `--force` then.",
+].join("\n");
+
+const questionThenTail = [
+  "Which of the two repositories should I bump first?",
+  "",
+  "Worktree status:",
+  ...Array.from(
+    { length: 12 },
+    (_, line) => `M packages/server/src/file${line}.ts`,
+  ),
+  "",
+  "Waiting on the suite run.",
+].join("\n");
+
+const reports = [
+  ["row 6, a finished report waiting on his wake", rowSix],
+  ["row 7, a passed CI report with outstanding bullets", rowSeven],
+  [
+    "a report that mentions a build it didn't wait on",
+    "The rail rebuild is pushed to origin/main at `f044571d`, and CI is green. The publish run I didn't wait on, and the build is live.",
+  ],
+  ["awaiting his reply", "Awaiting your reply."],
+  [
+    "waiting for his wake",
+    "I'm waiting for your wake with the Groundwork version.",
+  ],
+  ["waiting on his approval", "Waiting on your approval before I deploy."],
+  ["waiting on his go-ahead", "Waiting on your go-ahead for the CI run."],
+  [
+    "asking him to confirm",
+    "Please confirm the version before I run the build.",
+  ],
+  ["asking to be told", "Let me know when the suite is fixed."],
+  ["offering a choice", "Say if you want the test run split in two."],
+  ["a question ahead of a long closing block", questionThenTail],
+] as const;
+
+const quiet = [
+  "Waiting on `mise run check` and the Chat suite.",
+  "CI run 50566124123 is still running. I'll report when it finishes.",
+  "Waiting on the suite run; it prints the group keys this time so I can see why a second group is drawn.",
+  "Local work is in good shape. I'm waiting on the Chat browser suite before running the full check and rebasing.",
+  "Header is still running; the completion notice will wake me.",
+  "Waiting on the recorded check and dry run for the rebased commit.",
+  "Waiting on CI and the publish run; I'll continue when they report.",
+  "Both watches are still running (CI on e67602d5 and its publish). Station's upgrade to a build with my commit hasn't happened yet, so I'll check it after CI finishes.",
+  "Lint is clean; waiting on the Tear run in the background.",
+] as const;
+
+for (const [what, text] of reports)
+  test(`a turn that is ${what} is a report that wakes its coordinator`, () => {
+    expect(endingOf(said(text))).toBe("report");
+  });
+
+for (const text of quiet)
+  test(`"${text.slice(0, 50)}" stays a quiet wait`, () => {
+    expect(endingOf(said(text))).toBe("waiting");
+  });

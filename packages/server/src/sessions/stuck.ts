@@ -7,7 +7,8 @@
  * finishing counts. The check runs every `checkStuckEvery`. Also what a
  * worker going idle tells its coordinator: its last message, and whether the
  * turn ended with a report, is waiting on something it started or stopped
- * partway. Only a waiting idle that asks the coordinator something wakes it.
+ * partway. A waiting idle is quiet; a message that asks or waits on its
+ * coordinator, or reports anything, is a report and wakes it.
  */
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import { DateTime, Duration, Match, Option, Schema } from "effect";
@@ -157,51 +158,91 @@ export const stuckText = (input: {
     : `${who} ${what}. It was last doing ${lastDoing(input.last)}. sessions.transcript reads its output.`;
 };
 
+const askingWords =
+  /\b(?:let me know|please confirm|confirm|say if|tell me|I need|need you|your (?:wake|go(?:-ahead)?|reply|approval|answer|decision|call|word|input)|awaiting your|waiting (?:for|on) your?)\b/i;
+
+/** A message's own words: no code blocks, inline code or quoted lines. */
+const ownWords = (text: string) =>
+  text
+    .replace(/```[\s\S]*?(?:```|$)/g, "")
+    .replace(/`[^`\n]*`/g, "")
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith(">"))
+    .join("\n");
+
+/** Whether a message asks, or waits on, its coordinator: a question, or a request for a reply, go-ahead or approval. */
+export const asksYou = (text: string): boolean => {
+  const own = ownWords(text);
+
+  return /\?(?=\s|$|["')\]])/.test(own) || askingWords.test(own);
+};
+
 /** Wording of a message that says its turn is waiting on something rather than finished. */
 const waitingWords =
-  /\b(waiting|awaiting|stand(?:ing)? by|will (?:wait|check back)|checking back|still running)\b/i;
+  /\b(?:waiting|awaiting|stand(?:ing)? by|will (?:wait|check back)|checking back|still running)\b/i;
 
-const tailLength = 300;
+/** What an agent starts and then waits on: a check, suite, test, CI or publish run, build, swap, watch or background job. */
+const startedThings =
+  /\b(?:checks?|suites?|tests?|CI|runs?|running|publish|builds?|swaps?|watch(?:es)?|jobs?|background|lint|deploy|workflow|notice)\b/i;
 
-/** Whether a message's closing words say it is waiting on something, so it isn't an outcome. */
-export const saysWaiting = (text: string): boolean =>
-  waitingWords.test(text.trim().slice(-tailLength));
+/** Words that say something got done or went wrong, so the message is an outcome. */
+const outcomeWords =
+  /\b(?:pushed|committed|done|passed|fixed|landed|merged|green|finished|completed|failed)\b/i;
+
+/** Headings, bold lead-ins, bullets and numbered lists: how a report is laid out. */
+const reportLayout = /^\s*(?:#{1,6}\s|\*\*|[-*+]\s|\d+[.)]\s)/m;
+
+/** A status line is short; anything longer than this is a report. */
+const statusLength = 300;
+
+/**
+ * Whether a message says its turn is paused on something the agent itself
+ * started, and is neither a report nor aimed at its coordinator. Anything in
+ * doubt is not waiting: a needless wake costs little, a silent report costs
+ * the work.
+ */
+export const saysWaiting = (text: string): boolean => {
+  const said = text.trim();
+
+  return (
+    said.length <= statusLength &&
+    waitingWords.test(said) &&
+    startedThings.test(said) &&
+    !outcomeWords.test(said) &&
+    !reportLayout.test(said) &&
+    !asksYou(said)
+  );
+};
 
 /** How a turn ended: with a report, paused on something it started, or neither. */
 export type Ending = "report" | "waiting" | "stopped";
 
+const unfinished = (message: TranscriptMessage) =>
+  partsOf(message).some(
+    (part) =>
+      part.type === "tool" &&
+      part.state?.status !== "completed" &&
+      part.state?.status !== "error",
+  );
+
 /**
- * How a turn ended, from its newest message. `waiting`: the agent's, closing
- * by saying it is waiting on something it started (checks, a build, CI, a
- * reply). `report`: the agent's, with text and no tool call left unfinished.
- * `stopped`: anything else, such as ending on a tool call, with no text, or on
- * a message of the person's.
+ * How a turn ended, from its newest message. `stopped`: not the agent's, with
+ * no text, or ending on a tool call left unfinished. `waiting`: the agent's
+ * short status that it is waiting on something it started (checks, a build,
+ * CI), with no result and nothing for its coordinator. `report`: the rest of
+ * the agent's text, including anything that asks or waits on its coordinator.
  */
 export const endingOf = (message: TranscriptMessage | undefined): Ending => {
   if (
     message === undefined ||
     message.role !== "assistant" ||
-    message.text.trim() === ""
+    message.text.trim() === "" ||
+    unfinished(message)
   )
     return "stopped";
 
-  if (saysWaiting(message.text)) return "waiting";
-
-  return partsOf(message).every(
-    (part) =>
-      part.type !== "tool" ||
-      part.state?.status === "completed" ||
-      part.state?.status === "error",
-  )
-    ? "report"
-    : "stopped";
+  return saysWaiting(message.text) ? "waiting" : "report";
 };
-
-const asking = /\?|\bI need\b|\bneed you\b|\btell me\b/i;
-
-/** Whether a message's closing words ask the coordinator something. */
-export const asksYou = (text: string): boolean =>
-  asking.test(text.trim().slice(-tailLength));
 
 const trimLast = 600;
 

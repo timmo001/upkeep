@@ -87,7 +87,6 @@ import {
 } from "./owner.ts";
 import {
   activityOf,
-  asksYou,
   checkStuckEvery,
   endingOf,
   idleText,
@@ -1287,9 +1286,8 @@ export const layerSql = Layer.effect(
      * A worker going idle: what it last said and how the turn ended. A
      * report clears the count of stops; a second idle in a row that stopped
      * partway, with no report between, is held as a `failure` on its
-     * coordinator (Held wakes it, not this). A turn waiting on something it
-     * started never counts, and only wakes the coordinator when its last
-     * message asks it something.
+     * coordinator, and Held's own wake tells it, so this adds none. A turn
+     * waiting on something it started never counts and wakes no one.
      */
     const idleSaid = Effect.fnUntraced(function* (row: Row) {
       const looked = yield* lookAt(row);
@@ -1314,11 +1312,7 @@ export const layerSql = Layer.effect(
         return { text, wake: true };
       }
 
-      if (ending === "waiting")
-        return {
-          text,
-          wake: looked.message !== undefined && asksYou(looked.message.text),
-        };
+      if (ending === "waiting") return { text, wake: false };
 
       const count = (partway.get(row.id) ?? 0) + 1;
 
@@ -1335,7 +1329,7 @@ export const layerSql = Layer.effect(
           about: { session: decodeSessionId(row.id) },
         });
 
-      return { text, wake: true };
+      return { text, wake: count < 2 };
     });
 
     const workerSaid = Effect.fnUntraced(function* (row: Row, before: string) {

@@ -1105,7 +1105,7 @@ test("a worker going idle tells its coordinator its last message and whether it 
   expect(result.afterThree).toEqual(result.afterTwo);
 });
 
-test("a worker going idle while it waits on something it started never counts as a stop, and only wakes its coordinator when it asks something", async () => {
+test("a worker going idle while it waits on something it started never counts as a stop and wakes no one, a wait that asks something is a report, and the second stop in a row is held without a wake of its own", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -1147,7 +1147,7 @@ test("a worker going idle while it waits on something it started never counts as
       const quiet = yield* heard;
       const afterWaits = yield* failures;
 
-      yield* say("Pushed. Waiting on CI. Which branch should I rebase onto?");
+      yield* say("Waiting on CI. Which branch should I rebase onto?");
       yield* idle;
 
       const asked = yield* heard;
@@ -1162,6 +1162,9 @@ test("a worker going idle while it waits on something it started never counts as
         afterWaits,
         asked,
         afterStops: yield* failures,
+        idleWakes: (yield* heard).filter((message) =>
+          message.includes("is idle"),
+        ),
         notes: (yield* log.read({ kinds: ["session"], limit: 50 })).entries
           .filter((entry) => entry.text.includes("is idle"))
           .map((entry) => [entry.text, entry.notable] as const),
@@ -1173,14 +1176,18 @@ test("a worker going idle while it waits on something it started never counts as
   expect(result.afterWaits).toEqual([]);
   expect(result.asked).toHaveLength(1);
   expect(result.asked[0]).toBe(
-    `Worker (${result.worker.id}) is idle. Its turn is paused, waiting on something it started. Its last message: Pushed. Waiting on CI. Which branch should I rebase onto? sessions.transcript reads its output.`,
+    `Worker (${result.worker.id}) is idle. Its turn ended with a report. Its last message: Waiting on CI. Which branch should I rebase onto? sessions.transcript reads its output.`,
   );
   expect(result.afterStops).toEqual(["Worker keeps stopping without a report"]);
-  expect(result.notes).toHaveLength(4);
+  expect(result.idleWakes).toHaveLength(2);
+  expect(result.notes).toHaveLength(5);
   expect(result.notes.every(([, notable]) => !notable)).toBe(true);
-  expect(result.notes[0]?.[0]).toContain(
-    "Its turn is paused, waiting on something it started",
-  );
+  expect(
+    result.notes.filter(([text]) => text.includes("paused, waiting")),
+  ).toHaveLength(4);
+  expect(
+    result.notes.filter(([text]) => text.includes("stopped partway")),
+  ).toHaveLength(1);
 });
 
 test("a session running with no activity for 30 minutes wakes its coordinator once, with what it was doing, and again only after new activity", async () => {
