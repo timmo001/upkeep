@@ -260,11 +260,11 @@ export const swap = async (options: {
   // again for runs under the lock, so a hand-back or another swap can't
   // interleave and a run that started meanwhile isn't cut off
   const live = await underLock("the swap", async () => {
-    if (!options.force) await midStep();
-
     const was = readState();
 
     if (alreadyLive(was, commit, options.force)) return undefined;
+
+    if (!options.force) await midStep();
 
     await guardLiveSwap(root, commit, was, options.force);
 

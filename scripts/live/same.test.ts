@@ -109,3 +109,110 @@ test("--force swaps it again: it goes on to build, which this repository can't",
     rmSync(paths.state);
   }
 });
+
+test("a swap that finds its commit went live while it built does nothing, even with a run mid-step", async () => {
+  const built = mkdtempSync(join(tmpdir(), "upkeep-same-built-"));
+  const stubs = join(built, "stubs");
+  const flag = join(built, "built");
+  const landed = join(built, "landed.json");
+
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ version: "0.0.0", protocol: 16 }),
+  });
+
+  mkdirSync(join(built, "repo", "packages", "api", "src"), { recursive: true });
+  mkdirSync(join(built, "repo", "packages", "cli"), { recursive: true });
+  mkdirSync(stubs, { recursive: true });
+
+  const root = join(built, "repo");
+
+  await must(["git", "-C", root, "init", "-q", "-b", "main"]);
+  await must([
+    "git",
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/test/repo.git",
+  ]);
+  writeFileSync(
+    join(root, "packages", "api", "src", "protocol.ts"),
+    "export const protocol = 16;\n",
+  );
+  writeFileSync(
+    join(root, "packages", "cli", "package.json"),
+    '{"version":"0.0.0"}\n',
+  );
+  await must(["git", "-C", root, "add", "."]);
+  await must(
+    [
+      "git",
+      "-C",
+      root,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "-m",
+      "base",
+    ],
+    { env: { GIT_CONFIG_GLOBAL: "/dev/null" } },
+  );
+
+  const sha = (await must(["git", "-C", root, "rev-parse", "HEAD"])).trim();
+  const landedState = { ...live, commit: sha };
+
+  writeFileSync(landed, encodeState(landedState));
+
+  // The build "finishes" with another swap of this commit already live, and from then on a run is mid-step
+  writeFileSync(
+    join(stubs, "mise"),
+    `#!/bin/sh\nmkdir -p dist\nprintf '#!/bin/sh\\necho "%s"\\n' "$UPKEEP_BUILD_VERSION" > dist/upkeep\nchmod +x dist/upkeep\ncp ${landed} ${paths.state}\ntouch ${flag}\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(stubs, "upkeep"),
+    `#!/bin/sh\ncase "$1 $2" in\n"checks fresh") echo '{"_tag":"Fresh","check":{"name":"mise run check","state":"passed"}}';;\n"machines list") echo '[]';;\n"live snapshot") if [ -e ${flag} ]; then echo '[{"_tag":"Run","automation":"a","run":"r","step":"s"}]'; else echo '[]'; fi;;\nesac\n`,
+    { mode: 0o755 },
+  );
+
+  const env = {
+    PATH: process.env["PATH"],
+    UPKEEP_SERVER: process.env["UPKEEP_SERVER"],
+    UPKEEP_LIVE_MACHINE: process.env["UPKEEP_LIVE_MACHINE"],
+  };
+
+  process.env["PATH"] = `${stubs}:${env.PATH}`;
+  process.env["UPKEEP_SERVER"] = `http://127.0.0.1:${server.port}`;
+  process.env["UPKEEP_LIVE_MACHINE"] = "test-host";
+
+  const cwd = process.cwd();
+  const logged = log();
+
+  rmSync(paths.state, { force: true });
+  process.chdir(root);
+
+  try {
+    await expect(swap(options)).resolves.toBeUndefined();
+  } finally {
+    process.chdir(cwd);
+    void server.stop(true);
+
+    for (const [name, value] of Object.entries(env))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  }
+
+  expect(existsSync(flag)).toBe(true);
+  expect(readState()).toEqual(landedState);
+  expect(log()).toBe(logged);
+  expect(existsSync(paths.binary(live.folder))).toBe(false);
+
+  rmSync(paths.state);
+});
