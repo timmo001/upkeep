@@ -2,7 +2,7 @@
  * Coordinators over its real `layerSql`, S1's `:memory:` store and the real
  * Log, Work and Held: seeding, messages, declines
  * and bounces, retiring, remit clashes, briefs, fresh sessions and the
- * change stream.
+ * change stream, and which messages a worker's token may send.
  */
 import { expect, test } from "bun:test";
 import { Service } from "@upkeep/api/coordinators/Service";
@@ -17,7 +17,11 @@ import {
 } from "@upkeep/api/ids";
 import { CannotRetire } from "@upkeep/api/coordinators/Schema";
 import * as Held from "@upkeep/api/held/Service";
+import type { Caller } from "@upkeep/api/infra/Schema";
+import { Profile, type Session } from "@upkeep/api/sessions/Schema";
+import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
 import {
+  DateTime,
   Effect,
   Fiber,
   Layer,
@@ -31,6 +35,7 @@ import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { heldItems, recordSessions, testLayer } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
+import { guardSend } from "./messaging.ts";
 
 const id = (value: string) => CoordinatorId.make(value);
 
@@ -728,6 +733,7 @@ test("a brief lists the most pressing held items first, up to ten", async () => 
       const brief = yield* coordinators.brief({ coordinator: id("kestrel") });
 
       expect(brief.held).toHaveLength(10);
+      expect(brief.heldMore).toBe(4);
       expect(brief.held.slice(0, 5).map((item) => item.title)).toEqual([
         "Urgent output",
         "Failure",
@@ -1136,6 +1142,131 @@ test("accepting an ask or an FYI closes it without moving any work", async () =>
       expect((yield* work.get({ work: item.id })).coordinator).toBe(
         id("upkeep"),
       );
+    }),
+  );
+});
+
+const sessionOn = (coordinator: string, machine: string, session: string) =>
+  ({
+    id: SessionId.make(session),
+    title: session,
+    role: "builder",
+    owner: { coordinator: id(coordinator) },
+    why: "a test",
+    profile: Profile.make("github-copilot/claude-opus-5.5#high"),
+    machine: MachineId.make(machine),
+    runner: "headless",
+    directory: "/tmp",
+    state: "running",
+    startedAt: DateTime.makeUnsafe(0),
+  }) satisfies Session;
+
+test("a worker's token sends an FYI or an ask to its own coordinator, and nothing else", async () => {
+  const sessions: Array<Session> = [
+    sessionOn("kestrel", "station", "ses_here"),
+    sessionOn("machines", "laptop", "ses_there"),
+    { ...sessionOn("upkeep", "station", "ses_gone"), state: "ended" },
+  ];
+
+  const list: Pick<SessionsInterface, "list"> = {
+    list: (filter) =>
+      Effect.succeed(
+        sessions.filter(
+          (each) =>
+            (filter.coordinator === undefined ||
+              each.owner.coordinator === filter.coordinator) &&
+            (filter.machine === undefined || each.machine === filter.machine) &&
+            (filter.states === undefined || filter.states.includes(each.state)),
+        ),
+      ),
+  };
+
+  const worker = (machine: string): Caller => ({
+    token: "tok",
+    scope: "worker",
+    machine: MachineId.make(machine),
+  });
+
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const attempt = (
+        caller: Caller,
+        kind: "fyi" | "ask" | "handover",
+        from: string,
+        to: string,
+      ) =>
+        Effect.gen(function* () {
+          const input = { kind, from: id(from), to: id(to), body: "Hello" };
+
+          yield* guardSend(caller, input, list);
+          yield* coordinators.send(input);
+
+          return "sent" as const;
+        }).pipe(
+          Effect.catchTag("Unauthorized", () =>
+            Effect.succeed("refused" as const),
+          ),
+        );
+
+      const station = worker("station");
+
+      // Its own coordinator: an FYI and an ask both arrive
+      expect(yield* attempt(station, "fyi", "kestrel", "kestrel")).toBe("sent");
+      expect(yield* attempt(station, "ask", "kestrel", "kestrel")).toBe("sent");
+
+      expect(
+        (yield* coordinators.messages({ coordinator: id("kestrel") }))
+          .map((message) => message.kind)
+          .toSorted(),
+      ).toEqual(["ask", "fyi"]);
+
+      // Another coordinator, as itself or as its own coordinator
+      expect(yield* attempt(station, "fyi", "machines", "machines")).toBe(
+        "refused",
+      );
+      expect(yield* attempt(station, "fyi", "kestrel", "machines")).toBe(
+        "refused",
+      );
+      expect(yield* attempt(station, "ask", "machines", "kestrel")).toBe(
+        "refused",
+      );
+
+      // A handover, even to its own coordinator
+      expect(yield* attempt(station, "handover", "kestrel", "kestrel")).toBe(
+        "refused",
+      );
+
+      // A machine with no live session of that coordinator, and a coordinator whose session ended
+      expect(
+        yield* attempt(worker("laptop"), "fyi", "kestrel", "kestrel"),
+      ).toBe("refused");
+      expect(yield* attempt(station, "fyi", "upkeep", "upkeep")).toBe(
+        "refused",
+      );
+
+      // Only the two that were allowed were ever stored
+      expect(
+        (yield* Effect.forEach(["kestrel", "machines", "upkeep"], (each) =>
+          coordinators.messages({ coordinator: id(each) }),
+        )).flat(),
+      ).toHaveLength(2);
+
+      // The plugin's, the CLI's and the dashboard's tokens are asked nothing more
+      for (const scope of ["plugin", "cli", "dashboard"] as const)
+        expect(
+          yield* guardSend(
+            { token: "tok", scope },
+            {
+              kind: "handover",
+              from: id("upkeep"),
+              to: id("kestrel"),
+              body: "Hello",
+            },
+            list,
+          ).pipe(Effect.as("through")),
+        ).toBe("through");
     }),
   );
 });

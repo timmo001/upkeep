@@ -1,14 +1,17 @@
 /**
  * The Coordinators RPC handlers: each tag checks the caller's scope, then
  * calls the service. Reading is open to every scope; sending, replying and
- * the like to the dashboard, CLI and plugin; and changing a coordinator's
+ * the like to the dashboard, CLI and plugin (sending also to a worker, for its
+ * own coordinator only: `messaging.ts`); and changing a coordinator's
  * record to the dashboard and CLI, since agents only propose remit changes,
  * through Held.
  */
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service } from "@upkeep/api/coordinators/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Stream } from "effect";
 import { requireScope } from "../tokens/scope.ts";
+import { guardSend } from "./messaging.ts";
 
 const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
 const messaging = ["dashboard", "cli", "plugin"] as const;
@@ -87,9 +90,11 @@ export const layer = Layer.mergeAll(
     "coordinators.send",
     Effect.gen(function* () {
       const coordinators = yield* Service;
+      const sessions = yield* Sessions.Service;
 
       return (input) =>
-        requireScope(...messaging).pipe(
+        requireScope(...messaging, "worker").pipe(
+          Effect.tap((caller) => guardSend(caller, input, sessions)),
           Effect.andThen(() => coordinators.send(input)),
         );
     }),
