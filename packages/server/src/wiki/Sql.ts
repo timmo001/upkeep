@@ -19,10 +19,12 @@
  * A landing takes each entry once (`landing.ts`): a later proposal for the
  * same entry, or a whole-page one beside others for its page, waits for the
  * next landing. When a check (the vault's lint or wiki check) refuses the
- * commit or push, each row is tried alone: the one that fails alone is
+ * commit or push, each row is tried alone: the one that fails alone, with
+ * every finding naming its own page file, is
  * rejected with the finding in the Log (a notable warning) and one held
  * failure to its coordinator, and the rest land. A failure that isn't a
- * check's (the pull, the remote) fails the landing and sets nothing aside.
+ * row's (the pull, the remote, or a finding about another file or none, as a
+ * vault-wide breakage gives) fails the landing and sets nothing aside.
  */
 import {
   CoordinatorId,
@@ -84,7 +86,13 @@ import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 import { GitFailed, make as makeGit } from "./Git.ts";
-import { CheckFailed, isCheckFailure, nextLanding } from "./landing.ts";
+import {
+  CheckFailed,
+  findingOf,
+  isCheckFailure,
+  nextLanding,
+  ownFinding,
+} from "./landing.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
 import { rewrite } from "./rewrite.ts";
 
@@ -919,12 +927,15 @@ export const layerSql = Layer.effect(
       if (out.exitCode === 0) return;
 
       const command = `git ${args.join(" ")}`;
-      const message = (out.stderr.trim() || out.stdout.trim()).slice(-1000);
+      const output = out.stderr.trim() || out.stdout.trim();
 
-      if (isCheckFailure(message))
-        return yield* new CheckFailed({ command, message });
+      if (isCheckFailure(output))
+        return yield* new CheckFailed({
+          command,
+          message: output.slice(-4000),
+        });
 
-      return yield* new GitFailed({ command, message });
+      return yield* new GitFailed({ command, message: output.slice(-1000) });
     });
 
     /** Pulls, writes each change, and commits and pushes them as one commit; undone if any step fails. */
@@ -1019,7 +1030,7 @@ export const layerSql = Layer.effect(
       );
 
     /**
-     * A row the checks refuse even on its own: rejected with the finding in
+     * A row the checks refuse on its own, with every finding about its own page: rejected with the finding in
      * the Log, and one held failure to its coordinator naming it, so its
      * proposer can fix the text and propose again.
      */
@@ -1035,7 +1046,7 @@ export const layerSql = Layer.effect(
 
       const proposal = proposalOf(flipped[0]);
       const entry = `${proposal.path}${proposal.heading === undefined ? "" : ` ${proposal.heading}`}`;
-      const reason = excerpt(finding.slice(-600), 600);
+      const reason = excerpt(finding, 600);
 
       yield* note(
         `Set aside ${proposal.kind} to ${entry}: the wiki's checks refused it: ${reason}`,
@@ -1119,7 +1130,14 @@ export const layerSql = Layer.effect(
                 yield* markLanded([row]);
                 written.push({ row, commit: alone.success });
               } else if (alone.failure instanceof CheckFailed) {
-                yield* setAside(row, alone.failure.message);
+                const own = ownFinding(alone.failure.message, row.path);
+
+                if (own === undefined) {
+                  failure = findingOf(alone.failure.message);
+                  break;
+                }
+
+                yield* setAside(row, own);
               } else {
                 failure = alone.failure.message;
                 break;

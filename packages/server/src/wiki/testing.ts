@@ -148,7 +148,7 @@ export const allowPushes = Effect.gen(function* () {
   yield* fs.remove(`${remote}/hooks/pre-receive`, { force: true });
 });
 
-/** The checkout's pre-push hook refuses, like the vault's lint, every push whose pages hold `<bad>` (markdownlint's MD033). */
+/** The checkout's pre-push hook refuses, like the vault's lint, every push whose pages hold `<bad>`: with hk's noise, then markdownlint's finding for each file (`wiki/<page>.md:<line>:<column> error MD033 ...`). */
 export const lintPushes = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const { checkout } = yield* Repos;
@@ -159,7 +159,9 @@ export const lintPushes = Effect.gen(function* () {
     [
       "#!/bin/sh",
       `if found=$(git grep -n '<bad>' HEAD -- '*.md'); then`,
-      `  echo "markdownlint: MD033/no-inline-html $found" >&2`,
+      `  echo "hk: pre-push markdownlint" >&2`,
+      `  echo "$found" | sed -E 's|^HEAD:([^:]+):([0-9]+):.*|wiki/\\1:\\2:7 error MD033/no-inline-html Inline HTML [Element: bad]|' >&2`,
+      `  echo "Summary: 1 issue in 1 file" >&2`,
       "  exit 1",
       "fi",
       "",

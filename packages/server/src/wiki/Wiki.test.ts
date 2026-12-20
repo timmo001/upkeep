@@ -663,6 +663,9 @@ test("a check refusing one row sets that row aside with a held failure, and the 
       expect(failures[0]?.title).toContain("repos/timmo001/upkeep Bun");
       expect(failures[0]?.summary).toContain(bad.id);
       expect(failures[0]?.summary).toContain("MD033");
+      expect(failures[0]?.summary).toContain("wiki/repos/timmo001/upkeep.md:");
+      expect(failures[0]?.summary).not.toContain("hk:");
+      expect(failures[0]?.summary).not.toContain("Summary: 1 issue");
 
       const texts = yield* wikiTexts;
 
@@ -674,6 +677,41 @@ test("a check refusing one row sets that row aside with a held failure, and the 
         ),
       ).toBe(true);
       expect((yield* wiki.land({})).proposals).toEqual([]);
+    }),
+  );
+});
+
+test("a check refusing every row over another file sets nothing aside: the landing fails and the rows stay queued", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const head = yield* checkoutHead;
+
+      yield* pushElsewhere("notes/broken.md", "# Broken\n\nUse <bad> here.\n");
+      yield* lintPushes;
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const ids = [
+        (yield* make("repos/timmo001/kestrel", "Notes", "- fine")).id,
+        (yield* make("sources/bun", "Extra", "- also fine")).id,
+      ];
+
+      const failed = yield* Effect.flip(wiki.land({}));
+
+      expect(failed).toBeInstanceOf(LandingFailed);
+      expect(failed.message).toContain("wiki/notes/broken.md:");
+      expect(failed.message).not.toContain("hk:");
+      expect((yield* wiki.proposals()).map((p) => [p.id, p.state])).toEqual(
+        ids.map((id) => [id, "queued"]),
+      );
+      expect(
+        yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
+      ).toEqual([]);
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("");
     }),
   );
 });

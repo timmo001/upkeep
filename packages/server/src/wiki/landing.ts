@@ -90,3 +90,41 @@ export const isCheckFailure = (output: string) =>
   !/^(?:fatal:|error: (?:could not|unable to|cannot)|To |[ \t]*! \[)/m.test(
     output,
   );
+
+/** A markdownlint finding: `<file>.md:<line>[:<column>] <rule> <what>`, as markdownlint-cli2 prints it. */
+const lintLine = /^(\S+\.md):\d+(?::\d+)?\s.*\bMD\d{3}\b/;
+
+/** The markdownlint findings in a check's output, one per line, without the hook's own boilerplate. */
+const findingsOf = (output: string) =>
+  output
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => lintLine.test(line));
+
+/** What to say about a check's refusal: its markdownlint findings, or the end of its output when it has none. */
+export const findingOf = (output: string) => {
+  const findings = findingsOf(output);
+
+  return findings.length > 0
+    ? findings.join("; ")
+    : output.replaceAll(/\s+/g, " ").trim().slice(-300);
+};
+
+/**
+ * The finding that is about this page's own file, or undefined when the
+ * refusal isn't the row's to answer for: no file named at all, or any finding
+ * naming another file, which a vault-wide breakage would do to every row.
+ */
+export const ownFinding = (output: string, path: string) => {
+  const findings = findingsOf(output);
+
+  const own = (line: string) => {
+    const file = lintLine.exec(line)?.[1] ?? "";
+
+    return file === `${path}.md` || file.endsWith(`/${path}.md`);
+  };
+
+  return findings.length > 0 && findings.every(own)
+    ? findings.join("; ")
+    : undefined;
+};

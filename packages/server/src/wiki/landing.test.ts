@@ -4,12 +4,18 @@
  * a time in order gives, with no entry twice and no whole-page row beside
  * another row for its page inside a batch; and a failed commit or push is
  * told as a check's (a row can fix it) or as git's or the remote's (none can)
- * by what it prints.
+ * by what it prints; and a refusal is a row's to answer for only when every
+ * markdownlint finding in it names that row's own page.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect } from "bun:test";
-import { isCheckFailure, nextLanding } from "./landing.ts";
+import {
+  findingOf,
+  isCheckFailure,
+  nextLanding,
+  ownFinding,
+} from "./landing.ts";
 import { named, rewrite } from "./rewrite.ts";
 
 interface Row {
@@ -150,4 +156,44 @@ propTest(
       expect(isCheckFailure(lines.join("\n"))).toBe(git.length === 0);
     },
   ).cover("a check", 20),
+);
+
+const own = [
+  "wiki/repos/a.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
+  "repos/a.md:9 error MD001/heading-increment Heading levels should only increment",
+];
+
+const other = [
+  "wiki/repos/ab.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
+  "wiki/xrepos/a.md:3:1 error MD033/no-inline-html Inline HTML [Element: x]",
+  "wiki/notes/broken.md:2:5 error MD034/no-bare-urls Bare URL used",
+];
+
+const noise = [
+  "hk: pre-push markdownlint",
+  "Summary: 1 issue in 1 file",
+  "See /x/.git/hk/output.log for full command output",
+  "error: failed to push some refs to 'git@example.com:x/y.git'",
+];
+
+propTest(
+  "a row owns a refusal only when every finding names its own page, and the finding drops the noise",
+  property(
+    gen.array(gen.constantFrom(...own), { minLength: 0, maxLength: 2 }),
+    gen.array(gen.constantFrom(...other), { minLength: 0, maxLength: 2 }),
+    gen.array(gen.constantFrom(...noise), { minLength: 0, maxLength: 3 }),
+    (mine, theirs, quiet, cx) => {
+      const lines = [...quiet, ...mine, ...theirs].toSorted();
+      const found = ownFinding(lines.join("\n"), "repos/a");
+      const owned = mine.length > 0 && theirs.length === 0;
+
+      cx.collect(owned ? "own" : "not own");
+
+      expect(found !== undefined).toBe(owned);
+
+      if (mine.length + theirs.length > 0)
+        for (const line of quiet)
+          expect(findingOf(lines.join("\n"))).not.toContain(line);
+    },
+  ).cover("own", 10),
 );
