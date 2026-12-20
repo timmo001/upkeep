@@ -95,6 +95,8 @@ worktree counts) or the title's prefix, the row has the repository's name above
 the topic, as `dot repo list` names it, unless that is the coordinator's own
 name. The server asks `dot` for the list at most every 15 minutes, so a rename
 shows within that with no restart, and without `dot` the rows are plain titles.
+The agent's facts popover names the repository too, between what it is doing and
+its role.
 
 ### Needs you
 

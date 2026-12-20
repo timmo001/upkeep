@@ -56,6 +56,7 @@ import {
   serverContext,
 } from "../shell/contexts.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { repositoryOf } from "./names.ts";
 import { coordinatorKey, navOf, parseKey, sessionKey } from "./nav.ts";
 import { peekFacts } from "./peek.ts";
 import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
@@ -568,6 +569,15 @@ export class Sessions extends LitElement {
     selected.selectSession(row.id);
   };
 
+  /** The repository the pressed agent belongs to, found as its row's badge is. */
+  private peekRepository(row: Row) {
+    return repositoryOf(this.repositories, {
+      title: row.title,
+      directory: row.directory,
+      slugs: this.tree.work.find((item) => item.id === row.work)?.repos ?? [],
+    });
+  }
+
   /** The session's own record for the popover, dropped if another agent was pressed since. */
   private describe(id: SessionId) {
     const remote = this.remote;
@@ -657,7 +667,7 @@ export class Sessions extends LitElement {
       >
         <div class="peek">
           <gw-facts
-            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now())}
+            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row))}
           ></gw-facts>
         </div>
         <gw-button
