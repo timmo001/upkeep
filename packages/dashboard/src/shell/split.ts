@@ -47,7 +47,6 @@ export class Split extends LitElement {
 
     :host([page]) {
       grid-template-columns: minmax(0, 1fr);
-      view-transition-class: gw-page;
     }
 
     .pane {
@@ -70,11 +69,6 @@ export class Split extends LitElement {
     :host([page="list"]) .detail,
     :host([page="detail"]) .list {
       display: none;
-    }
-
-    :host([page]) .pane {
-      view-transition-name: upkeep-split-page;
-      view-transition-class: gw-page;
     }
 
     .detail {
