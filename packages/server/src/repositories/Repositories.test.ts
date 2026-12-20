@@ -1,7 +1,8 @@
 /**
  * The repositories `dot` lists, asked for at most once every 15 minutes: a
  * rename in dotfiles shows after that without a restart, and a machine with
- * no `dot`, or one that fails, has none. Every name here is invented.
+ * no `dot`, or one that fails, has none until a minute later. Every name
+ * here is invented.
  */
 import { expect, test } from "bun:test";
 import { Duration, Effect, Layer, Ref } from "effect";
@@ -76,5 +77,50 @@ test("no dot, a failing dot or output that isn't a list is no repositories", asy
 
   const junk = await run({ stdout: "not json", code: 0 }, (list) => list);
 
-  expect([none, failed, junk]).toEqual([[], [], []]);
+  const huge = await run(
+    { stdout: `[${" ".repeat(2 * 1024 * 1024)}]`, code: 0 },
+    (list) => list,
+  );
+
+  expect([none, failed, junk, huge]).toEqual([[], [], [], []]);
+});
+
+test("a failed run is asked again after a minute, not a quarter hour, and the last good list stands meanwhile", async () => {
+  const seen = await run(
+    { stdout: undefined, code: 0 },
+    (list, output, asked) =>
+      Effect.gen(function* () {
+        const failed = yield* list;
+
+        yield* Ref.set(output, { stdout: listing("Back"), code: 0 });
+        yield* TestClock.adjust(Duration.seconds(30));
+
+        const waiting = yield* list;
+
+        yield* TestClock.adjust(Duration.seconds(40));
+
+        const recovered = yield* list;
+
+        yield* Ref.set(output, { stdout: undefined, code: 0 });
+        yield* TestClock.adjust(Duration.minutes(16));
+
+        const kept = yield* list;
+
+        return {
+          failed: failed.map((each) => each.name),
+          waiting: waiting.map((each) => each.name),
+          recovered: recovered.map((each) => each.name),
+          kept: kept.map((each) => each.name),
+          asked: yield* Ref.get(asked),
+        };
+      }),
+  );
+
+  expect(seen).toEqual({
+    failed: [],
+    waiting: [],
+    recovered: ["Back"],
+    kept: ["Back"],
+    asked: 3,
+  });
 });
