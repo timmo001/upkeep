@@ -74,6 +74,13 @@ export class Running extends Event {
   }
 }
 
+/** The chat header asks the left column to select every session titled like this one: it enters selection with them ticked. */
+export class SelectLike extends Event {
+  constructor(readonly session: SessionId) {
+    super("upkeep-select-like", { bubbles: true, composed: true });
+  }
+}
+
 /**
  * What an area can be opened at, for the jumps between areas: Work to Now,
  * Automations to the Log, the chat and GitHub to an item in Decisions, the

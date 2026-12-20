@@ -20,18 +20,31 @@
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import {
   defaultSheetBelow,
   defaultSheetBelowHeight,
+  shortcutKey,
 } from "@timmo001/groundwork-ui";
+import type { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { ContextConsumer } from "@lit/context";
-import type { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
+import type {
+  Coordinator,
+  CoordinatorChange,
+} from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { CoordinatorId, type MessageId, type SessionId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  type MessageId,
+  type SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
@@ -49,6 +62,7 @@ import {
   remoteContext,
   Running,
   selectedContext,
+  SelectLike,
   serverContext,
 } from "../shell/contexts.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
@@ -57,6 +71,7 @@ import {
   askingBy,
   coordinatorKey,
   navOf,
+  ownOf,
   parseKey,
   sessionKey,
 } from "./nav.ts";
@@ -66,19 +81,54 @@ import { capitalised } from "./title.ts";
 import {
   applyLive,
   applySession,
+  branchOf,
   buildTree,
   emptyTree,
   openWork,
   type Row,
   type Tree,
+  without,
   withCoordinators,
   withWork,
 } from "./tree.ts";
 import { type Connection, noteFor, reconnecting } from "./watch.ts";
+import * as Actions from "./actions.ts";
+import "./confirm.ts";
+import type { ArchiveDialog } from "./confirm.ts";
+import {
+  machinesOf,
+  menuItems,
+  olderThan,
+  openItem,
+  type Preset,
+  presetIds,
+  presetOf,
+  type RowAction,
+  resumeCommand,
+  rowActionOf,
+} from "./menu.ts";
+import {
+  phArchive,
+  phArrowsInLineVertical,
+  phArrowsOutLineVertical,
+  phCheck,
+  phChecks,
+  phClock,
+  phDotsThreeVertical,
+  phX,
+} from "../icons.ts";
 
 /** Where the popover is not a bottom sheet: Groundwork's sheet rule, turned round. */
-const beside = unsafeCSS(
-  `(width >= ${defaultSheetBelow}px) and (height >= ${defaultSheetBelowHeight}px)`,
+const besideQuery = `(width >= ${defaultSheetBelow}px) and (height >= ${defaultSheetBelowHeight}px)`;
+
+const beside = unsafeCSS(besideQuery);
+
+/** A touch screen or a phone, where a row's ⋮ never hides. */
+const touch = unsafeCSS(`(any-pointer: coarse), (not (${besideQuery}))`);
+
+/** The ⋮ drawn at the end of each row, as a mask of Groundwork's own icon path. */
+const moreMask = unsafeCSS(
+  `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='${phDotsThreeVertical}'/></svg>`)}")`,
 );
 
 type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
@@ -87,6 +137,16 @@ type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
 interface Peek {
   readonly row: Row;
   readonly session: Session | undefined;
+}
+
+/**
+ * What a menu is for: a session's row, or a coordinator's, whose session is
+ * its own (undefined while it has none live).
+ */
+interface Subject {
+  readonly coordinator: Coordinator;
+  readonly row: Row | undefined;
+  readonly own: boolean;
 }
 
 const liveStates: ReadonlyArray<SessionState> = [
@@ -123,6 +183,8 @@ export class Sessions extends LitElement {
     held: { state: true },
     repositories: { state: true },
     peek: { state: true },
+    selection: { state: true },
+    hiding: { state: true },
   };
 
   static override readonly styles = css`
@@ -142,12 +204,44 @@ export class Sessions extends LitElement {
        it drops under it rather than cutting the name */
     gw-nav-list {
       --gw-nav-list-chip-scale: 0.7;
+      /* The room each row keeps at its end for its ⋮, a touch target on a touch screen */
+      --more-width: max(1.75rem, var(--gw-target-min, 0px));
     }
 
     gw-nav-list::part(link) {
       flex-wrap: wrap;
       row-gap: 0;
       padding-block: var(--gw-space-1, 0.25rem);
+      padding-inline-end: var(--more-width);
+    }
+
+    /* Each row's ⋮ is its link's end, so a press there is the row's menu:
+       shown over the row, on hover and focus, and always on a touch screen */
+    gw-nav-list::part(link)::after {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      inset-inline-end: 0;
+      width: var(--more-width);
+      background: var(--gw-color-text-secondary, currentColor);
+      mask: ${moreMask} center / 1.25rem no-repeat;
+      opacity: 0;
+      transition: opacity var(--gw-motion-fast) var(--gw-motion-easing);
+    }
+
+    gw-nav-list::part(link):hover::after,
+    gw-nav-list::part(link):focus-visible::after {
+      opacity: 1;
+    }
+
+    @media ${touch} {
+      gw-nav-list {
+        --more-width: max(2.75rem, var(--gw-target-min, 0px));
+      }
+
+      gw-nav-list::part(link)::after {
+        opacity: 1;
+      }
     }
 
     gw-nav-list::part(label) {
@@ -163,6 +257,41 @@ export class Sessions extends LitElement {
     .note {
       display: block;
       margin: 0 0 var(--gw-space-2, 0.5rem);
+    }
+
+    .title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--gw-space-2, 0.5rem);
+      padding-inline-start: var(--gw-space-2, 0.5rem);
+      margin-block-end: var(--gw-space-1, 0.25rem);
+    }
+
+    .title h2 {
+      margin: 0;
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      font-weight: var(--gw-font-weight-strong, 600);
+      color: var(--gw-color-text-secondary);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .select {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-1, 0.25rem);
+      align-items: center;
+      padding: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
+      margin-block-end: var(--gw-space-1, 0.25rem);
+      border-radius: var(--gw-radius-control);
+      background: var(--gw-color-fill-accent-quiet);
+    }
+
+    .select .count {
+      flex: 1 0 100%;
+      font-weight: var(--gw-font-weight-strong, 600);
+      color: var(--gw-color-text-strong);
     }
 
     /* The popover keeps one readable width, its heading and the longest line
@@ -194,9 +323,21 @@ export class Sessions extends LitElement {
   declare private held: OpenHeld;
   declare private repositories: ReadonlyArray<Repository>;
   declare private peek: Peek | undefined;
+  /** The sessions ticked while selecting; undefined when not selecting. */
+  declare private selection: ReadonlySet<SessionId> | undefined;
+  /** Sessions being archived, drawn as gone at once and shown again if the server couldn't. */
+  declare private hiding: ReadonlySet<SessionId>;
 
   private readonly panel = createRef<GwPopover>();
   private readonly list = createRef<HTMLElement>();
+  private readonly menu = createRef<GwContextMenu>();
+  private readonly confirm = createRef<ArchiveDialog>();
+  /** The row key the last pointer, key or press was on, for the menu that opens for it. */
+  private aimed: string | undefined;
+  /** What the open menu is for. */
+  private menuFor: Subject | undefined;
+  /** Whether the focus goes back to the row when its menu closes; an action that opens a dialog takes it. */
+  private refocus = true;
   private loaded = false;
   /** The running count the page was last told, so it hears of a change only. */
   private told = -1;
@@ -226,6 +367,8 @@ export class Sessions extends LitElement {
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     this.peek = undefined;
+    this.selection = undefined;
+    this.hiding = new Set();
     new Clock(this);
 
     new ContextConsumer(this, {
@@ -246,7 +389,13 @@ export class Sessions extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     this.refreshing = setInterval(() => void this.refresh(), refreshEvery);
+    document.addEventListener("upkeep-select-like", this.onSelectLike);
   }
+
+  /** The chat header's "Select all like this", which the shell passes on once this column shows. */
+  private readonly onSelectLike = (event: Event) => {
+    if (event instanceof SelectLike) this.selectLike(event.session);
+  };
 
   /** The shell moves the column between its dock and its drawer; the feed and the timer go on. */
   connectedMoveCallback() {}
@@ -255,6 +404,7 @@ export class Sessions extends LitElement {
     super.disconnectedCallback();
     clearInterval(this.refreshing);
     this.refreshing = undefined;
+    document.removeEventListener("upkeep-select-like", this.onSelectLike);
     this.stop();
   }
 
@@ -539,6 +689,9 @@ export class Sessions extends LitElement {
 
     if (selected === undefined || picked === undefined) return;
 
+    // The Idle row folds open from its own press
+    if ("fold" in picked) return;
+
     if ("coordinator" in picked) {
       selected.select(picked.coordinator);
 
@@ -548,6 +701,13 @@ export class Sessions extends LitElement {
     const row = this.tree.rows.get(picked.session);
 
     if (row === undefined) return;
+
+    // While selecting a press ticks the agent, and shows no facts
+    if (this.selection !== undefined) {
+      this.tick(row.id);
+
+      return;
+    }
 
     // An agent shows its facts first, beside its row; Open transcript is what opens its chat
     const anchor = this.list.value?.shadowRoot?.querySelector(
@@ -560,17 +720,411 @@ export class Sessions extends LitElement {
   };
 
   private readonly openTranscript = () => {
+    if (this.peek !== undefined) this.openRow(this.peek.row);
+  };
+
+  /** Opens a session's chat: its coordinator's first when another's is open, then the session. */
+  private openRow(row: Row) {
     const selected = this.selectedConsumer.value;
-    const row = this.peek?.row;
+    const branch = branchOf(this.tree, row.id);
 
-    if (selected === undefined || row === undefined) return;
+    if (selected === undefined || branch === undefined) return;
 
-    // Another coordinator's agent opens that coordinator first, then the agent
-    if (row.coordinator !== selected.coordinator)
-      selected.select(row.coordinator);
+    if (branch.coordinator.id !== selected.coordinator)
+      selected.select(branch.coordinator.id);
 
     selected.selectSession(row.id);
+  }
+
+  /** The row link under an event, found by the nav list's documented `link` part. */
+  private linkOf(event: Event) {
+    return event
+      .composedPath()
+      .find(
+        (node): node is HTMLElement =>
+          node instanceof HTMLElement && node.part.contains("link"),
+      );
+  }
+
+  /** Notes which row a pointer, key or press is on, for the menu that may open for it. */
+  private readonly aim = (event: Event) => {
+    this.aimed = this.linkOf(event)?.dataset["key"];
   };
+
+  /**
+   * A press on a row's ⋮, the end of its link, opens its menu instead of
+   * picking it; a press on the Idle row folds it, as its chevron does.
+   */
+  private readonly onPress = (event: MouseEvent) => {
+    const link = this.linkOf(event);
+    const key = link?.dataset["key"];
+
+    if (link === undefined || key === undefined || event.detail === 0) return;
+
+    const picked = parseKey(key);
+
+    if (picked !== undefined && "fold" in picked) {
+      event.stopPropagation();
+      const toggle = link.parentElement?.querySelector("[part~=toggle]");
+
+      if (toggle instanceof HTMLElement) toggle.click();
+
+      return;
+    }
+
+    const more = Number.parseFloat(getComputedStyle(link, "::after").width);
+
+    if (
+      Number.isFinite(more) &&
+      event.clientX >= link.getBoundingClientRect().right - more
+    ) {
+      event.stopPropagation();
+      event.preventDefault();
+      this.aimed = key;
+      void this.menu.value?.show(undefined, link);
+    }
+  };
+
+  /** What the pressed row is, a session or a coordinator, with the coordinator it is under. */
+  private subjectOf(key: string): Subject | undefined {
+    const parsed = parseKey(key);
+
+    if (parsed === undefined || "fold" in parsed) return undefined;
+
+    if ("coordinator" in parsed) {
+      const branch = this.tree.branches.find(
+        (each) => each.coordinator.id === parsed.coordinator,
+      );
+
+      return branch === undefined
+        ? undefined
+        : {
+            coordinator: branch.coordinator,
+            row: ownOf(branch)?.row,
+            own: true,
+          };
+    }
+
+    const row = this.tree.rows.get(parsed.session);
+    const branch = row === undefined ? undefined : branchOf(this.tree, row.id);
+
+    return row === undefined || branch === undefined
+      ? undefined
+      : { coordinator: branch.coordinator, row, own: false };
+  }
+
+  /** Sets the menu's items for the row it opens on, or leaves the browser's own menu off a row. */
+  private readonly onMenuOpen = (event: Event) => {
+    const subject =
+      this.aimed === undefined ? undefined : this.subjectOf(this.aimed);
+
+    this.aimed = undefined;
+
+    const menu = this.menu.value;
+
+    if (subject === undefined || menu === undefined) {
+      event.preventDefault();
+
+      return;
+    }
+
+    this.menuFor = subject;
+    menu.items =
+      subject.row === undefined
+        ? [openItem]
+        : menuItems(subject.row.id, {
+            title: subject.row.title,
+            state: subject.row.state,
+            coordinator: subject.own,
+          });
+  };
+
+  private readonly onMenuSelect = (event: CustomEvent<{ value: string }>) => {
+    const action = rowActionOf(event.detail.value);
+    const subject = this.menuFor;
+
+    if (action === undefined || subject === undefined) return;
+
+    this.act(action, subject);
+  };
+
+  /** The menu closed: the focus goes back to the row it was for, unless an action took it elsewhere. */
+  private readonly onMenuClose = () => {
+    const row = this.menuFor?.row;
+    const refocus = this.refocus;
+
+    this.refocus = true;
+
+    if (!refocus || row === undefined) return;
+
+    const key = this.menuFor?.own
+      ? coordinatorKey(this.menuFor.coordinator.id)
+      : sessionKey(row.id);
+
+    const link = this.list.value?.shadowRoot?.querySelector(
+      `.link[data-key="${key}"]`,
+    );
+
+    if (link instanceof HTMLElement) link.focus({ preventScroll: true });
+  };
+
+  private act(action: RowAction, subject: Subject) {
+    const { coordinator, row, own } = subject;
+    const { remote } = this;
+    const selected = this.selectedConsumer.value;
+
+    if (action === "open") {
+      if (own || row === undefined) selected?.select(coordinator.id);
+      else this.openRow(row);
+
+      return;
+    }
+
+    if (row === undefined || remote === undefined) return;
+
+    const name = own ? coordinator.name : capitalised(row.title);
+
+    switch (action) {
+      case "stop":
+        void Actions.stop(remote, row.id, name);
+
+        return;
+      case "copy-id":
+        void Actions.copy(row.id, "the session ID");
+
+        return;
+      case "copy-resume":
+        void Actions.copy(resumeCommand(row.id), "the resume command");
+
+        return;
+      case "select-like":
+        this.selectLike(row.id);
+
+        return;
+      case "archive":
+        if (!own) {
+          void this.archive([row.id]);
+
+          return;
+        }
+
+        this.refocus = false;
+        void this.confirm.value
+          ?.ask({
+            heading: `Archive ${coordinator.name}'s session?`,
+            note: "Its next message starts a new session. Its agents stay.",
+            titles: [name],
+            label: "Archive",
+          })
+          .then((yes) => (yes ? this.archive([row.id]) : undefined));
+    }
+  }
+
+  private openWorkIds(): ReadonlySet<WorkId> {
+    return new Set(this.tree.work.map((item) => item.id));
+  }
+
+  /** Enters selection with every session titled like this one ticked, and this one whatever it's doing. */
+  selectLike(id: SessionId) {
+    const row = this.tree.rows.get(id);
+
+    if (row === undefined) return;
+
+    this.selection = new Set([
+      row.id,
+      ...presetIds(
+        { kind: "title", title: row.title },
+        this.tree.rows.values(),
+        this.openWorkIds(),
+        Date.now(),
+      ),
+    ]);
+  }
+
+  /**
+   * Archives sessions: they leave the list at once, and come back with a toast
+   * saying why if the server couldn't end one. The chat moves to its
+   * coordinator when the open session is one of them.
+   */
+  private async archive(ids: ReadonlyArray<SessionId>) {
+    const { remote } = this;
+    const selected = this.selectedConsumer.value;
+
+    if (remote === undefined || ids.length === 0) return;
+
+    const sessions = ids.map((id) => ({
+      id,
+      title: capitalised(this.tree.rows.get(id)?.title ?? ""),
+    }));
+
+    this.hiding = new Set([...this.hiding, ...ids]);
+
+    if (selected?.session !== undefined && ids.includes(selected.session))
+      selected.select(selected.coordinator);
+
+    const failed = new Set(await Actions.archiveSessions(remote, sessions));
+
+    if (failed.size > 0)
+      this.hiding = new Set([...this.hiding].filter((id) => !failed.has(id)));
+  }
+
+  private tick(id: SessionId) {
+    const next = new Set(this.selection);
+
+    if (!next.delete(id)) next.add(id);
+
+    this.selection = next;
+  }
+
+  /** The sessions ticked that are still on the list. */
+  private ticked(): ReadonlyArray<Row> {
+    return [...(this.selection ?? [])].flatMap((id) => {
+      const row = this.tree.rows.get(id);
+
+      return row === undefined || this.hiding.has(id) ? [] : [row];
+    });
+  }
+
+  private readonly onMore = (event: CustomEvent<{ value: string }>) => {
+    const { value } = event.detail;
+
+    if (value === "select") {
+      this.selection = new Set();
+
+      return;
+    }
+
+    if (value === "collapse" || value === "expand") {
+      void this.foldAll(value === "expand");
+
+      return;
+    }
+
+    const preset = presetOf(value);
+
+    if (preset === "clear") this.selection = new Set();
+    else if (preset !== undefined) this.tickPreset(preset);
+  };
+
+  private tickPreset(preset: Preset) {
+    this.selection = new Set([
+      ...(this.selection ?? []),
+      ...presetIds(
+        preset,
+        this.tree.rows.values(),
+        this.openWorkIds(),
+        Date.now(),
+      ),
+    ]);
+  }
+
+  /** Archive N: asks with the titles, then archives. */
+  private readonly onArchiveSelected = async () => {
+    const rows = this.ticked();
+
+    if (rows.length === 0) return;
+
+    const yes = await this.confirm.value?.ask({
+      heading: `Archive ${rows.length} session${rows.length === 1 ? "" : "s"}?`,
+      note: "They leave the active list, each with its subagents.",
+      titles: rows.map((row) => capitalised(row.title)),
+      label: `Archive ${rows.length}`,
+    });
+
+    if (!yes) return;
+
+    this.selection = undefined;
+    await this.archive(rows.map((row) => row.id));
+  };
+
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (this.selection === undefined || shortcutKey(event) !== "Escape") return;
+
+    event.preventDefault();
+    this.selection = undefined;
+  };
+
+  /** The panel ⋮'s items: Select sessions, and once selecting, what each preset ticks. */
+  private readonly moreItems = memoised(
+    (selecting: boolean, none: boolean, machines: string): MenuItem[] =>
+      selecting
+        ? [
+            ...olderThan.map(({ days, label }) => ({
+              value: `older:${days}`,
+              label,
+              description: "By how long it has been in its state",
+              icon: phClock,
+            })),
+            {
+              value: "idle",
+              label: "Idle",
+              description: "Not running a turn",
+            },
+            {
+              value: "finished",
+              label: "Finished workers",
+              description: "Idle workers whose work is done",
+            },
+            ...machines
+              .split("\n")
+              .filter((machine) => machine !== "")
+              .map((machine, index) => ({
+                value: `machine:${machine}`,
+                label: `All on ${capitalised(machine)}`,
+                separator: index === 0,
+              })),
+            {
+              value: "clear",
+              label: "Clear selection",
+              icon: phX,
+              separator: true,
+              disabled: none,
+            },
+          ]
+        : [
+            { value: "select", label: "Select sessions", icon: phChecks },
+            {
+              value: "collapse",
+              label: "Collapse all",
+              icon: phArrowsInLineVertical,
+              separator: true,
+            },
+            {
+              value: "expand",
+              label: "Expand all",
+              icon: phArrowsOutLineVertical,
+            },
+          ],
+  );
+
+  /**
+   * Folds or opens every row that has agents under it, by pressing the nav
+   * list's documented `toggle` part, so its own record of what's open (kept
+   * under `storage-key`) stays the one source. Opening goes a level at a time,
+   * since a row's children only draw once it's open.
+   */
+  private async foldAll(open: boolean) {
+    const list = this.list.value;
+
+    const toggles = () =>
+      list?.shadowRoot?.querySelectorAll("[part~=toggle]") ?? [];
+
+    for (let pass = 0; pass < 4; pass++) {
+      const wrong = [...toggles()].filter(
+        (toggle) =>
+          toggle instanceof HTMLElement &&
+          toggle.getAttribute("aria-expanded") === String(!open),
+      );
+
+      if (wrong.length === 0) return;
+
+      // Children first when closing, so a parent's close never hides one still to press
+      for (const toggle of open ? wrong : wrong.toReversed())
+        if (toggle instanceof HTMLElement) toggle.click();
+
+      await this.updateComplete;
+    }
+  }
 
   /** The repository the pressed agent belongs to, found as its row's badge is. */
   private peekRepository(row: Row) {
@@ -612,6 +1166,8 @@ export class Sessions extends LitElement {
       asking: ReadonlyMap<SessionId, number>,
       repositories: ReadonlyArray<Repository>,
       minute: number,
+      ticked: ReadonlySet<SessionId> | undefined,
+      keep: SessionId | undefined,
     ) =>
       navOf({
         branches,
@@ -620,12 +1176,19 @@ export class Sessions extends LitElement {
         asking,
         repositories,
         now: minute * 60_000,
+        ...(ticked !== undefined && { ticked }),
+        ...(keep !== undefined && { keep }),
       }),
   );
+
+  /** The tree as drawn: without the sessions being archived. */
+  private readonly drawn = memoised(without);
 
   override render() {
     const note = noteFor(this.connection);
     const selected = this.selectedConsumer.value;
+    const tree = this.drawn(this.tree, this.hiding);
+    const ticked = this.ticked();
 
     const current =
       selected?.session === undefined
@@ -637,21 +1200,86 @@ export class Sessions extends LitElement {
           ? nothing
           : html`<gw-alert class="note" tone="neutral">${note}</gw-alert>`
       }
-      <gw-nav-list
-        label="Coordinators"
-        storage-key="upkeep.nav.coordinators"
-        current=${current}
-        .items=${this.nav(
-          this.tree.branches,
-          this.tree.work,
-          this.unread,
-          this.askingOf(this.held),
-          this.repositories,
-          Math.floor(Date.now() / 60_000),
-        )}
-        @pick=${this.onPick}
-        ${ref(this.list)}
-      ></gw-nav-list>
+      <div class="title">
+        <h2>Agents</h2>
+        <gw-menu-button
+          class="more"
+          size="small"
+          appearance="plain"
+          labels="hide"
+          icon=${phDotsThreeVertical}
+          heading="Session actions"
+          label="Session actions"
+          .items=${this.moreItems(
+            this.selection !== undefined,
+            ticked.length === 0,
+            machinesOf(this.tree.rows.values()).join("\n"),
+          )}
+          @select=${this.onMore}
+        ></gw-menu-button>
+      </div>
+      ${
+        this.selection === undefined
+          ? nothing
+          : html`<div
+              class="select"
+              role="toolbar"
+              aria-label="Select sessions"
+            >
+              <span class="count" role="status">${ticked.length} selected</span>
+              <gw-button
+                size="small"
+                variant="danger"
+                icon=${phArchive}
+                data-archive-selected
+                ?disabled=${ticked.length === 0}
+                @click=${this.onArchiveSelected}
+                >Archive ${ticked.length}</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phCheck}
+                data-done
+                @click=${() => {
+                  this.selection = undefined;
+                }}
+                >Done</gw-button
+              >
+            </div>`
+      }
+      <gw-context-menu
+        label="Session actions"
+        ${ref(this.menu)}
+        @open=${this.onMenuOpen}
+        @select=${this.onMenuSelect}
+        @close=${this.onMenuClose}
+        @keydown=${this.onKey}
+      >
+        <gw-nav-list
+          label="Coordinators"
+          storage-key="upkeep.nav.coordinators"
+          current=${current}
+          .items=${this.nav(
+            tree.branches,
+            tree.work,
+            this.unread,
+            this.askingOf(this.held),
+            this.repositories,
+            Math.floor(Date.now() / 60_000),
+            this.selection,
+            selected?.session,
+          )}
+          @pick=${this.onPick}
+          @contextmenu=${this.aim}
+          @keydown=${this.aim}
+          @pointerdown=${this.aim}
+          @click=${{ handleEvent: this.onPress, capture: true }}
+          ${ref(this.list)}
+        ></gw-nav-list>
+      </gw-context-menu>
+      <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}
         data-peek
@@ -689,3 +1317,9 @@ export class Sessions extends LitElement {
 }
 
 customElements.define("upkeep-sessions", Sessions);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-sessions": Sessions;
+  }
+}

@@ -1,0 +1,324 @@
+/**
+ * Properties of the session menu and Select mode: a menu always opens with
+ * Open and ends with a danger Archive after a separator, Stop is there only
+ * while a session is in a turn, and a coordinator's has no "Select all like
+ * this". A preset never ticks a coordinator's own session or one mid-work,
+ * and each takes only what it says. An agent folds into the Idle row only
+ * when idle past six hours and not open, asking, or holding a younger child,
+ * and every session is still on exactly one row.
+ */
+import { expect } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { Coordinator } from "@upkeep/api/coordinators/Schema";
+import { CoordinatorId, SessionId, WorkId } from "@upkeep/api/ids";
+import { Schema } from "effect";
+import {
+  archiveSummary,
+  idleFoldAfter,
+  machinesOf,
+  menuItems,
+  presetIds,
+  presetOf,
+  rowActionOf,
+  staleIdle,
+} from "./menu.ts";
+import { foldKey, navOf, parseKey, sessionsOn } from "./nav.ts";
+import type { Branch, Node, Row } from "./tree.ts";
+
+const hour = 60 * 60 * 1000;
+
+const now = 1_000 * hour;
+
+const states = [
+  "starting",
+  "running",
+  "waiting",
+  "compacting",
+  "idle",
+  "ended",
+] as const;
+
+const coordinator = Schema.decodeUnknownSync(Coordinator)({
+  id: "upkeep",
+  name: "Upkeep",
+  state: "active",
+  description: "",
+  remit: { repos: [], ownerGlobs: [], paths: [], machines: [], topics: [] },
+});
+
+const rowOf = (
+  index: number,
+  state: string,
+  age: number,
+  extra: Partial<Row> = {},
+): Row => ({
+  id: SessionId.make(`ses_${index}`),
+  title: `agent ${index % 3}`,
+  role: "worker",
+  state,
+  until: undefined,
+  coordinator: CoordinatorId.make("upkeep"),
+  work: undefined,
+  parent: undefined,
+  unowned: false,
+  directory: undefined,
+  machine: index % 2 === 0 ? "station" : "desktop",
+  since: index,
+  stateSince: now - age,
+  ...extra,
+});
+
+const state = gen.constantFrom(...states);
+
+const age = gen.int({ min: 0, max: 200 * 24 }).map((hours) => hours * hour);
+
+const agent = gen.tuple(state, age);
+
+const rowsOf = (agents: ReadonlyArray<readonly [string, number]>) =>
+  agents.map(([each, old], index) => rowOf(index, each, old));
+
+const branchOf = (rows: ReadonlyArray<Row>): Branch => ({
+  coordinator,
+  work: [],
+  sessions: rows.map((row): Node => ({ row, children: [] })),
+});
+
+propTest(
+  "a menu opens with Open and ends with a danger Archive after a separator, and Stop only shows in a turn",
+  property(state, gen.bool(), (each, own) => {
+    const items = menuItems(SessionId.make("ses_1"), {
+      title: "t",
+      state: each,
+      coordinator: own,
+    });
+
+    expect(items[0]?.value).toBe("open");
+
+    const last = items.at(-1);
+
+    expect(last?.value).toBe("archive");
+    expect(last?.danger).toBe(true);
+    expect(last?.separator).toBe(true);
+
+    expect(items.some((item) => item.value === "stop")).toBe(
+      each === "running" || each === "waiting",
+    );
+
+    expect(items.some((item) => item.value === "select-like")).toBe(!own);
+
+    for (const item of items)
+      expect(rowActionOf(item.value ?? "")).toBeDefined();
+  }),
+);
+
+propTest(
+  "no preset ticks a coordinator's own session or a session mid-work",
+  property(
+    gen.array(agent, { minLength: 0, maxLength: 12 }),
+    gen.constantFrom(
+      "older:1",
+      "older:3",
+      "older:7",
+      "idle",
+      "finished",
+      "machine:station",
+    ),
+    (agents, value) => {
+      const rows = [
+        ...rowsOf(agents),
+        rowOf(99, "idle", 30 * 24 * hour, { role: "coordinator" }),
+      ];
+
+      const preset = presetOf(value);
+
+      if (preset === undefined || preset === "clear") throw new Error(value);
+
+      const ticked = new Set(presetIds(preset, rows, new Set<WorkId>(), now));
+
+      for (const row of rows) {
+        if (!ticked.has(row.id)) continue;
+
+        expect(row.role).not.toBe("coordinator");
+        expect(["running", "waiting", "starting", "compacting"]).not.toContain(
+          row.state,
+        );
+      }
+    },
+  ),
+);
+
+propTest(
+  "Older than N days takes only what has been in its state longer, and Idle only idle sessions",
+  property(gen.array(agent, { minLength: 0, maxLength: 12 }), (agents) => {
+    const rows = rowsOf(agents);
+
+    for (const days of [1, 3, 7])
+      for (const id of presetIds(
+        { kind: "older", days },
+        rows,
+        new Set<WorkId>(),
+        now,
+      )) {
+        const row = rows.find((each) => each.id === id);
+
+        expect(now - (row?.stateSince ?? now)).toBeGreaterThan(
+          days * 24 * hour,
+        );
+      }
+
+    for (const id of presetIds({ kind: "idle" }, rows, new Set<WorkId>(), now))
+      expect(rows.find((each) => each.id === id)?.state).toBe("idle");
+  }),
+);
+
+propTest(
+  "finished workers are idle ones whose work isn't open",
+  property(gen.bool(), (isOpen) => {
+    const work = WorkId.make("work_1");
+    const row = rowOf(1, "idle", 0, { work });
+
+    const ids = presetIds(
+      { kind: "finished" },
+      [row, rowOf(2, "idle", 0)],
+      new Set(isOpen ? [work] : []),
+      now,
+    );
+
+    expect(ids).toEqual(isOpen ? [] : [row.id]);
+  }),
+);
+
+propTest(
+  "the machines offered are the sorted, distinct machines of agents, never a coordinator's",
+  property(gen.array(agent, { minLength: 0, maxLength: 12 }), (agents) => {
+    const machines = machinesOf([
+      ...rowsOf(agents),
+      rowOf(99, "idle", 0, { role: "coordinator", machine: "server" }),
+    ]);
+
+    expect(machines).toEqual([...new Set(machines)].toSorted());
+    expect(machines).not.toContain("server");
+  }),
+);
+
+propTest(
+  "an agent folds into the Idle row only when idle past six hours, and every session stays on exactly one row",
+  property(gen.array(agent, { minLength: 0, maxLength: 12 }), (agents) => {
+    const rows = rowsOf(agents);
+
+    const items = navOf({
+      branches: [branchOf(rows)],
+      unread: new Map(),
+      asking: new Map(),
+      repositories: [],
+      work: [],
+      now,
+    });
+
+    const children = items[0]?.children ?? [];
+
+    const fold = children.find(
+      (item) => item.value === foldKey(coordinator.id),
+    );
+
+    const folded = new Set(sessionsOn(fold?.children ?? []));
+
+    for (const row of rows)
+      expect(folded.has(row.id)).toBe(staleIdle(row, now));
+
+    const all = sessionsOn(items);
+
+    expect(all.toSorted()).toEqual(rows.map((row) => row.id).toSorted());
+
+    const parsed = parseKey(fold?.value ?? "");
+
+    if (fold !== undefined) {
+      expect(parsed).toEqual({ fold: coordinator.id });
+      expect(fold.label).toBe(`Idle (${folded.size})`);
+      expect(fold.open).toBeFalsy();
+    }
+  }),
+);
+
+propTest(
+  "the open session and one asking a permission never fold away, and selecting opens the Idle row",
+  property(gen.int({ min: 0, max: 5 }), (index) => {
+    const rows = [0, 1, 2, 3, 4, 5].map((each) =>
+      rowOf(each, "idle", idleFoldAfter + 5 * hour),
+    );
+
+    const kept = rows[index];
+
+    if (kept === undefined) throw new Error("no row");
+
+    const shown = (input: {
+      keep?: SessionId;
+      asking?: Map<SessionId, number>;
+      ticked?: Set<SessionId>;
+    }) =>
+      navOf({
+        branches: [branchOf(rows)],
+        unread: new Map(),
+        asking: input.asking ?? new Map(),
+        repositories: [],
+        work: [],
+        now,
+        ...(input.keep !== undefined && { keep: input.keep }),
+        ...(input.ticked !== undefined && { ticked: input.ticked }),
+      })[0]?.children ?? [];
+
+    const open = shown({ keep: kept.id });
+
+    expect(open.some((item) => item.value === `session:${kept.id}`)).toBe(true);
+
+    const asking = shown({ asking: new Map([[kept.id, 1]]) });
+
+    expect(asking.some((item) => item.value === `session:${kept.id}`)).toBe(
+      true,
+    );
+
+    const selecting = shown({ ticked: new Set() });
+
+    expect(
+      selecting.find((item) => item.value?.startsWith("idle:"))?.open,
+    ).toBe(true);
+  }),
+);
+
+propTest(
+  "a coordinator's own session never folds away",
+  property(age, (old) => {
+    expect(staleIdle(rowOf(1, "idle", old, { role: "coordinator" }), now)).toBe(
+      false,
+    );
+  }),
+);
+
+propTest(
+  "the archive toast says nothing for one session that went, a count for several, and names and why for each failure",
+  property(
+    gen.int({ min: 1, max: 8 }),
+    gen.int({ min: 0, max: 8 }),
+    (total, failures) => {
+      const failed = Array.from(
+        { length: Math.min(failures, total) },
+        (_, i) => `t${i}`,
+      );
+
+      const said = archiveSummary(total, failed, "denied");
+
+      if (failed.length === 0) {
+        expect(said?.tone ?? "success").toBe("success");
+        expect(said === undefined).toBe(total === 1);
+
+        return;
+      }
+
+      expect(said?.tone).toBe("danger");
+      expect(said?.message).toContain("denied");
+
+      for (const title of failed) expect(said?.message).toContain(title);
+    },
+  ),
+);

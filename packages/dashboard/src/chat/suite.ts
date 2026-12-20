@@ -53,7 +53,12 @@ export type ChatAction =
   | { kind: "paste"; name: string }
   | { kind: "stop"; via: "button" | "escape" }
   | { kind: "steer" }
-  | { kind: "stream"; on: boolean };
+  | { kind: "stream"; on: boolean }
+  | { kind: "skew" }
+  | { kind: "row-menu"; id: string; via: "context" | "key" | "more" }
+  | { kind: "row-stop"; id: string }
+  | { kind: "row-archive"; id: string }
+  | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -222,6 +227,32 @@ const Extra = Schema.Struct({
     /** Whether the column is one Groundwork nav list. */
     navList: Schema.Boolean,
     coordinators: Schema.Array(Section),
+    /** The last row menu a probe opened: how, for which session in what state, its items, and whether it opened. */
+    menu: Schema.NullOr(
+      Schema.Struct({
+        via: Schema.String,
+        id: Schema.String,
+        state: Schema.String,
+        items: Schema.Array(Schema.String),
+        open: Schema.Boolean,
+      }),
+    ),
+    /** Whether the page's clock was moved on seven hours, so idle agents are old enough to fold. */
+    skewed: Schema.Boolean,
+    /** The Idle rows drawn, by the coordinator they sit under, with the count they say. */
+    folds: Schema.Array(
+      Schema.Struct({ id: Schema.String, count: Schema.Number }),
+    ),
+    /** How many times Stop was pressed in a row menu. */
+    stops: Schema.Number,
+    /** The last bulk archive's dialog: its heading and the titles it listed, and how many rows were ticked when Archive was pressed. */
+    bulk: Schema.NullOr(
+      Schema.Struct({
+        heading: Schema.String,
+        titles: Schema.Array(Schema.String),
+        ticked: Schema.Number,
+      }),
+    ),
   }),
 });
 
@@ -250,6 +281,11 @@ const extraKinds: ReadonlyArray<string> = [
   "stop",
   "steer",
   "stream",
+  "skew",
+  "row-menu",
+  "row-stop",
+  "row-archive",
+  "bulk-archive",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -512,6 +548,242 @@ const doChat = async (page: Page, action: ChatAction) => {
       if (button instanceof HTMLElement) button.click();
     });
   }
+
+  if (
+    action.kind === "row-menu" ||
+    action.kind === "row-stop" ||
+    action.kind === "row-archive"
+  )
+    return page.evaluate(
+      async ([kind, id, via]) => {
+        const root = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-sessions")?.shadowRoot;
+
+        const list = root?.querySelector("gw-nav-list");
+
+        const menu = root?.querySelector("gw-context-menu");
+
+        // Tear holds timers and frames while an action runs, so wait on the elements' own updates
+        const frame = async () => {
+          for (const element of [
+            document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-sessions"),
+            menu,
+            ...(menu?.shadowRoot?.querySelectorAll("*") ?? []),
+            list,
+          ])
+            if (element != null && "updateComplete" in element)
+              await element.updateComplete;
+        };
+
+        // What the page has drawn is what the menu is read against
+        await frame();
+
+        const link = list?.shadowRoot?.querySelector(
+          `button.link[data-key="session:${id}"]`,
+        );
+
+        if (!(link instanceof HTMLElement) || menu == null) return;
+
+        const state =
+          (
+            link
+              .closest("li")
+              ?.querySelector(":scope > .row gw-chip")
+              ?.textContent?.trim() ?? ""
+          ).split(" ")[0] ?? "";
+
+        const at = link.getBoundingClientRect();
+
+        // Untrusted events, so the page's streams go on (see the harness's header on streams)
+        if (via === "key") {
+          link.focus();
+          link.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "ContextMenu",
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+            }),
+          );
+        } else if (via === "more")
+          link.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              detail: 1,
+              clientX: at.right - 4,
+              clientY: at.top + at.height / 2,
+            }),
+          );
+        else
+          link.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              clientX: at.x + at.width / 2,
+              clientY: at.y + at.height / 2,
+            }),
+          );
+
+        await frame();
+        await frame();
+
+        const items = [
+          ...(menu.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+        ];
+
+        const popover = menu.shadowRoot?.querySelector("[popover]");
+        const open = popover?.matches(":popover-open") === true;
+
+        const pressed = (value: string) =>
+          items.find((each) => each.getAttribute("value") === value);
+
+        const press =
+          new Map([
+            ["row-stop", "stop"],
+            ["row-archive", "archive"],
+          ]).get(kind) ?? "";
+
+        if (press !== "") {
+          const item = pressed(press);
+
+          if (item instanceof HTMLElement) item.click();
+
+          if (press === "stop" && item instanceof HTMLElement)
+            document.documentElement.dataset["tearStops"] = String(
+              Number(document.documentElement.dataset["tearStops"] ?? "0") + 1,
+            );
+
+          await frame();
+          menu.close();
+          await frame();
+
+          return;
+        }
+
+        menu.close();
+        await frame();
+
+        document.documentElement.dataset["tearMenu"] = JSON.stringify({
+          via,
+          id,
+          state,
+          items: items.map((each) => each.getAttribute("value") ?? ""),
+          open,
+        });
+      },
+      [
+        action.kind,
+        action.kind === "row-menu" ||
+        action.kind === "row-stop" ||
+        action.kind === "row-archive"
+          ? action.id
+          : "",
+        action.kind === "row-menu" ? action.via : "",
+      ] as const,
+    );
+
+  if (action.kind === "skew")
+    return page.evaluate(() => {
+      if (document.documentElement.dataset["tearSkew"] === "1") return;
+
+      const real = Date.now.bind(Date);
+
+      Date.now = () => real() + 7 * 60 * 60 * 1000;
+      document.documentElement.dataset["tearSkew"] = "1";
+      document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-sessions")
+        ?.requestUpdate();
+    });
+
+  if (action.kind === "bulk-archive")
+    return page.evaluate(async (ids) => {
+      const root = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-sessions")?.shadowRoot;
+
+      const frame = async () => {
+        for (const element of [
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-sessions"),
+          root?.querySelector("gw-menu-button"),
+          root?.querySelector("gw-nav-list"),
+          root?.querySelector("upkeep-archive-dialog"),
+        ])
+          if (element != null && "updateComplete" in element)
+            await element.updateComplete;
+      };
+
+      const more = root?.querySelector(
+        'gw-menu-button[label="Session actions"]',
+      );
+
+      const trigger = more?.shadowRoot?.querySelector("button");
+
+      if (!(trigger instanceof HTMLElement)) return;
+
+      // Select sessions from the column's ⋮, then tick each row by pressing it
+      trigger.click();
+      await frame();
+
+      const select = [
+        ...(more?.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+      ].find((each) => each.getAttribute("value") === "select");
+
+      if (select instanceof HTMLElement) select.click();
+
+      await frame();
+      await frame();
+
+      const list = root?.querySelector("gw-nav-list");
+
+      for (const id of ids) {
+        const link = list?.shadowRoot?.querySelector(
+          `button.link[data-key="session:${id}"]`,
+        );
+
+        if (link instanceof HTMLElement) link.click();
+
+        await frame();
+      }
+
+      const archive = root?.querySelector("[data-archive-selected]");
+
+      const ticked = Number(
+        (root?.querySelector(".select .count")?.textContent ?? "")
+          .trim()
+          .split(" ")[0],
+      );
+
+      if (archive instanceof HTMLElement) archive.click();
+
+      await frame();
+      await frame();
+
+      const dialog = root?.querySelector("upkeep-archive-dialog")?.shadowRoot;
+
+      document.documentElement.dataset["tearBulk"] = JSON.stringify({
+        heading:
+          dialog?.querySelector("gw-dialog")?.getAttribute("heading") ?? "",
+        titles: [...(dialog?.querySelectorAll("li") ?? [])].map(
+          (each) => each.textContent?.trim() ?? "",
+        ),
+        ticked: Number.isFinite(ticked) ? ticked : -1,
+      });
+
+      const confirm = dialog?.querySelector("[data-archive]");
+
+      if (confirm instanceof HTMLElement) confirm.click();
+
+      await frame();
+    }, action.ids);
 
   if (action.kind === "steer")
     return page.evaluate(async () => {
@@ -994,6 +1266,23 @@ const extra = (page: Page) =>
         connection: column?.getAttribute("data-connection") ?? "",
         navList: navList != null,
         coordinators: sections,
+        menu: JSON.parse(
+          document.documentElement.dataset["tearMenu"] ?? "null",
+        ),
+        skewed: document.documentElement.dataset["tearSkew"] === "1",
+        folds: [
+          ...(navRoot?.querySelectorAll('button.link[data-key^="idle:"]') ??
+            []),
+        ].map((fold) => ({
+          id: (fold.getAttribute("data-key") ?? "").slice("idle:".length),
+          count: Number(
+            /\((\d+)\)/.exec(text(fold.querySelector(".label")))?.[1] ?? "0",
+          ),
+        })),
+        stops: Number(document.documentElement.dataset["tearStops"] ?? "0"),
+        bulk: JSON.parse(
+          document.documentElement.dataset["tearBulk"] ?? "null",
+        ),
       },
     };
   });

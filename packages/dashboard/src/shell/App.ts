@@ -52,6 +52,7 @@ import {
   Running,
   type Selected,
   selectedContext,
+  SelectLike,
   serverContext,
   serverUrl,
   transportOf,
@@ -421,6 +422,17 @@ export class App extends LitElement {
 
     this.addEventListener("upkeep-running", (event) => {
       if (event instanceof Running) running.setValue(event.count);
+    });
+    this.addEventListener("upkeep-select-like", (event) => {
+      if (!(event instanceof SelectLike)) return;
+
+      // The column that holds the selection comes into view, then hears of it from the document
+      event.stopPropagation();
+      this.go("sessions");
+      void customElements
+        .whenDefined("upkeep-sessions")
+        .then(() => this.updateComplete)
+        .then(() => document.dispatchEvent(new SelectLike(event.session)));
     });
     this.provideOpen();
     this.provideSelected();

@@ -112,6 +112,12 @@ const seed = Effect.gen(function* () {
     sessions.end({ session: session("ses_old") }),
   );
 
+  // Some agents idle, which the page folds away once they've been so for long enough
+  for (const id of ["ses_ke_res", "ses_ma_build", "ses_up_inv", "ses_up_quick"])
+    yield* Effect.flatMap(SessionsService.Service, (sessions) =>
+      sessions.observe({ session: session(id), state: "idle" }),
+    );
+
   yield* Effect.flatMap(Coordinators.Service, (coordinators) =>
     coordinators.retire({
       coordinator: coordinator("machines"),
@@ -225,6 +231,11 @@ export default areaTest<Server>({
       )
       .map((each) => ({ id: each.id, version: version(each.until) }));
 
+    // The rows the page draws, which are the ones a person can act on
+    const drawnRows = snap.column.coordinators.flatMap((section) =>
+      section.sessions.map((row) => row.id),
+    );
+
     return [
       choice<Action<ChatAction, Server>>({
         page: { kind: "resize", to: "wide" },
@@ -239,6 +250,31 @@ export default areaTest<Server>({
         choice<Action<ChatAction, Server>>({ page: { kind: "open", sheet } }),
       ),
       choice<Action<ChatAction, Server>>({ page: { kind: "close" } }),
+      ...(snap.column.skewed
+        ? []
+        : [
+            choice<Action<ChatAction, Server>>({ page: { kind: "skew" } }),
+            ...drawnRows.flatMap((id) => [
+              ...(["context", "key", "more"] as const).map((via) =>
+                choice<Action<ChatAction, Server>>({
+                  page: { kind: "row-menu", id, via },
+                }),
+              ),
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "row-stop", id },
+              }),
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "row-archive", id },
+              }),
+            ]),
+            ...(drawnRows.length >= 2
+              ? [
+                  choice<Action<ChatAction, Server>>({
+                    page: { kind: "bulk-archive", ids: drawnRows.slice(0, 2) },
+                  }),
+                ]
+              : []),
+          ]),
       // Tear-browser stops a stream reaching the page after a press (see the
       // harness), so the server changes things only before one
       ...(snap.inputs === 0
@@ -356,10 +392,102 @@ export default areaTest<Server>({
       section.sessions.map((row) => row.id),
     );
 
+    // Agents idle for long enough sit in their group's Idle row: an agent and
+    // everything under it that's idle, as the page works it out. The open
+    // session never folds, so a suite with one open doesn't check it
+    const nestedIn = (child: (typeof live)[number]) => {
+      const parent = live.find((one) => one.id === child.parent);
+
+      return parent !== undefined &&
+        standsFor(parent.coordinator) === standsFor(child.coordinator)
+        ? parent
+        : undefined;
+    };
+
+    const stale = (each: (typeof live)[number]): boolean =>
+      each.state === "idle" &&
+      live.filter((one) => nestedIn(one) === each).every(stale);
+
+    const subtree = (each: (typeof live)[number]): ReadonlyArray<string> => [
+      each.id,
+      ...live.filter((one) => nestedIn(one) === each).flatMap(subtree),
+    ];
+
+    const folding =
+      snap.column.skewed && snap.chat.worker === ""
+        ? live.filter((each) => nestedIn(each) === undefined && stale(each))
+        : [];
+
+    const folded = new Set(folding.flatMap(subtree));
+
+    if (snap.column.skewed && snap.chat.worker === "") {
+      expect(
+        snap.column.folds.reduce((total, fold) => total + fold.count, 0),
+        "idle-rows-count-every-agent-that-has-been-idle-long-enough",
+      ).toEqual(folded.size);
+
+      for (const fold of snap.column.folds) {
+        expect(
+          fold.count,
+          `idle-row-of-${fold.id}-counts-its-own-agents`,
+        ).toEqual(
+          folding
+            .filter((each) => standsFor(each.coordinator) === fold.id)
+            .flatMap(subtree).length,
+        );
+      }
+    } else {
+      expect(
+        snap.column.folds.length,
+        "nothing-folds-until-an-agent-has-been-idle-for-long",
+      ).toEqual(0);
+    }
+
     expect(
-      drawn.toSorted(),
+      drawn.filter((id) => !folded.has(id)).toSorted(),
       "a-session-that-has-ended-isnt-drawn-and-none-twice",
-    ).toEqual(live.map((each) => each.id).toSorted());
+    ).toEqual(
+      live
+        .map((each) => each.id)
+        .filter((id) => !folded.has(id))
+        .toSorted(),
+    );
+
+    expect(
+      new Set(drawn).size,
+      "a-session-is-drawn-at-most-once-folded-or-not",
+    ).toEqual(drawn.length);
+
+    // A session's menu: Open first, Stop only in a turn, the copies, Select,
+    // and Archive last; it opened
+    const { menu, bulk } = snap.column;
+
+    if (menu !== null) {
+      expect(menu.open, `menu-opens-by-${menu.via}-on-${menu.id}`).toEqual(
+        true,
+      );
+      expect(menu.items[0], "menu-opens-with-open").toEqual("open");
+      expect(menu.items.at(-1), "menu-ends-with-archive").toEqual("archive");
+      expect(
+        menu.items.includes("stop"),
+        `menu-of-${menu.id}-offers-stop-only-in-a-turn`,
+      ).toEqual(["running", "waiting", "permission"].includes(menu.state));
+      expect(
+        ["copy-id", "copy-resume", "select-like"].every((value) =>
+          menu.items.includes(value),
+        ),
+        "menu-has-the-copies-and-select",
+      ).toEqual(true);
+    }
+
+    // Bulk archive lists what was ticked, and the sessions it ended are gone
+    if (bulk !== null) {
+      expect(bulk.heading !== "", "bulk-dialog-has-a-heading").toEqual(true);
+      expect(
+        bulk.titles.length,
+        "bulk-dialog-lists-each-session-ticked",
+      ).toEqual(bulk.ticked);
+    }
 
     for (const section of sections) {
       for (const row of section.sessions) {

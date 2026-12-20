@@ -35,6 +35,7 @@ const names = [
   "check",
   "check-circle",
   "checks",
+  "circle",
   "circle-dashed",
   "clock",
   "clock-counter-clockwise",

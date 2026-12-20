@@ -30,6 +30,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./about.ts";
 import "./composer.ts";
+import "./menu.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
@@ -2261,6 +2262,10 @@ export class Chat extends LitElement {
       return html`<header class="bar" data-view="coordinator">
         <h2>${coordinator.name}</h2>
         <upkeep-about .coordinator=${coordinator}></upkeep-about>
+        <upkeep-session-menu
+          .session=${session}
+          .coordinator=${coordinator}
+        ></upkeep-session-menu>
       </header>`;
 
     return html`<header class="bar" data-view="worker">
@@ -2270,6 +2275,10 @@ export class Chat extends LitElement {
         .session=${session}
         .work=${work}
       ></upkeep-about>
+      <upkeep-session-menu
+        .session=${session}
+        .coordinator=${coordinator}
+      ></upkeep-session-menu>
       <p class="subtitle">
         <gw-chip size="xs">${session?.role ?? "worker"}</gw-chip>
         <span data-coordinator>${coordinator.name}</span>

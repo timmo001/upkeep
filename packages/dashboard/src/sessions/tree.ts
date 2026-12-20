@@ -40,6 +40,8 @@ export interface Row {
    * the snapshot or the session's own record, and a live change keeps it.
    */
   readonly directory: string | undefined;
+  /** Which machine runs it; the live stream carries it only for some changes, so a live change keeps what was known. */
+  readonly machine?: string;
   /** When it started, in milliseconds, which orders the rows. */
   readonly since: number;
   /** When it entered its current state, in milliseconds, which the row's clock counts from: the turn, not the session. */
@@ -89,6 +91,7 @@ export const rowOf = (session: Session): Row => ({
   parent: session.owner.parent,
   unowned: session.owner.flagged === "unowned",
   directory: session.directory,
+  machine: session.machine,
   since: DateTime.toEpochMillis(session.startedAt),
   stateSince: DateTime.toEpochMillis(session.stateSince ?? session.startedAt),
   ...(session.activity !== undefined && { activity: session.activity }),
@@ -107,6 +110,7 @@ const sameRow = (a: Row, b: Row) =>
   a.parent === b.parent &&
   a.unowned === b.unowned &&
   a.directory === b.directory &&
+  a.machine === b.machine &&
   a.since === b.since &&
   a.stateSince === b.stateSince &&
   a.activity === b.activity &&
@@ -302,6 +306,8 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     return make(tree.coordinators, tree.work, rows);
   }
 
+  const machine = item.machine ?? known?.machine;
+
   const next: Row = {
     id: item.session,
     title: item.title,
@@ -313,6 +319,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     parent: item.parent,
     unowned: item.coordinator === general ? (known?.unowned ?? false) : false,
     directory: known?.directory,
+    ...(machine !== undefined && { machine }),
     since: known?.since ?? DateTime.toEpochMillis(item.since),
     stateSince:
       item.stateSince === undefined
@@ -363,6 +370,28 @@ export const withCoordinators = (
 
 export const withWork = (tree: Tree, work: ReadonlyArray<Work>): Tree =>
   make(tree.coordinators, work, tree.rows);
+
+/** The tree without some sessions, such as the ones being archived, as if they had ended already. */
+export const without = (tree: Tree, hidden: ReadonlySet<SessionId>): Tree =>
+  hidden.size === 0
+    ? tree
+    : make(
+        tree.coordinators,
+        tree.work,
+        new Map([...tree.rows].filter(([id]) => !hidden.has(id))),
+      );
+
+/** The branch that draws the session, which is its owner's or the one that took its owner's place. */
+export const branchOf = (tree: Tree, id: SessionId): Branch | undefined => {
+  const within = (nodes: ReadonlyArray<Node>): boolean =>
+    nodes.some((node) => node.row.id === id || within(node.children));
+
+  return tree.branches.find(
+    (branch) =>
+      within(branch.sessions) ||
+      branch.work.some((group) => within(group.sessions)),
+  );
+};
 
 /** Every row in the tree, once: the rows each branch draws. */
 export const placed = (tree: Tree): ReadonlyArray<SessionId> => {

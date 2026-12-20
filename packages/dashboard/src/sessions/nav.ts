@@ -24,6 +24,8 @@ import type { Repository } from "@upkeep/api/repositories";
 import type { Work } from "@upkeep/api/work/Schema";
 import type { Held } from "@upkeep/api/held/Schema";
 import { since } from "../live/support.ts";
+import { phCheckCircle, phCircle } from "../icons.ts";
+import { staleIdle } from "./menu.ts";
 import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
 import type { Branch, Node, Row } from "./tree.ts";
 import { capitalised } from "./title.ts";
@@ -34,7 +36,10 @@ export const coordinatorKey = (id: CoordinatorId) => `coordinator:${id}`;
 
 export const sessionKey = (id: SessionId) => `session:${id}`;
 
-/** The session or coordinator a nav-list value names. */
+/** The row that folds a coordinator's agents idle for long into one. */
+export const foldKey = (id: CoordinatorId) => `idle:${id}`;
+
+/** The session, coordinator or Idle row a nav-list value names. */
 export const parseKey = (value: string) => {
   const [kind, id] = value.split(/:(.*)/s);
 
@@ -43,6 +48,8 @@ export const parseKey = (value: string) => {
   if (kind === "coordinator") return { coordinator: CoordinatorId.make(id) };
 
   if (kind === "session") return { session: SessionId.make(id) };
+
+  if (kind === "idle") return { fold: CoordinatorId.make(id) };
 
   return undefined;
 };
@@ -87,6 +94,10 @@ export interface NavInput {
   /** The open work, for the repository a session's work touches. */
   readonly work: ReadonlyArray<Work>;
   readonly now: number;
+  /** While selecting: the sessions ticked, each agent's icon showing it. Left out when not selecting. */
+  readonly ticked?: ReadonlySet<SessionId>;
+  /** The session that's open, which never folds away. */
+  readonly keep?: SessionId;
 }
 
 const squashed = (text: string) => text.toLowerCase().replaceAll(/[\s-]+/g, "");
@@ -181,6 +192,9 @@ const rowItem = (
   return {
     label: labelWith(badge, row.unowned ? `${title} (unowned)` : title),
     value: sessionKey(row.id),
+    ...(input.ticked !== undefined && {
+      icon: input.ticked.has(row.id) ? phCheckCircle : phCircle,
+    }),
     chip,
     chipTone: tone,
     ...(row.contextPct !== undefined && { count: `${row.contextPct}%` }),
@@ -222,16 +236,27 @@ const rootsOf = (branch: Branch): ReadonlyArray<Node> =>
     (a, b) => a.row.since - b.row.since || a.row.id.localeCompare(b.row.id),
   );
 
+/** A coordinator's own session, the root that gives its row its state. */
+export const ownOf = (branch: Branch): Node | undefined =>
+  rootsOf(branch).find((node) => node.row.role === "coordinator");
+
+/** Whether an agent and everything under it has been idle long enough to go in the Idle row; one that is open or waiting on a permission never does. */
+const foldsAway = (node: Node, input: NavInput): boolean =>
+  node.row.id !== input.keep &&
+  !input.asking.has(node.row.id) &&
+  staleIdle(node.row, input.now) &&
+  node.children.every((child) => foldsAway(child, input));
+
+const sessionsIn = (node: Node): number =>
+  node.children.reduce((total, child) => total + sessionsIn(child), 1);
+
 export const navOf = (input: NavInput): NavItem[] => {
   const slugs = new Map(input.work.map((item) => [item.id, item.repos]));
 
   return input.branches.map((branch): NavItem => {
     const { coordinator } = branch;
-    const roots = rootsOf(branch);
-    // The coordinator's own session gives its row the state; its agents come under the row
-    const own = roots.find((node) => node.row.role === "coordinator");
-
-    const rest = roots.filter((node) => node !== own);
+    const own = ownOf(branch);
+    const rest = rootsOf(branch).filter((node) => node !== own);
     const unread = input.unread.get(coordinator.id)?.size ?? 0;
 
     const state =
@@ -239,14 +264,29 @@ export const navOf = (input: NavInput): NavItem[] => {
         ? undefined
         : chipOf(own.row, input.asking.get(own.row.id) ?? 0, input.now);
 
+    // The coordinator's own session gives its row the state; its agents come under the row
+    const agents = [...(own?.children ?? []), ...rest];
+    const old = agents.filter((node) => foldsAway(node, input));
+
     const item: NavItem = {
       label: coordinator.name,
       value: coordinatorKey(coordinator.id),
       children: [
-        ...(own?.children ?? []).map((child) =>
-          rowItem(child, input, coordinator, slugs),
+        ...agents.flatMap((node) =>
+          old.includes(node) ? [] : [rowItem(node, input, coordinator, slugs)],
         ),
-        ...rest.map((node) => rowItem(node, input, coordinator, slugs)),
+        ...(old.length === 0
+          ? []
+          : [
+              {
+                label: `Idle (${old.reduce((total, node) => total + sessionsIn(node), 0)})`,
+                value: foldKey(coordinator.id),
+                children: old.map((node) =>
+                  rowItem(node, input, coordinator, slugs),
+                ),
+                open: input.ticked !== undefined,
+              },
+            ]),
       ],
       open: true,
     };
