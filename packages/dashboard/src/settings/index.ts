@@ -190,11 +190,45 @@ export class SettingsSheet extends Sheet {
     css`
       section {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        container-type: inline-size;
         gap: var(--gw-space-3);
         padding: var(--gw-space-4);
         background: var(--gw-color-surface-raised);
         border: 1px solid var(--gw-color-border-normal);
         border-radius: var(--gw-radius-panel);
+      }
+
+      /* The days stay on one row at any width: equal buttons, and on a
+         narrow card single letters, the row running to the card's edges so
+         each is still big enough to press */
+      gw-control-group[data-days] {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+        max-width: 100%;
+      }
+
+      gw-control-group[data-days] gw-button {
+        min-width: 0;
+      }
+
+      .short {
+        display: none;
+      }
+
+      @container (max-width: 22rem) {
+        gw-control-group[data-days] {
+          margin-inline: calc(var(--gw-space-4) * -1);
+          max-width: none;
+        }
+
+        .full {
+          display: none;
+        }
+
+        .short {
+          display: inline;
+        }
       }
 
       .fields {
@@ -531,7 +565,8 @@ export class SettingsSheet extends Sheet {
               toggle
               size="small"
               appearance="plain"
-              variant="neutral"
+              variant="brand"
+              label=${day.name}
               data-field=${`day-${day.id}`}
               ?pressed=${form.days.includes(day.id)}
               @click=${() =>
@@ -544,7 +579,10 @@ export class SettingsSheet extends Sheet {
                         : form.days.includes(id),
                     ),
                 })}
-              >${day.label}</gw-button
+              ><span class="full">${day.label}</span
+              ><span class="short" aria-hidden="true"
+                >${day.label.charAt(0)}</span
+              ></gw-button
             >`,
         )}
       </gw-control-group>

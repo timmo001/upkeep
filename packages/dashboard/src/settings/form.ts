@@ -19,13 +19,13 @@ export const roles: ReadonlyArray<Role> = [
 ];
 
 export const weekdays = [
-  { id: "mon", label: "Mon" },
-  { id: "tue", label: "Tue" },
-  { id: "wed", label: "Wed" },
-  { id: "thu", label: "Thu" },
-  { id: "fri", label: "Fri" },
-  { id: "sat", label: "Sat" },
-  { id: "sun", label: "Sun" },
+  { id: "mon", label: "Mon", name: "Monday" },
+  { id: "tue", label: "Tue", name: "Tuesday" },
+  { id: "wed", label: "Wed", name: "Wednesday" },
+  { id: "thu", label: "Thu", name: "Thursday" },
+  { id: "fri", label: "Fri", name: "Friday" },
+  { id: "sat", label: "Sat", name: "Saturday" },
+  { id: "sun", label: "Sun", name: "Sunday" },
 ] as const;
 
 export interface SettingsForm {
