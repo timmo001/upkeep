@@ -19,7 +19,10 @@ import {
   FailedRun,
   firingKey,
   missing,
+  parkSubject,
   Plan,
+  signatureOf,
+  signatureSubject,
   subjectOf,
 } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
@@ -52,6 +55,8 @@ const Data = Schema.Struct({
   plan: Plan,
   cause: Cause,
   subject: Schema.NonEmptyString,
+  /** The same error from any of the coordinator's automations. */
+  sameError: Schema.NonEmptyString,
   /** A failure for this subject is still open. */
   open: Schema.Boolean,
   failed: FailedRun,
@@ -85,6 +90,12 @@ export const check = Effect.fn("heal.check")(function* (
   const cause = classify(summary);
   const subject = subjectOf({ automation, repo, cause });
 
+  const sameError = signatureSubject({
+    coordinator: failed.value.coordinator,
+    cause,
+    signature: signatureOf(summary),
+  });
+
   const retried = Option.isSome(
     yield* state.get(
       `${retriedPrefix}${firingKey(automation, fired)}`,
@@ -92,13 +103,17 @@ export const check = Effect.fn("heal.check")(function* (
     ),
   );
 
-  const seen = yield* state.get(`${seenPrefix}${subject}`, Seen);
+  const failures = yield* held.list({ kinds: ["failure"], states: ["open"] });
 
-  const open =
-    Option.isSome(seen) &&
-    (yield* held.list({ kinds: ["failure"], states: ["open"] })).some(
-      (item) => item.about.run === seen.value.run,
-    );
+  // The same automation and cause, or the same error from any of the
+  // coordinator's automations, is one decision
+  const open = (yield* Effect.forEach([subject, sameError], (each) =>
+    state.get(`${seenPrefix}${each}`, Seen),
+  )).some(
+    (seen) =>
+      Option.isSome(seen) &&
+      failures.some((item) => item.about.run === seen.value.run),
+  );
 
   const plan = decide({ cause, fired, retried, open });
 
@@ -118,7 +133,14 @@ export const check = Effect.fn("heal.check")(function* (
       kind: plan,
       summary: `${title} failed${where(repo)}: ${summary}`,
       ...(repo !== undefined && { repo }),
-      data: encodeData({ plan, cause, subject, open, failed: failed.value }),
+      data: encodeData({
+        plan,
+        cause,
+        subject,
+        sameError,
+        open,
+        failed: failed.value,
+      }),
     } satisfies Finding,
   ];
 });
@@ -154,7 +176,7 @@ export const act = Effect.fn("heal.act")(function* (
 
     if (Option.isNone(data)) continue;
 
-    const { plan, cause, subject, open, failed } = data.value;
+    const { plan, cause, subject, sameError, open, failed } = data.value;
     const repo = finding.repo;
     const what = `${failed.title}${where(repo)}`;
 
@@ -170,9 +192,9 @@ export const act = Effect.fn("heal.act")(function* (
         automation: failed.automation,
       });
 
-    const markSeen = state.set(`${seenPrefix}${subject}`, Seen, {
-      run: context.run,
-    });
+    const markSeen = Effect.forEach([subject, sameError], (each) =>
+      state.set(`${seenPrefix}${each}`, Seen, { run: context.run }),
+    );
 
     if (context.hold) {
       yield* runLog.warn(`Under hold, so a ${plan} for ${what} is only said`);
@@ -219,14 +241,13 @@ export const act = Effect.fn("heal.act")(function* (
         yield* runLog.warn(`Parked ${repo} for ${failed.title} for 24 hours`);
       }
 
-      yield* markSeen;
-
       if (open) {
         const said = `${what} needs ${missing[cause]} again, and a failure for it is already held`;
 
         yield* note(said, false);
         outcomes.push(outcome("nothing", said));
       } else {
+        yield* markSeen;
         const title = `${failed.title} can't run${where(repo)}: it needs ${missing[cause]}`;
 
         const summary = [
@@ -234,7 +255,7 @@ export const act = Effect.fn("heal.act")(function* (
           repo === undefined
             ? "It has no repository, so nothing is parked."
             : `${repo} is parked for ${failed.title} for 24 hours, so it won't keep failing.`,
-          `What's missing is ${missing[cause]}. Give it, then let the automation run again.`,
+          `What's missing is ${missing[cause]}. Give it, then ${repo === undefined ? "let the automation run again" : "press Retry now to lift the park, so it runs on its next firing"}.`,
         ].join("\n\n");
 
         const item = yield* held.hold({
@@ -243,8 +264,20 @@ export const act = Effect.fn("heal.act")(function* (
           coordinator: context.coordinator,
           title,
           summary,
-          choices: [],
-          about: { run: context.run, ...(repo !== undefined && { repo }) },
+          choices:
+            repo === undefined
+              ? []
+              : [
+                  { id: "unpark-retry", label: "Retry now" },
+                  { id: "keep-parked", label: "Keep it parked" },
+                ],
+          about: {
+            run: context.run,
+            ...(repo !== undefined && {
+              repo,
+              subject: parkSubject(failed.automation),
+            }),
+          },
         });
 
         outcomes.push(

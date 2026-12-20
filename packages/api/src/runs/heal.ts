@@ -130,6 +130,68 @@ export const subjectOf = (input: {
   readonly cause: Cause;
 }) => `${input.automation}:${input.repo ?? "-"}:${input.cause}`;
 
+const volatile: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?:\/[\w.@+-]+){2,}/g, "<path>"],
+  [/\b[a-z]+_[0-9A-Z]{26}\b/g, "<id>"],
+  [/\d{4}-\d\d-\d\d[T ][\d:.]+Z?/g, "<time>"],
+  [/\b[0-9a-f]{7,}\b/g, "<hex>"],
+  [/\d+/g, "#"],
+];
+
+/**
+ * What a failure says, with what changes between runs of it taken out (ids,
+ * times, paths, numbers) and the step's own name dropped, so the same error
+ * from several automations reads the same: its first line, lower-cased, minus
+ * the leading `step:` when the line has more than two parts.
+ */
+export const signatureOf = (summary: string) => {
+  const line =
+    summary
+      .split("\n")
+      .map((each) => each.trim())
+      .find((each) => each !== "") ?? "";
+
+  const parts = line.split(": ");
+
+  return volatile
+    .reduce(
+      (text, [pattern, stand]) => text.replace(pattern, stand),
+      (parts.length > 2 ? parts.slice(1) : parts).join(": "),
+    )
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+};
+
+/**
+ * The same error from one coordinator's automations, whichever ran it: a
+ * failure held for it is attached to, not held again (release-17: 3h).
+ */
+export const signatureSubject = (input: {
+  readonly coordinator: string;
+  readonly cause: Cause;
+  readonly signature: string;
+}) => `${input.coordinator}:${input.cause}:${input.signature}`;
+
+/** What a held failure for a parked automation is about, so Retry now on it knows which park to lift. */
+export const parkSubject = (automation: string) => `heal-park:${automation}`;
+
+/** The automation a `parkSubject` names, or none for any other subject. */
+export const parkedAutomation = (subject: string | undefined) =>
+  subject?.startsWith("heal-park:") === true
+    ? subject.slice("heal-park:".length)
+    : undefined;
+
+/** What a held trial's result is about, so Push copies now on it knows which automation to run for real. */
+export const pushNowSubject = (automation: string) => `push-now:${automation}`;
+
+/** The automation a `pushNowSubject` names, or none for any other subject. */
+export const pushNowAutomation = (subject: string | undefined) =>
+  subject?.startsWith("push-now:") === true
+    ? subject.slice("push-now:".length)
+    : undefined;
+
 /** FNV-1a, 32 bits: a short stable stand-in for a long key. */
 const hash = (text: string) => {
   let value = 0x81_1c_9d_c5;

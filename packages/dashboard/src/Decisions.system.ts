@@ -1138,6 +1138,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return;
 
+    // Dismiss takes an item back, so no item was ever "answered" with the word Dismissed (release-17: 3g)
+    for (const held of server.held)
+      expect(
+        held.state === "answered" && held.answer?.text === "Dismissed",
+        "dismiss-withdraws-it-is-no-answer",
+      ).toEqual(false);
+
     // The Needs-you column holds every open permission, with its answers on it
     for (const card of [...view.needs.permissions, ...view.pinned]) {
       expect(

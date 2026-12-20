@@ -575,6 +575,24 @@ test("withdraw closes an open item, and repeating it, or on a closed one, change
   ]);
 });
 
+test("his Dismiss withdraws the item and the Log says he dismissed it", async () => {
+  const { dismissed, entries } = await run((entries) =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      const open = yield* service.hold(decision("Open"));
+      const dismissed = yield* service.withdraw({ held: open.id, by: "him" });
+
+      return { dismissed, entries };
+    }),
+  );
+
+  expect(dismissed.state).toBe("withdrawn");
+  expect(
+    entries.filter((entry) => entry.text === "Open dismissed by you"),
+  ).toEqual([expect.objectContaining({ notable: true })]);
+});
+
 test("markSent sets the thread once, and a later call returns the item unchanged", async () => {
   const { first, second } = await run(() =>
     Effect.gen(function* () {

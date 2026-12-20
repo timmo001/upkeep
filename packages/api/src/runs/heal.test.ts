@@ -17,6 +17,8 @@ import {
   firingKey,
   type Plan,
   replayable,
+  signatureOf,
+  signatureSubject,
   subjectOf,
 } from "./heal.ts";
 import { Fired } from "./Schema.ts";
@@ -170,4 +172,78 @@ test("a subject names the automation, repository and cause", () => {
   expect(
     subjectOf({ automation: "machine-a-first-party", cause: "lost-lease" }),
   ).toBe("machine-a-first-party:-:lost-lease");
+});
+
+const stages = gen.constantFrom("extensions", "packages", "system", "clean");
+
+const errors = gen.constantFrom(
+  "Unrecognized flag: --json in command dot up",
+  "ENOENT: no such file or directory",
+  "Timed out after the time-box",
+);
+
+propTest(
+  "the same error from different automations, runs, times and paths has one signature",
+  property(
+    errors,
+    stages,
+    stages,
+    gen.int({ min: 0, max: 255 }),
+    gen.int({ min: 0, max: 255 }),
+    gen.int({ min: 1, max: 28 }),
+    (error, one, other, codeOne, codeOther, day) => {
+      const text = (stage: string, code: number, at: string) =>
+        `dot up ${stage} gave no result: exited with ${code}: ${error}\n${at}`;
+
+      expect(
+        signatureOf(
+          text(
+            one,
+            codeOne,
+            `2026-12-${String(day).padStart(2, "0")}T01:02:03Z`,
+          ),
+        ),
+      ).toBe(signatureOf(text(other, codeOther, "2026-11-02T11:12:13.456Z")));
+    },
+  ),
+);
+
+propTest(
+  "different errors have different signatures",
+  property(errors, errors, (one, other) => {
+    const text = (error: string) =>
+      `dot up gh gave no result: exited with 2: ${error}`;
+
+    expect(signatureOf(text(one)) === signatureOf(text(other))).toBe(
+      one === other,
+    );
+  }),
+);
+
+test("a signature drops ids, paths and numbers and the leading step name", () => {
+  expect(
+    signatureOf(
+      "dot up gh gave no result: exited with 2: Unrecognized flag: --json in command dot up",
+    ),
+  ).toBe("exited with #: unrecognized flag: --json in command dot up");
+
+  expect(
+    signatureOf(
+      "releases: Couldn't read /home/aidan/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
+    ),
+  ).toBe("releases: couldn't read <path>");
+
+  expect(signatureOf("Timed out after 30 minutes\nmore")).toBe(
+    "timed out after # minutes",
+  );
+
+  expect(signatureOf("")).toBe("");
+});
+
+test("one coordinator's same error is one subject, whichever automation failed", () => {
+  const signature = signatureOf("dot up gh gave no result: exited with 2: x");
+
+  expect(
+    signatureSubject({ coordinator: "machines", cause: "other", signature }),
+  ).toBe("machines:other:exited with #: x");
 });

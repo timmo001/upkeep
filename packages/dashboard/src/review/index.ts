@@ -1317,7 +1317,7 @@ export class Review extends Sheet implements AnswerHost {
               data-answer-text
               data-dismiss
               ?loading=${busy}
-              @click=${() => this.answers.answer(item, { text: "Dismissed" })}
+              @click=${() => this.answers.answer(item, { dismiss: true })}
               >Dismiss</gw-button
             >`
       }

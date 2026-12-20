@@ -35,6 +35,8 @@ export interface Given {
   readonly choice?: string;
   readonly text?: string;
   readonly scope?: PermissionScope;
+  /** Takes the item back (`held.withdraw`) instead of answering it. */
+  readonly dismiss?: true;
 }
 
 const sources: Readonly<Record<Answer["from"], string>> = {
@@ -121,6 +123,8 @@ export class HeldAnswers {
   answer(item: Held, given: Given) {
     if (this.busy.has(item.id)) return;
 
+    if (given.dismiss === true) return this.dismiss(item);
+
     this.flag(item.id, true);
 
     const said = (text: string, tone: "success" | "warning") =>
@@ -166,6 +170,40 @@ export class HeldAnswers {
                   ),
               }),
             ),
+        }),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            announce(
+              `${item.title}: the server didn't answer. Try again.`,
+              "danger",
+            ),
+          ),
+        ),
+        Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),
+      ),
+    );
+  }
+
+  /** Takes an item with nothing to choose back, so the Log says he dismissed it; it is no answer. */
+  private dismiss(item: Held) {
+    this.flag(item.id, true);
+
+    this.host.run(
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.withdraw({ held: item.id, by: "him" }),
+      ).pipe(
+        Effect.matchEffect({
+          onSuccess: () => {
+            announce(`Dismissed: ${item.title}`, "success");
+
+            return Effect.promise(() => this.close(item.id));
+          },
+          onFailure: (error) =>
+            Predicate.isTagged(error, "HeldNotFound")
+              ? Effect.promise(() => this.close(item.id))
+              : Effect.sync(() =>
+                  announce(`${item.title}: couldn't be dismissed`, "danger"),
+                ),
         }),
         Effect.catchCause(() =>
           Effect.sync(() =>

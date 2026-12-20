@@ -57,6 +57,8 @@ export interface CardAnswer {
   readonly choice?: string;
   readonly text?: string;
   readonly scope?: PermissionScope;
+  /** Dismiss: the item is taken back, not answered. */
+  readonly dismiss?: true;
 }
 
 /** The command a permission asks for: the first line of its summary. */
@@ -609,7 +611,7 @@ export class HeldCard extends LitElement {
         data-answer-text
         data-dismiss
         ?loading=${this.busy}
-        @click=${() => this.answer({ text: "Dismissed" })}
+        @click=${() => this.answer({ dismiss: true })}
         >Dismiss</gw-button
       >`;
   }
@@ -640,8 +642,7 @@ export class HeldCard extends LitElement {
       @select=${(event: CustomEvent<{ value: string }>) => {
         if (event.detail.value === "send") this.say("preview");
 
-        if (event.detail.value === "dismiss")
-          this.answer({ text: "Dismissed" });
+        if (event.detail.value === "dismiss") this.answer({ dismiss: true });
       }}
     ></gw-menu-button>`;
   }

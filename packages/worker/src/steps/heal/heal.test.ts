@@ -40,10 +40,15 @@ const schedule = Fired.cases.Schedule.make({
 
 const healFired = Fired.cases.Upkeep.make({ event: "automation.failed" });
 
-const failure = (summary: string, fired: Fired, run = "run_failed_1") =>
+const failure = (
+  summary: string,
+  fired: Fired,
+  run = "run_failed_1",
+  automation = "releases",
+) =>
   encodeFailed({
     run: RunId.make(run),
-    automation: AutomationId.make("releases"),
+    automation: AutomationId.make(automation),
     title: "Releases",
     coordinator: CoordinatorId.make("upkeep"),
     summary,
@@ -184,6 +189,22 @@ test("a missing token parks the repository and holds one failure for it, however
   expect(after.failures[0]?.title).toContain("it needs a token");
   expect(after.failures[0]?.about.repo).toBe(repo);
   expect(after.queued).toEqual([]);
+});
+
+test("the same error from four automations of one coordinator holds one failure, the other three attach to it", async () => {
+  const { results, after } = await heals(
+    ["gh", "packages", "system", "clean"].map((stage, index) => ({
+      payload: failure(
+        `dot up ${stage} gave no result: exited with 127: sh: line 1: dot: command not found`,
+        schedule,
+        `run_failed_${index}`,
+        `machine-xps-${stage}`,
+      ),
+    })),
+  );
+
+  expect(results.map((each) => each.held)).toEqual([1, 0, 0, 0]);
+  expect(after.failures).toHaveLength(1);
 });
 
 test("a failure the rules can't settle goes to the investigator, and nothing is held or queued", async () => {

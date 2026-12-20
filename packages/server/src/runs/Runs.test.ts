@@ -19,6 +19,7 @@ import {
   Sha,
 } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
+import { parkSubject, pushNowSubject } from "@upkeep/api/runs/heal";
 import { Fired, type Finished } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
 import {
@@ -436,6 +437,122 @@ test("a deferred first-party update leaves one note on its coordinator, and a he
   expect(result.failures[0]?.about.run).toBe(result.queued.run?.id);
   expect(result.failures[0]?.coordinator).toBe(CoordinatorId.make("machines"));
   expect(result.released).toEqual([]);
+});
+
+const answerDeferredFix = (choice: string) =>
+  run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty());
+
+      const queued = yield* runs.queue({
+        automation: AutomationId.make("machine-alpha-first-party"),
+        fired: github({ event: "workflow_run" }),
+      });
+
+      const [failure] = yield* openFailures;
+
+      if (queued.run === undefined || failure === undefined)
+        throw new Error("nothing was deferred");
+
+      yield* held.answer({ held: failure.id, choice, from: "cli" });
+      yield* TestClock.adjust(minutes(1));
+
+      return {
+        choices: failure.choices.map((each) => each.id),
+        state: (yield* runs.get({ run: queued.run.id })).state,
+      };
+    }),
+  );
+
+test("Start now on a deferred fix's held failure puts its run in the queue", async () => {
+  const result = await answerDeferredFix("start-now");
+
+  expect(result.choices).toEqual(["start-now", "leave"]);
+  expect(result.state).toBe("queued");
+});
+
+test("Leave it on a deferred fix's held failure leaves its run deferred", async () => {
+  expect((await answerDeferredFix("leave")).state).toBe("deferred");
+});
+
+const answerHeldPark = (choice: string) =>
+  run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const repo = RepoSlug.make(packages);
+
+      // Lets the listener on held changes start before anything is held
+      yield* TestClock.adjust(minutes(1));
+
+      yield* runs.park({ repo, automation: noop, reason: "missing-token" });
+
+      const item = yield* held.hold({
+        key: "park-held",
+        kind: "failure",
+        coordinator: CoordinatorId.make("upkeep"),
+        title: "Noop can't run on timmo001/packages",
+        summary: "It needs a token.",
+        choices: [
+          { id: "unpark-retry", label: "Retry now" },
+          { id: "keep-parked", label: "Keep it parked" },
+        ],
+        about: { repo, subject: parkSubject(noop) },
+      });
+
+      yield* held.answer({ held: item.id, choice, from: "cli" });
+      yield* TestClock.adjust(minutes(1));
+
+      return (yield* runs.parks()).map((park) => park.repo);
+    }),
+  );
+
+test("Retry now on a held park lifts it, and Keep it parked leaves it", async () => {
+  expect(await answerHeldPark("unpark-retry")).toEqual([]);
+  expect(await answerHeldPark("keep-parked")).toEqual([
+    RepoSlug.make(packages),
+  ]);
+});
+
+const answerTrial = (choice: string) =>
+  run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({}));
+
+      // Lets the listener on held changes start before anything is held
+      yield* TestClock.adjust(minutes(1));
+
+      const item = yield* held.hold({
+        key: "trial-held",
+        kind: "output",
+        coordinator: CoordinatorId.make("upkeep"),
+        title: "Skill copies to push to consumers",
+        summary: "Two copies.",
+        choices: [
+          { id: "approve", label: "Push copies now" },
+          { id: "drop", label: "Drop" },
+        ],
+        about: { subject: pushNowSubject(noop) },
+      });
+
+      yield* held.answer({ held: item.id, choice, from: "cli" });
+      yield* TestClock.adjust(minutes(1));
+
+      return (yield* runs.list({})).map((each) => each.automation);
+    }),
+  );
+
+test("Push copies now on a held trial runs its automation for real, and Drop doesn't", async () => {
+  expect(await answerTrial("approve")).toEqual([noop]);
+  expect(await answerTrial("drop")).toEqual([]);
 });
 
 test("cancelling a deferred first-party update withdraws its held failure", async () => {

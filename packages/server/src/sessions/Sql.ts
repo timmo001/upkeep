@@ -192,6 +192,9 @@ class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
 const retries = 3;
 const retryEvery = Duration.seconds(1);
 const keptFor = Duration.days(7);
+
+/** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
+const partwaySubject = (session: string) => `partway:${session}`;
 const compactEvery = Duration.minutes(10);
 const midConversation = Duration.hours(1);
 
@@ -1364,8 +1367,16 @@ export const layerSql = Layer.effect(
           coordinator: decodeCoordinatorId(row.owner_coordinator),
           title: `${row.title} keeps stopping without a report`,
           summary: text,
-          choices: [],
-          about: { session: decodeSessionId(row.id) },
+          choices: [
+            { id: "nudge", label: "Nudge it" },
+            { id: "end", label: "End it" },
+            { id: "leave", label: "Leave it" },
+          ],
+          recommendation: "nudge",
+          about: {
+            session: decodeSessionId(row.id),
+            subject: partwaySubject(row.id),
+          },
         });
 
       return { text, wake: count < 2 };
@@ -1681,6 +1692,27 @@ export const layerSql = Layer.effect(
       }
 
       if (session === undefined) return;
+
+      // A session that keeps stopping partway: Nudge it, End it or Leave it
+      if (
+        item.kind === "failure" &&
+        item.about.subject === partwaySubject(session)
+      ) {
+        partway.delete(session);
+
+        if (item.answer.choice === "nudge")
+          yield* deliverReply(
+            session,
+            "You stopped without a report. Carry on, and finish with a report of what is done and what is left.",
+          );
+
+        if (item.answer.choice === "end")
+          yield* end({ session }).pipe(
+            Effect.catchTag("SessionNotFound", () => Effect.void),
+          );
+
+        return;
+      }
 
       // A review with a change is settled by `review-settle`, not by telling its builder
       if (

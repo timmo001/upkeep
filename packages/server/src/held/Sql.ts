@@ -552,9 +552,8 @@ export const layerSql = Layer.effect(
       if (result.changed)
         yield* note(
           result.held,
-          // release-17: Part A limits this to items with no choices
           input.by === "him"
-            ? `Dismissed ${result.held.title}`
+            ? `${result.held.title} dismissed by you`
             : `Withdrew ${result.held.title}`,
           { notable: input.by === "him" },
         );

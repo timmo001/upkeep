@@ -1155,6 +1155,66 @@ test("a worker going idle tells its coordinator its last message and whether it 
   expect(result.afterThree).toEqual(result.afterTwo);
 });
 
+const answerPartway = (choice: string) =>
+  run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const at = yield* DateTime.now;
+
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "m",
+          role: "assistant",
+          text: "",
+          parts: [
+            { type: "tool", name: "shell", state: { status: "completed" } },
+          ],
+          at,
+        },
+      ]);
+
+      for (let stop = 0; stop < 2; stop++) {
+        yield* sessions.observe({ session: worker.id, state: "running" });
+        yield* sessions.observe({ session: worker.id, state: "idle" });
+      }
+
+      const [item] = yield* held.list({ kinds: ["failure"], states: ["open"] });
+
+      if (item === undefined) throw new Error("nothing was held");
+
+      yield* held.answer({ held: item.id, choice, from: "cli" });
+      yield* TestClock.adjust(Duration.seconds(1));
+
+      return {
+        choices: item.choices.map((each) => each.id),
+        told: toSession(yield* fixture.delivered, worker.id).map(
+          (delivery) => delivery.message,
+        ),
+        state: (yield* sessions.get({ session: worker.id })).state,
+      };
+    }),
+  );
+
+test("Nudge it on a session that keeps stopping tells it to carry on, End it ends it, and Leave it does neither", async () => {
+  const nudged = await answerPartway("nudge");
+  const ended = await answerPartway("end");
+  const left = await answerPartway("leave");
+
+  expect(nudged.choices).toEqual(["nudge", "end", "leave"]);
+  expect(
+    nudged.told.some((text) => text.includes("You stopped without a report")),
+  ).toBe(true);
+  expect(nudged.state).not.toBe("ended");
+  expect(ended.state).toBe("ended");
+  expect(left.state).not.toBe("ended");
+  expect(
+    left.told.some((text) => text.includes("You stopped without a report")),
+  ).toBe(false);
+});
+
 test("a worker going idle while it waits on something it started never counts as a stop and wakes no one, a wait that asks something is a report, and the second stop in a row is held without a wake of its own", async () => {
   const result = await run(
     Effect.gen(function* () {

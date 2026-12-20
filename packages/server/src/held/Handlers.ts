@@ -72,10 +72,22 @@ const withdraw = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const held = yield* Service;
 
-    return (input) =>
-      requireScope("dashboard", ...writers).pipe(
-        Effect.andThen(held.withdraw(input)),
-      );
+    return Effect.fn("Held.handlers.withdraw")(function* (input) {
+      const caller = yield* requireScope("dashboard", ...writers);
+
+      // His Dismiss is only for an item with nothing to choose; one with
+      // choices is answered, so it can't be waved away
+      if (caller.scope !== "dashboard") return yield* held.withdraw(input);
+
+      const item = yield* held.get({ held: input.held });
+
+      if (item.choices.length > 0)
+        return yield* new Unauthorized({
+          message: "An item with choices is answered, not dismissed",
+        });
+
+      return yield* held.withdraw({ held: input.held, by: "him" });
+    });
   }),
 );
 

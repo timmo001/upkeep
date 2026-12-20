@@ -18,7 +18,12 @@ import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { bind, bindingsOf, routeSubjectOf } from "@upkeep/api/runs/bind";
-import { FailedRun, isHeal } from "@upkeep/api/runs/heal";
+import {
+  FailedRun,
+  isHeal,
+  parkedAutomation,
+  pushNowAutomation,
+} from "@upkeep/api/runs/heal";
 import {
   Fired,
   GateDecision,
@@ -318,7 +323,11 @@ export const layerSql = Layer.effect(
         coordinator: input.coordinator,
         title: `A pushed fix waits until ${when}`,
         summary: `${input.title} is deferred until ${when}, so what was pushed stays off this machine until then. Start it by hand to put it live sooner.`,
-        choices: [],
+        choices: [
+          { id: "start-now", label: "Start now" },
+          { id: "leave", label: "Leave it" },
+        ],
+        recommendation: "start-now",
         about: { run: input.run, subject: deferredFixSubject(input.run) },
       });
     });
@@ -1403,11 +1412,72 @@ export const layerSql = Layer.effect(
       });
     });
 
+    // Start now on a deferred fix's failure takes its run out of the wait
+    const startDeferred = Effect.fnUntraced(function* (item: HeldItem) {
+      const run = item.about.run;
+
+      if (
+        item.kind !== "failure" ||
+        item.state !== "answered" ||
+        item.answer?.choice !== "start-now" ||
+        run === undefined ||
+        item.about.subject !== deferredFixSubject(run)
+      )
+        return;
+
+      const back = yield* sql<{
+        readonly id: string;
+      }>`UPDATE runs SET state = 'queued', deferred_until = NULL
+        WHERE id = ${run} AND state = 'deferred' RETURNING id`.pipe(
+        Effect.orDie,
+      );
+
+      yield* released(back.map((row) => row.id));
+    });
+
+    // Retry now on a held park lifts it, so the automation runs on its next firing
+    const unparkAnswered = Effect.fnUntraced(function* (item: HeldItem) {
+      const automation = parkedAutomation(item.about.subject);
+      const repo = item.about.repo;
+
+      if (
+        item.kind !== "failure" ||
+        item.state !== "answered" ||
+        item.answer?.choice !== "unpark-retry" ||
+        automation === undefined ||
+        repo === undefined
+      )
+        return;
+
+      yield* unpark({ repo, automation: AutomationId.make(automation) });
+    });
+
+    // Push copies now on a held trial runs its automation for real
+    const pushNow = Effect.fnUntraced(function* (item: HeldItem) {
+      const automation = pushNowAutomation(item.about.subject);
+
+      if (
+        item.kind !== "output" ||
+        item.state !== "answered" ||
+        item.answer?.choice !== "approve" ||
+        automation === undefined
+      )
+        return;
+
+      yield* queue({
+        automation: AutomationId.make(automation),
+        fired: Fired.cases.ByHand.make({ by: "dashboard" }),
+      });
+    });
+
     yield* held.changes().pipe(
       Stream.runForEach((item) =>
         settleReview(item).pipe(
+          Effect.andThen(startDeferred(item)),
+          Effect.andThen(unparkAnswered(item)),
+          Effect.andThen(pushNow(item)),
           Effect.catchCause((cause) =>
-            Effect.logError("The review settle failed", cause),
+            Effect.logError("A held item's follow-up failed", cause),
           ),
         ),
       ),

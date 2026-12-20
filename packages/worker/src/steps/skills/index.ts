@@ -14,6 +14,7 @@
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { ReviewDetail } from "@upkeep/api/held/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
+import { pushNowSubject } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   defineStep,
@@ -252,8 +253,19 @@ const holdAll = Effect.fn("skills.hold")(function* (
     coordinator: context.coordinator,
     title,
     summary,
-    choices: [],
-    about: { run: context.run, subject: `skills:${title}` },
+    choices: [
+      {
+        id: "approve",
+        label: "Push copies now",
+        detail: "Run it for real, without the trial",
+      },
+      { id: "drop", label: "Drop" },
+    ],
+    recommendation: "approve",
+    about: {
+      run: context.run,
+      subject: pushNowSubject(context.automation),
+    },
   });
 
   return {
