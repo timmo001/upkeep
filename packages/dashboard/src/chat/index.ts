@@ -27,6 +27,7 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./about.ts";
 import "./composer.ts";
@@ -36,6 +37,7 @@ import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn, getStorage } from "@timmo001/groundwork-ui";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
 import { VirtualizerController } from "@tanstack/lit-virtual";
 import type {
@@ -96,6 +98,7 @@ import { openWork } from "../sessions/tree.ts";
 import {
   phArrowClockwise,
   phArrowDown,
+  phArrowsInLineVertical,
   phCaretDown,
   phCaretLeft,
   phCaretUp,
@@ -293,6 +296,14 @@ const usersOf = (transcript: Transcript) =>
       : [],
   );
 
+/** A header action that asks first: the popover's wording and what a confirm runs. */
+interface Asking {
+  readonly heading: string;
+  readonly text: string;
+  readonly label: string;
+  readonly run: () => void;
+}
+
 export class Chat extends LitElement {
   static override readonly properties = {
     coordinators: { state: true },
@@ -304,6 +315,7 @@ export class Chat extends LitElement {
     away: { state: true },
     copied: { state: true },
     stopping: { state: true },
+    confirming: { state: true },
     held: { state: true },
     repositories: { state: true },
   };
@@ -676,6 +688,8 @@ export class Chat extends LitElement {
   declare private copied: string | undefined;
   /** The session a stop was asked of and hasn't answered yet. */
   declare private stopping: SessionId | undefined;
+  /** The header action waiting on its confirmation popover. */
+  declare private confirming: Asking | undefined;
   /** The open held items, for which agents are waiting on a permission. */
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
@@ -840,6 +854,7 @@ export class Chat extends LitElement {
     this.away = false;
     this.copied = undefined;
     this.stopping = undefined;
+    this.confirming = undefined;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     // The agents' elapsed times move on once a minute, as the left column's do
@@ -1484,6 +1499,73 @@ export class Chat extends LitElement {
     // A repeat of the same text, or one on a loud page, still reads as an announcement
     this.announced += 1;
     this.announce = this.announced % 2 === 0 ? `${text}\u00a0` : text;
+  }
+
+  private confirmation: GwPopover | undefined;
+
+  private readonly keepPopover = (element: Element | undefined) => {
+    this.confirmation = element instanceof GwPopover ? element : undefined;
+  };
+
+  /** Asks first, in a popover at the button that was pressed; the action runs only when its confirm button closed the popover. */
+  private confirm(event: Event, asking: Asking) {
+    this.confirming = asking;
+    this.confirmation?.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private readonly answered = () => {
+    if (this.confirmation?.returnValue === "confirm") this.confirming?.run();
+
+    this.confirming = undefined;
+  };
+
+  /** Asks the coordinator to save its state and start a fresh session; the header shows it pending until the new session takes over. */
+  private startFresh(coordinator: Coordinator) {
+    const { remote } = this;
+
+    if (remote === undefined) return;
+
+    this.say(`Asking ${coordinator.name} to start fresh`);
+    void remote.runFork(
+      Effect.gen(function* () {
+        const coordinators = yield* Coordinators.Service;
+
+        yield* coordinators.checkpoint({
+          coordinator: coordinator.id,
+          reason: "by-hand",
+        });
+      }).pipe(
+        Effect.matchCause({
+          onSuccess: () => undefined,
+          onFailure: () =>
+            this.say(`Couldn't ask ${coordinator.name} to start fresh`),
+        }),
+      ),
+    );
+  }
+
+  /** Compacts the open coordinator's session, in OpenCode, keeping it. */
+  private compact(coordinator: Coordinator) {
+    const { remote } = this;
+    const session = coordinator.session;
+
+    if (remote === undefined || session === undefined) return;
+
+    this.say(`Compacting ${coordinator.name}`);
+    void remote.runFork(
+      Effect.gen(function* () {
+        const sessions = yield* SessionsService.Service;
+
+        yield* sessions.compact({ session });
+      }).pipe(
+        Effect.matchCause({
+          onSuccess: () => this.say(`Compacted ${coordinator.name}`),
+          onFailure: () => this.say(`Couldn't compact ${coordinator.name}`),
+        }),
+      ),
+    );
   }
 
   /** What he wrote lands in the outbox as a pending bubble, and goes out behind anything already waiting. */
@@ -2261,6 +2343,67 @@ export class Chat extends LitElement {
     </div>`;
   }
 
+  /** Start fresh and Compact, for a coordinator that has a live session; each asks first. */
+  private sessionActions(coordinator: Coordinator) {
+    const { session } = this.view;
+
+    if (
+      coordinator.session === undefined ||
+      (session?.id === coordinator.session && session.state === "ended")
+    )
+      return nothing;
+
+    const pending = coordinator.checkpoint?.pending !== undefined;
+
+    return html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${phArrowClockwise}
+        data-start-fresh
+        ?disabled=${pending}
+        @click=${(event: Event) =>
+          this.confirm(event, {
+            heading: `Start fresh with ${coordinator.name}?`,
+            text: `${coordinator.name} saves its state, then a new session takes over from it. Its running workers carry on.`,
+            label: "Start fresh",
+            run: () => this.startFresh(coordinator),
+          })}
+        >${pending ? "Starting fresh…" : "Start fresh"}</gw-button
+      >
+      <gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${phArrowsInLineVertical}
+        data-compact
+        @click=${(event: Event) =>
+          this.confirm(event, {
+            heading: `Compact ${coordinator.name}'s session?`,
+            text: "OpenCode summarises the conversation so far and carries on in the same session.",
+            label: "Compact",
+            run: () => this.compact(coordinator),
+          })}
+        >Compact</gw-button
+      >
+      <gw-popover
+        confirm
+        heading=${this.confirming?.heading ?? ""}
+        ${ref(this.keepPopover)}
+        @close=${this.answered}
+      >
+        <p>${this.confirming?.text}</p>
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="primary"
+          value="confirm"
+          data-confirm
+          >${this.confirming?.label ?? "Confirm"}</gw-button
+        >
+      </gw-popover>`;
+  }
+
   private header(coordinator: Coordinator | undefined) {
     const { session, work } = this.view;
     const selected = this.selectedConsumer.value;
@@ -2273,6 +2416,7 @@ export class Chat extends LitElement {
       return html`<header class="bar" data-view="coordinator">
         <h2>${coordinator.name}</h2>
         <upkeep-about .coordinator=${coordinator}></upkeep-about>
+        ${this.sessionActions(coordinator)}
         <upkeep-session-menu
           .session=${session}
           .coordinator=${coordinator}

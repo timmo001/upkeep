@@ -53,6 +53,7 @@ export type ChatAction =
   | { kind: "paste"; name: string }
   | { kind: "stop"; via: "button" | "escape" }
   | { kind: "steer" }
+  | { kind: "header-button"; which: "start-fresh" | "compact" }
   | { kind: "stream"; on: boolean }
   | { kind: "skew" }
   | { kind: "row-menu"; id: string; via: "context" | "key" | "more" }
@@ -169,6 +170,12 @@ const ChatView = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   /** Stop and the Send menu's chevron, which a session at work has. */
   stop: Schema.Boolean,
+  /** The coordinator header's Start fresh and Compact buttons, and the heading of the confirmation the last press opened (null before one). */
+  header: Schema.Struct({
+    startFresh: Schema.Boolean,
+    compact: Schema.Boolean,
+    asked: Schema.NullOr(Schema.String),
+  }),
   /** Whether the page's setting for streaming replies is on. */
   streaming: Schema.Boolean,
   menu: Schema.Boolean,
@@ -293,6 +300,7 @@ const extraKinds: ReadonlyArray<string> = [
   "paste",
   "stop",
   "steer",
+  "header-button",
   "stream",
   "skew",
   "row-menu",
@@ -842,6 +850,32 @@ const doChat = async (page: Page, action: ChatAction) => {
       await frame();
     }, action.ids);
 
+  if (action.kind === "header-button") {
+    await page.locator(`upkeep-chat header.bar [data-${action.which}]`).click();
+
+    // The question is drawn once the page has re-rendered; it is then cancelled, so nothing is asked of the server
+    await page.waitForFunction(() => {
+      const popover = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("gw-popover");
+
+      return (popover?.getAttribute("heading") ?? "") !== "";
+    });
+
+    await page.evaluate(() => {
+      const popover = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("gw-popover");
+
+      document.documentElement.dataset["tearAsked"] =
+        popover?.getAttribute("heading") ?? "";
+    });
+
+    return page.keyboard.press("Escape");
+  }
+
   if (action.kind === "steer")
     return page.evaluate(async () => {
       const root = document
@@ -1210,6 +1244,12 @@ const extra = (page: Page) =>
             ? null
             : text(composerRoot.querySelector("[data-problem]")),
         stop: composerRoot?.querySelector("[data-stop]") != null,
+        header: {
+          startFresh:
+            chatRoot?.querySelector("header.bar [data-start-fresh]") != null,
+          compact: chatRoot?.querySelector("header.bar [data-compact]") != null,
+          asked: document.documentElement.dataset["tearAsked"] ?? null,
+        },
         streaming: localStorage.getItem("upkeep.chat.stream") === '"on"',
         menu: composerRoot?.querySelector("[data-send-menu]") != null,
         sentFiles:

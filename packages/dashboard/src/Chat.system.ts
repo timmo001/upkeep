@@ -644,6 +644,16 @@ export default areaTest<Server>({
               : []),
           ]
         : []),
+      ...(chat.header.startFresh
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "header-button", which: "start-fresh" },
+            }),
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "header-button", which: "compact" },
+            }),
+          ]
+        : []),
       ...(chat.menu &&
       !chat.noSession &&
       chat.pending.length === 0 &&
@@ -841,6 +851,35 @@ export default areaTest<Server>({
         view.ended.includes(chat.session),
         "stop-leaves-the-session-open",
       ).toEqual(false);
+    }
+
+    // Start fresh and Compact are the coordinator header's, together, and each asks first
+    expect(
+      chat.header.startFresh,
+      "start-fresh-and-compact-show-together",
+    ).toEqual(chat.header.compact);
+
+    if (chat.view !== "coordinator")
+      expect(
+        chat.header.startFresh,
+        "no-start-fresh-in-a-worker's-chat",
+      ).toEqual(false);
+
+    if (chat.last === "header-button") {
+      expect(
+        chat.header.asked !== null &&
+          (chat.header.asked.startsWith("Start fresh with ") ||
+            chat.header.asked.startsWith("Compact ")),
+        "a-header-button-asks-before-it-does-anything",
+      ).toEqual(true);
+      expect(
+        snap.rpcCalls["coordinators.checkpoint"] ?? 0,
+        "cancelling-the-question-asks-nothing-of-the-server",
+      ).toEqual(0);
+      expect(
+        snap.rpcCalls["sessions.compact"] ?? 0,
+        "cancelling-the-question-compacts-nothing",
+      ).toEqual(0);
     }
 
     // Files are held until they're sent, and only a running session takes them
