@@ -126,6 +126,8 @@ export const make = Effect.gen(function* () {
   // Sessions the server doesn't know: the session's time when last missed,
   // and when to look again (never, until its time moves or it runs)
   const unknown = new Map<string, { stamp: number; next: number }>();
+  // The session time at each session's last context read, so an idle one is read again only once its time moves
+  const contextAt = new Map<string, number>();
   const holds = new Map<HeldId, Hold>();
   // Which OpenCode service the last pass saw, and whether a call since lost it
   let service: string | undefined;
@@ -271,7 +273,11 @@ export const make = Effect.gen(function* () {
       active && !archived && permissions.length === 0 && forms.length === 0;
 
     // The tool it's in, read only while it's running one, and the share of
-    // its window used, read while it runs and once when first seen
+    // its window used: read while it runs, when first seen, once when a turn
+    // has ended, and again whenever OpenCode's updated time has moved since the
+    // last read, so an idle session costs no call between turns
+    const stamp = found.time.updated ?? found.time.created;
+
     const activity = working
       ? activityOf(
           (yield* quiet(oc.messages(session, { order: "desc", limit: 3 })))
@@ -279,10 +285,14 @@ export const make = Effect.gen(function* () {
         )
       : undefined;
 
-    const contextPct =
-      !archived && (active || readContext)
-        ? yield* quiet(oc.contextPct(session))
-        : undefined;
+    const reading =
+      !archived && (active || readContext || contextAt.get(session) !== stamp);
+
+    const contextPct = reading
+      ? yield* quiet(oc.contextPct(session))
+      : undefined;
+
+    if (reading) contextAt.set(session, stamp);
 
     return {
       title: found.title ?? "",
@@ -361,7 +371,7 @@ export const make = Effect.gen(function* () {
       session,
       listed,
       active,
-      before.observed === undefined,
+      before.observed === undefined || before.observed.state === "running",
     );
 
     const decision = decide(before, seen, now, restarted);
@@ -543,6 +553,8 @@ export const make = Effect.gen(function* () {
     const byId = new Map(listed.map((info) => [info.id, info] as const));
 
     for (const id of unknown.keys()) if (!byId.has(id)) unknown.delete(id);
+
+    for (const id of contextAt.keys()) if (!byId.has(id)) contextAt.delete(id);
 
     const ids = new Set([
       ...byId.keys(),

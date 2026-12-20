@@ -557,6 +557,62 @@ test("the tool it's running and the share of its window used reach the server on
   await base.dispose();
 });
 
+test("a turn that ends between passes leaves the real share of the window, and an idle session is read again only when its time moves", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  const usageReads = () =>
+    [...fake.calls].reduce(
+      (sum, [route, n]) => (route.endsWith("/usage") ? sum + n : sum),
+      0,
+    );
+
+  recording.known.add(session.id);
+  session.busy = true;
+  session.context = { measured: 0, limit: 100_000 };
+
+  await base.runPromise(pass);
+
+  // The turn measured its tokens and ended before the next pass
+  session.context = { measured: 52_000, limit: 100_000 };
+  session.busy = false;
+
+  await base.runPromise(pass);
+
+  expect(
+    recording.observed.map((each) => [each.state, each.contextPct]),
+  ).toEqual([
+    ["running", 0],
+    ["idle", 52],
+  ]);
+
+  // Idle and untouched: no more reads
+  const reads = usageReads();
+
+  for (let n = 0; n < 3; n++) await base.runPromise(pass);
+
+  expect(usageReads()).toBe(reads);
+
+  // Its time moves (a turn that ran and ended between two passes): read once
+  session.context = { measured: 70_000, limit: 100_000 };
+  fake.write(session.id, "assistant", "done");
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(usageReads()).toBe(reads + 1);
+  expect(recording.observed.at(-1)?.contextPct).toBe(70);
+
+  await base.dispose();
+});
+
 test("a window the service doesn't know is left out, and a service without the usage read costs nothing", async () => {
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));
