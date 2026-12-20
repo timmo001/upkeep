@@ -851,7 +851,15 @@ const doChat = async (page: Page, action: ChatAction) => {
     }, action.ids);
 
   if (action.kind === "header-button") {
-    await page.locator(`upkeep-chat header.bar [data-${action.which}]`).click();
+    // Pressed from the page itself, as a sheet the run opened may cover the header
+    await page.evaluate((which) => {
+      const button = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector(`header.bar [data-${which}]`);
+
+      if (button instanceof HTMLElement) button.click();
+    }, action.which);
 
     // The question is drawn once the page has re-rendered; it is then cancelled, so nothing is asked of the server
     await page.waitForFunction(() => {
