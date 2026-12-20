@@ -3,18 +3,20 @@
  * streams are open to any authenticated caller; starting, linking,
  * compacting and freshening are for the dashboard, CLI and plugin; starting
  * and ending are theirs too, and a worker's for an agent step (it starts a
- * session on its own machine for a run whose lease it holds, and ends only a
- * session of a run it started there); waking is theirs and a worker's (it
+ * session on its own machine for a run whose lease it holds, owned by that
+ * run's coordinator, and ends only a session of a run it still holds the lease
+ * on); waking is theirs and a worker's (it
  * wakes the coordinator of a session it saw cut off); `say` is his own
  * message, so the dashboard and CLI only; and a worker reports only on its own
  * machine's sessions.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
+import type { MachineId, RunId } from "@upkeep/api/ids";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import type { SessionRef, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
-import { Effect, Layer } from "effect";
+import { DateTime, Effect, Layer } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
 const editors = ["dashboard", "cli", "plugin"] as const;
@@ -26,7 +28,28 @@ export const layer = Layer.unwrap(
 
     const refuse = (message: string) => new Unauthorized({ message });
 
-    /** An agent step's start: its own machine, a run it holds, never a coordinator. */
+    /** The run, once this machine's lease on it is shown to be held and not yet lapsed. */
+    const requireLease = Effect.fnUntraced(function* (
+      id: RunId,
+      machine: MachineId | undefined,
+      gone: string,
+    ) {
+      const run = yield* runs
+        .get({ run: id })
+        .pipe(Effect.catchTag("RunNotFound", () => Effect.fail(refuse(gone))));
+
+      const lease = run.lease;
+
+      if (lease === undefined || lease.machine !== machine)
+        return yield* refuse(
+          `This machine doesn't hold the lease on ${run.id}`,
+        );
+
+      if (DateTime.isLessThan(lease.until, yield* DateTime.now))
+        return yield* refuse(`The lease on ${run.id} lapsed`);
+    });
+
+    /** An agent step's start: its own machine, a run it holds, never a coordinator, and owned by the run's coordinator. */
     const requireStart = Effect.fnUntraced(function* (spec: StartSpec) {
       const caller = yield* requireScope(...editors, "worker");
 
@@ -42,21 +65,19 @@ export const layer = Layer.unwrap(
       if (spec.role === "coordinator")
         return yield* refuse("A worker can't start a coordinator session");
 
-      const run = yield* runs
-        .get({ run: spec.run })
-        .pipe(
-          Effect.catchTag("RunNotFound", () =>
-            Effect.fail(refuse(`Run ${spec.run} isn't there to start one for`)),
-          ),
+      if (spec.parent !== undefined || spec.work !== undefined)
+        return yield* refuse(
+          "A worker's session belongs to its run's coordinator, so it can't name a parent or work",
         );
 
-      if (run.lease?.machine !== caller.machine)
-        return yield* refuse(
-          `This machine doesn't hold the lease on ${run.id}`,
-        );
+      yield* requireLease(
+        spec.run,
+        caller.machine,
+        `Run ${spec.run} isn't there to start one for`,
+      );
     });
 
-    /** An agent step's end: a session on its own machine that a run started. */
+    /** An agent step's end: a session on its own machine, of a run whose lease it still holds. */
     const requireEnd = Effect.fnUntraced(function* (input: SessionRef) {
       const caller = yield* requireScope(...editors, "worker");
 
@@ -68,6 +89,12 @@ export const layer = Layer.unwrap(
 
       if (session.owner.run === undefined)
         return yield* refuse("A worker ends only a session a run started");
+
+      yield* requireLease(
+        session.owner.run,
+        caller.machine,
+        `Run ${session.owner.run} isn't there to end a session of`,
+      );
     });
 
     return Layer.mergeAll(

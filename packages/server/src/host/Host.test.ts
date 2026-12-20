@@ -38,6 +38,7 @@ import {
   RunId,
   SessionId,
   WikiPath,
+  WorkId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
@@ -690,7 +691,7 @@ const leaseTest = [
   "",
 ].join("\n");
 
-test("a worker starts a session only for a run it holds the lease on, on its own machine, and ends only a run's session there", async () => {
+test("a worker starts a session only for a run it holds a live lease on, on its own machine, owned by that run's coordinator, and ends only a session of such a run there", async () => {
   const result = await run(
     Effect.gen(function* () {
       const { worker } = yield* tokens;
@@ -714,9 +715,14 @@ test("a worker starts a session only for a run it holds the lease on, on its own
 
       const startFor = (
         run: RunId | undefined,
-        extra: { machine?: MachineId; role?: "builder" | "coordinator" } = {},
+        extra: {
+          machine?: MachineId;
+          role?: "builder" | "coordinator";
+          parent?: SessionId;
+          work?: WorkId;
+        } = {},
       ) => {
-        const spec = {
+        const base = {
           title: "From an agent step",
           role: extra.role ?? "builder",
           why: "Host test",
@@ -726,10 +732,20 @@ test("a worker starts a session only for a run it holds the lease on, on its own
           directory: "/work",
         } as const;
 
+        const withRun = run === undefined ? base : { ...base, run };
+
+        const withParent =
+          extra.parent === undefined
+            ? withRun
+            : { ...withRun, parent: extra.parent };
+
+        const spec =
+          extra.work === undefined
+            ? withParent
+            : { ...withParent, work: extra.work };
+
         return outcome(
-          Effect.flatMap(SessionsService, (sessions) =>
-            sessions.start(run === undefined ? spec : { ...spec, run }),
-          ),
+          Effect.flatMap(SessionsService, (sessions) => sessions.start(spec)),
           worker,
         );
       };
@@ -744,6 +760,29 @@ test("a worker starts a session only for a run it holds the lease on, on its own
 
       const onBox = SessionId.make("ses_box_host");
 
+      /** A session on `box` that `run` started. */
+      const startedBy = (session: SessionId, run: RunId | undefined) =>
+        Effect.gen(function* () {
+          yield* Effect.flatMap(SessionsService, (sessions) =>
+            sessions.link({
+              session,
+              machine: box,
+              runner: "headless",
+              directory: "/work",
+            }),
+          );
+
+          yield* Effect.flatMap(
+            SqlClient.SqlClient,
+            (sql) =>
+              sql`UPDATE sessions SET owner_run = ${run ?? null},
+                owner = json_set(owner, '$.run', ${run ?? null}) WHERE id = ${session}`,
+          );
+        });
+
+      const ofHeld = SessionId.make("ses_box_held_run");
+      const ofWaiting = SessionId.make("ses_box_waiting_run");
+
       yield* link;
 
       yield* Effect.flatMap(SessionsService, (sessions) =>
@@ -757,7 +796,10 @@ test("a worker starts a session only for a run it holds the lease on, on its own
         }),
       );
 
-      return {
+      yield* startedBy(ofHeld, held?.id);
+      yield* startedBy(ofWaiting, waiting?.id);
+
+      const before = {
         claimed: claimed.map((each) => each.id === held?.id),
         noRun: yield* startFor(undefined),
         elsewhere: yield* startFor(held?.id, {
@@ -766,11 +808,29 @@ test("a worker starts a session only for a run it holds the lease on, on its own
         coordinator: yield* startFor(held?.id, { role: "coordinator" }),
         unknownRun: yield* startFor(RunId.make("run_unknown")),
         notLeased: yield* startFor(waiting?.id),
+        parent: yield* startFor(held?.id, { parent: linked }),
+        work: yield* startFor(held?.id, { work: WorkId.make("work_other") }),
         leased: (yield* startFor(held?.id)).startsWith("Unauthorized")
           ? "refused"
           : "past the scope check",
         endAnotherMachine: yield* endOf(linked),
         endNoRun: yield* endOf(onBox),
+        endOtherRun: yield* endOf(ofWaiting),
+        endHeldRun: (yield* endOf(ofHeld)).startsWith("Unauthorized")
+          ? "refused"
+          : "past the scope check",
+      };
+
+      yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql`UPDATE runs SET lease_until = ${new Date(0).toISOString()} WHERE id = ${held?.id}`,
+      );
+
+      return {
+        ...before,
+        lapsedStart: yield* startFor(held?.id),
+        lapsedEnd: yield* endOf(ofHeld),
       };
     }),
     { "automations/lease-test": leaseTest },
@@ -786,10 +846,23 @@ test("a worker starts a session only for a run it holds the lease on, on its own
     notLeased: expect.stringContaining(
       "Unauthorized: This machine doesn't hold the lease on run_",
     ),
+    parent:
+      "Unauthorized: A worker's session belongs to its run's coordinator, so it can't name a parent or work",
+    work: "Unauthorized: A worker's session belongs to its run's coordinator, so it can't name a parent or work",
     leased: "past the scope check",
     endAnotherMachine:
       "Unauthorized: This token is for another machine than other",
     endNoRun: "Unauthorized: A worker ends only a session a run started",
+    endOtherRun: expect.stringContaining(
+      "Unauthorized: This machine doesn't hold the lease on run_",
+    ),
+    endHeldRun: "past the scope check",
+    lapsedStart: expect.stringMatching(
+      /^Unauthorized: The lease on run_\w+ lapsed$/,
+    ),
+    lapsedEnd: expect.stringMatching(
+      /^Unauthorized: The lease on run_\w+ lapsed$/,
+    ),
   });
 });
 
