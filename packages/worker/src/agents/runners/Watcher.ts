@@ -67,7 +67,6 @@ export const gather = Duration.millis(250);
 export const changes = [
   "permission.asked",
   "permission.replied",
-  "permission.rejected",
   "form.created",
   "form.replied",
   "form.cancelled",
