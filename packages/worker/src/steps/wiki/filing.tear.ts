@@ -15,8 +15,10 @@
  * same before and after it); that no more than twelve filing runs start in any
  * hour; that after a failure the next firing is deferred by the gate's
  * backoff, never queued; that once landing works, a run lands the oldest
- * proposals up to its batch and no more, so every queued proposal lands in
- * the end; and that a failed landing loses no proposal.
+ * proposals that can land together (the run of headings of the one page up to
+ * the first repeat, as the model's own queue works out) up to its batch and no
+ * more, so every queued proposal lands in the end; and that a failed landing
+ * loses no proposal.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-service-constructor-imports -- the definition is plain data the real parser decodes, and `makeCurrent` is the runtime's test fixture for what a step sees */
 import {
@@ -131,6 +133,8 @@ interface State {
   failures: number;
   backoffUntil: number;
   proposed: number;
+  /** The headings of the queued proposals, oldest first, all on the one page. */
+  queue: Array<string>;
   landed: number;
   failedRuns: number;
   deferred: number;
@@ -264,8 +268,8 @@ const performWork = async (app: App): Promise<Reply> => {
   return { op: "work", runs: results };
 };
 
-const proposeOne = (app: App, heading: (typeof headings)[number]) =>
-  app.wiki.runPromise(
+const proposeOne = async (app: App, heading: (typeof headings)[number]) => {
+  await app.wiki.runPromise(
     Effect.flatMap(Wiki, (wiki) =>
       wiki.propose({
         path: wikiPath("notes/p0"),
@@ -277,6 +281,10 @@ const proposeOne = (app: App, heading: (typeof headings)[number]) =>
       }),
     ).pipe(Random.withSeed(`${app.seed}:${app.calls.n++}`)),
   );
+
+  // Proposals are taken oldest first, so each needs a time of its own
+  await app.wiki.runPromise(TestClock.adjust(Duration.millis(1)));
+};
 
 const advance = async (app: App, by: Duration.Duration) => {
   await app.wiki.runPromise(TestClock.adjust(by));
@@ -366,6 +374,7 @@ export default test<Act, State, { filing: typeof filingHost }>({
     failures: 0,
     backoffUntil: 0,
     proposed: 0,
+    queue: [],
     landed: 0,
     failedRuns: 0,
     deferred: 0,
@@ -388,7 +397,12 @@ export default test<Act, State, { filing: typeof filingHost }>({
   act(w, a) {
     if (a.op === "push") w.state.allow = a.allow;
 
-    if (a.op === "propose") w.state.proposed += a.count;
+    if (a.op === "propose") {
+      w.state.proposed += a.count;
+
+      for (let index = 0; index < a.count; index++)
+        w.state.queue.push(a.heading);
+    }
 
     w.hosts.filing.send(a);
   },
@@ -454,9 +468,21 @@ export default test<Act, State, { filing: typeof filingHost }>({
       state.backoffUntil = 0;
       state.landed += run.landed;
 
-      expect(run.landed, "a-run-lands-the-oldest-up-to-its-batch").toEqual(
-        Math.min(run.queuedBefore, defaultBatch),
-      );
+      // From the oldest, per page the run up to the first heading repeated, at most the batch
+      const taken = new Set<string>();
+
+      for (const heading of state.queue) {
+        if (taken.size >= defaultBatch || taken.has(heading)) break;
+
+        taken.add(heading);
+      }
+
+      state.queue = state.queue.slice(taken.size);
+
+      expect(
+        run.landed,
+        "a-run-lands-the-oldest-that-can-land-together-up-to-its-batch",
+      ).toEqual(taken.size);
     }
   },
   check(w) {

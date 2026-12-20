@@ -1,9 +1,10 @@
 /**
  * The `wiki-filing` step: lands the queued wiki proposals. Proposals already
  * hold each entry as it should read now, so `check` takes the oldest queued
- * ones up to the batch and `act` asks the Wiki to land exactly those; the
- * Wiki writes the one commit, keeps decision changes back for him and sends
- * the notices. Under `hold` nothing lands and one held item lists them.
+ * ones that can land together, up to the batch, and `act` asks the Wiki to
+ * land exactly those; the Wiki writes the one commit, keeps decision changes
+ * back for him and sends the notices. Under `hold` nothing lands and one held
+ * item lists them.
  *
  * It never queues another run, however landing went: the next one comes from
  * the trigger, and the gate's backoff after a failure and its hourly cap are
