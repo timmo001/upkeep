@@ -9,7 +9,8 @@
  * each session imported parents first
  * into its folder, then a handoff for the sessions at the top, the one the
  * move was asked for resuming by itself. A failure undoes what it made, and a
- * second run finds the copies it already made by the move they carry. A
+ * second run finds the copies it already made by the move they carry, and
+ * the handoffs they still lack by the move their text ends with. A
  * service that's down or refuses is `MoveStepFailed` with its reason.
  */
 import { SessionId } from "@upkeep/api/ids";
@@ -49,6 +50,8 @@ const why = (error: SessionError | CallError) =>
     : Predicate.isTagged(error, "OpenCodeRejected")
       ? `OpenCode refused (${error.status}): ${error.message}`
       : error.message;
+
+const markerOf = (move: string) => `(Upkeep move ${move})`;
 
 const failing =
   (what: string) =>
@@ -214,6 +217,28 @@ export const layer = Layer.effect(
         Effect.catchTag("SessionGone", () => Effect.succeed(Option.none())),
       );
 
+    /** Whether a copy already has its move's handoff, found by the marker the handoff ends with. */
+    const handed = Effect.fnUntraced(function* (id: string, move: string) {
+      let cursor: string | undefined;
+
+      do {
+        const page = yield* oc
+          .messages(id, { cursor })
+          .pipe(failing(`Couldn't read ${id}'s messages`));
+
+        if (
+          page.messages.some((message) =>
+            message.text?.includes(markerOf(move)),
+          )
+        )
+          return true;
+
+        cursor = page.next;
+      } while (cursor !== undefined);
+
+      return false;
+    });
+
     const unpack = Effect.fn("Mover.unpack")(function* (input: UnpackRequest) {
       const move = String(input.move);
       const to = identity.machine;
@@ -259,7 +284,15 @@ export const layer = Layer.effect(
             movedOf(copy.value.metadata) === move,
         );
 
-        if (already)
+        const tops = pack.sessions.filter((session) => session.parent === null);
+
+        // Copies are stamped when imported, before their handoff, so a landing
+        // that died between the two looks done until the handoff is looked for
+        const handedOff = already
+          ? yield* Effect.filter(tops, (session) => handed(session.id, move))
+          : [];
+
+        if (already && handedOff.length === tops.length)
           return {
             sessions: pack.sessions.map((session, index) => ({
               id: session.id,
@@ -320,16 +353,16 @@ export const layer = Layer.effect(
               .pipe(failing(`Couldn't archive ${session.id}`));
         }
 
-        const tops = pack.sessions.filter((session) => session.parent === null);
-
         for (const session of tops) {
+          if (handedOff.includes(session)) continue;
+
           const isRoot = session.id === input.session;
           const folder = landed.get(session.directory);
 
           yield* oc
             .handoff(
               session.id,
-              handoffOf({
+              `${handoffOf({
                 from: input.from,
                 to,
                 running: session.running,
@@ -346,7 +379,7 @@ export const layer = Layer.effect(
                         directory: landed.get(other.directory)?.directory,
                       }))
                   : [],
-              }),
+              })}\n\n${markerOf(move)}`,
               isRoot || session.running,
             )
             .pipe(failing(`Couldn't send ${session.id} its handoff`));

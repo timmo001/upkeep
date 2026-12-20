@@ -297,6 +297,31 @@ test("landing a pack twice makes nothing again and gives the same folders", asyn
   expect(beta.handoffs).toHaveLength(2);
 });
 
+test("a landing that died between the import and the handoff sends the handoff, once", async () => {
+  const clone = checkout();
+  const { top, worker } = seed(clone);
+  const packed = await mover("alpha", alpha).pack(request(top.id, [worker.id]));
+  const target = mover("beta", beta);
+
+  await target.unpack(landed(packed));
+
+  // The copies are there and stamped, but the handoffs never arrived
+  for (const copy of beta.sessions.values())
+    copy.messages = copy.messages.filter(
+      (message) => !message.text?.includes("Upkeep move"),
+    );
+
+  beta.handoffs.length = 0;
+
+  await target.unpack(landed(packed));
+  await target.unpack(landed(packed));
+
+  expect(beta.handoffs.map((each) => each.session)).toEqual([
+    top.id,
+    worker.id,
+  ]);
+});
+
 test("a landing that fails partway deletes what it imported and leaves no worktree", async () => {
   const clone = checkout();
   const { top, worker } = seed(clone);
