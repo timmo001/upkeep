@@ -61,7 +61,13 @@ import {
 } from "../shell/contexts.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { repositoryOf } from "./names.ts";
-import { coordinatorKey, navOf, parseKey, sessionKey } from "./nav.ts";
+import {
+  askingBy,
+  coordinatorKey,
+  navOf,
+  parseKey,
+  sessionKey,
+} from "./nav.ts";
 import { peekFacts } from "./peek.ts";
 import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
 import { capitalised } from "./title.ts";
@@ -618,19 +624,8 @@ export class Sessions extends LitElement {
   }
 
   /** The permissions each session has asked and not had answered, one slot memoised on the held list. */
-  private readonly askingOf = memoised(
-    (held: OpenHeld): ReadonlyMap<SessionId, number> => {
-      const asking = new Map<SessionId, number>();
-
-      for (const item of held.items) {
-        const session = item.about.session;
-
-        if (item.kind === "permission" && session !== undefined)
-          asking.set(session, (asking.get(session) ?? 0) + 1);
-      }
-
-      return asking;
-    },
+  private readonly askingOf = memoised((held: OpenHeld) =>
+    askingBy(held.items),
   );
 
   /** The rows, drawn again only when what they show changes, and once a minute for the times on them. */

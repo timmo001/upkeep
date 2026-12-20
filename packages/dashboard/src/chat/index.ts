@@ -11,9 +11,14 @@
  * is rendered once per change (by id and content), and the scroll position is
  * kept per session, with new output following the bottom while he's there.
  * Messages that asked him link to the Decisions sheet rather than drawing a
- * card here, since there is one Decisions section. Every open permission is
- * pinned above the transcript, with its answers, whenever the Needs-you column
- * isn't showing (collapsed, or a sheet on a phone).
+ * card here, since there is one Decisions section. Permissions are answered
+ * here too: an open permission from this session, or from any agent it
+ * started, at any depth (OpenCode's subagents and Upkeep's workers), is a card
+ * at the foot of the transcript above the composer, the same card Decisions
+ * draws, and while the Needs-you column isn't showing (collapsed, or a sheet
+ * on a phone) every open permission is there. The agents the session started
+ * itself are cards in the transcript where they started, live, each opening
+ * its own chat when pressed.
  *
  * What he writes goes through the outbox: the composer hands each message
  * over, it shows as a pending bubble at the end of the transcript, goes out
@@ -28,7 +33,7 @@ import "./composer.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
-import { getStorage } from "@timmo001/groundwork-ui";
+import { fadeIn, getStorage } from "@timmo001/groundwork-ui";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
 import { VirtualizerController } from "@tanstack/lit-virtual";
@@ -41,6 +46,7 @@ import type {
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { type CoordinatorId, type SessionId } from "@upkeep/api/ids";
 import { unauthorized } from "@upkeep/api/remote";
+import type { Repository } from "@upkeep/api/repositories";
 import type {
   LinkFailed,
   NoRunner,
@@ -67,12 +73,18 @@ import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { inMilliseconds } from "../decisions/leave.ts";
+import { Clock, memoised } from "../live/support.ts";
 import {
   openContext,
   remoteContext,
   selectedContext,
+  serverContext,
 } from "../shell/contexts.ts";
-import type { Remote } from "../shell/remote.ts";
+import { heldContext, type OpenHeld } from "../shell/held.ts";
+import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { askingBy } from "../sessions/nav.ts";
+import { fetchRepositories } from "../sessions/repositories.ts";
 import { reconnecting } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import {
@@ -83,6 +95,15 @@ import {
   phPencilSimple,
   phX,
 } from "../icons.ts";
+import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
+import {
+  cardOf,
+  chainOf,
+  parentsOf,
+  placeAgents,
+  sameKin,
+  startedBy,
+} from "./agents.ts";
 import {
   type Composer,
   type ComposerSend,
@@ -135,6 +156,8 @@ interface View {
   readonly successor: SessionId | undefined;
   /** When the session's busy stretch began, while it's at work. */
   readonly busy: number | undefined;
+  /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
+  readonly family: ReadonlyMap<SessionId, Session> | undefined;
 }
 
 /** A session left behind, with where he had scrolled to, so switching back returns there. */
@@ -148,6 +171,7 @@ type Item =
   | { readonly key: string; readonly divider: SessionId }
   | { readonly key: string; readonly message: TranscriptMessage }
   | { readonly key: string; readonly turn: Turn }
+  | { readonly key: string; readonly agents: ReadonlyArray<SessionId> }
   | { readonly key: string; readonly pending: Entry };
 
 interface Rendered {
@@ -166,6 +190,7 @@ const none: View = {
   transcript: empty,
   successor: undefined,
   busy: undefined,
+  family: undefined,
 };
 
 const loading: View = { ...none, status: "loading" };
@@ -244,6 +269,8 @@ export class Chat extends LitElement {
     display: { state: true },
     away: { state: true },
     copied: { state: true },
+    held: { state: true },
+    repositories: { state: true },
   };
 
   static override readonly styles = css`
@@ -507,6 +534,7 @@ export class Chat extends LitElement {
 
     ${workStyles}
 
+    ${agentStyles}
     .divider {
       display: flex;
       align-items: center;
@@ -575,6 +603,10 @@ export class Chat extends LitElement {
   declare private away: boolean;
   /** The message or turn whose copy button just copied, for a moment. */
   declare private copied: string | undefined;
+  /** The open held items, for which agents are waiting on a permission. */
+  declare private held: OpenHeld;
+  /** The repositories the agents are named after, as the left column names them. */
+  declare private repositories: ReadonlyArray<Repository>;
 
   /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
   private readonly toggled = new Map<string, boolean>();
@@ -598,6 +630,7 @@ export class Chat extends LitElement {
         replaces: unknown;
         pending: unknown;
         scope: unknown;
+        agents: string;
       }
     | undefined;
   private pinned = true;
@@ -610,6 +643,83 @@ export class Chat extends LitElement {
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
 
+  /** The agents the session has had, so one that turns up later is told apart and fades in. */
+  private knownAgents: Set<SessionId> | undefined;
+  private readonly freshAgents = new Set<SessionId>();
+
+  /** The memoised answers to who belongs to the chat that's open, each redone only when its inputs change. */
+  private readonly entries = memoised(entriesOf);
+
+  private readonly parents = memoised(
+    (
+      family: ReadonlyMap<SessionId, Session> | undefined,
+      adopter: SessionId | undefined,
+    ) =>
+      parentsOf(
+        [...(family?.values() ?? [])].map((session) => ({
+          id: session.id,
+          parent: session.owner.parent,
+          role: session.role,
+        })),
+        adopter,
+      ),
+  );
+
+  private readonly chain = memoised(
+    (
+      parents: ReturnType<typeof parentsOf>,
+      root: SessionId | undefined,
+    ): ReadonlySet<SessionId> =>
+      root === undefined ? new Set() : chainOf(root, parents),
+  );
+
+  private readonly started = memoised(
+    (
+      root: SessionId | undefined,
+      parents: ReturnType<typeof parentsOf>,
+      family: ReadonlyMap<SessionId, Session> | undefined,
+    ) =>
+      root === undefined || family === undefined
+        ? []
+        : startedBy(root, parents, family),
+  );
+
+  private readonly asking = memoised((held: OpenHeld) => askingBy(held.items));
+
+  /** The coordinators' names the permission prompts say who is asking by. */
+  private readonly names = memoised(
+    (coordinators: ReadonlyMap<CoordinatorId, Coordinator>) =>
+      new Map(
+        [...coordinators.values()].map((each) => [each.id, each.name] as const),
+      ),
+  );
+
+  private readonly agentsView: AgentsView = {
+    open: (key, fallback) => this.toggled.get(key) ?? fallback,
+    toggled: (key, open, fallback) => this.remember(key, open, fallback),
+    href: () => this.agentHref(),
+    pick: (event, id) => {
+      // A key that asks for a new tab or window gets the link as it is
+      if (
+        event.button !== 0 ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey
+      )
+        return;
+
+      event.preventDefault();
+      this.selectedConsumer.value?.selectSession(id);
+    },
+    drawn: (id, card) => {
+      if (card instanceof HTMLElement && this.freshAgents.delete(id)) {
+        inMilliseconds(card);
+        fadeIn(card);
+      }
+    },
+  };
+
   private readonly selectedConsumer = new ContextConsumer(this, {
     context: selectedContext,
     subscribe: true,
@@ -618,6 +728,11 @@ export class Chat extends LitElement {
 
   private readonly openConsumer = new ContextConsumer(this, {
     context: openContext,
+    subscribe: true,
+  });
+
+  private readonly serverConsumer = new ContextConsumer(this, {
+    context: serverContext,
     subscribe: true,
   });
 
@@ -641,6 +756,18 @@ export class Chat extends LitElement {
     this.display = readDisplay();
     this.away = false;
     this.copied = undefined;
+    this.held = { items: [], connection: "unpaired" };
+    this.repositories = [];
+    // The agents' elapsed times move on once a minute, as the left column's do
+    new Clock(this);
+
+    new ContextConsumer(this, {
+      context: heldContext,
+      subscribe: true,
+      callback: (held) => {
+        this.held = held;
+      },
+    });
 
     new ContextConsumer(this, {
       context: remoteContext,
@@ -717,6 +844,18 @@ export class Chat extends LitElement {
     return id === undefined ? undefined : this.coordinators.get(id);
   }
 
+  /** The repositories the agents are named after, asked of the server once when the page connects, as the left column's. */
+  private async nameAgents() {
+    const server = this.serverConsumer.value;
+    const token = storedToken(localStorage.getItem(tokenKey));
+
+    if (server === undefined || token === undefined) return;
+
+    const listed = await fetchRepositories(server, token);
+
+    if (listed !== undefined) this.repositories = listed;
+  }
+
   private watch(remote: Remote | undefined) {
     this.stop();
     this.remote = remote;
@@ -729,6 +868,7 @@ export class Chat extends LitElement {
     }
 
     this.connection = "loading";
+    void this.nameAgents();
 
     const failed = (cause: Cause.Cause<unknown>) => {
       this.connection = Option.isSome(unauthorized(cause))
@@ -823,6 +963,8 @@ export class Chat extends LitElement {
     this.sessionFiber = undefined;
     this.following = wanted;
     this.loadingOlder = false;
+    this.knownAgents = undefined;
+    this.freshAgents.clear();
 
     if (wanted === undefined) {
       this.view = this.coordinators.size === 0 ? loading : none;
@@ -921,6 +1063,25 @@ export class Chat extends LitElement {
     const successor = (found: SessionId | undefined) =>
       this.revise(id, (view) => ({ ...view, successor: found }));
 
+    /** The session set among the coordinator's, unless it reads the same as the one there. */
+    const kin = (each: Session) =>
+      this.revise(id, (view) => {
+        const known = view.family?.get(each.id);
+
+        if (known !== undefined && sameKin(known, each)) return view;
+
+        return {
+          ...view,
+          family: new Map(view.family ?? []).set(each.id, each),
+        };
+      });
+
+    const family = (all: ReadonlyArray<Session>) =>
+      this.revise(id, (view) => ({
+        ...view,
+        family: new Map(all.map((each) => [each.id, each])),
+      }));
+
     return Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
       const works = yield* WorkService.Service;
@@ -949,13 +1110,27 @@ export class Chat extends LitElement {
               Effect.forkScoped({ startImmediately: true }),
             );
 
-      // The session's own state, as it changes, for the composer's working lane
-      if (session.state !== "ended")
-        yield* sessions.changes().pipe(
-          Stream.filter((each) => each.id === id),
-          Stream.runForEach((each) => Effect.sync(() => changed(each))),
-          Effect.forkScoped({ startImmediately: true }),
-        );
+      // The session's own state, as it changes, for the composer's working
+      // lane, and its coordinator's other sessions', for the agents it started
+      const earlyKin: Array<Session> = [];
+      let kinListed = false;
+
+      yield* sessions.changes().pipe(
+        Stream.filter(
+          (each) =>
+            each.id === id ||
+            each.owner.coordinator === session.owner.coordinator,
+        ),
+        Stream.runForEach((each) =>
+          Effect.sync(() => {
+            if (each.id === id && session.state !== "ended") changed(each);
+
+            if (kinListed) kin(each);
+            else earlyKin.push(each);
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
 
       const work =
         session.owner.work === undefined
@@ -975,11 +1150,19 @@ export class Chat extends LitElement {
       listed = true;
       early.length = 0;
 
-      if (following === undefined) {
-        const all = yield* sessions.list({
-          coordinator: session.owner.coordinator,
-        });
+      // The coordinator's sessions, which the agents this one started are among; what changed while they loaded goes over them
+      const all = yield* sessions.list({
+        coordinator: session.owner.coordinator,
+      });
 
+      family(all);
+
+      for (const each of earlyKin) kin(each);
+
+      kinListed = true;
+      earlyKin.length = 0;
+
+      if (following === undefined) {
         successor(all.find((each) => each.replaces === id)?.id);
 
         return yield* Effect.never;
@@ -1273,8 +1456,15 @@ export class Chat extends LitElement {
     return selected?.session === undefined ? selected?.coordinator : undefined;
   }
 
+  /** The coordinator's own session as the one that adopts its un-parented workers: only in its own chat. */
+  private get adopter(): SessionId | undefined {
+    const own = this.coordinator?.session;
+
+    return own !== undefined && own === this.following ? own : undefined;
+  }
+
   override willUpdate() {
-    const { transcript, session } = this.view;
+    const { transcript, session, family } = this.view;
     const replaces = session?.replaces;
     const scope = this.bubbles;
 
@@ -1296,28 +1486,74 @@ export class Chat extends LitElement {
       if (settled.length !== this.outbox.length) this.setOutbox(settled);
     }
 
+    // The agents the session started itself, and which of them are new since it was shown
+    const started = this.started(
+      this.following,
+      this.parents(family, this.adopter),
+      family,
+    );
+
+    if (family !== undefined) {
+      const known = (this.knownAgents ??= new Set(
+        started.map((each) => each.id),
+      ));
+
+      for (const each of started)
+        if (!known.has(each.id)) {
+          known.add(each.id);
+          this.freshAgents.add(each.id);
+        }
+    }
+
+    const agents = `${transcript.older ?? ""}|${started.map((each) => `${each.id}@${each.at}`).join(",")}`;
+
     if (
       this.itemsOf?.messages !== transcript.messages ||
       this.itemsOf.replaces !== replaces ||
       this.itemsOf.pending !== this.outbox ||
-      this.itemsOf.scope !== scope
+      this.itemsOf.scope !== scope ||
+      this.itemsOf.agents !== agents
     ) {
       this.itemsOf = {
         messages: transcript.messages,
         replaces,
         pending: this.outbox,
         scope,
+        agents,
+      };
+
+      const entries = this.entries(transcript.messages);
+
+      // Each agent's card goes after the last row that had begun when it started
+      const placed = placeAgents(
+        entries.map((entry) =>
+          DateTime.toEpochMillis(
+            entry.kind === "turn" ? entry.turn.at : entry.message.at,
+          ),
+        ),
+        started,
+        transcript.older !== undefined,
+      );
+
+      const agentsAt = (index: number): ReadonlyArray<Item> => {
+        const ids = placed.get(index);
+
+        return ids === undefined || ids[0] === undefined
+          ? []
+          : [{ key: `agents:${ids[0]}`, agents: ids }];
       };
 
       const items: ReadonlyArray<Item> = [
         ...(replaces === undefined
           ? []
           : [{ key: "divider", divider: replaces }]),
-        ...entriesOf(transcript.messages).map((entry) =>
+        ...agentsAt(-1),
+        ...entries.flatMap((entry, index): ReadonlyArray<Item> => [
           entry.kind === "turn"
             ? { key: entry.turn.key, turn: entry.turn }
             : { key: entry.message.id, message: entry.message },
-        ),
+          ...agentsAt(index),
+        ]),
         ...(scope === undefined ? [] : pendingOf(this.outbox, scope)).map(
           (entry) => ({ key: `pending:${entry.key}`, pending: entry }),
         ),
@@ -1479,23 +1715,76 @@ export class Chat extends LitElement {
     </article>`;
   }
 
+  /** Where the agent's chat is kept: the page's address, which holds only the coordinator. */
+  private agentHref() {
+    const url = new URL(location.href);
+
+    const coordinator =
+      this.coordinator?.id ?? this.view.session?.owner.coordinator;
+
+    if (coordinator !== undefined)
+      url.searchParams.set("coordinator", coordinator);
+
+    return url.toString();
+  }
+
+  /** What he opened or shut, kept by key so a row that scrolls away and back is as he left it. */
+  private remember(key: string, open: boolean, fallback: boolean) {
+    // A setting change, or a turn settling, opens or shuts rows itself, which isn't his choice
+    if (open === (this.toggled.get(key) ?? fallback)) return;
+
+    if (open === fallback) this.toggled.delete(key);
+    else this.toggled.set(key, open);
+
+    // `pinned` is left as it is: at the bottom the view follows the row
+    // as it glides, and anywhere else nothing moves it
+  }
+
   /** What the work rows need from the chat: the setting, whether it's going on now, and what he has opened. */
   private workView(live: boolean): WorkView {
     return {
       display: this.display,
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
-      toggled: (key, open, fallback) => {
-        // A setting change, or a turn settling, opens or shuts rows itself, which isn't his choice
-        if (open === (this.toggled.get(key) ?? fallback)) return;
-
-        if (open === fallback) this.toggled.delete(key);
-        else this.toggled.set(key, open);
-
-        // `pinned` is left as it is: at the bottom the view follows the row
-        // as it glides, and anywhere else nothing moves it
-      },
+      toggled: (key, open, fallback) => this.remember(key, open, fallback),
     };
+  }
+
+  /** The agents the session started where one of them did: a card each, or a fold when there are many. */
+  private agentRow(key: string, ids: ReadonlyArray<SessionId>) {
+    const { family, session, work } = this.view;
+
+    const owner = session?.owner.coordinator;
+
+    const coordinator =
+      (owner === undefined ? undefined : this.coordinators.get(owner)) ??
+      this.coordinator;
+
+    if (family === undefined || coordinator === undefined) return nothing;
+
+    const now = Date.now();
+    const asking = this.asking(this.held);
+
+    const cards = ids.flatMap((id) => {
+      const agent = family.get(id);
+
+      return agent === undefined
+        ? []
+        : [
+            cardOf(
+              agent,
+              coordinator,
+              this.repositories,
+              agent.owner.work !== undefined && agent.owner.work === work?.id
+                ? work.repos
+                : [],
+              asking.get(id) ?? 0,
+              now,
+            ),
+          ];
+    });
+
+    return agentsRow(key, cards, this.agentsView);
   }
 
   /** One assistant turn as one block: what it said, with its work in rows between. */
@@ -1610,6 +1899,7 @@ export class Chat extends LitElement {
 
     if ("pending" in item) return this.pendingBubble(item.pending);
 
+    if ("agents" in item) return this.agentRow(item.key, item.agents);
     const selected = this.selectedConsumer.value;
 
     return html`<div class="divider" data-divider=${item.divider}>
@@ -1847,15 +2137,21 @@ export class Chat extends LitElement {
     const coordinator = this.coordinator;
     const open = this.openConsumer.value;
 
-    // The Needs-you column answers permissions where it's showing; when it's
-    // collapsed or a sheet they are pinned here, so one is never out of sight
-    const pinned =
+    // Permissions from this session and its agents are at the foot of the
+    // transcript. While the Needs-you column isn't showing (collapsed, or a
+    // sheet) every open one is, so none is ever out of sight
+    const away =
       open !== undefined &&
       (open.drawers.includes("right") || open.collapsed.includes("right"));
 
-    return html`${this.header(coordinator)}
-      ${pinned ? html`<upkeep-permissions pinned></upkeep-permissions>` : nothing}
-      ${this.banner(coordinator)} ${this.list()}
+    return html`${this.header(coordinator)} ${this.banner(coordinator)}
+      ${this.list()}
+      <upkeep-permissions
+        foot
+        ?pinned=${away}
+        .names=${this.names(this.coordinators)}
+        .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
+      ></upkeep-permissions>
       <upkeep-phone-bar></upkeep-phone-bar>
       ${this.form(coordinator)}`;
   }

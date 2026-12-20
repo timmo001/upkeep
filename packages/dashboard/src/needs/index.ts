@@ -339,7 +339,13 @@ export class Needs extends Sheet implements AnswerHost, CardsHost {
           >All</gw-button
         >
       </header>
-      ${permissions.length === 0 ? nothing : html`<upkeep-permissions></upkeep-permissions>`}
+      ${
+        permissions.length === 0
+          ? nothing
+          : html`<upkeep-permissions
+              .names=${this.roster.names}
+            ></upkeep-permissions>`
+      }
       ${
         count === 0
           ? html`<p class="quiet" data-empty>Nothing needs you.</p>`

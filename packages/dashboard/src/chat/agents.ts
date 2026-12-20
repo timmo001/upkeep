@@ -1,0 +1,205 @@
+/**
+ * Which agents belong to the chat that's open, kept apart from the element so
+ * it can be property-tested. A session's agents are the OpenCode subagents
+ * and Upkeep workers it started, at any depth: the chain is every session
+ * whose parents lead back to it, and a permission one of them asks shows in
+ * that chat. The ones it started itself are cards in the transcript, each at
+ * the row that was going when it started, and what a card says is the
+ * session's own state in the words the left column uses.
+ */
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import type { SessionId } from "@upkeep/api/ids";
+import type { Repository } from "@upkeep/api/repositories";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import { DateTime } from "effect";
+import { agentName, chipOf } from "../sessions/nav.ts";
+import { rowOf } from "../sessions/tree.ts";
+import { clock } from "./lane.ts";
+
+/** What the chain needs of a session. */
+export interface Kin {
+  readonly id: SessionId;
+  readonly parent: SessionId | undefined;
+  readonly role: string;
+}
+
+/**
+ * Each session's parent as the left column nests it: the one it names, or,
+ * for a worker nothing named a parent for, the coordinator's own session
+ * (`adopter`), which is what a coordinator's chat shows its workers under.
+ */
+export const parentsOf = (
+  sessions: Iterable<Kin>,
+  adopter: SessionId | undefined,
+): ReadonlyMap<SessionId, SessionId | undefined> =>
+  new Map(
+    [...sessions].map((session) => [
+      session.id,
+      session.parent ??
+        (session.id !== adopter && session.role !== "coordinator"
+          ? adopter
+          : undefined),
+    ]),
+  );
+
+/** The root and every session below it, at any depth. Parents that loop back are followed once. */
+export const chainOf = (
+  root: SessionId,
+  parents: ReadonlyMap<SessionId, SessionId | undefined>,
+): ReadonlySet<SessionId> => {
+  const below = new Map<SessionId, Array<SessionId>>();
+
+  for (const [id, parent] of parents)
+    if (parent !== undefined)
+      below.set(parent, [...(below.get(parent) ?? []), id]);
+
+  const chain = new Set<SessionId>([root]);
+  const queue = [root];
+
+  for (let next = queue.shift(); next !== undefined; next = queue.shift())
+    for (const child of below.get(next) ?? [])
+      if (!chain.has(child)) {
+        chain.add(child);
+        queue.push(child);
+      }
+
+  return chain;
+};
+
+const millis = (at: DateTime.DateTime | undefined) =>
+  at === undefined ? undefined : DateTime.toEpochMillis(at);
+
+/** Whether a session reads the same wherever the chat shows it, so a change that leaves it so redraws nothing. */
+export const sameKin = (a: Session, b: Session) =>
+  a.state === b.state &&
+  a.title === b.title &&
+  a.role === b.role &&
+  a.why === b.why &&
+  a.until === b.until &&
+  a.owner.parent === b.owner.parent &&
+  a.owner.work === b.owner.work &&
+  a.directory === b.directory &&
+  millis(a.startedAt) === millis(b.startedAt) &&
+  millis(a.endedAt) === millis(b.endedAt);
+
+/** What placing needs of an agent. */
+export interface Started {
+  readonly id: SessionId;
+  readonly at: number;
+}
+
+/** The sessions whose parent, as the chain has it, is `root`: the agents it started itself, not theirs. */
+export const startedBy = (
+  root: SessionId,
+  parents: ReadonlyMap<SessionId, SessionId | undefined>,
+  family: ReadonlyMap<SessionId, Session>,
+): ReadonlyArray<Started> =>
+  [...parents].flatMap(([id, parent]) => {
+    const session = family.get(id);
+
+    return parent === root && id !== root && session !== undefined
+      ? [{ id, at: DateTime.toEpochMillis(session.startedAt) }]
+      : [];
+  });
+
+/**
+ * Where each agent's card goes among rows that began at `begins` (oldest
+ * first): after the last row that began no later than the agent did, or at
+ * `-1`, before them all. An agent from before the oldest row is left out
+ * while `older` messages remain unread, since its place is among them.
+ */
+export const placeAgents = (
+  begins: ReadonlyArray<number>,
+  agents: ReadonlyArray<Started>,
+  older: boolean,
+): ReadonlyMap<number, ReadonlyArray<SessionId>> => {
+  const placed = new Map<number, Array<SessionId>>();
+
+  const ordered = agents.toSorted(
+    (a, b) => a.at - b.at || a.id.localeCompare(b.id),
+  );
+
+  for (const agent of ordered) {
+    const at = begins.findLastIndex((begin) => begin <= agent.at);
+
+    if (at === -1 && older) continue;
+
+    placed.set(at, [...(placed.get(at) ?? []), agent.id]);
+  }
+
+  return placed;
+};
+
+/** From this many on, the agents started in one place fold into one row with a count. */
+export const foldFrom = 3;
+
+/** What a card says of an agent. */
+export interface Card {
+  readonly id: SessionId;
+  readonly badge: string | undefined;
+  readonly title: string;
+  readonly role: string;
+  readonly state: Session["state"];
+  /** The left column's chip: the state and how long it has run, or the permission it waits on. */
+  readonly chip: string;
+  readonly tone: ReturnType<typeof chipOf>["tone"];
+  /** Whether it's waiting on a permission the page can answer. */
+  readonly asking: number;
+  /** What it's doing now, when the session says. */
+  readonly doing: string;
+  /** How long it ran, once it has ended. */
+  readonly ran: string | undefined;
+}
+
+export const cardOf = (
+  session: Session,
+  coordinator: Coordinator,
+  repositories: ReadonlyArray<Repository>,
+  slugs: ReadonlyArray<string>,
+  asking: number,
+  now: number,
+): Card => {
+  const row = rowOf(session);
+  const { badge, title } = agentName(row, coordinator, repositories, slugs);
+  const ended = session.state === "ended";
+  const chip = chipOf(row, ended ? 0 : asking, now);
+
+  return {
+    id: session.id,
+    badge,
+    title,
+    role: session.role,
+    state: session.state,
+    chip: ended ? "ended" : chip.chip,
+    tone: ended ? "neutral" : chip.tone,
+    asking: ended ? 0 : asking,
+    doing: (session.until ?? session.why).trim(),
+    ran:
+      ended && session.endedAt !== undefined
+        ? clock(
+            DateTime.toEpochMillis(session.endedAt) -
+              DateTime.toEpochMillis(session.startedAt),
+          )
+        : undefined,
+  };
+};
+
+/** What a folded row says of its agents: how many, and who needs a look. */
+export const summaryOf = (cards: ReadonlyArray<Card>) => {
+  const running = cards.filter(
+    (card) => card.state === "running" || card.state === "starting",
+  ).length;
+
+  const asking = cards.reduce((sum, card) => sum + card.asking, 0);
+
+  return {
+    heading: `${cards.length} agents`,
+    detail: [
+      running === 0 ? undefined : `${running} running`,
+      asking === 0 ? undefined : `${asking} on a permission`,
+    ]
+      .filter((part) => part !== undefined)
+      .join(" · "),
+    asking,
+  };
+};

@@ -44,7 +44,10 @@ export type ChatAction =
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
   | { kind: "held-link" }
   | { kind: "divider" }
-  | { kind: "successor" };
+  | { kind: "successor" }
+  | { kind: "agent"; id: string }
+  | { kind: "fold" }
+  | { kind: "foot-answer"; held: string; answer: string };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -52,6 +55,29 @@ const MessageRow = Schema.Struct({
   text: Schema.String,
   /** How many times this message's content changed in place since the page was watched. */
   edits: Schema.Number,
+});
+
+/** An agent's card in the transcript: its state word is its chip's first word, as the left column's row has it. */
+const AgentCard = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  state: Schema.String,
+  chip: Schema.String,
+  doing: Schema.String,
+});
+
+/** The agents started in one place: folded into one row with a count, or each as a card. */
+const AgentsRow = Schema.Struct({
+  folded: Schema.NullOr(Schema.Number),
+  open: Schema.Boolean,
+  cards: Schema.Array(AgentCard),
+});
+
+/** The permissions at the foot of the transcript, with what each offers. */
+const FootPermission = Schema.Struct({
+  id: Schema.String,
+  answers: Schema.Array(Schema.String),
+  text: Schema.String,
 });
 
 const SessionRow = Schema.Struct({
@@ -109,11 +135,20 @@ const ChatView = Schema.Struct({
   }),
   /** The kind of the last action the page was given. */
   last: Schema.String,
+  /** Whether anything has been typed since the page loaded. */
+  typedAny: Schema.Boolean,
   scrollTop: Schema.Number,
   scrollHeight: Schema.Number,
   clientHeight: Schema.Number,
   messages: Schema.Array(MessageRow),
   heldLinks: Schema.Array(Schema.String),
+  /** The agent cards drawn, one entry per place they were started. */
+  agents: Schema.Array(AgentsRow),
+  /** The permission band at the foot: whether it shows every prompt (`pinned`) rather than this chat's, and the prompts in it. */
+  foot: Schema.Struct({
+    pinned: Schema.Boolean,
+    items: Schema.Array(FootPermission),
+  }),
   /** The tool rows drawn, the work groups they sit in, and the bare `<details>` left in the transcript (there should be none). */
   tools: Schema.Number,
   groups: Schema.Array(Schema.String),
@@ -150,6 +185,9 @@ const extraKinds: ReadonlyArray<string> = [
   "held-link",
   "divider",
   "successor",
+  "agent",
+  "fold",
+  "foot-answer",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -160,6 +198,10 @@ const noting = (page: Page, kind: string) =>
   page.evaluate((last) => {
     document.documentElement.dataset["tearSelected"] = "0";
     document.documentElement.dataset["tearLast"] = last;
+
+    // Typing stops the page's streams, so what a chat's opening reads may never show after it
+    if (last === "say" || last === "type")
+      document.documentElement.dataset["tearTyped"] = "1";
   }, kind);
 
 /** Clicks the nav-list row for a key, after noting where the chat is scrolled to in the session it leaves. */
@@ -220,6 +262,7 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   if (action.kind === "say" && action.to !== null) {
     await select(page, `coordinator:${action.to}`);
+
     await noting(page, action.kind);
     await page
       .locator(
@@ -309,6 +352,45 @@ const doChat = async (page: Page, action: ChatAction) => {
         divider: "[data-divider] button",
         successor: "[data-successor]",
       }[action.kind],
+    );
+
+  if (action.kind === "agent")
+    return page.evaluate((id) => {
+      const link = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector(`[data-open-agent="${id}"]`);
+
+      if (link instanceof HTMLElement) link.click();
+    }, action.id);
+
+  if (action.kind === "fold")
+    return page.evaluate(() => {
+      const fold = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("gw-expansion[data-folded]");
+
+      if (fold instanceof HTMLElement && "open" in fold) fold.open = !fold.open;
+    });
+
+  if (action.kind === "foot-answer")
+    return page.evaluate(
+      ({ held, answer }) => {
+        const card = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat")
+          ?.shadowRoot?.querySelector("upkeep-permissions")
+          ?.shadowRoot?.querySelector(
+            `[data-permissions] > li[data-held="${held}"] upkeep-held-card`,
+          )?.shadowRoot;
+
+        const target = card?.querySelector(`[data-answer="${answer}"]`);
+
+        if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
+          target.click();
+      },
+      { held: action.held, answer: action.answer },
     );
 
   return page.evaluate((to) => {
@@ -493,6 +575,7 @@ const extra = (page: Page) =>
           send: composerRoot?.querySelector("gw-button[data-send]") != null,
         },
         last: document.documentElement.dataset["tearLast"] ?? "",
+        typedAny: document.documentElement.dataset["tearTyped"] === "1",
         scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,
         scrollHeight:
           scroller instanceof HTMLElement ? scroller.scrollHeight : 0,
@@ -515,6 +598,57 @@ const extra = (page: Page) =>
         heldLinks: [...(chatRoot?.querySelectorAll("[data-held]") ?? [])].map(
           (link) => link.getAttribute("data-held") ?? "",
         ),
+        agents: [...(chatRoot?.querySelectorAll("[data-agents]") ?? [])].map(
+          (row) => ({
+            folded:
+              row.getAttribute("data-folded") === null
+                ? null
+                : Number(row.getAttribute("data-folded")),
+            open: row.hasAttribute("open"),
+            cards: [...row.querySelectorAll("[data-agent]")].map((card) => ({
+              id: card.getAttribute("data-agent") ?? "",
+              title: text(card.querySelector("[data-open-agent]")),
+              state:
+                text(card.querySelector("[data-chip]")).split(" ")[0] ?? "",
+              chip: text(card.querySelector("[data-chip]")),
+              doing: text(card.querySelector("[data-doing]")),
+            })),
+          }),
+        ),
+        foot: {
+          pinned:
+            chatRoot
+              ?.querySelector("upkeep-permissions")
+              ?.hasAttribute("pinned") === true,
+          items: [
+            ...(chatRoot
+              ?.querySelector("upkeep-permissions")
+              ?.shadowRoot?.querySelectorAll(
+                "[data-permissions] > li[data-held]",
+              ) ?? []),
+          ].flatMap((entry) => {
+            const card = entry.querySelector("upkeep-held-card");
+
+            // One being answered is on its way out, and no longer counts
+            if (card !== null && "busy" in card && card.busy === true)
+              return [];
+
+            return [
+              {
+                id: entry.getAttribute("data-held") ?? "",
+                answers: [
+                  ...(card?.shadowRoot?.querySelectorAll("[data-answer]") ??
+                    []),
+                ]
+                  .map((answer) => answer.getAttribute("data-answer") ?? "")
+                  .toSorted(),
+                text: (card?.shadowRoot?.textContent ?? "")
+                  .replace(/\s+/g, " ")
+                  .trim(),
+              },
+            ];
+          }),
+        },
         returned:
           selected && left !== null
             ? { top: Number(leftTop), pinned: leftPinned === "true" }

@@ -14,7 +14,14 @@
  * selected coordinator's, a session that has ended or can't be reached
  * shown as such, and one `coordinators.markRead` per unread message when a
  * coordinator is opened. The runner writes and the page sends only before
- * the page's first press, as the harness explains.
+ * the page's first press, as the harness explains. It also seeds two
+ * subagents of the Upkeep session (one inside the other) and a worker, with a
+ * permission from the inner subagent, the worker and an unrelated session,
+ * and holds that the agents the open session started are cards in its
+ * transcript, saying what the left column says of them and opening their
+ * chats when pressed, and that the permissions of the session and everything
+ * under it (or all of them while the Needs-you column is away) are at the
+ * foot of the chat with their answers, answered there.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import {
@@ -42,7 +49,11 @@ const link = (
   id: string,
   title: string,
   role: Role,
-  owner: { readonly coordinator?: string; readonly work?: WorkId },
+  owner: {
+    readonly coordinator?: string;
+    readonly work?: WorkId;
+    readonly parent?: string;
+  },
 ) =>
   Effect.flatMap(SessionsService.Service, (sessions) =>
     sessions.link({
@@ -56,6 +67,22 @@ const link = (
         coordinator: coordinator(owner.coordinator),
       }),
       ...(owner.work !== undefined && { work: owner.work }),
+      ...(owner.parent !== undefined && { parent: session(owner.parent) }),
+    }),
+  );
+
+/** A permission a session is waiting on, as the worker's watcher holds it. */
+const ask = (id: string, asker: string, command: string) =>
+  Effect.flatMap(Held.Service, (held) =>
+    held.hold({
+      key: `chat-permission-${id}`,
+      kind: "permission",
+      coordinator: coordinator("upkeep"),
+      title: `${asker} asks: ${command}`,
+      summary: `${command}\nPermission ${id}`,
+      choices: [],
+      about: { session: session(id) },
+      urgent: true,
     }),
   );
 
@@ -68,7 +95,30 @@ const attach = (owner: string, id: string) =>
   );
 
 /** Every session the stand-in worker runs; any other session's transcript can't be reached. */
-const known = ["ses_gen", "ses_up", "ses_up_old", "ses_gw", "ses_w1"];
+const known = [
+  "ses_gen",
+  "ses_up",
+  "ses_up_old",
+  "ses_gw",
+  "ses_w1",
+  "ses_sub1",
+  "ses_sub2",
+  "ses_wk",
+];
+
+/** The agents each chat's session started itself, as cards, and everything below it (itself too), whose permissions show there. */
+const cards = new Map([["ses_up", ["ses_sub1", "ses_w1", "ses_wk"]]]);
+
+const below = new Map([
+  ["ses_up", ["ses_up", "ses_sub1", "ses_sub2", "ses_w1", "ses_wk"]],
+]);
+
+/** What each seeded permission asks to run. */
+const commands = new Map([
+  ["ses_sub2", "mise run check"],
+  ["ses_wk", "chat/index.ts"],
+  ["ses_gw", "git status"],
+]);
 
 const lines = (prefix: string, count: number): ReadonlyArray<Line> =>
   Array.from({ length: count }, (_, index) => ({
@@ -128,6 +178,17 @@ const seed = Effect.gen(function* () {
 
   yield* link("ses_w1", "Build the chat", "builder", { work: work.id });
 
+  // Two subagents of the Upkeep session, one inside the other, and a worker
+  // that nothing named a parent for, which the chat nests under that session
+  yield* link("ses_sub1", "Read the chat", "researcher", { parent: "ses_up" });
+  yield* link("ses_sub2", "Check the cards", "quick", { parent: "ses_sub1" });
+  yield* link("ses_wk", "Build the cards", "builder", { work: work.id });
+
+  // What the inner subagent and the worker wait on, and what an unrelated session does
+  yield* ask("ses_sub2", "Check the cards", "bash: mise run check");
+  yield* ask("ses_wk", "Build the cards", "edit: chat/index.ts");
+  yield* ask("ses_gw", "Groundwork", "bash: git status");
+
   yield* Effect.flatMap(Coordinators.Service, (coordinators) =>
     Effect.forEach(["First note", "Second note"], (body) =>
       coordinators.send({
@@ -144,6 +205,9 @@ const seed = Effect.gen(function* () {
     [session("ses_up"), lines("m", 60)],
     [session("ses_up_old"), lines("o", 3)],
     [session("ses_gw"), []],
+    [session("ses_sub1"), lines("s", 2)],
+    [session("ses_sub2"), lines("t", 2)],
+    [session("ses_wk"), lines("k", 2)],
     [
       session("ses_w1"),
       [
@@ -205,10 +269,28 @@ type Server =
       readonly id: string;
       readonly text: string;
     }
-  | { readonly kind: "append"; readonly session: string; readonly id: string };
+  | { readonly kind: "append"; readonly session: string; readonly id: string }
+  | {
+      readonly kind: "observe";
+      readonly session: string;
+      readonly state: "running" | "idle";
+      readonly until: string;
+    };
 
 const act = (change: Server) =>
   Effect.gen(function* () {
+    if (change.kind === "observe") {
+      yield* Effect.flatMap(SessionsService.Service, (sessions) =>
+        sessions.observe({
+          session: session(change.session),
+          state: change.state,
+          until: change.until,
+        }),
+      );
+
+      return;
+    }
+
     if (change.kind === "rewrite") {
       yield* write(
         session(change.session),
@@ -243,6 +325,13 @@ const View = Schema.Struct({
     Schema.Struct({ id: Schema.String, session: Schema.NullOr(Schema.String) }),
   ),
   asked: Schema.String,
+  /** How many of Kestrel's messages are unread, and how many messages every coordinator holds. */
+  kestrelUnread: Schema.Number,
+  messageCount: Schema.Number,
+  /** The open permissions, and the session each is waiting for. */
+  permissions: Schema.Array(
+    Schema.Struct({ id: Schema.String, session: Schema.String }),
+  ),
 });
 
 const observe = Effect.gen(function* () {
@@ -269,13 +358,30 @@ const observe = Effect.gen(function* () {
     held.list({ states: ["open"] }),
   );
 
+  const service = yield* Coordinators.Service;
+
+  // Permissions wake their coordinator, so coordinators other than Kestrel hold messages too
+  const kestrelUnread = yield* service.messages({
+    coordinator: coordinator("kestrel"),
+    unreadOnly: true,
+  });
+
+  const everyMessage = yield* Effect.forEach(coordinators, (each) =>
+    service.messages({ coordinator: each.id }),
+  );
+
   return {
     sessions: Object.fromEntries(transcripts),
     coordinators: coordinators.map((each) => ({
       id: each.id,
       session: each.session ?? null,
     })),
-    asked: asked[0]?.id ?? "",
+    kestrelUnread: kestrelUnread.length,
+    messageCount: everyMessage.flat().length,
+    asked: asked.find((each) => each.kind === "decision")?.id ?? "",
+    permissions: asked
+      .filter((each) => each.kind === "permission")
+      .map((each) => ({ id: each.id, session: each.about.session ?? "" })),
   };
 });
 
@@ -287,7 +393,7 @@ const slack = 160;
 
 export default areaTest<Server>({
   id: "chat",
-  maxSteps: 12,
+  maxSteps: 16,
   seed,
   act,
   observe,
@@ -369,6 +475,35 @@ export default areaTest<Server>({
       ...(chat.divider === null
         ? []
         : [choice<Action<ChatAction, Server>>({ page: { kind: "divider" } })]),
+      // A subagent's card opens its chat; a fold opens to its cards
+      ...chat.agents
+        .flatMap((row) => row.cards)
+        .map((card) =>
+          choice<Action<ChatAction, Server>>({
+            page: { kind: "agent", id: card.id },
+          }),
+        ),
+      ...(chat.agents.some((row) => row.folded !== null)
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "fold" } })]
+        : []),
+      // A permission is answered where it is, at the foot of the chat
+      ...chat.foot.items.map((item) =>
+        choice<Action<ChatAction, Server>>({
+          page: { kind: "foot-answer", held: item.id, answer: "allow-once" },
+        }),
+      ),
+      ...(quiet
+        ? (["running", "idle"] as const).map((state) =>
+            choice<Action<ChatAction, Server>>({
+              server: {
+                kind: "observe",
+                session: "ses_sub1",
+                state,
+                until: `${state} at step ${w.step}`,
+              },
+            }),
+          )
+        : []),
       ...(chat.successor === null
         ? []
         : [
@@ -440,7 +575,7 @@ export default areaTest<Server>({
       );
 
       expect(chat.work, "worker-header-names-its-work").toEqual(
-        chat.worker === "ses_w1" ? "Wire the chat" : "",
+        ["ses_w1", "ses_wk"].includes(chat.worker) ? "Wire the chat" : "",
       );
     } else {
       expect(chat.title, "coordinator-header-names-it").toEqual(
@@ -610,6 +745,98 @@ export default areaTest<Server>({
     if (chat.last === "held-link")
       expect(snap.sheet, "a-held-link-opens-decisions").toEqual("decisions");
 
+    // The agents a session started are cards in its transcript, and only there
+    const started = chat.agents.flatMap((row) => row.cards);
+    const startedIds = started.map((card) => card.id).toSorted();
+    const expectedCards = cards.get(chat.session) ?? [];
+
+    expect(
+      started.every((card) => expectedCards.includes(card.id)),
+      "only-the-agents-it-started-are-cards",
+    ).toEqual(true);
+
+    // What a card says is what the left column's row for the same agent says
+    for (const card of started) {
+      const row = sections
+        .flatMap((section) => section.sessions)
+        .find((each) => each.id === card.id);
+
+      if (row !== undefined)
+        expect(card.state, `${card.id}-card-says-what-the-column-says`).toEqual(
+          row.state,
+        );
+    }
+
+    expect(
+      new Set(startedIds).size === startedIds.length,
+      "an-agent-is-one-card",
+    ).toEqual(true);
+
+    for (const row of chat.agents)
+      if (row.folded !== null) {
+        expect(row.folded >= 3, "a-fold-is-for-three-or-more-agents").toEqual(
+          true,
+        );
+
+        if (row.open)
+          expect(row.cards.length, "an-open-fold-shows-its-cards").toEqual(
+            row.folded,
+          );
+      }
+
+    const following =
+      chat.clientHeight > 0 &&
+      chat.scrollHeight - chat.scrollTop - chat.clientHeight < 48;
+
+    // Started after the last message, the cards close the transcript, so they're drawn once it's followed
+    if (following && expectedCards.length > 0 && chat.messages.length > 0) {
+      const drawn = chat.agents.reduce(
+        (sum, row) => sum + (row.folded ?? row.cards.length),
+        0,
+      );
+
+      expect(drawn, "every-agent-it-started-is-drawn").toEqual(
+        expectedCards.length,
+      );
+    }
+
+    // A permission from this session or any agent under it is at the foot,
+    // answered there; while the Needs-you column is away, every one is
+    const open = view.permissions;
+    const mineBelow = below.get(chat.session) ?? [chat.session];
+
+    const wanted = open
+      .filter((each) => chat.foot.pinned || mineBelow.includes(each.session))
+      .map((each) => each.id)
+      .toSorted();
+
+    expect(
+      chat.foot.items.map((item) => item.id).toSorted(),
+      chat.foot.pinned
+        ? "the-foot-holds-every-open-permission-when-the-column-is-away"
+        : "the-foot-holds-the-permissions-of-the-chat-and-its-agents",
+    ).toEqual(wanted);
+
+    for (const item of chat.foot.items) {
+      expect(
+        item.answers,
+        "a-foot-permission-offers-the-three-allows-and-deny",
+      ).toEqual(["allow-always", "allow-for", "allow-once", "deny"]);
+
+      const asked = open.find((each) => each.id === item.id);
+
+      expect(
+        item.text.includes(commands.get(asked?.session ?? "") ?? "?"),
+        "a-foot-permission-shows-the-command",
+      ).toEqual(true);
+    }
+
+    if (chat.last === "agent")
+      expect(
+        chat.worker !== "" && chat.session === chat.worker,
+        "pressing-an-agent-opens-its-chat",
+      ).toEqual(true);
+
     // He's back where he left it, or at the bottom if that's where he was
     if (chat.returned !== null && chat.clientHeight > 0) {
       if (chat.returned.pinned)
@@ -624,19 +851,26 @@ export default areaTest<Server>({
         ).toEqual(true);
     }
 
-    // Opening Kestrel reads its unread messages, once each
+    // Opening Kestrel reads its unread messages, once each (the others'
+    // reads count too, since the permissions wake their own coordinators)
     const kestrel = sections.find((section) => section.id === "kestrel");
     const reads = snap.rpcCalls["coordinators.markRead"] ?? 0;
 
     if (kestrel !== undefined) {
       if (kestrel.unread > 0)
-        expect(reads, "unread-stays-until-its-chat-is-opened").toEqual(0);
+        expect(
+          view.kestrelUnread > 0,
+          "unread-stays-until-its-chat-is-opened",
+        ).toEqual(true);
 
-      if (chat.coordinator === "kestrel")
+      if (chat.coordinator === "kestrel" && !chat.typedAny)
         expect(kestrel.unread, "opening-a-chat-reads-its-messages").toEqual(0);
     }
 
-    expect(reads <= 2, "each-unread-message-is-marked-read-once").toEqual(true);
+    expect(
+      reads <= view.messageCount,
+      "each-unread-message-is-marked-read-once",
+    ).toEqual(true);
     expect(
       snap.rpcCalls["sessions.transcript"] !== undefined,
       "the-transcript-is-read-from-the-server",

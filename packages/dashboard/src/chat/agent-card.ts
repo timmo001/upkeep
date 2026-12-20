@@ -1,0 +1,186 @@
+/**
+ * Draws the agents a session started, as cards in its transcript where they
+ * started: a card per agent on Groundwork's `gw-card`, with its name as the
+ * link in the heading (pressing anywhere on the card opens that agent's
+ * chat), its state chip in the words the left column uses, its role and how
+ * long it ran, and what it's doing now. Three or more started in one place
+ * fold into one `gw-expansion` row with a count, which opens to the cards.
+ */
+import "@timmo001/groundwork-ui/define/gw-card.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import type { SessionId } from "@upkeep/api/ids";
+import { css, html, nothing, render } from "lit";
+import { ref } from "lit/directives/ref.js";
+import { repeat } from "lit/directives/repeat.js";
+import { type Card, foldFrom, summaryOf } from "./agents.ts";
+
+/** What the chat tells the cards it draws. */
+export interface AgentsView {
+  /** Whether a fold is open: what he chose, or `fallback` until he has. */
+  readonly open: (key: string, fallback: boolean) => boolean;
+  readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
+  /** Where the agent's chat is, for the heading's link. */
+  readonly href: () => string;
+  /** A press on an agent's link: opens its chat unless a key asks for a new tab. */
+  readonly pick: (event: MouseEvent, id: SessionId) => void;
+  /** An agent's card has been drawn, for the chat to fade in the ones that are new. */
+  readonly drawn: (id: SessionId, card: Element | undefined) => void;
+}
+
+const working = (card: Card) =>
+  card.state === "running" ||
+  card.state === "starting" ||
+  card.state === "compacting";
+
+const cardView = (card: Card, view: AgentsView) =>
+  html`<gw-card
+    class="agent"
+    level="3"
+    description=${card.ran === undefined ? card.role : `${card.role} · ran ${card.ran}`}
+    data-agent=${card.id}
+    data-state=${card.state}
+    ?data-asking=${card.asking > 0}
+    ${ref((element) => view.drawn(card.id, element))}
+  >
+    <a
+      slot="heading"
+      href=${view.href()}
+      data-open-agent=${card.id}
+      @click=${(event: MouseEvent) => view.pick(event, card.id)}
+      >${
+        card.badge === undefined
+          ? nothing
+          : html`<span class="badge">${card.badge}</span> `
+      }${card.title}</a
+    >
+    <span slot="actions" class="state">
+      ${
+        working(card) && card.asking === 0
+          ? html`<gw-spinner label="At work"></gw-spinner>`
+          : nothing
+      }
+      <gw-chip size="xs" tone=${card.tone} data-chip>${card.chip}</gw-chip>
+    </span>
+    ${
+      card.doing === ""
+        ? nothing
+        : html`<p class="doing" data-doing>${card.doing}</p>`
+    }
+  </gw-card>`;
+
+const onToggle =
+  (view: AgentsView, key: string, fallback: boolean) => (event: Event) => {
+    const row = event.currentTarget;
+
+    // A toggle in a card under it bubbles out to this row, which isn't its
+    if (event.target !== row || !(row instanceof GwExpansion)) return;
+
+    event.stopPropagation();
+    view.toggled(key, row.open, fallback);
+  };
+
+/** The agents started in one place: their cards, or one folded row when there are many. */
+export const agentsRow = (
+  key: string,
+  cards: ReadonlyArray<Card>,
+  view: AgentsView,
+) => {
+  const list = (target: HTMLElement) =>
+    render(
+      html`<div class="agents">
+        ${repeat(
+          cards,
+          (card) => card.id,
+          (card) => cardView(card, view),
+        )}
+      </div>`,
+      target,
+    );
+
+  if (cards.length < foldFrom)
+    return html`<div class="agents" data-agents=${key}>
+      ${repeat(
+        cards,
+        (card) => card.id,
+        (card) => cardView(card, view),
+      )}
+    </div>`;
+
+  const summary = summaryOf(cards);
+  const fold = `agents:${key}`;
+
+  return html`<gw-expansion
+    class="fold"
+    heading=${summary.heading}
+    description=${summary.detail}
+    data-agents=${key}
+    data-folded=${cards.length}
+    ?open=${view.open(fold, false)}
+    .draw=${list}
+    @toggle=${onToggle(view, fold, false)}
+  >
+    ${
+      summary.asking > 0
+        ? html`<gw-chip slot="actions" size="xs" tone="danger"
+            >permission</gw-chip
+          >`
+        : nothing
+    }
+  </gw-expansion>`;
+};
+
+export const agentStyles = css`
+  .agents {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-2, 0.5rem);
+    margin-block: var(--gw-space-1, 0.25rem);
+  }
+
+  .agent {
+    --gw-card-padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+    --gw-card-gap: var(--gw-space-1, 0.25rem);
+    --gw-card-shadow: none;
+    --gw-spinner-size: 1rem;
+  }
+
+  .agent[data-asking] {
+    --gw-card-border-color: var(--gw-color-border-danger);
+  }
+
+  .agent[data-state="ended"] {
+    color: var(--gw-color-text-secondary, GrayText);
+  }
+
+  .agent .state {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gw-space-2, 0.5rem);
+  }
+
+  .agent .badge {
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-xs, 0.75rem);
+  }
+
+  .agent .doing {
+    display: -webkit-box;
+    overflow: hidden;
+    margin: 0;
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-s, 0.875rem);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .fold {
+    --gw-expansion-background: transparent;
+    --gw-expansion-summary-height: 2rem;
+    --gw-expansion-radius: var(--gw-radius-control, 0.375rem);
+    margin-block: var(--gw-space-1, 0.25rem);
+  }
+`;

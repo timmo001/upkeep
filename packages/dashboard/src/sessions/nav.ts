@@ -20,6 +20,7 @@ import {
 } from "@upkeep/api/ids";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Work } from "@upkeep/api/work/Schema";
+import type { Held } from "@upkeep/api/held/Schema";
 import { since } from "../live/support.ts";
 import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
 import type { Branch, Node, Row } from "./tree.ts";
@@ -55,7 +56,7 @@ const toneOf = (state: string): Tone => {
 };
 
 /** How long a row has been going, whatever it's doing: a row that is idle or waiting shows it too. */
-const chipOf = (row: Row, asks: number, now: number) => {
+export const chipOf = (row: Row, asks: number, now: number) => {
   if (asks > 0)
     return {
       chip: asks > 1 ? `permission ×${asks}` : "permission",
@@ -116,6 +117,45 @@ export const shown = (title: string, coordinator: Branch["coordinator"]) => {
 const labelWith = (badge: string | undefined, topic: string) =>
   badge === undefined ? topic : `${badge}\n${topic}`;
 
+/** How many open permission prompts each session has asked, from the open held items. */
+export const askingBy = (
+  items: ReadonlyArray<Held>,
+): ReadonlyMap<SessionId, number> => {
+  const asking = new Map<SessionId, number>();
+
+  for (const item of items) {
+    const session = item.about.session;
+
+    if (item.kind === "permission" && session !== undefined)
+      asking.set(session, (asking.get(session) ?? 0) + 1);
+  }
+
+  return asking;
+};
+
+/**
+ * What an agent is called wherever it's listed: its topic, and the name of
+ * its repository above it when that isn't the group's own. The left column's
+ * rows and the subagent cards in the chat both read it from here.
+ */
+export const agentName = (
+  row: Row,
+  coordinator: Branch["coordinator"],
+  repositories: ReadonlyArray<Repository>,
+  slugs: ReadonlyArray<string>,
+) => {
+  const repository = repositoryOf(repositories, {
+    title: row.title,
+    directory: row.directory,
+    slugs,
+  });
+
+  return {
+    badge: badgeOf(repository, coordinator.name),
+    title: shown(unprefixed(row.title, repository), coordinator),
+  };
+};
+
 const rowItem = (
   node: Node,
   input: NavInput,
@@ -125,19 +165,15 @@ const rowItem = (
   const { row } = node;
   const { chip, tone } = chipOf(row, input.asking.get(row.id) ?? 0, input.now);
 
-  const repository = repositoryOf(input.repositories, {
-    title: row.title,
-    directory: row.directory,
-    slugs: (row.work === undefined ? undefined : slugs.get(row.work)) ?? [],
-  });
-
-  const title = shown(unprefixed(row.title, repository), coordinator);
+  const { badge, title } = agentName(
+    row,
+    coordinator,
+    input.repositories,
+    (row.work === undefined ? undefined : slugs.get(row.work)) ?? [],
+  );
 
   return {
-    label: labelWith(
-      badgeOf(repository, coordinator.name),
-      row.unowned ? `${title} (unowned)` : title,
-    ),
+    label: labelWith(badge, row.unowned ? `${title} (unowned)` : title),
     value: sessionKey(row.id),
     chip,
     chipTone: tone,

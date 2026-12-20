@@ -2,28 +2,33 @@
  * The open permission prompts, `<upkeep-permissions>`: one
  * `<upkeep-held-card>` for each, from the page's held feed (`heldContext`),
  * answered with `held.answer` through `HeldAnswers`, the same way Decisions
- * and the rail answer it. The Needs-you column draws it at its top, and the
- * chat draws it pinned over the transcript while that column is collapsed or
- * a sheet, so a prompt is in front of him at every width and either answers
- * the same held item the same way; the first answer stands wherever it came
- * from. An answered prompt fades, and what sits under it slides up.
+ * and the rail answer it. The Needs-you column draws it at its top. The chat
+ * draws it as a band at the foot of the transcript, above the composer: with
+ * `within` (the sessions of that chat and its agents), only their prompts, so
+ * what a subagent asks is answered where he is reading it; with `pinned` as
+ * well, every open prompt, while the Needs-you column is collapsed or a sheet.
+ * A prompt is in front of him at every width, and either answers the same
+ * held item the same way; the first answer stands wherever it came from. A
+ * new prompt fades in, an answered one fades, and what sits under it slides up.
+ * It follows no feed of its own: the held items come from the page's context
+ * and the coordinators' names from whoever draws it, so mounting it, as the
+ * column collapses, opens nothing.
  */
 import { ContextConsumer } from "@lit/context";
-import type { InboxPayload } from "@upkeep/api/held/Schema";
-import type { HeldId } from "@upkeep/api/ids";
+import { fadeIn, measureLayout } from "@timmo001/groundwork-ui";
+import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
+import type { CoordinatorId, HeldId, SessionId } from "@upkeep/api/ids";
 import { DateTime, type Effect } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { type AnswerHost, HeldAnswers } from "../decisions/answers.ts";
 import { type CardAnswer } from "../decisions/card.ts";
 import "../decisions/card.ts";
-import { leave } from "../decisions/leave.ts";
-import { Roster } from "../decisions/roster.ts";
+import { inMilliseconds, leave } from "../decisions/leave.ts";
 import { ageText, Entry } from "../decisions/view.ts";
 import { needsOf } from "../needs/groups.ts";
 import { Sheet, type Services } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
-import type { Remote } from "../shell/remote.ts";
 
 /** What sits beside the prompts in the column slides with them: the shadow root they're in. */
 const outerOf = (root: Node) => (root instanceof ShadowRoot ? root : undefined);
@@ -31,6 +36,9 @@ const outerOf = (root: Node) => (root instanceof ShadowRoot ? root : undefined);
 export class Permissions extends Sheet implements AnswerHost {
   static override readonly properties = {
     pinned: { type: Boolean, reflect: true },
+    foot: { type: Boolean, reflect: true },
+    within: { attribute: false },
+    names: { attribute: false },
     needing: { state: true },
   };
 
@@ -55,19 +63,21 @@ export class Permissions extends Sheet implements AnswerHost {
       background: var(--gw-color-surface-raised);
     }
 
-    /* Pinned over the chat: its own band under the title, scrolling inside
+    /* The foot of the chat: its own band above the composer, scrolling inside
        itself so a run of prompts never pushes the transcript away */
-    :host([pinned]) {
+    :host([foot]) {
       flex: none;
       min-height: 0;
     }
 
-    :host([pinned]) ul {
+    :host([foot]) ul {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr));
       box-sizing: border-box;
-      max-block-size: 45dvh;
+      max-block-size: 40dvh;
       overflow-y: auto;
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
+      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
       background: var(
         --gw-color-surface-lower,
         var(--gw-color-surface-default)
@@ -76,14 +86,25 @@ export class Permissions extends Sheet implements AnswerHost {
   `;
 
   declare pinned: boolean;
+  declare foot: boolean;
+  /** The sessions whose prompts show; every prompt when unset. */
+  declare within: ReadonlySet<SessionId> | undefined;
+  /** The coordinators' names, from whoever draws the list: it follows no feed of its own. */
+  declare names: ReadonlyMap<CoordinatorId, string>;
   declare private needing: OpenHeld;
 
   private readonly answers = new HeldAnswers(this);
-  private readonly roster = new Roster(this);
+  /** The prompts drawn last, so one that arrives later fades in and the rest slide to make room. */
+  private drawn: ReadonlySet<HeldId> | undefined;
+  private visible: ReadonlyArray<Held> = [];
+  private slide: (() => void) | undefined;
 
   constructor() {
     super();
     this.pinned = false;
+    this.foot = false;
+    this.within = undefined;
+    this.names = new Map();
     this.needing = { items: [], connection: "unpaired" };
 
     new ContextConsumer(this, {
@@ -95,9 +116,7 @@ export class Permissions extends Sheet implements AnswerHost {
     });
   }
 
-  protected override opened(remote: Remote) {
-    this.roster.start(remote);
-  }
+  protected override opened() {}
 
   run(effect: Effect.Effect<unknown, unknown, Services>) {
     const remote = this.remote.value;
@@ -108,7 +127,7 @@ export class Permissions extends Sheet implements AnswerHost {
   async depart(id: HeldId, remove: () => void | Promise<void>) {
     const row = this.renderRoot.querySelector(`li[data-held="${id}"]`);
 
-    // What sits under the prompts in the column slides up with it; over the chat, the transcript stays put
+    // What sits under the prompts in the column slides up with it; in the chat's band, the transcript stays put
     await leave(
       row,
       this.renderRoot.querySelector("ul"),
@@ -116,12 +135,62 @@ export class Permissions extends Sheet implements AnswerHost {
         await remove();
         await this.updateComplete;
       },
-      this.pinned ? undefined : outerOf(this.getRootNode()),
+      this.foot ? undefined : outerOf(this.getRootNode()),
     );
   }
 
+  /** The prompts shown: the open ones, answered-here ones kept until they've left, in the sessions asked for. */
+  private shown() {
+    const { within } = this;
+
+    return needsOf(this.answers.shown(this.needing.items)).permissions.filter(
+      (item) =>
+        within === undefined ||
+        (item.about.session !== undefined && within.has(item.about.session)),
+    );
+  }
+
+  override willUpdate() {
+    this.visible = this.shown();
+
+    const list = this.renderRoot.querySelector("ul");
+
+    // Rows already there slide to make room for one that arrives; one that leaves is `depart`'s
+    if (
+      list instanceof HTMLElement &&
+      this.drawn !== undefined &&
+      this.visible.some((item) => !this.drawn?.has(item.id))
+    ) {
+      inMilliseconds(list);
+      this.slide = measureLayout(list, {
+        key: (item) => item.getAttribute("data-key"),
+      });
+    }
+  }
+
+  override updated() {
+    this.slide?.();
+    this.slide = undefined;
+
+    const before = this.drawn;
+
+    this.drawn = new Set(this.visible.map((item) => item.id));
+
+    if (before === undefined) return;
+
+    for (const item of this.visible)
+      if (!before.has(item.id)) {
+        const row = this.renderRoot.querySelector(`li[data-held="${item.id}"]`);
+
+        if (row instanceof HTMLElement) {
+          inMilliseconds(row);
+          fadeIn(row);
+        }
+      }
+  }
+
   override render() {
-    const { permissions } = needsOf(this.answers.shown(this.needing.items));
+    const permissions = this.visible;
 
     if (permissions.length === 0) return nothing;
 
@@ -141,7 +210,7 @@ export class Permissions extends Sheet implements AnswerHost {
           >
             <upkeep-held-card
               .entry=${entry}
-              .name=${this.roster.nameOf(item.coordinator)}
+              .name=${this.names.get(item.coordinator) ?? item.coordinator}
               .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
               .expanded=${true}
               .busy=${this.answers.busy.has(item.id)}

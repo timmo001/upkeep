@@ -64,7 +64,7 @@ export interface Tree {
 
 const general = "general";
 
-const rowOf = (session: Session): Row => ({
+export const rowOf = (session: Session): Row => ({
   id: session.id,
   title: session.title,
   role: session.role,
