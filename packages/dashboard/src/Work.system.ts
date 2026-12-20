@@ -316,7 +316,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const target = card?.querySelector(selector);
 
-          if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
+          // A disclosure is pressed at its summary row, inside the component
+          const summary = target?.shadowRoot?.querySelector("summary");
+
+          if (summary instanceof HTMLElement) summary.click();
+          else if (
+            target instanceof HTMLElement &&
+            !target.hasAttribute("disabled")
+          )
             target.click();
         },
         { work, selector },

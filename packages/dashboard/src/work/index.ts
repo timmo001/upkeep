@@ -37,11 +37,18 @@ import {
 } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import { checkedOf, Sheet, sheetStyles, valueOf } from "../search/sheet.ts";
 import type { Remote } from "../shell/remote.ts";
 import { linkKinds, type LinkKind, linkText, parseLink } from "./link.ts";
@@ -162,40 +169,11 @@ export class WorkSheet extends Sheet {
       .head {
         display: grid;
         gap: var(--gw-space-2);
-        width: 100%;
-        padding: 0;
-        text-align: start;
-        font: inherit;
-        color: inherit;
-        background: none;
-        border: 0;
-        cursor: pointer;
-        min-height: var(--gw-target-min, 2.75rem);
       }
 
       .detail {
         display: grid;
         gap: var(--gw-space-3);
-        padding-top: var(--gw-space-3);
-        border-top: 1px solid var(--gw-color-border-normal);
-      }
-
-      .stages {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
-      }
-
-      .stage {
-        padding: 0 var(--gw-space-2);
-        color: var(--gw-color-text-secondary);
-        border: 1px solid var(--gw-color-border-normal);
-        border-radius: var(--gw-radius-control);
-      }
-
-      .stage[data-current] {
-        color: var(--gw-color-text-strong);
-        border-color: var(--gw-color-border-accent);
       }
 
       .links {
@@ -613,14 +591,8 @@ export class WorkSheet extends Sheet {
       ?data-stale=${work.stale}
       ?data-target=${work.id === target}
     >
-      <button
-        class="head"
-        type="button"
-        aria-expanded=${open}
-        data-toggle
-        @click=${() => this.toggle(work.id)}
-      >
-        <h5>${work.title}</h5>
+      <div class="head">
+        <h5 class="grow">${work.title}</h5>
         <span class="row">
           <gw-chip size="small">${work.kind}</gw-chip>
           <gw-chip
@@ -638,19 +610,36 @@ export class WorkSheet extends Sheet {
           }
           <span class="muted">${this.nameOf(work.coordinator)}</span>
         </span>
-        <span class="stages" data-stages>
+        <span class="row" data-stages>
           ${work.stages.map(
             (stage) =>
-              html`<span
-                class="stage"
+              html`<gw-chip
+                size="small"
+                tone=${work.stage === stage ? "accent" : "neutral"}
                 data-stage=${stage}
                 ?data-current=${work.stage === stage}
-                >${stage}</span
+                >${stage}</gw-chip
               >`,
           )}
         </span>
-      </button>
-      ${open ? this.detail(work) : nothing}
+      </div>
+      <gw-expansion
+        heading="Details"
+        data-toggle
+        ?open=${open}
+        @toggle=${(event: Event) => {
+          // Its toggle event bubbles out to the sheet, which reads it as its own and closes
+          event.stopPropagation();
+
+          if (
+            event.currentTarget instanceof GwExpansion &&
+            event.currentTarget.open !== (this.expanded === work.id)
+          )
+            this.toggle(work.id);
+        }}
+      >
+        ${open ? this.detail(work) : nothing}
+      </gw-expansion>
     </li>`;
   }
 
@@ -729,7 +718,7 @@ export class WorkSheet extends Sheet {
       ${
         error === undefined
           ? nothing
-          : html`<p class="error" data-error>${error}</p>`
+          : html`<gw-alert tone="danger" data-error>${error}</gw-alert>`
       }
       <p data-flow class="muted">
         Research ${work.flow.research};
@@ -890,7 +879,9 @@ export class WorkSheet extends Sheet {
       ${
         this.createError === undefined
           ? nothing
-          : html`<p class="error" data-create-error>${this.createError}</p>`
+          : html`<gw-alert tone="danger" data-create-error
+              >${this.createError}</gw-alert
+            >`
       }
       <div class="row">
         <gw-button
@@ -1006,8 +997,9 @@ export class WorkSheet extends Sheet {
     const total = everyWork(model.shown).length;
 
     return html`<div class="stack">
-      <div class="row" data-bar>
+      <gw-control-bar data-bar label="Work filters">
         <gw-segmented
+          slot="start"
           size="small"
           label="View"
           data-view
@@ -1082,8 +1074,9 @@ export class WorkSheet extends Sheet {
             this.repo = this.repos().find((found) => found === valueOf(event));
           }}
         ></gw-select>
-        <gw-chip size="small" data-count>${total}</gw-chip>
+        <gw-chip slot="end" size="small" data-count>${total}</gw-chip>
         <gw-button
+          slot="end"
           size="small"
           data-new
           @click=${() => {
@@ -1093,21 +1086,28 @@ export class WorkSheet extends Sheet {
           }}
           >New work</gw-button
         >
-      </div>
+      </gw-control-bar>
       ${
         this.problem === undefined
           ? nothing
-          : html`<p class="warn" data-problem>${this.problem}</p>`
+          : html`<gw-alert tone="warning" data-problem
+              >${this.problem}</gw-alert
+            >`
       }
       ${this.newWork()}
       ${
-        total === 0 && this.loaded
-          ? html`<gw-empty-state heading="No work here"
-              >Nothing matches this view.</gw-empty-state
-            >`
-          : this.mode === "board"
-            ? this.boardView(model.columns, asked)
-            : this.treeView(model.shown, asked)
+        total === 0 && !this.loaded
+          ? html`<gw-skeleton-lines
+              lines="5"
+              aria-busy="true"
+            ></gw-skeleton-lines>`
+          : total === 0
+            ? html`<gw-empty-state heading="No work here"
+                >Nothing matches this view.</gw-empty-state
+              >`
+            : this.mode === "board"
+              ? this.boardView(model.columns, asked)
+              : this.treeView(model.shown, asked)
       }
     </div>`;
   }

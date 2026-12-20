@@ -1,6 +1,6 @@
 /**
  * The wiki page sheet, `<upkeep-wiki>`: one page, read with `wiki.page`, as
- * its Markdown through `marked` then `xss`, with the decisions recorded on
+ * its Markdown on Groundwork's `gw-markdown`, with the decisions recorded on
  * it. It's the shell's own, as the About popover's knowledge list and the
  * command menu both open pages here, with
  * `open({ area: "wiki", params: { path } })`. The wiki tree browser is gone and
@@ -13,9 +13,10 @@ import type { Page } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { Effect, Fiber } from "effect";
 import { css, html, LitElement } from "lit";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { Marked } from "marked";
-import * as xss from "xss";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-markdown.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { openContext, remoteContext } from "./contexts.ts";
 
 type Shown =
@@ -25,20 +26,20 @@ type Shown =
   | { readonly kind: "missing"; readonly path: WikiPath }
   | { readonly kind: "failed"; readonly path: WikiPath };
 
-const marked = new Marked({ gfm: true });
-const filter = new xss.FilterXSS();
-
 export class WikiSheet extends LitElement {
   static override readonly properties = { shown: { state: true } };
 
   static override readonly styles = css`
     :host {
       display: block;
-      padding: 0 1rem 1rem;
+      padding: 0 var(--gw-space-4) var(--gw-space-4);
+      color: var(--gw-color-text-primary);
     }
 
-    .body {
-      overflow-wrap: anywhere;
+    h2,
+    h3 {
+      margin-block: 0 var(--gw-space-2);
+      color: var(--gw-color-text-strong);
     }
   `;
 
@@ -116,26 +117,28 @@ export class WikiSheet extends LitElement {
 
     switch (shown.kind) {
       case "none":
-        return html`<p>
-          Open a page from a coordinator's knowledge list or from the command
-          menu.
-        </p>`;
+        return html`<gw-empty-state heading="No page open"
+          >Open a page from a coordinator's knowledge list or from the command
+          menu.</gw-empty-state
+        >`;
       case "loading":
-        return html`<p aria-busy="true">Loading ${shown.path}</p>`;
+        return html`<gw-skeleton-lines
+          lines="6"
+          aria-busy="true"
+          aria-label=${`Loading ${shown.path}`}
+        ></gw-skeleton-lines>`;
       case "missing":
-        return html`<p>${shown.path} isn't in the wiki.</p>`;
+        return html`<gw-alert tone="warning"
+          >${shown.path} isn't in the wiki.</gw-alert
+        >`;
       case "failed":
-        return html`<p>The server didn't answer for ${shown.path}.</p>`;
+        return html`<gw-alert tone="danger" urgent
+          >The server didn't answer for ${shown.path}.</gw-alert
+        >`;
       case "page":
         return html`<article data-path=${shown.path}>
           <h2>${shown.page.entry.title}</h2>
-          <div class="body">
-            ${unsafeHTML(
-              filter.process(
-                marked.parse(shown.page.markdown, { async: false }),
-              ),
-            )}
-          </div>
+          <gw-markdown .content=${shown.page.markdown}></gw-markdown>
           ${
             shown.page.decisions.length === 0
               ? ""
