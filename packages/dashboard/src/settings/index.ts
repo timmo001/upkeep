@@ -67,11 +67,7 @@ import {
   changeAppAddress,
 } from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
-import {
-  getStorage,
-  sheetQuery,
-  withViewTransition,
-} from "@timmo001/groundwork-ui";
+import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
 import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
@@ -88,12 +84,10 @@ import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-pairing.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
-import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import { memoised } from "../live/support.ts";
 import { phCaretLeft } from "../icons.ts";
@@ -110,6 +104,7 @@ import { buildVersion } from "../shell/build-version.ts";
 import { serverUrl } from "../shell/contexts.ts";
 import type { Guard } from "../shell/guard.ts";
 import type { Remote } from "../shell/remote.ts";
+import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
 import {
   candidate,
@@ -236,15 +231,7 @@ interface Field {
   readonly multiline?: boolean;
 }
 
-const storage = getStorage();
-
 const widthKey = "upkeep.settings.list.width";
-
-/** Below this the sections and the one picked are pages, one at a time; the same width Automations turns its list and detail into pages at. */
-const narrowQuery = "(width < 60rem)";
-
-/** The list's width in rem: what it starts at, and what its handle moves between. */
-const listRem = { min: 16, fallback: 22, max: 34 } as const;
 
 /** How long a jump from the search waits for its setting to be drawn, or for the answer to the question before it. */
 const markWaitMs = 5000;
@@ -257,13 +244,6 @@ const pushedByList = () =>
     Schema.decodeUnknownOption(
       Schema.Struct({ [fromList]: Schema.Literal(true) }),
     )(history.state),
-  );
-
-const storedWidth = () =>
-  Option.getOrUndefined(
-    Schema.decodeUnknownOption(Schema.Finite.check(Schema.isGreaterThan(0)))(
-      storage.get(widthKey),
-    ),
   );
 
 const sectionIn = (url: URL) => {
@@ -311,7 +291,6 @@ export class SettingsSheet extends Sheet implements Guard {
     query: { state: true },
     cursor: { state: true },
     narrow: { state: true },
-    listWidth: { state: true },
   };
 
   static override readonly styles = [
@@ -322,7 +301,6 @@ export class SettingsSheet extends Sheet implements Guard {
         display: flex;
         flex: 1 1 auto;
         flex-direction: column;
-        gap: var(--gw-space-3);
         min-height: 0;
         padding: 0;
       }
@@ -330,74 +308,27 @@ export class SettingsSheet extends Sheet implements Guard {
       /* A bottom sheet has no height of its own to fill: the panes scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(var(--gw-sheet-height, 85vh) - 6rem);
+        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
       }
 
-      .split {
-        position: relative;
-        display: grid;
+      upkeep-split {
         flex: 1;
-        grid-template-columns:
-          var(--list, 22rem)
-          minmax(0, 1fr);
-        min-height: 0;
-        --list: min(var(--list-width, 22rem), calc(100% - 24rem));
-      }
-
-      .split[data-page] {
-        grid-template-columns: minmax(0, 1fr);
-      }
-
-      .split[data-page="list"] > .detail,
-      .split[data-page="detail"] > .list {
-        display: none;
       }
 
       /* Named only while a section is changing, so no other transition
          (the sheet's own) has this page in it */
-      :host([data-moving]) .split[data-page] {
-        view-transition-class: gw-page;
-      }
-
-      :host([data-moving]) .split[data-page] > .pane,
-      :host([data-moving]) .split:not([data-page]) > .detail {
+      :host([data-moving]) upkeep-split[page] > [slot],
+      :host([data-moving]) upkeep-split:not([page]) > [slot="detail"] {
         view-transition-name: upkeep-settings-page;
         view-transition-class: gw-page;
-      }
-
-      gw-resize-handle {
-        position: absolute;
-        inset-block: 0;
-        inset-inline-start: calc(
-          var(--list) - var(--gw-resize-handle-size, 1.5rem) / 2
-        );
-        z-index: 2;
-      }
-
-      .split:has(gw-resize-handle[dragging]) {
-        cursor: col-resize;
-        user-select: none;
-      }
-
-      .pane {
-        min-width: 0;
-        min-height: 0;
-        overflow: hidden auto;
-        overscroll-behavior: contain;
       }
 
       .list {
         display: flex;
         flex-direction: column;
-        overflow: hidden;
-        border-inline-end: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
+        block-size: 100%;
+        min-height: 0;
       }
-
-      .split[data-page] > .list {
-        border-inline-end: 0;
-      }
-
       .search {
         flex: none;
         padding: var(--gw-space-1) var(--gw-space-2) var(--gw-space-2);
@@ -497,23 +428,23 @@ export class SettingsSheet extends Sheet implements Guard {
         color: var(--gw-color-text-secondary);
       }
 
-      .detail {
-        padding-inline: var(--gw-space-4);
-      }
-
-      .split[data-page] > .detail {
-        padding-inline: 0;
-      }
-
       .page-title {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 1;
         display: flex;
-        gap: var(--gw-space-2);
+        flex-wrap: wrap;
+        gap: var(--gw-space-1) var(--gw-space-2);
         align-items: center;
+        margin-block-end: var(--gw-space-3);
         padding-block: var(--gw-space-2);
+        background: var(--gw-sheet-background, var(--gw-color-surface-overlay));
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .page-title h2 {
-        flex: 1;
+        flex: 1 1 8rem;
         min-width: 0;
         margin: 0;
         font-size: var(--gw-font-size-l);
@@ -571,19 +502,14 @@ export class SettingsSheet extends Sheet implements Guard {
         align-items: start;
       }
 
-      /* Where Save is: in view as the form scrolls */
+      /* Where Save is: in the detail's header row, in view as the form scrolls */
       .save {
-        position: sticky;
-        inset-block-end: 0;
-        z-index: 1;
         display: flex;
+        flex: 0 1 auto;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
         align-items: center;
-        padding-block: var(--gw-space-3);
-        background: var(--gw-sheet-background, var(--gw-color-surface-overlay));
-        border-block-start: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
+        justify-content: flex-end;
       }
 
       .item {
@@ -676,11 +602,9 @@ export class SettingsSheet extends Sheet implements Guard {
   /** The row the arrow keys are on. */
   declare private cursor: string | undefined;
   declare private narrow: boolean;
-  declare private listWidth: number | undefined;
 
   private profiles: Profiles | undefined;
   private confirmation: GwPopover | undefined;
-  private rem = 16;
   /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
   private returnTo: string | undefined;
   private listScroll = 0;
@@ -693,7 +617,7 @@ export class SettingsSheet extends Sheet implements Guard {
   private markUntil = 0;
   private marking: ReturnType<typeof setTimeout> | undefined;
 
-  private readonly screen = window.matchMedia(narrowQuery);
+  private readonly screen = window.matchMedia(splitNarrowQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
 
   /** Every setting there is, for the coordinators and kind of device, only when either changes. */
@@ -763,7 +687,6 @@ export class SettingsSheet extends Sheet implements Guard {
     this.query = "";
     this.cursor = undefined;
     this.narrow = this.screen.matches;
-    this.listWidth = storedWidth();
     this.addEventListener("keydown", this.onKey);
   }
 
@@ -772,9 +695,6 @@ export class SettingsSheet extends Sheet implements Guard {
     this.screen.addEventListener("change", this.onScreen);
     this.bottom.addEventListener("change", this.onScreen);
     window.addEventListener("popstate", this.onPop);
-    this.rem =
-      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
-      16;
     this.onScreen();
   }
 
@@ -1059,8 +979,6 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   private settingsSection(form: SettingsForm) {
-    const dirty = this.settingsDirty();
-
     return html`<section data-section="times">
       <div class="group">
         <h3>Summary and checks</h3>
@@ -1144,16 +1062,6 @@ export class SettingsSheet extends Sheet implements Guard {
           ${this.field("interests", form.interests, (interests) => this.edit({ interests }), { multiline: true })}
         </div>
       </div>
-      <div class="save">
-        <gw-button
-          size="small"
-          data-save="settings"
-          ?disabled=${!dirty}
-          @click=${() => this.saveSettings()}
-          >Save</gw-button
-        >
-        ${this.note("settings")}
-      </div>
     </section>`;
   }
 
@@ -1203,8 +1111,6 @@ export class SettingsSheet extends Sheet implements Guard {
   }
 
   private modelsSection(form: ProfilesForm) {
-    const dirty = this.modelsDirty();
-
     return html`<section data-section="models">
       <p class="muted">One model per role. Nothing here picks one for you.</p>
       <div class="group">
@@ -1231,16 +1137,6 @@ export class SettingsSheet extends Sheet implements Guard {
             ),
           )}
         </div>
-      </div>
-      <div class="save">
-        <gw-button
-          size="small"
-          data-save="models"
-          ?disabled=${!dirty}
-          @click=${() => this.saveModels()}
-          >Save</gw-button
-        >
-        ${this.note("models")}
       </div>
     </section>`;
   }
@@ -1409,11 +1305,6 @@ export class SettingsSheet extends Sheet implements Guard {
         ? []
         : clashes(found.id, parsed.remit, this.coordinators);
 
-    const changed =
-      form.name !== found.name ||
-      form.description !== found.description ||
-      (parsed.remit !== undefined && !sameRemit(parsed.remit, found.remit));
-
     return html`<div class="coordinator" data-coordinator=${found.id}>
       <div class="fields">
         ${this.text("name", "Name", form.name, (name) => this.editCoordinator(found, { name }))}
@@ -1463,24 +1354,82 @@ export class SettingsSheet extends Sheet implements Guard {
                 .rows=${preview.rows.map((row) => ({ ...row }))}
               ></gw-table>`
       }
-      <div class="save">
+    </div>`;
+  }
+
+  /** The coordinator being edited: the one picked, else the first. */
+  private pickedCoordinator() {
+    return (
+      this.coordinators.find((found) => found.id === this.coordinator) ??
+      this.coordinators[0]
+    );
+  }
+
+  /** Save and what it said, in the header row of the section it saves, in view as the form scrolls. */
+  private saving(id: SectionId) {
+    const save = (
+      scope: string,
+      note: string,
+      disabled: boolean,
+      label: string,
+      run: () => void,
+    ) =>
+      html`<div class="save">
         <gw-button
           size="small"
-          data-save="coordinator"
-          ?disabled=${!changed || parsed.remit === undefined}
-          @click=${() => this.saveCoordinator(found)}
-          >${preview?.step === "ready" ? "Save these changes" : "Save"}</gw-button
+          data-save=${scope}
+          ?disabled=${disabled}
+          @click=${run}
+          >${label}</gw-button
         >
-        ${this.note(found.id)}
-      </div>
-    </div>`;
+        ${this.note(note)}
+      </div>`;
+
+    switch (id) {
+      case "times":
+        return this.form === undefined
+          ? nothing
+          : save("settings", "settings", !this.settingsDirty(), "Save", () =>
+              this.saveSettings(),
+            );
+      case "models":
+        return this.profilesForm === undefined
+          ? nothing
+          : save("models", "models", !this.modelsDirty(), "Save", () =>
+              this.saveModels(),
+            );
+      case "coordinators": {
+        const found = this.pickedCoordinator();
+
+        if (found === undefined) return nothing;
+
+        const form = this.coordForm(found);
+        const parsed = parseRemit(form.texts);
+
+        const changed =
+          form.name !== found.name ||
+          form.description !== found.description ||
+          (parsed.remit !== undefined && !sameRemit(parsed.remit, found.remit));
+
+        return save(
+          "coordinator",
+          found.id,
+          !changed || parsed.remit === undefined,
+          this.previews.get(found.id)?.step === "ready"
+            ? "Save these changes"
+            : "Save",
+          () => this.saveCoordinator(found),
+        );
+      }
+
+      default:
+        return nothing;
+    }
   }
 
   /** The coordinators as a list beside the one being edited, and as a menu above it where there is no room. */
   private coordinatorsSection() {
-    const picked =
-      this.coordinators.find((found) => found.id === this.coordinator) ??
-      this.coordinators[0];
+    const picked = this.pickedCoordinator();
 
     return html`<section data-section="coordinators">
       <div class="coordinators">
@@ -2460,31 +2409,6 @@ export class SettingsSheet extends Sheet implements Guard {
     }
   };
 
-  private handled(event: Event) {
-    const handle = event.currentTarget;
-
-    return handle instanceof GwResizeHandle ? handle : undefined;
-  }
-
-  private readonly onHandleInput = (event: Event) => {
-    const handle = this.handled(event);
-
-    if (handle !== undefined) this.listWidth = handle.value;
-  };
-
-  private readonly onHandleChange = (event: Event) => {
-    const handle = this.handled(event);
-
-    if (handle === undefined) return;
-
-    this.listWidth = handle.value;
-    storage.set(widthKey, handle.value);
-  };
-
-  private readonly onHandleCancel = () => {
-    this.listWidth = storedWidth();
-  };
-
   /** What each section's row shows at its end, where a number helps. */
   private countOf(id: SectionId) {
     switch (id) {
@@ -2636,7 +2560,6 @@ export class SettingsSheet extends Sheet implements Guard {
       ></gw-skeleton-lines>`;
 
     const shown = this.shownSection();
-    const rem = this.rem;
 
     const page = this.narrow
       ? this.section === undefined
@@ -2644,12 +2567,8 @@ export class SettingsSheet extends Sheet implements Guard {
         : "detail"
       : undefined;
 
-    return html`<div
-        class="split"
-        data-page=${page ?? nothing}
-        style=${this.listWidth === undefined ? nothing : `--list-width: ${this.listWidth}px`}
-      >
-        <div class="pane list" data-pane="list">
+    return html`<upkeep-split page=${page ?? nothing} storage-key=${widthKey}>
+        <div class="list" slot="list" data-pane="list">
           <gw-input
             class="search"
             type="search"
@@ -2666,22 +2585,7 @@ export class SettingsSheet extends Sheet implements Guard {
           ></gw-input>
           ${this.rows(this.unsavedIn())}
         </div>
-        ${
-          this.narrow
-            ? nothing
-            : html`<gw-resize-handle
-                label="Resize the sections"
-                grow="end"
-                min=${listRem.min * rem}
-                max=${listRem.max * rem}
-                default-value=${listRem.fallback * rem}
-                .value=${this.listWidth ?? listRem.fallback * rem}
-                @input=${this.onHandleInput}
-                @change=${this.onHandleChange}
-                @cancel=${this.onHandleCancel}
-              ></gw-resize-handle>`
-        }
-        <div class="pane detail" data-pane="detail">
+        <div slot="detail" data-pane="detail">
           ${
             shown === undefined
               ? nothing
@@ -2704,11 +2608,12 @@ export class SettingsSheet extends Sheet implements Guard {
                         : nothing
                     }
                     <h2>${sections[shown].title}</h2>
+                    ${this.saving(shown)}
                   </div>
                   ${this.body(shown)}`
           }
         </div>
-      </div>
+      </upkeep-split>
       <gw-popover
         confirm
         heading=${this.asking?.heading ?? ""}

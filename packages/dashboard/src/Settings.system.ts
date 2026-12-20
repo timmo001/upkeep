@@ -792,10 +792,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : {
               fields: fieldsOf(section),
               saveDisabled:
-                section
-                  .querySelector(`[data-save="${save}"]`)
+                root
+                  ?.querySelector(`[data-save="${save}"]`)
                   ?.hasAttribute("disabled") ?? true,
-              note: noteOf(section),
+              note: noteOf(root?.querySelector(".page-title")),
             };
       };
 
@@ -829,8 +829,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             id: block.getAttribute("data-coordinator") ?? "",
             fields: fieldsOf(block),
             saveDisabled:
-              block
-                .querySelector('[data-save="coordinator"]')
+              root
+                ?.querySelector('[data-save="coordinator"]')
                 ?.hasAttribute("disabled") ?? true,
             remitError: text(block.querySelector("[data-remit-error]")),
             warnings: [...block.querySelectorAll("[data-clash]")].map(
@@ -855,7 +855,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                       changes: row.changes,
                     }),
                   ),
-            note: noteOf(block),
+            note: noteOf(root?.querySelector(".page-title")),
           };
         }),
         tokens: [...(root?.querySelectorAll("li[data-token]") ?? [])].map(
@@ -1003,16 +1003,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
         await set(section, action.field, action.value);
 
-        return press(save, section);
+        return press(save);
       }
 
       case "remit":
         return set(scopeOf(action.scope).section, "remit-repos", action.value);
 
       case "save": {
-        const { section, save } = scopeOf(action.scope);
+        const { save } = scopeOf(action.scope);
 
-        return press(save, section);
+        return press(save);
       }
 
       case "issue": {
