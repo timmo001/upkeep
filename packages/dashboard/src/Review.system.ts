@@ -209,8 +209,12 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       });
     }, action),
   choices: (_w, _snap, view) => {
-    // No resize: a viewport change with a gw-code diff drawn never settles under Tear
-    const out = [step(drive<DriveAct, never>({ kind: "key", key: "j" }))];
+    const out = [
+      step(drive<DriveAct, never>({ kind: "key", key: "j" })),
+      step<DriveAct, never>({ page: { kind: "resize", to: "wide" } }),
+      step<DriveAct, never>({ page: { kind: "resize", to: "narrow" } }),
+      step<DriveAct, never>({ page: { kind: "resize", to: "phone" } }),
+    ];
 
     if (!view.present || view.rows.length === 0) return out;
 
