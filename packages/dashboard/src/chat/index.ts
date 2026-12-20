@@ -385,7 +385,14 @@ export class Chat extends LitElement {
       inset-block-end: var(--gw-space-3, 0.75rem);
       width: max-content;
       margin-inline: auto;
-      box-shadow: var(--gw-shadow-s, none);
+      background: color-mix(
+        in oklch,
+        var(--gw-color-surface-raised, Canvas) 84%,
+        var(--gw-color-text-strong, CanvasText)
+      );
+      border: 1px solid var(--gw-color-border-normal, GrayText);
+      border-radius: var(--gw-radius-pill, 999px);
+      box-shadow: var(--gw-shadow-l, none);
     }
 
     .message,
