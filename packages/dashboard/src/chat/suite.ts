@@ -52,7 +52,8 @@ export type ChatAction =
   | { kind: "attach"; name: string; content: string; image: boolean }
   | { kind: "paste"; name: string }
   | { kind: "stop"; via: "button" | "escape" }
-  | { kind: "steer" };
+  | { kind: "steer" }
+  | { kind: "stream"; on: boolean };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -81,6 +82,8 @@ const AgentsRow = Schema.Struct({
   /** What a fold says beside its count: how many run, wait on a permission or have ended. */
   summary: Schema.String,
   open: Schema.Boolean,
+  /** The key of the row drawn just above it: the message that started its agents when one says so. */
+  after: Schema.String,
   cards: Schema.Array(AgentCard),
 });
 
@@ -95,6 +98,9 @@ const SessionRow = Schema.Struct({
   id: Schema.String,
   /** The state the row's chip names, its first word: `permission` while it waits on one. */
   state: Schema.String,
+  /** The whole chip, with the tool it names while it runs one, and the context used at the end of the row. */
+  chip: Schema.String,
+  count: Schema.String,
   /** The session whose row this one is drawn inside. */
   nestedUnder: Schema.NullOr(Schema.String),
   /** What the row says: its repository's name when it has a badge, then its topic. */
@@ -149,6 +155,8 @@ const ChatView = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   /** Stop and the Send menu's chevron, which a session at work has. */
   stop: Schema.Boolean,
+  /** Whether the page's setting for streaming replies is on. */
+  streaming: Schema.Boolean,
   menu: Schema.Boolean,
   /** The names of the files on the last message sent from this page, while it was being sent; null when none was sent. */
   sentFiles: Schema.NullOr(Schema.Array(Schema.String)),
@@ -237,6 +245,7 @@ const extraKinds: ReadonlyArray<string> = [
   "paste",
   "stop",
   "steer",
+  "stream",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -470,6 +479,18 @@ const doChat = async (page: Page, action: ChatAction) => {
     // The read is asynchronous; the chip is drawn once it's done
     return undefined;
   }
+
+  if (action.kind === "stream")
+    return page.evaluate((on) => {
+      const key = "upkeep.chat.stream";
+      const value = JSON.stringify(on ? "on" : "off");
+
+      // The setting is written as the Settings switch writes it; the page hears it as it hears another tab's
+      localStorage.setItem(key, value);
+      window.dispatchEvent(
+        new StorageEvent("storage", { key, newValue: value }),
+      );
+    }, action.on);
 
   if (action.kind === "stop") {
     if (action.via === "escape")
@@ -777,6 +798,8 @@ const extra = (page: Page) =>
                   text(row.querySelector(":scope > .row gw-chip")).split(
                     " ",
                   )[0] ?? "",
+                chip: text(row.querySelector(":scope > .row gw-chip")),
+                count: text(row.querySelector(":scope > .row .count")),
                 nestedUnder: parentKey.startsWith("session:")
                   ? parentKey.slice("session:".length)
                   : null,
@@ -842,6 +865,7 @@ const extra = (page: Page) =>
             ? null
             : text(composerRoot.querySelector("[data-problem]")),
         stop: composerRoot?.querySelector("[data-stop]") != null,
+        streaming: localStorage.getItem("upkeep.chat.stream") === '"on"',
         menu: composerRoot?.querySelector("[data-send-menu]") != null,
         sentFiles:
           chat?.getAttribute(`data-tear-files-${coordinator}`) == null
@@ -884,6 +908,10 @@ const extra = (page: Page) =>
                 : Number(row.getAttribute("data-folded")),
             summary: row.getAttribute("description") ?? "",
             open: row.hasAttribute("open"),
+            after:
+              row
+                .closest(".row")
+                ?.previousElementSibling?.getAttribute("data-key") ?? "",
             cards: [...row.querySelectorAll("[data-agent]")].map((card) => ({
               id: card.getAttribute("data-agent") ?? "",
               title: text(card.querySelector("[data-open-agent]")),

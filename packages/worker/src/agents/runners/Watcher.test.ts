@@ -509,3 +509,73 @@ test("a nudge that fails wakes the owning coordinator once, with what happened",
 
   await base.dispose();
 });
+
+test("the tool it's running and the share of its window used reach the server on the pass that sees them, and clear when it idles", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  recording.known.add(session.id);
+  session.busy = true;
+  session.context = { measured: 40_000, limit: 100_000 };
+
+  fake.tool(session.id, "shell", "running");
+
+  await base.runPromise(pass);
+
+  // A move under a step tells the server nothing; a tool change does
+  session.context = { measured: 42_000, limit: 100_000 };
+  await base.runPromise(pass);
+
+  session.context = { measured: 50_000, limit: 100_000 };
+  session.messages.pop();
+  fake.tool(session.id, "edit", "running");
+  await base.runPromise(pass);
+
+  // It's idle: the tool clears, the percentage stays
+  session.busy = false;
+  await base.runPromise(pass);
+
+  expect(
+    recording.observed.map((each) => [
+      each.state,
+      each.activity,
+      each.contextPct,
+    ]),
+  ).toEqual([
+    ["running", "shell", 40],
+    ["running", "edit", 50],
+    ["idle", undefined, 50],
+  ]);
+
+  await base.dispose();
+});
+
+test("a window the service doesn't know is left out, and a service without the usage read costs nothing", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  recording.known.add(session.id);
+  session.busy = true;
+
+  await base.runPromise(pass);
+
+  expect(recording.observed).toHaveLength(1);
+  expect(recording.observed[0]?.contextPct).toBeUndefined();
+  expect(recording.observed[0]?.activity).toBeUndefined();
+
+  await base.dispose();
+});

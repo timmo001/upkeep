@@ -40,6 +40,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import {
   connect,
+  follows,
   type Line,
   read,
   spoken,
@@ -218,7 +219,13 @@ export const seed = Effect.gen(function* () {
 
   yield* connect([
     [session("ses_gen"), lines("g", 3)],
-    [session("ses_up"), lines("m", 60)],
+    [
+      session("ses_up"),
+      // One message says it started the Read-the-chat agent, whatever the clock says
+      lines("m", 60).map((line) =>
+        line.id === "m10" ? { ...line, children: [session("ses_sub1")] } : line,
+      ),
+    ],
     [session("ses_up_old"), lines("o", 3)],
     [session("ses_gw"), []],
     [session("ses_sub1"), lines("s", 2)],
@@ -292,6 +299,8 @@ type Server =
       readonly session: string;
       readonly state: "running" | "idle";
       readonly until: string;
+      readonly activity?: string;
+      readonly contextPct?: number;
     };
 
 const act = (change: Server) =>
@@ -310,6 +319,10 @@ const act = (change: Server) =>
           session: session(change.session),
           state: change.state,
           until: change.until,
+          ...(change.activity !== undefined && { activity: change.activity }),
+          ...(change.contextPct !== undefined && {
+            contextPct: change.contextPct,
+          }),
         }),
       );
 
@@ -361,6 +374,11 @@ const View = Schema.Struct({
   ended: Schema.Array(Schema.String),
   /** Each stand-in session's state, what the page said to them (not the runner's output), and the sessions whose turn it stopped. */
   states: Schema.Record(Schema.String, Schema.String),
+  /** What each session reports it's doing and how much of its context window it has used (-1 when it doesn't say). */
+  marks: Schema.Record(
+    Schema.String,
+    Schema.Struct({ activity: Schema.String, contextPct: Schema.Number }),
+  ),
   said: Schema.Array(
     Schema.Struct({
       session: Schema.String,
@@ -371,6 +389,10 @@ const View = Schema.Struct({
     }),
   ),
   interrupts: Schema.Array(Schema.String),
+  /** Every follow the page opened, with whether it asked for replies as they are written. */
+  follows: Schema.Array(
+    Schema.Struct({ session: Schema.String, live: Schema.Boolean }),
+  ),
 });
 
 const observe = Effect.gen(function* () {
@@ -429,8 +451,15 @@ const observe = Effect.gen(function* () {
       .filter((each) => each.state === "ended")
       .map((each) => each.id),
     states: Object.fromEntries(sessions.map((each) => [each.id, each.state])),
+    marks: Object.fromEntries(
+      sessions.map((each) => [
+        each.id,
+        { activity: each.activity ?? "", contextPct: each.contextPct ?? -1 },
+      ]),
+    ),
     said: yield* spoken,
     interrupts: yield* stopped,
+    follows: yield* follows,
   };
 });
 
@@ -570,6 +599,8 @@ export default areaTest<Server>({
                   session: id,
                   state,
                   until: `${state} at step ${w.step}`,
+                  contextPct: (w.step * 7) % 100,
+                  ...(state === "running" && { activity: `tool${w.step % 3}` }),
                 },
               }),
             ),
@@ -620,6 +651,14 @@ export default areaTest<Server>({
       chat.draft !== "" &&
       here
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "steer" } })]
+        : []),
+      // Replies are streamed live only where the setting is on, and the chat is followed to match it
+      ...(chat.draft !== null
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "stream", on: !chat.streaming },
+            }),
+          ]
         : []),
       ...(chat.successor === null
         ? []
@@ -759,6 +798,19 @@ export default areaTest<Server>({
     ).toEqual(true);
 
     // A session at work can be stopped, and Send then has its menu; nothing else shows either
+    const lastFollow = view.follows.findLast(
+      (each) => each.session === chat.session,
+    );
+
+    if (
+      lastFollow !== undefined &&
+      chat.status === "live" &&
+      !view.ended.includes(chat.session)
+    )
+      expect(
+        lastFollow.live,
+        "a-chat-is-followed-live-exactly-when-the-setting-is-on",
+      ).toEqual(chat.streaming);
     const own = !asking && server !== undefined && chat.status === "live";
     const state = view.states[chat.session];
 
@@ -953,6 +1005,40 @@ export default areaTest<Server>({
     const startedIds = started.map((card) => card.id).toSorted();
     const expectedCards = cards.get(chat.session) ?? [];
 
+    // A message that says it started an agent has the card right after it, whatever the clock says
+    for (const row of chat.agents)
+      if (
+        row.cards.some((card) => card.id === "ses_sub1") &&
+        chat.messages.some((message) => message.id === "m10")
+      )
+        expect(
+          row.after,
+          "the-card-is-right-after-the-message-that-started-it",
+        ).toEqual("m10");
+
+    // What a session reports it's doing, and the share of its window used, are on its row
+    for (const row of sections.flatMap((section) => section.sessions)) {
+      const mark = view.marks[row.id];
+      const state = view.states[row.id];
+
+      if (mark === undefined || row.state === "permission") continue;
+
+      expect(
+        row.count,
+        `${row.id}-row-says-how-much-context-it-has-used`,
+      ).toEqual(mark.contextPct < 0 ? "" : `${mark.contextPct}%`);
+
+      expect(
+        row.chip.endsWith(` · ${mark.activity}`) || mark.activity === "",
+        `${row.id}-row-names-the-tool-it-is-running`,
+      ).toEqual(true);
+
+      expect(
+        row.chip.includes(" · "),
+        `${row.id}-row-names-a-tool-only-while-it-runs-one`,
+      ).toEqual(state === "running" && mark.activity !== "");
+    }
+
     expect(
       started.every((card) => expectedCards.includes(card.id)),
       "only-the-agents-it-started-are-cards",
@@ -1112,7 +1198,7 @@ export default areaTest<Server>({
       if (chat.returned.pinned)
         expect(
           chat.scrollHeight - chat.scrollTop - chat.clientHeight < 64,
-          "switching-back-restores-the-bottom",
+          `switching-back-restores-the-bottom ${chat.scrollHeight - chat.scrollTop - chat.clientHeight}`,
         ).toEqual(true);
       else {
         // What he sees: the row he was reading is where it was, to within a few pixels, unless a rewrite regrouped it away

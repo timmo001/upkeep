@@ -109,6 +109,17 @@ export interface FormInfo extends Schema.Schema.Type<typeof FormInfo> {}
 
 export const Forms = Schema.Struct({ data: Schema.Array(FormInfo) });
 
+/** How much of the model's context window a session has used: `limit` is 0 while the service doesn't know it. */
+export const Usage = Schema.Struct({
+  data: Schema.Struct({
+    window: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({ measured: Schema.Finite, limit: Schema.Finite }),
+      ),
+    ),
+  }),
+});
+
 export const Models = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({

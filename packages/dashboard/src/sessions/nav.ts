@@ -64,9 +64,13 @@ export const chipOf = (row: Row, asks: number, now: number) => {
     };
 
   const elapsed = since(row.since, now);
+  const state = elapsed === "now" ? row.state : `${row.state} ${elapsed}`;
 
   return {
-    chip: elapsed === "now" ? row.state : `${row.state} ${elapsed}`,
+    chip:
+      row.state === "running" && row.activity !== undefined
+        ? `${state} · ${row.activity}`
+        : state,
     tone: toneOf(row.state),
   };
 };
@@ -177,6 +181,7 @@ const rowItem = (
     value: sessionKey(row.id),
     chip,
     chipTone: tone,
+    ...(row.contextPct !== undefined && { count: `${row.contextPct}%` }),
     children: node.children.map((child) =>
       rowItem(child, input, coordinator, slugs),
     ),

@@ -45,6 +45,7 @@ import {
 } from "effect";
 import { markingOfSession } from "./meta.ts";
 import {
+  activityOf,
   decide,
   empty,
   type Memory,
@@ -201,6 +202,7 @@ export const make = Effect.gen(function* () {
     session: string,
     listed: Wire.SessionInfo | undefined,
     active: boolean,
+    readContext: boolean,
   ) {
     const found: Wire.SessionInfo | undefined =
       listed ??
@@ -256,6 +258,32 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+    const quiet = <A>(effect: Effect.Effect<A, SessionError>) =>
+      effect.pipe(
+        Effect.map((found): A | undefined => found),
+        Effect.catchTags({
+          SessionGone: () => Effect.succeed<A | undefined>(undefined),
+          OpenCodeRejected: () => Effect.succeed<A | undefined>(undefined),
+        }),
+      );
+
+    const working =
+      active && !archived && permissions.length === 0 && forms.length === 0;
+
+    // The tool it's in, read only while it's running one, and the share of
+    // its window used, read while it runs and once when first seen
+    const activity = working
+      ? activityOf(
+          (yield* quiet(oc.messages(session, { order: "desc", limit: 3 })))
+            ?.messages ?? [],
+        )
+      : undefined;
+
+    const contextPct =
+      !archived && (active || readContext)
+        ? yield* quiet(oc.contextPct(session))
+        : undefined;
+
     return {
       title: found.title ?? "",
       // A child's marking is its parent's, copied, so its title isn't Upkeep's to put back
@@ -264,6 +292,8 @@ export const make = Effect.gen(function* () {
       active,
       permissions,
       forms,
+      ...(activity !== undefined && { activity }),
+      ...(contextPct !== undefined && { contextPct }),
     } satisfies Seen;
   });
 
@@ -327,7 +357,13 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    const seen = yield* seenOf(session, listed, active);
+    const seen = yield* seenOf(
+      session,
+      listed,
+      active,
+      before.observed === undefined,
+    );
+
     const decision = decide(before, seen, now, restarted);
     let next = decision.memory;
     let observing = decision.observe;
@@ -369,6 +405,12 @@ export const make = Effect.gen(function* () {
           state: observed.state,
           ...(observed.until !== undefined && { until: observed.until }),
           ...(observed.title !== "" && { title: observed.title }),
+          ...(observed.activity !== undefined && {
+            activity: observed.activity,
+          }),
+          ...(observed.contextPct !== undefined && {
+            contextPct: observed.contextPct,
+          }),
         })
         .pipe(
           Effect.as(true),

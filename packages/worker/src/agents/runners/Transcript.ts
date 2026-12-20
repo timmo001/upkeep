@@ -6,7 +6,8 @@
  * stream says something happened (and again whenever the stream reconnects,
  * to catch what it missed) emits the messages newer than the last it sent,
  * oldest first, once. An assistant message still being written is held back
- * until it's complete, or until a later message shows it ended.
+ * until it's complete, or until a later message shows it ended. With `live`,
+ * its text is also sent as it is written, as rewrites under its id.
  */
 import { SessionId } from "@upkeep/api/ids";
 import {
@@ -29,6 +30,7 @@ import {
   Schema,
   Stream,
 } from "effect";
+import * as Delta from "./Delta.ts";
 
 const pageSize = 50;
 const maxPages = 100;
@@ -36,6 +38,25 @@ const decodeMessage = Schema.decodeUnknownOption(TranscriptMessage);
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
 const isText = Schema.is(Schema.Struct({ type: Schema.Literal("text") }));
+
+const isSubagent = Schema.is(
+  Schema.Struct({
+    type: Schema.Literal("tool"),
+    name: Schema.Literal("subagent"),
+    state: Schema.Struct({
+      metadata: Schema.Struct({ sessionID: SessionId }),
+    }),
+  }),
+);
+
+/** The sessions a message's subagent calls started, in order, each once. */
+const childrenOf = (parts: ReadonlyArray<Schema.Json>) => [
+  ...new Set(
+    parts.flatMap((part) =>
+      isSubagent(part) ? [part.state.metadata.sessionID] : [],
+    ),
+  ),
+];
 
 const roleOf = (type: string) => {
   if (type === "user") return Option.some("user" as const);
@@ -69,6 +90,7 @@ export const toTranscript = (
 ): Option.Option<TranscriptMessage> =>
   Option.flatMap(roleOf(message.type), (role) => {
     const others = (message.content ?? []).filter((part) => !isText(part));
+    const children = childrenOf(others);
 
     return decodeMessage({
       id: message.id,
@@ -76,6 +98,7 @@ export const toTranscript = (
       text:
         role === "assistant" ? textOfParts(message.content) : userText(message),
       ...(others.length > 0 && { parts: others }),
+      ...(children.length > 0 && { children }),
       at: DateTime.formatIso(DateTime.makeUnsafe(message.time.created)),
     });
   });
@@ -210,30 +233,130 @@ const triggers = (oc: OpenCode["Service"], session: string) =>
     );
 
 /** New messages as they land, from the moment of the call. */
-export const follow = (
+const landed = (
   oc: OpenCode["Service"],
   session: string,
+  last: Ref.Ref<string | undefined>,
+): Stream.Stream<TranscriptMessage, SessionError> =>
+  triggers(oc, session).pipe(
+    Stream.mapEffect(() =>
+      Ref.get(last).pipe(
+        Effect.flatMap((was) => since(oc, session, was)),
+        Effect.tap((seen) => Ref.set(last, seen.last)),
+        Effect.map((seen) => seen.emit),
+        Effect.catchTags({
+          OpenCodeUnavailable: () =>
+            Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
+          OpenCodeRejected: () =>
+            Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
+        }),
+      ),
+    ),
+    Stream.flattenIterable,
+    Stream.mapError((error): SessionError => error),
+  );
+
+/** How often a reply being written is sent again, at most. */
+export const rewriteEvery = "200 millis";
+
+/**
+ * A reply as it is written: each batch of text events (a window of
+ * `rewriteEvery`) leaves one rewrite per message it touched, under the
+ * message's own id, holding the text so far. A message whose complete form
+ * has gone out (`settled`) is left to it and forgotten.
+ */
+const writing = (
+  oc: OpenCode["Service"],
+  session: string,
+  settled: Set<string>,
 ): Stream.Stream<TranscriptMessage, SessionError> =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const last = yield* Ref.make(yield* newest(oc, decodeSession(session)));
+      const assembly = yield* Ref.make<Delta.Assembly>(Delta.empty);
+      const born = new Map<string, DateTime.DateTime>();
 
-      return triggers(oc, session).pipe(
-        Stream.mapEffect(() =>
-          Ref.get(last).pipe(
-            Effect.flatMap((was) => since(oc, session, was)),
-            Effect.tap((seen) => Ref.set(last, seen.last)),
-            Effect.map((seen) => seen.emit),
-            Effect.catchTags({
-              OpenCodeUnavailable: () =>
-                Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
-              OpenCodeRejected: () =>
-                Effect.succeed<ReadonlyArray<TranscriptMessage>>([]),
-            }),
-          ),
+      return oc.events(session, Delta.textEvents).pipe(
+        Stream.retry(
+          Schedule.min([
+            Schedule.exponential("1 second"),
+            Schedule.spaced("30 seconds"),
+          ]),
+        ),
+        Stream.repeat(Schedule.spaced("1 second")),
+        Stream.groupedWithin(64, rewriteEvery),
+        Stream.mapEffect((batch) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const before = yield* Ref.get(assembly);
+            const touched = new Set<string>();
+
+            const after = batch.reduce((state, event) => {
+              const next = Delta.apply(state, event);
+
+              if (next.message !== undefined) {
+                touched.add(next.message);
+
+                if (!born.has(next.message)) born.set(next.message, now);
+              }
+
+              return next.state;
+            }, before);
+
+            const open = [...touched].filter((id) => !settled.has(id));
+
+            yield* Ref.set(
+              assembly,
+              [...touched]
+                .filter((id) => settled.has(id))
+                .reduce(Delta.forget, after),
+            );
+
+            for (const id of touched) if (settled.has(id)) born.delete(id);
+
+            return open.flatMap((id) => {
+              const text = Delta.textOf(after, id);
+
+              return text === ""
+                ? []
+                : Option.toArray(
+                    decodeMessage({
+                      id,
+                      role: "assistant",
+                      text,
+                      at: DateTime.formatIso(born.get(id) ?? now),
+                    }),
+                  );
+            });
+          }),
         ),
         Stream.flattenIterable,
         Stream.mapError((error): SessionError => error),
       );
+    }),
+  );
+
+/**
+ * New messages as they land, from the moment of the call. With `live`, a
+ * reply is also sent as it is written: rewrites of its message under its id,
+ * until the complete message replaces them. Without it no text event is
+ * asked for.
+ */
+export const follow = (
+  oc: OpenCode["Service"],
+  session: string,
+  live = false,
+): Stream.Stream<TranscriptMessage, SessionError> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const last = yield* Ref.make(yield* newest(oc, decodeSession(session)));
+      const settled = new Set<string>();
+
+      const complete = landed(oc, session, last).pipe(
+        Stream.tap((message) => Effect.sync(() => settled.add(message.id))),
+      );
+
+      return live
+        ? Stream.merge(complete, writing(oc, session, settled))
+        : complete;
     }),
   );

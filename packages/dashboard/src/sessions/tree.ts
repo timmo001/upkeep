@@ -42,6 +42,10 @@ export interface Row {
   readonly directory: string | undefined;
   /** When it started, in milliseconds, which orders the rows. */
   readonly since: number;
+  /** The tool it's running now, while it runs one. */
+  readonly activity?: string;
+  /** How much of its context window it has used, 0 to 100. */
+  readonly contextPct?: number;
 }
 
 export interface Node {
@@ -84,6 +88,8 @@ export const rowOf = (session: Session): Row => ({
   unowned: session.owner.flagged === "unowned",
   directory: session.directory,
   since: DateTime.toEpochMillis(session.startedAt),
+  ...(session.activity !== undefined && { activity: session.activity }),
+  ...(session.contextPct !== undefined && { contextPct: session.contextPct }),
 });
 
 const byAge = (a: Row, b: Row) => a.since - b.since || a.id.localeCompare(b.id);
@@ -98,7 +104,9 @@ const sameRow = (a: Row, b: Row) =>
   a.parent === b.parent &&
   a.unowned === b.unowned &&
   a.directory === b.directory &&
-  a.since === b.since;
+  a.since === b.since &&
+  a.activity === b.activity &&
+  a.contextPct === b.contextPct;
 
 const order = (coordinators: ReadonlyArray<Coordinator>) =>
   coordinators
@@ -302,6 +310,8 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     unowned: item.coordinator === general ? (known?.unowned ?? false) : false,
     directory: known?.directory,
     since: known?.since ?? DateTime.toEpochMillis(item.since),
+    ...(item.activity !== undefined && { activity: item.activity }),
+    ...(item.contextPct !== undefined && { contextPct: item.contextPct }),
   };
 
   if (known !== undefined && sameRow(known, next)) return tree;

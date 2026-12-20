@@ -25,6 +25,7 @@ export const peekFacts = (
   const until = session?.until ?? row.until;
 
   const state = elapsed === "now" ? row.state : `${row.state} for ${elapsed}`;
+  const { activity, contextPct } = row;
 
   return [
     {
@@ -32,6 +33,12 @@ export const peekFacts = (
       value: until === undefined ? state : `${state}: ${until}`,
     },
     { label: "Doing", value: session?.why ?? pending },
+    ...(activity === undefined || row.state !== "running"
+      ? []
+      : [{ label: "Tool", value: activity }]),
+    ...(contextPct === undefined
+      ? []
+      : [{ label: "Context", value: `${contextPct}% used` }]),
     ...(repository === undefined
       ? []
       : [{ label: "Repository", value: repository.name }]),

@@ -12,6 +12,7 @@
  * is to be nudged once.
  */
 import type { SessionState } from "@upkeep/api/sessions/Schema";
+import { Schema } from "effect";
 
 /** How long a permission waits before it's held for him. */
 export const holdAfter = 60_000;
@@ -60,13 +61,60 @@ export interface Seen {
   readonly active: boolean;
   readonly permissions: ReadonlyArray<Pending>;
   readonly forms: ReadonlyArray<Pending>;
+  /** The tool it's running, when it's running one. */
+  readonly activity?: string;
+  /** How much of its context window it has used now, 0 to 100, when that was read. */
+  readonly contextPct?: number;
 }
 
 export interface Observation {
   readonly state: SessionState;
   readonly until: string | undefined;
   readonly title: string;
+  readonly activity?: string;
+  readonly contextPct?: number;
 }
+
+/** How far the context percentage has to move before the server is told again. */
+export const contextStep = 5;
+
+const isToolPart = Schema.is(
+  Schema.Struct({
+    type: Schema.Literal("tool"),
+    name: Schema.String,
+    state: Schema.Struct({ status: Schema.String }),
+  }),
+);
+
+/**
+ * The tool the session is running: the last tool part still streaming or
+ * running in its newest assistant message. `messages` come newest first.
+ */
+export const activityOf = (
+  messages: ReadonlyArray<{
+    readonly type: string;
+    readonly content?: ReadonlyArray<Schema.Json> | undefined;
+  }>,
+): string | undefined => {
+  const newest = messages.find((message) => message.type === "assistant");
+
+  return (newest?.content ?? [])
+    .filter(isToolPart)
+    .findLast(
+      (part) =>
+        part.state.status === "running" || part.state.status === "streaming",
+    )?.name;
+};
+
+/** A change under `contextStep` keeps what the server was last told, and an unread value changes nothing. */
+const contextOf = (
+  told: number | undefined,
+  now: number | undefined,
+): number | undefined => {
+  if (now === undefined) return told;
+
+  return told !== undefined && Math.abs(now - told) < contextStep ? told : now;
+};
 
 export interface Memory {
   /** The last observation the server took. */
@@ -102,6 +150,10 @@ export const stateOf = (memory: Memory, seen: Seen): Observation => {
   if (memory.observed?.state === "ended" || seen.archived)
     return { state: "ended", until: undefined, title };
 
+  const contextPct = contextOf(memory.observed?.contextPct, seen.contextPct);
+
+  const context = contextPct === undefined ? {} : { contextPct };
+
   const [permission] = seen.permissions;
 
   if (permission !== undefined)
@@ -109,20 +161,35 @@ export const stateOf = (memory: Memory, seen: Seen): Observation => {
       state: "waiting",
       until: `permission: ${permission.title}`,
       title,
+      ...context,
     };
 
   const [form] = seen.forms;
 
   if (form !== undefined)
-    return { state: "waiting", until: `question: ${form.title}`, title };
+    return {
+      state: "waiting",
+      until: `question: ${form.title}`,
+      title,
+      ...context,
+    };
 
-  return { state: seen.active ? "running" : "idle", until: undefined, title };
+  return {
+    state: seen.active ? "running" : "idle",
+    until: undefined,
+    title,
+    ...(seen.active &&
+      seen.activity !== undefined && { activity: seen.activity }),
+    ...context,
+  };
 };
 
 const same = (one: Observation | undefined, other: Observation) =>
   one?.state === other.state &&
   one.until === other.until &&
-  one.title === other.title;
+  one.title === other.title &&
+  one.activity === other.activity &&
+  one.contextPct === other.contextPct;
 
 /**
  * `restarted` says OpenCode restarted, or the relay lost it and found it

@@ -111,6 +111,7 @@ import {
   placeAgents,
   sameKin,
   startedBy,
+  startsOf,
 } from "./agents.ts";
 import {
   type Composer,
@@ -119,6 +120,7 @@ import {
   writeDraft,
 } from "./composer.ts";
 import { type Display, readDisplay, watchDisplay } from "./display.ts";
+import { readStreaming, watchStreaming } from "./streaming.ts";
 import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
@@ -676,6 +678,7 @@ export class Chat extends LitElement {
     if (state === "idle") this.copied = undefined;
   });
   private stopDisplay: (() => void) | undefined;
+  private stopStreaming: (() => void) | undefined;
   private remote: Remote | undefined;
   private coordinatorFiber: Fiber.Fiber<void> | undefined;
   private sessionFiber: Fiber.Fiber<void> | undefined;
@@ -857,6 +860,7 @@ export class Chat extends LitElement {
     this.stopDisplay = watchDisplay(() => {
       this.display = readDisplay();
     });
+    this.stopStreaming = watchStreaming(this.restream);
 
     // The share target's parameters are taken off the address before the chat
     // loads, so the navigation that brought the page still has them
@@ -882,6 +886,8 @@ export class Chat extends LitElement {
     window.removeEventListener("gw-share", this.onShare);
     this.stopDisplay?.();
     this.stopDisplay = undefined;
+    this.stopStreaming?.();
+    this.stopStreaming = undefined;
     this.stop();
   }
 
@@ -1009,6 +1015,20 @@ export class Chat extends LitElement {
     const next = change(this.view);
 
     if (next !== this.view) this.view = next;
+  };
+
+  /** Follows the open session again, as the setting for streaming replies asks it to be followed now. */
+  private readonly restream = () => {
+    const { following, remote } = this;
+
+    if (following === undefined || remote === undefined) return;
+
+    if (this.sessionFiber !== undefined)
+      void Effect.runFork(Fiber.interrupt(this.sessionFiber));
+
+    this.sessionFiber = remote.runFork(
+      reconnecting(this.session(following), () => undefined),
+    );
   };
 
   /** Shows the session the page now asks for, keeping where he was in the one it leaves. */
@@ -1271,14 +1291,19 @@ export class Chat extends LitElement {
       const following =
         session.state === "ended"
           ? undefined
-          : yield* sessions.follow({ session: id }).pipe(
-              Stream.runForEach((message) =>
-                Effect.sync(() =>
-                  listed ? apply(message) : early.push(message),
+          : yield* sessions
+              .follow({
+                session: id,
+                ...(readStreaming() && { live: true }),
+              })
+              .pipe(
+                Stream.runForEach((message) =>
+                  Effect.sync(() =>
+                    listed ? apply(message) : early.push(message),
+                  ),
                 ),
-              ),
-              Effect.forkScoped({ startImmediately: true }),
-            );
+                Effect.forkScoped({ startImmediately: true }),
+              );
 
       // The session's own state, as it changes, for the composer's working
       // lane, and its coordinator's other sessions', for the agents it started
@@ -1679,10 +1704,21 @@ export class Chat extends LitElement {
 
     if (scroller === undefined) return;
 
-    this.top = scroller.scrollTop;
-    this.pinned =
+    const near =
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <
       bottomGap;
+
+    // Rows measured under a view that follows the bottom grow the list while
+    // the position stays where the view put it: that isn't him scrolling away
+    if (!near && this.pinned && Math.abs(scroller.scrollTop - this.top) < 1) {
+      scroller.scrollTop = scroller.scrollHeight;
+      this.top = scroller.scrollTop;
+
+      return;
+    }
+
+    this.top = scroller.scrollTop;
+    this.pinned = near;
 
     // Reactive, so the jump button shows only while he's away from the bottom
     this.away = !this.pinned;
@@ -1783,7 +1819,8 @@ export class Chat extends LitElement {
 
       const entries = this.entries(transcript.messages);
 
-      // Each agent's card goes after the last row that had begun when it started
+      // Each agent's card goes where the message that started it is, or, for
+      // one no message names, after the last row that had begun when it started
       const placed = placeAgents(
         entries.map((entry) =>
           DateTime.toEpochMillis(
@@ -1792,6 +1829,11 @@ export class Chat extends LitElement {
         ),
         started,
         transcript.older !== undefined,
+        startsOf(
+          entries.map((entry) =>
+            entry.kind === "turn" ? entry.turn.messages : [entry.message],
+          ),
+        ),
       );
 
       const agentsAt = (index: number): ReadonlyArray<Item> => {

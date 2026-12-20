@@ -10,6 +10,8 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect } from "bun:test";
 import {
+  activityOf,
+  contextStep,
   type Decision,
   decide,
   empty,
@@ -282,5 +284,110 @@ propTest(
         reverted = frame.seen.title;
       } else if (frame.seen.title === "A" || ended) reverted = undefined;
     }
+  }),
+);
+
+const reading = gen.array(
+  gen.record({
+    active: gen.constantFrom(true, false),
+    waits: gen.constantFrom(true, false),
+    tool: gen.constantFrom("shell", "edit", undefined),
+    pct: gen.option(gen.int({ min: 0, max: 100 }), { nil: undefined }),
+  }),
+  { minLength: 1, maxLength: 30 },
+);
+
+propTest(
+  "the tool is told only while it runs, and the context percentage only when it moved by a step, kept when unread, and never left out once known",
+  property(reading, (list, cx) => {
+    let memory: Memory = empty;
+    let told: number | undefined;
+    let moved = 0;
+
+    for (const each of list) {
+      const seen: Seen = {
+        title: "A",
+        wanted: "A",
+        archived: false,
+        active: each.active,
+        permissions: each.waits ? [{ id: "p1", title: "ls" }] : [],
+        forms: [],
+        ...(each.tool !== undefined && { activity: each.tool }),
+        ...(each.pct !== undefined && { contextPct: each.pct }),
+      };
+
+      const next = decide(memory, seen, 1_000_000).memory.observed;
+
+      expect(next?.activity).toBe(
+        each.active && !each.waits ? each.tool : undefined,
+      );
+
+      if (told !== undefined) expect(next?.contextPct).toBeDefined();
+
+      if (next?.contextPct !== undefined && told !== undefined) {
+        const step = Math.abs(next.contextPct - told);
+
+        expect(step === 0 || step >= contextStep).toBe(true);
+
+        if (step > 0) moved += 1;
+      }
+
+      if (each.pct === undefined) expect(next?.contextPct).toBe(told);
+
+      told = next?.contextPct;
+      memory = decide(memory, seen, 1_000_000).memory;
+    }
+
+    cx.collect(moved > 0 ? "moved" : "steady");
+  }),
+);
+
+const message = (
+  type: string,
+  ...parts: ReadonlyArray<readonly [string, string]>
+) => ({
+  type,
+  content: parts.map(([name, status]) => ({
+    type: "tool",
+    name,
+    state: { status },
+  })),
+});
+
+propTest(
+  "the tool in use is the last one still running in the newest assistant message",
+  property(
+    gen.array(
+      gen.record({
+        name: gen.constantFrom("shell", "edit", "read"),
+        status: gen.constantFrom("streaming", "running", "completed", "error"),
+      }),
+      { maxLength: 6 },
+    ),
+    (parts, cx) => {
+      const found = activityOf([
+        { type: "user", content: [] },
+        message(
+          "assistant",
+          ...parts.map((part) => [part.name, part.status] as const),
+        ),
+        message("assistant", ["old", "running"]),
+      ]);
+
+      expect(found).toBe(
+        parts.findLast(
+          (part) => part.status === "running" || part.status === "streaming",
+        )?.name,
+      );
+
+      cx.collect(found === undefined ? "none" : "some");
+    },
+  ),
+);
+
+propTest(
+  "a message with no assistant turn names no tool",
+  property(gen.constantFrom("user", "system", "idle"), (type) => {
+    expect(activityOf([message(type, ["shell", "running"])])).toBeUndefined();
   }),
 );

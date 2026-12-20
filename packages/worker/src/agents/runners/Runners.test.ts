@@ -12,7 +12,16 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { RunSession } from "@upkeep/api/channel";
 import { SessionId } from "@upkeep/api/ids";
 import { FakeOpenCode } from "@upkeep/opencode-client/testing";
-import { Effect, Exit, Layer, ManagedRuntime, Option, Schema } from "effect";
+import {
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+  Stream,
+} from "effect";
+import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { layer, newRecording } from "./testing.ts";
@@ -313,6 +322,108 @@ test("an interrupt stops the turn and leaves the session open", async () => {
 
   expect(fake.trail).toEqual([`interrupt ${started.id}`]);
   expect([...fake.sessions.values()].some((each) => each.archived)).toBe(false);
+
+  await runtime.dispose();
+});
+
+/** Follows a session, live or not, and returns what arrived. */
+const followed = async (live: boolean) => {
+  const runtime = open();
+
+  const started = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  const seen: Array<{ id: string; text: string }> = [];
+
+  runtime.runFork(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner
+        .follow({
+          session: decodeSession(started.id),
+          ...(live && { live: true }),
+        })
+        .pipe(
+          Stream.runForEach((message) =>
+            Effect.sync(() =>
+              seen.push({ id: message.id, text: message.text }),
+            ),
+          ),
+        ),
+    ),
+  );
+
+  await until(() => fake.subscribers() >= (live ? 2 : 1));
+
+  return { runtime, session: started.id, seen };
+};
+
+const text = (
+  session: string,
+  type: string,
+  data: { readonly delta?: string; readonly text?: string },
+) =>
+  fake.emit(session, `session.text.${type}`, {
+    assistantMessageID: "msg_a",
+    ordinal: 0,
+    ...data,
+  });
+
+/** Lets the follower take what was emitted, then moves its clock past a rewrite window. */
+const flush = async (runtime: ReturnType<typeof open>) => {
+  await delay(50);
+  await runtime.runPromise(TestClock.adjust("250 millis"));
+};
+
+test("a live follower sends a reply as it is written, under its message id, and the complete message after", async () => {
+  const { runtime, session, seen } = await followed(true);
+
+  text(session, "started", {});
+  text(session, "delta", { delta: "Hel" });
+  text(session, "delta", { delta: "lo" });
+  await flush(runtime);
+  await until(() => seen.length >= 1);
+
+  text(session, "delta", { delta: " there" });
+  await flush(runtime);
+  await until(() => seen.length >= 2);
+
+  text(session, "ended", { text: "Hello there!" });
+  await flush(runtime);
+  await until(() => seen.length >= 3);
+
+  expect(seen.map((each) => each.id)).toEqual(["msg_a", "msg_a", "msg_a"]);
+  expect(seen.map((each) => each.text)).toEqual([
+    "Hello",
+    "Hello there",
+    "Hello there!",
+  ]);
+
+  fake.write(session, "assistant", "Hello there!");
+  await until(() => seen.length >= 4);
+
+  expect(seen.at(-1)?.text).toBe("Hello there!");
+  expect(seen.at(-1)?.id).not.toBe("msg_a");
+
+  await runtime.dispose();
+});
+
+test("a follower that isn't live never asks for a text event, and sees a message once it is complete", async () => {
+  const { runtime, session, seen } = await followed(false);
+
+  text(session, "started", {});
+  text(session, "delta", { delta: "Hel" });
+  await delay(400);
+
+  expect(seen).toEqual([]);
+
+  fake.write(session, "assistant", "Hello");
+  await until(() => seen.length >= 1);
+
+  expect(seen.map((each) => each.text)).toEqual(["Hello"]);
+  expect(
+    fake.watched.flat().filter((type) => type.startsWith("session.text.")),
+  ).toEqual([]);
 
   await runtime.dispose();
 });

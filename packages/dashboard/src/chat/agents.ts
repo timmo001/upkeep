@@ -10,7 +10,7 @@
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { SessionId } from "@upkeep/api/ids";
 import type { Repository } from "@upkeep/api/repositories";
-import type { Session } from "@upkeep/api/sessions/Schema";
+import type { Session, TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
 import { agentName, chipOf } from "../sessions/nav.ts";
 import { rowOf } from "../sessions/tree.ts";
@@ -103,15 +103,37 @@ export const startedBy = (
   });
 
 /**
+ * The entry that started each agent, when a message says so: the first entry
+ * with the agent among the `children` of its messages. `entries` holds each
+ * entry's messages, oldest first.
+ */
+export const startsOf = (
+  entries: ReadonlyArray<ReadonlyArray<TranscriptMessage>>,
+): ReadonlyMap<SessionId, number> => {
+  const starts = new Map<SessionId, number>();
+
+  entries.forEach((messages, index) => {
+    for (const message of messages)
+      for (const child of message.children ?? [])
+        if (!starts.has(child)) starts.set(child, index);
+  });
+
+  return starts;
+};
+
+/**
  * Where each agent's card goes among rows that began at `begins` (oldest
- * first): after the last row that began no later than the agent did, or at
- * `-1`, before them all. An agent from before the oldest row is left out
- * while `older` messages remain unread, since its place is among them.
+ * first): at the entry whose message started it, when `starts` knows, and
+ * otherwise (a worker Upkeep started, which no message names) after the last
+ * row that began no later than the agent did, or at `-1`, before them all. An
+ * agent from before the oldest row is left out while `older` messages remain
+ * unread, since its place is among them.
  */
 export const placeAgents = (
   begins: ReadonlyArray<number>,
   agents: ReadonlyArray<Started>,
   older: boolean,
+  starts: ReadonlyMap<SessionId, number> = new Map(),
 ): ReadonlyMap<number, ReadonlyArray<SessionId>> => {
   const placed = new Map<number, Array<SessionId>>();
 
@@ -120,7 +142,9 @@ export const placeAgents = (
   );
 
   for (const agent of ordered) {
-    const at = begins.findLastIndex((begin) => begin <= agent.at);
+    const at =
+      starts.get(agent.id) ??
+      begins.findLastIndex((begin) => begin <= agent.at);
 
     if (at === -1 && older) continue;
 

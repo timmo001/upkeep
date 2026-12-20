@@ -1,11 +1,14 @@
 /**
  * The Settings sheet's Chat section, `<upkeep-chat-settings>`: how much of an
- * assistant turn's work the chat shows, Hidden, Collapsed or Expanded, kept
- * on this device only. It reads and writes `chat/display.ts`, which the chat
- * is watching, so a change shows in the open chat at once.
+ * assistant turn's work the chat shows, Hidden, Collapsed or Expanded, and
+ * whether a reply is streamed as it is written, each kept on this device
+ * only. It reads and writes `chat/display.ts` and `chat/streaming.ts`, which
+ * the chat is watching, so a change shows in the open chat at once.
  */
+import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-setting-row.ts";
+import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { css, html, LitElement } from "lit";
 import { sheetStyles } from "../search/sheet.ts";
@@ -16,6 +19,11 @@ import {
   watchDisplay,
   writeDisplay,
 } from "../chat/display.ts";
+import {
+  readStreaming,
+  watchStreaming,
+  writeStreaming,
+} from "../chat/streaming.ts";
 
 const options: ReadonlyArray<{ value: Display; label: string }> = [
   { value: "hidden", label: "Hidden" },
@@ -29,6 +37,7 @@ const isDisplay = (value: string): value is Display =>
 export class ChatSettings extends LitElement {
   static override readonly properties = {
     display: { state: true },
+    streaming: { state: true },
   };
 
   static override readonly styles = [
@@ -51,18 +60,27 @@ export class ChatSettings extends LitElement {
 
   declare private display: Display;
 
+  declare private streaming: boolean;
+
   private stop: (() => void) | undefined;
+
+  private stopStreaming: (() => void) | undefined;
 
   constructor() {
     super();
     this.display = readDisplay();
+    this.streaming = readStreaming();
   }
 
   override connectedCallback() {
     super.connectedCallback();
     this.display = readDisplay();
+    this.streaming = readStreaming();
     this.stop = watchDisplay(() => {
       this.display = readDisplay();
+    });
+    this.stopStreaming = watchStreaming(() => {
+      this.streaming = readStreaming();
     });
   }
 
@@ -70,6 +88,8 @@ export class ChatSettings extends LitElement {
     super.disconnectedCallback();
     this.stop?.();
     this.stop = undefined;
+    this.stopStreaming?.();
+    this.stopStreaming = undefined;
   }
 
   private readonly onChange = (event: Event) => {
@@ -77,6 +97,11 @@ export class ChatSettings extends LitElement {
 
     if (field instanceof GwSegmented && isDisplay(field.value))
       writeDisplay(field.value);
+  };
+
+  private readonly onStream = (event: Event) => {
+    if (event.currentTarget instanceof GwCheckbox)
+      writeStreaming(event.currentTarget.checked);
   };
 
   override render() {
@@ -93,6 +118,17 @@ export class ChatSettings extends LitElement {
           .value=${this.display}
           @change=${this.onChange}
         ></gw-segmented>
+      </gw-setting-row>
+      <gw-setting-row
+        heading="Stream replies live"
+        description="Show a reply as it is written, instead of once it is complete. It asks the server for the text as it comes, so leave it off on a slow connection. Kept on this device."
+      >
+        <gw-switch
+          label="Stream replies live"
+          data-stream
+          .checked=${this.streaming}
+          @change=${this.onStream}
+        ></gw-switch>
       </gw-setting-row>
     </section>`;
   }

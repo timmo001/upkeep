@@ -9,12 +9,15 @@ import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { SessionId } from "@upkeep/api/ids";
+import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import { DateTime } from "effect";
 import {
   type Card,
   chainOf,
   type Kin,
   parentsOf,
   placeAgents,
+  startsOf,
   summaryOf,
 } from "./agents.ts";
 
@@ -157,6 +160,49 @@ propTest(
 );
 
 const states = ["running", "starting", "idle", "waiting", "ended"] as const;
+
+const message = (children: ReadonlyArray<SessionId>): TranscriptMessage => ({
+  id: "m",
+  role: "assistant",
+  text: "",
+  at: DateTime.makeUnsafe(0),
+  children,
+});
+
+propTest(
+  "an agent a message names is placed at that message's entry whatever the clock says, once, and the others fall back to the clock",
+  property(
+    gen.array(gen.int({ min: 0, max: 4 }), { minLength: 1, maxLength: 5 }),
+    gen.array(gen.int({ min: 0, max: 10 }), { minLength: 1, maxLength: 5 }),
+    gen.bool(),
+    (named, starts, older) => {
+      const begins = starts.map((_, index) => index * 2);
+
+      const agents = starts.map((at, index) => ({
+        id: ids[index] ?? SessionId.make("s0"),
+        at,
+      }));
+
+      // The entry at index `named[i]` says it started agent i, for the agents it names
+      const entries = begins.map((_, entry) =>
+        agents.flatMap((agent, index) =>
+          named[index] === entry ? [message([agent.id])] : [],
+        ),
+      );
+
+      const found = startsOf(entries);
+      const placed = placeAgents(begins, agents, older, found);
+
+      for (const [index, agent] of agents.entries()) {
+        const entry = named[index];
+        const at = [...placed].find(([, held]) => held.includes(agent.id))?.[0];
+
+        if (entry !== undefined && entry < begins.length)
+          expect(at).toBe(found.get(agent.id));
+      }
+    },
+  ),
+);
 
 const cardGen = gen.record({
   state: gen.constantFrom(...states),

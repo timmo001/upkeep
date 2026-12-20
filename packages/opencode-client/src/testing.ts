@@ -79,6 +79,8 @@ export interface FakeSession {
   messages: Array<FakeMessage>;
   permissions: Array<FakePermission>;
   forms: Array<{ readonly id: string; readonly title: string }>;
+  /** What the usage read says of the context window; a limit of 0 is one the service doesn't know. */
+  context: { measured: number; limit: number };
 }
 
 export interface FakeReply {
@@ -143,6 +145,8 @@ export class FakeOpenCode {
   /** The prompts and interrupts received, in the order they arrived: `prompt <session>` and `interrupt <session>`. */
   readonly trail: Array<string> = [];
   readonly replies: Array<FakeReply> = [];
+  /** The event types each stream was opened for, in the order they opened; empty for one opened for them all. */
+  readonly watched: Array<ReadonlyArray<string>> = [];
   /** Counts of calls by `METHOD path-shape`. */
   readonly calls = new Map<string, number>();
   private counter = 0;
@@ -209,11 +213,11 @@ export class FakeOpenCode {
   }
 
   /** Announces something that happened on a session to the event streams. */
-  emit(session: string, type: string) {
+  emit(session: string, type: string, data: Record<string, Schema.Json> = {}) {
     const chunk = `event: ${type}\ndata: ${JSON.stringify({
       id: `evt_${this.next()}`,
       type,
-      data: { sessionID: session },
+      data: { ...data, sessionID: session },
     })}\n\n`;
 
     for (const stream of this.streams)
@@ -262,6 +266,7 @@ export class FakeOpenCode {
       messages: [],
       permissions: [],
       forms: [],
+      context: { measured: 0, limit: 0 },
     };
 
     this.sessions.set(id, session);
@@ -301,6 +306,33 @@ export class FakeOpenCode {
     else if (options.open !== true) this.emit(session, "session.step.ended");
 
     if (type === "assistant" && options.open !== true) found.busy = false;
+
+    return id;
+  }
+
+  /** An assistant message with a tool part in it, left open, as a turn is while a tool runs. Returns its id. */
+  tool(
+    session: string,
+    name: string,
+    status: "streaming" | "running" | "completed" | "error",
+    metadata: Schema.Json = {},
+  ) {
+    const found = this.sessions.get(session);
+
+    if (found === undefined) return undefined;
+
+    const n = this.next();
+    const id = `msg_${String(n).padStart(8, "0")}`;
+
+    found.messages.push({
+      id,
+      type: "assistant",
+      created: n,
+      completed: undefined,
+      content: [
+        { type: "tool", name, id: `tool_${n}`, state: { status, metadata } },
+      ],
+    });
 
     return id;
   }
@@ -432,7 +464,9 @@ export class FakeOpenCode {
         ],
       });
 
-    if (root === "event")
+    if (root === "event") {
+      this.watched.push(url.searchParams.getAll("types"));
+
       return Effect.succeed(
         HttpClientResponse.fromWeb(
           request,
@@ -466,6 +500,24 @@ export class FakeOpenCode {
           ),
         ),
       );
+    }
+
+    if (root === "experimental" && id === "session" && fourth === "usage") {
+      const found = this.sessions.get(sub ?? "");
+
+      if (found === undefined)
+        return this.json(request, 404, { message: `No session ${sub}` });
+
+      return this.json(request, 200, {
+        data: {
+          sessionID: found.id,
+          window: {
+            measured: found.context.measured,
+            limit: found.context.limit,
+          },
+        },
+      });
+    }
 
     if (root === "experimental" && id === "session" && third === "wait")
       return this.json(request, 204);

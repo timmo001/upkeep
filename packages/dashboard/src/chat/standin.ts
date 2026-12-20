@@ -33,6 +33,8 @@ export interface Line {
   readonly role: TranscriptMessage["role"];
   readonly text: string;
   readonly parts?: TranscriptMessage["parts"];
+  /** The sessions its tool calls started. */
+  readonly children?: TranscriptMessage["children"];
 }
 
 const unused = () => Effect.die("not used by the chat suite");
@@ -48,6 +50,13 @@ export interface Said {
 
 const said = Ref.makeUnsafe<ReadonlyArray<Said>>([]);
 const interrupted = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+
+const followed = Ref.makeUnsafe<
+  ReadonlyArray<{ readonly session: string; readonly live: boolean }>
+>([]);
+
+/** Every follow the page opened, oldest first, with whether it asked for replies as they are written. */
+export const follows = Ref.get(followed);
 
 /** Everything said to a session by the page, oldest first. */
 export const spoken = Ref.get(said);
@@ -81,6 +90,7 @@ export const connect = Effect.fnUntraced(function* (
 
   yield* Ref.set(said, []);
   yield* Ref.set(interrupted, []);
+  yield* Ref.set(followed, []);
   const now = DateTime.toEpochMillis(yield* DateTime.now);
 
   const book = yield* Ref.make<
@@ -94,6 +104,7 @@ export const connect = Effect.fnUntraced(function* (
           role: line.role,
           text: line.text,
           ...(line.parts !== undefined && { parts: line.parts }),
+          ...(line.children !== undefined && { children: line.children }),
           at: DateTime.makeUnsafe(now - (lines.length - index) * 1000),
         })),
       ]),
@@ -123,10 +134,20 @@ export const connect = Effect.fnUntraced(function* (
     yield* Ref.update(book, (all) => {
       const messages = all.get(session) ?? [];
       const index = messages.findIndex((each) => each.id === message.id);
+      const children = messages[index]?.children;
 
       return new Map(all).set(
         session,
-        index === -1 ? [...messages, message] : messages.with(index, message),
+        index === -1
+          ? [...messages, message]
+          : messages.with(
+              index,
+              Object.assign(
+                {},
+                message,
+                children === undefined ? {} : { children },
+              ),
+            ),
       );
     });
     yield* PubSub.publish(live, { session, message });
@@ -184,9 +205,15 @@ export const connect = Effect.fnUntraced(function* (
           };
         }),
       ),
-    "worker.followSession": ({ session }) =>
+    "worker.followSession": ({ session, live: streaming }) =>
       Stream.unwrap(
         known(session).pipe(
+          Effect.tap(() =>
+            Ref.update(followed, (all) => [
+              ...all,
+              { session, live: streaming === true },
+            ]),
+          ),
           Effect.map(() =>
             Stream.fromPubSub(live).pipe(
               Stream.filter((each) => each.session === session),
