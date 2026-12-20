@@ -1,16 +1,37 @@
 /**
- * The Work sheet, `<upkeep-work>`: the work tree, Project › Goal › work, and
- * a board of the same work by state. Both draw from one memoised model: the
- * tree is loaded once with `work.projects`, `work.goals` and `work.list`,
- * then `work.changes` is applied one piece of work at a time through
- * `applyWork`, so a change moves one row and nothing refetches or polls. Each
- * piece of work shows only its own stages, its flow options, links and
- * branch claims, and can be created, edited, moved on, linked and unlinked.
- * Starting work is the coordinator's, never the dashboard's.
+ * The Work sheet, `<upkeep-work>`, as wide as the window and still over it:
+ * the work on the left in a list, the picked piece on the right, and on a
+ * narrow screen the list alone with the piece as a page of its own.
+ *
+ * The list holds every piece of work in a compact row (title, kind, its stage,
+ * state, coordinator and how long since it changed), grouped by project and
+ * goal under headings that stay in view and fold, with work that has no goal
+ * last. Above it are a search of titles and ids, the coordinator, the five
+ * state chips with how many each would show, the kind and the repository,
+ * kept on this device (the search starts empty). The tree is loaded once with
+ * `work.projects`, `work.goals` and `work.list`, then `work.changes` is applied
+ * one piece of work at a time through `applyWork`, so a change moves one row
+ * and nothing refetches or polls.
+ *
+ * The picked piece's side has its body, its own stages with Advance and a move
+ * to another, its state, its links, the workers on it and why they are
+ * running (`live.snapshot` and `live.changes` for that work, so they change
+ * as they start and end), its Inbox thread and its branch claims, and can be
+ * edited, moved on, linked and unlinked. Starting work is the coordinator's,
+ * never the dashboard's. A jump here (`open({ area: "work", params })`) picks
+ * the piece. It is in the address (`work`), so on a narrow screen Back, the
+ * chevron and Escape return to the list.
  */
-import type { CoordinatorId, GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  type GoalId,
+  RepoSlug,
+  WorkId,
+} from "@upkeep/api/ids";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { type LiveChange, LiveItem } from "@upkeep/api/live/Schema";
+import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import type {
   BranchClaim,
@@ -25,6 +46,7 @@ import type {
   WorkPatch,
 } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
+import { getStorage } from "@timmo001/groundwork-ui";
 import {
   DateTime,
   Effect,
@@ -33,9 +55,10 @@ import {
   Option,
   Predicate,
   Schedule,
+  Schema,
   Stream,
 } from "effect";
-import { css, html, nothing } from "lit";
+import { css, html, nothing, type PropertyValues } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -45,17 +68,26 @@ import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
-import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
-import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
-import { checkedOf, Sheet, sheetStyles, valueOf } from "../search/sheet.ts";
+import { phCaretDown, phCaretRight } from "../icons.ts";
+import { applyChange, keyOf } from "../live/apply.ts";
+import {
+  follow,
+  type Following,
+  memoised,
+  since,
+  stop,
+  Clock,
+} from "../live/support.ts";
+import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
+import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
 import { linkKinds, type LinkKind, linkText, parseLink } from "./link.ts";
 import {
   applyWork,
   buildTree,
-  columns,
+  countsOf,
   everyWork,
   type Filter,
   needsGoals,
@@ -72,7 +104,48 @@ const allStages: ReadonlyArray<Stage> = ["research", "spec", "build", "review"];
 
 const everything = "all";
 
-/** What he's typing into one piece of work's editor. */
+const storage = getStorage();
+
+const filtersKey = "upkeep.work.filters";
+const foldedKey = "upkeep.work.folded";
+const widthKey = "upkeep.work.list.width";
+
+/** What stays of the filters on this device: not the search, which starts empty. */
+const Stored = Schema.Struct({
+  coordinator: Schema.optionalKey(CoordinatorId),
+  states: Schema.optionalKey(Schema.Array(Schema.Literals(states))),
+  kind: Schema.optionalKey(Schema.Literals(kinds)),
+  repo: Schema.optionalKey(RepoSlug),
+});
+
+const storedFilters = (): Filter => {
+  const found = Schema.decodeUnknownOption(Stored)(storage.get(filtersKey));
+
+  return Option.isNone(found)
+    ? noFilter
+    : {
+        ...noFilter,
+        coordinator: found.value.coordinator,
+        states: found.value.states ?? [],
+        kind: found.value.kind,
+        repo: found.value.repo,
+      };
+};
+
+const storedFolded = () =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Schema.Array(Schema.String))(
+      storage.get(foldedKey),
+    ),
+    () => [],
+  );
+
+const decodeWork = Schema.decodeUnknownOption(WorkId);
+
+/** The group of work with no goal. */
+const looseId = "loose";
+
+/** What is typed into one piece of work's editor. */
 interface Draft {
   readonly title: string;
   readonly body: string;
@@ -94,19 +167,30 @@ const emptyCreating: Creating = {
   goal: undefined,
 };
 
+const stateTone = {
+  backlog: "neutral",
+  todo: "important",
+  "in-progress": "info",
+  review: "accent",
+  done: "success",
+} as const satisfies Record<State, string>;
+
+const ago = (work: Work, now: number) => {
+  const found = since(DateTime.toEpochMillis(work.updatedAt), now);
+
+  return found === "now" ? "now" : found;
+};
+
 export class WorkSheet extends Sheet {
   static override readonly properties = {
     tree: { state: true },
     loaded: { state: true },
     problem: { state: true },
-    mode: { state: true },
-    pick: { state: true },
-    state: { state: true },
-    kind: { state: true },
-    repo: { state: true },
+    filters: { state: true },
+    folded: { state: true },
     coordinators: { state: true },
     claims: { state: true },
-    expanded: { state: true },
+    workers: { state: true },
     drafts: { state: true },
     errors: { state: true },
     busy: { state: true },
@@ -115,78 +199,116 @@ export class WorkSheet extends Sheet {
   };
 
   static override readonly styles = [
-    sheetStyles,
+    masterDetailStyles,
     css`
-      .board {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-        gap: var(--gw-space-3);
-        align-items: start;
+      .item {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+          "title state"
+          "meta meta";
       }
 
-      .column,
-      .goal {
-        display: grid;
+      @container (width >= 34rem) {
+        .item {
+          grid-template-columns:
+            minmax(8rem, 1fr) 5rem 5.5rem 6.5rem minmax(4rem, 7rem)
+            2.5rem;
+          grid-template-areas: "title kind stage state coordinator age";
+        }
+      }
+
+      .item .open {
+        grid-area: title;
+      }
+
+      .item .kind {
+        grid-area: kind;
+      }
+
+      .item .stage {
+        grid-area: stage;
+      }
+
+      .item .state {
+        grid-area: state;
+        justify-self: end;
+      }
+
+      .item .coordinator {
+        grid-area: coordinator;
+      }
+
+      .item .age {
+        grid-area: age;
+        text-align: end;
+      }
+
+      .item .meta {
+        display: flex;
+        grid-area: meta;
         gap: var(--gw-space-2);
-        align-content: start;
+        align-items: center;
+        min-width: 0;
+        padding-block-end: var(--gw-space-1);
       }
 
-      .column > h3,
-      .goal > h4 {
-        margin: 0;
+      .item .kind,
+      .item .stage,
+      .item .coordinator,
+      .item .age {
+        display: none;
       }
 
-      .goal > h4 {
-        font-size: var(--gw-font-size-s);
-        color: var(--gw-color-text-secondary);
+      @container (width >= 34rem) {
+        .item .kind,
+        .item .stage,
+        .item .coordinator,
+        .item .age {
+          display: block;
+        }
+
+        .item .meta {
+          display: none;
+        }
       }
 
-      .project {
+      .item[data-stale] .title::after {
+        content: " ·";
+        color: var(--gw-color-text-warning, var(--gw-color-text-secondary));
+      }
+
+      .new {
         display: grid;
         gap: var(--gw-space-3);
-      }
-
-      .work {
-        display: grid;
-        gap: var(--gw-space-2);
         padding: var(--gw-space-3);
-        background: var(--gw-color-surface-raised);
-        border: 1px solid var(--gw-color-border-normal);
-        border-radius: var(--gw-radius-panel);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
-      .work[data-target] {
-        outline: 2px solid var(--gw-color-border-accent);
-      }
-
-      .work h5 {
-        margin: 0;
-        font-size: var(--gw-font-size-s);
-        color: var(--gw-color-text-strong);
+      .body {
+        white-space: pre-wrap;
         overflow-wrap: anywhere;
       }
 
-      .head {
-        display: grid;
-        gap: var(--gw-space-2);
-      }
-
-      .detail {
-        display: grid;
-        gap: var(--gw-space-3);
-      }
-
-      .links {
-        display: grid;
-        gap: var(--gw-space-1);
-      }
-
-      .links li {
+      .stages {
         display: flex;
         flex-wrap: wrap;
-        align-items: center;
         gap: var(--gw-space-2);
+        align-items: center;
+      }
+
+      .links li,
+      .workers li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
         overflow-wrap: anywhere;
+      }
+
+      .grow {
+        flex: 1 1 12rem;
+        min-width: 0;
       }
     `,
   ];
@@ -194,14 +316,12 @@ export class WorkSheet extends Sheet {
   declare private tree: Tree;
   declare private loaded: boolean;
   declare private problem: string | undefined;
-  declare private mode: "tree" | "board";
-  declare private pick: CoordinatorId | typeof everything | undefined;
-  declare private state: State | undefined;
-  declare private kind: Kind | undefined;
-  declare private repo: RepoSlug | undefined;
+  declare private filters: Filter;
+  declare private folded: ReadonlyArray<string>;
   declare private coordinators: ReadonlyArray<Coordinator>;
   declare private claims: ReadonlyArray<BranchClaim>;
-  declare private expanded: WorkId | undefined;
+  /** What is running for the picked work: its sessions, runs and checks, and why. */
+  declare private workers: ReadonlyArray<LiveItem>;
   declare private drafts: ReadonlyMap<WorkId, Draft>;
   declare private errors: ReadonlyMap<WorkId, string>;
   declare private busy: ReadonlySet<WorkId>;
@@ -213,30 +333,74 @@ export class WorkSheet extends Sheet {
 
   private goals: ReadonlyArray<Goal> = [];
   private createError: string | undefined;
-  private scrolled: WorkId | undefined;
+  private seenTarget: unknown;
+  private feeding: { readonly work: WorkId; readonly fiber: Following } | undefined;
 
-  private memo:
-    | {
-        readonly tree: Tree;
-        readonly filter: Filter;
-        readonly shown: Tree;
-        readonly columns: ReturnType<typeof columns>;
-      }
-    | undefined;
+  private readonly md = new MasterDetail<WorkId>(this, {
+    sheet: "work",
+    param: "work",
+    widthKey,
+    decode: (raw) => Option.getOrUndefined(decodeWork(raw)),
+  });
+
+  /** The tree under the filters, the chips' counts and the rows the keys reach, only when the tree, the filters or the folds change. */
+  private readonly view = memoised(
+    (tree: Tree, filters: Filter, folded: ReadonlyArray<string>) => {
+      const everyone = everyWork(tree);
+      const rows = shown(tree, filters);
+
+      const groups = [
+        ...rows.projects.map((node) => ({
+          id: String(node.project.id),
+          title: node.project.title,
+          goals: node.goals.map((item) => ({
+            id: String(item.goal.id),
+            title: item.goal.title,
+            work: item.work,
+          })),
+        })),
+        ...(rows.loose.length === 0
+          ? []
+          : [
+              {
+                id: looseId,
+                title: "No goal",
+                goals: [{ id: looseId, title: "", work: rows.loose }],
+              },
+            ]),
+      ].map((group) => ({
+        ...group,
+        count: group.goals.reduce((sum, goal) => sum + goal.work.length, 0),
+      }));
+
+      return {
+        groups,
+        total: everyone.length,
+        shown: everyWork(rows).length,
+        counts: countsOf(everyone, filters),
+        repos: [...new Set(everyone.flatMap((work) => work.repos))].toSorted(),
+        stops: groups
+          .filter((group) => !folded.includes(group.id))
+          .flatMap((group) =>
+            group.goals.flatMap((goal) =>
+              goal.work.map((work) => String(work.id)),
+            ),
+          ),
+      };
+    },
+  );
 
   constructor() {
     super();
+    new Clock(this);
     this.tree = buildTree([], [], []);
     this.loaded = false;
     this.problem = undefined;
-    this.mode = "tree";
-    this.pick = undefined;
-    this.state = undefined;
-    this.kind = undefined;
-    this.repo = undefined;
+    this.filters = storedFilters();
+    this.folded = storedFolded();
     this.coordinators = [];
     this.claims = [];
-    this.expanded = undefined;
+    this.workers = [];
     this.drafts = new Map();
     this.errors = new Map();
     this.busy = new Set();
@@ -244,7 +408,15 @@ export class WorkSheet extends Sheet {
     this.linking = new Map();
   }
 
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    stop(this.feeding?.fiber);
+    this.feeding = undefined;
+  }
+
   protected override opened(remote: Remote) {
+    stop(this.feeding?.fiber);
+    this.feeding = undefined;
     this.calls.run(remote, this.follow());
     this.calls.run(remote, this.loadCoordinators());
   }
@@ -298,14 +470,14 @@ export class WorkSheet extends Sheet {
     );
   }
 
-  /** One change, placed in the tree; goals are read again only when it names one the tree doesn't hold, and claims when it touches work that shows or holds them (reaching done frees them). */
+  /** One change, placed in the tree; goals are read again only when it names one the tree doesn't hold, and claims when it touches work that is picked or holds them (reaching done frees them). */
   private take(item: Work) {
     const unknown = needsGoals(this.tree, item);
 
     this.tree = applyWork(this.tree, item);
 
     if (
-      this.expanded === item.id ||
+      this.md.selected === item.id ||
       this.claims.some((claim) => claim.work === item.id)
     )
       this.refreshClaims();
@@ -359,53 +531,87 @@ export class WorkSheet extends Sheet {
     );
   }
 
+  /** The workers on the picked work follow its live items, started when it is picked and stopped when another is. */
+  private feed(work: WorkId | undefined) {
+    if (this.feeding?.work === work) return;
+
+    stop(this.feeding?.fiber);
+    this.feeding = undefined;
+    this.workers = [];
+
+    const remote = this.remote.value;
+
+    if (remote === undefined || work === undefined) return;
+
+    const current = () => this.feeding?.work === work;
+
+    const loaded = (items: ReadonlyArray<LiveItem>) => {
+      if (current()) this.workers = items;
+    };
+
+    const changed = (change: LiveChange) => {
+      if (current()) this.workers = applyChange(this.workers, change);
+    };
+
+    this.feeding = {
+      work,
+      fiber: follow(
+        remote,
+        Effect.gen(function* () {
+          const live = yield* Live.Service;
+          // Changes that land before the snapshot does are applied over it
+          const early: Array<LiveChange> = [];
+          let listed = false;
+
+          const following = yield* live.changes({ work }).pipe(
+            Stream.runForEach((change) =>
+              Effect.sync(() => (listed ? changed(change) : early.push(change))),
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+
+          loaded(yield* live.snapshot({ work }));
+
+          for (const change of early) changed(change);
+
+          listed = true;
+
+          yield* Fiber.join(following);
+        }),
+        () => undefined,
+      ),
+    };
+  }
+
   private nameOf(id: CoordinatorId) {
     return this.coordinators.find((found) => found.id === id)?.name ?? id;
   }
 
-  private filter(): Filter {
-    const selected = this.selected.value?.coordinator;
-
-    return {
-      ...noFilter,
-      coordinator:
-        this.pick === everything ? undefined : (this.pick ?? selected),
-      state: this.state,
-      kind: this.kind,
-      repo: this.repo,
-    };
+  private filter(patch: Partial<Filter>) {
+    this.filters = { ...this.filters, ...patch };
+    storage.set(filtersKey, {
+      ...(this.filters.coordinator !== undefined && {
+        coordinator: this.filters.coordinator,
+      }),
+      states: this.filters.states,
+      ...(this.filters.kind !== undefined && { kind: this.filters.kind }),
+      ...(this.filters.repo !== undefined && { repo: this.filters.repo }),
+    });
   }
 
-  /** The tree and the board under the filter, recomputed only when the tree or the filter changes. */
-  private model(filter: Filter) {
-    const last = this.memo;
-
-    if (
-      last !== undefined &&
-      last.tree === this.tree &&
-      last.filter.coordinator === filter.coordinator &&
-      last.filter.state === filter.state &&
-      last.filter.kind === filter.kind &&
-      last.filter.repo === filter.repo
-    )
-      return last;
-
-    const model = {
-      tree: this.tree,
-      filter,
-      shown: shown(this.tree, filter),
-      columns: columns(this.tree, filter),
-    };
-
-    this.memo = model;
-
-    return model;
+  private toggled(state: State) {
+    return this.filters.states.includes(state)
+      ? this.filters.states.filter((each) => each !== state)
+      : states.filter(
+          (each) => each === state || this.filters.states.includes(each),
+        );
   }
 
-  private repos() {
-    return [
-      ...new Set(everyWork(this.tree).flatMap((work) => work.repos)),
-    ].toSorted();
+  private fold(id: string) {
+    this.folded = this.folded.includes(id)
+      ? this.folded.filter((each) => each !== id)
+      : [...this.folded, id];
+    storage.set(foldedKey, this.folded);
   }
 
   private flag(id: WorkId, on: boolean) {
@@ -520,7 +726,8 @@ export class WorkSheet extends Sheet {
 
   private create(form: Creating) {
     const remote = this.remote.value;
-    const coordinator = this.selected.value?.coordinator;
+    const coordinator =
+      this.filters.coordinator ?? this.selected.value?.coordinator;
 
     if (remote === undefined || coordinator === undefined) return;
 
@@ -544,7 +751,7 @@ export class WorkSheet extends Sheet {
           onSuccess: (created) => {
             this.take(created);
             this.creating = undefined;
-            this.expanded = created.id;
+            this.md.pick(created.id);
           },
           onFailure: (error) => {
             this.createError = Predicate.isTagged(error, "StageNotAllowed")
@@ -563,12 +770,6 @@ export class WorkSheet extends Sheet {
     );
   }
 
-  private toggle(id: WorkId) {
-    this.expanded = this.expanded === id ? undefined : id;
-
-    if (this.expanded === id) this.refreshClaims();
-  }
-
   private draftOf(work: Work): Draft {
     return this.drafts.get(work.id) ?? { title: work.title, body: work.body };
   }
@@ -580,235 +781,192 @@ export class WorkSheet extends Sheet {
     });
   }
 
-  private card(work: Work, target: WorkId | undefined) {
-    const open = this.expanded === work.id;
+  private row(work: Work, now: number, tabbable: boolean) {
+    const id = String(work.id);
+    const picked = this.md.selected === work.id;
+    const coordinator = this.nameOf(work.coordinator);
 
     return html`<li
-      class="work"
-      data-work=${work.id}
+      class="item"
+      data-row=${id}
+      data-work=${id}
       data-kind=${work.kind}
       data-state=${work.state}
+      data-stage=${work.stage ?? ""}
+      data-coordinator=${work.coordinator}
+      data-title=${work.title}
       ?data-stale=${work.stale}
-      ?data-target=${work.id === target}
+      aria-current=${picked ? "true" : nothing}
+      @click=${() => this.md.pick(work.id)}
     >
-      <div class="head">
-        <h5 class="grow">${work.title}</h5>
-        <span class="row">
-          <gw-chip size="small">${work.kind}</gw-chip>
-          <gw-chip
-            size="small"
-            tone=${work.state === "todo" ? "important" : "neutral"}
-            data-state-chip
-            >${stateLabel[work.state]}</gw-chip
-          >
-          ${
-            work.stale
-              ? html`<gw-chip size="small" tone="warning" data-stale-chip
-                  >Go back to it</gw-chip
-                >`
-              : nothing
-          }
-          <span class="muted">${this.nameOf(work.coordinator)}</span>
-        </span>
-        <span class="row" data-stages>
-          ${work.stages.map(
-            (stage) =>
-              html`<gw-chip
-                size="small"
-                tone=${work.stage === stage ? "accent" : "neutral"}
-                data-stage=${stage}
-                ?data-current=${work.stage === stage}
-                >${stage}</gw-chip
-              >`,
-          )}
-        </span>
-      </div>
-      <gw-expansion
-        heading="Details"
-        data-toggle
-        ?open=${open}
-        @toggle=${(event: Event) => {
-          // Its toggle event bubbles out to the sheet, which reads it as its own and closes
-          event.stopPropagation();
-
-          if (
-            event.currentTarget instanceof GwExpansion &&
-            event.currentTarget.open !== (this.expanded === work.id)
-          )
-            this.toggle(work.id);
-        }}
+      <button
+        type="button"
+        class="open"
+        data-open=${id}
+        tabindex=${tabbable ? 0 : -1}
       >
-        ${open ? this.detail(work) : nothing}
-      </gw-expansion>
+        <span class="title">${work.title}</span>
+      </button>
+      <span class="kind"><gw-chip size="xs">${work.kind}</gw-chip></span>
+      <span class="quiet stage">${work.stage ?? "no stage"}</span>
+      <span class="state"
+        ><gw-chip size="xs" tone=${stateTone[work.state]} data-state-chip
+          >${stateLabel[work.state]}</gw-chip
+        ></span
+      >
+      <span class="quiet coordinator">${coordinator}</span>
+      <span
+        class="quiet age"
+        title=${`Created ${DateTime.toDate(work.createdAt).toLocaleString()}, changed ${DateTime.toDate(work.updatedAt).toLocaleString()}`}
+        >${ago(work, now)}</span
+      >
+      <span class="meta quiet"
+        >${[work.kind, work.stage ?? "no stage", coordinator, ago(work, now)].join(" · ")}</span
+      >
     </li>`;
   }
 
-  private detail(work: Work) {
-    const draft = this.draftOf(work);
-    const busy = this.busy.has(work.id);
-    const error = this.errors.get(work.id);
+  private group(
+    group: ReturnType<typeof this.view>["groups"][number],
+    now: number,
+    tabbable: string | undefined,
+  ) {
+    const open = !this.folded.includes(group.id);
 
-    const form = this.linking.get(work.id) ?? {
-      kind: "issue" as const,
-      text: "",
-    };
-
-    const held = this.claims.filter((claim) => claim.work === work.id);
-    const dirty = draft.title !== work.title || draft.body !== work.body;
-
-    return html`<div class="detail" data-detail>
-      <gw-input
-        label="Title"
-        data-field="title"
-        .value=${draft.title}
-        @input=${(event: Event) => this.setDraft(work, { title: valueOf(event) })}
-      ></gw-input>
-      <gw-input
-        label="Body"
-        multiline
-        rows="3"
-        data-field="body"
-        .value=${draft.body}
-        @input=${(event: Event) => this.setDraft(work, { body: valueOf(event) })}
-      ></gw-input>
-      <div class="row">
-        <gw-button
-          size="small"
-          data-save
-          ?disabled=${busy || !dirty || draft.title.trim() === ""}
-          @click=${() =>
-            this.save(work, { title: draft.title.trim(), body: draft.body })}
-          >Save</gw-button
-        >
-        <gw-select
-          size="small"
-          label="State"
-          data-field="state"
-          .value=${work.state}
-          .options=${options(states.map((state) => ({ value: state, label: stateLabel[state] })))}
-          @change=${(event: Event) => {
-            const state = states.find((found) => found === valueOf(event));
-
-            if (state !== undefined && state !== work.state)
-              this.patch(work, { state });
-          }}
-        ></gw-select>
-        <gw-button
-          size="small"
-          appearance="outlined"
-          data-advance
-          ?disabled=${busy}
-          @click=${() => this.advance(work, undefined)}
-          >Advance</gw-button
-        >
-        <gw-select
-          size="small"
-          label="Move to stage"
-          data-field="stage"
-          .value=${work.stage ?? ""}
-          .options=${options(allStages.map((stage) => ({ value: stage, label: stage })))}
-          @change=${(event: Event) => {
-            const stage = allStages.find((found) => found === valueOf(event));
-
-            if (stage !== undefined && stage !== work.stage)
-              this.advance(work, stage);
-          }}
-        ></gw-select>
-      </div>
+    return html`<section
+      class="group"
+      data-group=${group.id}
+      data-key=${group.id}
+    >
+      <button
+        type="button"
+        class="heading"
+        data-fold=${group.id}
+        aria-expanded=${open}
+        @click=${() => this.fold(group.id)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d=${open ? phCaretDown : phCaretRight}></path>
+        </svg>
+        <span>${group.title}</span>
+        <gw-chip size="xs">${group.count}</gw-chip>
+      </button>
       ${
-        error === undefined
-          ? nothing
-          : html`<gw-alert tone="danger" data-error>${error}</gw-alert>`
+        open
+          ? group.goals.map(
+              (goal) =>
+                html`<div data-goal=${goal.id}>
+                  ${
+                    goal.title === ""
+                      ? nothing
+                      : html`<h4 class="subheading">${goal.title}</h4>`
+                  }
+                  <ul>
+                    ${repeat(
+                      goal.work,
+                      (work) => work.id,
+                      (work) => this.row(work, now, String(work.id) === tabbable),
+                    )}
+                  </ul>
+                </div>`,
+            )
+          : nothing
       }
-      <p data-flow class="muted">
-        Research ${work.flow.research};
-        ${work.flow.agents === "one" ? "one agent" : "separate agents"};
-        ${work.flow.review ? "with a review" : "no review"};
-        ${work.flow.push === "push" ? "push" : "commit only"}
-      </p>
-      <ul class="links" data-links>
-        ${work.links.map(
-          (link) =>
-            html`<li>
-              <span>${linkText(link)}</span>
-              <gw-button
-                size="xs"
-                appearance="outlined"
-                variant="neutral"
-                data-unlink
-                ?disabled=${busy}
-                @click=${() =>
-                  this.change(work, (service) =>
-                    service.unlink({ work: work.id, link }),
-                  )}
-                >Unlink</gw-button
-              >
-            </li>`,
-        )}
-      </ul>
-      <div class="row">
-        <gw-select
-          size="small"
-          label="Link a"
-          data-field="link-kind"
-          .value=${form.kind}
-          .options=${options(linkKinds.map((found) => ({ value: found.id, label: found.label })))}
-          @change=${(event: Event) => {
-            const kind = linkKinds.find((found) => found.id === valueOf(event));
+    </section>`;
+  }
 
-            if (kind !== undefined)
-              this.linking = new Map(this.linking).set(work.id, {
-                ...form,
-                kind: kind.id,
-              });
-          }}
-        ></gw-select>
-        <gw-input
-          class="grow"
-          size="small"
-          label="Link"
-          data-field="link-text"
-          placeholder=${linkKinds.find((found) => found.id === form.kind)?.hint ?? ""}
-          .value=${form.text}
-          @input=${(event: Event) =>
-            (this.linking = new Map(this.linking).set(work.id, {
-              ...form,
-              text: valueOf(event),
-            }))}
-        ></gw-input>
-        <gw-button
-          size="small"
-          data-link
-          ?disabled=${busy || form.text.trim() === ""}
-          @click=${() => this.link(work)}
-          >Link</gw-button
-        >
-      </div>
-      ${
-        held.length === 0
-          ? nothing
-          : html`<ul class="links" data-claims>
-              ${held.map(
-                (claim) =>
-                  html`<li data-claim>
-                    Holds ${claim.repo}@${claim.branch} since
-                    ${DateTime.formatIso(claim.since)}
-                  </li>`,
-              )}
-            </ul>`
-      }
-      <div class="row">
-        <gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          data-now
-          @click=${() =>
-            this.open.value?.open({ area: "live", params: { work: work.id } })}
-          >Open in Now</gw-button
-        >
-      </div>
-    </div>`;
+  private bar(view: ReturnType<typeof this.view>) {
+    const { filters } = this;
+    const { counts } = view;
+
+    return html`<gw-control-bar class="bar" label="Work filters" data-bar>
+      <gw-input
+        slot="start"
+        type="search"
+        size="small"
+        label="Search"
+        label-hidden
+        placeholder="Search title or id"
+        data-filter="query"
+        .value=${filters.query}
+        @input=${(event: Event) => this.filter({ query: valueOf(event) })}
+      ></gw-input>
+      <gw-select
+        size="small"
+        label="Coordinator"
+        data-filter="coordinator"
+        .value=${filters.coordinator ?? everything}
+        .options=${options([
+          { value: everything, label: "Every coordinator" },
+          ...this.coordinators.map((found) => ({
+            value: found.id,
+            label: `${found.name} (${counts.coordinators[found.id] ?? 0})`,
+          })),
+        ])}
+        @change=${(event: Event) =>
+          this.filter({
+            coordinator: this.coordinators.find(
+              (found) => found.id === valueOf(event),
+            )?.id,
+          })}
+      ></gw-select>
+      ${states.map(
+        (state) =>
+          html`<gw-button
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            toggle
+            data-filter-state=${state}
+            ?pressed=${filters.states.includes(state)}
+            @click=${() => this.filter({ states: this.toggled(state) })}
+            >${stateLabel[state]} ${counts.states[state]}</gw-button
+          >`,
+      )}
+      <gw-select
+        size="small"
+        label="Kind"
+        data-filter="kind"
+        .value=${filters.kind ?? everything}
+        .options=${options([
+          { value: everything, label: "Any kind" },
+          ...kinds.map((kind) => ({
+            value: kind,
+            label: `${kind} (${counts.kinds[kind]})`,
+          })),
+        ])}
+        @change=${(event: Event) =>
+          this.filter({ kind: kinds.find((found) => found === valueOf(event)) })}
+      ></gw-select>
+      <gw-select
+        size="small"
+        label="Repo"
+        data-filter="repo"
+        .value=${filters.repo ?? everything}
+        .options=${options([
+          { value: everything, label: "Any repo" },
+          ...view.repos.map((repo) => ({ value: repo, label: repo })),
+        ])}
+        @change=${(event: Event) =>
+          this.filter({
+            repo: view.repos.find((found) => found === valueOf(event)),
+          })}
+      ></gw-select>
+      <gw-chip slot="end" size="small" data-count
+        >${view.shown} of ${view.total}</gw-chip
+      >
+      <gw-button
+        slot="end"
+        size="small"
+        data-new
+        @click=${() => {
+          this.createError = undefined;
+          this.creating =
+            this.creating === undefined ? emptyCreating : undefined;
+        }}
+        >New work</gw-button
+      >
+    </gw-control-bar>`;
   }
 
   private newWork() {
@@ -820,14 +978,14 @@ export class WorkSheet extends Sheet {
       this.creating = { ...form, ...part };
     };
 
-    return html`<div class="card" data-create>
+    return html`<div class="new" data-create>
       <gw-input
         label="Title"
         data-field="new-title"
         .value=${form.title}
         @input=${(event: Event) => set({ title: valueOf(event) })}
       ></gw-input>
-      <div class="row">
+      <div class="actions">
         <gw-select
           size="small"
           label="Kind"
@@ -858,7 +1016,7 @@ export class WorkSheet extends Sheet {
             })}
         ></gw-select>
       </div>
-      <div class="row">
+      <div class="actions">
         ${allStages.map(
           (stage) =>
             html`<gw-checkbox
@@ -883,7 +1041,7 @@ export class WorkSheet extends Sheet {
               >${this.createError}</gw-alert
             >`
       }
-      <div class="row">
+      <div class="actions">
         <gw-button
           size="small"
           data-create-submit
@@ -904,214 +1062,409 @@ export class WorkSheet extends Sheet {
     </div>`;
   }
 
-  private treeView(tree: Tree, target: WorkId | undefined) {
-    if (tree.projects.length === 0 && tree.loose.length === 0) return nothing;
-
-    return html`<div class="stack" data-tree>
-      ${tree.projects.map(
-        (node) =>
-          html`<section class="project" data-project=${node.project.id}>
-            <h3>${node.project.title}</h3>
-            ${node.goals.map(
-              (item) =>
-                html`<div class="goal" data-goal=${item.goal.id}>
-                  <h4>${item.goal.title}</h4>
-                  <ul class="stack">
-                    ${repeat(
-                      item.work,
-                      (work) => work.id,
-                      (work) => this.card(work, target),
-                    )}
-                  </ul>
-                </div>`,
-            )}
-          </section>`,
-      )}
+  /** What is running for the work, each with why it is, or that nothing is. */
+  private workersOf(work: Work, now: number) {
+    return html`<section data-workers>
+      <h3>Workers</h3>
       ${
-        tree.loose.length === 0
+        this.workers.length === 0
+          ? html`<p class="quiet" data-empty="workers">
+              Nothing is running on this work.
+            </p>`
+          : html`<ul>
+              ${repeat(
+                this.workers,
+                (item) => keyOf(item),
+                (item) =>
+                  html`<li data-worker=${keyOf(item)} data-why=${item.why}>
+                    ${LiveItem.match(item, {
+                      Session: (found) => html`<gw-chip size="xs" tone="accent"
+                          >${found.role}</gw-chip
+                        >
+                        <span class="quiet"
+                          >${since(DateTime.toEpochMillis(item.since), now)}</span
+                        >
+                        <strong
+                          >${found.title === "" ? found.role : found.title}</strong
+                        >
+                        <span class="quiet">${found.state}</span>`,
+                      Run: (found) => html`<gw-chip size="xs" tone="info">Run</gw-chip>
+                        <span class="quiet"
+                          >${since(DateTime.toEpochMillis(item.since), now)}</span
+                        >
+                        <strong>${found.automation}</strong>`,
+                      Check: (found) => html`<gw-chip size="xs">Check</gw-chip>
+                        <span class="quiet"
+                          >${since(DateTime.toEpochMillis(item.since), now)}</span
+                        >
+                        <strong>${found.name}</strong>`,
+                    })}
+                    ${
+                      LiveItem.guards.Session(item)
+                        ? html`<gw-button
+                            size="xs"
+                            appearance="outlined"
+                            variant="neutral"
+                            data-worker-chat
+                            @click=${() => {
+                              this.selected.value?.select(work.coordinator);
+                              this.selected.value?.selectSession(item.session);
+                              this.open.value?.open("chat");
+                            }}
+                            >Open chat</gw-button
+                          >`
+                        : nothing
+                    }
+                    <span class="quiet grow">${item.why}</span>
+                  </li>`,
+              )}
+            </ul>`
+      }
+    </section>`;
+  }
+
+  private detail(work: Work, now: number) {
+    const draft = this.draftOf(work);
+    const busy = this.busy.has(work.id);
+    const error = this.errors.get(work.id);
+
+    const form = this.linking.get(work.id) ?? {
+      kind: "issue" as const,
+      text: "",
+    };
+
+    const held = this.claims.filter((claim) => claim.work === work.id);
+    const dirty = draft.title !== work.title || draft.body !== work.body;
+
+    return html`<div class="details" data-detail=${work.id} data-row=${`detail:${work.id}`}>
+      <div class="page-title">
+        ${this.md.backButton("Back to the work")}
+        <h2>${work.title}</h2>
+        <gw-chip size="small">${work.kind}</gw-chip>
+        <gw-chip size="small" tone=${stateTone[work.state]}
+          >${stateLabel[work.state]}</gw-chip
+        >
+        ${
+          work.stale
+            ? html`<gw-chip size="small" tone="warning" data-stale-chip
+                >Go back to it</gw-chip
+              >`
+            : nothing
+        }
+      </div>
+      <p class="quiet">
+        ${this.nameOf(work.coordinator)} · ${work.id}
+        ${work.repos.length === 0 ? "" : `· ${work.repos.join(", ")}`}
+      </p>
+      ${
+        work.body === ""
           ? nothing
-          : html`<section class="goal" data-loose>
-              <h4>No goal</h4>
-              <ul class="stack">
-                ${repeat(
-                  tree.loose,
-                  (work) => work.id,
-                  (work) => this.card(work, target),
+          : html`<p class="body" data-body>${work.body}</p>`
+      }
+      ${
+        error === undefined
+          ? nothing
+          : html`<gw-alert tone="danger" data-error>${error}</gw-alert>`
+      }
+      <section>
+        <h3>Stages</h3>
+        <div class="stages" data-stages>
+          ${work.stages.map(
+            (stage) =>
+              html`<gw-chip
+                size="small"
+                tone=${work.stage === stage ? "accent" : "neutral"}
+                data-stage=${stage}
+                ?data-current=${work.stage === stage}
+                >${stage}</gw-chip
+              >`,
+          )}
+          <gw-button
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            data-advance
+            ?disabled=${busy}
+            @click=${() => this.advance(work, undefined)}
+            >Advance</gw-button
+          >
+        </div>
+        <div class="actions">
+          <gw-select
+            size="small"
+            label="Move to stage"
+            data-field="stage"
+            .value=${work.stage ?? ""}
+            .options=${options(allStages.map((stage) => ({ value: stage, label: stage })))}
+            @change=${(event: Event) => {
+              const stage = allStages.find((found) => found === valueOf(event));
+
+              if (stage !== undefined && stage !== work.stage)
+                this.advance(work, stage);
+            }}
+          ></gw-select>
+          <gw-select
+            size="small"
+            label="State"
+            data-field="state"
+            .value=${work.state}
+            .options=${options(states.map((state) => ({ value: state, label: stateLabel[state] })))}
+            @change=${(event: Event) => {
+              const state = states.find((found) => found === valueOf(event));
+
+              if (state !== undefined && state !== work.state)
+                this.patch(work, { state });
+            }}
+          ></gw-select>
+        </div>
+        <p class="quiet" data-flow>
+          Research ${work.flow.research};
+          ${work.flow.agents === "one" ? "one agent" : "separate agents"};
+          ${work.flow.review ? "with a review" : "no review"};
+          ${work.flow.push === "push" ? "push" : "commit only"}
+        </p>
+      </section>
+      ${this.workersOf(work, now)}
+      <section>
+        <h3>Links</h3>
+        <ul class="links" data-links>
+          ${work.links.map(
+            (link) =>
+              html`<li>
+                <span>${linkText(link)}</span>
+                <gw-button
+                  size="xs"
+                  appearance="outlined"
+                  variant="neutral"
+                  data-unlink
+                  ?disabled=${busy}
+                  @click=${() =>
+                    this.change(work, (service) =>
+                      service.unlink({ work: work.id, link }),
+                    )}
+                  >Unlink</gw-button
+                >
+              </li>`,
+          )}
+        </ul>
+        <div class="actions">
+          <gw-select
+            size="small"
+            label="Link a"
+            data-field="link-kind"
+            .value=${form.kind}
+            .options=${options(linkKinds.map((found) => ({ value: found.id, label: found.label })))}
+            @change=${(event: Event) => {
+              const kind = linkKinds.find((found) => found.id === valueOf(event));
+
+              if (kind !== undefined)
+                this.linking = new Map(this.linking).set(work.id, {
+                  ...form,
+                  kind: kind.id,
+                });
+            }}
+          ></gw-select>
+          <gw-input
+            class="grow"
+            size="small"
+            label="Link"
+            data-field="link-text"
+            placeholder=${linkKinds.find((found) => found.id === form.kind)?.hint ?? ""}
+            .value=${form.text}
+            @input=${(event: Event) =>
+              (this.linking = new Map(this.linking).set(work.id, {
+                ...form,
+                text: valueOf(event),
+              }))}
+          ></gw-input>
+          <gw-button
+            size="small"
+            data-link
+            ?disabled=${busy || form.text.trim() === ""}
+            @click=${() => this.link(work)}
+            >Link</gw-button
+          >
+        </div>
+      </section>
+      <section data-thread>
+        <h3>Inbox thread</h3>
+        ${
+          work.thread === undefined
+            ? html`<p class="quiet">No Inbox thread for this work.</p>`
+            : html`<p class="mono" data-thread-id>${work.thread}</p>`
+        }
+      </section>
+      ${
+        held.length === 0
+          ? nothing
+          : html`<section>
+              <h3>Branches</h3>
+              <ul class="links" data-claims>
+                ${held.map(
+                  (claim) =>
+                    html`<li data-claim>
+                      Holds ${claim.repo}@${claim.branch} since
+                      ${DateTime.formatIso(claim.since)}
+                    </li>`,
                 )}
               </ul>
             </section>`
       }
+      <gw-expansion heading="Edit" data-edit>
+        <div class="details">
+          <gw-input
+            label="Title"
+            data-field="title"
+            .value=${draft.title}
+            @input=${(event: Event) => this.setDraft(work, { title: valueOf(event) })}
+          ></gw-input>
+          <gw-input
+            label="Body"
+            multiline
+            rows="4"
+            data-field="body"
+            .value=${draft.body}
+            @input=${(event: Event) => this.setDraft(work, { body: valueOf(event) })}
+          ></gw-input>
+          <div class="actions">
+            <gw-button
+              size="small"
+              data-save
+              ?disabled=${busy || !dirty || draft.title.trim() === ""}
+              @click=${() =>
+                this.save(work, { title: draft.title.trim(), body: draft.body })}
+              >Save</gw-button
+            >
+          </div>
+        </div>
+      </gw-expansion>
+      <div class="actions">
+        <gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          data-now
+          @click=${() =>
+            this.open.value?.open({ area: "live", params: { work: work.id } })}
+          >Open in Activity</gw-button
+        >
+      </div>
     </div>`;
   }
 
-  private boardView(
-    list: ReturnType<typeof columns>,
-    target: WorkId | undefined,
-  ) {
-    return html`<div class="board" data-board>
-      ${list.map(
-        (column) =>
-          html`<section class="column" data-column=${column.state}>
-            <h3>
-              ${stateLabel[column.state]}
-              <gw-chip size="small">${column.work.length}</gw-chip>
-            </h3>
-            <ul class="stack">
-              ${repeat(
-                column.work,
-                (work) => work.id,
-                (work) => this.card(work, target),
-              )}
-            </ul>
-          </section>`,
-      )}
-    </div>`;
-  }
-
-  protected override updated() {
+  /** A jump here picks the piece, once the tree has it. */
+  private jumped() {
     const target = this.open.value?.target;
+
+    if (target === this.seenTarget) return;
+
     const wanted = target?.area === "work" ? target.params.work : undefined;
 
-    if (wanted === undefined || this.scrolled === wanted) return;
-
-    if (this.tree.byId.has(wanted) && this.expanded !== wanted) {
-      this.expanded = wanted;
-      this.refreshClaims();
+    if (wanted === undefined) {
+      this.seenTarget = target;
 
       return;
     }
 
-    const card = this.renderRoot.querySelector(`[data-work="${wanted}"]`);
+    if (!this.tree.byId.has(wanted)) return;
 
-    if (card instanceof HTMLElement) {
-      this.scrolled = wanted;
-      card.scrollIntoView({ block: "nearest" });
-    }
+    this.seenTarget = target;
+    this.md.pick(wanted);
+    void this.updateComplete.then(() =>
+      this.md.found(`[data-open="${CSS.escape(wanted)}"]`)?.scrollIntoView({
+        block: "nearest",
+      }),
+    );
+  }
+
+  protected override updated(changed: PropertyValues) {
+    super.updated(changed);
+    this.jumped();
+    this.feed(this.md.selected);
+    this.dataset["load"] = this.loaded ? "ready" : "loading";
+    this.dataset["states"] = this.filters.states.join(",");
+    this.dataset["coordinator"] = this.filters.coordinator ?? "";
+    this.dataset["kind"] = this.filters.kind ?? "";
+    this.dataset["repo"] = this.filters.repo ?? "";
+    this.dataset["query"] = this.filters.query;
   }
 
   override render() {
-    const filter = this.filter();
-    const model = this.model(filter);
-    const target = this.open.value?.target;
-    const asked = target?.area === "work" ? target.params.work : undefined;
-    const total = everyWork(model.shown).length;
+    const now = Date.now();
+    const view = this.view(this.tree, this.filters, this.folded);
+    const picked = this.md.selected;
+    const work = picked === undefined ? undefined : this.tree.byId.get(picked);
 
-    return html`<div class="stack">
-      <gw-control-bar data-bar label="Work filters">
-        <gw-segmented
-          slot="start"
-          size="small"
-          label="View"
-          data-view
-          .value=${this.mode}
-          .options=${[
-            { value: "tree", label: "Tree" },
-            { value: "board", label: "Board" },
-          ]}
-          @change=${(event: Event) => {
-            this.mode = valueOf(event) === "board" ? "board" : "tree";
-          }}
-        ></gw-segmented>
-        <gw-select
-          size="small"
-          label="Coordinator"
-          data-filter="coordinator"
-          .value=${filter.coordinator ?? everything}
-          .options=${options([
-            { value: everything, label: "Every coordinator" },
-            ...this.coordinators.map((found) => ({
-              value: found.id,
-              label: found.name,
-            })),
-          ])}
-          @change=${(event: Event) => {
-            const id = this.coordinators.find(
-              (found) => found.id === valueOf(event),
-            )?.id;
+    this.md.stops = view.stops;
 
-            this.pick = id ?? everything;
-          }}
-        ></gw-select>
-        <gw-select
-          size="small"
-          label="State"
-          data-filter="state"
-          .value=${filter.state ?? everything}
-          .options=${options([
-            { value: everything, label: "Any state" },
-            ...states.map((state) => ({
-              value: state,
-              label: stateLabel[state],
-            })),
-          ])}
-          @change=${(event: Event) => {
-            this.state = states.find((found) => found === valueOf(event));
-          }}
-        ></gw-select>
-        <gw-select
-          size="small"
-          label="Kind"
-          data-filter="kind"
-          .value=${filter.kind ?? everything}
-          .options=${options([
-            { value: everything, label: "Any kind" },
-            ...kinds.map((kind) => ({ value: kind, label: kind })),
-          ])}
-          @change=${(event: Event) => {
-            this.kind = kinds.find((found) => found === valueOf(event));
-          }}
-        ></gw-select>
-        <gw-select
-          size="small"
-          label="Repo"
-          data-filter="repo"
-          .value=${filter.repo ?? everything}
-          .options=${options([
-            { value: everything, label: "Any repo" },
-            ...this.repos().map((repo) => ({ value: repo, label: repo })),
-          ])}
-          @change=${(event: Event) => {
-            this.repo = this.repos().find((found) => found === valueOf(event));
-          }}
-        ></gw-select>
-        <gw-chip slot="end" size="small" data-count
-          >${total} ${total === 1 ? "item" : "items"}</gw-chip
-        >
-        <gw-button
-          slot="end"
-          size="small"
-          data-new
-          @click=${() => {
-            this.createError = undefined;
-            this.creating =
-              this.creating === undefined ? emptyCreating : undefined;
-          }}
-          >New work</gw-button
-        >
-      </gw-control-bar>
+    const tabbable = this.md.tabbable();
+
+    const list = html`${this.bar(view)}
       ${
         this.problem === undefined
           ? nothing
-          : html`<gw-alert tone="warning" data-problem
-              >${this.problem}</gw-alert
-            >`
+          : html`<gw-alert tone="warning" data-problem>${this.problem}</gw-alert>`
       }
       ${this.newWork()}
-      ${
-        total === 0 && !this.loaded
-          ? html`<gw-skeleton-lines
-              lines="5"
-              aria-busy="true"
-            ></gw-skeleton-lines>`
-          : total === 0
-            ? html`<gw-empty-state heading="No work here"
-                >Nothing matches this view.</gw-empty-state
+      <div class="scroll">
+        ${
+          view.shown === 0
+            ? this.loaded
+              ? html`<gw-empty-state
+                  class="empty"
+                  data-empty
+                  heading=${view.total === 0 ? "No work yet" : "No work matches"}
+                  >${
+                    view.total === 0
+                      ? "Work the coordinators start shows here."
+                      : html`<gw-button
+                          size="small"
+                          appearance="outlined"
+                          variant="neutral"
+                          data-action="clear-filters"
+                          @click=${() => this.filter({ ...noFilter })}
+                          >Clear the filters</gw-button
+                        >`
+                  }</gw-empty-state
+                >`
+              : html`<gw-skeleton-lines
+                  lines="6"
+                  data-empty
+                  aria-busy="true"
+                ></gw-skeleton-lines>`
+            : view.groups.map((group) => this.group(group, now, tabbable))
+        }
+      </div>`;
+
+    const detail =
+      picked === undefined
+        ? html`<gw-empty-state
+            class="empty"
+            heading="Pick some work"
+            data-empty="detail"
+            >Its stages, workers and links show here.</gw-empty-state
+          >`
+        : work === undefined
+          ? this.loaded
+            ? html`<gw-empty-state
+                class="empty"
+                heading="That work isn't there"
+                data-empty="missing"
+                ><gw-button
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  @click=${() => this.md.back()}
+                  >Back to the list</gw-button
+                ></gw-empty-state
               >`
-            : this.mode === "board"
-              ? this.boardView(model.columns, asked)
-              : this.treeView(model.shown, asked)
-      }
-    </div>`;
+            : html`<gw-skeleton-lines
+                lines="6"
+                aria-busy="true"
+              ></gw-skeleton-lines>`
+          : this.detail(work, now);
+
+    return this.md.render(list, detail);
   }
 }
 

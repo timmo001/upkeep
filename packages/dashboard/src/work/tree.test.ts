@@ -1,8 +1,9 @@
 /**
  * Properties of the work tree: applying any sequence of work updates to a
  * tree gives the tree built from the final list, a piece of work never sits
- * under two goals (or in two places), and the board holds exactly the work
- * the tree does.
+ * under two goals (or in two places), a filter shows only what matches and
+ * the chips count what pressing them shows, and a search finds work by its
+ * title or id.
  */
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -15,7 +16,7 @@ import { patched } from "../search/patched.ts";
 import {
   applyWork,
   buildTree,
-  columns,
+  countsOf,
   everyWork,
   noFilter,
   shown,
@@ -110,7 +111,7 @@ propTest(
 );
 
 propTest(
-  "a piece of work sits in exactly one place, and the board holds what the tree holds",
+  "a piece of work sits in exactly one place",
   property(work, work, (initial, updates) => {
     const tree = updates.reduce(applyWork, buildTree(projects, goals, initial));
 
@@ -118,32 +119,40 @@ propTest(
 
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids.length).toBe(tree.byId.size);
-
-    const onBoard = columns(tree, noFilter).flatMap((column) =>
-      column.work.map((each) => each.id),
-    );
-
-    expect(onBoard.toSorted()).toEqual(ids.toSorted());
-
-    for (const column of columns(tree, noFilter))
-      for (const each of column.work) expect(each.state).toBe(column.state);
   }),
 );
 
 propTest(
-  "a filter shows only matching work, and the tree and the board agree on it",
+  "a filter shows only matching work, and each chip counts what pressing it would show",
   property(work, gen.constantFrom(...states), (list, state) => {
     const tree = buildTree(projects, goals, list);
-    const filter = { ...noFilter, state };
+    const filter = { ...noFilter, states: [state] };
 
     const inTree = everyWork(shown(tree, filter)).map((each) => each.id);
 
-    const onBoard = columns(tree, filter).flatMap((column) =>
-      column.work.map((each) => each.id),
-    );
-
-    expect(inTree.toSorted()).toEqual(onBoard.toSorted());
-
     for (const id of inTree) expect(tree.byId.get(id)?.state).toBe(state);
+
+    const counts = countsOf(everyWork(tree), noFilter);
+
+    expect(counts.states[state]).toBe(inTree.length);
+    expect(Object.values(counts.states).reduce((a, b) => a + b, 0)).toBe(
+      tree.byId.size,
+    );
+  }),
+);
+
+propTest(
+  "a search finds work by the words of its title or its id, all of them",
+  property(work, gen.int({ min: 0, max: 6 }), (list, n) => {
+    const tree = buildTree(projects, goals, list);
+    const id = `w${n}`;
+
+    const found = everyWork(shown(tree, { ...noFilter, query: ` ${id.toUpperCase()}  work ` }));
+
+    expect(found.map((each) => each.id)).toEqual(
+      everyWork(tree)
+        .filter((each) => each.id === id)
+        .map((each) => each.id),
+    );
   }),
 );
