@@ -2,13 +2,15 @@
  * The Upkeep server, as the CLI's `upkeep serve` runs it: the host on Bun's
  * HTTP server, with the dashboard built into the binary, the events
  * queue's poller, which starts only when the environment names the queue, and
- * the GitHub App key's start check, which holds a failure when it can't sign.
+ * the GitHub App key's start check, which holds a failure when it can't sign,
+ * and the daily backup.
  * Other packages, such as the system tests, import its modules by path
  * (`@upkeep/server/host/Host`) so they never build the dashboard.
  */
 import { BunHttpServer } from "@effect/platform-bun";
 import { Duration, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
+import * as Daily from "./backups/Daily.ts";
 import * as GitHubConfig from "./github/config.ts";
 import * as EventsQueue from "./github/Queue.ts";
 import * as GitHubTokens from "./github/Tokens.ts";
@@ -32,6 +34,7 @@ export const serve = (options: ServeOptions) =>
     Host.layer.pipe(Layer.provide(Bundled.layer)),
     EventsQueue.layer.pipe(Layer.provide(FetchHttpClient.layer)),
     GitHubTokens.layerStartCheck,
+    Daily.layer,
   ).pipe(
     Layer.provideMerge(Services.layer),
     Layer.provideMerge(GitHubConfig.layer),

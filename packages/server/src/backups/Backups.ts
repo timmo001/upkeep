@@ -3,8 +3,9 @@
  * integrity check, generation, size and SHA-256, recorded in `backups`. The
  * oldest copies beyond `Settings.backupsKept` are deleted after each one;
  * copies that fail their check are counted apart, so a run of bad copies
- * never pushes out the last good one. Restoring is never done here:
- * `checkRestore` only says whether a copy could be restored.
+ * never pushes out the last good one. Backups run one at a time (the daily
+ * one in `Daily.ts` and a manual one never overlap). Restoring is never done
+ * here: `checkRestore` only says whether a copy could be restored.
  */
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import {
@@ -17,7 +18,7 @@ import {
   schemaGeneration,
   type Settings,
 } from "@upkeep/api/infra/Schema";
-import { DateTime, Effect, FileSystem, Schema } from "effect";
+import { DateTime, Effect, FileSystem, Schema, Semaphore } from "effect";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient } from "effect/sql";
 import { generation } from "../store/baseline.ts";
@@ -158,7 +159,9 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
       }
     });
 
-    const backup = Effect.fn("Backups.backup")(function* () {
+    const one = yield* Semaphore.make(1);
+
+    const take = Effect.fn("Backups.backup")(function* () {
       const id = yield* newId("bak");
       const at = yield* DateTime.now;
       const folder = `${stateDir}/backups`;
@@ -177,7 +180,7 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
           sha256: yield* sha256Hex(content),
         };
       }).pipe(
-        Effect.tapError(() =>
+        Effect.onError(() =>
           fs.remove(file, { force: true }).pipe(Effect.ignore),
         ),
         Effect.mapError(
@@ -203,6 +206,9 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
 
       return recorded;
     });
+
+    /** One at a time, so a scheduled backup and a manual one never overlap. */
+    const backup = () => one.withPermits(1)(take());
 
     const checkRestore = Effect.fn("Backups.checkRestore")(function* (
       input: BackupRef,
