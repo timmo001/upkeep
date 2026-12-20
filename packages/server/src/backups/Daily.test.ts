@@ -2,21 +2,31 @@
  * The daily backup over a real file store with the real Log and Held:
  * start-up takes a backup only when the newest good copy is more than 24
  * hours old, and a failing one warns in the Log every time but holds one
- * failure for Upkeep a day at most, which the next good backup withdraws.
+ * failure for Upkeep a day at most, which any good backup withdraws; a copy
+ * whose file is gone doesn't count, and a clock jump across several 03:30s
+ * takes one backup.
  */
 import { expect, test } from "bun:test";
 import * as Held from "@upkeep/api/held/Service";
 import { CoordinatorId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
-import { DateTime, Duration, Effect, FileSystem, Layer } from "effect";
+import {
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Ref,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import * as HeldSql from "../held/Sql.ts";
 import { layerFile } from "../settings/testing.ts";
 import { ServerConfig } from "../store/Config.ts";
 import * as Work from "../work/Sql.ts";
-import { attempt, catchUp, needsCatchUp } from "./Daily.ts";
+import { attempt, catchUp, needsCatchUp, schedule } from "./Daily.ts";
 
 const layer = HeldSql.layerSql.pipe(
   Layer.provideMerge(Work.layerSql),
@@ -131,4 +141,92 @@ test("a failing backup warns every time, holds one failure a day, and a good one
   expect(outcome.nextDay).not.toEqual(outcome.firstOpen);
   expect(outcome.recovered).toEqual([]);
   expect(outcome.backups).toBe(1);
+});
+
+test("a good copy whose file is gone doesn't count: start-up takes a backup", async () => {
+  const counts = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const fs = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* ServerConfig;
+      const count = Effect.map(infra.backups(), (listed) => listed.length);
+
+      yield* catchUp;
+      const first = yield* infra.backups();
+
+      yield* TestClock.adjust(Duration.hours(1));
+      yield* catchUp;
+      const kept = yield* count;
+
+      yield* fs.remove(`${stateDir}/backups`, { recursive: true });
+      yield* catchUp;
+
+      return { kept, rebuilt: yield* count, first: first.length };
+    }),
+  );
+
+  expect(counts).toEqual({ first: 1, kept: 1, rebuilt: 2 });
+});
+
+test("a jump across several 03:30s takes one backup, then waits for the next 03:30", async () => {
+  const counts = await Effect.runPromise(
+    Effect.gen(function* () {
+      const taken = yield* Ref.make(0);
+      const gate = yield* Deferred.make<void>();
+
+      const run = Effect.gen(function* () {
+        if ((yield* Ref.getAndUpdate(taken, (n) => n + 1)) === 0)
+          yield* Deferred.await(gate);
+      });
+
+      yield* Effect.forkChild(
+        schedule(DateTime.zoneMakeNamedUnsafe("UTC"), run),
+      );
+
+      // The first 03:30 fires, and the machine suspends for three days inside it
+      yield* TestClock.adjust(Duration.hours(4));
+      yield* TestClock.adjust(Duration.days(3));
+      yield* Deferred.succeed(gate, undefined);
+
+      yield* TestClock.adjust(Duration.hours(1));
+      const afterJump = yield* Ref.get(taken);
+
+      yield* TestClock.adjust(Duration.hours(23));
+
+      return { afterJump, nextDay: yield* Ref.get(taken) };
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  expect(counts).toEqual({ afterJump: 1, nextDay: 2 });
+});
+
+test("a failure card has a short title with the error in its summary, and a manual backup withdraws it", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const held = yield* Held.Service;
+      const fs = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* ServerConfig;
+
+      const open = held.list({
+        coordinator: CoordinatorId.make("upkeep"),
+        kinds: ["failure"],
+        states: ["open"],
+      });
+
+      yield* fs.writeFileString(`${stateDir}/backups`, "in the way");
+      yield* attempt;
+      const failed = yield* open;
+
+      yield* fs.remove(`${stateDir}/backups`);
+      yield* infra.backup();
+
+      return { failed, withdrawn: yield* open, stateDir };
+    }),
+  );
+
+  expect(outcome.failed).toHaveLength(1);
+  expect(outcome.failed[0]?.title).toBe("The daily backup failed");
+  expect(outcome.failed[0]?.summary).toContain(`${outcome.stateDir}/backups`);
+  expect(outcome.withdrawn).toEqual([]);
 });

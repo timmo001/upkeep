@@ -3,11 +3,15 @@
  * integrity check, generation, size and SHA-256, recorded in `backups`. The
  * oldest copies beyond `Settings.backupsKept` are deleted after each one;
  * copies that fail their check are counted apart, so a run of bad copies
- * never pushes out the last good one. Backups run one at a time (the daily
- * one in `Daily.ts` and a manual one never overlap). Restoring is never done
- * here: `checkRestore` only says whether a copy could be restored.
+ * never pushes out the last good one, and `.db` files in the folder with no
+ * row (a copy interrupted before it was recorded) go with them. Backups run
+ * one at a time (the daily one in `Daily.ts` and a manual one never overlap),
+ * and any good one withdraws an open daily-backup failure. Restoring is never
+ * done here: `checkRestore` only says whether a copy could be restored.
  */
 import { SqliteClient } from "@effect/sql-sqlite-bun";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { CoordinatorId } from "@upkeep/api/ids";
 import {
   Backup,
   BackupFailed,
@@ -36,6 +40,10 @@ interface Row {
   readonly integrity: string;
   readonly file: string;
 }
+
+/** What the failure held for a failed daily backup is about, and who it's held for. */
+export const failureSubject = "daily-backup";
+export const failureOwner = CoordinatorId.make("upkeep");
 
 const decodeBackup = Schema.decodeUnknownEffect(Backup);
 
@@ -128,6 +136,7 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const fs = yield* FileSystem.FileSystem;
+    const held = yield* Held;
     const { stateDir } = yield* ServerConfig;
 
     const backups = Effect.fn("Backups.backups")(function* () {
@@ -138,7 +147,10 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
       return yield* Effect.forEach(rows, toBackup);
     });
 
-    /** Deletes the oldest beyond `kept` of the good copies, and of the failed ones, counted apart. */
+    /**
+     * Deletes the oldest beyond `kept` of the good copies, and of the failed
+     * ones, counted apart, then any `.db` in the folder no row records.
+     */
     const prune = Effect.fn("Backups.prune")(function* (kept: number) {
       const rows = yield* sql<
         Pick<Row, "id" | "file" | "integrity">
@@ -157,6 +169,37 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
         yield* sql`DELETE FROM backups WHERE id = ${row.id}`.pipe(orDieSql);
         yield* fs.remove(row.file, { force: true }).pipe(Effect.ignore);
       }
+
+      const recorded = new Set(
+        rows
+          .filter((row) => !doomed.includes(row))
+          .map((row) => row.file.slice(row.file.lastIndexOf("/") + 1)),
+      );
+
+      const folder = `${stateDir}/backups`;
+
+      const names = yield* fs
+        .readDirectory(folder)
+        .pipe(Effect.orElseSucceed(() => []));
+
+      for (const name of names)
+        if (name.endsWith(".db") && !recorded.has(name))
+          yield* fs
+            .remove(`${folder}/${name}`, { force: true })
+            .pipe(Effect.ignore);
+    });
+
+    /** A good backup settles an open failure for the daily one, however it was taken. */
+    const withdrawFailures = Effect.gen(function* () {
+      const open = yield* held.list({
+        coordinator: failureOwner,
+        kinds: ["failure"],
+        states: ["open"],
+      });
+
+      for (const item of open)
+        if (item.about.subject === failureSubject)
+          yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
     });
 
     const one = yield* Semaphore.make(1);
@@ -201,6 +244,8 @@ export const make = (settings: () => Effect.Effect<Settings>) =>
         VALUES (${id}, ${DateTime.formatIso(at)}, ${recorded.bytes}, ${recorded.sha256}, ${recorded.generation}, ${recorded.integrity}, ${file})`.pipe(
         orDieSql,
       );
+
+      if (recorded.integrity === "ok") yield* withdrawFailures;
 
       yield* prune((yield* settings()).backupsKept);
 

@@ -3,7 +3,8 @@
  * its integrity, generation, size and hash; `checkRestore` passes it with
  * each table's row count, and refuses a copy with no marker, another
  * marker or a failed check; with `backupsKept: 2` the oldest good copy goes
- * and failed copies never displace good ones.
+ * and failed copies never displace good ones, and a `.db` no row records goes
+ * too.
  */
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -134,7 +135,6 @@ test("with backupsKept 2 the oldest good copy goes, and failed copies never disp
       const { stateDir } = yield* ServerConfig;
       const file = (name: string) => `${stateDir}/backups/${name}.db`;
 
-      yield* TestClock.setTime(1_800_000_000_000);
       yield* infra.setSettings(
         Struct.assign(yield* infra.settings(), { backupsKept: 2 }),
       );
@@ -149,10 +149,15 @@ test("with backupsKept 2 the oldest good copy goes, and failed copies never disp
           VALUES (${`bak_failed-${name}`}, ${`2030-01-01T00:00:0${index}.000Z`}, 7, 'x', 'unknown', 'failed', ${file(`failed-${name}`)})`;
       }
 
+      yield* fs.writeFileString(file("stray"), "no row records this");
+      yield* fs.writeFileString(`${stateDir}/backups/notes.txt`, "not a copy");
+
       yield* TestClock.adjust(Duration.seconds(1));
       const third = yield* infra.backup();
 
       return {
+        strayFile: yield* exists(file("stray")),
+        otherFile: yield* exists(`${stateDir}/backups/notes.txt`),
         second,
         third,
         kept: yield* infra.backups(),
@@ -179,4 +184,6 @@ test("with backupsKept 2 the oldest good copy goes, and failed copies never disp
   ]);
   expect(outcome.oldestFailedFile).toBe(false);
   expect(outcome.newestFailedFile).toBe(true);
+  expect(outcome.strayFile).toBe(false);
+  expect(outcome.otherFile).toBe(true);
 });

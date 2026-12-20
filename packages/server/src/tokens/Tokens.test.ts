@@ -113,8 +113,6 @@ test("last_used is written at most once a minute", async () => {
           : DateTime.toEpochMillis(tokens[0].lastUsed),
       );
 
-      yield* TestClock.setTime(1_800_000_000_000);
-
       const never = yield* lastUsed;
 
       yield* infra.verify({ secret: issued.secret });
@@ -133,9 +131,9 @@ test("last_used is written at most once a minute", async () => {
   );
 
   expect(seen.never).toBeUndefined();
-  expect(seen.first).toBe(1_800_000_000_000);
-  expect(seen.within).toBe(1_800_000_000_000);
-  expect(seen.after).toBe(1_800_000_061_000);
+  expect(seen.first).toBe(0);
+  expect(seen.within).toBe(0);
+  expect(seen.after).toBe(61_000);
 });
 
 test("a worker token names its machine and passes requireMachine for that machine only", async () => {

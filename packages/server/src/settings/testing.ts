@@ -8,13 +8,18 @@
 import { BunFileSystem } from "@effect/platform-bun";
 import { Effect, FileSystem, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import * as HeldSql from "../held/Sql.ts";
 import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
+import * as WorkSql from "../work/Sql.ts";
 import { layerSql } from "./Sql.ts";
 
+// Held is Infra's own here (a good backup withdraws the daily failure), so a
+// test that also builds Held gets a second one over the same tables
 const infra = layerSql.pipe(
+  Layer.provide(HeldSql.layerSql.pipe(Layer.provide(WorkSql.layerSql))),
   Layer.provideMerge(logLayer),
   Layer.provideMerge(Secrets.layerRandom),
 );
