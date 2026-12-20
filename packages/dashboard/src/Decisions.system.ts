@@ -295,6 +295,17 @@ const ViewSchema = Schema.Struct({
   /** How many cards the sheet draws, and whether one of them has the focus. */
   cards: Schema.Number,
   cardFocused: Schema.Boolean,
+  /** Whether the filter bar shows its More button, which has nothing to hold. */
+  moreShown: Schema.Boolean,
+  /** What the last Esc sent into the sheet found: with an area menu open or not, how many cards were open before, and whether the sheet and the menu were still open after; null before one. */
+  escapePress: Schema.NullOr(
+    Schema.Struct({
+      menu: Schema.Boolean,
+      openBefore: Schema.Number,
+      sheetOpen: Schema.Boolean,
+      menuOpen: Schema.Boolean,
+    }),
+  ),
   /** The page's toasters; the toast is the page's one, kept on the body. */
   toasters: Schema.Number,
   /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
@@ -328,6 +339,7 @@ const ViewSchema = Schema.Struct({
 type DriveAct =
   | { readonly kind: "rail-row" }
   | { readonly kind: "key-j" }
+  | { readonly kind: "key-escape"; readonly menu: boolean }
   | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
   | {
@@ -558,6 +570,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         cards: sheetRows.length,
         cardFocused:
           root?.activeElement?.matches("li.item[data-held]") === true,
+        moreShown: (() => {
+          const more = root
+            ?.querySelector("gw-control-bar")
+            ?.shadowRoot?.querySelector(".more");
+
+          return more != null && getComputedStyle(more).display !== "none";
+        })(),
+        escapePress: JSON.parse(document.body.dataset["escapePress"] ?? "null"),
         toasters: document.querySelectorAll("gw-toaster").length,
         needs: {
           present: needs != null,
@@ -644,6 +664,51 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               root?.activeElement?.matches("li.item[data-held]") === true,
           });
         });
+      case "key-escape":
+        return page.evaluate((menu) => {
+          const sheet = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions");
+
+          const root = sheet?.shadowRoot;
+
+          const trigger = root
+            ?.querySelector("[data-area-menu]")
+            ?.shadowRoot?.querySelector("button");
+
+          if (menu) trigger?.click();
+
+          // The key goes where the focus is, as a person's would
+          let target: Element | null = document.activeElement;
+
+          while (target?.shadowRoot?.activeElement)
+            target = target.shadowRoot.activeElement;
+
+          if (!menu && sheet?.matches(":focus-within") !== true) return;
+
+          const openBefore = [
+            ...(root?.querySelectorAll("li.item[data-open]") ?? []),
+          ].length;
+
+          (menu ? trigger : target)?.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              composed: true,
+              cancelable: true,
+            }),
+          );
+
+          document.body.dataset["escapePress"] = JSON.stringify({
+            menu,
+            openBefore,
+            sheetOpen: sheet?.closest("gw-sheet")?.open === true,
+            menuOpen:
+              root
+                ?.querySelector("[data-area-menu]")
+                ?.shadowRoot?.querySelector(":popover-open") != null,
+          });
+        }, action.menu);
       case "split":
         return page.evaluate((to) => {
           document
@@ -853,6 +918,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.items.length > 0)
       out.push(step(drive<DriveAct, Act>({ kind: "key-j" })));
+
+    out.push(
+      step(drive<DriveAct, Act>({ kind: "key-escape", menu: true })),
+      step(drive<DriveAct, Act>({ kind: "key-escape", menu: false })),
+    );
 
     for (const card of view.needs.permissions)
       out.push(
@@ -1085,6 +1155,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     // j sent right after the sheet opens, or at any time, moves to a card: the focus is never left on the sheet's close button
     if (view.jPress !== null && view.jPress.rows > 0)
       expect(view.jPress.focused, "j-puts-the-focus-on-a-card").toEqual(true);
+
+    // Esc closes the topmost thing only: an open menu leaves the sheet open, an open card closes before the sheet does, and a card that was answered elsewhere never keeps the key
+    if (view.escapePress !== null) {
+      if (view.escapePress.menu) {
+        expect(
+          view.escapePress.sheetOpen,
+          "esc-with-a-menu-open-leaves-the-sheet",
+        ).toEqual(true);
+        expect(view.escapePress.menuOpen, "esc-closes-the-menu").toEqual(false);
+      } else
+        expect(
+          view.escapePress.sheetOpen,
+          "esc-closes-an-open-card-first-else-the-sheet",
+        ).toEqual(view.escapePress.openBefore > 0);
+    }
+
+    expect(view.moreShown, "the-filter-bar-has-no-empty-more").toEqual(false);
 
     // Until a real press, the sheet is as it opened with the page: the focus on its first card, not left on the close button
     if (snap.inputs === 0 && view.cards > 0)

@@ -171,11 +171,6 @@ export class Needs extends Sheet implements AnswerHost, CardsHost {
   }
 
   async depart(id: HeldId, remove: () => void | Promise<void>) {
-    const order = this.order();
-    const at = order.indexOf(id);
-    const next = order[at + 1] ?? order[at - 1];
-    const held = this.cards.row(id)?.matches(":focus-within") === true;
-
     await leave(
       this.cards.row(id),
       this.renderRoot.querySelector("[data-rows]"),
@@ -185,10 +180,6 @@ export class Needs extends Sheet implements AnswerHost, CardsHost {
       },
       this.renderRoot,
     );
-
-    if (this.cards.open === id) this.cards.open = undefined;
-
-    if (held && next !== undefined) this.cards.focus(next);
   }
 
   /** The live runs and checks the Activity card counts, then each change to them. */

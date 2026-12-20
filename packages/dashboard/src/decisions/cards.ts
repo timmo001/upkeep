@@ -4,11 +4,13 @@
  * column and the Decisions sheet. One card is open at a time. j, k and the
  * arrows move between cards; Enter opens one and puts the focus on its answer
  * (so a second Enter gives the selected choice, which starts on the
- * recommended one); Space opens or closes one; Esc closes the open one.
+ * recommended one); Space opens or closes one; Esc closes a menu that's open
+ * in the list, else the open card, one thing at a time.
  * Inside an open card the arrows and Space are the radio list's own.
  */
 import { css } from "lit";
 import type { ReactiveController, ReactiveControllerHost } from "lit";
+import type { GwMenuButton } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { neighbour } from "./view.ts";
 
 /** The frame of one card's row in a list: the raised surface, its focus ring, and the red and blue edges of an urgent and an open one. */
@@ -52,12 +54,48 @@ export interface CardsHost extends ReactiveControllerHost {
 export class Cards implements ReactiveController {
   private opened: string | undefined;
   private focusing: string | undefined;
+  /** The ids as the last update drew them, for finding the card next to one that has gone. */
+  private last: ReadonlyArray<string> = [];
 
   constructor(private readonly host: CardsHost) {
     host.addController(this);
   }
 
   hostConnected() {}
+
+  /**
+   * Before each draw: a card that is gone (answered somewhere else, or filtered
+   * out) can't stay open, and its place as the focused card goes to the next one,
+   * the focus too when it was in the card that left.
+   */
+  hostUpdate() {
+    const order = this.host.order();
+
+    const present = (id: string | undefined) =>
+      id !== undefined && order.includes(id);
+
+    if (!present(this.opened)) this.opened = undefined;
+
+    if (this.focusing !== undefined && !present(this.focusing)) {
+      const at = this.last.indexOf(this.focusing);
+      const held = this.row(this.focusing)?.matches(":focus-within") === true;
+
+      const next =
+        at < 0
+          ? undefined
+          : [
+              ...this.last.slice(at + 1),
+              ...this.last.slice(0, at).toReversed(),
+            ].find(present);
+
+      this.focusing = next;
+
+      if (held && next !== undefined)
+        void this.host.updateComplete.then(() => this.focus(next));
+    }
+
+    this.last = order;
+  }
 
   get open() {
     return this.opened;
@@ -147,6 +185,19 @@ export class Cards implements ReactiveController {
     if (id !== undefined) this.focus(id);
   }
 
+  /** The menu inside the list that is open, when Esc comes from beside it: it is the topmost thing, so Esc closes it and nothing under it. */
+  private openMenu(path: ReadonlyArray<Element>) {
+    const root = this.host.renderRoot;
+    const end = root instanceof ShadowRoot ? path.indexOf(root.host) : -1;
+    const inside = end < 0 ? path : path.slice(0, end);
+
+    return inside.find(
+      (target): target is GwMenuButton =>
+        target.localName === "gw-menu-button" &&
+        target.shadowRoot?.querySelector(":popover-open") != null,
+    );
+  }
+
   /**
    * One key, as the list takes it: true when it was used. The search field and
    * anything else that owns keys is left alone, except for Esc.
@@ -170,6 +221,16 @@ export class Cards implements ReactiveController {
     const id = item instanceof HTMLElement ? item.dataset["held"] : undefined;
 
     if (event.key === "Escape") {
+      const menu = this.openMenu(path);
+
+      if (menu !== undefined) {
+        menu.close();
+        event.stopPropagation();
+        event.preventDefault();
+
+        return true;
+      }
+
       if (this.opened === undefined) return false;
 
       this.close();

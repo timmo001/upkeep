@@ -124,6 +124,16 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
         --gw-control-bar-row-gap: var(--gw-space-2);
       }
 
+      /* Nothing in the bar is marked data-overflow, so More would only ever say "Nothing here yet"; the kinds fold on their own */
+      gw-control-bar::part(more) {
+        display: none;
+      }
+
+      /* Tight, the end group would also take a share of the spare room, leaving the kinds half of it */
+      gw-control-bar:state(tight):not(:state(split))::part(bar) {
+        grid-template-columns: minmax(0, 1fr) auto max-content;
+      }
+
       /* The search is an icon until it's pressed; then its field takes the icon's place beside the area menu */
       gw-input {
         display: none;
@@ -153,13 +163,15 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
 
       /* On a phone the bar is two rows, kinds then the area with the search (the bar's phone parts, as its docs set out); the field takes the area's place */
       @media ${phone} {
-        gw-control-bar::part(bar) {
+        gw-control-bar::part(bar),
+        gw-control-bar:state(tight):not(:state(split))::part(bar) {
           grid-template-columns: minmax(0, 1fr);
         }
 
-        gw-control-bar::part(middle) {
+        gw-control-bar::part(start) {
           grid-column: 1;
           grid-row: 1;
+          justify-content: flex-start;
         }
 
         gw-control-bar::part(end) {
@@ -211,6 +223,13 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
 
       .item {
         scroll-margin-block: 4.5rem var(--gw-space-4);
+      }
+
+      /* The phone's bar is two rows, taller than the one the margin above clears */
+      @media ${phone} {
+        .item {
+          scroll-margin-block-start: 7rem;
+        }
       }
 
       /* The item he asked for, marked for a moment */
@@ -316,11 +335,6 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
   }
 
   async depart(id: HeldId, remove: () => void | Promise<void>) {
-    const order = this.order();
-    const at = order.indexOf(id);
-    const next = order[at + 1] ?? order[at - 1];
-    const held = this.card(id)?.matches(":focus-within") === true;
-
     await leave(
       this.card(id),
       this.renderRoot.querySelector("[data-items]"),
@@ -329,10 +343,6 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
         await this.updateComplete;
       },
     );
-
-    if (this.cards.open === id) this.cards.open = undefined;
-
-    if (held && next !== undefined) this.cards.focus(next);
   }
 
   /** Whether it's work time, read now and again when it next changes. */
@@ -411,6 +421,7 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
     if (!(row instanceof HTMLElement)) return;
 
     row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
     this.placing = !this.matches(":focus-within");
   }
 
@@ -712,6 +723,7 @@ export class Decisions extends Sheet implements AnswerHost, CardsHost {
       >
         <gw-control-bar label="Filter decisions">
           <gw-segmented
+            slot="start"
             overflow
             size="small"
             label="Kind"
