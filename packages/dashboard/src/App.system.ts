@@ -9,16 +9,21 @@
  * Actions: resize, Sign out (which the page confirms and then reloads on),
  * a deep link (the app telling the page where a tapped notification or
  * shortcut leads), pressing Settings' Change address and its switch for this
- * phone's notifications, and switching the page's light or dark mode.
+ * phone's notifications (which the app can also refuse), and switching the
+ * page's light or dark mode.
  * Invariants: the page asked the app for its token; until signed out the
  * token is in the page's storage, the server answers it (`page-authenticated`)
- * and the chat is loaded, with no skeleton and no pairing note; once the app
+ * and the chat is loaded, with no skeleton and no pairing note, and the
+ * service worker's copy of the token is kept; once the app
  * was told to clear its token, a reload leaves the page unpaired, with no
- * token, and its chat says so rather than showing skeleton bars forever. The
+ * token and no worker copy, and its chat says so rather than showing skeleton
+ * bars forever. The
  * launcher was given the manifest's four shortcuts. A deep link lands in the
- * same document, on the sheet and coordinator it names. Settings, inside the
+ * same document, on the sheet and coordinator it names, and one that names no
+ * chat leaves the open one. Settings, inside the
  * app, shows Change address with the app's address and a notifications
- * switch that follows what the app reports, and not the browser's subscribe
+ * switch that follows what the app reports, keeps its note when the app
+ * refuses, and not the browser's subscribe
  * button. The system bars were told the page's scheme, and again whenever
  * its mode changes it.
  */
@@ -66,12 +71,18 @@ const ViewSchema = Schema.Struct({
       kind: Schema.String,
       sheet: Schema.NullOr(Schema.String),
       coordinator: Schema.NullOr(Schema.String),
+      /** The title of the chat that was open when a deep link was sent. */
+      before: Schema.optional(Schema.String),
+      /** Whether the app's stand-in refused the press the action made. */
+      refused: Schema.optional(Schema.Boolean),
     }),
   ),
   /** Whether the document the last deep link was sent to is still the one showing. */
   sameDocument: Schema.Boolean,
   /** The page's own `color-scheme`. */
   scheme: Schema.String,
+  /** Whether the stand-in for the browser's caches holds the copy of the token the service worker answers from. */
+  workerCopy: Schema.Boolean,
   /** What the app's stand-in was told: each scheme, the launcher's shortcut addresses and where it says this phone's pushes stand. */
   bridge: Schema.Struct({
     bars: Schema.Array(Schema.String),
@@ -87,6 +98,8 @@ const ViewSchema = Schema.Struct({
       push: Schema.NullOr(
         Schema.Struct({ label: Schema.String, loading: Schema.Boolean }),
       ),
+      /** The tone of the note under the notifications, when there is one. */
+      note: Schema.NullOr(Schema.String),
     }),
   ),
 });
@@ -101,6 +114,7 @@ type Action =
     }
   | { readonly kind: "change-address" }
   | { readonly kind: "phone-push" }
+  | { readonly kind: "phone-push-refused" }
   | { readonly kind: "mode"; readonly to: "light" | "dark" };
 
 const links: ReadonlyArray<{
@@ -137,6 +151,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         kind: string;
         sheet: string | null;
         coordinator: string | null;
+        before?: string;
+        refused?: boolean;
       } | null = JSON.parse(root.dataset["tearHit"] ?? "null");
 
       const push = settings?.querySelector("[data-phone-push]");
@@ -155,6 +171,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         did,
         sameDocument: root.dataset["tearMarker"] === "1",
         scheme: getComputedStyle(root).colorScheme,
+        workerCopy: JSON.parse(
+          sessionStorage.getItem("tear.caches") ?? "[]",
+        ).includes("upkeep-worker-session"),
         bridge: {
           bars: bridge.bars ?? [],
           // As addresses on this page's own server, so they read as the manifest's do
@@ -188,6 +207,10 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
                         label: push.textContent?.trim() ?? "",
                         loading: push.hasAttribute("loading"),
                       },
+                note:
+                  settings
+                    .querySelector('[data-note="notifications"]')
+                    ?.getAttribute("data-tone") ?? null,
               },
       };
     }),
@@ -225,6 +248,12 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
             kind: "deep-link",
             sheet: link.sheet,
             coordinator: link.coordinator,
+            before:
+              document
+                .querySelector("upkeep-app")
+                ?.shadowRoot?.querySelector("upkeep-chat")
+                ?.shadowRoot?.querySelector("header.bar h2")
+                ?.textContent?.trim() ?? "",
           });
           globalThis.groundworkShell?.onmessage?.({
             data: JSON.stringify({
@@ -245,21 +274,30 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
       case "change-address":
       case "phone-push":
+      case "phone-push-refused":
         return page.evaluate(async (kind) => {
-          document.documentElement.dataset["tearHit"] = JSON.stringify({
-            kind,
-            sheet: null,
-            coordinator: null,
-          });
+          const root = document.documentElement;
+
+          const refusals = () =>
+            JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}").refused ??
+            0;
+
+          const before = refusals();
+          const hit = { kind, sheet: null, coordinator: null };
+
+          root.dataset["tearHit"] = JSON.stringify(hit);
+
+          if (kind === "phone-push-refused")
+            sessionStorage.setItem("tear.refuse", "1");
 
           const app = document.querySelector("upkeep-app");
 
-          const button = app
+          const button = app?.shadowRoot
             ?.querySelector("upkeep-settings")
             ?.shadowRoot?.querySelector(
-              kind === "phone-push"
-                ? "[data-phone-push]"
-                : "[data-change-address]",
+              kind === "change-address"
+                ? "[data-change-address]"
+                : "[data-phone-push]",
             );
 
           if (button instanceof HTMLElement) button.click();
@@ -268,6 +306,13 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
           for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 
           if (app != null && "updateComplete" in app) await app.updateComplete;
+
+          // A press that never reached the switch leaves nothing to refuse
+          sessionStorage.removeItem("tear.refuse");
+          root.dataset["tearHit"] = JSON.stringify({
+            ...hit,
+            refused: refusals() > before,
+          });
         }, action.kind);
 
       case "mode":
@@ -285,6 +330,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       step(drive<Action, never>({ kind: "mode", to: "dark" })),
       step(drive<Action, never>({ kind: "change-address" })),
       step(drive<Action, never>({ kind: "phone-push" })),
+      step(drive<Action, never>({ kind: "phone-push-refused" })),
       ...(paired
         ? [
             step(drive<Action, never>({ kind: "sign-out" })),
@@ -352,6 +398,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         expect(view.title, "a-deep-link-shows-the-coordinators-chat").toEqual(
           server.names[view.did.coordinator] ?? "",
         );
+      else if (view.did.before)
+        expect(
+          view.title,
+          "a-deep-link-naming-no-chat-keeps-the-open-one",
+        ).toEqual(view.did.before);
     }
 
     // Pressed with Settings open; with it closed there is nothing to press
@@ -360,6 +411,13 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         snap.bridgeCalls.includes("changeAddress"),
         "change-address-asks-the-app-for-its-address-screen",
       ).toEqual(true);
+
+    // The app can't change the phone's pushes: the note that says so stays up
+    if (view.did?.kind === "phone-push-refused" && view.did.refused === true)
+      expect(
+        view.settings?.note ?? null,
+        "a-refused-phone-switch-keeps-its-note",
+      ).toEqual("bad");
 
     if (view.settings !== null) {
       expect(
@@ -398,6 +456,10 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       expect(view.skeleton, "an-unpaired-chat-shows-no-skeleton").toEqual(
         false,
       );
+      expect(
+        view.workerCopy,
+        "signing-out-takes-back-the-workers-copy",
+      ).toEqual(false);
 
       return;
     }
@@ -409,5 +471,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     expect(view.title !== "", "the-chat-loads").toEqual(true);
     expect(view.skeleton, "a-loaded-chat-shows-no-skeleton").toEqual(false);
     expect(view.banner, "a-paired-chat-has-no-banner").toEqual(null);
+    expect(
+      view.workerCopy,
+      "the-page-keeps-the-workers-copy-of-its-token",
+    ).toEqual(true);
   },
 });

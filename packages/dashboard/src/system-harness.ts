@@ -181,9 +181,36 @@ export const appAddress = "https://upkeep.test/";
  * has seen are kept for `observe` (`bridgeCalls`), with what it was told by
  * `systemBars` (`bars`, the page's scheme each time) and `setShortcuts`
  * (`shortcuts`), and this phone's push state, which `subscribePush` and
- * `unsubscribePush` change.
+ * `unsubscribePush` change, unless the next of them is to be refused
+ * (`tear.refuse`), as the app does when it can't change the phone's pushes.
+ *
+ * It also stands in for `caches`, where the page keeps the copy of its token
+ * a service worker answers notifications from (`worker-session.ts`), because
+ * the browser's own CacheStorage runs outside Tear's clock: signing out waits
+ * for `caches.delete` before it reloads, and under Tear that promise never
+ * settles, so the reload never came and the host timed out. The stand-in
+ * answers at once and keeps which caches hold something (`tear.caches`, as
+ * the bridge's state is kept, across the reload), for `observe`.
  */
 export const appInitScript = `
+  const held = new Set(JSON.parse(sessionStorage.getItem("tear.caches") ?? "[]"));
+  const keepHeld = () => sessionStorage.setItem("tear.caches", JSON.stringify([...held]));
+  Object.defineProperty(globalThis, "caches", {
+    value: {
+      open: async (name) => ({
+        put: async () => {
+          held.add(name);
+          keepHeld();
+        },
+        match: async () => undefined,
+      }),
+      delete: async (name) => {
+        const had = held.delete(name);
+        keepHeld();
+        return had;
+      },
+    },
+  });
   const bridge = JSON.parse(
     sessionStorage.getItem("tear.bridge") ??
       JSON.stringify({
@@ -192,9 +219,16 @@ export const appInitScript = `
         bars: [],
         shortcuts: [],
         push: "default",
+        refused: 0,
       }),
   );
   const keep = () => sessionStorage.setItem("tear.bridge", JSON.stringify(bridge));
+  const refuse = () => {
+    if (sessionStorage.getItem("tear.refuse") !== "1") return;
+    sessionStorage.removeItem("tear.refuse");
+    bridge.refused += 1;
+    throw new Error("The app refused.");
+  };
   const answers = {
     info: () => ({ dev: false, version: "tear" }),
     token: () => ({ token: bridge.token }),
@@ -213,10 +247,12 @@ export const appInitScript = `
     },
     pushState: () => bridge.push,
     subscribePush: () => {
+      refuse();
       bridge.push = "subscribed";
       return bridge.push;
     },
     unsubscribePush: () => {
+      refuse();
       bridge.push = "default";
       return true;
     },
@@ -226,11 +262,16 @@ export const appInitScript = `
     postMessage(text) {
       const { id, name, params } = JSON.parse(text);
       bridge.calls.push(name);
-      const value = (answers[name] ?? (() => true))(params);
+      let reply;
+      try {
+        reply = { ok: true, value: (answers[name] ?? (() => true))(params) };
+      } catch (error) {
+        reply = { ok: false, error: String(error.message) };
+      }
       keep();
       queueMicrotask(() =>
         globalThis.groundworkShell.onmessage?.({
-          data: JSON.stringify({ type: "reply", id, ok: true, value }),
+          data: JSON.stringify({ type: "reply", id, ...reply }),
         }),
       );
     },

@@ -1424,15 +1424,6 @@ export class SettingsSheet extends Sheet {
     )
       .then((state) => {
         this.phonePush = state;
-      })
-      .catch(() => {
-        this.say("notifications", {
-          tone: "bad",
-          text: "The app couldn't change this phone's notifications.",
-        });
-      })
-      .finally(() => {
-        this.phoneBusy = false;
         this.call(
           "notifications",
           Effect.flatMap(Notifier.Service, (service) =>
@@ -1445,6 +1436,16 @@ export class SettingsSheet extends Sheet {
           },
           () => "Couldn't read the devices.",
         );
+      })
+      .catch(() => {
+        // The app changed nothing, so the list stays as it is and the note stays up
+        this.say("notifications", {
+          tone: "bad",
+          text: "The app couldn't change this phone's notifications.",
+        });
+      })
+      .finally(() => {
+        this.phoneBusy = false;
       });
   }
 

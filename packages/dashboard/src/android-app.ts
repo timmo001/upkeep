@@ -8,7 +8,8 @@
  * nothing waits.
  *
  * The app also tells the page where a tapped notification or launcher
- * shortcut leads, which the page shows without a reload (`routeDeepLink`);
+ * shortcut leads, which the page shows without a reload (`routeDeepLink`),
+ * keeping the chat that's open when the link names none;
  * the page gives the launcher its shortcuts, from the manifest's; and the
  * app subscribes this phone to pushes itself, with its own token, which
  * Settings only reads and switches. The shell keeps the system bars in step
@@ -52,6 +53,14 @@ const routeDeepLink = (link: string) => {
 
     return;
   }
+
+  // A link that names no chat (a sheet alone) leaves the open one as it is
+  if (!url.searchParams.has("coordinator") && !url.searchParams.has("session"))
+    for (const key of ["coordinator", "session"]) {
+      const open = new URLSearchParams(location.search).get(key);
+
+      if (open !== null) url.searchParams.set(key, open);
+    }
 
   if (url.href === location.href) return;
 
