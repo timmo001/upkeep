@@ -30,7 +30,7 @@ afterEach(async () => {
  */
 const reader = (
   running: () => string,
-  gate: Deferred.Deferred<void> | undefined = undefined,
+  gate?: Deferred.Deferred<void>,
 ) => {
   const asked = { count: 0 };
 
