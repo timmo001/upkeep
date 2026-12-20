@@ -11,7 +11,7 @@
     "build": "rm -rf ${DASHBOARD_OUT:-dist} && bun build index.html --outdir ${DASHBOARD_OUT:-dist} --production --splitting --external elkjs --external 'elkjs/*' --define \"process.env.UPKEEP_BUILD_VERSION='${UPKEEP_BUILD_VERSION:-dev}'\" && bun scripts/inline-boot.ts && bun scripts/pwa.ts",
     "icons": "bun scripts/icons.ts",
     "test": "bun test --pass-with-no-tests",
-    "test:tear": "bun run build && tear test src --runs 20",
+    "test:tear": "bun run build && tear test --runs 20",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },
