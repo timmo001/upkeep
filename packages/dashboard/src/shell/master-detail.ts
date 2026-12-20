@@ -498,7 +498,7 @@ export const masterDetailStyles = css`
   /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
   :host([data-bottom]) {
     flex: none;
-    block-size: calc(var(--gw-sheet-height, 85vh) - 6rem);
+    block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
   }
 
   h2,
@@ -613,7 +613,7 @@ export const masterDetailStyles = css`
   }
 
   .split[data-page] > .detail {
-    padding-inline: 0;
+    padding-inline: var(--gw-space-3);
   }
 
   gw-resize-handle {

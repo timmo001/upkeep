@@ -77,7 +77,7 @@ export class Split extends LitElement {
     }
 
     :host([page]) .detail {
-      padding-inline: 0;
+      padding-inline: var(--gw-space-3);
     }
 
     gw-resize-handle {

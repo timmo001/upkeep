@@ -178,7 +178,6 @@ export class Review extends Sheet implements AnswerHost {
         flex: 1 1 auto;
         flex-direction: column;
         min-height: 0;
-        margin: calc(var(--gw-space-4) * -1);
         padding: 0;
       }
 
@@ -316,7 +315,8 @@ export class Review extends Sheet implements AnswerHost {
         padding-block: var(--gw-space-3);
       }
 
-      :host([data-narrow]) .page {
+      /* On a narrow screen the summary opens the list, so it takes the inset a detail has */
+      .rows > .summary {
         padding-inline: var(--gw-space-3);
       }
 

@@ -32,10 +32,14 @@ export class Activity extends LitElement {
       display: flex;
       flex: 1 1 auto;
       flex-direction: column;
-      gap: var(--gw-space-3);
+      gap: var(--gw-space-2);
       box-sizing: border-box;
       min-height: 0;
-      padding: 0 var(--gw-space-4) var(--gw-space-4);
+      padding: 0;
+    }
+
+    gw-segmented {
+      margin: var(--gw-space-2) var(--gw-space-3) 0;
     }
 
     /* Each tab fills the sheet; its list and its detail scroll inside it, not the sheet */
@@ -51,7 +55,7 @@ export class Activity extends LitElement {
     upkeep-github[data-bottom],
     upkeep-log[data-bottom] {
       flex: none;
-      block-size: calc(var(--gw-sheet-height, 85vh) - 9rem);
+      block-size: calc(var(--gw-sheet-height, 85vh) - 7.5rem);
     }
   `;
 
