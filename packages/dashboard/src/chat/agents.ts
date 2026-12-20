@@ -72,6 +72,9 @@ const millis = (at: DateTime.DateTime | undefined) =>
 /** Whether a session reads the same wherever the chat shows it, so a change that leaves it so redraws nothing. */
 export const sameKin = (a: Session, b: Session) =>
   a.state === b.state &&
+  a.activity === b.activity &&
+  a.contextPct === b.contextPct &&
+  millis(a.stateSince) === millis(b.stateSince) &&
   a.title === b.title &&
   a.role === b.role &&
   a.why === b.why &&
