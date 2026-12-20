@@ -20,8 +20,9 @@
  *   superseded or withdrawn has its Inbox question withdrawn once, and the
  *   last permission closed in a coordinator's thread of permissions asks the
  *   door to archive that thread with it. Both are
- *   caught up on start, and a send or withdraw that found the door away is
- *   tried once more when it's back.
+ *   caught up on start, and a send or withdraw that found the door away or
+ *   its Plannotator down is tried again when the door is back and, while it
+ *   waits, every minute at first and then less often, to every ten.
  * - A reply can answer several held questions at once: its answers are keyed
  *   `<asking message>/<question key>`, and each goes to the item that message
  *   asked. A permission's "Allow for" is one Inbox choice per scope.
@@ -65,7 +66,9 @@ import * as Machines from "@upkeep/api/machines/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
 import {
+  Clock,
   DateTime,
+  Duration,
   Effect,
   Exit,
   Layer,
@@ -101,6 +104,15 @@ interface SentRow {
   readonly coordinator: string | null;
   readonly withdrawn: number;
   readonly at: string;
+}
+
+/** A send or withdraw that found its door away, and when it is next tried. */
+interface Waiting {
+  readonly held: HeldId;
+  readonly door: MachineId | "any-door";
+  /** How many times it has been tried again. */
+  readonly tries: number;
+  readonly due: number;
 }
 
 const encodeRouted = Schema.encodeSync(Schema.fromJsonString(Routed));
@@ -1016,31 +1028,44 @@ export const layerSql = Layer.effect(
     });
 
     /**
-     * Sends and withdraws that found the door away, each tried once more when
-     * the door they need is back. They're keyed by action and item, so a
-     * postponed send never blocks a later postponed withdraw of the same
-     * item, and each remembers the door it needs (`any-door` for a send with
-     * no pinned primary).
+     * Sends and withdraws that found the door away, each tried again when the
+     * door they need is back, and on a schedule while they wait (a door that
+     * stays connected while its Plannotator is down never says it is back):
+     * every minute at first, then less often, to every ten. They're keyed by
+     * action and item, so a postponed send never blocks a later postponed
+     * withdraw of the same item, and each remembers the door it needs
+     * (`any-door` for a send with no pinned primary). Kept in memory, so a
+     * server restart drops them; what the restart's catch-up finds still
+     * unsent or unwithdrawn is postponed again.
      */
-    const waiting = new Map<
-      string,
-      { readonly held: HeldId; readonly door: MachineId | "any-door" }
-    >();
+    const waiting = new Map<string, Waiting>();
 
-    const retried = new Set<string>();
+    /** How many times each retry running now has been tried, so one that fails again waits longer. */
+    const trying = new Map<string, number>();
+
+    const retryDelay = (tries: number) =>
+      Math.min(
+        Duration.toMillis("10 minutes"),
+        Duration.toMillis("1 minute") * 2 ** tries,
+      );
 
     const postpone = (
       action: "send" | "withdraw",
       id: HeldId,
       door: MachineId | "any-door",
-    ) => {
-      const key = `${action}:${id}`;
+    ) =>
+      Effect.gen(function* () {
+        const key = `${action}:${id}`;
+        const tries = trying.get(key) ?? 0;
+        const now = yield* Clock.currentTimeMillis;
 
-      if (retried.has(key)) return;
-
-      retried.add(key);
-      waiting.set(key, { held: id, door });
-    };
+        waiting.set(key, {
+          held: id,
+          door,
+          tries: tries + 1,
+          due: now + retryDelay(tries),
+        });
+      });
 
     /** The door a send needs: the pinned primary, else any connected one. */
     const sendDoor = Effect.gen(function* () {
@@ -1103,7 +1128,7 @@ export const layerSql = Layer.effect(
 
           const row = yield* threadRow(thread);
 
-          postpone(
+          yield* postpone(
             "withdraw",
             item.id,
             row === undefined ? "any-door" : MachineId.make(row.door),
@@ -1140,9 +1165,7 @@ export const layerSql = Layer.effect(
               Effect.catchTags({
                 InboxUnreachable: () =>
                   sendDoor.pipe(
-                    Effect.flatMap((door) =>
-                      Effect.sync(() => postpone("send", item.id, door)),
-                    ),
+                    Effect.flatMap((door) => postpone("send", item.id, door)),
                   ),
                 HeldNotFound: () => Effect.void,
               }),
@@ -1181,6 +1204,17 @@ export const layerSql = Layer.effect(
         ),
       );
 
+    /** Tries a postponed send or withdraw again, taking it off the list first; one that fails again is postponed a little longer. */
+    const retry = ([key, entry]: readonly [string, Waiting]) =>
+      Effect.gen(function* () {
+        waiting.delete(key);
+        trying.set(key, entry.tries);
+
+        const item = yield* held.get({ held: entry.held }).pipe(Effect.option);
+
+        if (Option.isSome(item)) yield* safely(item.value);
+      }).pipe(Effect.ensuring(Effect.sync(() => trying.delete(key))));
+
     yield* held.changes().pipe(Stream.runForEach(safely), Effect.forkScoped);
 
     yield* channel.changes.pipe(
@@ -1191,23 +1225,44 @@ export const layerSql = Layer.effect(
             (door) => door.machine === change.machine && door.reachable,
           );
 
-          const due = [...waiting].filter(
-            ([, entry]) =>
-              entry.door === change.machine ||
-              (entry.door === "any-door" && isDoor),
+          yield* Effect.forEach(
+            [...waiting].filter(
+              ([, entry]) =>
+                entry.door === change.machine ||
+                (entry.door === "any-door" && isDoor),
+            ),
+            retry,
+            { discard: true },
           );
-
-          for (const [key, entry] of due) {
-            waiting.delete(key);
-
-            const item = yield* held
-              .get({ held: entry.held })
-              .pipe(Effect.option);
-
-            if (Option.isSome(item)) yield* safely(item.value);
-          }
         }),
       ),
+      Effect.forkScoped,
+    );
+
+    // A door that stays connected while its Plannotator is down says nothing
+    // when the Plannotator is back, so what waits is tried when it is due,
+    // while its door is connected
+    yield* Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const connected = (yield* readDoors).filter((door) => door.reachable);
+
+      yield* Effect.forEach(
+        [...waiting].filter(
+          ([, entry]) =>
+            entry.due <= now &&
+            connected.some(
+              (door) =>
+                entry.door === "any-door" || entry.door === door.machine,
+            ),
+        ),
+        retry,
+        { discard: true },
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("An Inbox retry failed", cause),
+      ),
+      Effect.repeat(Schedule.spaced("10 seconds")),
       Effect.forkScoped,
     );
 

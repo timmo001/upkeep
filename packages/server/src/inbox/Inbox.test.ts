@@ -1608,6 +1608,57 @@ test("a withdraw that dies is undone and goes out again when the door is back", 
   expect(result).toMatchObject({ flagged: 1, withdrawals: 1 });
 });
 
+test("a withdraw the Inbox refused while its door stayed connected is tried again every so often, longer each time, and goes out once", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const state = newDoorState();
+
+      yield* attachDoor(machineId("a"), state);
+
+      const item = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      yield* advance(2);
+
+      // Plannotator is down: the door answers, but is refused twice
+      state.failWithdraws = 2;
+
+      yield* held.answer({ held: item.id, choice: "deny", from: "dashboard" });
+      yield* advance(30);
+
+      const at30 = state.withdrawals.length;
+
+      // The first retry, a minute after, is refused too, and the next is later still
+      yield* advance(60);
+
+      const at90 = {
+        left: state.failWithdraws,
+        done: state.withdrawals.length,
+      };
+
+      yield* advance(120);
+
+      const at210 = state.withdrawals.length;
+
+      yield* advance(900);
+
+      return {
+        at30,
+        at90,
+        at210,
+        end: state.withdrawals.map((each) => each.archive),
+      };
+    }),
+  );
+
+  expect(result.at30).toBe(0);
+  expect(result.at90).toEqual({ left: 0, done: 0 });
+  expect(result.at210).toBe(1);
+  expect(result.end).toEqual([true]);
+});
+
 test("an answer in the Inbox after the item was answered elsewhere is told in the thread, and a wider choice is passed on as a standing rule", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -147,6 +147,8 @@ export interface DoorState {
   hang: number;
   /** How many of the next withdraws die on the worker's side, with nothing said to the Inbox, as a worker restarting under one would. */
   dieWithdraws: number;
+  /** How many of the next withdraws the door refuses with its own `InboxUnreachable`, as one does while its Plannotator is down. */
+  failWithdraws: number;
   /** Sends already answered by key, kept across reconnects as a real worker's would be. */
   readonly answered: Map<string, InboxSent>;
 }
@@ -158,6 +160,7 @@ export const newDoorState = (): DoorState => ({
   calls: [],
   hang: 0,
   dieWithdraws: 0,
+  failWithdraws: 0,
   answered: new Map(),
 });
 
@@ -281,6 +284,15 @@ export const doorEnd = Effect.fnUntraced(function* (
                 state.dieWithdraws -= 1;
 
                 return yield* Effect.die(new Error("The withdraw died"));
+              }
+
+              if (state.failWithdraws > 0) {
+                state.failWithdraws -= 1;
+
+                return yield* new InboxUnreachable({
+                  door: machine,
+                  message: "Plannotator isn't answering",
+                });
               }
 
               state.withdrawals.push(input);
