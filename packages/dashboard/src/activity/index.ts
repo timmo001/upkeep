@@ -1,11 +1,13 @@
 /**
  * The Activity sheet's content, `<upkeep-activity>`: what's happening
  * beyond what needs him, one panel at a time under Groundwork's segmented
- * tabs: Runs and checks, GitHub and the Log. Each tab is the area it always
- * was, drawn only while it's the one showing, so a closed tab follows no
- * stream. A jump to one of them (`open("log")`, Automations to its run,
- * Work to its live items) opens this sheet on that tab. The tab he last
- * looked at is kept on this device and opens first next time.
+ * tabs: Runs and checks, GitHub and the Log. Each tab is a list with its
+ * filter bar and the picked row's detail beside it (see the shared layout in
+ * `shell/master-detail.ts`), drawn only while it's the one showing, so a
+ * closed tab follows no stream. A jump to one of them (`open("log")`,
+ * Automations to its run, Work to its live items) opens this sheet on that
+ * tab. The tab he last looked at is kept on this device and opens first next
+ * time.
  */
 import { ContextConsumer } from "@lit/context";
 import { getStorage } from "@timmo001/groundwork-ui";
@@ -28,20 +30,28 @@ export class Activity extends LitElement {
   static override readonly styles = css`
     :host {
       display: flex;
+      flex: 1 1 auto;
       flex-direction: column;
       gap: var(--gw-space-3);
       box-sizing: border-box;
-      min-height: 100%;
+      min-height: 0;
       padding: 0 var(--gw-space-4) var(--gw-space-4);
     }
 
-    /* Each tab fills the sheet and scrolls inside itself, not in a box of its own */
+    /* Each tab fills the sheet; its list and its detail scroll inside it, not the sheet */
     upkeep-live,
     upkeep-github,
     upkeep-log {
       flex: 1 1 auto;
-      border-block-end: 0;
-      padding: 0;
+      min-height: 0;
+    }
+
+    /* A bottom sheet has no height of its own to fill: the tab scrolls in what is left under the tabs */
+    upkeep-live[data-bottom],
+    upkeep-github[data-bottom],
+    upkeep-log[data-bottom] {
+      flex: none;
+      block-size: calc(var(--gw-sheet-height, 85vh) - 9rem);
     }
   `;
 

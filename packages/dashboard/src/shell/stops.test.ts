@@ -8,9 +8,13 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { stepped } from "./stops.ts";
 
-const rows = gen.tuple(gen.int({ min: 0, max: 9 }), gen.int({ min: 0, max: 11 }));
+const rows = gen.tuple(
+  gen.int({ min: 0, max: 9 }),
+  gen.int({ min: 0, max: 11 }),
+);
 
-const idsOf = (count: number) => Array.from({ length: count }, (_, at) => `r${at}`);
+const idsOf = (count: number) =>
+  Array.from({ length: count }, (_, at) => `r${at}`);
 
 propTest(
   "a key lands on a row, one step from where it was, and stops at the ends",

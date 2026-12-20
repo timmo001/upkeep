@@ -34,13 +34,7 @@ import * as Work from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { pickInMenu, serverView } from "./system-harness.ts";
-import {
-  buildTree,
-  everyWork,
-  noFilter,
-  shown,
-  states,
-} from "./work/tree.ts";
+import { buildTree, everyWork, noFilter, shown, states } from "./work/tree.ts";
 
 const general = CoordinatorId.make("general");
 const homeAssistant = CoordinatorId.make("home-assistant");
@@ -217,11 +211,15 @@ const ViewSchema = Schema.Struct({
   kind: Schema.String,
   repo: Schema.String,
   folded: Schema.Array(Schema.String),
-  count: Schema.NullOr(Schema.Struct({ shown: Schema.Number, total: Schema.Number })),
+  count: Schema.NullOr(
+    Schema.Struct({ shown: Schema.Number, total: Schema.Number }),
+  ),
   /** What the chips say they would show. */
   chips: Schema.Record(Schema.String, Schema.Number),
   /** The groups drawn, with whether each is open. */
-  groups: Schema.Array(Schema.Struct({ id: Schema.String, open: Schema.Boolean })),
+  groups: Schema.Array(
+    Schema.Struct({ id: Schema.String, open: Schema.Boolean }),
+  ),
   rows: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -332,94 +330,119 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         present: root != null,
         width: window.innerWidth,
         loaded: dataset("load") === "ready",
-        page: element instanceof HTMLElement ? (element.dataset["page"] ?? null) : null,
+        page:
+          element instanceof HTMLElement
+            ? (element.dataset["page"] ?? null)
+            : null,
         selected: dataset("selected"),
         query: dataset("query"),
         coordinator: dataset("coordinator"),
-        states: dataset("states").split(",").filter((each) => each !== ""),
+        states: dataset("states")
+          .split(",")
+          .filter((each) => each !== ""),
         kind: dataset("kind"),
         repo: dataset("repo"),
-        folded: [...(root?.querySelectorAll("[data-fold][aria-expanded='false']") ?? [])].map(
-          (each) => each.getAttribute("data-fold") ?? "",
-        ),
+        folded: [
+          ...(root?.querySelectorAll("[data-fold][aria-expanded='false']") ??
+            []),
+        ].map((each) => each.getAttribute("data-fold") ?? ""),
         count:
-          count == null ? null : { shown: Number(count[1]), total: Number(count[2]) },
+          count == null
+            ? null
+            : { shown: Number(count[1]), total: Number(count[2]) },
         chips,
-        groups: [...(root?.querySelectorAll("[data-group]") ?? [])].map((each) => ({
-          id: each.getAttribute("data-group") ?? "",
-          open:
-            each.querySelector("[data-fold]")?.getAttribute("aria-expanded") ===
-            "true",
-        })),
-        rows: [...(root?.querySelectorAll("li.item[data-work]") ?? [])].map((li) => ({
-          id: li.getAttribute("data-work") ?? "",
-          title: li.getAttribute("data-title") ?? "",
-          state: li.getAttribute("data-state") ?? "",
-          goal:
-            li.closest("[data-goal]")?.getAttribute("data-goal") ??
-            (li.closest("[data-group='loose']") === null ? null : "loose"),
-          current: li.getAttribute("aria-current") === "true",
-          focusable: li.querySelector("[data-open]")?.getAttribute("tabindex") === "0",
-        })),
-        details: [...(root?.querySelectorAll("[data-detail]") ?? [])].map((each) => ({
-          id: each.getAttribute("data-detail") ?? "",
-          title: text(each.querySelector("h2")) ?? "",
-          stages: [...each.querySelectorAll("[data-stage]")].map(
-            (stage) => stage.getAttribute("data-stage") ?? "",
-          ),
-          current:
-            each
-              .querySelector("[data-stage][data-current]")
-              ?.getAttribute("data-stage") ?? null,
-          error: text(each.querySelector("[data-error]")),
-          claims: each.querySelectorAll("[data-claim]").length,
-          titleField: fieldValue(each.querySelector('[data-field="title"]')),
-          bodyField: fieldValue(each.querySelector('[data-field="body"]')),
-          canSave:
-            each.querySelector("[data-save]") !== null &&
-            !each.querySelector("[data-save]")?.hasAttribute("disabled"),
-          hasBack: each.querySelector("[data-back]") !== null,
-        })),
+        groups: [...(root?.querySelectorAll("[data-group]") ?? [])].map(
+          (each) => ({
+            id: each.getAttribute("data-group") ?? "",
+            open:
+              each
+                .querySelector("[data-fold]")
+                ?.getAttribute("aria-expanded") === "true",
+          }),
+        ),
+        rows: [...(root?.querySelectorAll("li.item[data-work]") ?? [])].map(
+          (li) => ({
+            id: li.getAttribute("data-work") ?? "",
+            title: li.getAttribute("data-title") ?? "",
+            state: li.getAttribute("data-state") ?? "",
+            goal:
+              li.closest("[data-goal]")?.getAttribute("data-goal") ??
+              (li.closest("[data-group='loose']") === null ? null : "loose"),
+            current: li.getAttribute("aria-current") === "true",
+            focusable:
+              li.querySelector("[data-open]")?.getAttribute("tabindex") === "0",
+          }),
+        ),
+        details: [...(root?.querySelectorAll("[data-detail]") ?? [])].map(
+          (each) => ({
+            id: each.getAttribute("data-detail") ?? "",
+            title: text(each.querySelector("h2")) ?? "",
+            stages: [...each.querySelectorAll("[data-stage]")].map(
+              (stage) => stage.getAttribute("data-stage") ?? "",
+            ),
+            current:
+              each
+                .querySelector("[data-stage][data-current]")
+                ?.getAttribute("data-stage") ?? null,
+            error: text(each.querySelector("[data-error]")),
+            claims: each.querySelectorAll("[data-claim]").length,
+            titleField: fieldValue(each.querySelector('[data-field="title"]')),
+            bodyField: fieldValue(each.querySelector('[data-field="body"]')),
+            canSave:
+              each.querySelector("[data-save]") !== null &&
+              !each.querySelector("[data-save]")?.hasAttribute("disabled"),
+            hasBack: each.querySelector("[data-back]") !== null,
+          }),
+        ),
         focused: active?.getAttribute("data-open") ?? null,
       };
     }),
   drive: async (page, action) => {
-    const inside = <T>(
-      run: (root: ShadowRoot | null | undefined, arg: T) => void,
-      arg: T,
-    ) =>
-      page.evaluate(
-        ({ run, arg }) =>
-          new Function("root", "arg", `return (${run})(root, arg)`)(
-            document
-              .querySelector("upkeep-app")
-              ?.shadowRoot?.querySelector("upkeep-work")?.shadowRoot,
-            arg,
-          ),
-        { run: run.toString(), arg },
+    const rootHandle = () =>
+      page.evaluateHandle(
+        () =>
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-work")?.shadowRoot,
       );
 
-    const press = (selector: string) =>
-      inside((root, selector) => {
-        const target = root?.querySelector(selector);
+    type RootHandle = Awaited<ReturnType<typeof rootHandle>>;
 
-        if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
-          target.click();
-      }, selector);
+    const withRoot = async <R>(use: (root: RootHandle) => Promise<R>) => {
+      const root = await rootHandle();
+
+      try {
+        return await use(root);
+      } finally {
+        await root.dispose();
+      }
+    };
+
+    const press = (selector: string) =>
+      withRoot((handle) =>
+        handle.evaluate((root, selector) => {
+          const target = root?.querySelector(selector);
+
+          if (target instanceof HTMLElement && !target.hasAttribute("disabled"))
+            target.click();
+        }, selector),
+      );
 
     const set = (selector: string, value: string, event: string) =>
-      inside(
-        (root, arg) => {
-          const field = root?.querySelector(arg.selector);
+      withRoot((handle) =>
+        handle.evaluate(
+          (root, arg) => {
+            const field = root?.querySelector(arg.selector);
 
-          if (field instanceof HTMLElement) {
-            Object.assign(field, { value: arg.value });
-            field.dispatchEvent(
-              new Event(arg.event, { bubbles: true, composed: true }),
-            );
-          }
-        },
-        { selector, value, event },
+            if (field instanceof HTMLElement) {
+              Object.assign(field, { value: arg.value });
+              field.dispatchEvent(
+                new Event(arg.event, { bubbles: true, composed: true }),
+              );
+            }
+          },
+          { selector, value, event },
+        ),
       );
 
     const pick = (work: string) => press(`[data-open="${work}"]`);
@@ -455,15 +478,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "back":
         return press("[data-back]");
       case "key":
-        return inside((root, key) => {
-          const from = root?.querySelector(
-            "[data-open]:focus, [data-open][tabindex='0']",
-          );
+        return withRoot((handle) =>
+          handle.evaluate((root, key) => {
+            const from = root?.querySelector(
+              "[data-open]:focus, [data-open][tabindex='0']",
+            );
 
-          from?.dispatchEvent(
-            new KeyboardEvent("keydown", { key, bubbles: true, composed: true }),
-          );
-        }, action.key);
+            from?.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key,
+                bubbles: true,
+                composed: true,
+              }),
+            );
+          }, action.key),
+        );
       case "advance":
         await open(action.work);
 
@@ -471,40 +500,48 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "stage":
         await open(action.work);
 
-        return set('[data-detail] [data-field="stage"]', action.stage, "change");
+        return set(
+          '[data-detail] [data-field="stage"]',
+          action.stage,
+          "change",
+        );
       case "refuse": {
         await open(action.work);
 
-        const refused = await inside((root) => {
-          const detail = root?.querySelector("[data-detail]");
+        const refused = await withRoot((handle) =>
+          handle.evaluate((root) => {
+            const detail = root?.querySelector("[data-detail]");
 
-          const stages = [...(detail?.querySelectorAll("[data-stage]") ?? [])].map(
-            (each) => each.getAttribute("data-stage") ?? "",
-          );
+            const stages = [
+              ...(detail?.querySelectorAll("[data-stage]") ?? []),
+            ].map((each) => each.getAttribute("data-stage") ?? "");
 
-          const current = detail
-            ?.querySelector("[data-stage][data-current]")
-            ?.getAttribute("data-stage");
+            const current = detail
+              ?.querySelector("[data-stage][data-current]")
+              ?.getAttribute("data-stage");
 
-          const order = ["research", "spec", "build", "review"];
-          const at = current == null ? -1 : stages.indexOf(current);
+            const order = ["research", "spec", "build", "review"];
+            const at = current == null ? -1 : stages.indexOf(current);
 
-          const found =
-            order.find((stage) => !stages.includes(stage)) ??
-            (at >= 0 ? stages[0] : undefined) ??
-            null;
+            const found =
+              order.find((stage) => !stages.includes(stage)) ??
+              (at >= 0 ? stages[0] : undefined) ??
+              null;
 
-          if (found !== null) {
-            const field = root?.querySelector('[data-detail] [data-field="stage"]');
-
-            if (field instanceof HTMLElement) {
-              Object.assign(field, { value: found });
-              field.dispatchEvent(
-                new Event("change", { bubbles: true, composed: true }),
+            if (found !== null) {
+              const field = root?.querySelector(
+                '[data-detail] [data-field="stage"]',
               );
+
+              if (field instanceof HTMLElement) {
+                Object.assign(field, { value: found });
+                field.dispatchEvent(
+                  new Event("change", { bubbles: true, composed: true }),
+                );
+              }
             }
-          }
-        }, undefined);
+          }),
+        );
 
         return refused;
       }
@@ -512,42 +549,56 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "retitle": {
         await open(action.work);
 
-        return inside(async (root) => {
-          const element = document
-            .querySelector("upkeep-app")
-            ?.shadowRoot?.querySelector("upkeep-work");
+        return withRoot((handle) =>
+          handle.evaluate(async (root) => {
+            const element = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-work");
 
-          const field: unknown = root?.querySelector('[data-detail] [data-field="title"]');
+            const field: unknown = root?.querySelector(
+              '[data-detail] [data-field="title"]',
+            );
 
-          if (!(field instanceof HTMLElement) || !("value" in field)) return;
+            if (!(field instanceof HTMLElement) || !("value" in field)) return;
 
-          const original = String(field.value);
+            const original = String(field.value);
 
-          const type = (value: string) => {
-            Object.assign(field, { value });
-            field.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-          };
+            const type = (value: string) => {
+              Object.assign(field, { value });
+              field.dispatchEvent(
+                new Event("input", { bubbles: true, composed: true }),
+              );
+            };
 
-          type(`${original.trim()} again  `);
+            type(`${original.trim()} again  `);
 
-          if (element !== null && element !== undefined && "updateComplete" in element)
-            await element.updateComplete;
+            if (
+              element !== null &&
+              element !== undefined &&
+              "updateComplete" in element
+            )
+              await element.updateComplete;
 
-          const save = root?.querySelector("[data-detail] [data-save]");
+            const save = root?.querySelector("[data-detail] [data-save]");
 
-          if (save instanceof HTMLElement && !save.hasAttribute("disabled"))
-            save.click();
-          else type(original);
-        }, undefined);
+            if (save instanceof HTMLElement && !save.hasAttribute("disabled"))
+              save.click();
+            else type(original);
+          }),
+        );
       }
 
       case "state":
         await open(action.work);
 
-        return set('[data-detail] [data-field="state"]', action.state, "change");
+        return set(
+          '[data-detail] [data-field="state"]',
+          action.state,
+          "change",
+        );
     }
   },
-  choices: (w, snap, view) => {
+  choices: (w, _snap, view) => {
     const server = serverView(w, ServerView);
 
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
@@ -581,7 +632,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ? [step(drive<DriveAct, Act>({ kind: "clear" }))]
         : []),
       ...filterValues.coordinator.map((value) =>
-        step(drive<DriveAct, Act>({ kind: "filter", field: "coordinator", value })),
+        step(
+          drive<DriveAct, Act>({ kind: "filter", field: "coordinator", value }),
+        ),
       ),
       ...filterValues.kind.map((value) =>
         step(drive<DriveAct, Act>({ kind: "filter", field: "kind", value })),
@@ -621,8 +674,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       );
     }
 
-    void snap;
-
     return out;
   },
   check: (w, snap, view) => {
@@ -635,9 +686,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     );
 
     // At most one piece of work has its detail, and it is the picked one
-    expect(view.details.length <= 1, "only-the-picked-work-has-a-detail").toEqual(
-      true,
-    );
+    expect(
+      view.details.length <= 1,
+      "only-the-picked-work-has-a-detail",
+    ).toEqual(true);
 
     for (const detail of view.details) {
       expect(detail.id, "the-detail-is-the-picked-work").toEqual(view.selected);
@@ -676,10 +728,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     // Where the width makes the list and the detail pages, one shows
     if (view.width < 960) {
-      expect(
-        view.page,
-        "a-narrow-screen-shows-the-list-or-the-detail",
-      ).toEqual(view.selected === "" ? "list" : "detail");
+      expect(view.page, "a-narrow-screen-shows-the-list-or-the-detail").toEqual(
+        view.selected === "" ? "list" : "detail",
+      );
 
       if (view.page === "detail")
         expect(view.rows.length, "the-detail-page-has-no-list").toEqual(
@@ -745,7 +796,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       "the-list-holds-the-servers-work-under-the-filters-in-tree-order",
     ).toEqual(wanted);
 
-    expect(view.count, "the-count-is-the-work-shown-of-the-work-there-is").toEqual({
+    expect(
+      view.count,
+      "the-count-is-the-work-shown-of-the-work-there-is",
+    ).toEqual({
       shown: everyWork(under).length,
       total: server.work.length,
     });
@@ -770,7 +824,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(detail.stages, "work-shows-only-its-own-stages").toEqual(
         found?.stages ?? [],
       );
-      expect(detail.current, "work-shows-its-stage").toEqual(found?.stage ?? null);
+      expect(detail.current, "work-shows-its-stage").toEqual(
+        found?.stage ?? null,
+      );
       expect(detail.title, "work-shows-its-title-in-its-detail").toEqual(
         found?.title ?? "",
       );

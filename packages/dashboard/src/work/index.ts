@@ -22,12 +22,7 @@
  * the piece. It is in the address (`work`), so on a narrow screen Back, the
  * chevron and Escape return to the list.
  */
-import {
-  CoordinatorId,
-  type GoalId,
-  RepoSlug,
-  WorkId,
-} from "@upkeep/api/ids";
+import { CoordinatorId, type GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { type LiveChange, LiveItem } from "@upkeep/api/live/Schema";
@@ -334,7 +329,8 @@ export class WorkSheet extends Sheet {
   private goals: ReadonlyArray<Goal> = [];
   private createError: string | undefined;
   private seenTarget: unknown;
-  private feeding: { readonly work: WorkId; readonly fiber: Following } | undefined;
+  private feeding:
+    { readonly work: WorkId; readonly fiber: Following } | undefined;
 
   private readonly md = new MasterDetail<WorkId>(this, {
     sheet: "work",
@@ -565,7 +561,9 @@ export class WorkSheet extends Sheet {
 
           const following = yield* live.changes({ work }).pipe(
             Stream.runForEach((change) =>
-              Effect.sync(() => (listed ? changed(change) : early.push(change))),
+              Effect.sync(() =>
+                listed ? changed(change) : early.push(change),
+              ),
             ),
             Effect.forkScoped({ startImmediately: true }),
           );
@@ -726,6 +724,7 @@ export class WorkSheet extends Sheet {
 
   private create(form: Creating) {
     const remote = this.remote.value;
+
     const coordinator =
       this.filters.coordinator ?? this.selected.value?.coordinator;
 
@@ -865,7 +864,8 @@ export class WorkSheet extends Sheet {
                     ${repeat(
                       goal.work,
                       (work) => work.id,
-                      (work) => this.row(work, now, String(work.id) === tabbable),
+                      (work) =>
+                        this.row(work, now, String(work.id) === tabbable),
                     )}
                   </ul>
                 </div>`,
@@ -936,7 +936,9 @@ export class WorkSheet extends Sheet {
           })),
         ])}
         @change=${(event: Event) =>
-          this.filter({ kind: kinds.find((found) => found === valueOf(event)) })}
+          this.filter({
+            kind: kinds.find((found) => found === valueOf(event)),
+          })}
       ></gw-select>
       <gw-select
         size="small"
@@ -1078,26 +1080,29 @@ export class WorkSheet extends Sheet {
                 (item) =>
                   html`<li data-worker=${keyOf(item)} data-why=${item.why}>
                     ${LiveItem.match(item, {
-                      Session: (found) => html`<gw-chip size="xs" tone="accent"
-                          >${found.role}</gw-chip
-                        >
-                        <span class="quiet"
-                          >${since(DateTime.toEpochMillis(item.since), now)}</span
-                        >
-                        <strong
-                          >${found.title === "" ? found.role : found.title}</strong
-                        >
-                        <span class="quiet">${found.state}</span>`,
-                      Run: (found) => html`<gw-chip size="xs" tone="info">Run</gw-chip>
-                        <span class="quiet"
-                          >${since(DateTime.toEpochMillis(item.since), now)}</span
-                        >
-                        <strong>${found.automation}</strong>`,
-                      Check: (found) => html`<gw-chip size="xs">Check</gw-chip>
-                        <span class="quiet"
-                          >${since(DateTime.toEpochMillis(item.since), now)}</span
-                        >
-                        <strong>${found.name}</strong>`,
+                      Session: (found) =>
+                        html`<gw-chip size="xs" tone="accent"
+                            >${found.role}</gw-chip
+                          >
+                          <span class="quiet"
+                            >${since(DateTime.toEpochMillis(item.since), now)}</span
+                          >
+                          <strong
+                            >${found.title === "" ? found.role : found.title}</strong
+                          >
+                          <span class="quiet">${found.state}</span>`,
+                      Run: (found) =>
+                        html`<gw-chip size="xs" tone="info">Run</gw-chip>
+                          <span class="quiet"
+                            >${since(DateTime.toEpochMillis(item.since), now)}</span
+                          >
+                          <strong>${found.automation}</strong>`,
+                      Check: (found) =>
+                        html`<gw-chip size="xs">Check</gw-chip>
+                          <span class="quiet"
+                            >${since(DateTime.toEpochMillis(item.since), now)}</span
+                          >
+                          <strong>${found.name}</strong>`,
                     })}
                     ${
                       LiveItem.guards.Session(item)
@@ -1136,7 +1141,11 @@ export class WorkSheet extends Sheet {
     const held = this.claims.filter((claim) => claim.work === work.id);
     const dirty = draft.title !== work.title || draft.body !== work.body;
 
-    return html`<div class="details" data-detail=${work.id} data-row=${`detail:${work.id}`}>
+    return html`<div
+      class="details"
+      data-detail=${work.id}
+      data-row=${`detail:${work.id}`}
+    >
       <div class="page-title">
         ${this.md.backButton("Back to the work")}
         <h2>${work.title}</h2>
@@ -1255,7 +1264,9 @@ export class WorkSheet extends Sheet {
             .value=${form.kind}
             .options=${options(linkKinds.map((found) => ({ value: found.id, label: found.label })))}
             @change=${(event: Event) => {
-              const kind = linkKinds.find((found) => found.id === valueOf(event));
+              const kind = linkKinds.find(
+                (found) => found.id === valueOf(event),
+              );
 
               if (kind !== undefined)
                 this.linking = new Map(this.linking).set(work.id, {
@@ -1332,7 +1343,10 @@ export class WorkSheet extends Sheet {
               data-save
               ?disabled=${busy || !dirty || draft.title.trim() === ""}
               @click=${() =>
-                this.save(work, { title: draft.title.trim(), body: draft.body })}
+                this.save(work, {
+                  title: draft.title.trim(),
+                  body: draft.body,
+                })}
               >Save</gw-button
             >
           </div>
@@ -1403,7 +1417,9 @@ export class WorkSheet extends Sheet {
       ${
         this.problem === undefined
           ? nothing
-          : html`<gw-alert tone="warning" data-problem>${this.problem}</gw-alert>`
+          : html`<gw-alert tone="warning" data-problem
+              >${this.problem}</gw-alert
+            >`
       }
       ${this.newWork()}
       <div class="scroll">

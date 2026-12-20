@@ -27,5 +27,7 @@ export const stepped = (
 
   if (at === -1) return key === "ArrowDown" ? stops[0] : stops.at(-1);
 
-  return stops[Math.min(stops.length - 1, Math.max(0, at + (key === "ArrowDown" ? 1 : -1)))];
+  return stops[
+    Math.min(stops.length - 1, Math.max(0, at + (key === "ArrowDown" ? 1 : -1)))
+  ];
 };

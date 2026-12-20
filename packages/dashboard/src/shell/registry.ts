@@ -82,6 +82,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-activity",
     launcher: true,
+    wide: true,
     load: () => import("../activity/index.ts"),
   },
   {

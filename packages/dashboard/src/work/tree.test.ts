@@ -147,7 +147,9 @@ propTest(
     const tree = buildTree(projects, goals, list);
     const id = `w${n}`;
 
-    const found = everyWork(shown(tree, { ...noFilter, query: ` ${id.toUpperCase()}  work ` }));
+    const found = everyWork(
+      shown(tree, { ...noFilter, query: ` ${id.toUpperCase()}  work ` }),
+    );
 
     expect(found.map((each) => each.id)).toEqual(
       everyWork(tree)

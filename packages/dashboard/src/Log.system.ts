@@ -27,6 +27,8 @@ import { serverView } from "./system-harness.ts";
 
 const coordinators = ["general", "upkeep", "kestrel"];
 
+const queries = ["note", "failed", "zzz", ""];
+
 type Act = { kind: "append"; coordinator: string; notable: boolean; n: number };
 
 const View = Schema.Struct({
@@ -191,11 +193,27 @@ export default rightTest<never, Act>({
         },
       }),
       choice<Action<never, Act>>({
-        page: { kind: "scroll", selector: "upkeep-log .list", to: "end" },
+        page: { kind: "scroll", selector: "upkeep-log .scroll", to: "end" },
       }),
       choice<Action<never, Act>>({
-        page: { kind: "scroll", selector: "upkeep-log .list", to: "top" },
+        page: { kind: "scroll", selector: "upkeep-log .scroll", to: "top" },
       }),
+      ...queries.map((value) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "fill",
+            selector: 'upkeep-log [data-filter="query"] input',
+            value,
+          },
+        }),
+      ),
+      ...(host["selected"] !== "" && snap.width < 960
+        ? [
+            choice<Action<never, Act>>({
+              page: { kind: "press", selector: "upkeep-log [data-back]" },
+            }),
+          ]
+        : []),
       ...(host["next"] === "true"
         ? [
             choice<Action<never, Act>>({
@@ -215,13 +233,14 @@ export default rightTest<never, Act>({
               }),
             ],
       ),
+      // Picking a row reads its raw log, when it has one
       ...rows.flatMap((row) =>
-        row.text.includes("Raw log") && row.row !== "raw"
+        row.data["index"] !== undefined
           ? [
               choice<Action<never, Act>>({
                 page: {
                   kind: "press",
-                  selector: `upkeep-log [data-row="${row.row}"] [data-action="raw"]`,
+                  selector: `upkeep-log [data-row="${row.row}"] [data-open]`,
                 },
               }),
             ]
@@ -285,8 +304,23 @@ export default rightTest<never, Act>({
       (row) => row.data["index"] !== undefined,
     );
 
+    // The search narrows the rows already read, so their places differ from the server's
+    const filtering =
+      (host["query"] ?? "") !== "" ||
+      (host["level"] ?? "") !== "" ||
+      (host["kind"] ?? "") !== "";
+
     for (const row of shown) {
       const at = Number(row.data["index"]);
+
+      if (filtering) {
+        expect(
+          expected.some((each) => each.id === row.row),
+          "a-filtered-row-is-one-the-server-has",
+        ).toEqual(true);
+
+        continue;
+      }
 
       expect(row.row, "a-row-is-where-the-server-has-it").toEqual(
         expected[at]?.id ?? "none",
@@ -302,12 +336,39 @@ export default rightTest<never, Act>({
       "no-row-is-drawn-twice",
     ).toEqual(shown.length);
 
+    // Where the width makes the list and the detail pages, one shows
+    expect(
+      host["page"],
+      "the-page-is-the-list-the-detail-or-both-by-width",
+    ).toEqual(
+      snap.width < 960
+        ? host["selected"] === ""
+          ? "list"
+          : "detail"
+        : "split",
+    );
+
+    // A picked row that is read has its detail, saying what the server logged
+    const picked = expected.find((each) => each.id === host["selected"]);
+
+    const detail = rowsOf(snap, "upkeep-log").find((row) =>
+      row.row.startsWith("detail:"),
+    );
+
+    if (picked !== undefined && detail !== undefined)
+      expect(
+        detail.text.includes(picked.text),
+        "the-detail-says-what-the-server-logged",
+      ).toEqual(true);
+
     const count = Number(host["count"] ?? "0");
 
     expect(
       count <= expected.length,
       "never-more-rows-than-the-server-has",
     ).toEqual(true);
+
+    if (filtering) return;
 
     if (count < expected.length)
       expect(

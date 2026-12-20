@@ -239,6 +239,8 @@ const observe = Effect.gen(function* () {
 
 const ids = [1, 2, 3];
 
+const queries = ["lint", "builder", "zzz", ""];
+
 export default rightTest<never, Act>({
   id: "now",
   sheet: "activity",
@@ -250,7 +252,7 @@ export default rightTest<never, Act>({
   choices: (_w, snap) => {
     const live = rowsOf(snap, "upkeep-live");
     const rows = live.filter((row) => row.data["kind"] !== undefined);
-    const detail = live.find((row) => row.row.startsWith("detail:"));
+    const host = snap.hosts["upkeep-live"] ?? {};
 
     return [
       choice<Action<never, Act>>({ page: { kind: "resize", to: "wide" } }),
@@ -259,7 +261,7 @@ export default rightTest<never, Act>({
       choice<Action<never, Act>>({
         page: {
           kind: "press",
-          selector: "upkeep-live header [data-scope] input:not(:checked)",
+          selector: "upkeep-live [data-scope] input:not(:checked)",
         },
       }),
       ...coordinators.flatMap((name) =>
@@ -279,16 +281,30 @@ export default rightTest<never, Act>({
           },
         }),
       ),
-      ...(detail === undefined
-        ? []
-        : [
+      ...["Session", "Run", "Check"].map((kind) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "press",
+            selector: `upkeep-live [data-filter-kind="${kind}"]`,
+          },
+        }),
+      ),
+      ...queries.map((value) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "fill",
+            selector: 'upkeep-live [data-filter="query"] input',
+            value,
+          },
+        }),
+      ),
+      ...(host["selected"] !== "" && snap.width < 960
+        ? [
             choice<Action<never, Act>>({
-              page: {
-                kind: "press",
-                selector: `upkeep-live [data-row="${detail.row}"] gw-button`,
-              },
+              page: { kind: "press", selector: "upkeep-live [data-back]" },
             }),
-          ]),
+          ]
+        : []),
       choice<Action<never, Act>>({ server: { kind: "queue" } }),
       choice<Action<never, Act>>({ server: { kind: "cancel" } }),
       choice<Action<never, Act>>({ server: { kind: "read" } }),
@@ -314,6 +330,12 @@ export default rightTest<never, Act>({
     if (ready) {
       const everyone = host["everyone"] === "true";
 
+      const kinds = (host["kinds"] ?? "")
+        .split(",")
+        .filter((kind) => kind !== "");
+
+      const filtering = (host["query"] ?? "") !== "" || kinds.length > 0;
+
       const expected = view.live
         .flatMap((item) =>
           everyone || item.coordinator === snap.coordinator
@@ -337,8 +359,34 @@ export default rightTest<never, Act>({
         )
         .toSorted();
 
-      expect(shown, "every-live-item-shows-with-its-why-and-until").toEqual(
-        expected,
+      // With no search or kind chosen every live item shows; with one, only some of them
+      if (filtering)
+        expect(
+          shown.every((each) => expected.includes(each)),
+          "a-filtered-list-shows-only-live-items",
+        ).toEqual(true);
+      else
+        expect(shown, "every-live-item-shows-with-its-why-and-until").toEqual(
+          expected,
+        );
+
+      for (const row of rowsOf(snap, "upkeep-live"))
+        if (kinds.length > 0 && row.data["kind"] !== undefined)
+          expect(
+            kinds.includes(row.data["kind"]),
+            "a-chosen-kind-hides-the-others",
+          ).toEqual(true);
+
+      // Where the width makes the list and the detail pages, one shows
+      expect(
+        host["page"],
+        "the-page-is-the-list-the-detail-or-both-by-width",
+      ).toEqual(
+        snap.width < 960
+          ? host["selected"] === ""
+            ? "list"
+            : "detail"
+          : "split",
       );
 
       // The sessions column (left) follows `live.changes` too, once a mount, with

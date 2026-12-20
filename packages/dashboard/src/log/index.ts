@@ -1,27 +1,35 @@
 /**
  * The Log, `<upkeep-log>`: the one log, filtered to the selected coordinator
- * (or every one), recent first. It opens on `log.read` with notable rows only,
- * a switch shows every row, and older rows page in with `before`. New rows
- * arrive through `log.tail` with the same filter and merge at the top by id,
- * so a row the page already has is not drawn twice. The list is virtualised
- * with `@tanstack/lit-virtual`: only the rows in view are in the page. A run's
- * row opens its raw log through `log.raw`, which says when it's gone (raw logs
- * are kept 7 days, for failed or needs-you runs only). Coordinator talk shows
- * who it was from and to. Opened at an automation, a run or an entry (from
- * Automations or a jump), it follows that one: a run goes to the server as the
- * filter, an automation narrows the run rows the server sent, and an entry is
- * scrolled to and marked, paging until it's found.
+ * (or every one), recent first, as a tab of the full-width Activity sheet: the
+ * rows on the left with their filter bar, and the picked row's detail on the
+ * right (a page of its own on a narrow screen), with its raw log when it has
+ * one. It opens on `log.read` with notable rows only, a switch shows every
+ * row, and older rows page in with `before`. New rows arrive through
+ * `log.tail` with the same filter and merge at the top by id, so a row the
+ * page already has is not drawn twice. The search, the level and the kind
+ * narrow the rows already read, without reading again. The list is virtualised
+ * with `@tanstack/lit-virtual`: only the rows in view are in the page, and the
+ * arrow keys scroll to the row they reach. A run's failed or held row opens
+ * its raw log through `log.raw` when picked, which says when it's gone (raw
+ * logs are kept 7 days, for failed or needs-you runs only). Coordinator talk
+ * shows who it was from and to. Opened at an automation, a run or an entry
+ * (from Automations or a jump), it follows that one: a run goes to the server
+ * as the filter, an automation narrows the run rows the server sent, and an
+ * entry is scrolled to and picked, paging until it's found.
  */
 import { ContextConsumer } from "@lit/context";
 import { VirtualizerController } from "@tanstack/lit-virtual";
-import type { AutomationId, LogEntryId, RunId } from "@upkeep/api/ids";
+import { LogEntryId, type AutomationId, type RunId } from "@upkeep/api/ids";
 import type { Entry, RawLog, Read } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Option, Schema, Stream } from "effect";
 import { html, css, LitElement, nothing, type PropertyValues } from "lit";
@@ -32,17 +40,18 @@ import {
   follow,
   type Following,
   memoised,
-  panel,
   since,
   stop,
 } from "../live/support.ts";
+import { valueOf } from "../search/sheet.ts";
 import {
   openContext,
   remoteContext,
   selectedContext,
 } from "../shell/contexts.ts";
+import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
-import { valueOf } from "../search/sheet.ts";
+import { matchesQuery } from "../shell/search.ts";
 import { readOf } from "./filter.ts";
 import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
@@ -50,13 +59,17 @@ type Load = "loading" | "ready" | "unreachable";
 
 type Raw =
   | { readonly kind: "loading"; readonly run: RunId }
-  | { readonly kind: "shown"; readonly raw: RawLog }
+  | { readonly kind: "shown"; readonly run: RunId; readonly raw: RawLog }
   | { readonly kind: "gone"; readonly run: RunId }
   | { readonly kind: "failed"; readonly run: RunId };
 
 /** How many pages are read to find enough rows for a narrowed view, or an entry. */
 const fillPages = 6;
 const fillRows = 30;
+
+const everything = "all";
+
+const levels: ReadonlyArray<Entry["level"]> = ["info", "warn", "error"];
 
 const tones: Record<Entry["level"], string> = {
   info: "neutral",
@@ -68,6 +81,8 @@ const Closing = Schema.Struct({ result: Schema.String });
 
 const decodeClosing = Schema.decodeUnknownOption(Closing);
 
+const decodeEntry = Schema.decodeUnknownOption(LogEntryId);
+
 /** Whether the row is a run's end that failed or is held for him, the runs whose raw log is kept. */
 const ended = (entry: Entry) => {
   const closing = decodeClosing(entry.data);
@@ -77,6 +92,19 @@ const ended = (entry: Entry) => {
     (closing.value.result === "failed" || closing.value.result === "held")
   );
 };
+
+/** The run whose raw log a row has: only a failed or held run's end, or an error. */
+const rawRunOf = (entry: Entry | undefined) =>
+  entry?.run !== undefined && (entry.level === "error" || ended(entry))
+    ? entry.run
+    : undefined;
+
+interface Narrow {
+  readonly automation: AutomationId | undefined;
+  readonly query: string;
+  readonly level: Entry["level"] | undefined;
+  readonly kind: string | undefined;
+}
 
 export class LogPanel extends LitElement {
   static override readonly properties = {
@@ -88,12 +116,15 @@ export class LogPanel extends LitElement {
     cleared: { state: true },
     paging: { state: true },
     raw: { state: true },
+    query: { state: true },
+    level: { state: true },
+    kind: { state: true },
   };
 
   static override readonly styles = [
-    panel,
+    masterDetailStyles,
     css`
-      .list {
+      .scroll {
         position: relative;
       }
 
@@ -108,8 +139,82 @@ export class LogPanel extends LitElement {
         left: 0;
         box-sizing: border-box;
         width: 100%;
-        /* The gap under a card is inside the row, so the list measures it */
-        padding-block-end: var(--gw-space-2, 0.5rem);
+      }
+
+      .item {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+          "title coordinator"
+          "meta meta";
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      @container (width >= 34rem) {
+        .item {
+          grid-template-columns: minmax(10rem, 1fr) minmax(4rem, 7rem);
+          grid-template-areas: "title coordinator";
+        }
+      }
+
+      .item .open {
+        grid-area: title;
+      }
+
+      .item .coordinator {
+        grid-area: coordinator;
+      }
+
+      .item .meta {
+        grid-area: meta;
+        padding-block-end: var(--gw-space-1);
+      }
+
+      @container (width >= 34rem) {
+        .item .meta {
+          display: none;
+        }
+      }
+
+      .entry[data-focused="true"] .item {
+        box-shadow: inset 0 0 0 var(--gw-focus-width) var(--gw-color-focus);
+      }
+
+      .older {
+        margin: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .banner {
+        margin: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .scope {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding: var(--gw-space-1) var(--gw-space-3);
+      }
+
+      .body {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .facts {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--gw-space-1) var(--gw-space-3);
+        margin: 0;
+      }
+
+      .facts dt {
+        color: var(--gw-color-text-secondary);
+      }
+
+      .facts dd {
+        margin: 0;
+        overflow-wrap: anywhere;
       }
     `,
   ];
@@ -122,6 +227,9 @@ export class LogPanel extends LitElement {
   declare private cleared: boolean;
   declare private paging: boolean;
   declare private raw: Raw | undefined;
+  declare private query: string;
+  declare private level: Entry["level"] | undefined;
+  declare private kind: string | undefined;
 
   private following: Following | undefined;
   private generation = 0;
@@ -131,14 +239,29 @@ export class LogPanel extends LitElement {
   private reading: Fiber.Fiber<void> | undefined;
   private followed: { remote: Remote; filter: string } | undefined;
   private seenTarget: unknown;
+  /** A run or automation jump picks its newest row once the rows are in. */
+  private pickFirst = false;
   private readonly scroller = createRef<HTMLDivElement>();
+
+  private readonly md = new MasterDetail<LogEntryId>(this, {
+    sheet: undefined,
+    param: "entry",
+    widthKey: "upkeep.log.list.width",
+    transition: false,
+    decode: (raw) => Option.getOrUndefined(decodeEntry(raw)),
+    reveal: (id) => {
+      const at = this.shown.findIndex((found) => found.id === id);
+
+      if (at !== -1) this.virtual.getVirtualizer().scrollToIndex(at);
+    },
+  });
 
   private readonly virtual = new VirtualizerController<HTMLDivElement, Element>(
     this,
     {
       getScrollElement: () => this.scroller.value ?? null,
       count: 0,
-      estimateSize: () => 76,
+      estimateSize: () => 56,
       overscan: 6,
       getItemKey: (index) => this.shown[index]?.id ?? index,
     },
@@ -163,13 +286,25 @@ export class LogPanel extends LitElement {
   });
 
   private readonly visible = memoised(
-    (
-      entries: ReadonlyArray<Entry>,
-      automation: AutomationId | undefined,
-    ): ReadonlyArray<Entry> =>
-      automation === undefined
+    (entries: ReadonlyArray<Entry>, narrow: Narrow): ReadonlyArray<Entry> =>
+      narrow.automation === undefined &&
+      narrow.query.trim() === "" &&
+      narrow.level === undefined &&
+      narrow.kind === undefined
         ? entries
-        : entries.filter((entry) => entry.automation === automation),
+        : entries.filter(
+            (entry) =>
+              (narrow.automation === undefined ||
+                entry.automation === narrow.automation) &&
+              (narrow.level === undefined || entry.level === narrow.level) &&
+              (narrow.kind === undefined || entry.kind === narrow.kind) &&
+              matchesQuery(
+                [entry.text, entry.kind, entry.coordinator, entry.run]
+                  .filter((part) => part !== undefined)
+                  .join(" "),
+                narrow.query,
+              ),
+          ),
   );
 
   private shown: ReadonlyArray<Entry> = [];
@@ -185,6 +320,9 @@ export class LogPanel extends LitElement {
     this.cleared = false;
     this.paging = false;
     this.raw = undefined;
+    this.query = "";
+    this.level = undefined;
+    this.kind = undefined;
   }
 
   override disconnectedCallback() {
@@ -205,6 +343,15 @@ export class LogPanel extends LitElement {
     return target?.area === "log" && !this.cleared ? target.params : undefined;
   }
 
+  private narrowed(): Narrow {
+    return {
+      automation: this.jump()?.automation,
+      query: this.query,
+      level: this.level,
+      kind: this.kind,
+    };
+  }
+
   private read(before?: LogEntryId): Read {
     return readOf({
       coordinator: this.selected.value?.coordinator,
@@ -219,12 +366,22 @@ export class LogPanel extends LitElement {
     const remote = this.remote.value;
     const target = this.open.value?.target;
 
-    // A new jump here starts from its own filter again, and scrolls to its
-    // entry again even when it's the one the last jump went to
+    // A new jump here starts from its own filter again, and scrolls to and
+    // picks its entry again even when it's the one the last jump went to
     if (target !== this.seenTarget) {
       this.seenTarget = target;
       this.cleared = false;
       this.focused = undefined;
+
+      if (target?.area === "log") {
+        if (target.params.entry !== undefined)
+          this.md.pick(target.params.entry);
+        else
+          this.pickFirst =
+            target.params.run !== undefined ||
+            target.params.automation !== undefined;
+      }
+
       this.requestUpdate();
     }
 
@@ -276,8 +433,15 @@ export class LogPanel extends LitElement {
     if (jump?.entry !== undefined)
       return this.entries.some((entry) => entry.id === jump.entry);
 
-    if (jump?.automation !== undefined)
-      return this.visible(this.entries, jump.automation).length >= fillRows;
+    const narrow = this.narrowed();
+
+    if (
+      narrow.automation !== undefined ||
+      narrow.query.trim() !== "" ||
+      narrow.level !== undefined ||
+      narrow.kind !== undefined
+    )
+      return this.visible(this.entries, narrow).length >= fillRows;
 
     return true;
   }
@@ -317,6 +481,10 @@ export class LogPanel extends LitElement {
 
     const enough = () => this.enough();
 
+    const paged = () => {
+      this.pagesRead += 1;
+    };
+
     return Effect.gen(function* () {
       const log = yield* Log.Service;
       // Rows that land before the page does are merged over it
@@ -346,6 +514,8 @@ export class LogPanel extends LitElement {
         next !== undefined && pages < fillPages && !enough();
         pages++
       ) {
+        paged();
+
         const more = yield* log.read(read(next));
 
         loaded(more.entries, more.next);
@@ -412,7 +582,7 @@ export class LogPanel extends LitElement {
     this.working = remote.runFork(
       Effect.flatMap(Log.Service, (log) => log.raw({ run })).pipe(
         Effect.match({
-          onSuccess: (raw) => show({ kind: "shown", raw }),
+          onSuccess: (raw) => show({ kind: "shown", run, raw }),
           onFailure: () => show({ kind: "gone", run }),
         }),
         Effect.catchCause(() =>
@@ -422,9 +592,33 @@ export class LogPanel extends LitElement {
     );
   }
 
+  /** The picked row's raw log is read when it has one, and let go when another is picked. */
+  private follows(entry: Entry | undefined) {
+    const run = rawRunOf(entry);
+
+    if (run === undefined) {
+      if (this.raw !== undefined) {
+        stop(this.working);
+        this.working = undefined;
+        this.raw = undefined;
+      }
+
+      return;
+    }
+
+    if (this.raw?.run !== run && this.remote.value !== undefined)
+      this.openRaw(run);
+  }
+
   protected override willUpdate(changed: PropertyValues) {
-    if (changed.has("entries") || changed.has("cleared")) {
-      this.shown = this.visible(this.entries, this.jump()?.automation);
+    if (
+      changed.has("entries") ||
+      changed.has("cleared") ||
+      changed.has("query") ||
+      changed.has("level") ||
+      changed.has("kind")
+    ) {
+      this.shown = this.visible(this.entries, this.narrowed());
 
       if (this.shown.length !== this.counted) {
         this.counted = this.shown.length;
@@ -443,6 +637,9 @@ export class LogPanel extends LitElement {
     this.dataset["count"] = String(this.shown.length);
     this.dataset["next"] = String(this.next !== undefined);
     this.dataset["pages"] = String(this.pagesRead);
+    this.dataset["query"] = this.query;
+    this.dataset["level"] = this.level ?? "";
+    this.dataset["kind"] = this.kind ?? "";
 
     const items = this.virtual.getVirtualizer().getVirtualItems();
     const last = items.at(-1);
@@ -467,6 +664,16 @@ export class LogPanel extends LitElement {
         this.virtual.getVirtualizer().scrollToIndex(at);
       }
     }
+
+    // A run or automation jump picks the newest row it shows
+    const first = this.shown[0];
+
+    if (this.pickFirst && first !== undefined && this.load === "ready") {
+      this.pickFirst = false;
+      this.md.pick(first.id);
+    }
+
+    this.follows(this.entries.find((found) => found.id === this.md.selected));
   }
 
   private focused: LogEntryId | undefined;
@@ -476,11 +683,15 @@ export class LogPanel extends LitElement {
       this.virtual.getVirtualizer().measureElement(element);
   };
 
-  private entryRow(entry: Entry, start: number, index: number, now: number) {
-    const talk = entry.kind === "talk" ? talkOf(entry.text) : undefined;
+  private entryRow(
+    entry: Entry,
+    start: number,
+    index: number,
+    now: number,
+    tabbable: boolean,
+  ) {
     const focus = this.jump()?.entry === entry.id;
-
-    const run = entry.run;
+    const picked = this.md.selected === entry.id;
 
     return html`<div
       class="entry"
@@ -496,36 +707,29 @@ export class LogPanel extends LitElement {
       style="transform: translateY(${start}px)"
       ${ref(this.measure)}
     >
-      <div class="item" ?data-open=${focus}>
-        <div class="line">
+      <div
+        class="item"
+        aria-current=${picked ? "true" : nothing}
+        @click=${() => this.md.pick(entry.id)}
+      >
+        <button
+          type="button"
+          class="open"
+          data-open=${entry.id}
+          tabindex=${tabbable ? 0 : -1}
+        >
           <gw-chip size="xs" tone=${tones[entry.level]}>${entry.kind}</gw-chip>
-          <span class="quiet grow">
-            ${since(DateTime.toEpochMillis(entry.at), now)} ago
-            ${entry.coordinator === undefined ? "" : `· ${entry.coordinator}`}
-          </span>
-        </div>
-        ${
-          talk === undefined
-            ? nothing
-            : html`<div class="quiet" data-talk>
-                ${entry.coordinator ?? "?"} to ${talk.to}, ${talk.kind}
-              </div>`
-        }
-        <div data-text>${entry.text}</div>
-        ${
-          run !== undefined && (entry.level === "error" || ended(entry))
-            ? html`<div class="line">
-                <gw-button
-                  appearance="outlined"
-                  variant="neutral"
-                  size="small"
-                  data-action="raw"
-                  @click=${() => this.openRaw(run)}
-                  >Raw log</gw-button
-                >
-              </div>`
-            : nothing
-        }
+          <span class="quiet"
+            >${since(DateTime.toEpochMillis(entry.at), now)}</span
+          >
+          <span class="title" data-text>${entry.text}</span>
+        </button>
+        <span class="quiet coordinator">${entry.coordinator ?? ""}</span>
+        <span class="quiet meta"
+          >${[entry.coordinator, entry.run, entry.automation]
+            .filter((part) => part !== undefined)
+            .join(" · ")}</span
+        >
       </div>
     </div>`;
   }
@@ -554,30 +758,211 @@ export class LogPanel extends LitElement {
     }
   }
 
-  private rawView() {
+  private rawView(entry: Entry) {
+    const run = rawRunOf(entry);
     const raw = this.raw;
 
-    if (raw === undefined) return nothing;
+    if (run === undefined || raw === undefined || raw.run !== run)
+      return nothing;
 
-    return html`<section class="item" data-row="raw" data-raw=${raw.kind}>
-      <header>
-        <h3>Raw log</h3>
-        <gw-button
-          appearance="outlined"
-          variant="neutral"
-          size="small"
-          @click=${() => (this.raw = undefined)}
-          >Close</gw-button
-        >
-      </header>
+    return html`<section data-row="raw" data-raw=${raw.kind}>
+      <h3>Raw log</h3>
       ${this.rawBody(raw)}
     </section>`;
+  }
+
+  private detailView(entry: Entry) {
+    const talk = entry.kind === "talk" ? talkOf(entry.text) : undefined;
+    const data = entry.data;
+
+    return html`<div
+      class="details"
+      data-detail=${entry.id}
+      data-row=${`detail:${entry.id}`}
+    >
+      <div class="page-title">
+        ${this.md.backButton("Back to the log")}
+        <h2>${entry.kind}</h2>
+        <gw-chip size="small" tone=${tones[entry.level]}
+          >${entry.level}</gw-chip
+        >
+        ${
+          entry.notable
+            ? html`<gw-chip size="small">notable</gw-chip>`
+            : nothing
+        }
+      </div>
+      <p class="body" data-body>${entry.text}</p>
+      <dl class="facts">
+        <dt>When</dt>
+        <dd>
+          ${since(DateTime.toEpochMillis(entry.at), Date.now())} ago ·
+          ${DateTime.toDate(entry.at).toLocaleString()}
+        </dd>
+        ${
+          entry.coordinator === undefined
+            ? nothing
+            : html`<dt>${talk === undefined ? "Coordinator" : "From"}</dt>
+                <dd>${entry.coordinator}</dd>`
+        }
+        ${
+          talk === undefined
+            ? nothing
+            : html`<dt>To</dt>
+                <dd data-talk>${talk.to}, ${talk.kind}</dd>`
+        }
+        ${
+          entry.automation === undefined
+            ? nothing
+            : html`<dt>Automation</dt>
+                <dd>${entry.automation}</dd>`
+        }
+        ${
+          entry.run === undefined
+            ? nothing
+            : html`<dt>Run</dt>
+                <dd>${entry.run}</dd>`
+        }
+        ${
+          entry.work === undefined
+            ? nothing
+            : html`<dt>Work</dt>
+                <dd>${entry.work}</dd>`
+        }
+      </dl>
+      <div class="actions">
+        ${
+          entry.automation === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-automation
+                @click=${() => {
+                  if (entry.automation !== undefined)
+                    this.open.value?.open({
+                      area: "automations",
+                      params: { automation: entry.automation },
+                    });
+                }}
+                >Open the automation</gw-button
+              >`
+        }
+        ${
+          entry.work === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-work
+                @click=${() => {
+                  if (entry.work !== undefined)
+                    this.open.value?.open({
+                      area: "work",
+                      params: { work: entry.work },
+                    });
+                }}
+                >Open the work</gw-button
+              >`
+        }
+      </div>
+      ${
+        data === undefined || JSON.stringify(data) === "{}"
+          ? nothing
+          : html`<section data-data>
+              <h3>Data</h3>
+              <pre class="mono">${JSON.stringify(data, null, 2)}</pre>
+            </section>`
+      }
+      ${this.rawView(entry)}
+    </div>`;
+  }
+
+  private bar(kinds: ReadonlyArray<string>) {
+    return html`<gw-control-bar class="bar" label="Log filters">
+      <gw-input
+        slot="start"
+        type="search"
+        size="small"
+        label="Search"
+        label-hidden
+        placeholder="Search"
+        data-filter="query"
+        .value=${this.query}
+        @input=${(event: Event) => {
+          this.query = valueOf(event);
+          this.pageFailed = false;
+        }}
+      ></gw-input>
+      <gw-segmented
+        size="small"
+        label="Rows"
+        data-action="notable"
+        .value=${this.notableOnly ? "notable" : "every"}
+        .options=${[
+          { value: "notable", label: "Notable" },
+          { value: "every", label: "Every row" },
+        ]}
+        @change=${(event: Event) => {
+          this.notableOnly = valueOf(event) !== "every";
+          this.reopen();
+        }}
+      ></gw-segmented>
+      <gw-segmented
+        size="small"
+        label="Coordinators"
+        data-action="everyone"
+        .value=${this.everyone ? "all" : "this"}
+        .options=${[
+          { value: "this", label: "This one" },
+          { value: "all", label: "All" },
+        ]}
+        @change=${(event: Event) => {
+          this.everyone = valueOf(event) === "all";
+          this.reopen();
+        }}
+      ></gw-segmented>
+      <gw-select
+        size="small"
+        label="Level"
+        data-filter="level"
+        .value=${this.level ?? everything}
+        .options=${[
+          { value: everything, label: "Any level" },
+          ...levels.map((level) => ({ value: level, label: level })),
+        ]}
+        @change=${(event: Event) => {
+          this.level = levels.find((level) => level === valueOf(event));
+        }}
+      ></gw-select>
+      <gw-select
+        size="small"
+        label="Kind"
+        data-filter="kind"
+        .value=${this.kind ?? everything}
+        .options=${[
+          { value: everything, label: "Any kind" },
+          ...kinds.map((kind) => ({ value: kind, label: kind })),
+        ]}
+        @change=${(event: Event) => {
+          this.kind = kinds.find((kind) => kind === valueOf(event));
+        }}
+      ></gw-select>
+    </gw-control-bar>`;
   }
 
   override render() {
     const now = Date.now();
     const virtualizer = this.virtual.getVirtualizer();
     const jump = this.jump();
+
+    const drawn = virtualizer.getVirtualItems().flatMap((item) => {
+      const entry = this.shown[item.index];
+
+      return entry === undefined ? [] : [{ entry, item }];
+    });
 
     const filters = [
       jump?.automation === undefined
@@ -587,44 +972,28 @@ export class LogPanel extends LitElement {
       jump?.entry === undefined ? undefined : `entry ${jump.entry}`,
     ].filter((each) => each !== undefined);
 
-    return html`
-      <header>
-        <h2>Log</h2>
-        <span class="line">
-          <gw-segmented
-            size="small"
-            label="Rows"
-            data-action="notable"
-            .value=${this.notableOnly ? "notable" : "every"}
-            .options=${[
-              { value: "notable", label: "Notable" },
-              { value: "every", label: "Every row" },
-            ]}
-            @change=${(event: Event) => {
-              this.notableOnly = valueOf(event) !== "every";
-              this.reopen();
-            }}
-          ></gw-segmented>
-          <gw-segmented
-            size="small"
-            label="Coordinators"
-            data-action="everyone"
-            .value=${this.everyone ? "all" : "this"}
-            .options=${[
-              { value: "this", label: "This one" },
-              { value: "all", label: "All" },
-            ]}
-            @change=${(event: Event) => {
-              this.everyone = valueOf(event) === "all";
-              this.reopen();
-            }}
-          ></gw-segmented>
-        </span>
-      </header>
+    this.md.stops = this.shown.map((entry) => entry.id);
+
+    const cursor = this.md.tabbable();
+
+    const tabbable = drawn.some(({ entry }) => entry.id === cursor)
+      ? cursor
+      : drawn[0]?.entry.id;
+
+    const key = this.md.selected;
+
+    const entry =
+      key === undefined
+        ? undefined
+        : this.entries.find((found) => found.id === key);
+
+    const list = html`${this.bar(
+        [...new Set(this.entries.map((found) => found.kind))].toSorted(),
+      )}
       ${
         filters.length === 0
           ? nothing
-          : html`<div class="line quiet" data-filter>
+          : html`<div class="scope quiet" data-filter>
               Showing ${filters.join(", ")}
               <gw-button
                 appearance="outlined"
@@ -640,13 +1009,13 @@ export class LogPanel extends LitElement {
       }
       ${
         this.load === "unreachable"
-          ? html`<gw-alert tone="warning" urgent
+          ? html`<gw-alert class="banner" tone="warning" urgent
               >The server didn't answer. Trying again.</gw-alert
             >`
           : nothing
       }
       <div
-        class="scroll list"
+        class="scroll"
         ${ref(this.scroller)}
         @scroll=${() => {
           this.pageFailed = false;
@@ -660,28 +1029,43 @@ export class LogPanel extends LitElement {
                   data-empty
                   aria-busy="true"
                 ></gw-skeleton-lines>`
-              : html`<gw-empty-state data-empty heading="Nothing logged yet"
-                  >Rows land here as work happens.</gw-empty-state
+              : html`<gw-empty-state
+                  class="empty"
+                  data-empty
+                  heading=${
+                    this.entries.length === 0
+                      ? "Nothing logged yet"
+                      : "Nothing matches"
+                  }
+                  >${
+                    this.entries.length === 0
+                      ? "Rows land here as work happens."
+                      : "Change the search or the filters, or read older rows."
+                  }</gw-empty-state
                 >`
             : html`<div
                 class="space"
                 style="height: ${virtualizer.getTotalSize()}px"
               >
                 ${repeat(
-                  virtualizer.getVirtualItems().flatMap((item) => {
-                    const entry = this.shown[item.index];
-
-                    return entry === undefined ? [] : [{ entry, item }];
-                  }),
+                  drawn,
                   ({ entry }) => entry.id,
                   ({ entry, item }) =>
-                    this.entryRow(entry, item.start, item.index, now),
+                    this.entryRow(
+                      entry,
+                      item.start,
+                      item.index,
+                      now,
+                      entry.id === tabbable,
+                    ),
                 )}
               </div>`
         }
         ${
-          this.next !== undefined && this.shown.length > 0
+          this.next !== undefined &&
+          (this.shown.length > 0 || this.entries.length > 0)
             ? html`<gw-button
+                class="older"
                 appearance="outlined"
                 variant="neutral"
                 size="small"
@@ -695,9 +1079,38 @@ export class LogPanel extends LitElement {
               >`
             : nothing
         }
-      </div>
-      ${this.rawView()}
-    `;
+      </div>`;
+
+    const detail =
+      key === undefined
+        ? html`<gw-empty-state
+            class="empty"
+            heading="Pick a row"
+            data-empty="detail"
+            >The whole entry, and the raw log of a failed run, show
+            here.</gw-empty-state
+          >`
+        : entry === undefined
+          ? this.load === "ready" && !this.paging
+            ? html`<div class="details">
+                <div class="page-title">
+                  ${this.md.backButton("Back to the log")}
+                </div>
+                <gw-empty-state
+                  class="empty"
+                  heading="That row isn't loaded"
+                  data-empty="missing"
+                  >It is older than the rows read, or isn't in this
+                  view.</gw-empty-state
+                >
+              </div>`
+            : html`<gw-skeleton-lines
+                lines="4"
+                aria-busy="true"
+              ></gw-skeleton-lines>`
+          : this.detailView(entry);
+
+    return this.md.render(list, detail);
   }
 }
 

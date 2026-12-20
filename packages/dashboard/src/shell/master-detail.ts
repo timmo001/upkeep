@@ -47,9 +47,9 @@ const fromList = "upkeepListPushed";
 
 const pushedByList = () =>
   Option.isSome(
-    Schema.decodeUnknownOption(Schema.Struct({ [fromList]: Schema.Literal(true) }))(
-      history.state,
-    ),
+    Schema.decodeUnknownOption(
+      Schema.Struct({ [fromList]: Schema.Literal(true) }),
+    )(history.state),
   );
 
 const storage = getStorage();
@@ -62,13 +62,25 @@ const storedWidth = (key: string) =>
   );
 
 export interface MasterDetailOptions<Id extends string> {
-  /** The sheet in the address while the host is open, which keeps the picked row in it. */
-  readonly sheet: string;
+  /**
+   * The sheet in the address while the host is open, which keeps the picked
+   * row in it. A host that is a tab of a sheet has none: its row leaves the
+   * address as soon as the tab does.
+   */
+  readonly sheet: string | undefined;
   /** The address's own name for the picked row. */
   readonly param: string;
   /** The list's width is kept on this device under this key. */
   readonly widthKey: string;
   readonly decode: (raw: string | null) => Id | undefined;
+  /** Brings a row the list doesn't draw (a virtualised one) into view, so the keys and the focus can reach it. */
+  readonly reveal?: (id: string) => void;
+  /**
+   * Whether the page swap on a narrow screen runs in a View Transition, which
+   * it does unless this is `false`. The Log's virtualised list sets it off:
+   * with one the page hung when the window resized mid-transition.
+   */
+  readonly transition?: boolean;
 }
 
 export class MasterDetail<Id extends string> implements ReactiveController {
@@ -126,7 +138,10 @@ export class MasterDetail<Id extends string> implements ReactiveController {
     // The address names the row only while its sheet is open
     const url = new URL(location.href);
 
-    if (url.searchParams.get("sheet") !== this.options.sheet) {
+    if (
+      this.options.sheet === undefined ||
+      url.searchParams.get("sheet") !== this.options.sheet
+    ) {
       url.searchParams.delete(this.options.param);
       history.replaceState(history.state, "", url);
     }
@@ -216,6 +231,12 @@ export class MasterDetail<Id extends string> implements ReactiveController {
 
     this.focusBack = id !== undefined;
 
+    if (this.options.transition === false) {
+      change();
+
+      return;
+    }
+
     void withViewTransition(
       async () => {
         change();
@@ -258,10 +279,29 @@ export class MasterDetail<Id extends string> implements ReactiveController {
   }
 
   focusOpen(id: string) {
-    const found = this.found(`[data-open="${CSS.escape(id)}"]`);
+    const selector = `[data-open="${CSS.escape(id)}"]`;
+    const found = this.found(selector);
 
-    found?.focus();
-    found?.scrollIntoView({ block: "nearest" });
+    if (found === undefined) {
+      const { reveal } = this.options;
+
+      if (reveal !== undefined) {
+        reveal(id);
+        void this.host.updateComplete.then(() =>
+          requestAnimationFrame(() => {
+            const drawn = this.found(selector);
+
+            drawn?.focus();
+            drawn?.scrollIntoView({ block: "nearest" });
+          }),
+        );
+      }
+
+      return;
+    }
+
+    found.focus();
+    found.scrollIntoView({ block: "nearest" });
   }
 
   private static openOf(event: Event) {

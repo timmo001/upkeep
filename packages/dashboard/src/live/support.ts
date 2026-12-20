@@ -1,9 +1,8 @@
 /**
- * The plumbing the right column's areas share, so each one subscribes the
- * same way: following a stream over the shell's remote, one-slot memoising of
- * derived values, a coarse clock for "4m ago" text, and the panel styles of
- * the Groundwork tokens. Nothing here holds state of its own; an area makes
- * its memos and fibres per element.
+ * The plumbing the Activity tabs share, so each one subscribes the same way:
+ * following a stream over the shell's remote, one-slot memoising of derived
+ * values, and a coarse clock for "4m ago" text. Nothing here holds state of
+ * its own; an area makes its memos and fibres per element.
  */
 import { unauthorized } from "@upkeep/api/remote";
 import {
@@ -15,8 +14,7 @@ import {
   Schedule,
   type Scope,
 } from "effect";
-import { css, type ReactiveController, type ReactiveControllerHost } from "lit";
-import { itemStyles } from "../decisions/cards.ts";
+import { type ReactiveController, type ReactiveControllerHost } from "lit";
 import type { Remote } from "../shell/remote.ts";
 
 export type Services = ManagedRuntime.ManagedRuntime.Services<Remote>;
@@ -117,90 +115,3 @@ export class Clock implements ReactiveController {
     this.timer = undefined;
   }
 }
-
-/**
- * The look of a panel on the Groundwork tokens: a block whose list scrolls
- * inside it, never the page. Its height is its host's to give. A row is an
- * `.item`, the same raised, outlined card Decisions and Needs you draw, with
- * a gap between rows.
- */
-export const panel = [
-  itemStyles,
-  css`
-    :host {
-      display: flex;
-      flex-direction: column;
-      box-sizing: border-box;
-      gap: var(--gw-space-2, 0.5rem);
-      min-height: 0;
-      padding: var(--gw-space-3, 0.75rem);
-      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
-      color: var(--gw-color-text-primary, CanvasText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--gw-space-2, 0.5rem);
-    }
-
-    h2,
-    h3 {
-      margin: 0;
-      color: var(--gw-color-text-strong, CanvasText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    .scroll {
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow: auto;
-    }
-
-    ul {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-2, 0.5rem);
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    li,
-    .item {
-      display: grid;
-      gap: var(--gw-space-1, 0.25rem);
-      overflow-wrap: anywhere;
-    }
-
-    .item {
-      padding: var(--gw-space-3, 0.75rem);
-    }
-
-    .line {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-    }
-
-    .quiet {
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-    }
-
-    .grow {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-
-    pre {
-      margin: 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
-  `,
-];

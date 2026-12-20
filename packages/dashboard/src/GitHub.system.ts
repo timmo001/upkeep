@@ -39,6 +39,8 @@ const repos = [
 
 const workflows = ["CI", "Lint"];
 
+const queries = ["ci", "failing", "zzz", ""];
+
 type Act =
   | { kind: "fail"; repo: string; workflow: string; delivery: string }
   | { kind: "pass"; repo: string; workflow: string; delivery: string };
@@ -49,6 +51,8 @@ const View = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         url: Schema.String,
+        repo: Schema.String,
+        number: Schema.NullOr(Schema.Number),
         kind: Schema.String,
         state: Schema.String,
         title: Schema.String,
@@ -204,6 +208,8 @@ const observe = Effect.gen(function* () {
     string,
     ReadonlyArray<{
       url: string;
+      repo: string;
+      number: number | null;
       kind: string;
       state: string;
       title: string;
@@ -216,6 +222,8 @@ const observe = Effect.gen(function* () {
       coordinator: CoordinatorId.make(name),
     })).map((item) => ({
       url: item.url,
+      repo: item.repo,
+      number: item.number ?? null,
       kind: item.kind,
       state: item.state,
       title: item.title,
@@ -240,6 +248,8 @@ export default rightTest<never, Act>({
   observe,
   choices: (w, snap) => {
     const github = rowsOf(snap, "upkeep-github");
+    const host = snap.hosts["upkeep-github"] ?? {};
+    const rows = github.filter((row) => row.data["kind"] !== undefined);
 
     return [
       choice<Action<never, Act>>({ page: { kind: "resize", to: "wide" } }),
@@ -254,13 +264,40 @@ export default rightTest<never, Act>({
               }),
             ],
       ),
+      ...rows.map((row) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "press",
+            selector: `upkeep-github [data-row="${row.row}"] [data-open]`,
+          },
+        }),
+      ),
+      choice<Action<never, Act>>({
+        page: { kind: "press", selector: "upkeep-github [data-filter-asks]" },
+      }),
+      ...queries.map((value) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "fill",
+            selector: 'upkeep-github [data-filter="query"] input',
+            value,
+          },
+        }),
+      ),
+      ...(host["selected"] !== "" && snap.width < 960
+        ? [
+            choice<Action<never, Act>>({
+              page: { kind: "press", selector: "upkeep-github [data-back]" },
+            }),
+          ]
+        : []),
       ...github.flatMap((row) =>
-        row.data["asksYou"] === "true"
+        row.row.startsWith("detail:") && row.text.includes("Open in Decisions")
           ? [
               choice<Action<never, Act>>({
                 page: {
                   kind: "press",
-                  selector: `upkeep-github [data-row="${row.row}"] button`,
+                  selector: 'upkeep-github [data-action="decisions"]',
                 },
               }),
             ]
@@ -310,12 +347,35 @@ export default rightTest<never, Act>({
       "rows-are-read-once-for-each-stream",
     ).toEqual(snap.rpcCalls["github.attentionChanges"] ?? 0);
 
-    const shown = rowsOf(snap, "upkeep-github");
-    const expected = view.attention[snap.coordinator] ?? [];
+    const all = rowsOf(snap, "upkeep-github");
+    const shown = all.filter((row) => row.data["kind"] !== undefined);
+    const everyone = view.attention[snap.coordinator] ?? [];
+
+    const query = (host["query"] ?? "")
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    // The filter bar's own state is what the list is narrowed by
+    const expected = everyone.filter((item) => {
+      const text =
+        `${item.title} ${item.repo}${item.number === null ? "" : `#${item.number}`} ${item.state}`.toLowerCase();
+
+      return (
+        query.every((word) => text.includes(word)) &&
+        (host["asking"] !== "true" || item.asksYou) &&
+        (host["kind"] === "" ||
+          host["kind"] === undefined ||
+          item.kind === host["kind"]) &&
+        (host["repo"] === "" ||
+          host["repo"] === undefined ||
+          item.repo === host["repo"])
+      );
+    });
 
     expect(
       shown.map((row) => row.row).toSorted(),
-      "the-panel-shows-the-coordinators-rows",
+      "the-panel-shows-the-coordinators-rows-under-its-filters",
     ).toEqual(expected.map((item) => item.url).toSorted());
 
     for (const item of expected) {
@@ -333,11 +393,6 @@ export default rightTest<never, Act>({
       expect(row?.data["linked"], "only-a-web-address-becomes-a-link").toEqual(
         String(item.url.startsWith("https://")),
       );
-
-      expect(
-        row?.text.includes("Open in Decisions") ?? false,
-        "asking-rows-link-to-decisions",
-      ).toEqual(item.asksYou);
     }
 
     // Those that ask him come first
@@ -347,8 +402,34 @@ export default rightTest<never, Act>({
       order.toSorted((a, b) => Number(b) - Number(a)),
     );
 
+    // Where the width makes the list and the detail pages, one shows
+    expect(
+      host["page"],
+      "the-page-is-the-list-the-detail-or-both-by-width",
+    ).toEqual(
+      snap.width < 960
+        ? host["selected"] === ""
+          ? "list"
+          : "detail"
+        : "split",
+    );
+
+    // The picked item has its detail, which links to Decisions only when it asks
+    const picked = everyone.find((item) => item.url === host["selected"]);
+    const detail = all.find((row) => row.row.startsWith("detail:"));
+
+    if (picked !== undefined) {
+      expect(detail?.row, "the-picked-item-has-its-detail").toEqual(
+        `detail:${picked.url}`,
+      );
+      expect(
+        detail?.text.includes("Open in Decisions") ?? false,
+        "asking-items-link-to-decisions",
+      ).toEqual(picked.asksYou);
+    } else expect(detail, "only-a-listed-item-has-a-detail").toEqual(undefined);
+
     // What asks him is held, so Decisions has it
-    for (const item of expected)
+    for (const item of everyone)
       if (item.asksYou) {
         const number = /(\d+)$/.exec(item.url)?.[1];
 

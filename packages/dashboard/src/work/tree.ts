@@ -8,6 +8,7 @@
 import type { CoordinatorId, GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
 import type { Goal, Kind, Project, State, Work } from "@upkeep/api/work/Schema";
 import { DateTime } from "effect";
+import { matchesQuery, wordsOf } from "../shell/search.ts";
 
 export interface GoalNode {
   readonly goal: Goal;
@@ -158,27 +159,22 @@ export const needsGoals = (tree: Tree, work: Work) =>
 
 type Facet = "query" | "coordinator" | "states" | "kind" | "repo";
 
-const wordsOf = (query: string) =>
-  query.toLowerCase().split(/\s+/).filter(Boolean);
-
 /** Whether the work passes the filter, leaving out one facet, for the counts of what that facet would show. */
-const passes = (work: Work, filter: Filter, except?: Facet) => {
-  const text = `${work.title} ${work.id}`.toLowerCase();
-
-  return (
-    (except === "query" || wordsOf(filter.query).every((word) => text.includes(word))) &&
-    (except === "coordinator" ||
-      filter.coordinator === undefined ||
-      work.coordinator === filter.coordinator) &&
-    (except === "states" ||
-      filter.states.length === 0 ||
-      filter.states.includes(work.state)) &&
-    (except === "kind" || filter.kind === undefined || work.kind === filter.kind) &&
-    (except === "repo" ||
-      filter.repo === undefined ||
-      work.repos.includes(filter.repo))
-  );
-};
+const passes = (work: Work, filter: Filter, except?: Facet) =>
+  (except === "query" ||
+    matchesQuery(`${work.title} ${work.id}`, filter.query)) &&
+  (except === "coordinator" ||
+    filter.coordinator === undefined ||
+    work.coordinator === filter.coordinator) &&
+  (except === "states" ||
+    filter.states.length === 0 ||
+    filter.states.includes(work.state)) &&
+  (except === "kind" ||
+    filter.kind === undefined ||
+    work.kind === filter.kind) &&
+  (except === "repo" ||
+    filter.repo === undefined ||
+    work.repos.includes(filter.repo));
 
 export const matches = (work: Work, filter: Filter) => passes(work, filter);
 
@@ -229,7 +225,8 @@ export const countsOf = (all: ReadonlyArray<Work>, filter: Filter): Counts => {
 
   for (const work of all)
     if (passes(work, filter, "coordinator"))
-      coordinators[work.coordinator] = (coordinators[work.coordinator] ?? 0) + 1;
+      coordinators[work.coordinator] =
+        (coordinators[work.coordinator] ?? 0) + 1;
 
   const ofStates = all.filter((work) => passes(work, filter, "states"));
   const ofKinds = all.filter((work) => passes(work, filter, "kind"));
@@ -238,7 +235,8 @@ export const countsOf = (all: ReadonlyArray<Work>, filter: Filter): Counts => {
     states: {
       backlog: ofStates.filter((work) => work.state === "backlog").length,
       todo: ofStates.filter((work) => work.state === "todo").length,
-      "in-progress": ofStates.filter((work) => work.state === "in-progress").length,
+      "in-progress": ofStates.filter((work) => work.state === "in-progress")
+        .length,
       review: ofStates.filter((work) => work.state === "review").length,
       done: ofStates.filter((work) => work.state === "done").length,
     },

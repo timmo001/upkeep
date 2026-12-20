@@ -1,14 +1,19 @@
 /**
- * Now, `<upkeep-live>`: every running session, run and check in one list.
+ * Now, `<upkeep-live>`: every running session, run and check, as a tab of the
+ * full-width Activity sheet: the list on the left with its filter bar, and
+ * the picked row's detail on the right (a page of its own on a narrow screen).
  * It loads `live.snapshot` on first paint (and after a reconnect), then
  * applies `live.changes` one item at a time, so an upsert changes one row and
- * a removal drops one, and nothing refetches. The filter is the selected
- * coordinator (or all of them, or one piece of work Work opened it at) and is
- * sent to the server, so changing it reopens the stream with the new filter
- * rather than filtering a firehose here. A row opens its detail, the chain
- * above it, from `live.explain`. Checks show how fresh the last run of the
- * same check is, read from `checks.list` once, and outside work time the head
- * of the list says runs are held for it, from `runs.workTime`.
+ * a removal drops one, and nothing refetches. The coordinator scope is the
+ * selected coordinator (or all of them, or one piece of work Work opened it
+ * at) and is sent to the server, so changing it reopens the stream with the
+ * new filter rather than filtering a firehose here; the search and the kind
+ * chips filter what the stream sent, with how many each chip would show.
+ * Picking a row (or a jump with its `key`) reads its detail once from
+ * `live.explain`: why it is running and the chain above it, and for a run its
+ * steps from `runs.get`. Checks show how fresh the last run of the same check
+ * is, read from `checks.list` once, and outside work time the head of the
+ * list says runs are held for it, from `runs.workTime`.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Check } from "@upkeep/api/checks/Schema";
@@ -21,17 +26,19 @@ import {
   LiveItem,
 } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
-import type { WorkTimeStatus } from "@upkeep/api/runs/Schema";
+import type { Run, WorkTimeStatus } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-control-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Stream } from "effect";
-import { html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { valueOf } from "../search/sheet.ts";
 import {
@@ -39,14 +46,15 @@ import {
   remoteContext,
   selectedContext,
 } from "../shell/contexts.ts";
+import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
+import { countBy, matchesQuery } from "../shell/search.ts";
 import { applyChange, keyOf } from "./apply.ts";
 import {
   Clock,
   follow,
   type Following,
   memoised,
-  panel,
   since,
   stop,
 } from "./support.ts";
@@ -55,7 +63,13 @@ type Load = "loading" | "ready" | "unreachable";
 
 type Detail =
   | { readonly kind: "loading"; readonly key: string }
-  | { readonly kind: "shown"; readonly explained: Explained }
+  | {
+      readonly kind: "shown";
+      readonly key: string;
+      readonly explained: Explained;
+      readonly run: Run | undefined;
+    }
+  | { readonly kind: "gone"; readonly key: string }
   | { readonly kind: "failed"; readonly key: string };
 
 interface Row {
@@ -64,7 +78,11 @@ interface Row {
   readonly kind: string;
   readonly label: string;
   readonly detail: string;
+  /** What the search looks in. */
+  readonly text: string;
 }
+
+const kinds = ["Session", "Run", "Check"] as const;
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -145,9 +163,97 @@ export class LivePanel extends LitElement {
     workTime: { state: true },
     everyone: { state: true },
     workCleared: { state: true },
+    query: { state: true },
+    picked: { state: true },
   };
 
-  static override readonly styles = [panel];
+  static override readonly styles = [
+    masterDetailStyles,
+    css`
+      .item {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+          "title coordinator"
+          "meta meta";
+      }
+
+      @container (width >= 34rem) {
+        .item {
+          grid-template-columns: minmax(10rem, 1.4fr) minmax(6rem, 2fr) minmax(
+              4rem,
+              7rem
+            );
+          grid-template-areas: "title why coordinator";
+        }
+      }
+
+      .item .open {
+        grid-area: title;
+      }
+
+      .item .why {
+        display: none;
+        grid-area: why;
+      }
+
+      .item .coordinator {
+        grid-area: coordinator;
+      }
+
+      .item .meta {
+        grid-area: meta;
+        padding-block-end: var(--gw-space-1);
+      }
+
+      @container (width >= 34rem) {
+        .item .why {
+          display: block;
+        }
+
+        .item .meta {
+          display: none;
+        }
+      }
+
+      .banner {
+        margin: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .scope {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding: var(--gw-space-1) var(--gw-space-3);
+      }
+
+      .chain li {
+        display: grid;
+        gap: var(--gw-space-1);
+        overflow-wrap: anywhere;
+      }
+
+      .facts {
+        display: grid;
+        grid-template-columns: max-content minmax(0, 1fr);
+        gap: var(--gw-space-1) var(--gw-space-3);
+        margin: 0;
+      }
+
+      .facts dt {
+        color: var(--gw-color-text-secondary);
+      }
+
+      .facts dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .steps li[data-current] {
+        font-weight: var(--gw-font-weight-strong);
+      }
+    `,
+  ];
 
   declare private items: ReadonlyArray<LiveItem>;
   declare private load: Load;
@@ -156,6 +262,8 @@ export class LivePanel extends LitElement {
   declare private workTime: WorkTimeStatus | undefined;
   declare private everyone: boolean;
   declare private workCleared: boolean;
+  declare private query: string;
+  declare private picked: ReadonlyArray<string>;
 
   private following: Following | undefined;
   private generation = 0;
@@ -164,6 +272,15 @@ export class LivePanel extends LitElement {
   private followed: { remote: Remote; filter: string } | undefined;
   private staticFor: Remote | undefined;
   private seenTarget: unknown;
+  /** The key whose detail is read or shown. */
+  private explainedKey: string | undefined;
+
+  private readonly md = new MasterDetail<string>(this, {
+    sheet: undefined,
+    param: "live",
+    widthKey: "upkeep.live.list.width",
+    decode: (raw) => (raw === null || raw === "" ? undefined : raw),
+  });
 
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
@@ -185,7 +302,44 @@ export class LivePanel extends LitElement {
 
   private readonly described = memoised(
     (items: ReadonlyArray<LiveItem>): ReadonlyArray<Row> =>
-      items.map((item) => ({ item, key: keyOf(item), ...describe(item) })),
+      items.map((item) => {
+        const named = describe(item);
+
+        return {
+          item,
+          key: keyOf(item),
+          ...named,
+          text: [
+            named.label,
+            named.detail,
+            item.why,
+            item.coordinator,
+            item.work,
+            item.machine,
+          ]
+            .filter((part) => part !== undefined)
+            .join(" "),
+        };
+      }),
+  );
+
+  /** The rows under the search and the kind chips, and how many each chip would show. */
+  private readonly view = memoised(
+    (
+      rows: ReadonlyArray<Row>,
+      query: string,
+      chosen: ReadonlyArray<string>,
+    ) => {
+      const matching = rows.filter((row) => matchesQuery(row.text, query));
+
+      return {
+        counts: countBy(matching, (row) => row.kind),
+        shown:
+          chosen.length === 0
+            ? matching
+            : matching.filter((row) => chosen.includes(row.kind)),
+      };
+    },
   );
 
   constructor() {
@@ -198,6 +352,8 @@ export class LivePanel extends LitElement {
     this.workTime = undefined;
     this.everyone = false;
     this.workCleared = false;
+    this.query = "";
+    this.picked = [];
   }
 
   override disconnectedCallback() {
@@ -210,6 +366,7 @@ export class LivePanel extends LitElement {
     this.explaining = undefined;
     this.followed = undefined;
     this.staticFor = undefined;
+    this.explainedKey = undefined;
   }
 
   /** The work Work opened the panel at, until it's cleared. */
@@ -236,27 +393,29 @@ export class LivePanel extends LitElement {
     const remote = this.remote.value;
     const target = this.open.value?.target;
 
-    if (remote === undefined) {
-      stop(this.following);
-      this.following = undefined;
-      this.followed = undefined;
-      this.load = "loading";
-
-      return;
-    }
-
-    // A new jump here starts from its own work again; one that arrives before
-    // the remote does is taken up once it has
+    // A new jump here starts from its own work again, and picks its row; one
+    // that arrives before the remote does is taken up once it has
     if (target !== this.seenTarget) {
       this.seenTarget = target;
       this.workCleared = false;
 
       if (target?.area === "live" && target.params.key !== undefined)
-        this.explain(target.params.key);
+        this.md.pick(target.params.key);
+    }
+
+    if (remote === undefined) {
+      stop(this.following);
+      this.following = undefined;
+      this.followed = undefined;
+      this.explainedKey = undefined;
+      this.load = "loading";
+
+      return;
     }
 
     if (this.staticFor !== remote) {
       this.staticFor = remote;
+      this.explainedKey = undefined;
       this.loadStatic(remote);
     }
 
@@ -344,6 +503,7 @@ export class LivePanel extends LitElement {
     );
   }
 
+  /** Reads the picked row's detail: why it runs and the chain above it, and a run's steps. */
   private explain(key: string) {
     const remote = this.remote.value;
 
@@ -359,12 +519,25 @@ export class LivePanel extends LitElement {
     };
 
     this.explaining = remote.runFork(
-      Effect.flatMap(Live.Service, (live) => live.explain({ key })).pipe(
+      Effect.gen(function* () {
+        const explained = yield* Effect.flatMap(Live.Service, (live) =>
+          live.explain({ key }),
+        );
+
+        const item = explained.item;
+
+        const run = LiveItem.guards.Run(item)
+          ? yield* Effect.flatMap(Runs.Service, (runs) =>
+              runs.get({ run: item.run }),
+            ).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          : undefined;
+
+        return { explained, run };
+      }).pipe(
         Effect.match({
-          onSuccess: (explained) => show({ kind: "shown", explained }),
-          onFailure: () => {
-            this.detail = undefined;
-          },
+          onSuccess: ({ explained, run }) =>
+            show({ kind: "shown", key, explained, run }),
+          onFailure: () => show({ kind: "gone", key }),
         }),
         Effect.catchCause(() =>
           Effect.sync(() => show({ kind: "failed", key })),
@@ -373,15 +546,23 @@ export class LivePanel extends LitElement {
     );
   }
 
-  private closeDetail() {
-    stop(this.explaining);
-    this.explaining = undefined;
-    this.detail = undefined;
+  /** What the detail shows follows the picked row: read when it is picked, dropped when it is left. */
+  private follows(picked: string | undefined) {
+    if (this.explainedKey === picked || this.remote.value === undefined) return;
+
+    this.explainedKey = picked;
+
+    if (picked === undefined) {
+      stop(this.explaining);
+      this.explaining = undefined;
+      this.detail = undefined;
+    } else this.explain(picked);
   }
 
-  private row(each: Row, now: number) {
+  private row(each: Row, now: number, tabbable: boolean) {
     const { item } = each;
     const fresh = freshness(this.checks, item, now);
+    const picked = this.md.selected === each.key;
 
     return html`<li
       class="item"
@@ -393,90 +574,259 @@ export class LivePanel extends LitElement {
       data-work=${item.work ?? ""}
       data-machine=${item.machine ?? ""}
       data-fresh=${fresh?.state ?? ""}
+      aria-current=${picked ? "true" : nothing}
+      @click=${() => this.md.pick(each.key)}
     >
-      <div class="line">
+      <button
+        type="button"
+        class="open"
+        data-open=${each.key}
+        data-explain
+        tabindex=${tabbable ? 0 : -1}
+      >
         <gw-chip size="xs" tone=${toneOf(each.kind)}>${each.kind}</gw-chip>
         <span class="quiet"
           >${since(DateTime.toEpochMillis(item.since), now)}</span
         >
-        <gw-button
-          appearance="outlined"
-          variant="neutral"
-          size="small"
-          data-explain
-          @click=${() => this.explain(each.key)}
-          >${each.label}</gw-button
-        >
-      </div>
-      <div>${item.why}</div>
-      ${
-        item.until === undefined
-          ? nothing
-          : html`<div class="quiet">Until: ${item.until}</div>`
-      }
-      <div class="quiet">
-        ${[each.detail, item.coordinator, item.work, item.machine]
+        <span class="title">${each.label}</span>
+      </button>
+      <span class="quiet why">${item.why}</span>
+      <span class="quiet coordinator">${item.coordinator}</span>
+      <span class="quiet meta"
+        >${[item.why, each.detail, item.work, item.machine]
           .filter((part) => part !== undefined && part !== "")
-          .join(" · ")}
-      </div>
-      ${fresh === undefined ? nothing : html`<div class="quiet">${fresh.text}</div>`}
+          .join(" · ")}</span
+      >
     </li>`;
   }
 
-  private detailBody(detail: Detail, now: number) {
-    switch (detail.kind) {
-      case "shown":
-        return html`<ul>
-          ${[detail.explained.item, ...detail.explained.chain].map(
-            (item, index) =>
-              html`<li data-link=${keyOf(item)}>
-                ${index === 0 ? nothing : html`<gw-divider></gw-divider>`}
-                <div class="line">
-                  <strong>${describe(item).label}</strong>
-                  <span class="quiet">${item.coordinator}</span>
-                </div>
-                <div>${item.why}</div>
-                ${item.until === undefined ? nothing : html`<div class="quiet">${item.until}</div>`}
-                <div class="quiet">
-                  since ${since(DateTime.toEpochMillis(item.since), now)}
-                </div>
-              </li>`,
-          )}
-        </ul>`;
-      case "loading":
-        return html`<gw-skeleton-lines
-          lines="3"
-          aria-busy="true"
-        ></gw-skeleton-lines>`;
-      case "failed":
-        return html`<gw-alert tone="danger"
-          >The server didn't answer for ${detail.key}.</gw-alert
-        >`;
-    }
+  private bar(counts: ReadonlyMap<string, number>) {
+    return html`<gw-control-bar class="bar" label="Runs and checks filters">
+      <gw-input
+        slot="start"
+        type="search"
+        size="small"
+        label="Search"
+        label-hidden
+        placeholder="Search"
+        data-filter="query"
+        .value=${this.query}
+        @input=${(event: Event) => {
+          this.query = valueOf(event);
+        }}
+      ></gw-input>
+      <gw-segmented
+        size="small"
+        label="Coordinators"
+        data-scope
+        .value=${this.everyone ? "all" : "this"}
+        .options=${[
+          { value: "this", label: "This one" },
+          { value: "all", label: "All" },
+        ]}
+        @change=${(event: Event) => {
+          this.everyone = valueOf(event) === "all";
+          this.reopen();
+        }}
+      ></gw-segmented>
+      ${kinds.map(
+        (kind) =>
+          html`<gw-button
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            toggle
+            data-filter-kind=${kind}
+            ?pressed=${this.picked.includes(kind)}
+            @click=${() => {
+              this.picked = this.picked.includes(kind)
+                ? this.picked.filter((each) => each !== kind)
+                : kinds.filter(
+                    (each) => each === kind || this.picked.includes(each),
+                  );
+            }}
+            >${kind} ${counts.get(kind) ?? 0}</gw-button
+          >`,
+      )}
+    </gw-control-bar>`;
   }
 
-  private detailView(now: number) {
-    const detail = this.detail;
-
-    if (detail === undefined) return nothing;
-
-    return html`<section
-      class="item"
-      data-row=${`detail:${detail.kind === "shown" ? keyOf(detail.explained.item) : detail.key}`}
-      data-detail=${detail.kind}
-    >
-      <header>
-        <h3>Why it's running</h3>
-        <gw-button
-          appearance="outlined"
-          variant="neutral"
-          size="small"
-          @click=${() => this.closeDetail()}
-          >Close</gw-button
-        >
-      </header>
-      ${this.detailBody(detail, now)}
+  private chain(explained: Explained, now: number) {
+    return html`<section data-chain>
+      <h3>Why it's running</h3>
+      <ul class="chain">
+        ${[explained.item, ...explained.chain].map(
+          (item, index) =>
+            html`<li data-link=${keyOf(item)}>
+              ${index === 0 ? nothing : html`<gw-divider></gw-divider>`}
+              <div class="line">
+                <strong>${describe(item).label}</strong>
+                <span class="quiet">${item.coordinator}</span>
+              </div>
+              <div>${item.why}</div>
+              ${
+                item.until === undefined
+                  ? nothing
+                  : html`<div class="quiet">${item.until}</div>`
+              }
+              <div class="quiet">
+                since ${since(DateTime.toEpochMillis(item.since), now)}
+              </div>
+            </li>`,
+        )}
+      </ul>
     </section>`;
+  }
+
+  private steps(run: Run) {
+    return html`<section data-steps>
+      <h3>Steps</h3>
+      <ol class="steps">
+        ${run.steps.map(
+          (step, index) =>
+            html`<li ?data-current=${run.step === index}>
+              ${step._tag}${run.step === index ? " (now)" : ""}
+            </li>`,
+        )}
+      </ol>
+    </section>`;
+  }
+
+  private detailView(key: string, row: Row | undefined, now: number) {
+    const detail = this.detail?.key === key ? this.detail : undefined;
+
+    const item =
+      row?.item ??
+      (detail?.kind === "shown" ? detail.explained.item : undefined);
+
+    const named = item === undefined ? undefined : describe(item);
+
+    const fresh =
+      item === undefined ? undefined : freshness(this.checks, item, now);
+
+    return html`<div
+      class="details"
+      data-row=${`detail:${key}`}
+      data-detail=${detail?.kind ?? "loading"}
+    >
+      <div class="page-title">
+        ${this.md.backButton("Back to the list")}
+        <h2>${named?.label ?? key}</h2>
+        ${
+          named === undefined
+            ? nothing
+            : html`<gw-chip size="small" tone=${toneOf(named.kind)}
+                >${named.kind}</gw-chip
+              >`
+        }
+      </div>
+      ${
+        item === undefined
+          ? nothing
+          : html`<dl class="facts">
+              <dt>Why</dt>
+              <dd>${item.why}</dd>
+              ${
+                item.until === undefined
+                  ? nothing
+                  : html`<dt>Until</dt>
+                      <dd>${item.until}</dd>`
+              }
+              <dt>Since</dt>
+              <dd>
+                ${since(DateTime.toEpochMillis(item.since), now)} ·
+                ${DateTime.toDate(item.since).toLocaleString()}
+              </dd>
+              <dt>Coordinator</dt>
+              <dd>${item.coordinator}</dd>
+              ${
+                named?.detail === ""
+                  ? nothing
+                  : html`<dt>On</dt>
+                      <dd>${named?.detail}</dd>`
+              }
+              ${
+                item.work === undefined
+                  ? nothing
+                  : html`<dt>Work</dt>
+                      <dd>${item.work}</dd>`
+              }
+              ${
+                item.machine === undefined
+                  ? nothing
+                  : html`<dt>Machine</dt>
+                      <dd>${item.machine}</dd>`
+              }
+              ${
+                fresh === undefined
+                  ? nothing
+                  : html`<dt>Last run</dt>
+                      <dd data-fresh-text>${fresh.text}</dd>`
+              }
+            </dl>`
+      }
+      ${
+        row === undefined && this.load === "ready"
+          ? html`<gw-alert tone="neutral" data-ended
+              >This isn't running any more.</gw-alert
+            >`
+          : nothing
+      }
+      <div class="actions">
+        ${
+          item?.work === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-work
+                @click=${() => {
+                  if (item.work !== undefined)
+                    this.open.value?.open({
+                      area: "work",
+                      params: { work: item.work },
+                    });
+                }}
+                >Open the work</gw-button
+              >`
+        }
+        ${
+          item !== undefined && LiveItem.guards.Session(item)
+            ? html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-chat
+                @click=${() => {
+                  this.selected.value?.select(item.coordinator);
+                  this.selected.value?.selectSession(item.session);
+                  this.open.value?.open("chat");
+                }}
+                >Open chat</gw-button
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        detail === undefined || detail.kind === "loading"
+          ? html`<gw-skeleton-lines
+              lines="3"
+              aria-busy="true"
+            ></gw-skeleton-lines>`
+          : detail.kind === "failed"
+            ? html`<gw-alert tone="danger"
+                >The server didn't answer for ${detail.key}.</gw-alert
+              >`
+            : detail.kind === "gone"
+              ? html`<gw-alert tone="neutral"
+                  >${detail.key} isn't running any more.</gw-alert
+                >`
+              : html`${this.chain(detail.explained, now)}${
+                  detail.run === undefined ? nothing : this.steps(detail.run)
+                }`
+      }
+    </div>`;
   }
 
   override render() {
@@ -484,28 +834,18 @@ export class LivePanel extends LitElement {
     const work = this.work();
     const away = this.workTime;
     const rows = this.described(this.items);
+    const view = this.view(rows, this.query, this.picked);
+    const key = this.md.selected;
 
-    return html`
-      <header>
-        <h2>Now</h2>
-        <gw-segmented
-          size="small"
-          label="Coordinators"
-          data-scope
-          .value=${this.everyone ? "all" : "this"}
-          .options=${[
-            { value: "this", label: "This one" },
-            { value: "all", label: "All" },
-          ]}
-          @change=${(event: Event) => {
-            this.everyone = valueOf(event) === "all";
-            this.reopen();
-          }}
-        ></gw-segmented>
-      </header>
+    this.md.stops = view.shown.map((row) => row.key);
+
+    const tabbable = this.md.tabbable();
+
+    const list = html`${this.bar(view.counts)}
       ${
         away !== undefined && !away.workTime
           ? html`<gw-alert
+              class="banner"
               tone="info"
               data-row="work-time"
               data-banner="work-time"
@@ -522,7 +862,7 @@ export class LivePanel extends LitElement {
       ${
         work === undefined
           ? nothing
-          : html`<div class="line quiet" data-work-filter=${work}>
+          : html`<div class="scope quiet" data-work-filter=${work}>
               Showing ${work}
               <gw-button
                 appearance="outlined"
@@ -538,40 +878,67 @@ export class LivePanel extends LitElement {
       }
       ${
         this.load === "unreachable"
-          ? html`<gw-alert tone="warning" urgent
+          ? html`<gw-alert class="banner" tone="warning" urgent
               >The server didn't answer. Trying again.</gw-alert
             >`
           : nothing
       }
       <div class="scroll">
         ${
-          rows.length === 0
+          view.shown.length === 0
             ? this.load === "loading"
               ? html`<gw-skeleton-lines
                   lines="4"
                   data-empty
                   aria-busy="true"
                 ></gw-skeleton-lines>`
-              : html`<gw-empty-state data-empty heading="Nothing is running"
-                  >Runs and checks show here while they work.</gw-empty-state
+              : html`<gw-empty-state
+                  class="empty"
+                  data-empty
+                  heading=${
+                    rows.length === 0 ? "Nothing is running" : "Nothing matches"
+                  }
+                  >${
+                    rows.length === 0
+                      ? "Runs and checks show here while they work."
+                      : "Change the search or the kinds."
+                  }</gw-empty-state
                 >`
             : html`<ul>
                 ${repeat(
-                  rows,
+                  view.shown,
                   (each) => each.key,
-                  (each) => this.row(each, now),
+                  (each) => this.row(each, now, each.key === tabbable),
                 )}
               </ul>`
         }
-      </div>
-      ${this.detailView(now)}
-    `;
+      </div>`;
+
+    const detail =
+      key === undefined
+        ? html`<gw-empty-state
+            class="empty"
+            heading="Pick a row"
+            data-empty="detail"
+            >Why it is running, and the chain above it, shows
+            here.</gw-empty-state
+          >`
+        : this.detailView(
+            key,
+            rows.find((row) => row.key === key),
+            now,
+          );
+
+    return this.md.render(list, detail);
   }
 
   override updated() {
     this.dataset["load"] = this.load;
     this.dataset["everyone"] = String(this.everyone);
     this.dataset["static"] = this.workTime === undefined ? "loading" : "ready";
+    this.dataset["query"] = this.query;
+    this.dataset["kinds"] = this.picked.join(",");
+    this.follows(this.md.selected);
   }
 }
 
