@@ -14,7 +14,7 @@
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { ReviewDetail } from "@upkeep/api/held/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
-import { pushNowSubject } from "@upkeep/api/runs/heal";
+import { pushNowSubject, skillsSubject } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   defineStep,
@@ -308,7 +308,7 @@ export const holdChange = Effect.fn("skills.holdChange")(function* (
     about: {
       run: context.run,
       repo: detail.repo,
-      subject: `skills:${subject}`,
+      subject: skillsSubject(subject),
     },
     detail,
   });

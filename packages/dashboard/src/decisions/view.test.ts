@@ -10,6 +10,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { heldOrder } from "@upkeep/api/held/order";
 import type { Held, HeldKind, HeldState } from "@upkeep/api/held/Schema";
 import { CoordinatorId, HeldId } from "@upkeep/api/ids";
+import { pushNowSubject, skillsSubject } from "@upkeep/api/runs/heal";
 import { DateTime, Schema } from "effect";
 import { patched } from "../search/patched.ts";
 import {
@@ -275,6 +276,42 @@ propTest(
     expect(chipOf(entry)).toBe(skill ? "Skill change" : "Failure");
     expect(categoryOf(made)).toBe(skill ? "skill" : "failure");
     expect(asksQuestion(made)).toBe(false);
+  }),
+);
+
+propTest(
+  "a skill change keeps its category and chip whichever step held it, by its subject and not its title",
+  property(
+    item,
+    gen.constantFrom(...(["failure", "output", "review"] as const)),
+    gen.constantFrom(
+      skillsSubject("Skill copies"),
+      pushNowSubject("skills-sync"),
+    ),
+    (held, kind, subject) => {
+      const made = patched(held, {
+        kind,
+        title: "Skill copies for 2 repos",
+        about: { subject },
+      });
+
+      expect(categoryOf(made)).toBe("skill");
+      expect(chipOf(Entry.Held({ id: made.id, item: made }))).toBe(
+        "Skill change",
+      );
+    },
+  ),
+);
+
+propTest(
+  "only a decision with no choices asks for text: a GitHub ask, a failure or an output with none, recommended or not, never gets a box",
+  property(item, gen.constantFrom("a", "b", "none"), (held, said) => {
+    const bare = patched(held, { choices: [] });
+
+    const made =
+      said === "none" ? bare : patched(bare, { recommendation: said });
+
+    expect(asksQuestion(made)).toBe(made.kind === "decision");
   }),
 );
 

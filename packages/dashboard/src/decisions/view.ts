@@ -6,6 +6,7 @@
  * built, and a change moves or removes one item without loading anything.
  */
 import { heldOrder } from "@upkeep/api/held/order";
+import { isSkillsSubject } from "@upkeep/api/runs/heal";
 import type {
   Choice,
   Held,
@@ -154,10 +155,9 @@ export const categories: ReadonlyArray<{
   { id: "handover", heading: "Handovers", short: "Handovers" },
 ];
 
-/** A skill change names its skill in `about.subject` (`skills:<title>`), or in the title the older steps gave it. */
+/** A skill change names its skill in `about.subject` (`skills:<name>`, from `skillsSubject`), or in the title the older steps gave it. */
 const isSkillChange = (item: Held) =>
-  item.about.subject?.startsWith("skills:") === true ||
-  /^skill change/i.test(item.title);
+  isSkillsSubject(item.about.subject) || /^skill change/i.test(item.title);
 
 export const categoryOf = (item: Held): Exclude<Category, "handover"> => {
   if (isSkillChange(item)) return "skill";
@@ -255,12 +255,9 @@ export const chipOf = (entry: Entry) =>
       categoryOf(item) === "skill" ? "Skill change" : kindLabel[item.kind],
   });
 
-/** An item that asks a question gets a field to answer in; any other with no choices gets its real actions, not a box. */
+/** An item that asks for text gets a field to answer in: a decision with no choices says so by its kind. Any other item with no choices (a GitHub ask, a failure, an output) gets its real actions, never a box. */
 export const asksQuestion = (item: Held) =>
-  item.choices.length === 0 &&
-  (item.kind === "asks-you" ||
-    item.kind === "decision" ||
-    item.recommendation !== undefined);
+  item.choices.length === 0 && item.kind === "decision";
 
 const slugs = /[\w.-]+\/[\w.-]+/g;
 
@@ -299,8 +296,7 @@ export interface Link {
 export const reviewOf = (item: Held): Link | undefined =>
   item.kind === "wiki-change" ||
   item.kind === "review" ||
-  (item.kind === "failure" &&
-    item.about.subject?.startsWith("skills:") === true)
+  (item.kind === "failure" && isSkillsSubject(item.about.subject))
     ? { label: "Review", place: { kind: "review", held: item.id } }
     : undefined;
 

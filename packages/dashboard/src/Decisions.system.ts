@@ -11,9 +11,12 @@
  * allows with Deny set apart and its three scopes, that a chip says what an
  * item is, that a closed card with a recommendation offers Do it and an open
  * one lists exactly the server's choices as radios with the recommended one
- * marked, that one card is open at a time, that only an item that asks gets a
- * text box and one with no choices and no question can always be dismissed, that
- * no answered list is added to the sheet (a toast says it over the page), that
+ * marked, that one card is open at a time, that only a decision that asks gets
+ * a text box (a GitHub ask, a failure or an output with no choices gets Open
+ * and Dismiss, recommended or not), that an item with no choices and no
+ * question can always be dismissed, that a skill change keeps its chip
+ * whichever step held it, that no answered list is added to the sheet (a toast
+ * says it over the page), that
  * j, sent wherever the focus is, lands on a card, that
  * the Needs-you column holds exactly the open permissions with the same
  * answers on them (pressed from there too) and an All button, that assigning
@@ -35,12 +38,13 @@ import {
   InboxMessageId,
   InboxThreadId,
   MachineId,
+  RepoSlug,
   SessionId,
 } from "@upkeep/api/ids";
+import { isSkillsSubject, pushNowSubject } from "@upkeep/api/runs/heal";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
 import {
-  asksQuestion,
   choicesOf,
   entriesOf,
   groupsOf,
@@ -129,6 +133,18 @@ const seed = Effect.gen(function* () {
   );
   yield* held.hold(
     item("asks", "asks-you", "Which zone?", { recommendation: "UTC" }),
+  );
+  yield* held.hold(
+    item("review-request", "asks-you", "Review requested on a pull request", {
+      about: { repo: RepoSlug.make("timmo001/upkeep"), number: 12 },
+    }),
+  );
+  yield* held.hold(
+    item("trial", "output", "Skill copies for 2 repos", {
+      choices: choices("approve", "drop"),
+      recommendation: "approve",
+      about: { subject: pushNowSubject("skills-sync") },
+    }),
   );
   yield* held.hold(
     item("landing", "landing", "Land the release", {
@@ -282,6 +298,8 @@ const ViewSchema = Schema.Struct({
       denyApart: Schema.Boolean,
       textField: Schema.Boolean,
       dismiss: Schema.Boolean,
+      /** Open on GitHub, offered by an item that points at an issue or pull request. */
+      openGitHub: Schema.Boolean,
       sendIdle: Schema.Boolean,
       sendPanel: Schema.Boolean,
       sendFailed: Schema.NullOr(Schema.String),
@@ -571,6 +589,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 ?.classList.contains("apart") ?? false,
             textField: card?.querySelector("[data-text-for]") != null,
             dismiss: card?.querySelector("[data-dismiss]") != null,
+            openGitHub: card?.querySelector('[data-open="github"]') != null,
             sendIdle: menuValues(more).includes("send"),
             sendPanel: card?.querySelector("[data-send-panel]") != null,
             sendFailed: text(card?.querySelector("[data-send-failed]")),
@@ -1165,7 +1184,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         row.chip,
         "a-chip-says-what-the-item-is-not-the-server's-kind-it-was-held-as",
       ).toEqual(
-        row.kind === "failure" && row.title.startsWith("Skill change")
+        row.title.startsWith("Skill change") ||
+          isSkillsSubject(stateOf.get(row.id)?.about.subject)
           ? "Skill change"
           : (chips.get(row.kind) ?? row.chip),
       );
@@ -1228,18 +1248,30 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           expect(row.doIt, "an-open-card-has-no-do-it").toEqual(false);
         }
 
-        // An item with no choices and no question is dismissed from its closed card
-        if (!row.open && offered.length === 0 && !asksQuestion(server))
+        // An item with no choices that isn't a decision is dismissed from its card, open or closed, and never offers a text box, a GitHub ask offers Open on GitHub beside it
+        if (offered.length === 0 && server.kind !== "decision") {
           expect(
             row.dismiss,
             "an-item-with-nothing-to-ask-can-be-dismissed",
           ).toEqual(true);
 
-        // A text box only for an item that asks, and only once it is open
+          expect(
+            row.textField,
+            "an-item-that-isnt-a-decision-never-gets-a-text-box",
+          ).toEqual(false);
+
+          if (server.kind === "asks-you" && server.about.number !== undefined)
+            expect(
+              row.openGitHub,
+              "a-github-ask-offers-open-on-github",
+            ).toEqual(true);
+        }
+
+        // A text box only for a decision with no choices, and only once it is open
         if (row.textField)
           expect(
-            row.open && offered.length === 0 && asksQuestion(server),
-            "a-text-box-only-for-an-open-item-that-asks",
+            row.open && offered.length === 0 && server.kind === "decision",
+            "a-text-box-only-for-an-open-decision-that-asks",
           ).toEqual(true);
       }
 
