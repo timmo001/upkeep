@@ -483,9 +483,7 @@ export class ReportSheet extends LitElement {
               entry.</gw-empty-state
             >`
           : html`<p class="muted count" data-count>
-                ${
-                  listing.total === 1 ? "1 report" : `${listing.total} reports`
-                }
+                ${listing.total === 1 ? "1 report" : `${listing.total} reports`}
               </p>
               <div class="rows">
                 <ul>

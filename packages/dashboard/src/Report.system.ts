@@ -132,7 +132,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         sheet: url.searchParams.get("sheet"),
         id: url.searchParams.get("id"),
         pushed: Object.hasOwn(Object(history.state), "upkeepReportFromList"),
-        page: host instanceof HTMLElement ? (host.dataset["page"] ?? null) : null,
+        page:
+          host instanceof HTMLElement ? (host.dataset["page"] ?? null) : null,
         picked:
           root
             ?.querySelector("[data-report-row][aria-current=true]")

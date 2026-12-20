@@ -43,16 +43,18 @@ type Shown =
   | { readonly kind: "failed"; readonly path: WikiPath };
 
 /** The groups the list has, in the order it shows them. */
-const kinds: ReadonlyArray<{ readonly id: PageKind; readonly heading: string }> =
-  [
-    { id: "repo", heading: "Repositories" },
-    { id: "source", heading: "Sources" },
-    { id: "coordinator", heading: "Coordinators" },
-    { id: "automation", heading: "Automations" },
-    { id: "machine", heading: "Machines" },
-    { id: "interests", heading: "Interests" },
-    { id: "note", heading: "Notes" },
-  ];
+const kinds: ReadonlyArray<{
+  readonly id: PageKind;
+  readonly heading: string;
+}> = [
+  { id: "repo", heading: "Repositories" },
+  { id: "source", heading: "Sources" },
+  { id: "coordinator", heading: "Coordinators" },
+  { id: "automation", heading: "Automations" },
+  { id: "machine", heading: "Machines" },
+  { id: "interests", heading: "Interests" },
+  { id: "note", heading: "Notes" },
+];
 
 /** What the query matches: a page's title, summary or path. */
 const matches = (entry: IndexEntry, query: string) => {
@@ -355,7 +357,8 @@ export class WikiSheet extends LitElement {
       .composedPath()
       .some(
         (target) =>
-          target instanceof HTMLElement && target.dataset["search"] !== undefined,
+          target instanceof HTMLElement &&
+          target.dataset["search"] !== undefined,
       );
 
     if (event.key === "Escape") {
@@ -412,7 +415,8 @@ export class WikiSheet extends LitElement {
     if (target?.area === "wiki" && target !== this.handled) {
       this.handled = target;
 
-      if (target.params.path !== undefined) this.picked.pick(target.params.path);
+      if (target.params.path !== undefined)
+        this.picked.pick(target.params.path);
     }
 
     this.loadPage(
@@ -456,45 +460,50 @@ export class WikiSheet extends LitElement {
               ${repeat(
                 groups,
                 (group) => group.id,
-                (group) => html`<li
-                    class="heading"
-                    role="presentation"
-                    data-heading=${group.id}
-                  >
-                    ${group.heading} · ${group.entries.length}
-                  </li>
-                  ${repeat(
-                    group.entries,
-                    (entry) => entry.path,
-                    (entry) => html`<li>
-                      <gw-button
-                        class="row"
-                        appearance=${
-                          this.picked.selected === entry.path
-                            ? "filled"
-                            : "outlined"
-                        }
-                        variant=${
-                          this.picked.selected === entry.path
-                            ? "brand"
-                            : "neutral"
-                        }
-                        aria-current=${
-                          this.picked.selected === entry.path ? "true" : "false"
-                        }
-                        data-wiki-row=${entry.path}
-                        @click=${() => this.picked.pick(entry.path)}
-                        ><span
-                          ><strong>${entry.title}</strong
-                          >${
-                            entry.summary === ""
-                              ? nothing
-                              : html`<span class="muted">${entry.summary}</span>`
-                          }</span
-                        ></gw-button
-                      >
-                    </li>`,
-                  )}`,
+                (group) =>
+                  html`<li
+                      class="heading"
+                      role="presentation"
+                      data-heading=${group.id}
+                    >
+                      ${group.heading} · ${group.entries.length}
+                    </li>
+                    ${repeat(
+                      group.entries,
+                      (entry) => entry.path,
+                      (entry) =>
+                        html`<li>
+                          <gw-button
+                            class="row"
+                            appearance=${
+                              this.picked.selected === entry.path
+                                ? "filled"
+                                : "outlined"
+                            }
+                            variant=${
+                              this.picked.selected === entry.path
+                                ? "brand"
+                                : "neutral"
+                            }
+                            aria-current=${
+                              this.picked.selected === entry.path
+                                ? "true"
+                                : "false"
+                            }
+                            data-wiki-row=${entry.path}
+                            @click=${() => this.picked.pick(entry.path)}
+                            ><span
+                              ><strong>${entry.title}</strong>${
+                                entry.summary === ""
+                                  ? nothing
+                                  : html`<span class="muted"
+                                      >${entry.summary}</span
+                                    >`
+                              }</span
+                            ></gw-button
+                          >
+                        </li>`,
+                    )}`,
               )}
             </ul>`;
       }
@@ -507,8 +516,8 @@ export class WikiSheet extends LitElement {
     switch (shown.kind) {
       case "none":
         return html`<gw-empty-state heading="No page open"
-          >Pick a page from the list, or open one from a coordinator's
-          knowledge list or the command menu.</gw-empty-state
+          >Pick a page from the list, or open one from a coordinator's knowledge
+          list or the command menu.</gw-empty-state
         >`;
       case "loading":
         return html`<gw-skeleton-lines

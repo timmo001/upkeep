@@ -570,12 +570,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ? JSON.parse(document.body.dataset["pending"] ?? "null")
           : null;
 
-      const sheet = document.querySelector("upkeep-app")?.shadowRoot
-        ?.querySelector("upkeep-decisions");
+      const sheet = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-decisions");
 
-      const detailHost = root?.querySelector(
-        "[data-detail] upkeep-held-card",
-      );
+      const detailHost = root?.querySelector("[data-detail] upkeep-held-card");
 
       const detail = (() => {
         const host = detailHost;
@@ -659,12 +658,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ).length;
         })(),
         page:
-          sheet instanceof HTMLElement
-            ? (sheet.dataset["page"] ?? null)
-            : null,
-        picked: root?.querySelector("li.item[aria-current=true]")?.getAttribute(
-          "data-held",
-        ) ?? null,
+          sheet instanceof HTMLElement ? (sheet.dataset["page"] ?? null) : null,
+        picked:
+          root
+            ?.querySelector("li.item[aria-current=true]")
+            ?.getAttribute("data-held") ?? null,
         addressed: new URL(location.href).searchParams.get("held"),
         rows: idleRows.map((li) => ({
           id: li.getAttribute("data-held") ?? "",
@@ -832,7 +830,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           while (target?.shadowRoot?.activeElement)
             target = target.shadowRoot.activeElement;
 
-          const fromPage = root?.activeElement?.closest("[data-detail]") != null;
+          const fromPage =
+            root?.activeElement?.closest("[data-detail]") != null;
 
           (target ?? document.body).dispatchEvent(
             new KeyboardEvent("keydown", {
@@ -1269,7 +1268,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const detail = view.detail;
 
     if (detail !== null) {
-      const row = { ...detail, kind: view.rows.find((each) => each.id === detail.id)?.kind ?? "" };
+      const row = {
+        ...detail,
+        kind: view.rows.find((each) => each.id === detail.id)?.kind ?? "",
+      };
 
       // A permission's buttons are always there; the rest answer through a picked choice
       out.push(
@@ -1395,10 +1397,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         open: true,
       };
 
-      expect(
-        row.chip,
-        "the-page's-chip-says-what-the-item-is",
-      ).toEqual(
+      expect(row.chip, "the-page's-chip-says-what-the-item-is").toEqual(
         row.title.startsWith("Skill change") ||
           isSkillsSubject(stateOf.get(row.id)?.about.subject)
           ? "Skill change"

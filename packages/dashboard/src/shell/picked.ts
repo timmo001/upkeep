@@ -31,10 +31,7 @@ export interface PickedOptions {
   readonly list: () => HTMLElement | null | undefined;
   /** Where the focus goes as a page opens on a narrow screen: the page's own answer, else its Back chevron. */
   readonly enter: () =>
-    | HTMLElement
-    | null
-    | undefined
-    | Promise<HTMLElement | null | undefined>;
+    HTMLElement | null | undefined | Promise<HTMLElement | null | undefined>;
   /** The one picked changed, from a press, the keys or Back and Forward. */
   readonly changed?: (id: string | undefined) => void;
 }
@@ -112,7 +109,11 @@ export class Picked implements ReactiveController {
     const { row, list, enter } = this.options;
 
     // The list was hidden behind the page: its scroll and its row come back with it
-    if (this.isNarrow && this.chosen === undefined && this.returnTo !== undefined) {
+    if (
+      this.isNarrow &&
+      this.chosen === undefined &&
+      this.returnTo !== undefined
+    ) {
       const scroller = list();
 
       if (scroller !== null && scroller !== undefined)
@@ -143,7 +144,9 @@ export class Picked implements ReactiveController {
   };
 
   private addressed() {
-    return new URL(location.href).searchParams.get(this.options.param) ?? undefined;
+    return (
+      new URL(location.href).searchParams.get(this.options.param) ?? undefined
+    );
   }
 
   private pushedByList() {

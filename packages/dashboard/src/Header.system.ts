@@ -713,10 +713,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ).toEqual(wikiPath);
 
       if (view.wikiPicked !== null)
-        expect(
-          view.wikiPicked,
-          "the-wiki-list-marks-the-open-page",
-        ).toEqual(wikiPath);
+        expect(view.wikiPicked, "the-wiki-list-marks-the-open-page").toEqual(
+          wikiPath,
+        );
     }
 
     // Docking both columns at their least would leave the chat under its room below 55rem, so the right is a drawer there, and a phone's left is too

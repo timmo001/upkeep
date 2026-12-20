@@ -413,9 +413,10 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
     // The sheet is as wide as the window here, so a list and a page sit side by side: one is always picked, and the address names it
     if (view.present && view.rows.length > 0) {
-      expect(view.picked !== null, "a-wide-sheet-always-has-one-picked").toEqual(
-        true,
-      );
+      expect(
+        view.picked !== null,
+        "a-wide-sheet-always-has-one-picked",
+      ).toEqual(true);
       expect(view.addressed, "the-address-names-the-one-picked").toEqual(
         view.picked,
       );

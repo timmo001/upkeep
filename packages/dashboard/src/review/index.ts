@@ -65,12 +65,7 @@ import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
 import "../shell/split.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import {
-  changeSummary,
-  fileCounts,
-  fileDiff,
-  filesOfChange,
-} from "./code.ts";
+import { changeSummary, fileCounts, fileDiff, filesOfChange } from "./code.ts";
 import { followLink } from "../decisions/links.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 import { type Noted, type NoteOption } from "./note.ts";
@@ -190,9 +185,7 @@ export class Review extends Sheet implements AnswerHost {
       /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(
-          min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem
-        );
+        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
       }
 
       /* What the item is, and what answers it: at the top, never under a long list */
@@ -1300,7 +1293,10 @@ export class Review extends Sheet implements AnswerHost {
     const step = steps.get(event.key);
 
     // The arrows scroll a page: they move between rows only from a row
-    if (step === undefined || (event.key.startsWith("Arrow") && id === undefined))
+    if (
+      step === undefined ||
+      (event.key.startsWith("Arrow") && id === undefined)
+    )
       return;
 
     const order = this.order();
@@ -1341,7 +1337,10 @@ export class Review extends Sheet implements AnswerHost {
   /** Keeps one picked where the screen is wide, and one that's gone to the next. */
   private reconcile(item: Held | undefined) {
     const wiki = item?.kind === "wiki-change";
-    const ready = wiki ? this.loaded.kind === "ready" : this.code.kind === "ready";
+
+    const ready = wiki
+      ? this.loaded.kind === "ready"
+      : this.code.kind === "ready";
 
     if (item === undefined || !ready) return;
 
@@ -1558,7 +1557,10 @@ export class Review extends Sheet implements AnswerHost {
   private rowProps(id: string) {
     return {
       current: this.picked.selected === id ? "true" : "false",
-      tab: (this.reached ?? this.picked.selected ?? this.order()[0]) === id ? 0 : -1,
+      tab:
+        (this.reached ?? this.picked.selected ?? this.order()[0]) === id
+          ? 0
+          : -1,
     };
   }
 
@@ -1580,9 +1582,7 @@ export class Review extends Sheet implements AnswerHost {
       <span class="name">${heading}</span>
       ${
         queued
-          ? html`<gw-chip size="small" tone="success"
-              >Queued to land</gw-chip
-            >`
+          ? html`<gw-chip size="small" tone="success">Queued to land</gw-chip>`
           : nothing
       }
       <span class="sub muted">${summaryOf(proposal.text)}</span>
@@ -1716,17 +1716,13 @@ export class Review extends Sheet implements AnswerHost {
     const file = files.find((each) => each.path === chosen);
 
     const summary = html`<div class="summary" data-summary>
-      ${changeSummary(
-        item,
-        detail,
-        this.nameOf(item.coordinator),
-        (link) =>
-          followLink(
-            link,
-            item.coordinator,
-            this.open.value,
-            this.selected.value,
-          ),
+      ${changeSummary(item, detail, this.nameOf(item.coordinator), (link) =>
+        followLink(
+          link,
+          item.coordinator,
+          this.open.value,
+          this.selected.value,
+        ),
       )}
     </div>`;
 

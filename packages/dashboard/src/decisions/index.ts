@@ -128,9 +128,7 @@ export class Decisions extends Sheet implements AnswerHost {
       /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
       :host([data-bottom]) {
         flex: none;
-        block-size: calc(
-          min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem
-        );
+        block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
       }
 
       upkeep-split {
@@ -465,7 +463,9 @@ export class Decisions extends Sheet implements AnswerHost {
 
   /** The card of the one picked, once it has drawn. */
   private detailCard() {
-    const card = this.renderRoot.querySelector("[data-detail] upkeep-held-card");
+    const card = this.renderRoot.querySelector(
+      "[data-detail] upkeep-held-card",
+    );
 
     return card instanceof HeldCard ? card : undefined;
   }
@@ -489,9 +489,11 @@ export class Decisions extends Sheet implements AnswerHost {
   private tabbable() {
     const order = this.order();
 
-    return [this.focused, this.picked.selected].find(
-      (id) => id !== undefined && order.includes(id),
-    ) ?? order[0];
+    return (
+      [this.focused, this.picked.selected].find(
+        (id) => id !== undefined && order.includes(id),
+      ) ?? order[0]
+    );
   }
 
   /** Puts the focus on the row the user asked for, else the first, once the sheet has opened; a person who has already put it in the sheet keeps it. */

@@ -277,8 +277,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
                     ?.querySelector("[data-files] > li[aria-current=true]")
                     ?.getAttribute("data-file") ?? null,
                 diff:
-                  root?.querySelector("[data-diff]")?.getAttribute("data-diff") ??
-                  null,
+                  root
+                    ?.querySelector("[data-diff]")
+                    ?.getAttribute("data-diff") ?? null,
               },
       };
     }),
