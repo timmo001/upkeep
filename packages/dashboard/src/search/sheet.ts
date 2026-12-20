@@ -158,6 +158,7 @@ export const sheetStyles = css`
     overflow-wrap: anywhere;
   }
 
+  /* Decisions' alerts, until its own builder moves them onto gw-alert */
   .error {
     padding: var(--gw-space-3);
     color: var(--gw-color-text-strong);

@@ -44,7 +44,14 @@ import * as Runs from "@upkeep/api/runs/Service";
 import { bindable } from "@upkeep/api/steps";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import {
   DateTime,
   Deferred,
@@ -64,11 +71,11 @@ import {
   follow,
   type Following,
   memoised,
-  panel,
   since,
   type Services,
   stop,
 } from "../live/support.ts";
+import { checkedOf, sheetStyles, valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
 import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
@@ -172,27 +179,33 @@ export class AutomationsSheet extends LitElement {
   };
 
   static override readonly styles = [
-    panel,
+    sheetStyles,
     css`
       :host {
         overflow: visible;
       }
 
-      textarea {
-        box-sizing: border-box;
-        width: 100%;
-        min-height: 14rem;
-        font-family: var(--gw-font-family-mono, monospace);
-        font-size: var(--gw-font-size-xs, 0.75rem);
+      .editor {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--gw-space-3);
       }
 
-      input[type="text"] {
-        box-sizing: border-box;
-        min-width: 0;
+      h3 {
+        font-size: var(--gw-font-size-m);
       }
 
-      .group {
-        margin-block-start: var(--gw-space-3, 0.75rem);
+      .details {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--gw-space-3);
+        padding-block-start: var(--gw-space-3);
+      }
+
+      ul.stack > li,
+      .details ul {
+        display: grid;
+        gap: var(--gw-space-1);
       }
     `,
   ];
@@ -719,7 +732,8 @@ export class AutomationsSheet extends LitElement {
     const id = automation.definition.id;
 
     if (trial.kind === "queued")
-      return html`<div
+      return html`<gw-alert
+        tone="info"
         data-row=${`trial:${id}`}
         data-state="queued"
         data-decision=${trial.decision._tag}
@@ -728,17 +742,18 @@ export class AutomationsSheet extends LitElement {
         ${
           GateDecision.guards.Refused(trial.decision)
             ? nothing
-            : html`<span class="quiet">
+            : html`<span class="muted">
                 Waiting for a worker. Every output will be held.
               </span>`
         }
-      </div>`;
+      </gw-alert>`;
 
     const { ended } = trial;
     const decided = decidingStep(ended);
     const step = automation.definition.steps[decided];
 
-    return html`<div
+    return html`<gw-alert
+      tone="info"
       data-row=${`trial:${id}`}
       data-state="ended"
       data-result=${ended.result}
@@ -758,80 +773,83 @@ export class AutomationsSheet extends LitElement {
       }
       ${
         ended.outputs.length === 0
-          ? html`<p class="quiet" data-outputs="none">Nothing was held.</p>`
+          ? html`<p class="muted" data-outputs="none">Nothing was held.</p>`
           : html`<p>Every output was held, none was made:</p>
               <ul data-outputs>
                 ${ended.outputs.map((output) => html`<li>${outputWords(output)}</li>`)}
               </ul>`
       }
-    </div>`;
+    </gw-alert>`;
   }
 
   private editorView(automation: Automation) {
     const editor = this.editor;
 
     if (editor?.id !== automation.definition.id)
-      return html`<button
-        class="link"
-        type="button"
+      return html`<gw-button
+        appearance="plain"
+        size="small"
         data-action="edit"
         @click=${() => this.openEditor(automation)}
-      >
-        Edit the definition
-      </button>`;
+        >Edit the definition</gw-button
+      >`;
 
     if (editor.load === "loading")
-      return html`<p aria-busy="true">Loading the file</p>`;
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+      ></gw-skeleton-lines>`;
 
     if (editor.load === "missing")
-      return html`<p data-editor="missing">
+      return html`<gw-alert tone="warning" data-editor="missing">
         ${editor.path} isn't in the wiki yet.
-      </p>`;
+      </gw-alert>`;
 
     if (editor.load === "failed")
-      return html`<p data-editor="failed">
+      return html`<gw-alert tone="danger" data-editor="failed">
         The server didn't answer for ${editor.path}.
-      </p>`;
+      </gw-alert>`;
 
     const issues = this.issuesOf(editor.path, editor.draft);
     const dirty = editor.draft !== editor.saved;
 
     return html`<section
+      class="editor"
       data-row=${`editor:${editor.id}`}
       data-editor=${editor.id}
       data-dirty=${dirty}
     >
-      <header>
-        <h3>${editor.path}</h3>
-        <button
-          class="link"
-          type="button"
+      <header class="row">
+        <h3 class="grow">${editor.path}</h3>
+        <gw-button
+          appearance="plain"
+          size="small"
           @click=${() => (this.editor = undefined)}
+          >Close</gw-button
         >
-          Close
-        </button>
       </header>
-      <textarea
-        aria-label="Definition"
-        spellcheck="false"
+      <gw-input
+        multiline
+        monospace
+        rows="14"
+        label="Definition"
+        label-hidden
+        data-input="definition"
         .value=${editor.draft}
         @input=${(event: Event) => {
-          if (
-            event.target instanceof HTMLTextAreaElement &&
-            this.editor?.id === editor.id
-          )
+          if (this.editor?.id === editor.id)
             this.editor = {
               ...this.editor,
-              draft: event.target.value,
+              draft: valueOf(event),
               checked: undefined,
               failure: undefined,
             };
         }}
-      ></textarea>
+      ></gw-input>
       ${
         issues.length === 0
           ? html`<p
-              class="quiet"
+              class="muted"
               data-row=${`parse:${editor.id}`}
               data-issues="0"
             >
@@ -849,40 +867,48 @@ export class AutomationsSheet extends LitElement {
               )}
             </ul>`
       }
-      <div class="line">
-        <button
-          class="link"
-          type="button"
+      <div class="row">
+        <gw-button
+          appearance="outlined"
+          size="small"
           data-action="validate"
           @click=${() => this.validate(editor)}
+          >Check on the server</gw-button
         >
-          Check on the server
-        </button>
-        <button
-          class="link"
-          type="button"
+        <gw-button
+          size="small"
           data-action="save"
-          ?disabled=${editor.saving || !dirty}
+          ?disabled=${!dirty}
+          ?loading=${editor.saving}
           @click=${() => this.save(editor)}
+          >Save</gw-button
         >
-          ${editor.saving ? "Saving" : "Save"}
-        </button>
       </div>
       ${
         editor.checked === "valid"
-          ? html`<p data-row="checked" data-checked="valid">
+          ? html`<gw-alert
+              tone="success"
+              data-row="checked"
+              data-checked="valid"
+            >
               The server accepts it.
-            </p>`
+            </gw-alert>`
           : editor.checked === undefined
             ? nothing
-            : html`<ul data-row="checked" data-checked="invalid">
-                ${editor.checked.map(
-                  (issue) =>
-                    html`<li>
-                      ${issue.path === "" ? "" : `${issue.path}: `}${issue.message}
-                    </li>`,
-                )}
-              </ul>`
+            : html`<gw-alert
+                tone="danger"
+                data-row="checked"
+                data-checked="invalid"
+              >
+                <ul>
+                  ${editor.checked.map(
+                    (issue) =>
+                      html`<li>
+                        ${issue.path === "" ? "" : `${issue.path}: `}${issue.message}
+                      </li>`,
+                  )}
+                </ul>
+              </gw-alert>`
       }
       ${
         editor.failure === undefined
@@ -926,66 +952,62 @@ export class AutomationsSheet extends LitElement {
       data-details=${id}
       data-fields=${fields.join(",")}
     >
-      <div class="line">
-        <button
-          class="link"
-          type="button"
+      <div class="row">
+        <gw-button
+          appearance="plain"
+          size="small"
           data-action="history"
           @click=${() =>
             this.open.value?.open({ area: "log", params: { automation: id } })}
+          >History in the Log</gw-button
         >
-          History in the Log
-        </button>
       </div>
-      <div class="line">
+      <div class="row">
         ${
           fields.includes("repo")
-            ? html`<input
-                type="text"
+            ? html`<gw-input
+                size="small"
+                class="grow"
                 placeholder="owner/repo"
-                aria-label="Repository"
+                label="Repository"
+                label-hidden
                 data-input="repo"
                 .value=${form.repo}
-                @input=${(event: Event) => {
-                  if (event.target instanceof HTMLInputElement)
-                    this.edit(id, { repo: event.target.value });
-                }}
-              />`
+                @input=${(event: Event) =>
+                  this.edit(id, { repo: valueOf(event) })}
+              ></gw-input>`
             : nothing
         }
         ${
           fields.includes("target")
-            ? html`<input
-                type="text"
+            ? html`<gw-input
+                size="small"
+                class="grow"
                 placeholder="Pull request, branch or range"
-                aria-label="Pull request, branch or range"
+                label="Pull request, branch or range"
+                label-hidden
                 data-input="target"
                 .value=${form.target}
-                @input=${(event: Event) => {
-                  if (event.target instanceof HTMLInputElement)
-                    this.edit(id, { target: event.target.value });
-                }}
-              />`
+                @input=${(event: Event) =>
+                  this.edit(id, { target: valueOf(event) })}
+              ></gw-input>`
             : nothing
         }
-        <button
-          class="link"
-          type="button"
+        <gw-button
+          size="small"
           data-action="run"
-          ?disabled=${state?.busy === "run"}
+          ?loading=${state?.busy === "run"}
           @click=${() => this.runByHand(automation)}
+          >Run by hand</gw-button
         >
-          Run by hand
-        </button>
-        <button
-          class="link"
-          type="button"
+        <gw-button
+          appearance="outlined"
+          size="small"
           data-action="try"
-          ?disabled=${state?.busy === "try"}
+          ?loading=${state?.busy === "try"}
           @click=${() => this.tryIt(automation)}
+          >Try it</gw-button
         >
-          Try it
-        </button>
       </div>
       ${
         state?.decision === undefined
@@ -1010,7 +1032,7 @@ export class AutomationsSheet extends LitElement {
       <h3>Open runs</h3>
       ${
         own.length === 0
-          ? html`<p class="quiet" data-empty="runs">No open runs.</p>`
+          ? html`<p class="muted" data-empty="runs">No open runs.</p>`
           : html`<ul>
               ${own.map(
                 (run) =>
@@ -1035,6 +1057,7 @@ export class AutomationsSheet extends LitElement {
     const open = this.expanded === id;
 
     return html`<li
+      class="card"
       data-row=${id}
       data-title=${definition.title}
       data-enabled=${automation.enabled}
@@ -1043,21 +1066,15 @@ export class AutomationsSheet extends LitElement {
       data-next=${automation.nextRun === undefined ? "" : DateTime.formatIso(automation.nextRun)}
       data-last=${automation.lastRun === undefined ? "" : DateTime.formatIso(automation.lastRun)}
     >
-      <div class="line">
-        <label class="line grow">
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label=${`${definition.title} is on`}
-            .checked=${live(automation.enabled)}
-            ?disabled=${state?.busy === "switch"}
-            @change=${(event: Event) => {
-              if (event.target instanceof HTMLInputElement)
-                this.setEnabled(automation, event.target.checked);
-            }}
-          />
-          <strong>${definition.title}</strong>
-        </label>
+      <div class="row">
+        <gw-switch
+          class="grow"
+          label=${definition.title}
+          .checked=${live(automation.enabled)}
+          ?disabled=${state?.busy === "switch"}
+          @change=${(event: Event) =>
+            this.setEnabled(automation, checkedOf(event))}
+        ></gw-switch>
         ${
           definition.source === undefined
             ? nothing
@@ -1068,22 +1085,13 @@ export class AutomationsSheet extends LitElement {
         <gw-chip tone=${automation.enabled ? "success" : "neutral"}>
           ${automation.enabled ? "On" : "Off"}
         </gw-chip>
-        <button
-          class="link"
-          type="button"
-          aria-expanded=${open}
-          data-action="details"
-          @click=${() => this.toggle(id)}
-        >
-          ${open ? "Less" : "More"}
-        </button>
       </div>
-      <div class="quiet">${definition.description}</div>
-      <div class="quiet">
+      <div class="muted">${definition.description}</div>
+      <div class="muted">
         ${definition.triggers.map(triggerWords).join("; ")} ·
         ${whenWords(definition.when)} · ${coalesceWords(definition.coalesce)}
       </div>
-      <div class="quiet">
+      <div class="muted">
         ${
           automation.lastRun === undefined
             ? "Never run"
@@ -1094,7 +1102,23 @@ export class AutomationsSheet extends LitElement {
             : `, next ${DateTime.toDate(automation.nextRun).toLocaleString()}`
         }
       </div>
-      ${open ? this.details(automation, now) : nothing}
+      <gw-expansion
+        heading="Details"
+        data-action="details"
+        ?open=${open}
+        @toggle=${(event: Event) => {
+          // Its toggle event bubbles out to the sheet, which reads it as its own and closes
+          event.stopPropagation();
+
+          if (
+            event.currentTarget instanceof GwExpansion &&
+            event.currentTarget.open !== (this.expanded === id)
+          )
+            this.toggle(id);
+        }}
+      >
+        ${open ? this.details(automation, now) : nothing}
+      </gw-expansion>
     </li>`;
   }
 
@@ -1102,25 +1126,29 @@ export class AutomationsSheet extends LitElement {
     const now = Date.now();
     const groups = this.grouped(this.automations);
 
-    return html`
+    return html`<div class="stack">
       ${
         this.load === "unreachable"
-          ? html`<p role="alert">The server didn't answer. Trying again.</p>`
+          ? html`<gw-alert tone="warning" urgent
+              >The server didn't answer. Trying again.</gw-alert
+            >`
           : nothing
       }
       ${
         this.parks.length === 0
           ? nothing
-          : html`<section data-parks>
+          : html`<section class="stack" data-parks>
               <h3>Parked</h3>
-              <ul>
+              <ul class="stack">
                 ${this.parks.map(
                   (park) =>
                     html`<li
                       data-row=${`park:${park.repo}:${park.automation ?? ""}`}
                     >
-                      ${park.repo}${park.automation === undefined ? "" : `, ${park.automation}`}:
-                      ${park.reason}
+                      <gw-alert tone="warning">
+                        ${park.repo}${park.automation === undefined ? "" : `, ${park.automation}`}:
+                        ${park.reason}
+                      </gw-alert>
                     </li>`,
                 )}
               </ul>
@@ -1128,16 +1156,22 @@ export class AutomationsSheet extends LitElement {
       }
       ${
         groups.length === 0
-          ? html`<p class="quiet" data-empty>
-              ${this.load === "loading" ? "Loading" : "No automations."}
-            </p>`
+          ? this.load === "loading"
+            ? html`<gw-skeleton-lines
+                lines="4"
+                data-empty
+                aria-busy="true"
+              ></gw-skeleton-lines>`
+            : html`<gw-empty-state data-empty heading="No automations"
+                >Definitions in the wiki show here.</gw-empty-state
+              >`
           : groups.map(
               (group) =>
-                html`<section class="group" data-group=${group.owner}>
-                  <h2>
+                html`<section class="stack" data-group=${group.owner}>
+                  <h3>
                     ${group.owner === "by-repo" ? "By repository" : group.owner}
-                  </h2>
-                  <ul>
+                  </h3>
+                  <ul class="stack">
                     ${repeat(
                       group.automations,
                       (automation) => automation.definition.id,
@@ -1147,7 +1181,7 @@ export class AutomationsSheet extends LitElement {
                 </section>`,
             )
       }
-    `;
+    </div>`;
   }
 
   override updated() {

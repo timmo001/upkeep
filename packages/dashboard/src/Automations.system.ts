@@ -258,7 +258,7 @@ export default rightTest<never, Act>({
                 choice<Action<never, Act>>({
                   page: {
                     kind: "fill",
-                    selector: `${within} [data-input="repo"]`,
+                    selector: `${within} [data-input="repo"] input`,
                     value,
                   },
                 }),
@@ -269,7 +269,7 @@ export default rightTest<never, Act>({
                 choice<Action<never, Act>>({
                   page: {
                     kind: "fill",
-                    selector: `${within} [data-input="target"]`,
+                    selector: `${within} [data-input="target"] input`,
                     value,
                   },
                 }),
