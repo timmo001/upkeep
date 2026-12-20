@@ -15,6 +15,7 @@ import type {
 import type { Message } from "@upkeep/api/coordinators/Schema";
 import type {
   CoordinatorId,
+  HeldId,
   RunId,
   SessionId,
   WikiPath,
@@ -246,30 +247,6 @@ export const textOfEntry = (entry: Entry) =>
       message.body.split("\n").slice(1).join("\n").trim(),
   });
 
-/**
- * The line under a title: when another entry has the same title, the first
- * line of what it says (so four "Skill change needs you" rows tell
- * themselves apart by the skill the server wrote in their summary), else who
- * it is for.
- */
-export const detailOf = (
-  entry: Entry,
-  all: ReadonlyArray<Entry>,
-  nameOf: (id: CoordinatorId) => string,
-  ageNow: string,
-) => {
-  const title = titleOfEntry(entry);
-
-  const shared = all.some(
-    (other) => other.id !== entry.id && titleOfEntry(other) === title,
-  );
-
-  const who = nameOf(coordinatorOf(entry));
-  const said = firstLine(textOfEntry(entry));
-
-  return shared && said !== "" ? `${who} · ${said}` : `${who} · ${ageNow}`;
-};
-
 /** What a card's chip calls it: what it is, not the server's kind it was held as (a skill change isn't a Failure). */
 export const chipOf = (entry: Entry) =>
   Entry.$match(entry, {
@@ -310,12 +287,22 @@ export type Place =
   | { readonly kind: "work"; readonly work: WorkId }
   | { readonly kind: "session"; readonly session: SessionId }
   | { readonly kind: "wiki"; readonly path: WikiPath }
+  | { readonly kind: "review"; readonly held: HeldId }
   | { readonly kind: "github"; readonly href: string };
 
 export interface Link {
   readonly label: string;
   readonly place: Place;
 }
+
+/** The Review button of an item that has something to look at: a wiki change, a review, a skill change. It opens the review sheet at the item. */
+export const reviewOf = (item: Held): Link | undefined =>
+  item.kind === "wiki-change" ||
+  item.kind === "review" ||
+  (item.kind === "failure" &&
+    item.about.subject?.startsWith("skills:") === true)
+    ? { label: "Review", place: { kind: "review", held: item.id } }
+    : undefined;
 
 /** What an item is about, as the Open buttons it offers, in the order they'd most likely be wanted. */
 export const linksOf = (about: Held["about"]): ReadonlyArray<Link> => {
@@ -491,12 +478,6 @@ export const revealing = (
   )
     ? filter
     : { ...everything, split: "all" };
-
-/** The choice a first Enter arms: the recommended one, when it's a single press (not Allow for…, which needs a scope). */
-export const recommendedChoice = (item: Held) =>
-  item.choices.find(
-    (choice) => choice.id === item.recommendation && choice.id !== "allow-for",
-  );
 
 /** The entry after or before `from` in the order shown, staying on the ends. */
 export const neighbour = (

@@ -144,7 +144,6 @@ export class Permissions extends Sheet implements AnswerHost {
               .name=${this.roster.nameOf(item.coordinator)}
               .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
               .expanded=${true}
-              .fixed=${true}
               .busy=${this.answers.busy.has(item.id)}
               .sending=${this.answers.sending.get(item.id)}
               .sent=${this.answers.sent.get(item.id)}

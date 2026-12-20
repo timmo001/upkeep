@@ -1,6 +1,7 @@
 /**
  * Where an item's Open button goes: the Log at its run, Work at its piece of
- * work, a wiki page, the chat of one of its sessions, or the pull request or
+ * work, a wiki page, the chat of one of its sessions, the review sheet at it
+ * (by its URL until that sheet is an area the page can open), or the pull request or
  * repository on GitHub in a new tab. One place for it, so the rail and the
  * Decisions sheet send an item's links the same way.
  */
@@ -31,5 +32,13 @@ export const followLink = (
       return open?.open("chat");
     case "github":
       return void window.open(place.href, "_blank", "noopener");
+    case "review": {
+      const url = new URL(location.href);
+
+      url.searchParams.set("sheet", "review");
+      url.searchParams.set("held", place.held);
+
+      return location.assign(url);
+    }
   }
 };

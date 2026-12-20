@@ -27,6 +27,7 @@ import {
   groupsOf,
   neighbour,
   revealing,
+  reviewOf,
   shortTitle,
   shownEntries,
   type Split,
@@ -272,6 +273,27 @@ propTest(
     expect(chipOf(entry)).toBe(skill ? "Skill change" : "Failure");
     expect(categoryOf(made)).toBe(skill ? "skill" : "failure");
     expect(asksQuestion(made)).toBe(false);
+  }),
+);
+
+propTest(
+  "Review is offered for a wiki change, a review and a skill-change failure, and for nothing else, always opening the review sheet at the item",
+  property(item, gen.bool(), (held, skill) => {
+    const made = patched(held, {
+      about: skill ? { subject: "skills:plannotator" } : {},
+    });
+
+    const link = reviewOf(made);
+
+    const reviewable =
+      made.kind === "wiki-change" ||
+      made.kind === "review" ||
+      (made.kind === "failure" && skill);
+
+    expect(link !== undefined).toBe(reviewable);
+
+    if (link !== undefined)
+      expect(link.place).toEqual({ kind: "review", held: made.id });
   }),
 );
 

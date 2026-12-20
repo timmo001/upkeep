@@ -1,18 +1,23 @@
 /**
  * One thing waiting on him, `<upkeep-held-card>`: the one card the Needs-you
  * column, the Decisions sheet and the permission prompts over the chat all
- * draw. It is small until it's the one open: a single line of small text
- * (what it is, who it's for, how old), a title of at most two lines, two
- * lines of summary and its real actions; Show more opens it to the whole
- * title and summary and the Recommended line. It only draws and reports what
+ * draw. Collapsed it says what it is in a line (kind, who it is for, how old),
+ * a title of at most two lines, a line of summary and, when there is a
+ * recommendation, "Recommended: <choice>" with a small Do it beside it. Open
+ * (one at a time) it is the question: the whole summary, then the choices as a
+ * radio list with the recommended one marked and selected to start, and one
+ * Answer button that sends the selected one. It only draws and reports what
  * was pressed; whoever holds the item answers it (`HeldAnswers`).
  *
- * Its actions are the item's own. With choices, a button for each, the
- * recommended one filled (a permission's three allows, Allow for… a menu of
- * its scopes, Deny set apart). With no choices, a field to answer in only
- * when the item asks a question; otherwise Open for where its data points and
- * Dismiss. Send to Inbox is in the overflow menu, and shows what it would
- * send before it sends.
+ * A permission is a different kind of answer, so it is always open and keeps
+ * its buttons (Allow once, Allow always, Allow for… a menu of its scopes, Deny
+ * set apart): it is pinned over the chat to be answered at once, and folding
+ * it would hide the command it asks about. An item with no choices has a
+ * field to answer in only when it asks a question, else Open for where its
+ * data points and Dismiss. Send to Inbox is in the overflow menu once it is
+ * open, and shows what it would send before it sends. An item with something
+ * to look at (a wiki change, a review, a skill change) has Review as its first
+ * action, which opens the review sheet at it.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -37,6 +42,7 @@ import {
   heldOf,
   type Link,
   linksOf,
+  reviewOf,
   permissionGroups,
   scopes,
   shortTitle,
@@ -54,20 +60,28 @@ export interface CardAnswer {
 export const commandOf = (item: Held) =>
   item.summary.split("\n")[0]?.trim() || item.title;
 
+/** Where a press goes on its own, not to the card's open and close. */
+const controls =
+  "gw-button, gw-menu-button, gw-input, input, label, a[href], button, [role=radiogroup]";
+
+/** What takes the focus when a card is entered: the selected choice or the answer field. A card with only buttons (a permission, a dismiss) keeps it on its row, so a second Enter never answers one. */
+const answerFirst = [
+  "input[type=radio]:checked",
+  "input[type=radio]",
+  "gw-input",
+];
+
 export class HeldCard extends LitElement {
   static override readonly properties = {
     entry: { attribute: false },
     name: {},
     age: {},
     expanded: { type: Boolean, reflect: true },
-    bare: { type: Boolean },
-    fixed: { type: Boolean },
     busy: { type: Boolean },
-    armed: {},
     draft: {},
     sending: { attribute: false },
     sent: { attribute: false },
-    clamped: { state: true },
+    picked: { state: true },
   };
 
   static override readonly styles = css`
@@ -75,13 +89,9 @@ export class HeldCard extends LitElement {
       position: relative;
       display: block;
       box-sizing: border-box;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      padding: var(--gw-space-3, 0.75rem);
       color: var(--gw-color-text-primary);
       font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    :host([bare]) {
-      padding: 0;
     }
 
     .meta {
@@ -89,40 +99,16 @@ export class HeldCard extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       gap: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      margin-block-end: 0;
       color: var(--gw-color-text-secondary);
       font-size: var(--gw-font-size-xs, 0.75rem);
     }
 
-    .meta .kind {
-      color: var(--gw-color-text-strong);
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
-
-    /* The overflow menu rides in the meta line, so the actions row is only actions */
-    .meta .apart {
-      margin-inline-start: auto;
-      margin-block: calc(var(--gw-space-2, 0.5rem) * -1);
-    }
-
-    /* Always directly under the summary, at the start edge, on every card */
-    .more {
-      display: block;
-      margin-block-start: var(--gw-space-1, 0.25rem);
-      margin-inline-start: calc(var(--gw-space-2, 0.5rem) * -1);
-      width: fit-content;
-    }
-
-    .meta .urgent {
-      color: var(--gw-color-text-danger, var(--gw-color-text-strong));
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
-
     h4 {
-      margin: 0;
+      margin: var(--gw-space-1, 0.25rem) 0 0;
       color: var(--gw-color-text-strong);
-      font-size: var(--gw-font-size-m, 1rem);
-      line-height: 1.3;
+      font-size: var(--gw-font-size-s, 0.875rem);
+      font-weight: var(--gw-font-weight-strong, 600);
+      line-height: 1.35;
       overflow-wrap: anywhere;
     }
 
@@ -131,9 +117,15 @@ export class HeldCard extends LitElement {
     }
 
     .text {
-      margin-block-start: 0;
+      margin-block-start: var(--gw-space-1, 0.25rem);
+      color: var(--gw-color-text-secondary);
       white-space: pre-line;
       overflow-wrap: anywhere;
+    }
+
+    :host([expanded]) .text,
+    :host([data-permission]) .text {
+      color: var(--gw-color-text-primary);
     }
 
     .clamp {
@@ -143,9 +135,40 @@ export class HeldCard extends LitElement {
       -webkit-line-clamp: 2;
     }
 
+    .clamp.one {
+      -webkit-line-clamp: 1;
+      white-space: normal;
+    }
+
+    /* A card that can be opened says so under the pointer */
+    :host(:not([expanded]):not([data-permission])),
+    :host([expanded]:not([data-permission])) .head {
+      cursor: pointer;
+    }
+
     .recommended {
-      margin-block-start: var(--gw-space-1, 0.25rem);
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      margin-block-start: var(--gw-space-2, 0.5rem);
       color: var(--gw-color-text-secondary);
+    }
+
+    .recommended .which {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .recommended .which b {
+      color: var(--gw-color-text-strong);
+      font-weight: var(--gw-font-weight-strong, 600);
+    }
+
+    .recommended gw-button {
+      flex: none;
     }
 
     code {
@@ -165,11 +188,64 @@ export class HeldCard extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    /* The padding sits in a transparent border: overflow clips at the padding edge, so padding would show the top of the line the clamp hides */
-    code.clamp {
-      max-height: none;
-      padding-block: 0;
-      border-block: var(--gw-space-2, 0.5rem) solid transparent;
+    .choices {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-1, 0.25rem);
+      margin-block-start: var(--gw-space-3, 0.75rem);
+    }
+
+    .choice {
+      display: flex;
+      align-items: flex-start;
+      gap: var(--gw-space-2, 0.5rem);
+      box-sizing: border-box;
+      min-block-size: var(--gw-target-min, 2.5rem);
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      border: 1px solid var(--gw-color-border-quiet);
+      border-radius: var(--gw-radius-control, 0.375rem);
+      color: var(--gw-color-text-primary);
+      line-height: 1.35;
+      cursor: pointer;
+    }
+
+    .choice:hover {
+      background: var(--gw-color-fill-neutral-hovered);
+    }
+
+    .choice[data-selected] {
+      border-color: var(--gw-color-border-accent);
+      background: var(--gw-color-fill-accent-quiet);
+    }
+
+    .choice:has(input:focus-visible) {
+      outline: var(--gw-focus-width, 2px) solid var(--gw-color-focus);
+      outline-offset: 1px;
+    }
+
+    .choice input {
+      flex: none;
+      inline-size: 1rem;
+      block-size: 1rem;
+      margin: 0.125rem 0 0;
+      accent-color: var(--gw-color-accent);
+    }
+
+    .choice .words {
+      display: flex;
+      flex: 1 1 auto;
+      flex-direction: column;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .choice .detail {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    .choice gw-chip {
+      flex: none;
     }
 
     .answers {
@@ -177,25 +253,21 @@ export class HeldCard extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       gap: var(--gw-space-2, 0.5rem);
-      margin-block-start: var(--gw-space-1, 0.25rem);
+      margin-block-start: var(--gw-space-3, 0.75rem);
     }
 
     .answers .apart {
       margin-inline-start: auto;
     }
 
+    .answers .apart ~ .apart {
+      margin-inline-start: 0;
+    }
+
     /* A long choice wraps inside the card, never past its edge */
     .answers gw-button {
       min-width: 0;
       max-width: 100%;
-    }
-
-    .answers gw-button::part(button) {
-      height: auto;
-      padding-block: var(--gw-space-2, 0.5rem);
-      line-height: 1.25;
-      text-align: start;
-      white-space: normal;
     }
 
     .ask {
@@ -222,16 +294,13 @@ export class HeldCard extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    .preview .answers {
+      margin-block-start: 0;
+    }
+
     .failed {
       margin-block-start: var(--gw-space-2, 0.5rem);
       color: var(--gw-color-text-strong);
-    }
-
-    /* Over the card's top edge, so pressing Enter once says what a second press does without moving anything */
-    .hint {
-      position: absolute;
-      inset-block-start: calc(var(--gw-space-3, 0.75rem) * -1);
-      inset-inline-end: var(--gw-space-3, 0.75rem);
     }
   `;
 
@@ -240,19 +309,14 @@ export class HeldCard extends LitElement {
   declare name: string;
   /** How old it is: "2 d ago". */
   declare age: string;
-  /** The one open card: whole title, whole summary, the recommendation. */
+  /** The one open card: the whole summary and the question. */
   declare expanded: boolean;
-  /** Without the line and title that a row above it already says. */
-  declare bare: boolean;
-  /** Always open, as a permission prompt is: no Show more. */
-  declare fixed: boolean;
   declare busy: boolean;
-  /** The choice a first press of Enter has armed. */
-  declare armed: string | undefined;
   declare draft: string;
   declare sending: Sending | undefined;
   declare sent: Held["sent"] | undefined;
-  declare private clamped: boolean;
+  /** The choice he selected; unset, the recommended one is. */
+  declare private picked: string | undefined;
 
   private heightWas = 0;
 
@@ -261,14 +325,17 @@ export class HeldCard extends LitElement {
     this.name = "";
     this.age = "";
     this.expanded = false;
-    this.bare = false;
-    this.fixed = false;
     this.busy = false;
     this.draft = "";
-    this.clamped = false;
+    this.addEventListener("click", this.onPress);
   }
 
   override willUpdate(changed: Map<string, unknown>) {
+    this.toggleAttribute(
+      "data-permission",
+      this.entry !== undefined && heldOf(this.entry)?.kind === "permission",
+    );
+
     if (changed.has("expanded")) {
       inMilliseconds(this);
       this.heightWas = this.offsetHeight;
@@ -278,21 +345,19 @@ export class HeldCard extends LitElement {
   override updated(changed: Map<string, unknown>) {
     if (changed.has("expanded") && changed.get("expanded") !== undefined)
       animateHeight(this, this.heightWas);
-
-    if (this.expanded) return;
-
-    const clipped = this.isClipped();
-
-    if (clipped !== this.clamped) this.clamped = clipped;
   }
 
-  /** Whether the title or the summary is cut off by its line limit. */
-  private isClipped() {
-    return ["h4.clamp", "[data-summary].clamp, code.clamp"].some((selector) => {
-      const each = this.renderRoot.querySelector(selector);
+  /** Puts the focus on what answers the card: the selected choice, its field, or its first button. */
+  focusAnswer() {
+    for (const selector of answerFirst) {
+      const found = this.renderRoot.querySelector(selector);
 
-      return each !== null && each.scrollHeight > each.clientHeight + 1;
-    });
+      if (found instanceof HTMLElement) {
+        found.focus();
+
+        return;
+      }
+    }
   }
 
   private say(
@@ -308,24 +373,61 @@ export class HeldCard extends LitElement {
     if (!this.busy) this.say("answer", answer);
   }
 
-  private choiceButton(choice: Choice, recommended: boolean) {
+  /** What the radio list has selected: his pick, else the recommended choice. */
+  private selection(item: Held) {
+    const has = (id: string | undefined) =>
+      id !== undefined && item.choices.some((choice) => choice.id === id);
+
+    return has(this.picked)
+      ? this.picked
+      : has(item.recommendation)
+        ? item.recommendation
+        : undefined;
+  }
+
+  private submit(item: Held) {
+    const choice = this.selection(item);
+
+    if (choice !== undefined) this.answer({ choice });
+  }
+
+  /** A press on the card that isn't on one of its controls opens or closes it. */
+  private readonly onPress = (event: MouseEvent) => {
+    if (this.entry === undefined || this.hasAttribute("data-permission"))
+      return;
+
+    const path = event.composedPath().filter((each) => each instanceof Element);
+
+    if (path.some((each) => each.matches(controls))) return;
+
+    if (window.getSelection()?.toString() !== "") return;
+
+    if (this.expanded && !path.some((each) => each.matches(".head"))) return;
+
+    this.say("toggle");
+  };
+
+  private recommendedLabel(item: Held) {
+    return (
+      item.choices.find((found) => found.id === item.recommendation)?.label ??
+      item.recommendation
+    );
+  }
+
+  private permissionButton(choice: Choice) {
     return html`<gw-button
       size="small"
-      appearance=${recommended ? "accent" : "filled"}
-      variant=${recommended ? "brand" : "neutral"}
+      appearance="filled"
+      variant="neutral"
       data-answer=${choice.id}
-      ?data-armed=${this.armed === choice.id}
       ?loading=${this.busy}
       @click=${() => this.answer({ choice: choice.id })}
-      >${choice.label}${
-        choice.detail === undefined || choice.detail === ""
-          ? nothing
-          : html` <span class="detail">${choice.detail}</span>`
-      }</gw-button
+      >${choice.label}</gw-button
     >`;
   }
 
-  private choices(item: Held) {
+  /** A permission's answers, as the decision settles them: three allows, Deny set apart. */
+  private permissionChoices(item: Held) {
     const groups = permissionGroups(item.choices);
 
     return html`${groups.allow.map((choice) =>
@@ -349,11 +451,9 @@ export class HeldCard extends LitElement {
                 this.answer({ choice: choice.id, scope: scope.id });
             }}
           ></gw-menu-button>`
-        : this.choiceButton(choice, item.recommendation === choice.id),
+        : this.permissionButton(choice),
     )}
-    ${groups.other.map((choice) =>
-      this.choiceButton(choice, item.recommendation === choice.id),
-    )}
+    ${groups.other.map((choice) => this.permissionButton(choice))}
     ${groups.deny.map(
       (choice) =>
         html`<gw-button
@@ -369,7 +469,59 @@ export class HeldCard extends LitElement {
     )}`;
   }
 
-  private question(item: Held) {
+  /** The choices as a radio list: arrows move, Space selects, the recommended one is marked and selected to start. */
+  private radios(item: Held) {
+    const selected = this.selection(item);
+
+    return html`<div
+      class="choices"
+      role="radiogroup"
+      aria-label="Choices"
+      data-choices
+      @keydown=${(event: KeyboardEvent) => {
+        if (event.key !== "Enter") return;
+
+        event.preventDefault();
+        this.submit(item);
+      }}
+    >
+      ${item.choices.map(
+        (choice) =>
+          html`<label class="choice" ?data-selected=${selected === choice.id}>
+            <input
+              type="radio"
+              name=${`choice-${item.id}`}
+              value=${choice.id}
+              data-choice=${choice.id}
+              .checked=${selected === choice.id}
+              @change=${() => {
+                if (!this.busy) this.picked = choice.id;
+              }}
+            />
+            <span class="words"
+              >${choice.label}${
+                choice.detail === undefined || choice.detail === ""
+                  ? nothing
+                  : html`<span class="detail">${choice.detail}</span>`
+              }</span
+            >
+            ${
+              item.recommendation === choice.id
+                ? html`<gw-chip size="xs" tone="accent" data-recommended
+                    >Recommended</gw-chip
+                  >`
+                : nothing
+            }
+          </label>`,
+      )}
+    </div>`;
+  }
+
+  private field(item: Held) {
+    const send = () => {
+      if (this.draft.trim() !== "") this.answer({ text: this.draft });
+    };
+
     return html`<gw-input
         class="ask"
         size="small"
@@ -378,6 +530,9 @@ export class HeldCard extends LitElement {
         placeholder="Your answer"
         data-text-for=${item.id}
         .value=${this.draft}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Enter") send();
+        }}
         @input=${(event: Event) =>
           this.say(
             "draft",
@@ -390,26 +545,36 @@ export class HeldCard extends LitElement {
       <gw-button
         size="small"
         data-answer-text
+        data-answer-submit
         ?loading=${this.busy}
         ?disabled=${this.draft.trim() === ""}
-        @click=${() => this.answer({ text: this.draft })}
+        @click=${send}
         >Answer</gw-button
       >`;
   }
 
-  /** With no choices and no question: where the item points, and Dismiss. */
+  private linkButton(link: Link) {
+    return html`<gw-button
+      size="small"
+      appearance="filled"
+      variant="neutral"
+      data-open=${link.place.kind}
+      @click=${() => this.say("open-link", link)}
+      >${link.label}</gw-button
+    >`;
+  }
+
+  /** The Review button, first among an item's actions where it has something to look at. */
+  private review(item: Held) {
+    const link = reviewOf(item);
+
+    return link === undefined ? nothing : this.linkButton(link);
+  }
+
+  /** With no choices and no question: Review where there is something to look at, where the item points, and Dismiss. */
   private plain(item: Held) {
-    return html`${linksOf(item.about).map(
-        (link: Link) =>
-          html`<gw-button
-            size="small"
-            appearance="filled"
-            variant="neutral"
-            data-open=${link.place.kind}
-            @click=${() => this.say("open-link", link)}
-            >${link.label}</gw-button
-          >`,
-      )}
+    return html`${this.review(item)}
+      ${linksOf(item.about).map((link: Link) => this.linkButton(link))}
       <gw-button
         size="small"
         appearance="outlined"
@@ -422,12 +587,14 @@ export class HeldCard extends LitElement {
       >`;
   }
 
+  /** Send to Inbox, and Dismiss where the server takes one (an item with no choices); an item with choices is dismissed by none of them. */
   private overflow(item: Held) {
     const sent = this.sent ?? item.sent;
+    const dismissable = item.choices.length === 0 && asksQuestion(item);
 
     return html`<gw-menu-button
       class="apart"
-      size="xs"
+      size="small"
       appearance="plain"
       labels="hide"
       label="More"
@@ -441,9 +608,13 @@ export class HeldCard extends LitElement {
               label: `In the Inbox: ${sent.thread}`,
               disabled: true,
             },
+        ...(dismissable ? [{ value: "dismiss", label: "Dismiss" }] : []),
       ]}
       @select=${(event: CustomEvent<{ value: string }>) => {
         if (event.detail.value === "send") this.say("preview");
+
+        if (event.detail.value === "dismiss")
+          this.answer({ text: "Dismissed" });
       }}
     ></gw-menu-button>`;
   }
@@ -507,19 +678,74 @@ export class HeldCard extends LitElement {
     </div>`;
   }
 
-  private actions(item: Held) {
-    const choices = item.choices.length > 0;
+  /** Collapsed: Review where there is something to look at, the recommendation with Do it beside it, or the item's own quick actions. */
+  private glance(item: Held) {
+    if (item.choices.length > 0) {
+      const recommended = item.choices.find(
+        (found) => found.id === item.recommendation,
+      );
 
-    return html`<div class="answers" role="group" aria-label="Answer this">
-      ${
-        choices
-          ? this.choices(item)
-          : asksQuestion(item)
-            ? this.question(item)
-            : this.plain(item)
+      if (recommended === undefined)
+        return reviewOf(item) === undefined
+          ? nothing
+          : html`<div class="answers">${this.review(item)}</div>`;
+
+      return html`<div class="recommended" data-recommendation>
+        <span class="which" data-recommended-label
+          ><b>Recommended:</b> ${recommended.label}</span
+        >
+        ${this.review(item)}
+        <gw-button
+          size="small"
+          data-do-it
+          label=${`Do it: ${recommended.label}`}
+          ?loading=${this.busy}
+          @click=${() => this.answer({ choice: recommended.id })}
+          >Do it</gw-button
+        >
+      </div>`;
+    }
+
+    return asksQuestion(item)
+      ? nothing
+      : html`<div class="answers">${this.plain(item)}</div>`;
+  }
+
+  /** Open: the question, and the way to answer it. */
+  private openActions(item: Held) {
+    if (item.kind === "permission")
+      return html`<div class="answers" role="group" aria-label="Answer this">
+        ${this.permissionChoices(item)} ${this.overflow(item)}
+      </div>`;
+
+    if (item.choices.length > 0)
+      return html`${this.radios(item)}
+        <div class="answers">
+          ${this.review(item)}
+          <gw-button
+            size="small"
+            data-answer-submit
+            ?loading=${this.busy}
+            ?disabled=${this.selection(item) === undefined}
+            @click=${() => this.submit(item)}
+            >Answer</gw-button
+          >
+          ${this.overflow(item)}
+        </div>`;
+
+    const recommended = this.recommendedLabel(item);
+
+    return html`${
+        recommended === undefined
+          ? nothing
+          : html`<p class="text" data-recommendation>
+              Recommended: ${recommended}
+            </p>`
       }
-      ${this.bare ? this.overflow(item) : nothing}
-    </div>`;
+      <div class="answers">
+        ${asksQuestion(item) ? this.field(item) : this.plain(item)}
+        ${this.overflow(item)}
+      </div>`;
   }
 
   override render() {
@@ -530,72 +756,48 @@ export class HeldCard extends LitElement {
     const item = heldOf(entry);
     const title = titleOfEntry(entry);
     const permission = item?.kind === "permission";
-    const shown = this.expanded ? title : shortTitle(title);
-    const shortened = shown !== title;
-    const clip = this.expanded ? "" : "clamp";
+    const open = this.expanded || permission;
     const body = textOfEntry(entry);
+    const summaryClass = open ? "text" : "text clamp one";
 
-    const recommended =
-      item?.choices.find((found) => found.id === item.recommendation)?.label ??
-      item?.recommendation;
-
-    return html`${
-      this.armed === undefined
-        ? nothing
-        : html`<gw-chip class="hint" size="xs" tone="accent" data-armed-hint
-            >Enter again to confirm · Esc cancels</gw-chip
-          >`
-    }
-    ${
-      this.bare
-        ? shortTitle(title) === title
-          ? nothing
-          : html`<p class="text" data-full-title>${title}</p>`
-        : html`<div class="meta" data-meta>
-              <span class="kind">${chipOf(entry)}</span>
-              <span>${this.name}</span>
-              <span>${this.age}</span>
-              ${
-                item?.urgent === true
-                  ? html`<span class="urgent">Urgent</span>`
-                  : nothing
-              }
-              ${item === undefined ? nothing : this.overflow(item)}
-            </div>
-            <h4 class=${clip} data-title>
-              ${item !== undefined && permission ? askerOf(item) : shown}
-            </h4>`
-    }
-    ${
-      item !== undefined && permission
-        ? html`<code class=${clip} data-command>${commandOf(item)}</code>`
-        : body === ""
-          ? nothing
-          : html`<p class="text ${clip}" data-summary>${body}</p>`
-    }
-    ${
-      this.bare || this.fixed || (!this.clamped && !shortened && !this.expanded)
-        ? nothing
-        : html`<gw-button
-            class="more"
-            size="xs"
-            appearance="plain"
-            variant="neutral"
-            data-more-text
-            aria-expanded=${this.expanded}
-            @click=${() => this.say("toggle")}
-            >${this.expanded ? "Show less" : "Show more"}</gw-button
-          >`
-    }
-    ${
-      this.expanded && recommended !== undefined && !permission
-        ? html`<p class="recommended" data-recommendation>
-            Recommended: ${recommended}
-          </p>`
-        : nothing
-    }
-    ${item === undefined ? this.handover() : this.actions(item)}
-    ${item === undefined ? nothing : this.panel()}`;
+    return html`<div class="body">
+        <div class="head" data-head>
+          <div class="meta" data-meta>
+            <gw-chip class="kind" size="xs">${chipOf(entry)}</gw-chip>
+            <span>${this.name}</span>
+            <span>${this.age}</span>
+            ${
+              item?.urgent === true
+                ? html`<gw-chip size="xs" tone="danger">Urgent</gw-chip>`
+                : nothing
+            }
+          </div>
+          <h4 class=${open ? "" : "clamp"} data-title>
+            ${
+              item !== undefined && permission
+                ? askerOf(item)
+                : open
+                  ? title
+                  : shortTitle(title)
+            }
+          </h4>
+        </div>
+        ${
+          item !== undefined && permission
+            ? html`<code data-command>${commandOf(item)}</code>`
+            : body === ""
+              ? nothing
+              : html`<p class=${summaryClass} data-summary>${body}</p>`
+        }
+      </div>
+      ${
+        item === undefined
+          ? this.handover()
+          : open
+            ? this.openActions(item)
+            : this.glance(item)
+      }
+      ${item === undefined ? nothing : this.panel()}`;
   }
 }
 

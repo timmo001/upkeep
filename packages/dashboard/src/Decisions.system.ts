@@ -1,14 +1,18 @@
 /**
  * The Decisions sheet's browser suite, over a store seeded with an item of
  * every kind, a superseded one and a withdrawn one, items with no choices (a
- * skill change, a branch drift) and an unowned session. Its actions answer
- * from the page, switch the personal, work and All split, open an "Allow
- * for" scope, dismiss, press Send to Inbox in the overflow menu, and (on the
- * server) answer from the session side, hold, withdraw and mark an item sent.
- * It checks the list, grouped by kind, against the server's own held order,
- * that a permission offers its three allows with Deny set apart and its
- * three scopes, that a chip says what an item is, that only an item that
- * asks gets a text box and one with no choices can always be answered, that
+ * skill change, a branch drift) and an unowned session. Its actions open and
+ * close a card, answer from the page (Do it on a closed card, a picked choice
+ * and Answer on an open one, a permission's buttons), switch the personal,
+ * work and All area, open an "Allow for" scope, dismiss, press Send to Inbox
+ * in the overflow menu, and (on the server) answer from the session side,
+ * hold, withdraw and mark an item sent. It checks the list, grouped by kind,
+ * against the server's own held order, that a permission offers its three
+ * allows with Deny set apart and its three scopes, that a chip says what an
+ * item is, that a closed card with a recommendation offers Do it and an open
+ * one lists exactly the server's choices as radios with the recommended one
+ * marked, that one card is open at a time, that only an item that asks gets a
+ * text box and one with no choices and no question can always be dismissed, that
  * no answered list is added to the sheet (a toast says it over the page), that
  * j, sent wherever the focus is, lands on a card, that
  * the Needs-you column holds exactly the open permissions with the same
@@ -35,7 +39,13 @@ import {
 } from "@upkeep/api/ids";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
-import { entriesOf, groupsOf, visible } from "./decisions/view.ts";
+import {
+  asksQuestion,
+  entriesOf,
+  groupsOf,
+  reviewOf,
+  visible,
+} from "./decisions/view.ts";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { serverView } from "./system-harness.ts";
 
@@ -245,7 +255,7 @@ const ViewSchema = Schema.Struct({
   split: Schema.NullOr(Schema.String),
   kind: Schema.NullOr(Schema.String),
   count: Schema.NullOr(Schema.Number),
-  /** Answer buttons drawn past the edge of their row. */
+  /** Answer controls (buttons and choice rows) drawn past the edge of their row. */
   overflowing: Schema.Number,
   items: Schema.Array(
     Schema.Struct({
@@ -253,7 +263,19 @@ const ViewSchema = Schema.Struct({
       title: Schema.String,
       chip: Schema.String,
       kind: Schema.String,
+      /** Whether the card is open (a permission is always shown open and never counts). */
+      open: Schema.Boolean,
+      /** A permission's answer buttons; every other answer goes through the radios or Do it. */
       answers: Schema.Array(Schema.String),
+      /** Closed: the recommendation line and its Do it button. */
+      doIt: Schema.Boolean,
+      /** Open: the choice ids as radios, the one selected, the one marked Recommended, and the Answer button. */
+      radios: Schema.Array(Schema.String),
+      selected: Schema.NullOr(Schema.String),
+      marked: Schema.NullOr(Schema.String),
+      submit: Schema.Boolean,
+      /** The Review button, which an item with something to look at has first. */
+      review: Schema.Boolean,
       scopes: Schema.Array(Schema.String),
       denyApart: Schema.Boolean,
       textField: Schema.Boolean,
@@ -314,6 +336,9 @@ type DriveAct =
       readonly scope: string;
     }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
+  | { readonly kind: "toggle"; readonly held: string }
+  | { readonly kind: "do-it"; readonly held: string }
+  | { readonly kind: "pick"; readonly held: string; readonly choice: string }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
   | { readonly kind: "text"; readonly held: string }
@@ -452,7 +477,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             : kept === "yes" || kept === "no"
               ? kept
               : "skipped",
-        split: valueOf(root?.querySelector("[data-split-bar]")),
+        split:
+          root?.querySelector("[data-area-menu]")?.getAttribute("data-split") ??
+          null,
         kind: valueOf(root?.querySelector("[data-kind-bar]")),
         count: count === null ? null : Number(count) - leaving,
         overflowing: idleRows.flatMap((li) => {
@@ -461,7 +488,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           return [
             ...(li
               .querySelector("upkeep-held-card")
-              ?.shadowRoot?.querySelectorAll("[data-answer]") ?? []),
+              ?.shadowRoot?.querySelectorAll(
+                "[data-answer], [data-do-it], [data-answer-submit], .choice",
+              ) ?? []),
           ].filter(
             (each) =>
               (
@@ -471,17 +500,43 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           );
         }).length,
         items: idleRows.map((li) => {
-          const card = li.querySelector("upkeep-held-card")?.shadowRoot;
+          const host = li.querySelector("upkeep-held-card");
+          const card = host?.shadowRoot;
           const more = card?.querySelector("[data-more]");
+
+          const radios = [
+            ...(card?.querySelectorAll("input[data-choice]") ?? []),
+          ];
 
           return {
             id: li.getAttribute("data-held") ?? "",
             title: text(card?.querySelector("[data-title]")) ?? "",
             chip: text(card?.querySelector(".kind")) ?? "",
             kind: li.getAttribute("data-kind") ?? "",
+            open:
+              host?.hasAttribute("expanded") === true &&
+              !host.hasAttribute("data-permission"),
             answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
               .map((each) => each.getAttribute("data-answer") ?? "")
               .toSorted(),
+            doIt: card?.querySelector("[data-do-it]") != null,
+            radios: radios.map(
+              (each) => each.getAttribute("data-choice") ?? "",
+            ),
+            selected:
+              radios
+                .find(
+                  (each) => each instanceof HTMLInputElement && each.checked,
+                )
+                ?.getAttribute("data-choice") ?? null,
+            marked:
+              card
+                ?.querySelector("[data-recommended]")
+                ?.closest(".choice")
+                ?.querySelector("input")
+                ?.getAttribute("data-choice") ?? null,
+            submit: card?.querySelector("[data-answer-submit]") != null,
+            review: card?.querySelector('[data-open="review"]') != null,
             scopes: menuValues(
               card?.querySelector("gw-menu-button[data-answer=allow-for]"),
             ).toSorted(),
@@ -591,14 +646,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         });
       case "split":
         return page.evaluate((to) => {
-          const bar = document
+          document
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-decisions")
-            ?.shadowRoot?.querySelector("[data-split-bar]");
-
-          [...(bar?.shadowRoot?.querySelectorAll("input") ?? [])]
-            .find((input) => input.value === to)
-            ?.click();
+            ?.shadowRoot?.querySelector("[data-area-menu]")
+            ?.dispatchEvent(
+              new CustomEvent("select", { detail: { value: `area:${to}` } }),
+            );
         }, action.to);
       case "rail-row":
         return page.evaluate(() => {
@@ -613,22 +667,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ?.shadowRoot?.querySelector("upkeep-phone-bar")
             ?.shadowRoot?.querySelector("gw-button[data-phone=needs]");
 
-          const summary = app.shadowRoot
-            ?.querySelector("upkeep-needs")
-            ?.shadowRoot?.querySelector("li[data-held] gw-expansion")
-            ?.shadowRoot?.querySelector("summary");
-
-          if (
-            !(button instanceof HTMLElement) ||
-            !(summary instanceof HTMLElement)
-          )
-            return;
-
           const sheet = app.shadowRoot?.querySelector(
             "gw-sheet[data-drawer=right]",
           );
 
-          if (sheet === null || sheet === undefined) return;
+          if (!(button instanceof HTMLElement) || !sheet) return;
+
+          if (app.dataset["drawer"] !== "right") button.click();
+
+          const head = app.shadowRoot
+            ?.querySelector("upkeep-needs")
+            ?.shadowRoot?.querySelector(
+              "li[data-held] upkeep-held-card:not([data-permission])",
+            )
+            ?.shadowRoot?.querySelector("[data-head]");
+
+          if (!(head instanceof HTMLElement)) return;
 
           // A row's toggle that gets as far as the drawer's sheet closes it, as the sheet takes any toggle for its own
           sheet.addEventListener("toggle", (event) => {
@@ -636,17 +690,46 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
             if (
               from instanceof HTMLElement &&
-              from.localName === "gw-expansion"
+              from.localName === "upkeep-held-card"
             )
               document.body.dataset["railKept"] = "no";
           });
 
           document.body.dataset["railKept"] = "yes";
-
-          if (app.dataset["drawer"] !== "right") button.click();
-
-          summary.click();
+          head.click();
         });
+      case "toggle":
+        return page.evaluate((held) => {
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions")
+            ?.shadowRoot?.querySelector(
+              `li[data-held="${held}"] upkeep-held-card`,
+            )
+            ?.shadowRoot?.querySelector("[data-head]")
+            ?.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, composed: true }),
+            );
+        }, action.held);
+      case "do-it":
+        return press("[data-do-it]", action.held);
+      case "pick":
+        await page.evaluate(
+          ({ held, choice }) => {
+            const radio = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-decisions")
+              ?.shadowRoot?.querySelector(
+                `li[data-held="${held}"] upkeep-held-card`,
+              )
+              ?.shadowRoot?.querySelector(`input[data-choice="${choice}"]`);
+
+            if (radio instanceof HTMLElement) radio.click();
+          },
+          { held: action.held, choice: action.choice },
+        );
+
+        return press("[data-answer-submit]", action.held);
       case "answer":
         return press(`[data-answer="${action.answer}"]`, action.held);
       case "scope":
@@ -667,7 +750,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           }
         }, action.held);
 
-        return press("[data-answer-text]", action.held);
+        return press("[data-answer-submit]", action.held);
       case "dismiss":
         return press("[data-dismiss]", action.held);
       case "send":
@@ -807,6 +890,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     );
 
     for (const row of view.items) {
+      if (row.kind !== "permission")
+        out.push(step(drive<DriveAct, Act>({ kind: "toggle", held: row.id })));
+
+      // A permission's buttons are always there; the rest answer from a closed card (Do it) or an open one (a picked choice)
       out.push(
         ...row.answers
           .filter((answer) => answer !== "allow-for")
@@ -816,6 +903,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ),
           ),
       );
+
+      if (row.doIt)
+        out.push(step(drive<DriveAct, Act>({ kind: "do-it", held: row.id })));
+
+      if (row.open)
+        out.push(
+          ...row.radios.map((choice) =>
+            step(drive<DriveAct, Act>({ kind: "pick", held: row.id, choice })),
+          ),
+        );
 
       if (row.kind === "permission")
         out.push(
@@ -912,14 +1009,63 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       if (row.scopes.length > 0)
         expect(row.scopes, "allow-for-offers-three-scopes").toEqual(scopes);
 
-      // A text box only for an item that asks; one with no choices and no question gets Dismiss
-      if (row.textField)
-        expect(row.answers, "a-text-box-is-never-beside-choices").toEqual([]);
+      const server = stateOf.get(row.id);
 
-      if (row.answers.length === 0)
+      if (server !== undefined && row.kind !== "permission") {
         expect(
-          row.textField || row.dismiss,
-          "an-item-with-no-choices-has-a-way-to-answer-it",
+          row.review,
+          "review-is-offered-where-there-is-something-to-look-at",
+        ).toEqual(reviewOf(server) !== undefined);
+
+        const ids = server.choices.map((choice) => choice.id);
+
+        const recommended =
+          server.recommendation !== undefined &&
+          ids.includes(server.recommendation)
+            ? server.recommendation
+            : null;
+
+        // A closed card offers Do it for a recommended choice and no other answer
+        if (!row.open && ids.length > 0)
+          expect(
+            row.doIt,
+            "a-closed-card-offers-do-it-for-its-recommendation",
+          ).toEqual(recommended !== null);
+
+        if (!row.open)
+          expect(row.radios, "a-closed-card-draws-no-radios").toEqual([]);
+
+        // An open card lists the server's choices, marks the recommended one, and starts on it
+        if (row.open && ids.length > 0) {
+          expect(row.radios, "an-open-card-lists-every-choice").toEqual(ids);
+          expect(row.marked, "the-recommended-choice-is-marked").toEqual(
+            recommended,
+          );
+          expect(row.submit, "an-open-card-has-one-answer-button").toEqual(
+            true,
+          );
+          expect(row.doIt, "an-open-card-has-no-do-it").toEqual(false);
+        }
+
+        // An item with no choices and no question is dismissed from its closed card
+        if (!row.open && ids.length === 0 && !asksQuestion(server))
+          expect(
+            row.dismiss,
+            "an-item-with-nothing-to-ask-can-be-dismissed",
+          ).toEqual(true);
+
+        // A text box only for an item that asks, and only once it is open
+        if (row.textField)
+          expect(
+            row.open && ids.length === 0 && asksQuestion(server),
+            "a-text-box-only-for-an-open-item-that-asks",
+          ).toEqual(true);
+      }
+
+      if (row.radios.length > 0 && row.selected !== null)
+        expect(
+          row.radios.includes(row.selected),
+          "the-selected-choice-is-one-of-the-radios",
         ).toEqual(true);
 
       if (row.sendFailed !== null)
@@ -930,6 +1076,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     expect(view.overflowing, "a-long-choice-wraps-inside-its-card").toEqual(0);
+
+    expect(
+      view.items.filter((row) => row.open).length < 2,
+      "one-card-is-open-at-a-time",
+    ).toEqual(true);
 
     // j sent right after the sheet opens, or at any time, moves to a card: the focus is never left on the sheet's close button
     if (view.jPress !== null && view.jPress.rows > 0)
@@ -1031,9 +1182,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(
         "open",
       );
-      expect(row.thread, "sent-items-show-their-thread").toEqual(
-        stateOf.get(row.id)?.sent?.thread ?? null,
-      );
+      // The overflow menu that says it, Send to Inbox or the thread it went to, is on an open card
+      if (row.open || row.kind === "permission")
+        expect(row.thread, "sent-items-show-their-thread").toEqual(
+          stateOf.get(row.id)?.sent?.thread ?? null,
+        );
     }
   },
 });
