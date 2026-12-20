@@ -179,11 +179,11 @@ export const asksYou = (text: string): boolean => {
 
 /** Wording of a message that says its turn is waiting on something rather than finished. */
 const waitingWords =
-  /\b(?:waiting|awaiting|stand(?:ing)? by|will (?:wait|check back)|checking back|still running)\b/i;
+  /\b(?:waiting|awaiting|stand(?:ing)? by|will (?:wait|check back)|checking back|(?:still|(?:is|are)(?: all)?) running)\b|\bI(?:'ll|’ll| will) (?:continue|carry on|pick up|resume|check)\b[^.;!?]*\b(?:when|once|after) (?:it|they|both|all)\b/i;
 
 /** What an agent starts and then waits on: a check, suite, test, CI or publish run, build, swap, watch or background job. */
 const startedThings =
-  /\b(?:checks?|suites?|tests?|CI|runs?|running|publish|builds?|swaps?|watch(?:es)?|jobs?|background|lint|deploy|workflow|notice)\b/i;
+  /\b(?:checks?|suites?|tests?|CI|runs?|running|publish|builds?|swaps?|watch(?:es)?|jobs?|background|lint|deploy|workflow|notice|for it to (?:finish|report|complete|time out))\b/i;
 
 /** Words that say something got done or went wrong, so a closing sentence is an outcome. */
 const outcomeWords =

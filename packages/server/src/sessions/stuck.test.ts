@@ -281,6 +281,14 @@ const reports = [
   ["asking to be told", "Let me know when the suite is fixed."],
   ["offering a choice", "Say if you want the test run split in two."],
   ["a question ahead of a long closing block", questionThenTail],
+  [
+    "a running wait that asks which branch",
+    "The suites are running. Which branch should I rebase onto?",
+  ],
+  [
+    "a passed result with a swap running",
+    "CI passed on 1234abcd, and the swap is running live now.",
+  ],
 ] as const;
 
 const quiet = [
@@ -294,6 +302,13 @@ const quiet = [
   "Both watches are still running (CI on e67602d5 and its publish). Station's upgrade to a build with my commit hasn't happened yet, so I'll check it after CI finishes.",
   "Lint is clean; waiting on the Tear run in the background.",
   "Chat Tear suite passed (5 runs, 60 steps) and turns.test.ts passed (7 tests). Waiting on the Settings Tear suite (mise run test:tear:dashboard Settings) before starting the dev server and browser review.",
+  "The checks and suites are running in the background. I'll continue when they finish.",
+  "Both are running: the wiki suite and the dev-store scenarios with corrected seed pages.",
+  "The replay of the failing Review case is running in the background. I'll pick up when it reports.",
+  "Both Tear models (the filing one and the server's Wiki one) are running. I'll carry on once they report.",
+  "The wiki suite, the dev-store scenarios and `mise run check` are all running in the background.",
+  "The swap is running; I'll check the live chats once it reports.",
+  "Waiting for it to finish or time out.",
 ] as const;
 
 for (const [what, text] of reports)
