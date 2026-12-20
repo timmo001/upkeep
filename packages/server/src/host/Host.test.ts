@@ -920,7 +920,7 @@ test("an Inbox reply on a worker's door is routed through the real Sessions, and
   });
 });
 
-test("held.answer credits only the token's own surface, and only writers hold, withdraw and send", async () => {
+test("held.answer credits only the token's own surface, and only writers hold and send, while the dashboard may withdraw", async () => {
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
@@ -936,6 +936,17 @@ test("held.answer credits only the token's own surface, and only writers hold, w
             { id: "yes", label: "Yes" },
             { id: "no", label: "No" },
           ],
+          about: {},
+        }),
+      );
+
+      const other = yield* Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          kind: "failure",
+          coordinator: CoordinatorId.make("general"),
+          title: "Nothing to choose",
+          summary: "",
+          choices: [],
           about: {},
         }),
       );
@@ -969,7 +980,7 @@ test("held.answer credits only the token's own surface, and only writers hold, w
           scoped.dashboard,
         ),
         dashboardWithdraws: yield* outcome(
-          withHeld((held) => held.withdraw({ held: item.id })),
+          withHeld((held) => held.withdraw({ held: other.id, by: "him" })),
           scoped.dashboard,
         ),
         dashboardSends: yield* outcome(
@@ -993,7 +1004,7 @@ test("held.answer credits only the token's own surface, and only writers hold, w
       "Unauthorized: A dashboard token can't answer as session",
     worker: "Unauthorized: A worker token can't do this",
     dashboardHolds: "Unauthorized: A dashboard token can't do this",
-    dashboardWithdraws: "Unauthorized: A dashboard token can't do this",
+    dashboardWithdraws: "ok",
     dashboardSends: "Unauthorized: A dashboard token can't do this",
     cliAsCli: "ok",
   });
