@@ -83,7 +83,7 @@ export const versionWatch = (
       ? Effect.void
       : Effect.promise(() => serverVersion(server)).pipe(
           Effect.flatMap((running) =>
-            running !== undefined && isOtherBuild(running, own)
+            running !== undefined && !changed && isOtherBuild(running, own)
               ? Effect.sync(() => {
                   changed = true;
                   onChanged(running);
