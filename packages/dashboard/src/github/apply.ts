@@ -16,8 +16,11 @@ export const before = (a: AttentionItem, b: AttentionItem) =>
   (a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
 
 /** A list as the page shows it. */
-export const ordered = (items: ReadonlyArray<AttentionItem>) =>
-  items.toSorted(before);
+const ordered = (items: ReadonlyArray<AttentionItem>) => items.toSorted(before);
+
+/** The rows of several coordinators as one list: one row for each `url`, the last one read winning. */
+export const merged = (items: ReadonlyArray<AttentionItem>) =>
+  ordered([...new Map(items.map((item) => [item.url, item])).values()]);
 
 /**
  * The address a row may link to: only a web address, so a `javascript:` or

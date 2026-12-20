@@ -1,6 +1,7 @@
 /**
  * The GitHub tab, `<upkeep-github>`: the selected coordinator's Attention
- * rows, Core included, as a tab of the full-width Activity sheet: the list on
+ * rows, Core included (or with All every active coordinator's, as Runs and
+ * checks and the Log do), as a tab of the full-width Activity sheet: the list on
  * the left with its filter bar (search, kind, repository, and only the ones
  * that ask him), and the picked item's detail on the right (a page of its
  * own on a narrow screen). It loads `github.attention` on open and when the
@@ -16,6 +17,7 @@
 import { ContextConsumer } from "@lit/context";
 import type { Check } from "@upkeep/api/checks/Schema";
 import * as Checks from "@upkeep/api/checks/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId, HeldId, RepoSlug } from "@upkeep/api/ids";
 import type { AttentionChange, AttentionItem } from "@upkeep/api/github/Schema";
 import * as GitHub from "@upkeep/api/github/Service";
@@ -25,6 +27,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Stream } from "effect";
@@ -47,7 +50,7 @@ import {
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
 import { matchesQuery } from "../shell/search.ts";
-import { applyChange, linkOf, ordered } from "./apply.ts";
+import { applyChange, linkOf, merged } from "./apply.ts";
 
 type Load = "loading" | "ready" | "unreachable";
 
@@ -66,6 +69,18 @@ type RepoChecks =
   | { readonly kind: "failed"; readonly repo: RepoSlug };
 
 const everything = "all";
+
+/** The coordinators whose rows show: the selected one, or with All every active one. */
+const whose = (coordinator: CoordinatorId | undefined) =>
+  coordinator === undefined
+    ? Effect.flatMap(Coordinators.Service, (service) => service.list()).pipe(
+        Effect.map((list) =>
+          list
+            .filter((found) => found.state === "active")
+            .map((found) => found.id),
+        ),
+      )
+    : Effect.succeed([coordinator]);
 
 const checkTone = {
   running: "info",
@@ -87,6 +102,7 @@ export class GitHubPanel extends LitElement {
     repo: { state: true },
     asking: { state: true },
     checks: { state: true },
+    everyone: { state: true },
   };
 
   static override readonly styles = [
@@ -178,13 +194,16 @@ export class GitHubPanel extends LitElement {
   declare private repo: string | undefined;
   declare private asking: boolean;
   declare private checks: RepoChecks | undefined;
+  /** Every coordinator's rows, not only the selected one's. */
+  declare private everyone: boolean;
 
   private following: Following | undefined;
   private generation = 0;
   private working: Fiber.Fiber<void> | undefined;
   private deciding: Fiber.Fiber<void> | undefined;
   private reading: Fiber.Fiber<void> | undefined;
-  private followed: { remote: Remote; coordinator: CoordinatorId } | undefined;
+  private followed:
+    { remote: Remote; scope: CoordinatorId | undefined } | undefined;
 
   private readonly md = new MasterDetail<string>(this, {
     sheet: undefined,
@@ -243,6 +262,7 @@ export class GitHubPanel extends LitElement {
     this.repo = undefined;
     this.asking = false;
     this.checks = undefined;
+    this.everyone = false;
   }
 
   override disconnectedCallback() {
@@ -271,10 +291,9 @@ export class GitHubPanel extends LitElement {
       return;
     }
 
-    if (
-      this.followed?.remote === remote &&
-      this.followed.coordinator === selected.coordinator
-    )
+    const scope = this.everyone ? undefined : selected.coordinator;
+
+    if (this.followed?.remote === remote && this.followed.scope === scope)
       return;
 
     stop(this.following);
@@ -283,7 +302,7 @@ export class GitHubPanel extends LitElement {
 
     const generation = ++this.generation;
 
-    this.followed = { remote, coordinator: selected.coordinator };
+    this.followed = { remote, scope };
     this.dataset["epoch"] = String(Number(this.dataset["epoch"] ?? "0") + 1);
     this.items = [];
     this.load = "loading";
@@ -291,18 +310,21 @@ export class GitHubPanel extends LitElement {
     this.unavailable = undefined;
     this.following = follow(
       remote,
-      this.watch(selected.coordinator, () => this.generation === generation),
+      this.watch(scope, () => this.generation === generation),
       () => {
         if (this.generation === generation) this.load = "unreachable";
       },
     );
   }
 
-  private watch(coordinator: CoordinatorId, current: () => boolean) {
+  private watch(
+    coordinator: CoordinatorId | undefined,
+    current: () => boolean,
+  ) {
     const loaded = (items: ReadonlyArray<AttentionItem>) => {
       if (!current()) return;
 
-      this.items = ordered(items);
+      this.items = merged([...this.items, ...items]);
       this.load = "ready";
     };
 
@@ -314,26 +336,42 @@ export class GitHubPanel extends LitElement {
       if (next !== this.items) this.items = next;
     };
 
+    const one = (github: GitHub.Interface, whose: CoordinatorId) =>
+      Effect.gen(function* () {
+        // Changes that land before the rows do are applied over them
+        const early: Array<AttentionChange> = [];
+        let listed = false;
+
+        const following = yield* github
+          .attentionChanges({ coordinator: whose })
+          .pipe(
+            Stream.runForEach((change) =>
+              Effect.sync(() =>
+                listed ? changed(change) : early.push(change),
+              ),
+            ),
+            Effect.forkScoped({ startImmediately: true }),
+          );
+
+        loaded(yield* github.attention({ coordinator: whose }));
+
+        for (const change of early) changed(change);
+
+        listed = true;
+
+        yield* Fiber.join(following);
+      });
+
     return Effect.gen(function* () {
       const github = yield* GitHub.Service;
-      // Changes that land before the rows do are applied over them
-      const early: Array<AttentionChange> = [];
-      let listed = false;
+      const everyone = yield* whose(coordinator);
 
-      const following = yield* github.attentionChanges({ coordinator }).pipe(
-        Stream.runForEach((change) =>
-          Effect.sync(() => (listed ? changed(change) : early.push(change))),
-        ),
-        Effect.forkScoped({ startImmediately: true }),
-      );
+      if (everyone.length === 0) loaded([]);
 
-      loaded(yield* github.attention({ coordinator }));
-
-      for (const change of early) changed(change);
-
-      listed = true;
-
-      yield* Fiber.join(following);
+      yield* Effect.forEach(everyone, (whose) => one(github, whose), {
+        concurrency: "unbounded",
+        discard: true,
+      });
     });
   }
 
@@ -344,7 +382,7 @@ export class GitHubPanel extends LitElement {
     if (remote === undefined || selected === undefined || this.refreshing)
       return;
 
-    const { coordinator } = selected;
+    const coordinator = this.everyone ? undefined : selected.coordinator;
     const generation = this.generation;
 
     this.refreshing = true;
@@ -353,7 +391,7 @@ export class GitHubPanel extends LitElement {
     const done = (items: ReadonlyArray<AttentionItem>) => {
       if (this.generation !== generation) return;
 
-      this.items = ordered(items);
+      this.items = merged(items);
       this.refreshing = false;
     };
 
@@ -365,9 +403,17 @@ export class GitHubPanel extends LitElement {
     };
 
     this.working = remote.runFork(
-      Effect.flatMap(GitHub.Service, (github) =>
-        github.refreshAttention({ coordinator }),
-      ).pipe(
+      Effect.gen(function* () {
+        const github = yield* GitHub.Service;
+
+        const lists = yield* Effect.forEach(
+          yield* whose(coordinator),
+          (whose) => github.refreshAttention({ coordinator: whose }),
+          { concurrency: "unbounded" },
+        );
+
+        return lists.flat();
+      }).pipe(
         Effect.match({
           onSuccess: done,
           onFailure: (error) =>
@@ -517,6 +563,20 @@ export class GitHubPanel extends LitElement {
           this.query = valueOf(event);
         }}
       ></gw-input>
+      <gw-segmented
+        size="small"
+        label="Coordinators"
+        data-scope
+        .value=${this.everyone ? "all" : "this"}
+        .options=${[
+          { value: "this", label: "This one" },
+          { value: "all", label: "All" },
+        ]}
+        @change=${(event: Event) => {
+          this.everyone = valueOf(event) === "all";
+          this.reopen();
+        }}
+      ></gw-segmented>
       <gw-button
         size="small"
         appearance="outlined"
@@ -791,6 +851,7 @@ export class GitHubPanel extends LitElement {
     this.dataset["kind"] = this.kind ?? "";
     this.dataset["repo"] = this.repo ?? "";
     this.dataset["asking"] = String(this.asking);
+    this.dataset["everyone"] = String(this.everyone);
     this.follows(
       this.items.find((found) => found.url === this.md.selected)?.repo,
     );

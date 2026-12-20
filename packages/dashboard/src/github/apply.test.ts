@@ -10,7 +10,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import { AttentionChange, type AttentionItem } from "@upkeep/api/github/Schema";
 import { DateTime } from "effect";
-import { applyChange, before, linkOf } from "./apply.ts";
+import { applyChange, before, linkOf, merged } from "./apply.ts";
 
 const coordinator = CoordinatorId.make("upkeep");
 
@@ -100,6 +100,35 @@ propTest(
 );
 
 const schemes = ["javascript:", "data:", "vbscript:", "file:", "ftp:"];
+
+propTest(
+  "rows read from several coordinators are one list: a row for each url, the last read winning, in the page's order",
+  property(
+    gen.array(
+      gen.tuple(
+        gen.int({ min: 0, max: 3 }),
+        gen.bool(),
+        gen.int({ min: 0, max: 3 }),
+      ),
+      { maxLength: 16 },
+    ),
+    (reads) => {
+      const items = reads.map(([n, asksYou, minutes], index) =>
+        itemOf(n, asksYou, minutes, `read ${index}`),
+      );
+
+      const expected = new Map<string, AttentionItem>();
+
+      for (const item of items) expected.set(item.url, item);
+
+      expect(merged(items).map((item) => [item.url, item.title])).toEqual(
+        [...expected.values()]
+          .toSorted(before)
+          .map((item) => [item.url, item.title]),
+      );
+    },
+  ),
+);
 
 propTest(
   "only a web address becomes a link",

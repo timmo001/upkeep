@@ -6,7 +6,8 @@
  * failing run changes (or adds) one row and a passing one removes it, and the
  * page can resize and open at another coordinator.
  *
- * Invariants: the panel shows exactly the selected coordinator's rows, ones
+ * Invariants: the panel shows exactly the selected coordinator's rows (or with
+ * All, every coordinator's), ones
  * that ask him first and marked, each linking to Decisions where the server
  * holds it; a change lands in its row in place; nothing refetches (the rows
  * are read once for each stream opened, and nothing but the button refreshes).
@@ -275,6 +276,12 @@ export default rightTest<never, Act>({
       choice<Action<never, Act>>({
         page: { kind: "press", selector: "upkeep-github [data-filter-asks]" },
       }),
+      choice<Action<never, Act>>({
+        page: {
+          kind: "press",
+          selector: "upkeep-github [data-scope] input:not(:checked)",
+        },
+      }),
       ...queries.map((value) =>
         choice<Action<never, Act>>({
           page: {
@@ -349,7 +356,17 @@ export default rightTest<never, Act>({
 
     const all = rowsOf(snap, "upkeep-github");
     const shown = all.filter((row) => row.data["kind"] !== undefined);
-    const everyone = view.attention[snap.coordinator] ?? [];
+
+    const everyone =
+      host["everyone"] === "true"
+        ? [
+            ...new Map(
+              Object.values(view.attention)
+                .flat()
+                .map((item) => [item.url, item]),
+            ).values(),
+          ]
+        : (view.attention[snap.coordinator] ?? []);
 
     const query = (host["query"] ?? "")
       .toLowerCase()
