@@ -188,6 +188,8 @@ const listed = gen.array(open, { minLength: 1, maxLength: 10 }).map((list) =>
 
 const nameOf = (id: CoordinatorId) => id;
 const quiet: WorkTime = { follows: false, working: false };
+const following: WorkTime = { follows: true, working: true };
+const away: WorkTime = { follows: true, working: false };
 
 propTest(
   "opening the list for an entry always shows it, whatever the filter was",
@@ -215,9 +217,12 @@ propTest(
 
       const next = revealing(filter, entries, wanted.id, quiet, nameOf);
 
-      expect(
-        shownEntries(entries, next, quiet, nameOf).map((entry) => entry.id),
-      ).toContain(wanted.id);
+      // Whatever his work time turns out to be when it arrives after the sheet opens
+      for (const time of [quiet, following, away]) {
+        expect(
+          shownEntries(entries, next, time, nameOf).map((entry) => entry.id),
+        ).toContain(wanted.id);
+      }
     },
   ),
 );

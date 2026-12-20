@@ -474,7 +474,9 @@ export const countsOf = (
  * The filter to open the list on for an entry he asked for: his own when it
  * already shows it, else everything, so the entry is there however the list
  * was last set. It never keeps a search, a category or a coordinator that
- * would hide it.
+ * would hide it. A list that follows his work time hasn't heard it yet when
+ * the sheet opens, so only a split he chose is kept: the default one could
+ * hide the entry once the work time arrives.
  */
 export const revealing = (
   filter: EntryFilter,
@@ -483,6 +485,7 @@ export const revealing = (
   workTime: WorkTime,
   nameOf: (id: CoordinatorId) => string,
 ): EntryFilter =>
+  filter.split !== undefined &&
   shownEntries(entries, filter, workTime, nameOf).some(
     (entry) => entry.id === wanted,
   )
