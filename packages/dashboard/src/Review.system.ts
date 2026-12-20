@@ -9,7 +9,9 @@
  * foot, or is queued to land, which the row says once the server has it queued), that the footer
  * is always the item's own two answers, that changes replacing the same entry
  * are said so once and hold Approve all back until they're settled, and that j
- * and k move between proposals and stop at the ends.
+ * and k move between proposals and stop at the ends, and that the toast a
+ * batch closes with says how many were queued and how many rejected, as the
+ * server has them.
  *
  * The suite's wiki holds one stub page for each of the two paths, so the
  * proposals can be made, and what a diff draws is for `review/diff.test.ts`.
@@ -114,6 +116,8 @@ const ViewSchema = Schema.Struct({
   ),
   /** The focused proposal's place now, -1 for none. */
   at: Schema.Number,
+  /** What the page's toast says, if one is showing. */
+  toast: Schema.NullOr(Schema.String),
 });
 
 type DriveAct =
@@ -124,7 +128,7 @@ type DriveAct =
 
 export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
   id: "review",
-  maxSteps: 6,
+  maxSteps: 9,
   sheet: "review",
   seed,
   observe,
@@ -169,6 +173,10 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
             ?.hasAttribute("disabled") === true,
         keyPress: JSON.parse(document.body.dataset["keyPress"] ?? "null"),
         at: focused === null ? -1 : rows.indexOf(focused),
+        toast:
+          document
+            .querySelector("gw-toaster[data-held-toaster]")
+            ?.shadowRoot?.querySelector(".toast")?.textContent ?? null,
       };
     }),
   drive: (page, action) =>
@@ -243,6 +251,22 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
     if (!view.present || view.rows.length === 0) return out;
 
+    // Once a change is decided on its own the walk carries on one change at a time, so a batch can close on its last
+    const started =
+      view.rows.length < proposals.length ||
+      view.rows.some((row) => row.queued);
+
+    if (started)
+      return [
+        ...out,
+        step(drive<DriveAct, never>({ kind: "reject-first" })),
+        step(drive<DriveAct, never>({ kind: "approve-first" })),
+        step(drive<DriveAct, never>({ kind: "approve-first" })),
+        step(drive<DriveAct, never>({ kind: "reject-first" })),
+        step(drive<DriveAct, never>({ kind: "answer", answer: "approve" })),
+        step(drive<DriveAct, never>({ kind: "answer", answer: "reject" })),
+      ];
+
     return [
       ...out,
       step(drive<DriveAct, never>({ kind: "reject-first" })),
@@ -264,6 +288,40 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
     const stateOf = new Map(
       server.proposals.map((each) => [each.id, each.state]),
     );
+
+    // The closing toast says what happened to the batch, as the server has it: every change is queued or rejected by then
+    const said = view.toast;
+
+    if (
+      said !== null &&
+      (said.startsWith("Queued to land") || said.startsWith("Rejected"))
+    ) {
+      const queued = server.proposals.filter(
+        (each) => each.state === "queued",
+      ).length;
+
+      const mixed = /^Queued to land: (\d+), rejected: (\d+)$/.exec(said);
+
+      if (mixed !== null) {
+        expect(
+          Number(mixed[1]),
+          "the-closing-toast-counts-what-was-queued",
+        ).toEqual(queued);
+        expect(
+          Number(mixed[2]),
+          "the-closing-toast-counts-what-was-rejected",
+        ).toEqual(proposals.length - queued);
+      } else if (said.startsWith("Queued to land")) {
+        expect(
+          queued,
+          "a-toast-of-everything-queued-follows-no-rejection",
+        ).toEqual(proposals.length);
+      } else {
+        expect(queued, "a-toast-of-rejection-follows-nothing-queued").toEqual(
+          0,
+        );
+      }
+    }
 
     for (const row of view.rows) {
       expect(pathOf.get(row.id), "every-proposal-drawn-is-the-servers").toEqual(

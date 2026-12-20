@@ -949,6 +949,40 @@ export class Review extends Sheet implements AnswerHost {
     return this.names.get(id) ?? id;
   }
 
+  /** The change is rejected, by this sheet or elsewhere: it leaves the list, and the sheet closes with the last. */
+  private rejectedNow(proposal: Proposal, focus: string | undefined) {
+    this.rejected = new Set(this.rejected).add(proposal.id);
+    this.repaint(proposal.path);
+
+    if (this.undecided().length === 0) this.conclude();
+    else if (focus !== undefined) this.focusProposal(focus);
+  }
+
+  /** The change is queued to land: it stays in the list, decided, and the sheet closes with the last. */
+  private queuedNow(proposal: Proposal, focus: string | undefined) {
+    this.queued = new Set(this.queued).add(proposal.id);
+
+    if (this.undecided().length === 0) this.conclude();
+    else if (focus !== undefined) this.focusProposal(focus);
+  }
+
+  /** What the sheet's one closing toast says: how many changes were queued and how many rejected, when it was both. */
+  private conclude() {
+    const queued = this.queued.size;
+    const rejected = this.rejected.size;
+    const title = this.last?.title ?? "every change in this batch";
+
+    announce(
+      queued > 0 && rejected > 0
+        ? `Queued to land: ${queued}, rejected: ${rejected}`
+        : queued > 0
+          ? `Queued to land: ${title}`
+          : `Rejected: ${title}`,
+      "success",
+    );
+    this.finish();
+  }
+
   private reject(proposal: Proposal) {
     if (this.rejecting.has(proposal.id)) return;
 
@@ -968,20 +1002,8 @@ export class Review extends Sheet implements AnswerHost {
       this.rejecting = set;
     };
 
-    const gone = () => {
-      this.rejected = new Set(this.rejected).add(proposal.id);
-      this.repaint(proposal.path);
-
-      if (this.undecided().length === 0) {
-        announce(
-          this.queued.size > 0
-            ? `Decided: ${this.last?.title ?? "every change in this batch"}`
-            : `Rejected: ${this.last?.title ?? "every change in this batch"}`,
-          "success",
-        );
-        this.finish();
-      } else if (held && next !== undefined) this.focusProposal(next);
-    };
+    const gone = () =>
+      this.rejectedNow(proposal, held && next !== undefined ? next : undefined);
 
     flag(true);
     this.run(
@@ -1024,17 +1046,8 @@ export class Review extends Sheet implements AnswerHost {
       this.approving = set;
     };
 
-    const queued = () => {
-      this.queued = new Set(this.queued).add(proposal.id);
-
-      if (this.undecided().length === 0) {
-        announce(
-          `Queued to land: ${this.last?.title ?? "every change in this batch"}`,
-          "success",
-        );
-        this.finish();
-      } else if (held && next !== undefined) this.focusProposal(next);
-    };
+    const queued = () =>
+      this.queuedNow(proposal, held && next !== undefined ? next : undefined);
 
     flag(true);
     this.run(
@@ -1042,12 +1055,26 @@ export class Review extends Sheet implements AnswerHost {
         wiki.approve({ proposal: proposal.id }),
       ).pipe(
         Effect.map(queued),
+        // Not approved: show what the change really is now
         Effect.catchTag("NotApproved", () =>
-          Effect.sync(() =>
-            announce(
-              "This change can't be approved on its own any more: its batch was answered or the change was rejected.",
-              "danger",
-            ),
+          Effect.flatMap(Wiki.Service, (wiki) => wiki.proposals()).pipe(
+            Effect.map((all) => {
+              const now = all.find((each) => each.id === proposal.id);
+
+              if (now?.state === "queued") return queued();
+
+              // Rejected or landed elsewhere: gone from the sheet either way
+              if (now === undefined)
+                return this.rejectedNow(
+                  proposal,
+                  held && next !== undefined ? next : undefined,
+                );
+
+              announce(
+                "This change can't be approved on its own any more: its batch was answered.",
+                "danger",
+              );
+            }),
           ),
         ),
         Effect.catchTag("ProposalNotFound", () => Effect.sync(queued)),
