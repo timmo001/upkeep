@@ -3,7 +3,8 @@
  * column, the Decisions sheet and the permission prompts over the chat all
  * draw. Collapsed it says what it is in a line (kind, who it is for, how old),
  * a title of at most two lines, a line of summary and, when there is a
- * recommendation, "Recommended: <choice>" with a small Do it beside it. Open
+ * recommendation, "Recommended: <choice>" with a small Do it beside it (a
+ * wiki change is approved only in its Review, so its card has Review alone). Open
  * (one at a time) it is the question: the whole summary, then the choices as a
  * radio list with the recommended one marked and selected to start, and one
  * Answer button that sends the selected one. It only draws and reports what
@@ -169,13 +170,16 @@ export class HeldCard extends LitElement {
       font-weight: var(--gw-font-weight-strong, 600);
     }
 
-    /* With Review beside Do it the line wouldn't have room to say what is recommended, so the buttons take the row under it */
+    /* With Review beside Do it the line wouldn't have room to say what is recommended, so the buttons take the row under it, and what is recommended reads in full */
     .recommended.reviewable {
       flex-wrap: wrap;
     }
 
     .recommended.reviewable .which {
       flex-basis: 100%;
+      overflow: visible;
+      text-overflow: clip;
+      white-space: normal;
     }
 
     .recommended.reviewable .review-first {
@@ -701,7 +705,7 @@ export class HeldCard extends LitElement {
     </div>`;
   }
 
-  /** Collapsed: Review where there is something to look at, the recommendation with Do it beside it, or the item's own quick actions. */
+  /** Collapsed: Review where there is something to look at, the recommendation with Do it beside it (a wiki change's Review is its only button), or the item's own quick actions. */
   private glance(item: Held) {
     if (item.choices.length > 0) {
       const recommended = item.choices.find(
@@ -725,19 +729,21 @@ export class HeldCard extends LitElement {
       >
         <span class="which" data-recommended-label
           ><b>Recommended:</b>
-          ${inReview ? "Review it, then approve there" : recommended.label}</span
+          ${inReview ? "Review, then approve" : recommended.label}</span
         >
         ${this.review(item, "review-first")}
-        <gw-button
-          size="small"
-          data-do-it
-          label=${
-            inReview ? "Do it: open the Review" : `Do it: ${recommended.label}`
-          }
-          ?loading=${this.busy}
-          @click=${() => this.settle(item, recommended.id)}
-          >Do it</gw-button
-        >
+        ${
+          inReview
+            ? nothing
+            : html`<gw-button
+                size="small"
+                data-do-it
+                label=${`Do it: ${recommended.label}`}
+                ?loading=${this.busy}
+                @click=${() => this.settle(item, recommended.id)}
+                >Do it</gw-button
+              >`
+        }
       </div>`;
     }
 

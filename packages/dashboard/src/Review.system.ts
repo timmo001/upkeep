@@ -4,7 +4,9 @@
  * sheet opens with the page, by the first open item a review is for, and its
  * actions reject one proposal from the page, answer the batch (Approve all,
  * Reject all) and press j and k. It checks that every proposal drawn is the
- * server's, under the page it names, with a Reject of its own, that the footer
+ * server's, under the page it names, with a Reject of its own (unless it's the
+ * only one left, which is open, names its page once and has Reject all at the
+ * foot), that the footer
  * is always the item's own two answers, that changes replacing the same entry
  * are said so once and hold Approve all back until they're settled, and that j
  * and k move between proposals and stop at the ends.
@@ -74,8 +76,12 @@ const ViewSchema = Schema.Struct({
       id: Schema.String,
       page: Schema.String,
       reject: Schema.Boolean,
+      open: Schema.Boolean,
     }),
   ),
+  /** The page paths drawn as headings over the proposals, and whether every diff drawn is uncapped (true when none is drawn). */
+  headings: Schema.Number,
+  uncapped: Schema.Boolean,
   footer: Schema.Array(Schema.String),
   /** How many entries say their changes replace each other, whether the footer says why Approve all is off, and whether it is. */
   clashNotes: Schema.Number,
@@ -120,7 +126,15 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           id: li.getAttribute("data-proposal") ?? "",
           page: li.closest("[data-page]")?.getAttribute("data-page") ?? "",
           reject: li.querySelector("[data-reject]") != null,
+          open: li.querySelector("gw-expansion")?.hasAttribute("open") === true,
         })),
+        headings: root?.querySelectorAll(".group h4").length ?? 0,
+        uncapped: [...(root?.querySelectorAll("gw-code") ?? [])].every(
+          (code) =>
+            getComputedStyle(code)
+              .getPropertyValue("--gw-code-max-height")
+              .trim() === "none",
+        ),
         footer: [
           ...(root?.querySelectorAll("[data-footer] [data-answer]") ?? []),
         ]
@@ -215,11 +229,25 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       server.proposals.map((each) => [each.id, each.path]),
     );
 
+    const lone = view.rows.length === 1;
+
     for (const row of view.rows) {
       expect(pathOf.get(row.id), "every-proposal-drawn-is-the-servers").toEqual(
         row.page,
       );
-      expect(row.reject, "every-proposal-has-a-reject").toEqual(true);
+      expect(
+        row.reject,
+        "a-proposal-has-its-own-reject-unless-it-is-the-only-one",
+      ).toEqual(!lone);
+    }
+
+    // The only proposal left is open whatever its size, names its page once, and its diff runs the sheet's height
+    if (view.present && lone) {
+      expect(view.rows[0]?.open, "the-only-proposal-is-open").toEqual(true);
+      expect(view.headings, "the-only-proposal-names-its-page-once").toEqual(0);
+      expect(view.uncapped, "the-only-proposals-diff-is-not-capped").toEqual(
+        true,
+      );
     }
 
     if (view.present && view.rows.length > 0)

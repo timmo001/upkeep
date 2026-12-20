@@ -12,8 +12,12 @@
  * overwrite each other: they're grouped under a plain warning with the diff
  * of what Approve all would write, and Approve all stays off while any such
  * group is in the batch (Reject still works, on each change or on all). The
- * small ones start open (the first few), and a panel draws only when it opens,
- * so a batch of ninety stays quick. Each proposal can be rejected on its own;
+ * first proposal starts open, and the small ones (the first few), so there is
+ * always something to look at; a lone proposal (a batch of one, or one left
+ * after rejecting the rest) is open whatever its size, with its diff running
+ * the sheet's height and no Reject of its own, as Reject all is at the foot.
+ * A panel draws only when it opens, so a batch of ninety stays quick. Each
+ * proposal can be rejected on its own;
  * Approve all and Reject all, kept at the foot, answer the held item. Once the
  * last proposal is rejected the sheet closes with one toast.
  *
@@ -232,6 +236,11 @@ export class Review extends Sheet implements AnswerHost {
 
       gw-code {
         --gw-code-max-height: 24rem;
+      }
+
+      /* The only change has the sheet's whole height: the sheet scrolls, not a box inside it */
+      .list[data-single] gw-code {
+        --gw-code-max-height: none;
       }
 
       .body {
@@ -530,18 +539,23 @@ export class Review extends Sheet implements AnswerHost {
                 .map((cluster) => `${path}|${cluster.key}`),
             );
 
+            const small = layout
+              .flatMap(([, clusters]) =>
+                clusters
+                  .filter((cluster) => cluster.proposals.length === 1)
+                  .flatMap((cluster) => cluster.proposals),
+              )
+              .filter(
+                (proposal) => proposal.text.split("\n").length <= smallLines,
+              )
+              .slice(0, openAtMost);
+
+            const first = layout[0]?.[1][0]?.proposals[0];
+
             this.openAtStart = new Set(
-              layout
-                .flatMap(([, clusters]) =>
-                  clusters
-                    .filter((cluster) => cluster.proposals.length === 1)
-                    .flatMap((cluster) => cluster.proposals),
-                )
-                .filter(
-                  (proposal) => proposal.text.split("\n").length <= smallLines,
-                )
-                .slice(0, openAtMost)
-                .map((proposal) => proposal.id),
+              [first, ...small].flatMap((proposal) =>
+                proposal === undefined ? [] : [proposal.id],
+              ),
             );
             this.openClashes = new Set(clashes.slice(0, clashesOpen));
             this.loaded = { kind: "ready", proposals };
@@ -1089,24 +1103,30 @@ export class Review extends Sheet implements AnswerHost {
 
   /** One proposal's panel: what it is in a line, the Reject, and its why and diff when it opens. */
   private proposalItem(proposal: Proposal, heading: string) {
+    const only = this.visible().length === 1;
+
     return html`<li class="item" data-proposal=${proposal.id}>
       <gw-expansion
         heading=${heading}
         description=${summaryOf(proposal.text)}
-        ?open=${this.openAtStart.has(proposal.id)}
+        ?open=${only || this.openAtStart.has(proposal.id)}
         .draw=${this.drawFor(proposal)}
         @toggle=${(event: Event) => event.stopPropagation()}
       >
-        <gw-button
-          slot="actions"
-          size="small"
-          appearance="outlined"
-          variant="danger"
-          data-reject=${proposal.id}
-          ?loading=${this.rejecting.has(proposal.id)}
-          @click=${() => this.reject(proposal)}
-          >Reject</gw-button
-        >
+        ${
+          only
+            ? nothing
+            : html`<gw-button
+                slot="actions"
+                size="small"
+                appearance="outlined"
+                variant="danger"
+                data-reject=${proposal.id}
+                ?loading=${this.rejecting.has(proposal.id)}
+                @click=${() => this.reject(proposal)}
+                >Reject</gw-button
+              >`
+        }
       </gw-expansion>
     </li>`;
   }
@@ -1159,6 +1179,7 @@ export class Review extends Sheet implements AnswerHost {
         >`;
       case "ready": {
         const layout = this.layout();
+        const single = this.visible().length === 1;
 
         if (layout.length === 0)
           return html`<gw-empty-state heading="Nothing left to review"
@@ -1166,13 +1187,13 @@ export class Review extends Sheet implements AnswerHost {
           >`;
 
         return html`${this.header(item, layout)}
-          <div class="list" data-proposals>
+          <div class="list" data-proposals ?data-single=${single}>
             ${repeat(
               layout,
               ([path]) => path,
               ([path, clusters]) =>
                 html`<section class="group" data-page=${path}>
-                  <h4>${path}</h4>
+                  ${single ? nothing : html`<h4>${path}</h4>`}
                   <ul class="stack">
                     ${repeat(
                       clusters,

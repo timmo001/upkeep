@@ -1114,12 +1114,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             "a-wiki-change-card-draws-no-approve",
           ).toEqual(false);
 
-        // A closed card offers Do it for a recommended choice (a wiki change's opens the Review) and no other answer
+        // A closed card offers Do it for a recommended choice, and no other answer; a wiki change has Review alone, as it's approved only there
         if (!row.open && offered.length > 0)
           expect(
             row.doIt,
             "a-closed-card-offers-do-it-for-its-recommendation",
-          ).toEqual(recommendedIn(offered) !== null);
+          ).toEqual(
+            recommendedIn(offered) !== null && row.kind !== "wiki-change",
+          );
 
         if (!row.open)
           expect(row.radios, "a-closed-card-draws-no-radios").toEqual([]);
