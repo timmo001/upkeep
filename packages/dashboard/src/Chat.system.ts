@@ -108,10 +108,14 @@ const known = [
 ];
 
 /** The agents each chat's session started itself, as cards, and everything below it (itself too), whose permissions show there. */
-const cards = new Map([["ses_up", ["ses_sub1", "ses_w1", "ses_wk"]]]);
+const cards = new Map([
+  ["ses_up", ["ses_sub1", "ses_w1", "ses_wk"]],
+  ["ses_sub1", ["ses_sub2"]],
+]);
 
 const below = new Map([
   ["ses_up", ["ses_up", "ses_sub1", "ses_sub2", "ses_w1", "ses_wk"]],
+  ["ses_sub1", ["ses_sub1", "ses_sub2"]],
 ]);
 
 /** The agents under each agent of that chat, at any depth: a card says when one of them waits on a permission. */
