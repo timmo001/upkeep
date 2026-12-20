@@ -3,9 +3,9 @@
  * lifted from the old ci job: which run of each workflow counts, what a
  * failure notification is about, and the decision itself (`decide`): nothing
  * for another branch or a commit that isn't the head any more, a wait while a
- * run goes on (nothing when the named workflow is running again, as its rerun
- * fires once more), green only when a failure was open, and one red finding
- * per failed workflow not already reported at this commit.
+ * run goes on (nothing when the workflow that fired it is running again, as
+ * its rerun fires once more), green only when a failure was open, and one red
+ * finding per failed workflow not already reported at this commit.
  */
 import { Data } from "effect";
 
@@ -140,6 +140,8 @@ export interface Situation {
   readonly runs: ReadonlyArray<RunInfo>;
   /** Only this workflow, when the input names one. */
   readonly workflow?: string | undefined;
+  /** The workflow whose completion fired the run, when an event fired it. */
+  readonly fired?: string | undefined;
   /** The workflows with an open failure, each with the commit it was reported at. */
   readonly open: ReadonlyMap<string, string>;
 }
@@ -164,12 +166,13 @@ export const decide = (situation: Situation): Decision => {
 
   const { failed, passing, pending } = latest(onBranch);
 
-  // The firing named a workflow that completed, so a newer run of it going
-  // on is a rerun whose own completion fires again.
+  // The workflow that fired the run completed, so a newer run of it going on
+  // is a rerun whose own completion fires again.
+  if (situation.fired !== undefined && pending.has(situation.fired))
+    return Decision.Nothing({ why: `${situation.fired} is running again` });
+
   if (pending.size > 0)
-    return situation.workflow === undefined
-      ? Decision.Pending({ workflows: [...pending].toSorted() })
-      : Decision.Nothing({ why: `${situation.workflow} is running again` });
+    return Decision.Pending({ workflows: [...pending].toSorted() });
 
   if (failed.length === 0) {
     const closing = [...passing].filter((workflow) => open.has(workflow));

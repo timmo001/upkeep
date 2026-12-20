@@ -144,7 +144,7 @@ const runOf = (run: (typeof ApiRuns.Type.workflow_runs)[number]): RunInfo => ({
 
 export const check = Effect.fn("ci.check")(function* (
   input: StepInput<"ci">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
@@ -198,6 +198,7 @@ export const check = Effect.fn("ci.check")(function* (
     sha,
     runs: runs.workflow_runs.map(runOf),
     workflow: input.workflow,
+    fired: context.bindings.workflow,
     open: new Map(
       opened.map((entry) => [entry.key.slice(prefix.length), entry.value.sha]),
     ),

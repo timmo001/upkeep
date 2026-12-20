@@ -154,25 +154,32 @@ propTest(
 );
 
 propTest(
-  "the named workflow running again after its event says nothing, its rerun fires again",
+  "the workflow that fired the run running again says nothing, its rerun fires again; another still going is pending",
   property(
     gen.constantFrom(...workflows),
     gen.constantFrom(...greens, ...reds),
     gen.bool(),
     (workflow, conclusion, opened) => {
+      const other = workflows.find((each) => each !== workflow) ?? "Build";
       const open = opened ? new Map([[workflow, sha("9")]]) : new Map();
 
-      const decision = decide(
+      const rerun = decide(
         situation(
-          [
-            run(workflow, null, { attempt: 2 }),
-            run(workflow, conclusion, { attempt: 1 }),
-          ],
-          { workflow, open },
+          [run(workflow, null, { attempt: 2 }), run(other, conclusion)],
+          { fired: workflow, open },
         ),
       );
 
-      expect(decision._tag).toBe("Nothing");
+      expect(rerun._tag).toBe("Nothing");
+
+      const going = decide(
+        situation([run(workflow, conclusion), run(other, null)], {
+          fired: workflow,
+          open,
+        }),
+      );
+
+      expect(going).toEqual(Decision.Pending({ workflows: [other] }));
     },
   ),
 );
