@@ -24,6 +24,15 @@ const richKinds = new Map<string, "mermaid" | "diff">([
 const marked = new Marked({
   gfm: true,
   renderer: {
+    // Links leave for another tab without handing it this page, as Groundwork's gw-markdown does; "#" links stay
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const titled = title ? ` title="${escape(title)}"` : "";
+
+      return href.startsWith("#")
+        ? `<a href="${escape(href)}"${titled}>${text}</a>`
+        : `<a href="${escape(href)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
+    },
     code({ text, lang }) {
       const kind = richKinds.get((lang ?? "").split(/\s+/)[0] ?? "");
 
@@ -35,7 +44,11 @@ const marked = new Marked({
 });
 
 const filter = new xss.FilterXSS({
-  whiteList: { ...xss.getDefaultWhiteList(), pre: ["data-rich"] },
+  whiteList: {
+    ...xss.getDefaultWhiteList(),
+    a: ["target", "href", "title", "rel"],
+    pre: ["data-rich"],
+  },
 });
 
 export const renderMarkdown = (markdown: string): string =>
