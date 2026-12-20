@@ -73,7 +73,18 @@ const withdraw = ServerRpcs.toLayerHandler(
     const held = yield* Service;
 
     return (input) =>
-      requireScope(...writers).pipe(Effect.andThen(held.withdraw(input)));
+      requireScope("dashboard", ...writers).pipe(
+        Effect.andThen(held.withdraw(input)),
+      );
+  }),
+);
+
+const detail = ServerRpcs.toLayerHandler(
+  "held.detail",
+  Effect.gen(function* () {
+    const held = yield* Service;
+
+    return (input) => held.detail(input);
   }),
 );
 
@@ -111,6 +122,7 @@ export const layer = Layer.mergeAll(
   list,
   answer,
   withdraw,
+  detail,
   inboxPayload,
   markSent,
   changes,

@@ -17,6 +17,8 @@ import type {
   InvalidAnswer,
   MarkSent,
   NewHeld,
+  ReviewDetail,
+  WithdrawHeld,
 } from "./Schema.ts";
 
 export interface Interface {
@@ -31,7 +33,11 @@ export interface Interface {
     Held,
     HeldNotFound | AlreadyAnswered | HeldClosed | InvalidAnswer
   >;
-  readonly withdraw: (input: HeldRef) => Effect.Effect<Held, HeldNotFound>;
+  readonly withdraw: (input: WithdrawHeld) => Effect.Effect<Held, HeldNotFound>;
+  /** A `review` item's stored change, apart from the item; null when it has none. */
+  readonly detail: (
+    input: HeldRef,
+  ) => Effect.Effect<ReviewDetail | null, HeldNotFound>;
   /** The Send to Inbox message, made without an agent. */
   readonly inboxPayload: (
     input: HeldRef,

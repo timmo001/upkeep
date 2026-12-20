@@ -94,6 +94,7 @@ test.each([
       "kestrel-health",
       "heal",
       "shepherd",
+      "review-settle",
     ],
   },
   // Without OpenCode among its tools, it doesn't offer model-check either

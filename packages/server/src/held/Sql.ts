@@ -18,6 +18,7 @@ import {
   InvalidAnswer,
   Answer,
   Held,
+  ReviewDetail,
 } from "@upkeep/api/held/Schema";
 import type {
   AnswerHeld,
@@ -27,9 +28,11 @@ import type {
   InboxPayload,
   MarkSent,
   NewHeld,
+  WithdrawHeld,
 } from "@upkeep/api/held/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { heldOrder } from "@upkeep/api/held/order";
+import { capPatch } from "@upkeep/api/held/patch";
 import { Service } from "@upkeep/api/held/Service";
 import { HeldId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
@@ -70,6 +73,8 @@ interface Row {
 const decodeHeld = Schema.decodeUnknownSync(Held);
 const decodeId = Schema.decodeUnknownSync(HeldId);
 const encodeAnswer = Schema.encodeSync(Answer);
+const encodeDetail = Schema.encodeSync(ReviewDetail);
+const decodeDetail = Schema.decodeUnknownSync(ReviewDetail);
 
 /** A value with its fields writable, to build up field by field. */
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -317,6 +322,21 @@ export const layerSql = Layer.effect(
                     `Held ${id} vanished after its insert`,
                   );
 
+                if (input.detail !== undefined) {
+                  const capped = capPatch(input.detail.patch);
+
+                  yield* sql`INSERT INTO held_details (held, detail) VALUES (
+                    ${id},
+                    ${JSON.stringify(
+                      encodeDetail({
+                        ...input.detail,
+                        patch: capped.patch,
+                        ...(capped.partial ? { partial: true } : {}),
+                      }),
+                    )}
+                  )`;
+                }
+
                 return {
                   held: created,
                   created: true,
@@ -495,7 +515,9 @@ export const layerSql = Layer.effect(
       return answered;
     });
 
-    const withdraw = Effect.fn("Held.withdraw")(function* (input: HeldRef) {
+    const withdraw = Effect.fn("Held.withdraw")(function* (
+      input: WithdrawHeld,
+    ) {
       const result = yield* lock.withPermit(
         Effect.gen(function* () {
           const rows = yield* sql<Row>`UPDATE held SET state = 'withdrawn'
@@ -523,11 +545,30 @@ export const layerSql = Layer.effect(
       );
 
       if (result.changed)
-        yield* note(result.held, `Withdrew ${result.held.title}`, {
-          notable: false,
-        });
+        yield* note(
+          result.held,
+          // release-17: Part A limits this to items with no choices
+          input.by === "him"
+            ? `Dismissed ${result.held.title}`
+            : `Withdrew ${result.held.title}`,
+          { notable: input.by === "him" },
+        );
 
       return result.held;
+    });
+
+    const detail = Effect.fn("Held.detail")(function* (input: HeldRef) {
+      yield* get(input);
+
+      const rows = yield* sql<{
+        readonly detail: string;
+      }>`SELECT detail FROM held_details WHERE held = ${input.held}`.pipe(
+        Effect.catchTag("SqlError", Effect.die),
+      );
+
+      const row = rows[0];
+
+      return row === undefined ? null : decodeDetail(JSON.parse(row.detail));
     });
 
     const inboxPayload = Effect.fn("Held.inboxPayload")(function* (
@@ -589,6 +630,7 @@ export const layerSql = Layer.effect(
       list,
       answer,
       withdraw,
+      detail,
       inboxPayload,
       markSent,
       changes: () => Stream.fromPubSub(changes),

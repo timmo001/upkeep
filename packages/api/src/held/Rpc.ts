@@ -18,6 +18,8 @@ import {
   InvalidAnswer,
   MarkSent,
   NewHeld,
+  ReviewDetail,
+  WithdrawHeld,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -40,8 +42,13 @@ export class Rpcs extends RpcGroup.make(
     ]),
   }),
   Rpc.make("held.withdraw", {
-    payload: HeldRef,
+    payload: WithdrawHeld,
     success: Held,
+    error: HeldNotFound,
+  }),
+  Rpc.make("held.detail", {
+    payload: HeldRef,
+    success: Schema.NullOr(ReviewDetail),
     error: HeldNotFound,
   }),
   Rpc.make("held.inboxPayload", {
@@ -68,6 +75,7 @@ export const layerRemote = Layer.effect(
       list: (input) => call(client["held.list"](input)),
       answer: (input) => call(client["held.answer"](input)),
       withdraw: (input) => call(client["held.withdraw"](input)),
+      detail: (input) => call(client["held.detail"](input)),
       inboxPayload: (input) => call(client["held.inboxPayload"](input)),
       markSent: (input) => call(client["held.markSent"](input)),
       changes: () => stream(client["held.changes"]()),

@@ -28,4 +28,9 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
   "CREATE INDEX IF NOT EXISTS held_state_coordinator ON held (state, coordinator)",
   "CREATE INDEX IF NOT EXISTS held_about_repo_number ON held (about_repo, about_number)",
+  // release-17: 1a. A review item's change, apart from the item so lists stay small
+  `CREATE TABLE IF NOT EXISTS held_details (
+    held TEXT PRIMARY KEY,
+    detail TEXT NOT NULL
+  ) STRICT`,
 ];

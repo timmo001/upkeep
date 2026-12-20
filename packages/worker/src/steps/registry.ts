@@ -52,6 +52,7 @@ import * as Notifications from "./notifications/index.ts";
 import * as ProjectsCandidates from "./projects/index.ts";
 import * as Releases from "./releases/index.ts";
 import * as Review from "./review/index.ts";
+import * as ReviewSettle from "./review-settle/index.ts";
 import * as Shepherd from "./shepherd/index.ts";
 import * as Skills from "./skills/index.ts";
 import * as StalledUpdates from "./stalled/index.ts";
@@ -185,6 +186,7 @@ const steps = [
   KestrelHealth.step,
   Heal.step,
   Shepherd.step,
+  ReviewSettle.step,
 ] as const;
 
 const withOpenCode = [...steps, ModelCheck.step] as const;

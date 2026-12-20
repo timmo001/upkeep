@@ -53,7 +53,7 @@ export const restricted: Readonly<
   "log.rollUp": operators,
   "log.prune": operators,
   "held.hold": writers,
-  "held.withdraw": writers,
+  "held.withdraw": all,
   "held.markSent": writers,
   "held.answer": people,
   "automations.reload": people,

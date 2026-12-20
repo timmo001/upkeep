@@ -11,6 +11,7 @@ import {
   InboxMessageId,
   InboxThreadId,
   Instant,
+  MachineId,
   RepoSlug,
   RunId,
   SessionId,
@@ -86,6 +87,70 @@ export const About = Schema.Struct({
 
 export interface About extends Schema.Schema.Type<typeof About> {}
 
+/** One commit of a review's change. */
+export const ReviewCommit = Schema.Struct({
+  sha: Schema.NonEmptyString,
+  subject: Schema.String,
+});
+
+export interface ReviewCommit extends Schema.Schema.Type<typeof ReviewCommit> {}
+
+/**
+ * What a `review` item shows and lands: the change as `git format-patch`
+ * output, and where it came from. It's stored apart from the item, so
+ * `held.list` and `held.changes` stay small, and read with `held.detail`.
+ */
+export const ReviewDetail = Schema.Struct({
+  repo: RepoSlug,
+  /** The branch the change lands on. */
+  branch: Schema.NonEmptyString,
+  /** The commit the patch applies on top of. */
+  base: Schema.NonEmptyString,
+  commits: Schema.Array(ReviewCommit),
+  /**
+   * `git format-patch --stdout base..HEAD`. The server stores at most
+   * `maxPatchBytes` of it: a file that would pass the cap, or a binary one,
+   * is replaced by a one-line note and `partial` is set.
+   */
+  patch: Schema.String,
+  /** The patch was cut to the cap, so landing uses the kept worktree. */
+  partial: Schema.optionalKey(Schema.Boolean),
+  reason: Schema.optionalKey(Schema.String),
+  agentSummary: Schema.optionalKey(Schema.String),
+  reviewNotes: Schema.optionalKey(Schema.String),
+  /** The kept worktree, on `machine`. */
+  worktree: Schema.optionalKey(Schema.NonEmptyString),
+  machine: Schema.optionalKey(MachineId),
+  /** The builder's session, which Request changes may resume. */
+  session: Schema.optionalKey(SessionId),
+  /** What to run before landing; the repository's `mise run check` when absent. */
+  validateCmd: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * Who settles the answer. Shepherd's own held fixes name it, so the
+   * `review-settle` step leaves them to Shepherd's loop.
+   */
+  handler: Schema.optionalKey(Schema.Literal("shepherd")),
+});
+
+export interface ReviewDetail extends Schema.Schema.Type<typeof ReviewDetail> {}
+
+/** The most patch text `held_details` keeps for one item: 2 MiB. */
+export const maxPatchBytes = 2 * 1024 * 1024;
+
+/**
+ * The choice ids of a `review` item that lands on Approve (release-17: 1b).
+ * Request changes comes in two, so `AnswerHeld` needs no new field: the
+ * note is its `text`, and the mode is the choice.
+ */
+export const reviewChoiceIds = [
+  "approve",
+  "revise-resume",
+  "revise-fresh",
+  "drop",
+] as const;
+
+export type ReviewChoiceId = (typeof reviewChoiceIds)[number];
+
 export const Held = Schema.Struct({
   id: HeldId,
   kind: HeldKind,
@@ -129,6 +194,8 @@ export const NewHeld = Schema.Struct({
   supersedes: Schema.optionalKey(Schema.Array(HeldId)),
   /** Only for imported items, which keep their original time and write nothing to the Log. */
   at: Schema.optionalKey(Instant),
+  /** For a `review` item: the change it shows and lands (release-17: 1a). */
+  detail: Schema.optionalKey(ReviewDetail),
 });
 
 export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}
@@ -136,6 +203,18 @@ export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}
 export const HeldRef = Schema.Struct({ held: HeldId });
 
 export interface HeldRef extends Schema.Schema.Type<typeof HeldRef> {}
+
+/**
+ * Takes an open item back. `him` is the dashboard's Dismiss, which the Log
+ * words as his; `system` (the default) is a step or service withdrawing what
+ * no longer applies (release-17: 3g).
+ */
+export const WithdrawHeld = Schema.Struct({
+  held: HeldId,
+  by: Schema.optionalKey(Schema.Literals(["him", "system"])),
+});
+
+export interface WithdrawHeld extends Schema.Schema.Type<typeof WithdrawHeld> {}
 
 export const HeldFilter = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
