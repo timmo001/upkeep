@@ -37,6 +37,24 @@ export interface Line {
 
 const unused = () => Effect.die("not used by the chat suite");
 
+/** What the page said through the server that wasn't the runner's own output, and the sessions it asked to stop the turn of. */
+export interface Said {
+  readonly session: string;
+  readonly key: string;
+  readonly text: string;
+  readonly files: ReadonlyArray<string>;
+  readonly steer: boolean;
+}
+
+const said = Ref.makeUnsafe<ReadonlyArray<Said>>([]);
+const interrupted = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+
+/** Everything said to a session by the page, oldest first. */
+export const spoken = Ref.get(said);
+
+/** The sessions whose turn was stopped, one entry for each stop. */
+export const stopped = Ref.get(interrupted);
+
 const writing = "write:";
 
 /** The runner's output as the key of a `worker.message` carries it: `write:<role>:<id>`. */
@@ -60,6 +78,9 @@ export const connect = Effect.fnUntraced(function* (
 ) {
   const connections = yield* Connections;
   const scope = yield* Scope.make();
+
+  yield* Ref.set(said, []);
+  yield* Ref.set(interrupted, []);
   const now = DateTime.toEpochMillis(yield* DateTime.now);
 
   const book = yield* Ref.make<
@@ -117,12 +138,24 @@ export const connect = Effect.fnUntraced(function* (
     "worker.cancelRun": unused,
     "worker.followRun": () => Stream.die("not used by the chat suite"),
     "worker.startSession": unused,
-    "worker.message": ({ key, session, message }) =>
+    "worker.message": ({ key, session, message, attachments, steer }) =>
       Effect.gen(function* () {
         yield* known(session);
 
         const output = written(key);
         const at = yield* DateTime.now;
+
+        if (output === undefined)
+          yield* Ref.update(said, (all) => [
+            ...all,
+            {
+              session,
+              key,
+              text: message,
+              files: (attachments ?? []).map((each) => each.name),
+              steer: steer === true,
+            },
+          ]);
 
         yield* put(session, {
           id: output?.id ?? `said-${key}`,
@@ -164,7 +197,10 @@ export const connect = Effect.fnUntraced(function* (
       ),
     "worker.compact": unused,
     "worker.stopSession": () => Effect.void,
-    "worker.interruptSession": () => Effect.void,
+    "worker.interruptSession": ({ session }) =>
+      known(session).pipe(
+        Effect.andThen(Ref.update(interrupted, (all) => [...all, session])),
+      ),
     "worker.notify": unused,
     "worker.inboxSend": unused,
     "worker.inboxWithdraw": unused,

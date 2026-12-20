@@ -117,7 +117,12 @@ const Updated = Schema.Struct({
 
 const decodeUpdated = Schema.decodeUnknownOption(Updated);
 
-const Prompted = Schema.Struct({ text: Schema.String });
+const Prompted = Schema.Struct({
+  text: Schema.String,
+  files: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ uri: Schema.String, name: Schema.String })),
+  ),
+});
 
 const decodePrompted = Schema.decodeUnknownOption(Prompted);
 
@@ -129,8 +134,14 @@ export class FakeOpenCode {
   /** While false every call fails to connect. */
   up = true;
   readonly sessions = new Map<string, FakeSession>();
-  /** Every prompt received, in order. */
-  readonly prompts: Array<{ session: string; text: string }> = [];
+  /** Every prompt received, in order, with the files it carried. */
+  readonly prompts: Array<{
+    session: string;
+    text: string;
+    files: ReadonlyArray<{ uri: string; name: string }>;
+  }> = [];
+  /** The prompts and interrupts received, in the order they arrived: `prompt <session>` and `interrupt <session>`. */
+  readonly trail: Array<string> = [];
   readonly replies: Array<FakeReply> = [];
   /** Counts of calls by `METHOD path-shape`. */
   readonly calls = new Map<string, number>();
@@ -530,7 +541,12 @@ export class FakeOpenCode {
         if (input._tag === "None")
           return this.json(request, 400, { message: "bad body" });
 
-        this.prompts.push({ session: session.id, text: input.value.text });
+        this.prompts.push({
+          session: session.id,
+          text: input.value.text,
+          files: input.value.files ?? [],
+        });
+        this.trail.push(`prompt ${session.id}`);
         this.write(session.id, "user", input.value.text);
         session.busy = true;
 
@@ -615,6 +631,7 @@ export class FakeOpenCode {
 
     if (sub === "interrupt") {
       session.busy = false;
+      this.trail.push(`interrupt ${session.id}`);
 
       return this.json(request, 200);
     }

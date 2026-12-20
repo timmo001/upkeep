@@ -48,7 +48,11 @@ export type ChatAction =
   | { kind: "agent"; id: string }
   | { kind: "trip"; id: string }
   | { kind: "fold" }
-  | { kind: "foot-answer"; held: string; answer: string };
+  | { kind: "foot-answer"; held: string; answer: string }
+  | { kind: "attach"; name: string; content: string; image: boolean }
+  | { kind: "paste"; name: string }
+  | { kind: "stop"; via: "button" | "escape" }
+  | { kind: "steer" };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -140,6 +144,16 @@ const ChatView = Schema.Struct({
     state: Schema.String,
     send: Schema.Boolean,
   }),
+  /** The files held for the next message, by name, and what the composer last said of one it refused. */
+  files: Schema.Array(Schema.String),
+  problem: Schema.NullOr(Schema.String),
+  /** Stop and the Send menu's chevron, which a session at work has. */
+  stop: Schema.Boolean,
+  menu: Schema.Boolean,
+  /** The names of the files on the last message sent from this page, while it was being sent; null when none was sent. */
+  sentFiles: Schema.NullOr(Schema.Array(Schema.String)),
+  /** The names on the pending bubbles' files, oldest first. */
+  bubbleFiles: Schema.Array(Schema.String),
   /** The kind of the last action the page was given. */
   last: Schema.String,
   /** Whether anything has been typed since the page loaded. */
@@ -206,6 +220,10 @@ const extraKinds: ReadonlyArray<string> = [
   "trip",
   "fold",
   "foot-answer",
+  "attach",
+  "paste",
+  "stop",
+  "steer",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -349,11 +367,148 @@ const doChat = async (page: Page, action: ChatAction) => {
       if (chat != null && coordinator != null) {
         chat.setAttribute(`data-tear-typed-${coordinator}`, "?");
         chat.setAttribute(`data-tear-sent-${coordinator}`, "");
+        chat.setAttribute(
+          `data-tear-files-${coordinator}`,
+          JSON.stringify(
+            [
+              ...(chat.shadowRoot
+                ?.querySelector("upkeep-composer")
+                ?.shadowRoot?.querySelectorAll("[data-file]") ?? []),
+            ].map((chip) => chip.getAttribute("data-file") ?? ""),
+          ),
+        );
       }
 
       if (form instanceof HTMLFormElement) form.requestSubmit();
     });
   }
+
+  if (action.kind === "attach" || action.kind === "paste") {
+    await page.evaluate(
+      ([kind, name, content, image]) => {
+        const root = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat")
+          ?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+        // A one-pixel PNG for an image, so a thumbnail has something to draw
+        const png = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+          ),
+          (char) => char.charCodeAt(0),
+        );
+
+        const file = image
+          ? new File([png], name, { type: "image/png" })
+          : new File([content ?? ""], name);
+
+        const files = new DataTransfer();
+
+        files.items.add(file);
+
+        if (kind === "paste") {
+          const box = root?.querySelector("textarea[data-composer]");
+
+          box?.dispatchEvent(
+            new ClipboardEvent("paste", {
+              clipboardData: files,
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+            }),
+          );
+
+          return true;
+        }
+
+        const picker = root?.querySelector("input[data-picker]");
+
+        if (!(picker instanceof HTMLInputElement)) return false;
+
+        picker.files = files.files;
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+
+        return true;
+      },
+      [
+        action.kind,
+        action.kind === "paste" ? "image.png" : action.name,
+        action.kind === "paste" ? "" : action.content,
+        action.kind === "paste" ? true : action.image,
+      ] as const,
+    );
+
+    // The read is asynchronous; the chip is drawn once it's done
+    return undefined;
+  }
+
+  if (action.kind === "stop") {
+    if (action.via === "escape")
+      return page
+        .locator("upkeep-chat textarea[data-composer]")
+        .press("Escape");
+
+    return page.evaluate(() => {
+      const button = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("upkeep-composer")
+        ?.shadowRoot?.querySelector("[data-stop]");
+
+      if (button instanceof HTMLElement) button.click();
+    });
+  }
+
+  if (action.kind === "steer")
+    return page.evaluate(async () => {
+      const root = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+      const chat = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat");
+
+      const coordinator = chat?.getAttribute("data-coordinator");
+      const send = root?.querySelector("[data-send]");
+      const menu = root?.querySelector("gw-context-menu");
+
+      if (coordinator != null) {
+        chat?.setAttribute(`data-tear-typed-${coordinator}`, "?");
+        chat?.setAttribute(`data-tear-sent-${coordinator}`, "");
+        chat?.setAttribute(
+          `data-tear-files-${coordinator}`,
+          JSON.stringify(
+            [...(root?.querySelectorAll("[data-file]") ?? [])].map(
+              (chip) => chip.getAttribute("data-file") ?? "",
+            ),
+          ),
+        );
+      }
+
+      if (!(send instanceof HTMLElement) || menu == null) return;
+
+      // The menu opens as a right-click opens it, and Steer is pressed in its own surface
+      const at = send.getBoundingClientRect();
+
+      send.dispatchEvent(
+        new MouseEvent("contextmenu", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clientX: at.x + at.width / 2,
+          clientY: at.y + at.height / 2,
+        }),
+      );
+
+      const item = [
+        ...(menu.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+      ].find((each) => (each.textContent ?? "").includes("Steer"));
+
+      if (item instanceof HTMLElement) item.click();
+    });
 
   if (
     action.kind === "held-link" ||
@@ -639,6 +794,24 @@ const extra = (page: Page) =>
           state: text(composerRoot?.querySelector("[data-to] [data-label]")),
           send: composerRoot?.querySelector("gw-button[data-send]") != null,
         },
+        files: [...(composerRoot?.querySelectorAll("[data-file]") ?? [])].map(
+          (chip) => chip.getAttribute("data-file") ?? "",
+        ),
+        problem:
+          composerRoot?.querySelector("[data-problem]") == null
+            ? null
+            : text(composerRoot.querySelector("[data-problem]")),
+        stop: composerRoot?.querySelector("[data-stop]") != null,
+        menu: composerRoot?.querySelector("[data-send-menu]") != null,
+        sentFiles:
+          chat?.getAttribute(`data-tear-files-${coordinator}`) == null
+            ? null
+            : JSON.parse(
+                chat.getAttribute(`data-tear-files-${coordinator}`) ?? "[]",
+              ),
+        bubbleFiles: [
+          ...(chatRoot?.querySelectorAll("article.pending [data-file]") ?? []),
+        ].map((chip) => chip.getAttribute("data-file") ?? ""),
         last: document.documentElement.dataset["tearLast"] ?? "",
         typedAny: document.documentElement.dataset["tearTyped"] === "1",
         scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,

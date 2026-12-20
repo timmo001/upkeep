@@ -12,30 +12,56 @@
  * coordinator in the browser, so they outlast a reload and a switch of chat.
  *
  * It is always a card, as in T3 Code and OpenCode: a note when Send starts a
- * session, a box at least two lines tall that grows to a cap, and a toolbar
- * under it. The toolbar says who it goes to, with the session's state and
- * clock (and why, when it's waiting) and how many messages are queued behind
- * each other, and has Send at its end, where Stop will take its place while
- * a session runs. It never wraps: the name gives way first, then the state
- * from its end, and nothing on the card appears or goes away with the state,
- * so it never moves the transcript.
+ * session, a box at least two lines tall that grows to a cap, the files
+ * attached (chips with a remove button, a thumbnail for an image), and a
+ * toolbar under it. The toolbar has Attach at its start (files also arrive by
+ * paste and by drop on the card, under the contract's caps), says who it goes
+ * to, with the session's state and clock (and why, when it's waiting) and how
+ * many messages are queued behind each other, and has Send at its end. While
+ * the session works Stop sits beside Send (Escape in an empty box does the
+ * same), and Send has a menu, opened by right-click, a long press or its
+ * chevron: Queue, which is Send, and Steer, which interrupts the turn and
+ * sends at once. It never wraps: the name gives way first, then the state
+ * from its end, and nothing on the card appears or goes away with the state
+ * but Stop and the chevron, so it never moves the transcript.
  *
  * It sends nothing itself: it tells the chat what he wrote
- * (`composer-send`), which queues it in the outbox and shows it as a
- * pending bubble, so the box is empty and focused again at once. The
+ * (`composer-send`, with the files and whether it steers) or that he stopped
+ * the turn (`composer-stop`). The chat queues a message in the outbox and
+ * shows it as a pending bubble, so the box is empty and focused again at
+ * once. The
  * textarea is the app's own: Groundwork's `gw-input` is a labelled, bordered
  * field that doesn't grow, so a composer card with one inside it would carry
  * two borders (see `groundwork-gaps.md`).
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { live } from "lit/directives/live.js";
-import { phArrowUp, phInfo } from "../icons.ts";
+import { repeat } from "lit/directives/repeat.js";
+import {
+  phArrowCircleUp,
+  phArrowUp,
+  phCaretDown,
+  phFile,
+  phInfo,
+  phPaperclip,
+  phStack,
+  phStop,
+  phX,
+} from "../icons.ts";
+import {
+  admit,
+  type Attached,
+  mimeOf,
+  nameOf,
+  sizeLabel,
+} from "./attachments.ts";
 import { clock, keyboardInset, type Lane } from "./lane.ts";
 import {
   idle,
@@ -81,7 +107,42 @@ const touchFirst = () => window.matchMedia(touchQuery).matches;
 
 export interface ComposerSend {
   readonly text: string;
+  /** The files that go with it, with their bytes. */
+  readonly attachments: ReadonlyArray<Attached>;
+  /** Interrupt the turn that's running and send this now, rather than queueing it. */
+  readonly steer: boolean;
 }
+
+/** What the Send menu offers while a session works: today's outbox, or an interrupt first. */
+const sendItems = (blank: boolean) => [
+  {
+    value: "queue",
+    label: "Queue",
+    description: "Send it in turn, after anything already waiting",
+    icon: phStack,
+    disabled: blank,
+  },
+  {
+    value: "steer",
+    label: "Steer",
+    description: "Interrupt the turn and send it now",
+    icon: phArrowCircleUp,
+    disabled: blank,
+  },
+];
+
+/** Reads a file as base64, a slice at a time so a large one doesn't overflow the call stack. */
+const readBase64 = async (file: Blob) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const slice = 0x8000;
+
+  let binary = "";
+
+  for (let at = 0; at < bytes.length; at += slice)
+    binary += String.fromCharCode(...bytes.subarray(at, at + slice));
+
+  return btoa(binary);
+};
 
 export class Composer extends LitElement {
   static override readonly properties = {
@@ -91,11 +152,16 @@ export class Composer extends LitElement {
     blocked: {},
     lane: { attribute: false },
     idle: { type: Boolean },
+    working: { type: Boolean },
+    stopping: { type: Boolean },
     queued: { type: Number },
     since: { type: Number },
     until: {},
     announce: {},
     text: { state: true },
+    attached: { state: true },
+    problem: { state: true },
+    dragging: { state: true },
   };
 
   static override readonly styles = css`
@@ -269,11 +335,90 @@ export class Composer extends LitElement {
       min-inline-size: 9ch;
     }
 
-    /* Stop will take Send's place here while a session runs */
+    /* Stop and Send, at the toolbar's end */
     .act {
       flex: none;
       display: flex;
       align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+    }
+
+    /* Send and, while a session works, the way to its menu, as one split control */
+    .send {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--gw-space-1, 0.25rem);
+    }
+
+    .attach {
+      flex: none;
+    }
+
+    form[data-dragging] {
+      border-color: var(--gw-color-focus, Highlight);
+      border-style: dashed;
+    }
+
+    .files {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-2, 0.5rem);
+      margin: 0;
+      padding: 0 var(--gw-space-3, 0.75rem) var(--gw-space-2, 0.5rem);
+      list-style: none;
+    }
+
+    .file {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      box-sizing: border-box;
+      max-inline-size: 100%;
+      min-inline-size: 0;
+      padding-inline-start: var(--gw-space-2, 0.5rem);
+      border: var(--gw-border-width, 1px) solid
+        var(--gw-color-border-quiet, GrayText);
+      border-radius: var(--gw-radius-chip, 1rem);
+      background: var(--gw-color-fill-neutral-resting, transparent);
+      color: var(--gw-color-text-strong, CanvasText);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    .file svg {
+      flex: none;
+      inline-size: 1.125rem;
+      block-size: 1.125rem;
+      fill: currentColor;
+    }
+
+    .file img {
+      flex: none;
+      inline-size: 1.75rem;
+      block-size: 1.75rem;
+      border-radius: var(--gw-radius-s, 0.25rem);
+      background: var(--gw-color-surface-base, Canvas);
+      object-fit: contain;
+    }
+
+    .file .label {
+      min-inline-size: 0;
+      max-inline-size: 16rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file .size {
+      flex: none;
+      color: var(--gw-color-text-secondary, GrayText);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .problem {
+      margin: 0;
+      padding: 0 var(--gw-space-3, 0.75rem) var(--gw-space-2, 0.5rem);
+      color: var(--gw-color-danger, CanvasText);
+      font-size: var(--gw-font-size-s, 0.875rem);
     }
 
     /* Disabled, Send stays an outline of its own at the disabled text's contrast, rather than grey on grey */
@@ -332,6 +477,10 @@ export class Composer extends LitElement {
   declare lane: Lane | undefined;
   /** The session is at rest, with nothing to do until written to. */
   declare idle: boolean;
+  /** The session is at work, so there is a turn to stop, and Send has a menu. */
+  declare working: boolean;
+  /** A stop has been asked for and not yet answered. */
+  declare stopping: boolean;
   /** How many messages are waiting behind another to be sent. */
   declare queued: number;
   /** When the session's busy stretch began, in epoch milliseconds. */
@@ -341,6 +490,12 @@ export class Composer extends LitElement {
   /** What the outbox says for assistive technology: sent, sending, failed. */
   declare announce: string;
   declare private text: string;
+  /** The files that will go with the message, read and ready. */
+  declare private attached: ReadonlyArray<Attached>;
+  /** What the last file offered couldn't do, until the next is. */
+  declare private problem: string | undefined;
+  /** Files are being dragged over the card. */
+  declare private dragging: boolean;
 
   private loaded: string | undefined;
   private history: ReadonlyArray<string> = [];
@@ -348,9 +503,14 @@ export class Composer extends LitElement {
   private unsubscribe: (() => void) | undefined;
   private ticking: number | undefined;
   private noteShown = false;
+  private pasted = 0;
+  private reading = 0;
+  // Each coordinator's files, while another's chat is open
+  private readonly kept = new Map<string, ReadonlyArray<Attached>>();
 
   private readonly box = createRef<HTMLTextAreaElement>();
   private readonly noteRef = createRef<HTMLElement>();
+  private readonly picker = createRef<HTMLInputElement>();
 
   constructor() {
     super();
@@ -360,11 +520,16 @@ export class Composer extends LitElement {
     this.blocked = undefined;
     this.lane = undefined;
     this.idle = false;
+    this.working = false;
+    this.stopping = false;
     this.queued = 0;
     this.since = undefined;
     this.until = undefined;
     this.announce = "";
     this.text = "";
+    this.attached = [];
+    this.problem = undefined;
+    this.dragging = false;
   }
 
   /** Moves the keyboard to the box. */
@@ -425,8 +590,13 @@ export class Composer extends LitElement {
     this.unsubscribe?.();
     this.keep();
 
+    // The files wait where they were chosen, in memory, for when he comes back
+    if (this.loaded !== undefined) this.kept.set(this.loaded, this.attached);
+
     this.loaded = this.scope;
     this.text = readDraft(this.scope);
+    this.attached = this.kept.get(this.scope) ?? [];
+    this.problem = undefined;
     this.history = readHistory(this.scope);
     this.recall = idle;
 
@@ -487,21 +657,33 @@ export class Composer extends LitElement {
     }
   }
 
-  private send() {
+  /** Whether there is anything to send: text, or files with or without it. */
+  private get blank() {
+    return this.text.trim() === "" && this.attached.length === 0;
+  }
+
+  /** Sends the box's text and files; `steer` interrupts the turn that's running first. */
+  private send(steer = false) {
     const text = this.text.trim();
 
-    if (this.blocked !== undefined || text === "") return;
+    if (this.blocked !== undefined || this.blank || this.reading > 0) return;
 
-    this.history = remember(this.history, text);
-    storage.set(historyKey(this.scope), [...this.history]);
+    const attachments = this.attached;
+
+    if (text !== "") {
+      this.history = remember(this.history, text);
+      storage.set(historyKey(this.scope), [...this.history]);
+    }
 
     this.text = "";
+    this.attached = [];
+    this.problem = undefined;
     this.recall = idle;
     this.keep();
 
     this.dispatchEvent(
       new CustomEvent<ComposerSend>("composer-send", {
-        detail: { text },
+        detail: { text, attachments, steer },
         bubbles: true,
         composed: true,
       }),
@@ -510,6 +692,165 @@ export class Composer extends LitElement {
     // The pointer or the Send button had the focus; typing carries on from here
     this.box.value?.focus();
   }
+
+  /** Asks the chat to stop the turn that's running. */
+  private stop() {
+    if (this.blocked !== undefined || !this.working || this.stopping) return;
+
+    this.dispatchEvent(
+      new CustomEvent("composer-stop", { bubbles: true, composed: true }),
+    );
+  }
+
+  /** Takes files back into the card, such as those of a message he took back from the outbox. */
+  restore(files: ReadonlyArray<Attached>) {
+    this.attached = [...files, ...this.attached];
+  }
+
+  /** Reads files and holds the ones that fit under the caps; says why for the rest. */
+  private async attach(files: ReadonlyArray<File>) {
+    if (files.length === 0 || this.blocked !== undefined) return;
+
+    // A message that starts a session is its handover, text only
+    if (this.starts) {
+      this.problem = "Files can only go to a session that is running";
+
+      return;
+    }
+
+    const verdict = admit(
+      this.attached,
+      files.map((file) => ({ name: file.name, bytes: file.size })),
+    );
+
+    this.problem =
+      verdict.refused.length === 0
+        ? undefined
+        : verdict.refused.map((each) => each.why).join(". ");
+
+    this.reading += 1;
+
+    try {
+      const read = await Promise.all(
+        verdict.fits.map(async (index): Promise<Attached | undefined> => {
+          const file = files[index];
+
+          if (file === undefined) return undefined;
+
+          this.pasted += 1;
+
+          const mime = mimeOf(file.name, file.type);
+
+          return {
+            id: `${Date.now()}-${this.pasted}`,
+            name: nameOf(file.name, mime, this.pasted),
+            mime,
+            bytes: file.size,
+            data: await readBase64(file),
+            preview: mime.startsWith("image/")
+              ? URL.createObjectURL(file)
+              : undefined,
+          };
+        }),
+      );
+
+      // Another read may have landed first: the caps are counted again on what's held now
+      const added = read.filter((each) => each !== undefined);
+      const again = admit(this.attached, added);
+
+      this.attached = [
+        ...this.attached,
+        ...again.fits.flatMap((index) => {
+          const each = added[index];
+
+          return each === undefined ? [] : [each];
+        }),
+      ];
+
+      for (const [index, each] of added.entries())
+        if (!again.fits.includes(index) && each.preview !== undefined)
+          URL.revokeObjectURL(each.preview);
+
+      if (again.refused.length > 0)
+        this.problem = again.refused.map((each) => each.why).join(". ");
+    } catch {
+      this.problem = "A file couldn't be read, so it wasn't attached";
+    } finally {
+      this.reading -= 1;
+      this.requestUpdate();
+    }
+  }
+
+  private drop(id: string) {
+    const gone = this.attached.find((each) => each.id === id);
+
+    if (gone?.preview !== undefined) URL.revokeObjectURL(gone.preview);
+
+    this.attached = this.attached.filter((each) => each.id !== id);
+    this.problem = undefined;
+    this.box.value?.focus();
+  }
+
+  private readonly onPick = (event: Event) => {
+    const input = event.currentTarget;
+
+    if (!(input instanceof HTMLInputElement)) return;
+
+    const files = [...(input.files ?? [])];
+
+    // The same file chosen twice in a row still fires
+    input.value = "";
+    void this.attach(files);
+  };
+
+  private readonly onPaste = (event: ClipboardEvent) => {
+    const files = [...(event.clipboardData?.files ?? [])];
+
+    // Pasted text is the box's own; only files and images are taken
+    if (files.length === 0) return;
+
+    event.preventDefault();
+    void this.attach(files);
+  };
+
+  private readonly carriesFiles = (event: DragEvent) =>
+    event.dataTransfer?.types.includes("Files") === true;
+
+  private readonly onDragOver = (event: DragEvent) => {
+    if (!this.carriesFiles(event) || this.blocked !== undefined) return;
+
+    event.preventDefault();
+    this.dragging = true;
+  };
+
+  private readonly onDragLeave = (event: DragEvent) => {
+    // Moving over a child fires a leave for the card and an enter for the child
+    if (
+      event.relatedTarget instanceof Node &&
+      this.renderRoot.contains(event.relatedTarget)
+    )
+      return;
+
+    this.dragging = false;
+  };
+
+  private readonly onDrop = (event: DragEvent) => {
+    if (!this.carriesFiles(event)) return;
+
+    event.preventDefault();
+    this.dragging = false;
+    void this.attach([...(event.dataTransfer?.files ?? [])]);
+  };
+
+  /** The Send menu's pick: Queue is today's send, Steer interrupts first. */
+  private readonly onMenu = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+
+    const value: unknown = event.detail?.value;
+
+    if (value === "queue") this.send(false);
+    else if (value === "steer") this.send(true);
+  };
 
   private readonly onKey = (event: KeyboardEvent) => {
     // Enter that picks an IME candidate is the IME's
@@ -535,8 +876,10 @@ export class Composer extends LitElement {
     if (event.key === "Escape") {
       event.preventDefault();
 
-      if (this.text === "") box.blur();
-      else this.clear(box);
+      // A draft is cleared first; an empty box while a session works stops its turn
+      if (this.text !== "") this.clear(box);
+      else if (this.working) this.stop();
+      else box.blur();
 
       return;
     }
@@ -659,8 +1002,42 @@ export class Composer extends LitElement {
     >`;
   }
 
+  private filesView() {
+    if (this.attached.length === 0) return nothing;
+
+    return html`<ul class="files" aria-label="Attachments" data-files>
+      ${repeat(
+        this.attached,
+        (each) => each.id,
+        (each) =>
+          html`<li class="file" data-file=${each.name} title=${each.name}>
+            ${
+              each.preview === undefined
+                ? html`<svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d=${phFile}></path>
+                  </svg>`
+                : html`<img src=${each.preview} alt="" data-thumb />`
+            }
+            <span class="label">${each.name}</span>
+            <span class="size">${sizeLabel(each.bytes)}</span>
+            <gw-button
+              data-remove
+              size="xs"
+              appearance="plain"
+              variant="neutral"
+              icon=${phX}
+              labels="hide"
+              label=${`Remove ${each.name}`}
+              @click=${() => this.drop(each.id)}
+              >Remove</gw-button
+            >
+          </li>`,
+      )}
+    </ul>`;
+  }
+
   override render() {
-    const empty = this.text.trim() === "";
+    const empty = this.blank;
     const touch = touchFirst();
     const who = this.name === "" ? "the coordinator" : this.name;
     const lane = this.lane;
@@ -682,10 +1059,16 @@ export class Composer extends LitElement {
       ? `Start ${who} with this message`
       : `Send to ${who}`;
 
+    const unsendable = empty || this.blocked !== undefined || this.reading > 0;
+
     return html`<form
       class="composer"
       ?data-blocked=${this.blocked !== undefined}
+      ?data-dragging=${this.dragging}
       @submit=${this.onSubmit}
+      @dragover=${this.onDragOver}
+      @dragleave=${this.onDragLeave}
+      @drop=${this.onDrop}
     >
       ${this.noteView()}
       <textarea
@@ -699,9 +1082,42 @@ export class Composer extends LitElement {
         .value=${live(this.text)}
         @input=${this.onInput}
         @keydown=${this.onKey}
+        @paste=${this.onPaste}
         ${ref(this.box)}
       ></textarea>
+      ${this.filesView()}
+      ${
+        this.problem === undefined
+          ? nothing
+          : html`<p class="problem" role="alert" data-problem>
+              ${this.problem}
+            </p>`
+      }
       <div class="toolbar">
+        <gw-button
+          class="attach"
+          data-attach
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phPaperclip}
+          labels="hide"
+          label="Attach files"
+          title="Attach files, or paste or drop them here"
+          ?disabled=${this.blocked !== undefined || this.starts}
+          @click=${() => this.picker.value?.click()}
+          >Attach</gw-button
+        >
+        <input
+          type="file"
+          multiple
+          hidden
+          tabindex="-1"
+          data-picker
+          aria-hidden="true"
+          @change=${this.onPick}
+          ${ref(this.picker)}
+        />
         <div class="who">
           <gw-chip
             size="small"
@@ -722,24 +1138,70 @@ export class Composer extends LitElement {
           }
         </div>
         <div class="act">
-          <gw-button
-            type="submit"
-            data-send
-            size="small"
-            appearance="accent"
-            icon=${phArrowUp}
-            labels="hide"
-            label=${title}
-            title=${`${title} (${shortcut})`}
-            ?disabled=${empty || this.blocked !== undefined}
-            >${this.starts ? "Start" : "Send"}</gw-button
+          ${
+            this.working
+              ? html`<gw-button
+                  data-stop
+                  size="small"
+                  appearance="outlined"
+                  variant="danger"
+                  icon=${phStop}
+                  labels="auto"
+                  label=${`Stop ${who}`}
+                  title="Stop the turn (Escape)"
+                  ?pending=${this.stopping}
+                  ?disabled=${this.blocked !== undefined}
+                  @click=${() => this.stop()}
+                  >Stop</gw-button
+                >`
+              : nothing
+          }
+          <gw-context-menu
+            .items=${sendItems(unsendable)}
+            label="Send options"
+            ?disabled=${!this.working}
+            @select=${this.onMenu}
           >
+            <span class="send">
+              <gw-button
+                type="submit"
+                data-send
+                size="small"
+                appearance="accent"
+                icon=${phArrowUp}
+                labels="hide"
+                label=${title}
+                title=${`${title} (${shortcut}). Right-click or hold for Queue and Steer`}
+                ?disabled=${unsendable}
+                >${this.starts ? "Start" : "Send"}</gw-button
+              >
+              ${
+                this.working
+                  ? html`<gw-button
+                      data-menu-trigger
+                      data-send-menu
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      icon=${phCaretDown}
+                      labels="hide"
+                      label="Send options: Queue or Steer"
+                      title="Queue or Steer"
+                      ?disabled=${this.blocked !== undefined}
+                      >Send options</gw-button
+                    >`
+                  : nothing
+              }
+            </span>
+          </gw-context-menu>
         </div>
       </div>
       <span class="sr" id="how"
         >${shortcut}. Up and Down arrows at the start and end of the box recall
-        earlier messages. Escape clears the box; Ctrl+Z or Up arrow brings the
-        text back.</span
+        earlier messages. Escape clears the box, and with the box empty stops a
+        running turn; Ctrl+Z or Up arrow brings cleared text back. Paste or drop
+        files to attach them. Right-click or hold Send to choose Queue or
+        Steer.</span
       >
       <span class="sr" aria-live="polite" data-announce>${this.announce}</span>
     </form>`;

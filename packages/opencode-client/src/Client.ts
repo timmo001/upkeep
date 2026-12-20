@@ -8,6 +8,7 @@
  * or a body missing a required field). Unknown fields are ignored.
  */
 import { SessionId } from "@upkeep/api/ids";
+import type { Attachment } from "@upkeep/api/sessions/Schema";
 import {
   Context,
   Effect,
@@ -97,10 +98,11 @@ export class OpenCode extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Wire.SessionInfo>, CallError>;
     /** The ids of the sessions running a turn now. */
     readonly active: () => Effect.Effect<ReadonlyArray<string>, CallError>;
-    /** Returns when queued, not when the turn ends. */
+    /** Returns when queued, not when the turn ends. The attachments go as files in the prompt. */
     readonly prompt: (
       session: string,
       text: string,
+      attachments?: ReadonlyArray<Attachment>,
     ) => Effect.Effect<void, SessionError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
@@ -435,11 +437,19 @@ export class OpenCode extends Context.Service<
           plain(decoded(Wire.Active, "GET", "/api/session/active")).pipe(
             Effect.map((active) => Object.keys(active.data)),
           ),
-        prompt: (session, text) =>
+        prompt: (session, text, attachments = []) =>
           done(
             send("POST", sessionPath(session, "prompt"), {
               session,
-              body: { text },
+              body: {
+                text,
+                ...(attachments.length > 0 && {
+                  files: attachments.map((attachment) => ({
+                    uri: `data:${attachment.mime};base64,${attachment.data}`,
+                    name: attachment.name,
+                  })),
+                }),
+              },
             }),
           ),
         wait: (session) =>

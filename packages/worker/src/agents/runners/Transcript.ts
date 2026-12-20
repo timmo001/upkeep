@@ -48,6 +48,21 @@ const roleOf = (type: string) => {
   return Option.none();
 };
 
+/** What a user message says, with a line naming the files it carried. */
+const userText = (message: Wire.MessageInfo) => {
+  const names = (message.files ?? []).map(
+    (file) => `\`${file.name ?? file.mime ?? "file"}\``,
+  );
+
+  const text = message.text ?? "";
+
+  if (names.length === 0) return text;
+
+  const attached = `Attached: ${names.join(", ")}`;
+
+  return text === "" ? attached : `${text}\n\n${attached}`;
+};
+
 /** A message as the dashboard reads it, or none for a kind it doesn't show. */
 export const toTranscript = (
   message: Wire.MessageInfo,
@@ -59,9 +74,7 @@ export const toTranscript = (
       id: message.id,
       role,
       text:
-        role === "assistant"
-          ? textOfParts(message.content)
-          : (message.text ?? ""),
+        role === "assistant" ? textOfParts(message.content) : userText(message),
       ...(others.length > 0 && { parts: others }),
       at: DateTime.formatIso(DateTime.makeUnsafe(message.time.created)),
     });

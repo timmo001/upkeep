@@ -1191,12 +1191,38 @@ export const layerSql = Layer.effect(
       yield* note(`Ended ${row.role} ${row.title}`, row);
     });
 
-    // release-17: Part B. Stops the turn through the worker's `interruptSession`
-    // and leaves the session open
+    // Stops the turn through the worker's `interruptSession` and leaves the
+    // session open: a running one is idle at once, rather than at the next look
     const interrupt = Effect.fn("Sessions.interrupt")(function* (
-      _input: SessionRef,
+      input: SessionRef,
     ) {
-      return yield* Effect.die("not built yet: sessions.interrupt");
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const done = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.interruptSession"]({ session: input.session }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        return yield* noRunner(row);
+      }
+
+      if (row.state === "running") {
+        yield* sql`UPDATE sessions SET state = 'idle', activity = NULL WHERE id = ${row.id} AND state = 'running'`.pipe(
+          Effect.orDie,
+        );
+        yield* publish(row.id);
+      }
+
+      yield* note(`Stopped the turn on ${row.title}`, row, "info", false);
     });
 
     // ---- observing ------------------------------------------------------

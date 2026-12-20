@@ -38,7 +38,14 @@ import * as SessionsService from "@upkeep/api/sessions/Service";
 import * as WorkService from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { connect, type Line, read, write } from "./chat/standin.ts";
+import {
+  connect,
+  type Line,
+  read,
+  spoken,
+  stopped,
+  write,
+} from "./chat/standin.ts";
 import { areaTest, type ChatAction } from "./chat/suite.ts";
 import { type Action, launchers, serverView } from "./system-harness.ts";
 
@@ -352,6 +359,18 @@ const View = Schema.Struct({
   ),
   /** The sessions that have ended. */
   ended: Schema.Array(Schema.String),
+  /** Each stand-in session's state, what the page said to them (not the runner's output), and the sessions whose turn it stopped. */
+  states: Schema.Record(Schema.String, Schema.String),
+  said: Schema.Array(
+    Schema.Struct({
+      session: Schema.String,
+      key: Schema.String,
+      text: Schema.String,
+      files: Schema.Array(Schema.String),
+      steer: Schema.Boolean,
+    }),
+  ),
+  interrupts: Schema.Array(Schema.String),
 });
 
 const observe = Effect.gen(function* () {
@@ -409,6 +428,9 @@ const observe = Effect.gen(function* () {
     ended: sessions
       .filter((each) => each.state === "ended")
       .map((each) => each.id),
+    states: Object.fromEntries(sessions.map((each) => [each.id, each.state])),
+    said: yield* spoken,
+    interrupts: yield* stopped,
   };
 });
 
@@ -477,6 +499,10 @@ export default areaTest<Server>({
       ...(quiet && !chat.noSession && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
         : []),
+      // Files alone are a message too
+      ...(quiet && !chat.noSession && chat.draft === "" && chat.files.length > 0
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
+        : []),
       ...(quiet && !chat.noSession && chat.draft !== null
         ? [
             choice<Action<ChatAction, Server>>({
@@ -536,16 +562,64 @@ export default areaTest<Server>({
           ]
         : []),
       ...(quiet
-        ? (["running", "idle"] as const).map((state) =>
+        ? (["ses_sub1", "ses_gen"] as const).flatMap((id) =>
+            (["running", "idle"] as const).map((state) =>
+              choice<Action<ChatAction, Server>>({
+                server: {
+                  kind: "observe",
+                  session: id,
+                  state,
+                  until: `${state} at step ${w.step}`,
+                },
+              }),
+            ),
+          )
+        : []),
+      // Files are attached by the button and by paste, and a session at work can be stopped and steered
+      ...(!chat.noSession && chat.draft !== null
+        ? [
             choice<Action<ChatAction, Server>>({
-              server: {
-                kind: "observe",
-                session: "ses_sub1",
-                state,
-                until: `${state} at step ${w.step}`,
+              page: {
+                kind: "attach",
+                name: `notes-${w.step}.txt`,
+                content: `the magic word is pineapple ${w.step}`,
+                image: false,
               },
             }),
-          )
+            choice<Action<ChatAction, Server>>({
+              page: {
+                kind: "attach",
+                name: `shot-${w.step}.png`,
+                content: "",
+                image: true,
+              },
+            }),
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "paste", name: "image.png" },
+            }),
+          ]
+        : []),
+      ...(chat.stop
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "stop", via: "button" },
+            }),
+            ...(chat.draft === ""
+              ? [
+                  choice<Action<ChatAction, Server>>({
+                    page: { kind: "stop", via: "escape" },
+                  }),
+                ]
+              : []),
+          ]
+        : []),
+      ...(chat.menu &&
+      !chat.noSession &&
+      chat.pending.length === 0 &&
+      chat.draft !== null &&
+      chat.draft !== "" &&
+      here
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "steer" } })]
         : []),
       ...(chat.successor === null
         ? []
@@ -684,6 +758,92 @@ export default areaTest<Server>({
       "a-send-note-stays-with-its-coordinator",
     ).toEqual(true);
 
+    // A session at work can be stopped, and Send then has its menu; nothing else shows either
+    const own = !asking && server !== undefined && chat.status === "live";
+    const state = view.states[chat.session];
+
+    if (!own) {
+      expect(chat.stop, "no-stop-without-a-live-session-of-its-own").toEqual(
+        false,
+      );
+      expect(
+        chat.menu,
+        "no-send-menu-without-a-live-session-of-its-own",
+      ).toEqual(false);
+    } else {
+      expect(chat.menu, "the-send-menu-comes-with-stop").toEqual(chat.stop);
+
+      // Until a press cuts the page off from the server's changes
+      if (snap.inputs === 0)
+        expect(chat.stop, "stop-shows-while-the-session-works").toEqual(
+          state === "running",
+        );
+    }
+
+    if (chat.last === "stop") {
+      expect(
+        view.interrupts.includes(chat.session) || state === "idle",
+        "stop-asks-the-worker-to-interrupt-the-turn",
+      ).toEqual(true);
+      expect(
+        view.ended.includes(chat.session),
+        "stop-leaves-the-session-open",
+      ).toEqual(false);
+    }
+
+    // Files are held until they're sent, and only a running session takes them
+    if (chat.last === "attach" || chat.last === "paste") {
+      const refused = chat.noSession || (chat.status === "ended" && !asking);
+
+      if (refused)
+        expect(
+          chat.problem !== null,
+          "a-file-a-session-cannot-take-says-so",
+        ).toEqual(true);
+      else
+        expect(chat.files.length > 0, "an-attached-file-is-held").toEqual(true);
+    }
+
+    if (chat.last === "paste")
+      expect(
+        chat.files.some((name) => /^pasted-image-\d+\.png$/.test(name)),
+        "a-pasted-image-is-named-and-held",
+      ).toEqual(true);
+
+    if (
+      (chat.last === "send" || chat.last === "say" || chat.last === "steer") &&
+      chat.sentFiles !== null &&
+      chat.sentFiles.length > 0
+    ) {
+      expect(chat.files, "sent-files-leave-the-composer").toEqual([]);
+
+      // The message carries them to the session, or is still a bubble that shows them
+      if (known.includes(owned?.session ?? ""))
+        expect(
+          chat.sentFiles.every(
+            (name) =>
+              chat.bubbleFiles.includes(name) ||
+              view.said.some((each) => each.files.includes(name)),
+          ),
+          "a-message-carries-its-files",
+        ).toEqual(true);
+    }
+
+    if (chat.last === "steer" && known.includes(owned?.session ?? "")) {
+      const last = view.said.at(-1);
+
+      // Out through the outbox in its own time: still a bubble, or already sent as a steer
+      expect(
+        chat.pending.length > 0 || last?.steer === true,
+        "steer-goes-out-as-a-steer",
+      ).toEqual(true);
+
+      if (last?.steer === true)
+        expect(last.files, "steer-carries-the-files-that-were-held").toEqual(
+          chat.sentFiles ?? [],
+        );
+    }
+
     // Nothing else has the focus before the first press, so the composer does
     if (snap.inputs === 0 && snap.sheet === null && chat.last === "")
       expect(
@@ -821,7 +981,6 @@ export default areaTest<Server>({
           card.title,
           `${card.id}-card-is-named-as-the-column-names-it`,
         ).toEqual(row.label);
-      }
     }
 
     // A card says when an agent under it waits on a permission, as the column nests it
@@ -959,6 +1118,7 @@ export default areaTest<Server>({
           Math.abs(chat.scrollTop - chat.returned.top) <= slack,
           "switching-back-restores-the-scroll-position",
         ).toEqual(true);
+      }
     }
 
     // Opening Kestrel reads its unread messages, once each (the others'

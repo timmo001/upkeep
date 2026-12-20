@@ -432,6 +432,56 @@ test("link returns a known session as it is, refuses another owner and a worker'
   });
 });
 
+test("say passes attachments and steer to the worker, and an interrupt stops a running turn, leaving the session idle and open", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      yield* sessions.say({
+        key: "say-files",
+        session: worker.id,
+        text: "",
+        attachments: [{ name: "notes.txt", mime: "text/plain", data: "aGk=" }],
+        steer: true,
+      });
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+
+      const before = yield* sessions.get({ session: worker.id });
+
+      yield* sessions.interrupt({ session: worker.id });
+
+      const ended = yield* begin({ title: "Done" });
+
+      yield* sessions.end({ session: ended.id });
+
+      return {
+        delivered: yield* fixture.delivered,
+        before,
+        after: yield* sessions.get({ session: worker.id }),
+        interrupts: yield* fixture.interrupts,
+        stops: yield* fixture.stops,
+        ended: yield* Effect.flip(sessions.interrupt({ session: ended.id })),
+        missing: yield* Effect.flip(
+          sessions.interrupt({ session: SessionId.make("ses_nope") }),
+        ),
+      };
+    }),
+  );
+
+  expect(result.delivered).toMatchObject([
+    { key: "say-files", attachments: [{ name: "notes.txt" }], steer: true },
+  ]);
+  expect(result.before.state).toBe("running");
+  expect(result.after.state).toBe("idle");
+  expect(result.interrupts).toHaveLength(1);
+  expect(result.stops).not.toContain(result.interrupts[0]);
+  expect(result.ended).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
 test("a wake is delivered once, retried under one key when the link drops, and stored for a machine that's away until it's back", async () => {
   const result = await run(
     Effect.gen(function* () {

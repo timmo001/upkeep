@@ -56,6 +56,8 @@ export interface Delivery {
   readonly key: string;
   readonly session: string;
   readonly message: string;
+  readonly attachments?: ReadonlyArray<{ readonly name: string }> | undefined;
+  readonly steer?: boolean | undefined;
 }
 
 interface Connection {
@@ -98,6 +100,8 @@ export class Fixture extends Context.Service<
     readonly briefs: Effect.Effect<ReadonlyArray<string | undefined>>;
     readonly compacts: Effect.Effect<ReadonlyArray<string>>;
     readonly stops: Effect.Effect<ReadonlyArray<string>>;
+    /** The sessions whose turn a worker was asked to stop, leaving them open. */
+    readonly interrupts: Effect.Effect<ReadonlyArray<string>>;
     /** A session the worker runs, though the server didn't start it, as for a linked session. */
     readonly adopt: (machine: string, session: string) => Effect.Effect<void>;
     /** The worker no longer runs this session: calls for it fail `NotRunningHere`. */
@@ -131,6 +135,7 @@ export const standIns = Layer.effectContext(
     const delivered = yield* Ref.make<ReadonlyArray<Delivery>>([]);
     const compacts = yield* Ref.make<ReadonlyArray<string>>([]);
     const stops = yield* Ref.make<ReadonlyArray<string>>([]);
+    const interrupts = yield* Ref.make<ReadonlyArray<string>>([]);
     const drop = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
 
@@ -197,7 +202,7 @@ export const standIns = Layer.effectContext(
 
             return session;
           }),
-        "worker.message": ({ key, session, message }) =>
+        "worker.message": ({ key, session, message, attachments, steer }) =>
           Effect.gen(function* () {
             yield* Ref.update(attempts, (all) => [...all, key]);
             yield* hereOrGone(machine, session);
@@ -208,7 +213,7 @@ export const standIns = Layer.effectContext(
 
             yield* Ref.set(delivered, [
               ...sent,
-              { machine, key, session, message },
+              { machine, key, session, message, attachments, steer },
             ]);
           }),
         "worker.transcript": ({ session }) =>
@@ -240,7 +245,10 @@ export const standIns = Layer.effectContext(
               }),
             ),
           ),
-        "worker.interruptSession": unused,
+        "worker.interruptSession": ({ session }) =>
+          hereOrGone(machine, session).pipe(
+            Effect.andThen(Ref.update(interrupts, (all) => [...all, session])),
+          ),
         "worker.notify": unused,
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
@@ -354,6 +362,7 @@ export const standIns = Layer.effectContext(
       briefs: Ref.get(briefs),
       compacts: Ref.get(compacts),
       stops: Ref.get(stops),
+      interrupts: Ref.get(interrupts),
       adopt: (machine, session) =>
         Ref.update(running, (all) => new Map(all).set(session, machine)),
       forget: (session) =>

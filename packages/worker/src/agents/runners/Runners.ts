@@ -5,7 +5,10 @@
  * it holds across restarts; a message with a key already sent sends nothing
  * new (the last 1,000 keys are remembered); transcripts are read and followed
  * where the session runs; a stop interrupts, archives and, for Herdr, closes
- * the terminal. A service that's down or refuses is `RunnerFailed`, a session
+ * the terminal, while an interrupt only stops the turn and leaves the session
+ * and its terminal open; a steered message interrupts first, under the same
+ * lock as every message, so nothing lands between the two. A service that's
+ * down or refuses is `RunnerFailed`, a session
  * it doesn't have `NotRunningHere`, never a defect.
  */
 import {
@@ -199,13 +202,19 @@ export const layer = Layer.effect(
           Effect.orElseSucceed((): ReadonlyArray<SessionId> => []),
         ),
       start: (input) => lock.withPermits(1)(begin(input)),
-      message: ({ key, session, message }) =>
-        // release-17: Part B forwards `attachments` (2a) and acts on `steer` (2c)
+      message: ({ key, session, message, attachments, steer }) =>
+        // Under the lock, so a steer's interrupt and its prompt are one step:
+        // no other message lands between them
         messageLock.withPermits(1)(
           Effect.suspend(() =>
             sent.has(key)
               ? Effect.void
-              : oc.prompt(session, message).pipe(
+              : Effect.gen(function* () {
+                  // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
+                  if (steer === true) yield* oc.interrupt(session);
+
+                  yield* oc.prompt(session, message, attachments);
+                }).pipe(
                   onSession(session),
                   Effect.tap(() => Effect.sync(() => remember(key))),
                 ),
@@ -214,7 +223,6 @@ export const layer = Layer.effect(
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
       follow: ({ session }) =>
-        // release-17: Part B streams deltas when `live` is set (3a)
         Transcript.follow(oc, session).pipe(streamOnSession(session)),
       compact: ({ session }) => oc.compact(session).pipe(onSession(session)),
       stop: ({ session }) =>
@@ -235,9 +243,8 @@ export const layer = Layer.effect(
           Effect.tapError(Effect.logError),
           Effect.mapError(() => new NotRunningHere({ session })),
         ),
-      interrupt: () =>
-        // release-17: Part B calls `oc.interrupt` without archiving or closing Herdr (2b)
-        Effect.die("not built yet: worker.interruptSession"),
+      interrupt: ({ session }) =>
+        oc.interrupt(session).pipe(onSession(session)),
     });
   }),
 );

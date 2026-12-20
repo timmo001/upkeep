@@ -6,7 +6,10 @@
  * the transcript shows it, so a quick second Enter is never dropped and never
  * runs into the first. A send that fails stays too, with its error, and holds
  * the ones behind it (nothing is sent out of order) until it is retried or
- * taken back into the box. What is still here when the page closes comes back
+ * taken back into the box. A message that steers goes ahead of the ones
+ * waiting rather than behind them. Files that go with a message are held by
+ * the page, in memory, for as long as the entry is, so a retry sends them
+ * again. What is still here when the page closes comes back
  * as unsent, since the server has no way to say whether it went.
  */
 import { Option, Schema } from "effect";
@@ -15,6 +18,14 @@ import type { Json } from "@upkeep/api/ids";
 const Status = Schema.Literals(["queued", "sending", "sent", "failed"]);
 
 export type Status = typeof Status.Type;
+
+/** A file on a pending message: what the bubble says of it. */
+export const PendingFile = Schema.Struct({
+  name: Schema.String,
+  bytes: Schema.Number,
+  /** A temporary address to show an image from, for as long as the page is open. */
+  preview: Schema.optional(Schema.String),
+});
 
 export const Entry = Schema.Struct({
   /** The say key: sending the same entry again sends it once. */
@@ -27,6 +38,10 @@ export const Entry = Schema.Struct({
   seen: Schema.Number,
   status: Status,
   error: Schema.optional(Schema.String),
+  /** The files that go with it, as the bubble shows them; their bytes are kept by the page, never stored. */
+  files: Schema.optional(Schema.Array(PendingFile)),
+  /** It interrupts the turn that's running and goes before the messages waiting. */
+  steer: Schema.optional(Schema.Boolean),
 });
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
@@ -40,7 +55,11 @@ export const sentGrace = 120_000;
 const count = (users: ReadonlyArray<string>, text: string) =>
   users.filter((each) => each === text).length;
 
-/** A message just written, queued behind the ones already waiting for this coordinator. */
+/**
+ * A message just written, queued behind the ones already waiting for this
+ * coordinator, or, when it steers, ahead of them: it goes next, before any
+ * message still waiting or failed, though not before one already on its way.
+ */
 export const enqueue = (
   entries: ReadonlyArray<Entry>,
   add: {
@@ -50,6 +69,8 @@ export const enqueue = (
     readonly at: number;
     /** The transcript's user messages, trimmed. */
     readonly users: ReadonlyArray<string>;
+    readonly files?: ReadonlyArray<typeof PendingFile.Type> | undefined;
+    readonly steer?: boolean | undefined;
   },
 ): ReadonlyArray<Entry> => {
   const text = add.text.trim();
@@ -58,17 +79,30 @@ export const enqueue = (
     (each) => each.scope === add.scope && each.text === text,
   ).length;
 
-  return [
-    ...entries,
-    {
-      key: add.key,
-      scope: add.scope,
-      text,
-      at: add.at,
-      seen: count(add.users, text) + ahead,
-      status: "queued",
-    },
-  ];
+  const entry: Entry = {
+    key: add.key,
+    scope: add.scope,
+    text,
+    at: add.at,
+    seen: count(add.users, text) + ahead,
+    status: "queued",
+    ...(add.files !== undefined &&
+      add.files.length > 0 && { files: add.files }),
+    ...(add.steer === true && { steer: true }),
+  };
+
+  const before =
+    add.steer === true
+      ? entries.findIndex(
+          (each) =>
+            each.scope === add.scope &&
+            (each.status === "queued" || each.status === "failed"),
+        )
+      : -1;
+
+  return before === -1
+    ? [...entries, entry]
+    : [...entries.slice(0, before), entry, ...entries.slice(before)];
 };
 
 /** The next entry to send for a coordinator: the oldest one not yet sent, if it is queued; none while it is on its way or failed. */
@@ -88,6 +122,8 @@ const withStatus = (each: Entry, status: Status, error?: string): Entry => ({
   seen: each.seen,
   status,
   error,
+  ...(each.files !== undefined && { files: each.files }),
+  ...(each.steer === true && { steer: true }),
 });
 
 /** Retrying a failed message queues it and the failed ones behind it, so they go out in their order. */
@@ -138,10 +174,14 @@ export const settle = (
 export const pending = (entries: ReadonlyArray<Entry>, scope: string) =>
   entries.filter((each) => each.scope === scope);
 
-/** What the entries are kept as: only what hasn't been seen is worth keeping, and none of it is known to have gone. */
+/**
+ * What the entries are kept as: only what hasn't been seen is worth keeping,
+ * and none of it is known to have gone. A message that was only files has
+ * nothing left to keep, since the files' bytes are never stored.
+ */
 export const encode = (entries: ReadonlyArray<Entry>) =>
   entries.flatMap((each) =>
-    each.status === "sent"
+    each.status === "sent" || each.text === ""
       ? []
       : [
           {

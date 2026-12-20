@@ -102,6 +102,7 @@ import {
   phX,
 } from "../icons.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
+import { type Attached, sizeLabel, toWire } from "./attachments.ts";
 import {
   askingUnder,
   cardOf,
@@ -263,10 +264,15 @@ const refusal = (name: string, error: SendError | undefined) =>
       ),
   });
 
-/** The texts of the user messages a transcript holds, trimmed, to tell when a sent one has landed. */
+/** The line the worker adds to a user message that carried files. */
+const attachedLine = /(?:^|\n\n)Attached: (?:`[^`\n]*`(?:, )?)+$/;
+
+/** The texts of the user messages a transcript holds, trimmed and without their files' line, to tell when a sent one has landed. */
 const usersOf = (transcript: Transcript) =>
   transcript.messages.flatMap((message) =>
-    message.role === "user" ? [message.text.trim()] : [],
+    message.role === "user"
+      ? [message.text.replace(attachedLine, "").trim()]
+      : [],
   );
 
 export class Chat extends LitElement {
@@ -279,6 +285,7 @@ export class Chat extends LitElement {
     display: { state: true },
     away: { state: true },
     copied: { state: true },
+    stopping: { state: true },
     held: { state: true },
     repositories: { state: true },
   };
@@ -580,6 +587,31 @@ export class Chat extends LitElement {
       overflow-wrap: anywhere;
     }
 
+    .pending .files {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-2, 0.5rem);
+      margin: var(--gw-space-2, 0.5rem) 0 0;
+      padding: 0;
+      list-style: none;
+      color: var(--gw-color-text-secondary, GrayText);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    .pending .files li {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      min-inline-size: 0;
+    }
+
+    .pending .files img {
+      inline-size: 2.5rem;
+      block-size: 2.5rem;
+      border-radius: var(--gw-radius-s, 0.25rem);
+      object-fit: cover;
+    }
+
     .pending .failure {
       display: flex;
       flex-wrap: wrap;
@@ -613,6 +645,8 @@ export class Chat extends LitElement {
   declare private away: boolean;
   /** The message or turn whose copy button just copied, for a moment. */
   declare private copied: string | undefined;
+  /** The session a stop was asked of and hasn't answered yet. */
+  declare private stopping: SessionId | undefined;
   /** The open held items, for which agents are waiting on a permission. */
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
@@ -649,6 +683,8 @@ export class Chat extends LitElement {
     { readonly top: number; readonly pinned: boolean } | undefined;
   private loadingOlder = false;
   private announced = 0;
+  /** The files of the messages in the outbox, by key: in memory only, so a retry sends them again. */
+  private readonly attached = new Map<string, ReadonlyArray<Attached>>();
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
@@ -766,6 +802,7 @@ export class Chat extends LitElement {
     this.display = readDisplay();
     this.away = false;
     this.copied = undefined;
+    this.stopping = undefined;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     // The agents' elapsed times move on once a minute, as the left column's do
@@ -1299,7 +1336,7 @@ export class Chat extends LitElement {
 
   private setOutbox(entries: ReadonlyArray<Entry>) {
     this.outbox = entries;
-
+    this.prune();
     const kept = encode(entries);
 
     storage.set(outboxKey, kept.length === 0 ? undefined : [...kept]);
@@ -1321,20 +1358,80 @@ export class Chat extends LitElement {
 
     const detail: ComposerSend = event.detail;
     const mine = this.view.session?.id === coordinator.session;
+    const key = `say_${crypto.randomUUID()}`;
+
+    if (detail.attachments.length > 0)
+      this.attached.set(key, detail.attachments);
 
     this.pinned = true;
     this.setOutbox(
       enqueue(this.outbox, {
-        key: `say_${crypto.randomUUID()}`,
+        key,
         scope: coordinator.id,
         text: detail.text,
         at: Date.now(),
         users: mine ? usersOf(this.view.transcript) : [],
+        files: detail.attachments.map((each) => ({
+          name: each.name,
+          bytes: each.bytes,
+          ...(each.preview !== undefined && { preview: each.preview }),
+        })),
+        steer: detail.steer,
       }),
     );
-    this.say(`Sending to ${coordinator.name}`);
+    this.say(
+      detail.steer
+        ? `Steering ${coordinator.name}`
+        : `Sending to ${coordinator.name}`,
+    );
     this.pump(coordinator.id);
   };
+
+  /** Stops the turn the open coordinator's session is on, leaving it open and idle. */
+  private readonly onStop = () => {
+    const { remote } = this;
+    const session = this.coordinator?.session;
+
+    if (
+      remote === undefined ||
+      session === undefined ||
+      this.stopping !== undefined
+    )
+      return;
+
+    this.stopping = session;
+
+    const name = this.coordinator?.name ?? "The session";
+
+    void remote.runFork(
+      Effect.gen(function* () {
+        const sessions = yield* SessionsService.Service;
+
+        yield* sessions.interrupt({ session });
+      }).pipe(
+        Effect.matchCause({
+          onSuccess: () => this.say(`Stopped ${name}`),
+          onFailure: () => this.say(`Couldn't stop ${name}`),
+        }),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (this.stopping === session) this.stopping = undefined;
+          }),
+        ),
+      ),
+    );
+  };
+
+  /** Lets go of the files held for messages no longer in the outbox, and of the previews made for them. */
+  private prune() {
+    for (const [key, files] of this.attached)
+      if (!this.outbox.some((each) => each.key === key)) {
+        for (const each of files)
+          if (each.preview !== undefined) URL.revokeObjectURL(each.preview);
+
+        this.attached.delete(key);
+      }
+  }
 
   /** Sends the oldest message waiting for a coordinator, then the next once it has gone. */
   private pump(scope: string) {
@@ -1358,6 +1455,8 @@ export class Chat extends LitElement {
     this.setOutbox(mark(this.outbox, entry.key, "sending"));
 
     const { key, text } = entry;
+    const steer = entry.steer === true;
+    const attachments = toWire(this.attached.get(key) ?? []);
     const session = coordinator.session;
 
     const start = (id: CoordinatorId) =>
@@ -1371,22 +1470,33 @@ export class Chat extends LitElement {
         });
       });
 
-    // With no session to say it to, or one that is over, the message starts one
+    // With no session to say it to, or one that is over, the message starts one; files can't start it, so they stay unsent
     const sent = Effect.gen(function* () {
       if (session === undefined)
         return yield* start(coordinator.id).pipe(Effect.as("started" as const));
 
       const sessions = yield* SessionsService.Service;
 
-      return yield* sessions.say({ key, session, text }).pipe(
-        Effect.as("said" as const),
-        Effect.catchTags({
-          SessionEnded: () =>
-            start(coordinator.id).pipe(Effect.as("started" as const)),
-          SessionNotFound: () =>
-            start(coordinator.id).pipe(Effect.as("started" as const)),
-        }),
-      );
+      const said = sessions
+        .say({
+          key,
+          session,
+          text,
+          ...(attachments.length > 0 && { attachments }),
+          ...(steer && { steer: true }),
+        })
+        .pipe(Effect.as("said" as const));
+
+      return yield* attachments.length > 0
+        ? said
+        : said.pipe(
+            Effect.catchTags({
+              SessionEnded: () =>
+                start(coordinator.id).pipe(Effect.as("started" as const)),
+              SessionNotFound: () =>
+                start(coordinator.id).pipe(Effect.as("started" as const)),
+            }),
+          );
     }).pipe(
       Effect.matchCause({
         onSuccess: (how) => {
@@ -1437,15 +1547,22 @@ export class Chat extends LitElement {
     if (entry === undefined) return;
 
     const known = readDraft(entry.scope);
+    const files = this.attached.get(key) ?? [];
 
     writeDraft(
       entry.scope,
-      known === "" ? entry.text : `${entry.text}\n\n${known}`,
+      [entry.text, known].filter((part) => part !== "").join("\n\n"),
     );
+
+    // The composer takes the files over, so their previews are not let go with the entry
+    this.attached.delete(key);
     this.setOutbox(remove(this.outbox, key));
     // What was waiting behind it carries on rather than stalling
     this.pump(entry.scope);
-    void this.updateComplete.then(() => this.composer.value?.focus());
+    void this.updateComplete.then(() => {
+      this.composer.value?.restore(files);
+      this.composer.value?.focus();
+    });
   }
 
   /** Drops a message that hasn't gone out. */
@@ -1931,6 +2048,23 @@ export class Chat extends LitElement {
         <span class="status" data-status-text>${status}</span>
       </header>
       <p class="text">${entry.text}</p>
+      ${
+        entry.files === undefined
+          ? nothing
+          : html`<ul class="files" data-files>
+              ${entry.files.map(
+                (file) =>
+                  html`<li data-file=${file.name}>
+                    ${
+                      file.preview === undefined
+                        ? nothing
+                        : html`<img src=${file.preview} alt="" data-thumb />`
+                    }
+                    <span>${file.name} · ${sizeLabel(file.bytes)}</span>
+                  </li>`,
+              )}
+            </ul>`
+      }
       ${actions}
     </article>`;
   }
@@ -2165,6 +2299,8 @@ export class Chat extends LitElement {
       }
       .lane=${lane}
       .idle=${own && session?.state === "idle"}
+      .working=${own && session?.state === "running"}
+      .stopping=${this.stopping !== undefined && this.stopping === coordinator.session}
       .queued=${
         pendingOf(this.outbox, coordinator.id).filter(
           (each) => each.status === "queued",
@@ -2174,6 +2310,7 @@ export class Chat extends LitElement {
       .until=${lane === undefined ? undefined : session?.until}
       .announce=${this.announce}
       @composer-send=${this.onSend}
+      @composer-stop=${this.onStop}
       ${ref(this.composer)}
     ></upkeep-composer>`;
   }

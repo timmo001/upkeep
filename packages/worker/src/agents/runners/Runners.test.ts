@@ -235,3 +235,84 @@ test("overlapping messages with one key send it once", async () => {
 
   await runtime.dispose();
 });
+
+test("a steered message interrupts the turn before it prompts, and a queued one doesn't", async () => {
+  const runtime = open();
+
+  const started = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  const id = decodeSession(started.id);
+
+  const send = (key: string, steer: boolean) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        runner.message({
+          key,
+          session: id,
+          message: key,
+          ...(steer && { steer: true }),
+        }),
+      ),
+    );
+
+  fake.trail.length = 0;
+
+  await send("queued", false);
+  await send("steered", true);
+
+  expect(fake.trail).toEqual([
+    `prompt ${started.id}`,
+    `interrupt ${started.id}`,
+    `prompt ${started.id}`,
+  ]);
+
+  await runtime.dispose();
+});
+
+test("attachments go to OpenCode as the prompt's files", async () => {
+  const runtime = open();
+
+  const started = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.message({
+        key: "m",
+        session: decodeSession(started.id),
+        message: "",
+        attachments: [{ name: "notes.txt", mime: "text/plain", data: "aGk=" }],
+      }),
+    ),
+  );
+
+  expect(fake.prompts.at(-1)?.files).toEqual([
+    { uri: "data:text/plain;base64,aGk=", name: "notes.txt" },
+  ]);
+
+  await runtime.dispose();
+});
+
+test("an interrupt stops the turn and leaves the session open", async () => {
+  const runtime = open();
+
+  const started = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  fake.trail.length = 0;
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.interrupt({ session: decodeSession(started.id) }),
+    ),
+  );
+
+  expect(fake.trail).toEqual([`interrupt ${started.id}`]);
+  expect([...fake.sessions.values()].some((each) => each.archived)).toBe(false);
+
+  await runtime.dispose();
+});
