@@ -8,6 +8,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Effect, Fiber, Layer, Ref } from "effect";
 import { TestClock } from "effect/testing";
+import { protocol } from "@upkeep/api/protocol";
 import { isOtherBuild } from "./build-version.ts";
 import { reconnecting } from "./remote.ts";
 import { versionWatch, type Visibility } from "./version.ts";
@@ -28,7 +29,7 @@ const server = (running: () => string) => {
     fetch: () => {
       asked.count += 1;
 
-      return Response.json({ version: running(), protocol: 17 });
+      return Response.json({ version: running(), protocol });
     },
   });
 
