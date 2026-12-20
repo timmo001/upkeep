@@ -177,6 +177,9 @@ const ViewSchema = Schema.Struct({
   wikiText: Schema.NullOr(Schema.String),
   /** How many headings of its own the wiki sheet draws above the page: none when the page opens with its own H1. */
   wikiHeadings: Schema.Number,
+  /** The row the wiki list marks as the page open, and what the address names. */
+  wikiPicked: Schema.NullOr(Schema.String),
+  wikiAddressed: Schema.NullOr(Schema.String),
   /** The window, so a column's drawer is checked against the width that decides it. */
   viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
   /** The chip on the menu's Decisions row. */
@@ -269,12 +272,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const text = (element: Node | null | undefined) =>
         element?.textContent?.trim() ?? null;
 
-      // What a person reads in the wiki sheet: its own text and the page's Markdown, which Groundwork draws inside its own shadow root
+      // What a person reads of the page in the wiki sheet: its title and the page's Markdown, which Groundwork draws inside its own shadow root
       const wikiRead =
         wiki == null
           ? null
           : [
-              text(wiki),
+              text(wiki.querySelector("article")),
               ...[...wiki.querySelectorAll("gw-markdown")].map((markdown) =>
                 text(markdown.shadowRoot),
               ),
@@ -377,6 +380,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         },
         wikiText: wikiRead,
         wikiHeadings: wiki?.querySelectorAll("article > h2").length ?? 0,
+        wikiPicked:
+          wiki
+            ?.querySelector("[data-wiki-row][aria-current=true]")
+            ?.getAttribute("data-wiki-row") ?? null,
+        wikiAddressed: url.searchParams.get("path"),
         viewport: { width: innerWidth, height: innerHeight },
         decisionsChip: Array.isArray(options)
           ? (options.find(
@@ -698,6 +706,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.wikiHeadings,
         "a-page-that-opens-with-its-own-h1-gets-no-second-title",
       ).toEqual(0);
+
+      expect(
+        view.wikiAddressed,
+        "the-address-names-the-open-wiki-page",
+      ).toEqual(wikiPath);
+
+      if (view.wikiPicked !== null)
+        expect(
+          view.wikiPicked,
+          "the-wiki-list-marks-the-open-page",
+        ).toEqual(wikiPath);
     }
 
     // Docking both columns at their least would leave the chat under its room below 55rem, so the right is a drawer there, and a phone's left is too
