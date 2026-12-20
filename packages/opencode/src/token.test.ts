@@ -51,6 +51,27 @@ test("no file, no token in it or nowhere to look is no token", async () => {
   expect(await pluginToken({})).toBeUndefined();
 });
 
+test("an empty HOME is nowhere to look, not a .config folder in the working directory", async () => {
+  const directory = configWith(undefined);
+  const before = process.cwd();
+
+  mkdirSync(join(directory, ".config", "upkeep"), { recursive: true });
+  writeFileSync(
+    join(directory, ".config", "upkeep", "plugin.env"),
+    "UPKEEP_PLUGIN_TOKEN=from-cwd\n",
+  );
+  process.chdir(directory);
+
+  try {
+    expect(await pluginToken({ HOME: "" })).toBeUndefined();
+    expect(
+      await pluginToken({ HOME: "", XDG_CONFIG_HOME: "" }),
+    ).toBeUndefined();
+  } finally {
+    process.chdir(before);
+  }
+});
+
 test("a token is read from dotenv text with its quotes and export taken off", () => {
   expect(tokenIn("A=1\nUPKEEP_PLUGIN_TOKEN=upk_abc\n")).toBe("upk_abc");
   expect(tokenIn('export UPKEEP_PLUGIN_TOKEN="upk_abc"')).toBe("upk_abc");

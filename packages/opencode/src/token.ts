@@ -36,7 +36,7 @@ export const pluginToken = async (
   const config =
     env.XDG_CONFIG_HOME !== undefined && env.XDG_CONFIG_HOME !== ""
       ? env.XDG_CONFIG_HOME
-      : env.HOME === undefined
+      : env.HOME === undefined || env.HOME === ""
         ? undefined
         : join(env.HOME, ".config");
 

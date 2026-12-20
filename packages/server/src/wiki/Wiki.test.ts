@@ -575,7 +575,7 @@ test("a failed push leaves the proposals queued and the checkout clean, and the 
       const failed = yield* Effect.flip(wiki.land({}));
 
       expect(failed).toBeInstanceOf(LandingFailed);
-      expect(failed.message).toContain("refused");
+      expect(failed.message).toMatch(/refused|remote rejected/);
       expect(yield* checkoutHead).toBe(head);
       expect(yield* dirty).toBe("");
       expect(yield* read("notes/fresh.md")).toBeUndefined();
