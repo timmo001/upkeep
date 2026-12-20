@@ -818,6 +818,10 @@ test("a fresh session without Sessions fails NoRunner; with it, it starts from t
       expect(after.checkpoint?.pending).toBeUndefined();
       expect(after.checkpoint?.lastAt).toBeDefined();
 
+      const briefed = yield* coordinators.brief({ coordinator: id("kestrel") });
+
+      expect(briefed.lastCheckpointAt).toEqual(after.checkpoint?.lastAt);
+
       const bare = yield* coordinators.freshSession({
         coordinator: id("upkeep"),
         reason: "by-hand",

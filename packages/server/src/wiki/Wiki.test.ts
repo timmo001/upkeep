@@ -36,6 +36,7 @@ import { DateTime, Effect, type Layer, Ref, type Scope } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { definitionText } from "../automations/testing.ts";
 import {
   allowPushes,

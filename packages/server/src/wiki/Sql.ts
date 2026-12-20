@@ -96,6 +96,7 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql";
 import { AutomationHooks } from "../automations/Hooks.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
@@ -276,6 +277,7 @@ export const layerSql = Layer.effect(
     const automations = yield* Automations.Service;
     const infra = yield* Infra.Service;
     const automationHooks = yield* AutomationHooks;
+    const coordinatorHooks = yield* CoordinatorHooks;
     const git = yield* makeGit(config.wikiDir);
 
     const checkout = yield* Semaphore.make(1);
