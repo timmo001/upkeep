@@ -26,9 +26,13 @@
  * without a reload; one opened from the page, and leaving by any other route
  * (a coordinator picked, an item answered), write over the entry, so no
  * keypress adds one.
+ *
+ * An agent's chat is in the address too (`session`), and opening one adds a
+ * history entry, so Back returns to the chat it was opened from and Forward
+ * goes back to it.
  */
 import { ContextProvider } from "@lit/context";
-import { CoordinatorId, type SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { getStorage, shortcutKey, sheetQuery } from "@timmo001/groundwork-ui";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
@@ -78,6 +82,12 @@ const coordinatorIn = (url: URL) =>
       url.searchParams.get("coordinator"),
     ),
     () => general,
+  );
+
+/** The agent's chat the address names, when it names one. */
+const sessionIn = (url: URL) =>
+  Option.getOrUndefined(
+    Schema.decodeUnknownOption(SessionId)(url.searchParams.get("session")),
   );
 
 /** A jump by id carries nothing. */
@@ -367,6 +377,7 @@ export class App extends LitElement {
     this.bodyWidth = window.innerWidth;
     this.moving = false;
     this.coordinator = coordinatorIn(url);
+    this.session = sessionIn(url);
 
     const server = serverUrl(location);
     const token = storedToken(localStorage.getItem(tokenKey));
@@ -528,9 +539,18 @@ export class App extends LitElement {
     this.provideOpen();
   };
 
-  /** Back and Forward: the address says which sheet is open, and the history entry already is. */
+  /** Back and Forward: the address says which chat and which sheet are open, and the history entry already is. */
   private readonly onPop = () => {
-    const id = sheetIn(new URL(location.href));
+    const url = new URL(location.href);
+    const id = sheetIn(url);
+    const coordinator = coordinatorIn(url);
+    const session = sessionIn(url);
+
+    if (coordinator !== this.coordinator || session !== this.session) {
+      this.coordinator = coordinator;
+      this.session = session;
+      this.provideSelected();
+    }
 
     if (id !== this.sheetId) {
       this.target = undefined;
@@ -691,7 +711,13 @@ export class App extends LitElement {
     const url = new URL(location.href);
 
     url.searchParams.set("coordinator", coordinator);
-    history.replaceState(history.state, "", url);
+    url.searchParams.delete("session");
+
+    // Leaving an agent's chat is a step Back returns from; picking from a coordinator's own chat writes over the entry
+    if (this.session === undefined)
+      history.replaceState(history.state, "", url);
+    else history.pushState(null, "", url);
+
     this.coordinator = coordinator;
     this.session = undefined;
     this.leaveLeftDrawer();
@@ -699,6 +725,15 @@ export class App extends LitElement {
   };
 
   private readonly selectSession = (session: SessionId | undefined) => {
+    if (session !== this.session) {
+      const url = new URL(location.href);
+
+      if (session === undefined) url.searchParams.delete("session");
+      else url.searchParams.set("session", session);
+
+      history.pushState(null, "", url);
+    }
+
     this.session = session;
     this.leaveLeftDrawer();
     this.provideSelected();

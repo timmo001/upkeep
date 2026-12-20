@@ -46,6 +46,7 @@ export type ChatAction =
   | { kind: "divider" }
   | { kind: "successor" }
   | { kind: "agent"; id: string }
+  | { kind: "trip"; id: string }
   | { kind: "fold" }
   | { kind: "foot-answer"; held: string; answer: string };
 
@@ -161,6 +162,16 @@ const ChatView = Schema.Struct({
   returned: Schema.NullOr(
     Schema.Struct({ top: Schema.Number, pinned: Schema.Boolean }),
   ),
+  /** What the last `trip` found: the chat shown before an agent's card was pressed, after it, after Back and after Forward; null before one. */
+  trip: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.String,
+      before: Schema.String,
+      opened: Schema.String,
+      back: Schema.String,
+      forward: Schema.String,
+    }),
+  ),
 });
 
 const Extra = Schema.Struct({
@@ -190,6 +201,7 @@ const extraKinds: ReadonlyArray<string> = [
   "divider",
   "successor",
   "agent",
+  "trip",
   "fold",
   "foot-answer",
 ];
@@ -202,6 +214,7 @@ const noting = (page: Page, kind: string) =>
   page.evaluate((last) => {
     document.documentElement.dataset["tearSelected"] = "0";
     document.documentElement.dataset["tearLast"] = last;
+    delete document.documentElement.dataset["tearTrip"];
 
     // Typing stops the page's streams, so what a chat's opening reads may never show after it
     if (last === "say" || last === "type")
@@ -368,6 +381,48 @@ const doChat = async (page: Page, action: ChatAction) => {
       if (link instanceof HTMLElement) link.click();
     }, action.id);
 
+  if (action.kind === "trip") {
+    // The chat shown, as the address and the chat itself say it
+    const shown = () =>
+      page.evaluate(async () => {
+        await new Promise((done) => setTimeout(done, 150));
+
+        const chat = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat");
+
+        return `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`;
+      });
+
+    const before = await shown();
+
+    await page.evaluate((id) => {
+      const link = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector(`[data-open-agent="${id}"]`);
+
+      if (link instanceof HTMLElement) link.click();
+    }, action.id);
+
+    const opened = await shown();
+
+    await page.evaluate(() => history.back());
+
+    const back = await shown();
+
+    await page.evaluate(() => history.forward());
+
+    const forward = await shown();
+
+    return page.evaluate(
+      (trip) => {
+        document.documentElement.dataset["tearTrip"] = JSON.stringify(trip);
+      },
+      { id: action.id, before, opened, back, forward },
+    );
+  }
+
   if (action.kind === "fold")
     return page.evaluate(() => {
       const fold = document
@@ -478,6 +533,7 @@ const extra = (page: Page) =>
     const left = chat?.getAttribute(`data-tear-left-${session}`) ?? null;
     const typed = chat?.getAttribute(`data-tear-typed-${coordinator}`) ?? null;
     const selected = document.documentElement.dataset["tearSelected"] === "1";
+    const tripJson = document.documentElement.dataset["tearTrip"];
     const [leftTop, leftPinned] = (left ?? "").split(",");
 
     const navList = columnRoot?.querySelector("gw-nav-list");
@@ -659,6 +715,7 @@ const extra = (page: Page) =>
           selected && left !== null
             ? { top: Number(leftTop), pinned: leftPinned === "true" }
             : null,
+        trip: tripJson === undefined ? null : JSON.parse(tripJson),
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",

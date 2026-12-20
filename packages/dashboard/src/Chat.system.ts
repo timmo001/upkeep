@@ -506,6 +506,15 @@ export default areaTest<Server>({
             page: { kind: "agent", id: card.id },
           }),
         ),
+      ...(chat.worker === ""
+        ? chat.agents
+            .flatMap((row) => row.cards)
+            .map((card) =>
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "trip", id: card.id },
+              }),
+            )
+        : []),
       ...(chat.agents.some((row) => row.folded !== null)
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "fold" } })]
         : []),
@@ -911,6 +920,21 @@ export default areaTest<Server>({
         chat.worker !== "" && chat.session === chat.worker,
         "pressing-an-agent-opens-its-chat",
       ).toEqual(true);
+
+    // Browser Back from an agent's chat returns to the chat he came from, and Forward goes back
+    if (chat.last === "trip" && chat.trip !== null) {
+      const [coordinator = ""] = chat.trip.before.split("/");
+      const opened = `${coordinator}/${chat.trip.id}`;
+
+      expect(chat.trip.opened, "a-card-opens-its-agents-chat").toEqual(opened);
+      expect(chat.trip.back, "browser-back-returns-to-the-chat-before").toEqual(
+        chat.trip.before,
+      );
+      expect(
+        chat.trip.forward,
+        "browser-forward-returns-to-the-agents-chat",
+      ).toEqual(opened);
+    }
 
     // He's back where he left it, or at the bottom if that's where he was
     if (chat.returned !== null && chat.clientHeight > 0) {
