@@ -131,6 +131,16 @@ export class FakeInbox {
   readonly live = new Set<string>();
   private counter = 0;
 
+  /** Every listing of a session's threads in a folder that reached the Inbox, answered or not, in the watcher run (`epoch`) that asked. */
+  readonly listings: Array<{
+    readonly session: string;
+    readonly root: string;
+    readonly at: number;
+    readonly up: boolean;
+    readonly epoch: number;
+  }> = [];
+  /** Which run of the watcher is asking: the model moves it on at a restart. */
+  epoch = 0;
   private id(prefix: string) {
     this.counter += 1;
 
@@ -308,6 +318,15 @@ export class FakeInbox {
       out: JSON.stringify(value),
       err: "",
     });
+
+    if (action === "read_thread" && input.thread_id === undefined)
+      this.listings.push({
+        session: session ?? "",
+        root: input.project_path ?? "",
+        at: this.now,
+        up: this.up,
+        epoch: this.epoch,
+      });
 
     if (!this.up) return refuse("inbox_off: The Inbox is off");
 

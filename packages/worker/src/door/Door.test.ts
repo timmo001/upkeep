@@ -410,6 +410,47 @@ test("a session that ended in the last day is still watched, and one that ended 
   await runtime.dispose();
 });
 
+test("a session that ended is listed every two minutes and a live one every pass, and a reply to the ended one still arrives once", async () => {
+  server.sessions = [
+    builder(),
+    sessionOf("ses_recent", {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/a",
+      endedAt: start - 3_600_000,
+    }),
+  ];
+
+  const listed = (session: string) =>
+    inbox.listings.filter((one) => one.session === session).length;
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_recent", "/repo/a", "A");
+
+  await passes(runtime);
+
+  expect([listed("ses_build"), listed("ses_recent")]).toEqual([1, 1]);
+
+  const reply = inbox.person(thread, "x")?.id ?? "";
+
+  for (const _ of [1, 2, 3]) await passes(runtime);
+
+  expect([listed("ses_build"), listed("ses_recent")]).toEqual([4, 1]);
+  expect(heard()).toEqual([]);
+
+  await passes(runtime);
+
+  expect([listed("ses_build"), listed("ses_recent")]).toEqual([5, 2]);
+  expect(heard()).toEqual([[reply, "ses_recent", "Coordinator"]]);
+
+  for (const _ of [1, 2, 3, 4, 5]) await passes(runtime);
+
+  expect(listed("ses_recent")).toBe(3);
+  expect(heard()).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
 const unreadFor = (session: string, root: string) =>
   JSON.parse(
     inbox.call("read_thread", { project_path: root }, session).out,

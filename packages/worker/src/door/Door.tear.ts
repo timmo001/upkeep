@@ -18,7 +18,11 @@
  * Upkeep sent into, and the newest in one a live or just ended session posted
  * in that no agent has read, whatever an agent wrote after it, is
  * ingested at least once, as he wrote it, with the session that posted when
- * there is one, and routed exactly once, across restarts; and that a down
+ * there is one, and routed exactly once, across restarts (a session that
+ * ended is listed every two minutes, a live one every pass, so a reply to an
+ * ended one is owed once a listing of it has reached the Inbox since he wrote
+ * it, and the listings themselves come at most and at least two minutes
+ * apart within a watcher run); and that a down
  * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
  * does.
  */
@@ -163,6 +167,8 @@ interface App {
       answers: Record<string, string>;
       /** The session that posted in the thread outside the door, if one did. */
       session: string | undefined;
+      /** The model's clock when he wrote it. */
+      at: number;
     }
   >;
   /** The threads sessions posted in with the Inbox's own tool, outside the door. */
@@ -227,7 +233,9 @@ const sendFor = (
  * The messages of his the door still owes the server: every one in a thread
  * Upkeep sent into, and in a thread a session posted in the newest one that
  * no agent has read (the Inbox lists only that one as unread; a waked agent
- * reads the thread for the rest), that were never ingested.
+ * reads the thread for the rest), that were never ingested. A session that
+ * ended is listed only every two minutes, so a reply to one is owed only once
+ * a listing of it has reached the Inbox since he wrote it.
  */
 const owedAndMissed = (app: App) =>
   [...app.wrote].flatMap(([id, wrote]) => {
@@ -235,6 +243,20 @@ const owedAndMissed = (app: App) =>
       return [];
 
     if (wrote.session === undefined) return [id];
+
+    const ended =
+      sessions.find((one) => one.id === wrote.session)?.state === "ended";
+
+    if (
+      ended &&
+      !app.inbox.listings.some(
+        (listing) =>
+          listing.session === wrote.session &&
+          listing.up &&
+          listing.at > wrote.at,
+      )
+    )
+      return [];
 
     const newest = app.inbox.threads
       .get(wrote.thread)
@@ -244,6 +266,33 @@ const owedAndMissed = (app: App) =>
       ? [id]
       : [];
   });
+
+/** How often a session that ended is listed, whatever the pass cadence. */
+const endedEvery = 120_000;
+
+/**
+ * Whether the ended session was listed too soon after its last listing, or has
+ * gone without one for too long, by this watcher run's own listings.
+ */
+const endedCadence = (app: App) => {
+  const mine = app.inbox.listings.filter(
+    (listing) =>
+      listing.session === "ses_ended" && listing.epoch === app.inbox.epoch,
+  );
+
+  const last = mine.at(-1);
+
+  if (
+    mine.some(
+      (listing, n) => n > 0 && listing.at - (mine[n - 1]?.at ?? 0) < endedEvery,
+    )
+  )
+    return "endedEarly";
+
+  return last === undefined || app.clock - last.at >= endedEvery
+    ? "endedStale"
+    : "ok";
+};
 
 const perform = async (app: App, a: Act): Promise<Reply> => {
   const up = app.inbox.up;
@@ -339,6 +388,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
             ]),
           ),
           session: undefined,
+          at: app.clock,
         });
 
       return { ...base, result: "ok" };
@@ -378,6 +428,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           body: message.body,
           answers: {},
           session: target.session,
+          at: app.clock,
         });
 
       return { ...base, result: "ok" };
@@ -436,6 +487,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
     case "restart": {
       await app.runtime.dispose();
+      app.inbox.epoch += 1;
       app.runtime = makeRuntime(app);
 
       return { ...base, result: "ok" };
@@ -452,8 +504,13 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         ),
       );
 
-      if (!Exit.isSuccess(exit) || !app.inbox.up)
-        return { ...base, result: tagOf(exit) };
+      if (!Exit.isSuccess(exit)) return { ...base, result: tagOf(exit) };
+
+      const cadence = endedCadence(app);
+
+      if (cadence !== "ok") return { ...base, result: cadence };
+
+      if (!app.inbox.up) return { ...base, result: "ok" };
 
       // A reply whose ingest was dropped is looked at again on the next pass
       if (app.server.failures > app.accounted) {
@@ -628,12 +685,23 @@ export default test<Act, State, { door: typeof modelHost }>({
         `${raw.op}: ${raw.result}`,
       );
 
-    if (raw.op === "tick")
+    if (raw.op === "tick") {
+      assert(
+        raw.result !== "endedEarly",
+        "a-session-that-ended-is-listed-at-most-every-two-minutes",
+        raw.result,
+      );
+      assert(
+        raw.result !== "endedStale",
+        "a-session-that-ended-is-listed-at-least-every-two-minutes",
+        raw.result,
+      );
       assert(
         raw.result === "ok",
         "a-pass-never-fails-and-ingests-every-reply-he-wrote",
         raw.result,
       );
+    }
   },
   check(w) {
     const snap = w.snapshots.door;

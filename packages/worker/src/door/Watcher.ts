@@ -15,9 +15,13 @@
  * The Inbox lists, per session and folder, the threads a session posted in
  * and which hold something he wrote that no agent has read yet. For each
  * live session of this machine, and each that ended in the last 24 hours (its
- * owner takes its replies), it lists its own folder; a live coordinator is
+ * owner takes its replies), it lists its own folder, the live ones every pass
+ * and the ended ones every two minutes, as each listing is a process and
+ * there are many more ended sessions than live ones; a live coordinator is
  * listed in every folder the Inbox has a project for too, every two minutes,
- * as it may post about any repository. A reply found that way carries the
+ * as it may post about any repository. The Inbox lists only one session's
+ * threads, in one folder, per call, so there is no one call for several.
+ * A reply found that way carries the
  * session, so the server links the thread to it. A thread the server already
  * knows from Upkeep's own sends is read as before, not twice.
  *
@@ -60,6 +64,13 @@ export const lookBack = Duration.hours(24);
 
 /** How often a live coordinator is listed in every folder, not only its own. */
 export const wideEvery = Duration.minutes(2);
+
+/**
+ * How often the sessions that ended are listed. Each listing is a process of
+ * its own, so the many ended ones are looked at less often than the live
+ * ones; a reply to one waits that long at most.
+ */
+export const endedEvery = Duration.minutes(2);
 
 /**
  * How long a reply for a session the Inbox itself wakes is left to that wake
@@ -213,6 +224,7 @@ export const make = Effect.gen(function* () {
   const pending = new Map<string, Found>();
 
   let lastWide = Number.NEGATIVE_INFINITY;
+  let lastEnded = Number.NEGATIVE_INFINITY;
 
   /**
    * Reads one thread and ingests his messages in it. `session` is the Upkeep
@@ -434,16 +446,20 @@ export const make = Effect.gen(function* () {
 
   /**
    * The sessions on this machine whose threads are looked for: the live ones,
-   * coordinators first, then those that ended in the last 24 hours, whose
-   * owner takes their replies.
+   * coordinators first, then, on the passes that are due for them (`ended`),
+   * those that ended in the last 24 hours, whose owner takes their replies.
    */
-  const sessionsToWatch = Effect.fnUntraced(function* (now: number) {
+  const sessionsToWatch = Effect.fnUntraced(function* (
+    now: number,
+    ended: boolean,
+  ) {
     const all = yield* sessions.list({ machine: identity.machine });
 
     const wanted = all.filter(
       (session) =>
         liveStates.has(session.state) ||
-        (session.endedAt !== undefined &&
+        (ended &&
+          session.endedAt !== undefined &&
           now - DateTime.toEpochMillis(session.endedAt) <=
             Duration.toMillis(lookBack)),
     );
@@ -464,6 +480,10 @@ export const make = Effect.gen(function* () {
 
     if (wide) lastWide = now;
 
+    const ended = now - lastEnded >= Duration.toMillis(endedEvery);
+
+    if (ended) lastEnded = now;
+
     const wideRoots = wide
       ? yield* projects.pipe(
           Effect.map((all) => all.filter((root) => !scratch.test(root))),
@@ -474,7 +494,7 @@ export const make = Effect.gen(function* () {
     const found = new Map<string, Found>();
 
     const listings = (yield* Effect.forEach(
-      yield* sessionsToWatch(now),
+      yield* sessionsToWatch(now, ended),
       (session) =>
         Effect.forEach(
           [
