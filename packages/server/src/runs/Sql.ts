@@ -1350,7 +1350,7 @@ export const layerSql = Layer.effect(
 
       const here =
         choice === "drop" ||
-        choice.startsWith("revise") ||
+        choice === "revise-resume" ||
         (choice === "approve" && detail.partial === true);
 
       yield* queue({
