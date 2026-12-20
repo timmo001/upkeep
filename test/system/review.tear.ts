@@ -13,7 +13,9 @@
  *
  * Each trial runs every scenario once, in an order the seed picks:
  *
- * - `approve`: Approve & push lands a two-file change, its builder's run
+ * - `approve`: Approve & push lands a four-file change, two of them with names
+ *   git quotes in a patch (a non-ASCII byte, a quote), which are the files the
+ *   sheet names (`filesOf`); its builder's run
  *   trailer replaced by the settle run's, on the origin's main, validated by
  *   the item's command in a checkout of the branch; the Log names the commit
  *   and no worktree is left behind.
@@ -24,6 +26,8 @@
  *   again with the command's output as the error in its change (which the
  *   sheet shows), its summary and choices intact, and Approve no longer the
  *   recommendation.
+ * - `unnamed`: a patch holding a file whose name can't be read lands nothing
+ *   and is held again saying which, as the sheet would show it in a panel.
  * - `partial`: a change with a binary file is stored partly, so Approve lands
  *   it from the worktree its builder kept, binary file and all.
  * - `changed`: the builder's session goes on in that worktree after he looked,
@@ -46,6 +50,7 @@
 import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
 import { BunServices } from "@effect/platform-bun";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { filesOf } from "@upkeep/api/held/patch";
 import {
   CoordinatorId,
   MachineId,
@@ -74,6 +79,7 @@ const scenarios = [
   "approve",
   "moved",
   "invalid",
+  "unnamed",
   "partial",
   "changed",
   "rebase",
@@ -127,6 +133,7 @@ type Reply =
       readonly op: "approve";
       readonly result: string | undefined;
       readonly landed: Landed;
+      readonly shown: ReadonlyArray<string>;
       readonly log: string;
       readonly commit: string;
       readonly left: number;
@@ -143,6 +150,12 @@ type Reply =
       readonly moved: boolean;
       readonly again: ReadonlyArray<Again>;
       readonly left: number;
+    }
+  | {
+      readonly op: "unnamed";
+      readonly result: string | undefined;
+      readonly moved: boolean;
+      readonly again: ReadonlyArray<Again>;
     }
   | {
       readonly op: "partial";
@@ -294,8 +307,8 @@ const landedOn = async (app: App, repo: string): Promise<Landed> => {
       "--format=%(trailers:key=Upkeep-Run,valueonly)",
       "main",
     ]),
-    files: (await git(origin, ["ls-tree", "-r", "--name-only", "main"]))
-      .split("\n")
+    files: (await git(origin, ["ls-tree", "-r", "-z", "--name-only", "main"]))
+      .split("\0")
       .filter((line) => line !== ""),
   };
 };
@@ -524,16 +537,16 @@ const approve = async (app: Suite): Promise<Reply> => {
 
   const base = await commitChange(work, {
     "src/feature.txt": "feature\n",
+    "café.txt": "coffee\n",
+    'say "hi".txt': "hi\n",
     "notes.txt": "one\ntwo\n",
   });
 
-  const item = await hold(
-    app,
-    repo,
-    await detailOf(work, base, repo, {
-      validateCmd: "grep -q feature src/feature.txt",
-    }),
-  );
+  const change = await detailOf(work, base, repo, {
+    validateCmd: "grep -q feature src/feature.txt",
+  });
+
+  const item = await hold(app, repo, change);
 
   app.expectedMoves.add(repo);
 
@@ -544,6 +557,7 @@ const approve = async (app: Suite): Promise<Reply> => {
     op: "approve",
     result: ended?.result,
     landed,
+    shown: filesOf(change.patch).map(({ path }) => path),
     log: ended === undefined ? "" : await logOf(app, ended.run),
     commit: landed.head,
     left: (await worktreesLeft(app)) - kept,
@@ -658,6 +672,32 @@ const invalid = async (app: Suite): Promise<Reply> => {
     moved: (await tip(app, repo)) !== before,
     again: await heldAgain(app, repo),
     left: (await worktreesLeft(app)) - kept,
+  };
+};
+
+/** A patch holding a file whose name can't be read lands nothing, and is held again saying so. */
+const unnamed = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/unnamed";
+  const { work } = await makeOrigin(app, repo);
+  const before = await tip(app, repo);
+  const base = await commitChange(work, { "src/feature.txt": "feature\n" });
+  const change = await detailOf(work, base, repo);
+
+  const item = await hold(
+    app,
+    repo,
+    Object.assign({}, change, {
+      patch: `${change.patch}diff --git "a/\\377.txt" "b/\\377.txt"\nnew file mode 100644\n`,
+    }),
+  );
+
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "unnamed",
+    result: ended?.result,
+    moved: (await tip(app, repo)) !== before,
+    again: await heldAgain(app, repo),
   };
 };
 
@@ -975,6 +1015,7 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   approve,
   moved,
   invalid,
+  unnamed,
   partial,
   changed,
   rebase,
@@ -1015,8 +1056,20 @@ const judge = (reply: Reply) => {
         "Add the feature",
         "Start",
       ]);
-      expect(reply.landed.files.toSorted(), "approve-lands-both-files").toEqual(
-        ["README.md", "notes.txt", "src/feature.txt"],
+      expect(reply.landed.files.toSorted(), "approve-lands-every-file").toEqual(
+        [
+          "README.md",
+          "café.txt",
+          "notes.txt",
+          'say "hi".txt',
+          "src/feature.txt",
+        ].toSorted(),
+      );
+      expect(
+        reply.shown.toSorted(),
+        "approve-lands-what-the-sheet-shows",
+      ).toEqual(
+        ["café.txt", "notes.txt", 'say "hi".txt', "src/feature.txt"].toSorted(),
       );
       assert(
         reply.landed.trailer !== "" &&
@@ -1068,6 +1121,24 @@ const judge = (reply: Reply) => {
         JSON.stringify(reply.again),
       );
       expect(reply.left, "invalid-leaves-no-worktree").toEqual(0);
+
+      return;
+    case "unnamed":
+      expect(reply.result, "unnamed-holds").toEqual("held");
+      assert(!reply.moved, "unnamed-lands-nothing", "the origin moved");
+      assert(
+        reply.again.length === 1 &&
+          reply.again.every(
+            (each) =>
+              each.error?.startsWith("It didn't land") === true &&
+              each.error.includes("can't read the name") &&
+              each.error.includes('diff --git "a/\\377.txt"') &&
+              each.hasDetail &&
+              each.recommendation !== "approve",
+          ),
+        "unnamed-says-which-file-and-keeps-the-change",
+        JSON.stringify(reply.again),
+      );
 
       return;
     case "partial":

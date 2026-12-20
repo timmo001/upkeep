@@ -1,11 +1,12 @@
 /**
  * The Review sheet's browser suite for a code review, over one held review of
- * a three-file change as the server keeps it (`held.detail`). It is a suite
+ * a five-file change as the server keeps it (`held.detail`). It is a suite
  * of its own beside `Review.system.ts`, whose seed is a wiki batch: the
  * sheet opens on the first open review, so one seed holds one kind.
  *
  * It checks that the sheet draws the change, a folded panel for each of its
- * files with the facts above them, and that the footer is the item's four
+ * files (a quoted name among them, as git writes one for a non-ASCII byte or
+ * a quote) with the facts above them, and that the footer is the item's four
  * answers as three controls: Approve & push (the accent one), Request changes
  * (one button that opens a note field with Resume and Start fresh) and Drop
  * (danger, apart). Each of them answers the item with its own choice, and
@@ -20,12 +21,33 @@ import { serverView } from "./system-harness.ts";
 
 const note = "Please also cover the empty case.";
 
-const files = ["src/feature.ts", "src/feature.test.ts", "README.md"] as const;
+/** The files as the sheet names them, with their paths as git writes them in a header, quoted when they hold non-ASCII bytes or a quote. */
+const changes = [
+  { name: "src/feature.ts", a: "a/src/feature.ts", b: "b/src/feature.ts" },
+  {
+    name: "src/feature.test.ts",
+    a: "a/src/feature.test.ts",
+    b: "b/src/feature.test.ts",
+  },
+  { name: "README.md", a: "a/README.md", b: "b/README.md" },
+  {
+    name: "café.txt",
+    a: String.raw`"a/caf\303\251.txt"`,
+    b: String.raw`"b/caf\303\251.txt"`,
+  },
+  {
+    name: 'say "hi".txt',
+    a: String.raw`"a/say \"hi\".txt"`,
+    b: String.raw`"b/say \"hi\".txt"`,
+  },
+] as const;
 
-const patch = files
+const files = changes.map(({ name }) => name);
+
+const patch = changes
   .map(
-    (path, index) =>
-      `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,2 +1,${3 + index} @@\n one\n+${path}\n two\n`,
+    ({ name, a, b }, index) =>
+      `diff --git ${a} ${b}\n--- ${a}\n+++ ${b}\n@@ -1,2 +1,${3 + index} @@\n one\n+${name}\n two\n`,
   )
   .join("");
 
@@ -310,7 +332,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
     if (view.present && open) {
       expect(view.facts, "the-change-draws-its-facts").toEqual(true);
-      expect(view.files, "a-panel-for-each-file").toEqual([...files]);
+      expect(view.files, "a-panel-for-each-file").toEqual(files);
       expect(view.footer, "the-footer-is-approve-request-changes-drop").toEqual(
         ["approve", "note", "drop"],
       );

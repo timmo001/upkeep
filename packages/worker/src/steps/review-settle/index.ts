@@ -4,7 +4,8 @@
  * the choice says what to do with it:
  *
  * - `approve` applies the stored patch with `git am --3way` onto a fresh
- *   checkout of the branch it was made for (the kept worktree's own commits
+ *   checkout of the branch it was made for, once every file in it can be named
+ *   the way the sheet names them (the kept worktree's own commits
  *   when the stored patch was cut to the cap, which are first checked to be
  *   the ones he was shown), validates it, and pushes under the repository's
  *   lock. A patch that no longer applies is met by rebasing the kept
@@ -25,6 +26,7 @@
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
 import { ReviewCommit } from "@upkeep/api/held/Schema";
+import { filesOf } from "@upkeep/api/held/patch";
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { HeldId } from "@upkeep/api/ids";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
@@ -43,6 +45,7 @@ import {
   AgentRun,
   type AgentRequest,
   reviewChoices,
+  sessionVanished,
 } from "../../agents/run/AgentRun.ts";
 import { patchOf } from "../../agents/run/Patch.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
@@ -177,13 +180,15 @@ const releaseBuilder = Effect.fnUntraced(function* (detail: ReviewDetail) {
   return Option.isSome(kept);
 });
 
-/** What a re-held review recommends: sending it back, never Approve, which just failed. */
+/** What a re-held review recommends: sending it back, never Approve, which just failed. Resuming is skipped when OpenCode no longer has the session. */
 const recommendAfterFailure = (
   detail: ReviewDetail,
   choices: ReadonlyArray<{ readonly id: string }>,
 ) =>
   [
-    ...(detail.session !== undefined && detail.worktree !== undefined
+    ...(detail.session !== undefined &&
+    detail.worktree !== undefined &&
+    detail.error?.includes(sessionVanished) !== true
       ? ["revise-resume"]
       : []),
     "revise-fresh",
@@ -302,9 +307,24 @@ const verified = Effect.fnUntraced(function* (detail: ReviewDetail) {
   return { worktree, head: commits.at(-1)?.sha, patch };
 });
 
-/** The change to apply: the stored patch, or all of the kept worktree's commits when the store cut it short. */
+/**
+ * The change to apply: the stored patch, or all of the kept worktree's commits
+ * when the store cut it short. A stored patch lands only when every file in it
+ * can be named, as the sheet names them: what he approved is what he saw.
+ */
 const patchFor = Effect.fnUntraced(function* (detail: ReviewDetail) {
-  if (detail.partial !== true) return withoutRunTrailers(detail.patch);
+  if (detail.partial !== true) {
+    const unnamed = filesOf(detail.patch).filter(
+      ({ warning }) => warning !== undefined,
+    );
+
+    if (unnamed.length > 0)
+      return yield* new Cannot({
+        message: `The change has ${unnamed.length === 1 ? "a file" : "files"} Upkeep can't read the name of, so it wasn't landed: ${unnamed.map(({ path }) => path).join(", ")}`,
+      });
+
+    return withoutRunTrailers(detail.patch);
+  }
 
   return withoutRunTrailers(
     (yield* verified(detail).pipe(

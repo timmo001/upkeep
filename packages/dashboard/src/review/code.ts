@@ -12,9 +12,10 @@ import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import type { Held, ReviewDetail } from "@upkeep/api/held/Schema";
+import { type FileChange, filesOf } from "@upkeep/api/held/patch";
 import { html, nothing, render } from "lit";
 import type { Link } from "../decisions/view.ts";
-import { type FileChange, filesOf, startsOpen } from "./patch.ts";
+import { startsOpen } from "./patch.ts";
 
 const short = (sha: string) => sha.slice(0, 8);
 
@@ -136,18 +137,27 @@ const filePanel = (
 const drawing = (file: FileChange) => (target: HTMLElement) => {
   void import("@timmo001/groundwork-ui/define/gw-code.ts");
   render(
-    file.note === undefined
-      ? html`<gw-code
-          diff
-          wrap
-          storage-key="upkeep.review.wrap"
-          label=${`The change to ${file.path}`}
-          .content=${file.patch}
-        ></gw-code>`
-      : html`<p class="muted" data-kept-none>
-          Upkeep kept none of this file: ${file.note}. It lands from the kept
-          worktree.
-        </p>`,
+    html`${
+      file.warning === undefined
+        ? nothing
+        : html`<gw-alert tone="warning" data-unreadable
+            >${file.warning}</gw-alert
+          >`
+    }
+    ${
+      file.note === undefined
+        ? html`<gw-code
+            diff
+            wrap
+            storage-key="upkeep.review.wrap"
+            label=${`The change to ${file.path}`}
+            .content=${file.patch}
+          ></gw-code>`
+        : html`<p class="muted" data-kept-none>
+            Upkeep kept none of this file: ${file.note}. It lands from the kept
+            worktree.
+          </p>`
+    }`,
     target,
   );
 };
