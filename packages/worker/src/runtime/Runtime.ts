@@ -15,6 +15,9 @@
  *   default says it's absent.
  * - W4's `Checkouts`, from the config's `checkouts` section, with git
  *   signed by `GitHubAccess`'s tokens.
+ * - The session mover (`moves/Mover.ts`), over this machine's OpenCode and
+ *   the checkouts' mirrors, where `opencode` is a tool; elsewhere its default
+ *   says a move can't pack or land anything here.
  * - W3's `AgentRun` for the agent steps, over the same OpenCode client as the
  *   runners where `opencode` is a tool; elsewhere one that says it can't.
  * - W3's `CheckRunner` on every worker, for steps that run a repository's
@@ -53,6 +56,7 @@ import * as Checkouts from "../checkouts/Checkouts.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
 import * as InboxDoor from "../door/Door.ts";
 import * as DoorWatcher from "../door/Watcher.ts";
+import * as SessionMovers from "../moves/Mover.ts";
 import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
@@ -151,7 +155,7 @@ export const layerOn = <E, EL>(
         ? Layer.merge(InboxDoor.layer, DoorWatcher.layer)
         : Door.layerNone;
 
-      return Layer.mergeAll(runner, door, SessionMover.layerNone);
+      return Layer.mergeAll(runner, door);
     }),
   ).pipe(Layer.provideMerge(base));
 
@@ -199,6 +203,18 @@ export const layerOn = <E, EL>(
     }),
   ).pipe(Layer.provideMerge(checkouts));
 
+  // A move packs and lands sessions through this machine's OpenCode and its
+  // checkouts' mirrors, so it sits above both.
+  const movers = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode")
+        ? SessionMovers.layer.pipe(Layer.provide(OpenCode.layer))
+        : SessionMover.layerNone;
+    }),
+  ).pipe(Layer.provideMerge(agents));
+
   const everything = RpcServer.layer(WorkerRpcs).pipe(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
@@ -206,7 +222,7 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
     Layer.provideMerge(steps),
-    Layer.provideMerge(agents),
+    Layer.provideMerge(movers),
   );
 
   return Layer.effect(
