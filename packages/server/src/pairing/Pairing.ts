@@ -12,6 +12,7 @@ import {
   type Pairing,
   type StartPairing,
 } from "@upkeep/api/infra/Schema";
+import { normalizePairingCode } from "@timmo001/groundwork-pwa/pairing";
 import { DateTime, Duration, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { orDieSql } from "../store/Store.ts";
@@ -77,19 +78,21 @@ export const make = (
       input: CompletePairing,
     ) {
       const now = yield* DateTime.now;
+      // Codes are shown as XXXX-XXXX but stored without the dash
+      const code = normalizePairingCode(input.code);
 
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const rows = yield* sql<Row>`SELECT scope, machine, expires_at
-              FROM pairings WHERE code = ${input.code}`;
+              FROM pairings WHERE code = ${code}`;
 
             const row = rows[0];
 
             if (row === undefined || row.expires_at <= DateTime.formatIso(now))
               return yield* new PairingExpired({ code: input.code });
 
-            yield* sql`DELETE FROM pairings WHERE code = ${input.code}`;
+            yield* sql`DELETE FROM pairings WHERE code = ${code}`;
 
             const fields =
               row.machine === null

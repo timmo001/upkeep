@@ -12,7 +12,10 @@ import "@timmo001/groundwork-tokens/themes.css";
 import "./index.css";
 import "@timmo001/groundwork-ui";
 import { connectMobile } from "@timmo001/groundwork-mobile/view";
-import { parsePairingLink } from "@timmo001/groundwork-pwa/pairing";
+import {
+  normalizePairingCode,
+  parsePairingLink,
+} from "@timmo001/groundwork-pwa/pairing";
 import { GwCard, GwInput } from "@timmo001/groundwork-ui";
 import { Schema } from "effect";
 import mobileConfig from "../mobile.config.ts";
@@ -133,7 +136,7 @@ form?.addEventListener("submit", (event) => {
     return;
   }
 
-  const code = (codeInput?.value ?? "").trim();
+  const code = normalizePairingCode(codeInput?.value ?? "");
 
   void (code === ""
     ? open(address, addressError)

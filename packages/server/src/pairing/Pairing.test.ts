@@ -59,6 +59,34 @@ test("a code completes once, into a working token of its scope", async () => {
   expect(outcome.unknown._tag).toBe("PairingExpired");
 });
 
+test("a code typed with a dash, spaces and lower case redeems once", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+
+      const pairing = yield* infra.startPairing({ scope: "cli" });
+
+      const typed =
+        `  ${pairing.code.slice(0, 4)}-${pairing.code.slice(4)} `.toLowerCase();
+
+      const issued = yield* infra.completePairing({
+        code: typed,
+        name: "phone",
+      });
+
+      return {
+        issued,
+        again: yield* Effect.flip(
+          infra.completePairing({ code: pairing.code, name: "phone" }),
+        ),
+      };
+    }),
+  );
+
+  expect(outcome.issued.token.name).toBe("phone");
+  expect(outcome.again._tag).toBe("PairingExpired");
+});
+
 test("a worker pairing keeps its machine", async () => {
   const caller = await run(
     Effect.gen(function* () {
