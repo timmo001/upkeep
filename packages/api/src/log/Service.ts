@@ -17,6 +17,10 @@ import type {
   RawLogGone,
   RawRef,
   Read,
+  Report,
+  ReportNotFound,
+  ReportRef,
+  Reports,
   Rollup,
 } from "./Schema.ts";
 
@@ -30,6 +34,10 @@ export interface Interface {
   readonly raw: (input: RawRef) => Effect.Effect<RawLog, RawLogGone>;
   /** Drops what retention lets go, as of the clock's now. */
   readonly prune: () => Effect.Effect<Pruned>;
+  /** One kept report, for the dashboard to open. */
+  readonly report: (input: ReportRef) => Effect.Effect<Report, ReportNotFound>;
+  /** The kept reports, newest first. */
+  readonly reports: (input: Reports) => Effect.Effect<ReadonlyArray<Report>>;
   /** New entries as they're appended, for the dashboard's Log. */
   readonly tail: (input: Read) => Stream.Stream<Entry>;
   /** Entries whose text matches, newest first. */

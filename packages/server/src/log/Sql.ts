@@ -27,6 +27,10 @@ import {
   RawLogGone,
   type RawRef,
   type Read,
+  type Report,
+  ReportNotFound,
+  type ReportRef,
+  type Reports,
   Rollup,
 } from "@upkeep/api/log/Schema";
 import { Service } from "@upkeep/api/log/Service";
@@ -437,6 +441,16 @@ const make = Effect.gen(function* () {
     return rows.map(toEntry);
   }, Effect.orDie);
 
+  // release-17: Part C reads `log_reports` here (3f); nothing writes it yet
+  const report = Effect.fn("Log.report")(function* (input: ReportRef) {
+    return yield* new ReportNotFound({ id: input.id });
+  });
+
+  // release-17: Part C lists `log_reports` here (3f)
+  const reports = Effect.fn("Log.reports")(function* (_input: Reports) {
+    return [] as ReadonlyArray<Report>;
+  });
+
   return Service.of({
     append,
     read,
@@ -445,6 +459,8 @@ const make = Effect.gen(function* () {
     keepRaw,
     raw,
     prune,
+    report,
+    reports,
     tail,
     search,
   });

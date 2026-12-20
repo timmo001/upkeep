@@ -18,6 +18,10 @@ import {
   RawLogGone,
   RawRef,
   Read,
+  Report,
+  ReportNotFound,
+  ReportRef,
+  Reports,
   Rollup,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -30,6 +34,15 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("log.keepRaw", { payload: RawLog }),
   Rpc.make("log.raw", { payload: RawRef, success: RawLog, error: RawLogGone }),
   Rpc.make("log.prune", { success: Pruned }),
+  Rpc.make("log.report", {
+    payload: ReportRef,
+    success: Report,
+    error: ReportNotFound,
+  }),
+  Rpc.make("log.reports", {
+    payload: Reports,
+    success: Schema.Array(Report),
+  }),
   Rpc.make("log.tail", { payload: Read, success: Entry, stream: true }),
   Rpc.make("log.search", {
     payload: SearchQuery,
@@ -50,6 +63,8 @@ export const layerRemote = Layer.effect(
       keepRaw: (input) => call(client["log.keepRaw"](input)),
       raw: (input) => call(client["log.raw"](input)),
       prune: () => call(client["log.prune"]()),
+      report: (input) => call(client["log.report"](input)),
+      reports: (input) => call(client["log.reports"](input)),
       tail: (input) => stream(client["log.tail"](input)),
       search: (input) => call(client["log.search"](input)),
     });

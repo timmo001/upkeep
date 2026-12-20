@@ -118,6 +118,40 @@ export const RawLog = Schema.Struct({
 
 export interface RawLog extends Schema.Schema.Type<typeof RawLog> {}
 
+/**
+ * A report kept for the dashboard to open and the Inbox to link, written when
+ * a run that made an `Output.Report` ends (release-17: 3f). `id` is the
+ * output's own, so a later run's report of the same id replaces it.
+ */
+export const Report = Schema.Struct({
+  id: Schema.NonEmptyString,
+  run: Schema.optionalKey(RunId),
+  coordinator: Schema.optionalKey(CoordinatorId),
+  automation: Schema.optionalKey(AutomationId),
+  title: Schema.String,
+  markdown: Schema.String,
+  at: Instant,
+});
+
+export interface Report extends Schema.Schema.Type<typeof Report> {}
+
+export const ReportRef = Schema.Struct({ id: Schema.NonEmptyString });
+
+export interface ReportRef extends Schema.Schema.Type<typeof ReportRef> {}
+
+/** The reports newest first, one coordinator's or all of them. */
+export const Reports = Schema.Struct({
+  coordinator: Schema.optionalKey(CoordinatorId),
+  limit: Schema.optionalKey(Schema.Int),
+});
+
+export interface Reports extends Schema.Schema.Type<typeof Reports> {}
+
+export class ReportNotFound extends Schema.TaggedError<ReportNotFound>()(
+  "ReportNotFound",
+  { id: Schema.NonEmptyString },
+) {}
+
 export const RawRef = Schema.Struct({ run: RunId });
 
 export interface RawRef extends Schema.Schema.Type<typeof RawRef> {}

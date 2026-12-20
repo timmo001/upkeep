@@ -47,6 +47,14 @@ export const layer = Layer.mergeAll(
     using((log) => () => Effect.andThen(operators, log.prune())),
   ),
   ServerRpcs.toLayerHandler(
+    "log.report",
+    using((log) => log.report),
+  ),
+  ServerRpcs.toLayerHandler(
+    "log.reports",
+    using((log) => log.reports),
+  ),
+  ServerRpcs.toLayerHandler(
     "log.tail",
     using((log) => log.tail),
   ),

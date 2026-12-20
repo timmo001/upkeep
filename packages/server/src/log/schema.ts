@@ -40,4 +40,15 @@ export const statements: ReadonlyArray<string> = [
     text TEXT NOT NULL,
     until TEXT NOT NULL
   ) STRICT`,
+  // release-17: 3f. A report a run made, kept for the dashboard and the Inbox
+  `CREATE TABLE IF NOT EXISTS log_reports (
+    id TEXT PRIMARY KEY,
+    run TEXT,
+    coordinator TEXT,
+    automation TEXT,
+    title TEXT NOT NULL,
+    markdown TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS log_reports_coordinator ON log_reports (coordinator, at)`,
 ];
