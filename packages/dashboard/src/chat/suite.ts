@@ -174,9 +174,22 @@ const ChatView = Schema.Struct({
   tools: Schema.Number,
   groups: Schema.Array(Schema.String),
   details: Schema.Number,
-  /** Where he had scrolled to in this session when he last left it, if the last action came back to it. */
+  /**
+   * Where he had scrolled to in this session when he last left it, if the last action came back to it, and the row he was reading
+   * with how far below the top of the list it sat then (`was`) and now (`now`, null while it isn't drawn).
+   */
   returned: Schema.NullOr(
-    Schema.Struct({ top: Schema.Number, pinned: Schema.Boolean }),
+    Schema.Struct({
+      top: Schema.Number,
+      pinned: Schema.Boolean,
+      row: Schema.NullOr(
+        Schema.Struct({
+          key: Schema.String,
+          was: Schema.Number,
+          now: Schema.NullOr(Schema.Number),
+        }),
+      ),
+    }),
   ),
   /** What the last `trip` found: the chat shown before an agent's card was pressed, after it, after Back and after Forward; null before one. */
   trip: Schema.NullOr(
@@ -262,6 +275,21 @@ const select = async (page: Page, key: string) => {
         `data-tear-left-${session}`,
         `${scroller.scrollTop},${pinned}`,
       );
+
+      const edge = scroller.getBoundingClientRect().top;
+
+      const first = [...scroller.querySelectorAll(".row")]
+        .filter((each) => each instanceof HTMLElement)
+        .find((row) => row.getBoundingClientRect().bottom > edge + 1);
+
+      if (first?.dataset["key"] !== undefined)
+        chat.setAttribute(
+          `data-tear-row-${session}`,
+          JSON.stringify({
+            key: first.dataset["key"],
+            top: first.getBoundingClientRect().top - edge,
+          }),
+        );
     }
 
     document.documentElement.dataset["tearSelected"] = "1";
@@ -691,6 +719,18 @@ const extra = (page: Page) =>
     const session = chat?.getAttribute("data-session") ?? "";
     const coordinator = chat?.getAttribute("data-coordinator") ?? "";
     const left = chat?.getAttribute(`data-tear-left-${session}`) ?? null;
+    const rowLeft = chat?.getAttribute(`data-tear-row-${session}`) ?? null;
+
+    const was: { key: string; top: number } | null =
+      rowLeft === null ? null : JSON.parse(rowLeft);
+
+    const nowRow =
+      was === null || !(scroller instanceof HTMLElement)
+        ? undefined
+        : [...scroller.querySelectorAll(".row")]
+            .filter((each) => each instanceof HTMLElement)
+            .find((row) => row.dataset["key"] === was.key);
+
     const typed = chat?.getAttribute(`data-tear-typed-${coordinator}`) ?? null;
     const selected = document.documentElement.dataset["tearSelected"] === "1";
     const tripJson = document.documentElement.dataset["tearTrip"];
@@ -894,7 +934,22 @@ const extra = (page: Page) =>
         },
         returned:
           selected && left !== null
-            ? { top: Number(leftTop), pinned: leftPinned === "true" }
+            ? {
+                top: Number(leftTop),
+                pinned: leftPinned === "true",
+                row:
+                  was === null || !(scroller instanceof HTMLElement)
+                    ? null
+                    : {
+                        key: was.key,
+                        was: was.top,
+                        now:
+                          nowRow === undefined
+                            ? null
+                            : nowRow.getBoundingClientRect().top -
+                              scroller.getBoundingClientRect().top,
+                      },
+              }
             : null,
         trip: tripJson === undefined ? null : JSON.parse(tripJson),
       },

@@ -981,6 +981,7 @@ export default areaTest<Server>({
           card.title,
           `${card.id}-card-is-named-as-the-column-names-it`,
         ).toEqual(row.label);
+      }
     }
 
     // A card says when an agent under it waits on a permission, as the column nests it
@@ -1113,7 +1114,14 @@ export default areaTest<Server>({
           chat.scrollHeight - chat.scrollTop - chat.clientHeight < 64,
           "switching-back-restores-the-bottom",
         ).toEqual(true);
-      else
+      else {
+        // What he sees: the row he was reading is where it was, to within a few pixels, unless a rewrite regrouped it away
+        if (chat.returned.row?.now != null)
+          expect(
+            Math.abs(chat.returned.row.now - chat.returned.row.was) <= 8,
+            `switching-back-keeps-the-row-he-was-reading-in-place ${chat.returned.row.key} ${chat.returned.row.was} -> ${chat.returned.row.now}`,
+          ).toEqual(true);
+
         expect(
           Math.abs(chat.scrollTop - chat.returned.top) <= slack,
           "switching-back-restores-the-scroll-position",

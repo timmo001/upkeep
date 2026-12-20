@@ -170,12 +170,28 @@ interface View {
   readonly repos: ReadonlyMap<WorkId, ReadonlyArray<string>>;
 }
 
+/** The row he was reading, and how far below the top of the list the row's top sat, so it can be put back where it was. */
+interface Place {
+  readonly key: string;
+  readonly top: number;
+}
+
 /** A session left behind, with where he had scrolled to, so switching back returns there. */
 interface Kept {
   readonly view: View;
   readonly top: number;
   readonly pinned: boolean;
+  readonly place?: Place;
 }
+
+/** How long a row he's reading is held in place after the last time it had to be moved, while rows around it are measured. */
+const holdFor = 600;
+
+/** The rows drawn in the list, top to bottom. */
+const rowsOf = (scroller: HTMLElement) =>
+  [...scroller.querySelectorAll(".row")].filter(
+    (each) => each instanceof HTMLElement,
+  );
 
 type Item =
   | { readonly key: string; readonly divider: SessionId }
@@ -680,7 +696,14 @@ export class Chat extends LitElement {
   private pinned = true;
   private top = 0;
   private restore:
-    { readonly top: number; readonly pinned: boolean } | undefined;
+    | {
+        readonly top: number;
+        readonly pinned: boolean;
+        readonly place?: Place;
+      }
+    | undefined;
+  /** The row he's reading, held where it is until he scrolls or the rows around it stop changing size. */
+  private hold: (Place & { readonly until: number }) | undefined;
   private loadingOlder = false;
   private announced = 0;
   /** The files of the messages in the outbox, by key: in memory only, so a retry sends them again. */
@@ -1002,7 +1025,10 @@ export class Chat extends LitElement {
         this.view,
         this.scroller.value?.scrollTop ?? this.top,
         this.pinned,
+        this.placeAt(),
       );
+
+    this.hold = undefined;
 
     if (this.sessionFiber !== undefined)
       void Effect.runFork(Fiber.interrupt(this.sessionFiber));
@@ -1032,11 +1058,87 @@ export class Chat extends LitElement {
     );
   }
 
-  private keep(id: SessionId, view: View, top: number, pinned: boolean) {
+  /** The row at the top of what he's reading, and where its top sits in the list's window, read from the page. */
+  private placeAt(): Place | undefined {
+    const scroller = this.scroller.value;
+
+    if (scroller === undefined) return undefined;
+
+    const edge = scroller.getBoundingClientRect().top;
+
+    for (const row of rowsOf(scroller)) {
+      const rect = row.getBoundingClientRect();
+      const key = row.dataset["key"];
+
+      if (rect.bottom > edge + 1)
+        return key === undefined ? undefined : { key, top: rect.top - edge };
+    }
+
+    return undefined;
+  }
+
+  /** Where the list has to be scrolled for a row to sit at the top the place gives it, going by the sizes known so far. */
+  private scrollFor(place: Place): number | undefined {
+    const index = this.items.findIndex((item) => item.key === place.key);
+
+    const start =
+      index < 0
+        ? undefined
+        : this.virtualizer.getVirtualizer().getOffsetForIndex(index, "start");
+
+    return start === undefined ? undefined : start[0] - place.top;
+  }
+
+  /** Puts the row he's reading back where it was, as the rows around it are measured and move it. */
+  private holdPlace(scroller: HTMLElement) {
+    const { hold } = this;
+
+    if (hold === undefined) return;
+
+    if (performance.now() > hold.until) {
+      this.hold = undefined;
+
+      return;
+    }
+
+    const edge = scroller.getBoundingClientRect().top;
+
+    const row = rowsOf(scroller).find(
+      (each) => each.dataset["key"] === hold.key,
+    );
+
+    const delta =
+      row === undefined
+        ? (this.scrollFor(hold) ?? scroller.scrollTop) - scroller.scrollTop
+        : row.getBoundingClientRect().top - edge - hold.top;
+
+    if (Math.abs(delta) <= 0.5) return;
+
+    scroller.scrollTop += delta;
+    this.top = scroller.scrollTop;
+    this.hold = { ...hold, until: performance.now() + holdFor };
+  }
+
+  private releaseHold = () => {
+    this.hold = undefined;
+  };
+
+  private keep(
+    id: SessionId,
+    view: View,
+    top: number,
+    pinned: boolean,
+    place: Place | undefined,
+  ) {
     if (view.status === "loading" || view.status === "none") return;
 
     this.kept.delete(id);
-    this.kept.set(id, { view, top, pinned });
+    this.kept.set(id, {
+      view,
+      top,
+      pinned,
+      ...(place !== undefined && { place }),
+    });
 
     for (const [old] of this.kept) {
       if (this.kept.size <= keptSessions) break;
@@ -1592,6 +1694,7 @@ export class Chat extends LitElement {
   private jump() {
     const last = this.items.length - 1;
 
+    this.hold = undefined;
     this.pinned = true;
     this.away = false;
 
@@ -1741,15 +1844,28 @@ export class Chat extends LitElement {
     if (scroller === undefined) return;
 
     if (this.restore !== undefined && this.view.status !== "loading") {
-      this.pinned = this.restore.pinned;
-      scroller.scrollTop = this.restore.pinned
+      const { restore } = this;
+
+      this.pinned = restore.pinned;
+
+      const placed =
+        restore.place === undefined ? undefined : this.scrollFor(restore.place);
+
+      scroller.scrollTop = restore.pinned
         ? scroller.scrollHeight
-        : this.restore.top;
+        : (placed ?? restore.top);
       this.top = scroller.scrollTop;
       this.restore = undefined;
+
+      this.hold =
+        restore.pinned || restore.place === undefined
+          ? undefined
+          : { ...restore.place, until: performance.now() + holdFor };
     } else if (this.pinned) {
       scroller.scrollTop = scroller.scrollHeight;
       this.top = scroller.scrollTop;
+    } else {
+      this.holdPlace(scroller);
     }
 
     this.dataset["session"] = this.following ?? "";
@@ -2208,6 +2324,10 @@ export class Chat extends LitElement {
         data-scroller
         ${ref(this.scroller)}
         @scroll=${this.onScroll}
+        @wheel=${this.releaseHold}
+        @touchstart=${this.releaseHold}
+        @pointerdown=${this.releaseHold}
+        @keydown=${this.releaseHold}
       >
         ${
           this.items.length === 0 && status !== "loading"
@@ -2244,6 +2364,7 @@ export class Chat extends LitElement {
                 : html`<div
                     class="row"
                     data-index=${virtual.index}
+                    data-key=${item.key}
                     style="transform: translateY(${virtual.start}px)"
                     ${ref((element) => {
                       if (element instanceof HTMLElement)
