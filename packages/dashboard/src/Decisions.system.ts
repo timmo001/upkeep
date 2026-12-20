@@ -310,6 +310,16 @@ const ViewSchema = Schema.Struct({
   ),
   /** The page's toasters; the toast is the page's one, kept on the body. */
   toasters: Schema.Number,
+  /** What the last Review press from a card found: the sheet each step of Review, Back, Forward and Escape left in the address, and the history entries the Review added; null before one. */
+  reviewTrip: Schema.NullOr(
+    Schema.Struct({
+      added: Schema.Number,
+      opened: Schema.NullOr(Schema.String),
+      back: Schema.NullOr(Schema.String),
+      forward: Schema.NullOr(Schema.String),
+      escape: Schema.NullOr(Schema.String),
+    }),
+  ),
   /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
   needs: Schema.Struct({
     present: Schema.Boolean,
@@ -342,6 +352,7 @@ type DriveAct =
   | { readonly kind: "rail-row" }
   | { readonly kind: "key-j" }
   | { readonly kind: "key-escape"; readonly menu: boolean }
+  | { readonly kind: "review-trip" }
   | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
   | {
@@ -580,6 +591,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           return more != null && getComputedStyle(more).display !== "none";
         })(),
         escapePress: JSON.parse(document.body.dataset["escapePress"] ?? "null"),
+        reviewTrip: JSON.parse(document.body.dataset["reviewTrip"] ?? "null"),
         toasters: document.querySelectorAll("gw-toaster").length,
         needs: {
           present: needs != null,
@@ -666,6 +678,74 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               root?.activeElement?.matches("li.item[data-held]") === true,
           });
         });
+      case "review-trip":
+        return (async () => {
+          const read = () =>
+            page.evaluate(async () => {
+              await new Promise((done) => setTimeout(done, 100));
+
+              return {
+                sheet: new URL(location.href).searchParams.get("sheet"),
+                length: history.length,
+              };
+            });
+
+          const before = await read();
+
+          // A card's Review button, pressed with the Decisions sheet open
+          const pressed = await page.evaluate(() => {
+            delete document.body.dataset["reviewTrip"];
+
+            const app = document.querySelector("upkeep-app")?.shadowRoot;
+            const decisions = app?.querySelector("upkeep-decisions");
+
+            if (
+              new URL(location.href).searchParams.get("sheet") !==
+                "decisions" ||
+              decisions?.closest("gw-sheet")?.open !== true
+            )
+              return false;
+
+            const button = decisions.shadowRoot
+              ?.querySelector("li[data-held] upkeep-held-card")
+              ?.shadowRoot?.querySelector('[data-open="review"]');
+
+            if (!(button instanceof HTMLElement)) return false;
+
+            button.click();
+
+            return true;
+          });
+
+          if (!pressed) return;
+
+          const opened = await read();
+
+          await page.evaluate(() => history.back());
+
+          const back = await read();
+
+          await page.evaluate(() => history.forward());
+
+          const forward = await read();
+
+          await page.keyboard.press("Escape");
+
+          const escape = await read();
+
+          await page.evaluate(
+            (trip) => {
+              document.body.dataset["reviewTrip"] = JSON.stringify(trip);
+            },
+            {
+              added: opened.length - before.length,
+              opened: opened.sheet,
+              back: back.sheet,
+              forward: forward.sheet,
+              escape: escape.sheet,
+            },
+          );
+        })();
       case "key-escape":
         return page.evaluate((menu) => {
           const sheet = document
@@ -920,6 +1000,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.items.length > 0)
       out.push(step(drive<DriveAct, Act>({ kind: "key-j" })));
+
+    if (view.items.some((row) => row.review))
+      out.push(step(drive<DriveAct, Act>({ kind: "review-trip" })));
 
     out.push(
       step(drive<DriveAct, Act>({ kind: "key-escape", menu: true })),
@@ -1193,6 +1276,27 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     expect(view.moreShown, "the-filter-bar-has-no-empty-more").toEqual(false);
+
+    // The Review opened from a card takes a history entry of its own: Back shows the Decisions again, Forward the Review, and closing it goes back to the Decisions
+    if (view.reviewTrip !== null) {
+      expect(view.reviewTrip.opened, "the-review-opens-from-the-card").toEqual(
+        "review",
+      );
+      expect(
+        view.reviewTrip.added,
+        "the-review-takes-one-history-entry",
+      ).toEqual(1);
+      expect(view.reviewTrip.back, "back-returns-to-the-decisions").toEqual(
+        "decisions",
+      );
+      expect(view.reviewTrip.forward, "forward-reopens-the-review").toEqual(
+        "review",
+      );
+      expect(
+        view.reviewTrip.escape,
+        "closing-the-review-returns-to-the-decisions",
+      ).toEqual("decisions");
+    }
 
     // Until a real press, the sheet is as it opened with the page: the focus on its first card, not left on the close button
     if (snap.inputs === 0 && view.cards > 0)

@@ -20,7 +20,12 @@
  * puts it back, and its areas start again there.
  *
  * Every sheet over the page is a `gw-sheet`: scrim, chevron close, Escape,
- * focus kept inside, slide and fade.
+ * focus kept inside, slide and fade. A sheet opened from another sheet (the
+ * Review from Decisions) takes a history entry of its own, so Back, Forward
+ * and dismissing it (Escape, the scrim, the chevron) move between the two
+ * without a reload; one opened from the page, and leaving by any other route
+ * (a coordinator picked, an item answered), write over the entry, so no
+ * keypress adds one.
  */
 import { ContextProvider } from "@lit/context";
 import { CoordinatorId, type SessionId } from "@upkeep/api/ids";
@@ -123,6 +128,17 @@ const storedWidths = () => ({
   left: storedWidth("left"),
   right: storedWidth("right"),
 });
+
+/** What a sheet opened from another sheet leaves on its history entry: the sheet under it, which Back returns to. */
+const decodeUnder = Schema.decodeUnknownOption(
+  Schema.Struct({ upkeepSheetFrom: Schema.String }),
+);
+
+const sheetIn = (url: URL) => {
+  const asked = url.searchParams.get("sheet");
+
+  return isSheet(asked) ? asked : undefined;
+};
 
 interface Fit {
   readonly width: number;
@@ -341,9 +357,8 @@ export class App extends LitElement {
     super();
 
     const url = new URL(location.href);
-    const asked = url.searchParams.get("sheet");
 
-    this.sheetId = isSheet(asked) ? asked : undefined;
+    this.sheetId = sheetIn(url);
     this.shownId = this.sheetId;
     this.drawer = undefined;
     this.drawers = this.drawersNow();
@@ -413,6 +428,7 @@ export class App extends LitElement {
       this.columns[side].addEventListener("change", this.onColumns);
 
     document.addEventListener("keydown", this.onKey);
+    window.addEventListener("popstate", this.onPop);
 
     // Put back on the page after being taken off it
     if (this.body.value !== undefined) this.size.observe(this.body.value);
@@ -447,6 +463,7 @@ export class App extends LitElement {
       this.columns[side].removeEventListener("change", this.onColumns);
 
     document.removeEventListener("keydown", this.onKey);
+    window.removeEventListener("popstate", this.onPop);
     this.size.disconnect();
     clearTimeout(this.leaving);
     clearTimeout(this.settling);
@@ -466,11 +483,11 @@ export class App extends LitElement {
     this.target = target;
 
     if (isSheet(target.area)) {
-      this.setSheet(target.area);
+      this.setSheet(target.area, "from-sheet");
       void found.load();
     } else if (found.place === "activity") {
       // Runs and checks, GitHub and the Log are tabs of the Activity sheet
-      this.setSheet("activity");
+      this.setSheet("activity", "from-sheet");
       void sheet("activity")?.load();
     } else {
       this.setSheet(undefined);
@@ -507,7 +524,22 @@ export class App extends LitElement {
 
     this.target = undefined;
 
-    this.setSheet(undefined);
+    this.leaveSheet();
+    this.provideOpen();
+  };
+
+  /** Back and Forward: the address says which sheet is open, and the history entry already is. */
+  private readonly onPop = () => {
+    const id = sheetIn(new URL(location.href));
+
+    if (id !== this.sheetId) {
+      this.target = undefined;
+      this.showSheet(id);
+
+      if (id !== undefined) void sheet(id)?.load();
+    }
+
+    // What a sheet reads from the address (the Review's item) is read again
     this.provideOpen();
   };
 
@@ -520,13 +552,54 @@ export class App extends LitElement {
     };
   }
 
-  private setSheet(id: SheetId | undefined) {
+  /** The sheet this one was opened from, when its history entry was pushed over that sheet's. */
+  private under() {
+    if (this.sheetId === undefined) return undefined;
+
+    const found = decodeUnder(history.state);
+
+    return Option.isSome(found) && isSheet(found.value.upkeepSheetFrom)
+      ? found.value.upkeepSheetFrom
+      : undefined;
+  }
+
+  /** Escape, the scrim or the chevron closes the sheet: one opened from another returns to it through history, any other leaves history as it is. */
+  private leaveSheet() {
+    const under = this.under();
+
+    if (under === undefined) {
+      this.setSheet(undefined);
+
+      return;
+    }
+
+    // The popstate that follows shows the sheet under
+    history.back();
+  }
+
+  /**
+   * Puts the sheet in the address. A sheet opened from another sheet gets a
+   * history entry of its own, so Back returns to the one under it; opening
+   * from the page or closing writes over the entry, so a keypress never adds one.
+   */
+  private setSheet(id: SheetId | undefined, how?: "from-sheet") {
     const url = new URL(location.href);
 
     if (id === undefined) url.searchParams.delete("sheet");
     else url.searchParams.set("sheet", id);
 
-    history.replaceState(null, "", url);
+    if (
+      how === "from-sheet" &&
+      this.sheetId !== undefined &&
+      id !== this.sheetId
+    )
+      history.pushState({ upkeepSheetFrom: this.sheetId }, "", url);
+    else history.replaceState(id === undefined ? null : history.state, "", url);
+
+    this.showSheet(id);
+  }
+
+  private showSheet(id: SheetId | undefined) {
     this.sheetId = id;
     clearTimeout(this.leaving);
 
@@ -618,7 +691,7 @@ export class App extends LitElement {
     const url = new URL(location.href);
 
     url.searchParams.set("coordinator", coordinator);
-    history.replaceState(null, "", url);
+    history.replaceState(history.state, "", url);
     this.coordinator = coordinator;
     this.session = undefined;
     this.leaveLeftDrawer();

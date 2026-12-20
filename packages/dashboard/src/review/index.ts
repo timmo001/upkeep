@@ -401,7 +401,7 @@ export class Review extends Sheet implements AnswerHost {
 
     if (url.searchParams.get("sheet") !== "review") {
       url.searchParams.delete("held");
-      history.replaceState(null, "", url);
+      history.replaceState(history.state, "", url);
     }
   }
 
@@ -1004,7 +1004,7 @@ export class Review extends Sheet implements AnswerHost {
 
       if (url.searchParams.get("held") !== item.id) {
         url.searchParams.set("held", item.id);
-        history.replaceState(null, "", url);
+        history.replaceState(history.state, "", url);
       }
     }
 
