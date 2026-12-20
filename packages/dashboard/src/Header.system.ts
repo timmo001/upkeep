@@ -173,6 +173,12 @@ const ViewSchema = Schema.Struct({
     split: Schema.NullOr(Schema.String),
   }),
   wikiText: Schema.NullOr(Schema.String),
+  /** How many headings of its own the wiki sheet draws above the page: none when the page opens with its own H1. */
+  wikiHeadings: Schema.Number,
+  /** The window, so a column's drawer is checked against the width that decides it. */
+  viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  /** The chip on the menu's Decisions row. */
+  decisionsChip: Schema.NullOr(Schema.String),
   /** The element that carries the jump button's held count: its own Groundwork button beside the jump button. */
   badge: Schema.NullOr(Schema.String),
   /** The same count where else it shows, when that's drawn: the phone bar's Needs-you button and the Needs-you heading. */
@@ -321,6 +327,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           })(),
         },
         wikiText: text(wiki),
+        wikiHeadings: wiki?.querySelectorAll("article > h2").length ?? 0,
+        viewport: { width: innerWidth, height: innerHeight },
+        decisionsChip: Array.isArray(options)
+          ? (options.find(
+              (option: { value?: unknown }) =>
+                option.value === "sheet:decisions",
+            )?.chip ?? null)
+          : null,
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         counts: {
           phone: (() => {
@@ -619,7 +633,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.wikiText?.includes("Zebra notes"),
         "the-wiki-sheet-shows-the-page",
       ).toEqual(true);
+      expect(
+        view.wikiHeadings,
+        "a-page-that-opens-with-its-own-h1-gets-no-second-title",
+      ).toEqual(0);
     }
+
+    // Docking both columns at their least would leave the chat under its room below 55rem, so the right is a drawer there, and a phone's left is too
+    expect(
+      view.drawers.includes("right"),
+      "the-right-column-is-a-drawer-where-both-docked-would-squeeze-the-chat",
+    ).toEqual(view.viewport.width < 880 || view.viewport.height < 500);
+
+    expect(
+      view.drawers.includes("left"),
+      "the-left-column-is-a-drawer-on-a-phone",
+    ).toEqual(view.viewport.width < 600 || view.viewport.height < 500);
 
     if (view.hit === "work")
       expect(view.sheet, "a-work-option-opens-the-work-sheet").toEqual("work");
@@ -719,6 +748,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.badge,
         "the-jump-buttons-count-is-a-groundwork-badge",
       ).toEqual("gw-button");
+
+    if (loaded && snap.heldCount !== null)
+      expect(
+        view.decisionsChip,
+        "the-menus-decisions-row-shows-the-same-count",
+      ).toEqual(snap.heldCount === 0 ? null : String(snap.heldCount));
 
     // The count is its own press target: it opens Decisions, never the menu
     if (view.counts.phone !== null && snap.heldCount !== null)

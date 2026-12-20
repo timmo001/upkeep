@@ -3,8 +3,8 @@
  * buttons just above the composer for the places that are sheets at this
  * width: Needs you (with how many, and danger when a permission is asking),
  * Agents, with how many are running. Activity is reached from the Needs-you column's Activity card, so
- * it has no button here. Where a column is docked beside the chat there is
- * nothing to open, so the bar is not drawn there.
+ * it has no button here. Where the coordinators' column is docked beside the
+ * chat, the header's buttons reach the columns and the bar is not drawn.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -57,7 +57,7 @@ export class PhoneBar extends LitElement {
   override render() {
     const open = this.open.value;
 
-    if (open === undefined || open.drawers.length === 0) return nothing;
+    if (open === undefined || !open.drawers.includes("left")) return nothing;
 
     const items = this.held.value?.items ?? [];
     const asking = items.filter((item) => item.kind === "permission").length;

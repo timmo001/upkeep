@@ -8,12 +8,14 @@
  * On a desktop the left and right columns are docked beside the chat. Each
  * collapses and expands from its header button or `[` and `]`, slides with
  * Groundwork's motion, and is resized by its `gw-resize-handle`, with its
- * width and whether it's open kept on this device. Where Groundwork's sheet
- * rule says a column has no room (the left on a phone, the right a little
- * before that, where `gw-side-layout` would turn its own column into one) it
- * becomes a `gw-sheet` from its own edge instead: the coordinators from the
- * start, the panel from the end. Crossing a width puts a column's areas in or
- * out of its sheet, so they start again there; the chat never moves.
+ * width and whether it's open kept on this device. Where a column has no
+ * room it becomes a `gw-sheet` from its own edge instead: the coordinators
+ * from the start where Groundwork's sheet rule says so (a phone), and the
+ * panel from the end a little before that, below the width where both docked
+ * at their least would leave the chat under its room (55rem), its header
+ * button staying at the far right and opening it. Crossing a width puts a
+ * column's areas in or out of its sheet, so they start again there; the chat
+ * never moves.
  *
  * Every sheet over the page is a `gw-sheet`: scrim, chevron close, Escape,
  * focus kept inside, slide and fade.
@@ -92,6 +94,9 @@ const limits = {
 } as const;
 
 const chatMinRem = 27;
+
+/** The width below which docking both columns at their least would leave the chat under its room: the right becomes a drawer there. */
+const dockedRem = chatMinRem + limits.left.min + limits.right.min;
 
 const storage = getStorage();
 
@@ -306,7 +311,7 @@ export class App extends LitElement {
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
-    right: window.matchMedia(sheetQuery()),
+    right: window.matchMedia(`${sheetQuery()}, (width < ${dockedRem}rem)`),
   };
 
   private readonly size = new ResizeObserver((entries) => {

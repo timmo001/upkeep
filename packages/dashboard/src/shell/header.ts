@@ -4,9 +4,10 @@
  * docked coordinators' column, then the brand, then the command menu's jump
  * button, which is the way to every sheet (`<upkeep-search>`), the theme
  * picker (which a phone leaves to the command menu), Sign out, which asks
- * first, and last the button that collapses the docked Needs-you column. Each
+ * first, and last the button that collapses the docked Needs-you column, or
+ * opens it where it's a drawer. Each
  * column button sits above its column and stays put as the column opens and
- * closes; as drawers the columns' buttons are on the phone bar.
+ * closes; on a phone the columns' buttons are on the phone bar.
  *
  * The held count and `data-remote` come from the page's one held feed
  * (`heldContext`, `shell/held.ts`): `data-remote` says whether the server
@@ -159,18 +160,20 @@ export class Header extends LitElement {
   };
 
   /**
-   * A docked column's button, which collapses and expands it: the left one is
-   * the first thing in the bar, above its column, and the right one the last,
-   * above its own, so neither moves when its column opens or closes. A column
-   * that is a drawer has its button on the phone bar above the composer
-   * instead.
+   * A column's button, which collapses and expands a docked one and opens or
+   * closes one that is a drawer: the left one is the first thing in the bar,
+   * above its column, and the right one the last, above its own, so neither
+   * moves when its column opens or closes. On a phone, where the left is a
+   * drawer too, both buttons are on the phone bar above the composer instead.
    */
   private drawerButton(side: "left" | "right", label: string) {
     const open = this.openConsumer.value;
 
-    if (open === undefined || open.drawers.includes(side)) return nothing;
+    if (open === undefined || open.drawers.includes("left")) return nothing;
 
-    const showing = !open.collapsed.includes(side);
+    const showing = open.drawers.includes(side)
+      ? open.sheet === undefined && open.drawer === side
+      : !open.collapsed.includes(side);
 
     const key = columnKeys[side];
 
