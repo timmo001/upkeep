@@ -1,24 +1,43 @@
 /**
- * The Automations sheet, `<upkeep-automations>`: every automation from
- * `automations.list`, grouped by coordinator, each with its triggers in words
- * (a cron line through `cronstrue`), `when`, coalescing, live state, last and
- * next run, and its source when it was imported (imports land switched off,
- * in plain sight). The switch calls `automations.setEnabled`. A run by hand
- * calls `runs.queue`, which goes through the gate like every other path, so
- * an off automation is refused by hand too and the sheet shows the gate's own
- * answer (`Refused: off`, `parked`, `own push`, or a deferral) rather than a
- * guess of its own; one whose steps need a repository, or a pull request,
- * branch or range (Bugbot), asks for them first. Try it calls
- * `automations.tryIt` and, when the run ends, reads its end row from the Log:
- * every output held, the step that decided and whether an agent started.
- * The definition view loads the wiki file, parses it in the page with the
- * shared `parseDefinition` and shows its issues inline; the server confirms
- * with `automations.validate`, and `automations.save` writes it back through
- * the wiki and returns the reloaded automation, which replaces its row, so a
- * saved edit shows without a reload. Whatever is refused keeps the edited
- * text in the editor. Open runs and parks come from `runs.list` and
- * `runs.parks`; finished runs are Log rows, so history opens the Log at the
- * automation.
+ * The Automations sheet, `<upkeep-automations>`, as wide as the window and
+ * still over it: a list on the left and the one picked on the right, and on a
+ * narrow screen the list alone, with the one picked as a page of its own.
+ *
+ * The list holds every automation from `automations.list` in a row (its
+ * switch, title, trigger in a few words, last run as an age with its outcome,
+ * and next run), grouped by coordinator under headings that stay in view and
+ * fold. A coordinator's `machine-<machine>-<stage>` automations are one grid
+ * instead: a row for each stage, a column for each machine. Above it are a
+ * search, the coordinator, state chips (On, Off, Imported, Failing, Parked)
+ * and trigger kinds, each with how many it would show, kept on this device;
+ * the repositories parked as a whole show with the Parked chip. A row's last
+ * outcome comes from the run ends the Log holds, and from every run that ends
+ * while the sheet is open (`runs.changes`). The arrow keys move through the
+ * rows and grid cells, Enter picks one.
+ *
+ * The picked automation's side has its switch, a run by hand and Try it, its
+ * triggers in words, `when`, coalescing, live state, source (imports land
+ * switched off, in plain sight), open runs and its definition. The switch
+ * calls `automations.setEnabled`. A run by hand calls `runs.queue`, which goes
+ * through the gate like every other path, so an off automation is refused by
+ * hand too and the sheet shows the gate's own answer (`Refused: off`,
+ * `parked`, `own push`, or a deferral) rather than a guess of its own; one
+ * whose steps need a repository, or a pull request, branch or range
+ * (Bugbot), asks for them first. Try it calls `automations.tryIt` and, when
+ * the run ends, reads its end row from the Log: every output held, the step
+ * that decided and whether an agent started. The definition view loads the
+ * wiki file, parses it in the page with the shared `parseDefinition` and
+ * shows its issues inline; the server confirms with `automations.validate`,
+ * and `automations.save` writes it back through the wiki and returns the
+ * reloaded automation, which replaces its row, so a saved edit shows without
+ * a reload. Whatever is refused keeps the edited text in the editor. Open
+ * runs and parks come from `runs.list` and `runs.parks`; finished runs are
+ * Log rows, so history opens the Log at the automation.
+ *
+ * The one picked is in the address (`automation`), as the Reports sheet's is.
+ * On a narrow screen picking one adds a history entry, so Back, the chevron
+ * and Escape return to the list with the focus on its row; on a wide one it
+ * writes over the entry, so the arrow keys never add one.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
@@ -26,13 +45,8 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { parseDefinition } from "@upkeep/api/automations/definition";
 import type { Automation, Issue } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
-import {
-  type AutomationId,
-  RepoSlug,
-  type RunId,
-  WikiPath,
-} from "@upkeep/api/ids";
-import type { Entry, Read } from "@upkeep/api/log/Schema";
+import { AutomationId, RepoSlug, type RunId, WikiPath } from "@upkeep/api/ids";
+import type { Entry, Page, Read } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
 import {
   Fired,
@@ -45,15 +59,18 @@ import {
 import * as Runs from "@upkeep/api/runs/Service";
 import { bindable } from "@upkeep/api/steps";
 import * as Wiki from "@upkeep/api/wiki/Service";
+import { getStorage, sheetQuery } from "@timmo001/groundwork-ui";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
-import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
-import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import { splitNarrowQuery } from "../shell/split.ts";
 import {
   DateTime,
   Deferred,
@@ -65,9 +82,11 @@ import {
   Schema,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
+import { measureLayout } from "@timmo001/groundwork-ui";
+import { phCaretDown, phCaretLeft, phCaretRight } from "../icons.ts";
 import {
   Clock,
   follow,
@@ -80,7 +99,32 @@ import {
 import { checkedOf, sheetStyles, valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
-import { coalesceWords, triggerWords, whenWords } from "./schedule.ts";
+import {
+  countsOf,
+  filtered,
+  groupsOf,
+  type Filters,
+  type Item,
+  itemOf,
+  kinds,
+  type Kind,
+  type Key,
+  lastOf,
+  type Last,
+  moved,
+  noFilters,
+  type Outcome,
+  outcomeOf,
+  states,
+  type State,
+  stopsOf,
+} from "./list.ts";
+import {
+  coalesceWords,
+  shortTriggerWords,
+  triggerWords,
+  whenWords,
+} from "./schedule.ts";
 import { targetBindings } from "./target.ts";
 import {
   decidingStep,
@@ -128,6 +172,108 @@ interface Editor {
 }
 
 const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
+const decodeAutomation = Schema.decodeUnknownOption(AutomationId);
+
+const storage = getStorage();
+
+const filtersKey = "upkeep.automations.filters";
+const foldedKey = "upkeep.automations.folded";
+const widthKey = "upkeep.automations.list.width";
+
+/** What stays of the filters on this device: not the search, which starts empty. */
+const Stored = Schema.Struct({
+  owner: Schema.optionalKey(Schema.String),
+  states: Schema.optionalKey(Schema.Array(Schema.Literals(states))),
+  kinds: Schema.optionalKey(Schema.Array(Schema.Literals(kinds))),
+});
+
+const storedFilters = (): Filters => {
+  const found = Schema.decodeUnknownOption(Stored)(storage.get(filtersKey));
+
+  return Option.isNone(found)
+    ? noFilters
+    : {
+        ...noFilters,
+        owner: found.value.owner,
+        states: found.value.states ?? [],
+        kinds: found.value.kinds ?? [],
+      };
+};
+
+const storedFolded = () =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Schema.Array(Schema.String))(
+      storage.get(foldedKey),
+    ),
+    () => [],
+  );
+
+/** What a detail page leaves on its history entry, so Back returns to the list. */
+const fromList = "upkeepAutomationFromList";
+
+const pushedByList = () =>
+  Option.isSome(
+    Schema.decodeUnknownOption(
+      Schema.Struct({ [fromList]: Schema.Literal(true) }),
+    )(history.state),
+  );
+
+const outcomeLabel: Record<Outcome, string> = {
+  ok: "ok",
+  failed: "failed",
+  held: "held",
+  cancelled: "stopped",
+};
+
+const outcomeTone = {
+  ok: "success",
+  failed: "danger",
+  held: "warning",
+  cancelled: "neutral",
+} as const satisfies Record<Outcome, string>;
+
+const stateLabel: Record<State, string> = {
+  on: "On",
+  off: "Off",
+  imported: "Imported",
+  failing: "Failing",
+  parked: "Parked",
+};
+
+const kindLabel: Record<Kind, string> = {
+  schedule: "Schedule",
+  event: "Event",
+  hand: "By hand",
+};
+
+const arrowKeys: ReadonlyArray<string> = [
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Home",
+  "End",
+];
+
+const isKey = (key: string): key is Key => arrowKeys.includes(key);
+
+const capital = (text: string) =>
+  text === "" ? text : text.charAt(0).toUpperCase() + text.slice(1);
+
+/** "stage-name" as "Stage name". */
+const stageWords = (stage: string) => capital(stage.replaceAll("-", " "));
+
+const ago = (at: number, now: number) => {
+  const found = since(at, now);
+
+  return found === "now" ? "just now" : `${found} ago`;
+};
+
+const coming = (at: number, now: number) => {
+  const found = since(now, at);
+
+  return found === "now" ? "soon" : `in ${found}`;
+};
 
 /** The fields the steps bind from a firing, which a by-hand run has to be given. */
 const bound = (automation: Automation): ReadonlyArray<string> =>
@@ -136,27 +282,6 @@ const bound = (automation: Automation): ReadonlyArray<string> =>
       automation.definition.steps.some((step) => step._tag === tag),
     )
     .flatMap(([, fields]) => fields);
-
-const byOwner = (automations: ReadonlyArray<Automation>) => {
-  const groups = new Map<string, Array<Automation>>();
-
-  for (const automation of automations) {
-    const owner = automation.definition.coordinator;
-    const group = groups.get(owner);
-
-    if (group === undefined) groups.set(owner, [automation]);
-    else group.push(automation);
-  }
-
-  return [...groups.entries()]
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([owner, group]) => ({
-      owner,
-      automations: group.toSorted((a, b) =>
-        a.definition.title.localeCompare(b.definition.title),
-      ),
-    }));
-};
 
 const upserted = <T>(
   items: ReadonlyArray<T>,
@@ -175,7 +300,12 @@ export class AutomationsSheet extends LitElement {
     parks: { state: true },
     names: { state: true },
     load: { state: true },
-    expanded: { state: true },
+    last: { state: true },
+    filters: { state: true },
+    folded: { state: true },
+    selected: { state: true },
+    cursor: { state: true },
+    narrow: { state: true },
     rows: { state: true },
     forms: { state: true },
     editor: { state: true },
@@ -185,7 +315,338 @@ export class AutomationsSheet extends LitElement {
     sheetStyles,
     css`
       :host {
-        overflow: visible;
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: var(--gw-space-3);
+        min-height: 0;
+        padding: 0;
+      }
+
+      /* A bottom sheet has no height of its own to fill: the lists scroll in what it allows */
+      :host([data-bottom]) {
+        flex: none;
+        block-size: calc(var(--gw-sheet-height, 85vh) - 6rem);
+      }
+
+      upkeep-split {
+        flex: 1;
+      }
+
+      .list {
+        container-type: inline-size;
+        display: flex;
+        flex-direction: column;
+        block-size: 100%;
+        min-height: 0;
+      }
+
+      .bar {
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .bar .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+      }
+
+      .bar gw-input {
+        flex: 1 1 10rem;
+        min-width: 0;
+      }
+
+      .bar .rule {
+        align-self: stretch;
+        inline-size: var(--gw-border-width);
+        margin-inline: var(--gw-space-1);
+        background: var(--gw-color-border-quiet);
+      }
+
+      @container (max-width: 26rem) {
+        .bar .chips {
+          flex-wrap: nowrap;
+          overflow-x: auto;
+          scrollbar-width: none;
+        }
+
+        .bar .chips > * {
+          flex: none;
+        }
+      }
+
+      .groups {
+        flex: 1;
+        min-height: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+      }
+
+      .group > .heading {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 1;
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        box-sizing: border-box;
+        width: 100%;
+        min-height: var(--gw-target-min, 2.25rem);
+        padding: var(--gw-space-1) var(--gw-space-2);
+        font: inherit;
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-secondary);
+        text-align: start;
+        cursor: pointer;
+        background: var(--gw-color-surface-overlay);
+        border: 0;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+        --gw-icon-size: 1.25em;
+      }
+
+      .group > .heading:hover {
+        color: var(--gw-color-text-primary);
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .group > .heading:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      .heading svg {
+        flex: none;
+        width: 1em;
+        height: 1em;
+        fill: var(--gw-color-accent);
+      }
+
+      .group ul,
+      .group ol {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .item {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+          "switch title last"
+          "switch trigger next";
+        column-gap: var(--gw-space-3);
+        align-items: center;
+        padding: var(--gw-space-1) var(--gw-space-3) var(--gw-space-1)
+          var(--gw-space-2);
+        cursor: pointer;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      @container (width >= 34rem) {
+        .item {
+          grid-template-columns:
+            auto minmax(8rem, 1.1fr) minmax(0, 1fr) minmax(7rem, 9rem)
+            minmax(5rem, 6.5rem);
+          grid-template-areas: "switch title trigger last next";
+        }
+      }
+
+      .item:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .item[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .item:has(.open:focus-visible),
+      .cell:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      .item .switch {
+        grid-area: switch;
+      }
+
+      .open {
+        display: flex;
+        grid-area: title;
+        gap: var(--gw-space-2);
+        align-items: center;
+        min-width: 0;
+        min-height: var(--gw-target-min, 2.25rem);
+        padding: 0;
+        font: inherit;
+        color: var(--gw-color-text-strong);
+        text-align: start;
+        cursor: pointer;
+        background: none;
+        border: 0;
+      }
+
+      .open:focus-visible {
+        outline: none;
+      }
+
+      .title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .trigger,
+      .last,
+      .next {
+        min-width: 0;
+        overflow: hidden;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .trigger {
+        grid-area: trigger;
+      }
+
+      .last {
+        display: flex;
+        grid-area: last;
+        gap: var(--gw-space-2);
+        align-items: center;
+        justify-content: end;
+      }
+
+      .next {
+        grid-area: next;
+        text-align: end;
+      }
+
+      @container (width >= 34rem) {
+        .last {
+          justify-content: start;
+        }
+
+        .next {
+          text-align: start;
+        }
+      }
+
+      .parks .item {
+        cursor: default;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: minmax(5.5rem, 1fr) repeat(
+            var(--machines),
+            minmax(3.5rem, 1fr)
+          );
+        padding-inline: var(--gw-space-2);
+      }
+
+      .grid > * {
+        display: flex;
+        gap: var(--gw-space-1);
+        align-items: center;
+        justify-content: center;
+        min-width: 0;
+        padding: var(--gw-space-1);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .grid > .stage {
+        justify-content: start;
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-text-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .grid > .machine {
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .cell {
+        flex-wrap: wrap;
+        min-height: var(--gw-target-min, 2.25rem);
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        background: none;
+        border: 0;
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .grid > .cell:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .grid > .cell[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .grid > .none {
+        color: var(--gw-color-text-disabled);
+      }
+
+      .back {
+        flex: none;
+      }
+
+      .page-title {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding-block: var(--gw-space-2);
+      }
+
+      .page-title h2 {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        font-size: var(--gw-font-size-l);
+        color: var(--gw-color-text-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+      }
+
+      .sections {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+        gap: var(--gw-space-4);
+        align-items: start;
+        padding-block-start: var(--gw-space-3);
+      }
+
+      .sections > section {
+        display: grid;
+        gap: var(--gw-space-2);
+        min-width: 0;
+      }
+
+      .sections > .wide {
+        grid-column: 1 / -1;
       }
 
       .editor {
@@ -202,13 +663,15 @@ export class AutomationsSheet extends LitElement {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
-        padding-block-start: var(--gw-space-3);
       }
 
-      ul.stack > li,
       .details ul {
         display: grid;
         gap: var(--gw-space-1);
+      }
+
+      .empty {
+        padding: var(--gw-space-8) var(--gw-space-4);
       }
     `,
   ];
@@ -218,7 +681,15 @@ export class AutomationsSheet extends LitElement {
   declare private parks: ReadonlyArray<Park>;
   declare private names: Readonly<Record<string, string>>;
   declare private load: Load;
-  declare private expanded: AutomationId | undefined;
+  /** What each automation's latest run came to, from the Log and from runs that end while it's open. */
+  declare private last: Readonly<Record<string, Last>>;
+  declare private filters: Filters;
+  declare private folded: ReadonlyArray<string>;
+  /** The automation whose side is shown, which is the address's `automation`. */
+  declare private selected: AutomationId | undefined;
+  /** The row or cell the keys last reached, which a Tab into the list lands on. */
+  declare private cursor: string | undefined;
+  declare private narrow: boolean;
   declare private rows: Readonly<Record<string, RowState>>;
   declare private forms: Readonly<Record<string, Form>>;
   declare private editor: Editor | undefined;
@@ -229,6 +700,17 @@ export class AutomationsSheet extends LitElement {
   private readonly fibers = new Set<Fiber.Fiber<void>>();
   private readonly trials = new Map<string, Fiber.Fiber<void>>();
   private seenTarget: unknown;
+
+  /** What a change to the list slides from, taken before it's drawn. */
+  private slide: (() => void) | undefined;
+
+  /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
+  private returnTo: string | undefined;
+  private listScroll = 0;
+  private focusBack = false;
+
+  private readonly screen = window.matchMedia(splitNarrowQuery);
+  private readonly bottom = window.matchMedia(sheetQuery());
 
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
@@ -242,7 +724,35 @@ export class AutomationsSheet extends LitElement {
     callback: () => this.reopen(),
   });
 
-  private readonly grouped = memoised(byOwner);
+  /** The list as the filters leave it: rows, groups, the keys' stops and the chips' counts, only when something they read changes. */
+  private readonly view = memoised(
+    (
+      automations: ReadonlyArray<Automation>,
+      last: Readonly<Record<string, Last>>,
+      parks: ReadonlyArray<Park>,
+      filters: Filters,
+      names: Readonly<Record<string, string>>,
+      folded: ReadonlyArray<string>,
+    ) => {
+      const items = automations.map((automation) =>
+        itemOf(automation, last[automation.definition.id], parks),
+      );
+
+      const labelOf = (owner: string) =>
+        owner === "by-repo" ? "By repository" : (names[owner] ?? owner);
+
+      const groups = groupsOf(filtered(items, filters), items, labelOf);
+
+      return {
+        items,
+        groups,
+        labelOf,
+        stops: stopsOf(groups, folded),
+        counts: countsOf(items, filters),
+        shown: groups.reduce((sum, group) => sum + group.count, 0),
+      };
+    },
+  );
 
   /** The definition's issues as the page parses it, again only when the text or path changes. */
   private readonly issuesOf = memoised(
@@ -261,14 +771,36 @@ export class AutomationsSheet extends LitElement {
     this.parks = [];
     this.names = {};
     this.load = "loading";
-    this.expanded = undefined;
+    this.last = {};
+    this.filters = storedFilters();
+    this.folded = storedFolded();
+    this.selected = this.addressed();
+    this.cursor = undefined;
+    this.narrow = this.screen.matches;
     this.rows = {};
     this.forms = {};
     this.editor = undefined;
+    this.addEventListener("keydown", this.onKey);
+  }
+
+  /** The automation the address names. */
+  private addressed() {
+    return Option.getOrUndefined(
+      decodeAutomation(new URL(location.href).searchParams.get("automation")),
+    );
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.screen.addEventListener("change", this.onScreen);
+    this.bottom.addEventListener("change", this.onScreen);
+    this.onScreen();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.screen.removeEventListener("change", this.onScreen);
+    this.bottom.removeEventListener("change", this.onScreen);
     stop(this.following);
     this.following = undefined;
     this.followed = undefined;
@@ -278,7 +810,20 @@ export class AutomationsSheet extends LitElement {
 
     this.fibers.clear();
     this.trials.clear();
+
+    // The address names the automation only while its sheet is open
+    const url = new URL(location.href);
+
+    if (url.searchParams.get("sheet") !== "automations") {
+      url.searchParams.delete("automation");
+      history.replaceState(history.state, "", url);
+    }
   }
+
+  private readonly onScreen = () => {
+    this.narrow = this.screen.matches;
+    this.toggleAttribute("data-bottom", this.bottom.matches);
+  };
 
   private fork(effect: Effect.Effect<void, never, Services>) {
     const remote = this.remote.value;
@@ -300,16 +845,18 @@ export class AutomationsSheet extends LitElement {
     if (target !== this.seenTarget) {
       this.seenTarget = target;
 
-      if (
-        target?.area === "automations" &&
-        target.params.automation !== undefined
-      ) {
-        this.expanded = target.params.automation;
+      const wanted =
+        target?.area === "automations"
+          ? decodeAutomation(target.params.automation)
+          : Option.none();
 
-        if (remote !== undefined && this.followed === remote)
-          this.loadRuns(target.params.automation);
-      }
+      if (Option.isSome(wanted)) this.pick(wanted.value);
     }
+
+    // Back and Forward: the address says which is open, and the history entry already is
+    const asked = this.addressed();
+
+    if (asked !== this.selected) this.show(asked);
 
     if (remote === undefined) {
       stop(this.following);
@@ -333,6 +880,7 @@ export class AutomationsSheet extends LitElement {
       automations: ReadonlyArray<Automation>,
       parks: ReadonlyArray<Park>,
       coordinators: ReadonlyArray<Coordinator>,
+      page: Page,
     ) => {
       if (!current()) return;
 
@@ -341,6 +889,7 @@ export class AutomationsSheet extends LitElement {
       this.names = Object.fromEntries(
         coordinators.map((found) => [found.id, found.name]),
       );
+      this.last = { ...lastOf(page.entries), ...this.last };
       this.load = "ready";
     };
 
@@ -352,7 +901,7 @@ export class AutomationsSheet extends LitElement {
       if (current()) this.runsOf = { ...this.runsOf, [id]: open };
     };
 
-    const expanded = () => this.expanded;
+    const selected = () => this.selected;
 
     // The definitions and parks are read when the sheet opens and again after
     // a dropped link, which also reads the runs of the automation that is
@@ -366,15 +915,19 @@ export class AutomationsSheet extends LitElement {
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      const [automations, parks, coordinators] = yield* Effect.all([
+      const [automations, parks, coordinators, page] = yield* Effect.all([
         Effect.flatMap(Automations.Service, (service) => service.list({})),
         runs.parks(),
         Effect.flatMap(Coordinators.Service, (service) => service.list()),
+        // The run ends are what the last outcomes come from; a Log that doesn't answer leaves them out
+        Effect.flatMap(Log.Service, (log) =>
+          log.read({ kinds: ["run"], limit: 400 }),
+        ).pipe(Effect.catchCause(() => Effect.succeed<Page>({ entries: [] }))),
       ]);
 
-      loaded(automations, parks, coordinators);
+      loaded(automations, parks, coordinators, page);
 
-      const open = expanded();
+      const open = selected();
 
       if (open !== undefined)
         listed(open, yield* runs.list({ automation: open }));
@@ -387,7 +940,7 @@ export class AutomationsSheet extends LitElement {
     });
   }
 
-  /** An open run changed or ended, for the automations whose runs are listed. */
+  /** An open run changed or ended, for the automations whose runs are listed, and what an end came to. */
   private runChanged(change: RunChange) {
     RunChange.match(change, {
       Changed: (found) => {
@@ -402,6 +955,14 @@ export class AutomationsSheet extends LitElement {
       },
       Ended: (found) => {
         const own = this.runsOf[found.automation];
+
+        this.last = {
+          ...this.last,
+          [found.automation]: {
+            outcome: outcomeOf(found.result),
+            at: Date.now(),
+          },
+        };
 
         if (own?.some((each) => each.id === found.run))
           this.runsOf = {
@@ -424,13 +985,78 @@ export class AutomationsSheet extends LitElement {
     );
   }
 
-  private toggle(id: AutomationId) {
-    this.expanded = this.expanded === id ? undefined : id;
+  /** The element in the sheet that matches, for the keys and focus to reach it. */
+  private found(selector: string) {
+    const found = this.renderRoot.querySelector(selector);
 
-    if (this.expanded !== undefined) this.loadRuns(id);
+    return found instanceof HTMLElement ? found : undefined;
   }
 
-  /** The automation's open runs, read when its details open. */
+  /** What picking or leaving an automation shows: on a narrow screen the list and its detail swap as pages. */
+  private show(id: AutomationId | undefined) {
+    if (this.narrow) {
+      if (id === undefined) {
+        this.returnTo = this.selected;
+      } else {
+        this.listScroll = this.found(".groups")?.scrollTop ?? this.listScroll;
+      }
+
+      this.focusBack = id !== undefined;
+    }
+
+    this.selected = id;
+
+    if (id !== undefined) this.loadRuns(id);
+  }
+
+  /** A row or cell is picked: its detail shows, with an entry of its own to go back through on a narrow screen. */
+  private pick(id: AutomationId) {
+    if (id === this.selected) return;
+
+    const url = new URL(location.href);
+
+    url.searchParams.set("automation", id);
+
+    if (this.narrow && this.selected === undefined)
+      history.pushState({ [fromList]: true }, "", url);
+    else history.replaceState(history.state, "", url);
+
+    this.show(id);
+  }
+
+  /** Back to the list: a step back through history when the list pushed the detail, else the list takes the entry's place. */
+  private back() {
+    if (this.selected === undefined) return;
+
+    if (pushedByList()) {
+      history.back();
+
+      return;
+    }
+
+    const url = new URL(location.href);
+
+    url.searchParams.delete("automation");
+    history.replaceState(history.state, "", url);
+    this.show(undefined);
+  }
+
+  /** Escape closes the detail page before it closes the sheet, which hears the key after this. */
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      !this.narrow ||
+      this.selected === undefined
+    )
+      return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.back();
+  };
+
+  /** The automation's open runs, read when it's picked. */
   private loadRuns(id: AutomationId) {
     this.fork(
       Effect.flatMap(Runs.Service, (runs) =>
@@ -824,13 +1450,13 @@ export class AutomationsSheet extends LitElement {
     const issues = this.issuesOf(editor.path, editor.draft);
     const dirty = editor.draft !== editor.saved;
 
-    return html`<section
+    return html`<div
       class="editor"
       data-row=${`editor:${editor.id}`}
       data-editor=${editor.id}
       data-dirty=${dirty}
     >
-      <header class="row">
+      <header class="actions">
         <h3 class="grow">${editor.path}</h3>
         <gw-button
           appearance="outlined"
@@ -879,7 +1505,7 @@ export class AutomationsSheet extends LitElement {
               )}
             </ul>`
       }
-      <div class="row">
+      <div class="actions">
         <gw-button
           appearance="outlined"
           size="small"
@@ -948,11 +1574,25 @@ export class AutomationsSheet extends LitElement {
                 It wasn't saved: ${editor.failure.message}
               </gw-alert>`
       }
-    </section>`;
+    </div>`;
   }
 
-  private details(automation: Automation, now: number) {
-    const id = automation.definition.id;
+  private outcomeChip(item: Item) {
+    return item.outcome === undefined
+      ? nothing
+      : html`<gw-chip
+          size="xs"
+          tone=${outcomeTone[item.outcome]}
+          data-outcome=${item.outcome}
+          >${outcomeLabel[item.outcome]}</gw-chip
+        >`;
+  }
+
+  /** The picked automation's side: its switch, what runs it by hand, and everything about it. */
+  private detail(item: Item, now: number) {
+    const { automation } = item;
+    const { definition } = automation;
+    const id = definition.id;
     const state = this.rows[id];
     const form = this.form(id);
     const fields = bound(automation);
@@ -964,18 +1604,36 @@ export class AutomationsSheet extends LitElement {
       data-details=${id}
       data-fields=${fields.join(",")}
     >
-      <div class="row">
-        <gw-button
-          appearance="outlined"
-          variant="neutral"
-          size="small"
-          data-action="history"
-          @click=${() =>
-            this.open.value?.open({ area: "log", params: { automation: id } })}
-          >History in the Log</gw-button
-        >
+      <div class="page-title">
+        ${
+          this.narrow
+            ? html`<gw-button
+                class="back"
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Back to the automations"
+                title="Back to the automations"
+                icon=${phCaretLeft}
+                data-back
+                @click=${() => this.back()}
+                >Back to the automations</gw-button
+              >`
+            : nothing
+        }
+        <h2>${definition.title}</h2>
+        <gw-switch
+          label=${automation.enabled ? "On" : "Off"}
+          data-detail-switch
+          .checked=${live(automation.enabled)}
+          ?disabled=${state?.busy === "switch"}
+          @change=${(event: Event) =>
+            this.setEnabled(automation, checkedOf(event))}
+        ></gw-switch>
       </div>
-      <div class="row">
+      <p class="muted">${definition.description}</p>
+      <div class="actions">
         ${
           fields.includes("repo")
             ? html`<gw-input
@@ -1011,7 +1669,7 @@ export class AutomationsSheet extends LitElement {
           data-action="run"
           ?loading=${state?.busy === "run"}
           @click=${() => this.runByHand(automation)}
-          >Run by hand</gw-button
+          >Run now</gw-button
         >
         <gw-button
           appearance="outlined"
@@ -1020,6 +1678,15 @@ export class AutomationsSheet extends LitElement {
           ?loading=${state?.busy === "try"}
           @click=${() => this.tryIt(automation)}
           >Try it</gw-button
+        >
+        <gw-button
+          appearance="outlined"
+          variant="neutral"
+          size="small"
+          data-action="history"
+          @click=${() =>
+            this.open.value?.open({ area: "log", params: { automation: id } })}
+          >History in the Log</gw-button
         >
       </div>
       ${
@@ -1042,101 +1709,533 @@ export class AutomationsSheet extends LitElement {
               >${state.error}</gw-alert
             >`
       }
-      <h3>Open runs</h3>
-      ${
-        own.length === 0
-          ? html`<p class="muted" data-empty="runs">No open runs.</p>`
-          : html`<ul>
-              ${own.map(
-                (run) =>
-                  html`<li
-                    data-row=${`open-run:${run.id}`}
-                    data-state=${run.state}
-                  >
-                    ${run.id}, ${run.state}, queued
-                    ${since(DateTime.toEpochMillis(run.queuedAt), now)} ago
-                  </li>`,
-              )}
-            </ul>`
-      }
-      ${this.editorView(automation)}
+      <div class="sections">
+        <section>
+          <h3>When it runs</h3>
+          <gw-facts>
+            <dt>Triggers</dt>
+            <dd>
+              <ul>
+                ${definition.triggers.map((trigger) => html`<li>${triggerWords(trigger)}</li>`)}
+              </ul>
+            </dd>
+            <dt>When</dt>
+            <dd>${whenWords(definition.when)}</dd>
+            <dt>Bursts</dt>
+            <dd>${coalesceWords(definition.coalesce)}</dd>
+            <dt>Last run</dt>
+            <dd>
+              ${
+                item.at === undefined
+                  ? "Never run"
+                  : html`${ago(item.at, now)} ${this.outcomeChip(item)}`
+              }
+            </dd>
+            <dt>Next run</dt>
+            <dd>
+              ${
+                automation.nextRun === undefined
+                  ? "None planned"
+                  : DateTime.toDate(automation.nextRun).toLocaleString()
+              }
+            </dd>
+            <dt>Coordinator</dt>
+            <dd>
+              ${this.view(this.automations, this.last, this.parks, this.filters, this.names, this.folded).labelOf(definition.coordinator)}
+            </dd>
+            ${
+              definition.machine === undefined
+                ? nothing
+                : html`<dt>Machine</dt>
+                    <dd>${definition.machine}</dd>`
+            }
+            ${
+              definition.source === undefined
+                ? nothing
+                : html`<dt>Source</dt>
+                    <dd>
+                      <gw-chip tone="warning" size="small"
+                        >Imported from ${definition.source}</gw-chip
+                      >
+                    </dd>`
+            }
+            <dt>Definition</dt>
+            <dd class="mono">${automation.path}</dd>
+          </gw-facts>
+        </section>
+        <section>
+          <h3>Open runs</h3>
+          ${
+            own.length === 0
+              ? html`<p class="muted" data-empty="runs">No open runs.</p>`
+              : html`<ul>
+                  ${own.map(
+                    (run) =>
+                      html`<li
+                        data-row=${`open-run:${run.id}`}
+                        data-state=${run.state}
+                      >
+                        ${run.id}, ${run.state}, queued
+                        ${since(DateTime.toEpochMillis(run.queuedAt), now)} ago
+                      </li>`,
+                  )}
+                </ul>`
+          }
+        </section>
+        <section class="wide">${this.editorView(automation)}</section>
+      </div>
     </div>`;
   }
 
-  private automationRow(automation: Automation, now: number) {
+  private marks(item: Item) {
+    return html`${
+      item.imported
+        ? html`<gw-chip size="xs" tone="warning">Imported</gw-chip>`
+        : nothing
+    }${
+      item.parked
+        ? html`<gw-chip size="xs" tone="warning">Parked</gw-chip>`
+        : nothing
+    }`;
+  }
+
+  private itemRow(item: Item, now: number, tabbable: boolean) {
+    const { automation } = item;
     const { definition } = automation;
-    const id = definition.id;
-    const state = this.rows[id];
-    const open = this.expanded === id;
+    const picked = this.selected === item.id;
 
     return html`<li
-      class="card"
-      data-row=${id}
-      data-title=${definition.title}
+      class="item"
+      data-row=${item.id}
+      data-title=${item.title}
       data-enabled=${automation.enabled}
+      data-busy=${this.rows[item.id]?.busy ?? ""}
       data-source=${definition.source ?? ""}
       data-coordinator=${definition.coordinator}
+      data-parked=${item.parked}
+      data-outcome=${item.outcome ?? ""}
       data-next=${automation.nextRun === undefined ? "" : DateTime.formatIso(automation.nextRun)}
       data-last=${automation.lastRun === undefined ? "" : DateTime.formatIso(automation.lastRun)}
+      aria-current=${picked ? "true" : nothing}
+      @click=${(event: Event) => this.pressed(event, item.automation)}
+    >
+      <gw-switch
+        class="switch"
+        label=${item.title}
+        label-hidden
+        .checked=${live(automation.enabled)}
+        ?disabled=${this.rows[item.id]?.busy === "switch"}
+        @change=${(event: Event) =>
+          this.setEnabled(automation, checkedOf(event))}
+      ></gw-switch>
+      <button
+        type="button"
+        class="open"
+        data-open=${item.id}
+        tabindex=${tabbable ? 0 : -1}
+      >
+        <span class="title">${item.title}</span>${this.marks(item)}
+      </button>
+      <span
+        class="trigger"
+        title=${definition.triggers.map(triggerWords).join("; ")}
+        >${shortTriggerWords(definition.triggers)}</span
+      >
+      <span class="last"
+        >${
+          item.at === undefined ? "Never" : ago(item.at, now)
+        }${this.outcomeChip(item)}</span
+      >
+      <span
+        class="next"
+        title=${automation.nextRun === undefined ? "" : DateTime.toDate(automation.nextRun).toLocaleString()}
+        >${
+          automation.nextRun === undefined
+            ? "No next run"
+            : coming(DateTime.toEpochMillis(automation.nextRun), now)
+        }</span
+      >
+    </li>`;
+  }
+
+  /** A press on a row picks it, unless it was on the row's own switch. */
+  private pressed(event: Event, automation: Automation) {
+    if (
+      event
+        .composedPath()
+        .some(
+          (each) => each instanceof Element && each.localName === "gw-switch",
+        )
+    )
+      return;
+
+    this.pick(automation.definition.id);
+  }
+
+  private cell(item: Item, now: number, tabbable: boolean) {
+    const { automation } = item;
+    const picked = this.selected === item.id;
+
+    return html`<button
+      type="button"
+      class="cell"
+      data-cell
+      data-row=${item.id}
+      data-title=${item.title}
+      data-enabled=${automation.enabled}
+      data-source=${automation.definition.source ?? ""}
+      data-coordinator=${automation.definition.coordinator}
+      data-parked=${item.parked}
+      data-outcome=${item.outcome ?? ""}
+      data-open=${item.id}
+      aria-label=${`${item.title}: ${automation.enabled ? "on" : "off"}${item.parked ? ", parked" : ""}${item.outcome === undefined ? "" : `, ${outcomeLabel[item.outcome]}`}${item.at === undefined ? "" : ` ${ago(item.at, now)}`}`}
+      aria-current=${picked ? "true" : nothing}
+      tabindex=${tabbable ? 0 : -1}
+      @click=${() => this.pick(automation.definition.id)}
+    >
+      <gw-dot
+        tone=${automation.enabled ? "success" : "neutral"}
+        label=${automation.enabled ? "On" : "Off"}
+      ></gw-dot>
+      ${
+        item.parked
+          ? html`<gw-chip size="xs" tone="warning">Parked</gw-chip>`
+          : this.outcomeChip(item)
+      }
+    </button>`;
+  }
+
+  private group(
+    group: ReturnType<typeof this.view>["groups"][number],
+    now: number,
+    tabbable: string | undefined,
+  ) {
+    const open = !this.folded.includes(group.owner);
+
+    return html`<section
+      class="group"
+      data-group=${group.owner}
+      data-key=${group.owner}
+    >
+      <button
+        type="button"
+        class="heading"
+        data-fold=${group.owner}
+        aria-expanded=${open}
+        @click=${() => this.fold(group.owner)}
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d=${open ? phCaretDown : phCaretRight}></path>
+        </svg>
+        <span>${group.label}</span>
+        <gw-chip size="xs">${group.count}</gw-chip>
+      </button>
+      ${
+        open
+          ? html`<ul>
+                ${repeat(
+                  group.rows,
+                  (item) => item.id,
+                  (item) => this.itemRow(item, now, item.id === tabbable),
+                )}
+              </ul>
+              ${group.grid === undefined ? nothing : this.grid(group.grid, now, tabbable)}`
+          : nothing
+      }
+    </section>`;
+  }
+
+  /** A coordinator's per-machine stages: a row for each stage, a column for each machine. */
+  private grid(
+    grid: NonNullable<ReturnType<typeof this.view>["groups"][number]["grid"]>,
+    now: number,
+    tabbable: string | undefined,
+  ) {
+    return html`<div
+      class="grid"
+      role="group"
+      aria-label="Stages on each machine"
+      data-grid
+      style=${`--machines: ${grid.machines.length}`}
+    >
+      <span></span>
+      ${grid.machines.map(
+        (machine) =>
+          html`<span class="machine" data-machine=${machine}
+            >${capital(machine)}</span
+          >`,
+      )}
+      ${grid.stages.map(
+        (stage) =>
+          html`<span class="stage" data-stage=${stage.stage}
+              >${stageWords(stage.stage)}</span
+            >${stage.cells.map((cell) =>
+              cell === undefined
+                ? html`<span class="none" aria-hidden="true">-</span>`
+                : this.cell(cell, now, cell.id === tabbable),
+            )}`,
+      )}
+    </div>`;
+  }
+
+  private fold(owner: string) {
+    this.folded = this.folded.includes(owner)
+      ? this.folded.filter((each) => each !== owner)
+      : [...this.folded, owner];
+    storage.set(foldedKey, this.folded.length === 0 ? undefined : this.folded);
+  }
+
+  private filter(patch: Partial<Filters>) {
+    this.filters = { ...this.filters, ...patch };
+    storage.set(filtersKey, {
+      ...(this.filters.owner !== undefined && { owner: this.filters.owner }),
+      ...(this.filters.states.length > 0 && { states: this.filters.states }),
+      ...(this.filters.kinds.length > 0 && { kinds: this.filters.kinds }),
+    });
+  }
+
+  private toggled<T extends string>(chosen: ReadonlyArray<T>, option: T) {
+    return chosen.includes(option)
+      ? chosen.filter((each) => each !== option)
+      : [...chosen, option];
+  }
+
+  /** The bar over the list: search, coordinator, the state chips and trigger kinds, each with what it would show. */
+  private bar(view: ReturnType<typeof this.view>) {
+    const { filters } = this;
+    const { counts, items } = view;
+
+    const owners = [...new Set(items.map((item) => item.owner))].toSorted(
+      (a, b) => view.labelOf(a).localeCompare(view.labelOf(b)),
+    );
+
+    const repoParks = this.parks.filter(
+      (park) => park.automation === undefined,
+    );
+
+    return html`<div
+      class="bar"
+      role="group"
+      aria-label="Automation filters"
+      data-bar
     >
       <div class="row">
-        <gw-switch
-          class="grow"
-          label=${definition.title}
-          .checked=${live(automation.enabled)}
-          ?disabled=${state?.busy === "switch"}
-          @change=${(event: Event) =>
-            this.setEnabled(automation, checkedOf(event))}
-        ></gw-switch>
-        ${
-          definition.source === undefined
-            ? nothing
-            : html`<gw-chip tone="warning"
-                >Imported from ${definition.source}</gw-chip
-              >`
-        }
-      </div>
-      <div class="muted">${definition.description}</div>
-      <div class="muted">
-        ${definition.triggers.map(triggerWords).join("; ")} ·
-        ${whenWords(definition.when)} · ${coalesceWords(definition.coalesce)}
-      </div>
-      <div class="muted">
-        ${
-          automation.lastRun === undefined
-            ? "Never run"
-            : `Last ran ${since(DateTime.toEpochMillis(automation.lastRun), now)} ago`
-        }${
-          automation.nextRun === undefined
-            ? ""
-            : `, next ${DateTime.toDate(automation.nextRun).toLocaleString()}`
-        }
-      </div>
-      <gw-expansion
-        heading="Details"
-        data-action="details"
-        ?open=${open}
-        @toggle=${(event: Event) => {
-          // Its toggle event bubbles out to the sheet, which reads it as its own and closes
-          event.stopPropagation();
+        <gw-input
+          type="search"
+          size="small"
+          label="Search"
+          label-hidden
+          placeholder="Search title or id"
+          data-filter="query"
+          .value=${filters.query}
+          @input=${(event: Event) => this.filter({ query: valueOf(event) })}
+        ></gw-input>
+        <gw-select
+          size="small"
+          label="Coordinator"
+          label-hidden
+          data-filter="coordinator"
+          .value=${filters.owner ?? ""}
+          .options=${[
+            { value: "", label: `Every coordinator` },
+            ...owners.map((owner) => ({
+              value: owner,
+              label: `${view.labelOf(owner)} (${counts.owners[owner] ?? 0})`,
+            })),
+          ]}
+          @change=${(event: Event) => {
+            const value = valueOf(event);
 
-          if (
-            event.currentTarget instanceof GwExpansion &&
-            event.currentTarget.open !== (this.expanded === id)
-          )
-            this.toggle(id);
-        }}
-      >
-        ${open ? this.details(automation, now) : nothing}
-      </gw-expansion>
-    </li>`;
+            this.filter({ owner: value === "" ? undefined : value });
+          }}
+        ></gw-select>
+        <gw-chip size="small" data-count
+          >${view.shown} of ${items.length}</gw-chip
+        >
+      </div>
+      <div class="row chips">
+        ${states.map(
+          (state) =>
+            html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              toggle
+              data-filter-state=${state}
+              ?pressed=${filters.states.includes(state)}
+              @click=${() =>
+                this.filter({ states: this.toggled(filters.states, state) })}
+              >${stateLabel[state]}
+              ${counts.states[state] + (state === "parked" ? repoParks.length : 0)}</gw-button
+            >`,
+        )}
+        <span class="rule" aria-hidden="true"></span>
+        ${kinds.map(
+          (kind) =>
+            html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              toggle
+              data-filter-kind=${kind}
+              ?pressed=${filters.kinds.includes(kind)}
+              @click=${() =>
+                this.filter({ kinds: this.toggled(filters.kinds, kind) })}
+              >${kindLabel[kind]} ${counts.kinds[kind]}</gw-button
+            >`,
+        )}
+      </div>
+    </div>`;
+  }
+
+  /** The keys move the focus along the rows and grid cells; Enter and Space are the button's own. */
+  private readonly onListKey = (event: KeyboardEvent) => {
+    if (
+      !isKey(event.key) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+
+    const from = event
+      .composedPath()
+      .find(
+        (each): each is HTMLElement =>
+          each instanceof HTMLElement && each.dataset["open"] !== undefined,
+      )?.dataset["open"];
+
+    if (from === undefined) return;
+
+    const { stops } = this.view(
+      this.automations,
+      this.last,
+      this.parks,
+      this.filters,
+      this.names,
+      this.folded,
+    );
+
+    const to = moved(stops, from, event.key);
+
+    event.preventDefault();
+
+    if (to === undefined) return;
+
+    this.cursor = to;
+    this.focusOpen(to);
+  };
+
+  private focusOpen(id: string) {
+    const found = this.found(`[data-open="${CSS.escape(id)}"]`);
+
+    found?.focus();
+    found?.scrollIntoView({ block: "nearest" });
+  }
+
+  private readonly onFocus = (event: FocusEvent) => {
+    const id = event
+      .composedPath()
+      .find(
+        (each): each is HTMLElement =>
+          each instanceof HTMLElement && each.dataset["open"] !== undefined,
+      )?.dataset["open"];
+
+    if (id !== undefined && id !== this.cursor) this.cursor = id;
+  };
+
+  private list(view: ReturnType<typeof this.view>, now: number) {
+    const tabbable =
+      view.stops.find((stop) => stop.id === this.cursor)?.id ??
+      view.stops.find((stop) => stop.id === this.selected)?.id ??
+      view.stops[0]?.id;
+
+    const repoParks = this.parks.filter(
+      (park) => park.automation === undefined,
+    );
+
+    if (view.groups.length === 0 && !this.filters.states.includes("parked")) {
+      return this.load === "loading"
+        ? html`<gw-skeleton-lines
+            lines="6"
+            data-empty
+            aria-busy="true"
+          ></gw-skeleton-lines>`
+        : html`<gw-empty-state
+            class="empty"
+            data-empty
+            heading=${view.items.length === 0 ? "No automations" : "No automation matches"}
+            >${
+              view.items.length === 0
+                ? "Definitions in the wiki show here."
+                : html`<gw-button
+                    size="small"
+                    appearance="outlined"
+                    variant="neutral"
+                    data-action="clear-filters"
+                    @click=${() => this.filter({ ...noFilters, query: "" })}
+                    >Clear the filters</gw-button
+                  >`
+            }</gw-empty-state
+          >`;
+    }
+
+    return html`${
+      this.filters.states.includes("parked") && repoParks.length > 0
+        ? html`<section class="group parks" data-group="parks">
+            <h3 class="heading">Parked repositories</h3>
+            <ul>
+              ${repoParks.map(
+                (park) =>
+                  html`<li class="item" data-row=${`park:${park.repo}:`}>
+                    <span class="title">${park.repo}</span>
+                    <span class="trigger">${park.reason}</span>
+                  </li>`,
+              )}
+            </ul>
+          </section>`
+        : nothing
+    }${view.groups.map((group) => this.group(group, now, tabbable))}`;
+  }
+
+  override willUpdate(changed: PropertyValues) {
+    // Groups that fold or filter away slide the rest to their new places
+    if (
+      changed.has("folded") ||
+      changed.has("filters") ||
+      changed.has("automations")
+    ) {
+      const list = this.found(".list > .groups");
+
+      if (list !== undefined)
+        this.slide = measureLayout(list, {
+          key: (item) => item.getAttribute("data-key"),
+        });
+    }
   }
 
   override render() {
     const now = Date.now();
-    const groups = this.grouped(this.automations);
 
-    return html`<div class="stack">
+    const view = this.view(
+      this.automations,
+      this.last,
+      this.parks,
+      this.filters,
+      this.names,
+      this.folded,
+    );
+
+    const item = view.items.find((found) => found.id === this.selected);
+
+    const page = this.narrow
+      ? this.selected === undefined
+        ? "list"
+        : "detail"
+      : undefined;
+
+    return html`
       ${
         this.load === "unreachable"
           ? html`<gw-alert tone="warning" urgent
@@ -1144,62 +2243,98 @@ export class AutomationsSheet extends LitElement {
             >`
           : nothing
       }
-      ${
-        this.parks.length === 0
-          ? nothing
-          : html`<section class="stack" data-parks>
-              <h3>Parked</h3>
-              <ul class="stack">
-                ${this.parks.map(
-                  (park) =>
-                    html`<li
-                      data-row=${`park:${park.repo}:${park.automation ?? ""}`}
-                    >
-                      <gw-alert tone="warning">
-                        ${park.repo}${park.automation === undefined ? "" : `, ${park.automation}`}:
-                        ${park.reason}
-                      </gw-alert>
-                    </li>`,
-                )}
-              </ul>
-            </section>`
-      }
-      ${
-        groups.length === 0
-          ? this.load === "loading"
-            ? html`<gw-skeleton-lines
-                lines="4"
-                data-empty
-                aria-busy="true"
-              ></gw-skeleton-lines>`
-            : html`<gw-empty-state data-empty heading="No automations"
-                >Definitions in the wiki show here.</gw-empty-state
-              >`
-          : groups.map(
-              (group) =>
-                html`<section class="stack" data-group=${group.owner}>
-                  <h3>
-                    ${
-                      group.owner === "by-repo"
-                        ? "By repository"
-                        : (this.names[group.owner] ?? group.owner)
-                    }
-                  </h3>
-                  <ul class="stack">
-                    ${repeat(
-                      group.automations,
-                      (automation) => automation.definition.id,
-                      (automation) => this.automationRow(automation, now),
-                    )}
-                  </ul>
-                </section>`,
-            )
-      }
-    </div>`;
+      <upkeep-split page=${page ?? nothing} storage-key=${widthKey}>
+        <div class="list" slot="list" data-pane="list">
+          ${this.bar(view)}
+          <div
+            class="groups"
+            @keydown=${this.onListKey}
+            @focusin=${this.onFocus}
+          >
+            ${this.list(view, now)}
+          </div>
+        </div>
+        <div slot="detail" data-pane="detail">
+          ${
+            this.selected === undefined
+              ? html`<gw-empty-state
+                  class="empty"
+                  heading="Pick an automation"
+                  data-empty="detail"
+                  >Its switch, runs and definition show here.</gw-empty-state
+                >`
+              : item === undefined
+                ? this.load === "loading"
+                  ? html`<gw-skeleton-lines
+                      lines="6"
+                      aria-busy="true"
+                    ></gw-skeleton-lines>`
+                  : html`<gw-empty-state
+                      class="empty"
+                      heading="That automation isn't there"
+                      data-empty="missing"
+                      ><gw-button
+                        size="small"
+                        appearance="outlined"
+                        variant="neutral"
+                        @click=${() => this.back()}
+                        >Back to the list</gw-button
+                      ></gw-empty-state
+                    >`
+                : this.detail(item, now)
+          }
+        </div>
+      </upkeep-split>
+    `;
   }
 
   override updated() {
     this.dataset["load"] = this.load;
+    this.dataset["selected"] = this.selected ?? "";
+    this.dataset["query"] = this.filters.query;
+    this.dataset["owner"] = this.filters.owner ?? "";
+    this.dataset["states"] = this.filters.states.join(",");
+    this.dataset["kinds"] = this.filters.kinds.join(",");
+    this.dataset["folded"] = this.folded.join(",");
+    this.dataset["groups"] = this.view(
+      this.automations,
+      this.last,
+      this.parks,
+      this.filters,
+      this.names,
+      this.folded,
+    )
+      .groups.map((group) => group.owner)
+      .join(",");
+    this.dataset["page"] = this.narrow
+      ? this.selected === undefined
+        ? "list"
+        : "detail"
+      : "split";
+
+    this.slide?.();
+    this.slide = undefined;
+
+    // The list was hidden behind the detail: its scroll and its row come back with it
+    if (
+      this.narrow &&
+      this.selected === undefined &&
+      this.returnTo !== undefined
+    ) {
+      const list = this.found(".groups");
+
+      if (list !== undefined) list.scrollTop = this.listScroll;
+
+      this.cursor = this.returnTo;
+      this.focusOpen(this.returnTo);
+      this.returnTo = undefined;
+    }
+
+    // The detail's own page holds the focus, so Escape reaches it
+    if (this.focusBack && this.narrow && this.selected !== undefined) {
+      this.focusBack = false;
+      this.found("[data-back]")?.focus();
+    }
   }
 }
 

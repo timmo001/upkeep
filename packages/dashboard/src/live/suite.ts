@@ -89,6 +89,7 @@ export type SuiteAction =
   | { kind: "press"; selector: string }
   | { kind: "fill"; selector: string; value: string }
   | { kind: "coordinator"; coordinator: string }
+  | { kind: "key"; key: string }
   | { kind: "scroll"; selector: string; to: "top" | "end" };
 
 const tags = [
@@ -183,6 +184,10 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           return;
         }
 
+        case "key":
+          await page.keyboard.press(action.key);
+
+          return;
         case "scroll":
           await page
             .locator(action.selector)

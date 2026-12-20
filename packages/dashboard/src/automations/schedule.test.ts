@@ -16,6 +16,7 @@ import { RepoSlug } from "@upkeep/api/ids";
 import {
   coalesceWords,
   cronWords,
+  shortTriggerWords,
   triggerWords,
   whenWords,
 } from "./schedule.ts";
@@ -52,6 +53,17 @@ propTest(
 
 test("a line cronstrue can't read comes back as written", () => {
   expect(cronWords("not a cron")).toEqual("not a cron");
+});
+
+test("a row's trigger is short: kinds named once, nothing of the filters", () => {
+  expect(
+    shortTriggerWords([
+      Trigger.cases.GitHub.make({ event: "push", defaultBranch: true }),
+      Trigger.cases.GitHub.make({ event: "push" }),
+      Trigger.cases.ByHand.make({}),
+    ]),
+  ).toEqual("GitHub push · By hand");
+  expect(shortTriggerWords([])).toEqual("");
 });
 
 test("every trigger, when and coalescing mode has a line", () => {

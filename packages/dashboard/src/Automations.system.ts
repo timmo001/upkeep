@@ -1,25 +1,33 @@
 /**
  * The right column's Automations browser suite, on the sheet opened at
- * `?sheet=automations`. The server starts with automations across
- * coordinators (one imported and so off, one that needs a repository, one
- * review like Bugbot that needs a repository and a target, one that needs
- * nothing), their wiki pages for the editor, and a parked repository; mid-trial
- * a worker claims the open runs and ends them held. The page can switch an
- * automation, open its details, fill the repository and target, run it by
- * hand, try it, edit its definition (fine or broken), check it on the server
- * and save it.
+ * `?sheet=automations`, as wide as the window with the list on the left and
+ * the picked automation on the right (a page of its own on a phone). The
+ * server starts with automations across coordinators (one imported and so
+ * off, one that needs a repository, one review like Bugbot that needs a
+ * repository and a target, one that runs on a schedule, one that needs
+ * nothing), a coordinator's stages on two machines (drawn as a grid), their
+ * wiki pages for the editor, and a parked repository; mid-trial a worker
+ * claims the open runs and ends them held. The page can filter (search, state
+ * chips, trigger kinds), fold a group, pick a row or a grid cell with a press
+ * or the keys, go back from a phone's detail page, switch an automation, fill
+ * the repository and target, run it by hand, try it, edit its definition
+ * (fine or broken), check it on the server and save it.
  *
- * Invariants: every automation shows with its state as the server has it, the
- * imported one with its source and off to begin with; the gate's refusals are
- * the server's (an off automation refused by hand, a parked repository
- * refused); Try it shows the run waiting until a worker ends it, then every
- * output held, whether an agent started and the step that decided; the open
- * runs listed are the server's; a definition's inline issues and the server's
- * check agree; a save that fails keeps the text and says why. The suite's
- * server has no wiki checkout, so a save can't land and "a saved edit shows in
- * the list" is not checked here.
+ * Invariants: every automation the filters leave shows with its state as the
+ * server has it, the imported one with its source and off to begin with, and
+ * none the filters rule out shows; a coordinator's stages are in its grid and
+ * not in its list; the repositories parked as a whole show with the Parked
+ * chip and nowhere else; the picked automation, and only it, has its details;
+ * the gate's refusals are the server's (an off automation refused by hand, a
+ * parked repository refused); Try it shows the run waiting until a worker ends
+ * it, then every output held, whether an agent started and the step that
+ * decided; the open runs listed are the server's; a definition's inline
+ * issues and the server's check agree; a save that fails keeps the text and
+ * says why. The suite's server has no wiki checkout, so a save can't land and
+ * "a saved edit shows in the list" is not checked here.
  */
 import * as Automations from "@upkeep/api/automations/Service";
+import { Trigger } from "@upkeep/api/automations/Schema";
 import { AutomationId, RepoSlug } from "@upkeep/api/ids";
 import * as Machines from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
@@ -37,7 +45,18 @@ import {
 } from "./live/suite.ts";
 import { serverView } from "./system-harness.ts";
 
-const ids = ["pins", "bugbot", "quiet", "imported"];
+const stages = [
+  "machine-desktop-clean",
+  "machine-desktop-gh",
+  "machine-laptop-clean",
+  "machine-laptop-gh",
+];
+
+const ids = ["pins", "bugbot", "quiet", "imported", "nightly", ...stages];
+
+const queries = ["", "bug", "machine-", "zzz"];
+const stateChips = ["on", "off", "imported", "failing", "parked"];
+const kindChips = ["schedule", "event", "hand"];
 
 type Act = { kind: "work"; n: number };
 
@@ -90,6 +109,9 @@ const steps = new Map([
 /** The step an automation's definition starts with, as its file writes it. */
 const stepOf = (id: string) => steps.get(id) ?? "noop";
 
+/** The trigger kind of every seeded automation: one runs on a schedule, the rest by hand. */
+const kindOf = (id: string) => (id === "nightly" ? "schedule" : "hand");
+
 const parkedRepo = "timmo001/dotfiles";
 
 const seed = Effect.gen(function* () {
@@ -116,6 +138,23 @@ const seed = Effect.gen(function* () {
     coordinator: "machines",
     source: "grok-build",
   });
+  yield* seedAutomation({
+    id: "nightly",
+    title: "Nightly sweep",
+    coordinator: "upkeep",
+    triggers: [Trigger.cases.Schedule.make({ cron: "0 3 * * *" })],
+  });
+
+  for (const stage of stages) {
+    const [, machine = "", ...rest] = stage.split("-");
+
+    yield* seedAutomation({
+      id: stage,
+      title: `${machine} ${rest.join("-")}`,
+      coordinator: "machines",
+      machine,
+    });
+  }
 
   for (const id of ids)
     yield* seedPage({
@@ -219,6 +258,9 @@ const observe = Effect.gen(function* () {
 const repos = ["", "timmo001/upkeep", parkedRepo];
 const targets = ["", "12", "main..feature"];
 
+const words = (text: string | undefined) =>
+  (text ?? "").split(",").filter((word) => word !== "");
+
 export default rightTest<never, Act>({
   id: "automations",
   sheet: "automations",
@@ -228,26 +270,94 @@ export default rightTest<never, Act>({
   observe,
   choices: (w, snap) => {
     const rows = rowsOf(snap, "upkeep-automations");
+    const host = snap.hosts["upkeep-automations"] ?? {};
     const open = rows.filter((row) => row.row.startsWith("details:"));
+    const here = new Set(rows.map((row) => row.row));
 
     return [
       choice<Action<never, Act>>({ page: { kind: "resize", to: "wide" } }),
       choice<Action<never, Act>>({ page: { kind: "resize", to: "narrow" } }),
       choice<Action<never, Act>>({ page: { kind: "resize", to: "phone" } }),
-      ...ids.flatMap((id) => [
+      ...ids.flatMap((id) =>
+        here.has(id)
+          ? [
+              choice<Action<never, Act>>({
+                page: {
+                  kind: "press",
+                  selector: `upkeep-automations [data-open="${id}"]`,
+                },
+              }),
+              ...(rows.find((row) => row.row === id)?.data["cell"] === undefined
+                ? [
+                    choice<Action<never, Act>>({
+                      page: {
+                        kind: "press",
+                        selector: `upkeep-automations [data-row="${id}"] input[role="switch"]`,
+                      },
+                    }),
+                  ]
+                : []),
+            ]
+          : [],
+      ),
+      ...queries.map((value) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "fill",
+            selector: `upkeep-automations [data-filter="query"] input`,
+            value,
+          },
+        }),
+      ),
+      ...stateChips.map((state) =>
         choice<Action<never, Act>>({
           page: {
             kind: "press",
-            selector: `upkeep-automations [data-row="${id}"] [data-action="details"]`,
+            selector: `upkeep-automations [data-filter-state="${state}"]`,
           },
         }),
+      ),
+      ...kindChips.map((kind) =>
         choice<Action<never, Act>>({
           page: {
             kind: "press",
-            selector: `upkeep-automations [data-row="${id}"] input[role="switch"]`,
+            selector: `upkeep-automations [data-filter-kind="${kind}"]`,
           },
         }),
-      ]),
+      ),
+      ...words(host["groups"]).map((owner) =>
+        choice<Action<never, Act>>({
+          page: {
+            kind: "press",
+            selector: `upkeep-automations [data-fold="${owner}"]`,
+          },
+        }),
+      ),
+      ...(words(host["groups"]).length === 0 &&
+      !words(host["states"]).includes("parked")
+        ? [
+            choice<Action<never, Act>>({
+              page: {
+                kind: "press",
+                selector: `upkeep-automations [data-action="clear-filters"]`,
+              },
+            }),
+          ]
+        : []),
+      ...["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].map(
+        (key) => choice<Action<never, Act>>({ page: { kind: "key", key } }),
+      ),
+      ...(host["page"] === "detail"
+        ? [
+            choice<Action<never, Act>>({
+              page: {
+                kind: "press",
+                selector: `upkeep-automations [data-back]`,
+              },
+            }),
+            choice<Action<never, Act>>({ page: { kind: "close" } }),
+          ]
+        : []),
       ...open.flatMap((details) => {
         const id = details.row.slice("details:".length);
         const within = `upkeep-automations [data-details="${id}"]`;
@@ -276,6 +386,12 @@ export default rightTest<never, Act>({
                 }),
               )
             : []),
+          choice<Action<never, Act>>({
+            page: {
+              kind: "press",
+              selector: `${within} [data-detail-switch] input[role="switch"]`,
+            },
+          }),
           choice<Action<never, Act>>({
             page: { kind: "press", selector: `${within} [data-action="run"]` },
           }),
@@ -342,19 +458,72 @@ export default rightTest<never, Act>({
 
     if (host["load"] !== "ready") return;
 
-    const shown = rows.filter((row) => row.data["title"] !== undefined);
+    const filters = {
+      query: (host["query"] ?? "").toLowerCase().split(/\s+/).filter(Boolean),
+      owner: host["owner"] ?? "",
+      states: words(host["states"]),
+      kinds: words(host["kinds"]),
+      folded: words(host["folded"]),
+    };
 
-    expect(
-      shown.map((row) => row.row).toSorted(),
-      "every-automation-shows",
-    ).toEqual(Object.keys(view.automations).toSorted());
+    const shown = rows.filter((row) => row.data["title"] !== undefined);
+    const cells = shown.filter((row) => row.data["cell"] !== undefined);
+
+    // What the filters rule out, from what the page knows: the server's state, and the page's own parks and outcomes
+    const passes = (id: string, row?: (typeof shown)[number]) => {
+      const found = view.automations[id];
+      const text = `${found?.title ?? ""} ${id}`.toLowerCase();
+
+      const stateOf = new Map([
+        ["on", found?.enabled],
+        ["off", found === undefined ? undefined : !found.enabled],
+        ["imported", found === undefined ? undefined : found.source !== ""],
+        [
+          "failing",
+          row === undefined ? undefined : row.data["outcome"] === "failed",
+        ],
+        [
+          "parked",
+          row === undefined ? undefined : row.data["parked"] === "true",
+        ],
+      ]);
+
+      const query = filters.query.every((word) => text.includes(word));
+
+      const owner =
+        filters.owner === "" || found?.coordinator === filters.owner;
+
+      const chosen =
+        filters.states.length === 0 ||
+        filters.states.some((state) => stateOf.get(state) === true);
+
+      const kind =
+        filters.kinds.length === 0 || filters.kinds.includes(kindOf(id));
+
+      return {
+        leaves: found !== undefined && query && owner && chosen && kind,
+        // Whether the page's own parks and outcomes, which the server view lacks, can decide it
+        decided:
+          row !== undefined ||
+          !filters.states.some((state) => stateOf.get(state) === undefined),
+      };
+    };
 
     for (const row of shown) {
       const found = view.automations[row.row];
 
-      expect(row.data["enabled"], "a-switch-says-what-the-server-has").toEqual(
-        String(found?.enabled),
-      );
+      // A switch still on its way to the server says what it was
+      if (row.data["busy"] !== "switch") {
+        expect(
+          passes(row.row, row).leaves,
+          "none-the-filters-rule-out-shows",
+        ).toEqual(true);
+        expect(
+          row.data["enabled"],
+          "a-switch-says-what-the-server-has",
+        ).toEqual(String(found?.enabled));
+      }
+
       expect(row.data["source"], "an-imported-one-shows-its-source").toEqual(
         found?.source,
       );
@@ -362,11 +531,24 @@ export default rightTest<never, Act>({
         row.data["coordinator"],
         "it-is-grouped-by-its-coordinator",
       ).toEqual(found?.coordinator);
+      expect(
+        filters.folded.includes(row.data["coordinator"] ?? ""),
+        "a-folded-group-shows-no-rows",
+      ).toEqual(false);
+    }
 
-      if (found !== undefined && found.source !== "")
+    // With nothing hiding a row, every automation the filters leave is there
+    for (const id of Object.keys(view.automations)) {
+      const left = passes(id);
+
+      if (
+        left.leaves &&
+        left.decided &&
+        !filters.folded.includes(view.automations[id]?.coordinator ?? "")
+      )
         expect(
-          row.text.includes(`Imported from ${found.source}`),
-          "an-imported-one-says-so",
+          shown.some((row) => row.row === id),
+          "every-automation-the-filters-leave-shows",
         ).toEqual(true);
     }
 
@@ -376,21 +558,59 @@ export default rightTest<never, Act>({
         "an-imported-one-starts-off",
       ).toEqual("false");
 
-    // The parked repository is shown as parked
-    // The parked repository is shown as parked
+    // A coordinator's stages are in its grid, and its grid only has stages
+    for (const row of shown)
+      expect(
+        row.row.startsWith("machine-"),
+        "a-stage-is-in-the-grid-not-the-list",
+      ).toEqual(row.data["cell"] !== undefined);
+
+    expect(
+      cells.every((cell) => stages.includes(cell.row)),
+      "a-grid-cell-is-a-stage",
+    ).toEqual(true);
+
+    // The parked repository is shown as parked, with the chip that asks for it
     expect(
       rows
         .filter((row) => row.row.startsWith("park:"))
         .map((row) => row.row.slice("park:".length))
         .toSorted(),
       "parks-are-the-servers",
-    ).toEqual([...view.parks].toSorted());
+    ).toEqual(
+      filters.states.includes("parked") ? [...view.parks].toSorted() : [],
+    );
 
-    // The runs listed under the details that are open are the server's
+    // Only the picked automation has its details
     const expanded = rows
       .filter((row) => row.row.startsWith("details:"))
       .map((row) => row.row.slice("details:".length));
 
+    expect(expanded, "only-the-picked-one-has-details").toEqual(
+      host["selected"] !== undefined &&
+        host["selected"] !== "" &&
+        view.automations[host["selected"]] !== undefined
+        ? [host["selected"]]
+        : [],
+    );
+
+    if (host["page"] === "detail")
+      expect(
+        host["selected"] !== "",
+        "a-detail-page-has-something-picked",
+      ).toEqual(true);
+
+    for (const row of rows.filter((each) => each.row.startsWith("details:"))) {
+      const found = view.automations[row.row.slice("details:".length)];
+
+      if (found !== undefined && found.source !== "")
+        expect(
+          row.text.includes(`Imported from ${found.source}`),
+          "an-imported-one-says-so",
+        ).toEqual(true);
+    }
+
+    // The runs listed under the details that are open are the server's
     expect(
       rows
         .filter((row) => row.row.startsWith("open-run:"))

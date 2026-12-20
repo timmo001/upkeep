@@ -10,6 +10,7 @@ import { Definition, Trigger } from "@upkeep/api/automations/Schema";
 import {
   AutomationId,
   CoordinatorId,
+  MachineId,
   RepoSlug,
   SessionId,
   Sha,
@@ -30,6 +31,9 @@ export interface SeedAutomation {
   /** The definition's own wish; an imported one is off whatever it says until he turns it on. */
   readonly enabled?: boolean;
   readonly source?: string;
+  /** The machine a stage of its own runs on. */
+  readonly machine?: string;
+  readonly triggers?: Definition["triggers"];
   readonly steps?: Definition["steps"];
 }
 
@@ -45,10 +49,13 @@ export const seedAutomation = (input: SeedAutomation) =>
       description: `${input.title}, seeded for the browser suite`,
       coordinator: CoordinatorId.make(input.coordinator),
       enabled: input.enabled ?? true,
-      triggers: [Trigger.cases.ByHand.make({})],
+      triggers: input.triggers ?? [Trigger.cases.ByHand.make({})],
       when: "any-time",
       coalesce: "none",
       steps: input.steps ?? [StepCall.cases.noop.make({})],
+      ...(input.machine !== undefined && {
+        machine: MachineId.make(input.machine),
+      }),
       ...(input.source !== undefined && { source: input.source }),
     };
 

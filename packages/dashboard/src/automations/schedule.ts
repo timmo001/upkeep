@@ -44,6 +44,21 @@ export const triggerWords = (trigger: Trigger): string =>
     ByHand: () => "By hand",
   });
 
+/** A trigger in a few words for a list's row: a schedule in words, an event by name, nothing of its filters. */
+export const shortTriggerWords = (triggers: ReadonlyArray<Trigger>) =>
+  [
+    ...new Set(
+      triggers.map((trigger) =>
+        Trigger.match(trigger, {
+          Schedule: (found) => cronWords(found.cron),
+          GitHub: (found) => `GitHub ${found.event}`,
+          Upkeep: (found) => `Upkeep ${found.event}`,
+          ByHand: () => "By hand",
+        }),
+      ),
+    ),
+  ].join(" · ");
+
 export const whenWords = (when: When) => {
   switch (when) {
     case "work-time":
