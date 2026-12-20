@@ -24,6 +24,7 @@ import type { LiveChange, LiveFilter, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
+import * as Work from "@upkeep/api/work/Service";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import type { StartSpec } from "@upkeep/api/sessions/Schema";
 import { Effect, Layer, Ref, Stream } from "effect";
@@ -410,6 +411,59 @@ test("a session assigned to another coordinator leaves the old one's stream and 
       coordinator: kestrel,
     },
   });
+});
+
+test("a check and a run carry the work of the session behind them, so a work's snapshot holds them", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const live = yield* Live.Service;
+      const sessions = yield* Sessions;
+      const runs = yield* Runs.Service;
+      const works = yield* Work.Service;
+      const runsFixture = yield* RunsFixture;
+
+      yield* fixture.connect("alpha");
+
+      const item = yield* works.create({
+        kind: "task",
+        title: "A task",
+        stages: ["build"],
+        coordinator: upkeep,
+      });
+
+      const owned = yield* sessions.start(spec({ work: item.id }));
+      const loose = yield* sessions.start(spec({ title: "Loose" }));
+
+      yield* runsFixture.put(definitionOf());
+
+      const queuedByHand = yield* runs.queue({
+        automation: AutomationId.make("noop"),
+        fired: Fired.cases.ByHand.make({ by: "session", session: owned.id }),
+      });
+
+      yield* startCheck("check-owned", owned.id);
+      yield* startCheck("check-loose", loose.id);
+      yield* settle;
+
+      return {
+        item,
+        owned,
+        queuedByHand,
+        forWork: yield* live.snapshot({ work: item.id }),
+      };
+    }),
+  );
+
+  expect(result.queuedByHand.run).toBeDefined();
+  expect(result.forWork.map((entry) => entry._tag).toSorted()).toEqual([
+    "Check",
+    "Run",
+    "Session",
+  ]);
+  expect(result.forWork.every((entry) => entry.work === result.item.id)).toBe(
+    true,
+  );
 });
 
 test("a remit update re-routes a running check in the view, and a finished one isn't brought back", async () => {

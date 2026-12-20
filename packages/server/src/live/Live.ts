@@ -10,9 +10,10 @@
  * changes, applied in order, is the later snapshot.
  */
 import * as Checks from "@upkeep/api/checks/Service";
-import type { Check } from "@upkeep/api/checks/Schema";
+import { type Check, Ran } from "@upkeep/api/checks/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
+import type { SessionId } from "@upkeep/api/ids";
 import {
   Explained,
   LiveChange,
@@ -86,9 +87,14 @@ const sessionItem = (session: Session): LiveItem =>
     }),
   });
 
-const checkItem = (check: Check, coordinator: LiveItem["coordinator"]) =>
+const checkItem = (
+  check: Check,
+  coordinator: LiveItem["coordinator"],
+  work: LiveItem["work"],
+) =>
   LiveItem.cases.Check.make({
     coordinator,
+    ...(work !== undefined && { work }),
     why: `${check.name} on ${check.repo}@${check.commit.slice(0, 7)}`,
     since: check.startedAt,
     check: check.id,
@@ -151,12 +157,13 @@ export const layer = Layer.effect(
       }
     };
 
-    const runItem = (run: Run): LiveItem => {
+    const runItem = (run: Run, work: LiveItem["work"]): LiveItem => {
       const machine = run.lease?.machine ?? run.machine;
       const step = run.step === undefined ? undefined : run.steps[run.step];
 
       return LiveItem.cases.Run.make({
         coordinator: run.coordinator,
+        ...(work !== undefined && { work }),
         ...(machine !== undefined && { machine }),
         why: `${run.definition.title}: ${firedText(run.fired)}`,
         until: untilText(run),
@@ -167,6 +174,40 @@ export const layer = Layer.effect(
         ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
       });
     };
+
+    /** The work a session belongs to, if it's still there and has one. */
+    const workOf = (session: SessionId | undefined) =>
+      session === undefined
+        ? Effect.succeed(undefined)
+        : sessions.get({ session }).pipe(
+            Effect.option,
+            Effect.map((found) =>
+              Option.getOrUndefined(
+                Option.flatMapNullishOr(found, (own) => own.owner.work),
+              ),
+            ),
+          );
+
+    /** A run carries the work of the session that started it by hand. */
+    const runWork = (run: Run) =>
+      workOf(Fired.guards.ByHand(run.fired) ? run.fired.session : undefined);
+
+    /** A check carries the work of the session that ran it, or of the one that started the run that did. */
+    const checkWork = (check: Check) =>
+      Ran.match(check.ran, {
+        Session: (ran) => workOf(ran.session),
+        Run: (ran) =>
+          runs.get({ run: ran.run }).pipe(
+            Effect.option,
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.succeed(undefined),
+                onSome: runWork,
+              }),
+            ),
+          ),
+        Ci: () => Effect.succeed(undefined),
+      });
 
     /** Sets or clears one item, telling subscribers if it changed. Callers hold the lock. */
     const put = (key: string, next: LiveItem | undefined) =>
@@ -201,7 +242,11 @@ export const layer = Layer.effect(
       RunChange.match(change, {
         Ended: (ended) => locked(put(`run:${ended.run}`, undefined)),
         Changed: (changed) =>
-          locked(put(`run:${changed.run.id}`, runItem(changed.run))),
+          runWork(changed.run).pipe(
+            Effect.flatMap((work) =>
+              locked(put(`run:${changed.run.id}`, runItem(changed.run, work))),
+            ),
+          ),
       });
 
     const route = (repo: Check["repo"]) =>
@@ -210,15 +255,15 @@ export const layer = Layer.effect(
         .pipe(Effect.map((routed) => routed.coordinator));
 
     const onCheck = (check: Check) =>
-      locked(
-        check.state === "running"
-          ? route(check.repo).pipe(
-              Effect.flatMap((coordinator) =>
-                put(`check:${check.id}`, checkItem(check, coordinator)),
+      check.state === "running"
+        ? Effect.all([route(check.repo), checkWork(check)]).pipe(
+            Effect.flatMap(([coordinator, work]) =>
+              locked(
+                put(`check:${check.id}`, checkItem(check, coordinator, work)),
               ),
-            )
-          : put(`check:${check.id}`, undefined),
-      );
+            ),
+          )
+        : locked(put(`check:${check.id}`, undefined));
 
     /**
      * A remit changed: every check in the view goes to whoever routes its
@@ -271,7 +316,7 @@ export const layer = Layer.effect(
           yield* put(`session:${session.id}`, sessionItem(session));
 
         for (const run of yield* runs.list({}))
-          yield* put(`run:${run.id}`, runItem(run));
+          yield* put(`run:${run.id}`, runItem(run, yield* runWork(run)));
 
         for (const check of yield* checks.list({
           states: ["running"],
@@ -279,7 +324,7 @@ export const layer = Layer.effect(
         }))
           yield* put(
             `check:${check.id}`,
-            checkItem(check, yield* route(check.repo)),
+            checkItem(check, yield* route(check.repo), yield* checkWork(check)),
           );
       }),
     );
@@ -348,7 +393,8 @@ export const layer = Layer.effect(
       if (Option.isSome(run)) {
         const found = yield* runs.get({ run: run.value }).pipe(Effect.option);
 
-        if (Option.isSome(found)) chain.push(runItem(found.value));
+        if (Option.isSome(found))
+          chain.push(runItem(found.value, yield* runWork(found.value)));
       }
 
       return Explained.make({ item, chain });
