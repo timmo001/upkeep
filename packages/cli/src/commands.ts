@@ -2,8 +2,8 @@
  * The Upkeep CLI's command tree. Every command lives here so help and
  * completions come from one place: the commands that are the CLI's own
  * (`serve`, `worker`, `selftest`, `self-update`, `pair`, `token issue`,
- * `ops`, `status`, and `import`, the switch's one-off from `@upkeep/migrate`), and one
- * group per service, generated from the ops table so an operation added to a
+ * `ops`, `status`, `moves`, and `import`, the switch's one-off from `@upkeep/migrate`), and one
+ * group per other service, generated from the ops table so an operation added to a
  * contract is a command with no further work.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop-effect/no-manual-tagged-construction, anti-slop/no-conditional-empty-object-spread -- the commands are generated from the ops table, so inputs and failures are generic, and the exit codes are plain data */
@@ -24,6 +24,7 @@ import { hostname } from "node:os";
 import { layer as apiLayer } from "./client.ts";
 import { load, loadFile } from "./connection.ts";
 import { exitCodeFor } from "./drain.ts";
+import { movesCommand, movesService } from "./moves.ts";
 import { parseJson } from "./ops/codec.ts";
 import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
@@ -405,12 +406,14 @@ const opCommand = (op: Operation) =>
     ),
   );
 
-const serviceCommands = services.map(([service, ops]) =>
-  Command.make(service).pipe(
-    Command.withDescription(`The ${service} service's operations`),
-    Command.withSubcommands(ops.map(opCommand)),
-  ),
-);
+const serviceCommands = services
+  .filter(([service]) => service !== movesService)
+  .map(([service, ops]) =>
+    Command.make(service).pipe(
+      Command.withDescription(`The ${service} service's operations`),
+      Command.withSubcommands(ops.map(opCommand)),
+    ),
+  );
 
 export const upkeep = Command.make("upkeep").pipe(
   Command.withDescription("Keep repositories and their consumers up to date"),
@@ -424,6 +427,7 @@ export const upkeep = Command.make("upkeep").pipe(
     opsCommand,
     statusCommand,
     importCommand,
+    movesCommand,
     ...serviceCommands,
   ]),
 );
