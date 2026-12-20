@@ -57,10 +57,12 @@ import {
   bearer,
   bearerProtocol,
   channelPath,
+  clientVersionHeader,
   protocol,
   rpcPath,
   rpcSocketPath,
   rpcSocketProtocol,
+  serverVersionHeader,
 } from "@upkeep/api/protocol";
 import { openLink } from "@upkeep/api/mux";
 import { unauthorized } from "@upkeep/api/remote";
@@ -102,6 +104,7 @@ import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
+import * as Guard from "./guard.ts";
 import * as Host from "./Host.ts";
 import { ServerRpcs } from "@upkeep/api/server";
 import * as Services from "./services.ts";
@@ -111,10 +114,14 @@ const files = Layer.succeed(
   new Map([["index.html", "<!doctype html><title>Upkeep</title>"]]),
 );
 
+/** The version the test server runs, so a dashboard naming another is behind it. */
+const running = "0.87.0.r10.gabc1234";
+
 /** The host as the binary serves it, over a store in `stateDir`. */
 const server = (stateDir: string) =>
   Host.layer.pipe(
     Layer.provide(files),
+    Layer.provide(Layer.succeed(Guard.RunningVersion, running)),
     Layer.provideMerge(Services.layer),
     Layer.provide(GitHubConfig.layerTest()),
     Layer.provide(Secrets.layerRandom),
@@ -481,12 +488,12 @@ test("the dashboard's socket takes its token as a subprotocol and carries many s
   });
 });
 
-/** How a real WebSocket dial offering `protocols` went: `open <answered protocol>`, or `refused`. */
-const dial = (protocols: ReadonlyArray<string>) =>
+/** How a real WebSocket dial offering `protocols` went: `open <answered protocol>`, or `refused`. `query` is added to the socket's address. */
+const dial = (protocols: ReadonlyArray<string>, query = "") =>
   HttpServer.addressFormattedWith((server) =>
     Effect.callback<string>((resume) => {
       const socket = new WebSocket(
-        new URL(rpcSocketPath, server.replace(/^http/, "ws")).href,
+        new URL(`${rpcSocketPath}${query}`, server.replace(/^http/, "ws")).href,
         [...protocols],
       );
 
@@ -520,6 +527,77 @@ test("the dashboard's socket takes only an upgrade that offers upkeep.rpc first,
     nothingOffered: "refused",
     rpcFirst: `open ${rpcSocketProtocol}`,
   });
+});
+
+/** A call to `path` with the token, naming `version` the way the dashboard does when there is one. */
+const callNamed = (path: string, token: string, version?: string) =>
+  Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient;
+
+    const request = HttpClientRequest.post(path).pipe(
+      HttpClientRequest.bearerToken(token),
+      version === undefined
+        ? (each) => each
+        : HttpClientRequest.setHeader(clientVersionHeader, version),
+    );
+
+    const response = yield* http.execute(request);
+
+    return {
+      status: response.status,
+      served: response.headers[serverVersionHeader],
+      body: yield* response.text,
+    };
+  });
+
+test("a dashboard on another version than the server is refused with a 426 at the RPC route and the socket, and a CLI or worker that names none never is", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard, cli, worker } = yield* tokens;
+      const behind = "0.86.0.r9.gdef5678";
+
+      const refused = yield* callNamed(rpcPath, dashboard, behind);
+
+      return {
+        refused: { ...refused, body: JSON.parse(refused.body) },
+        current: (yield* callNamed(rpcPath, dashboard, running)).status,
+        cli: (yield* callNamed(rpcPath, cli)).status,
+        worker: (yield* callNamed(rpcPath, worker)).status,
+        dev: (yield* callNamed(rpcPath, dashboard, "dev")).status,
+        answered: (yield* callNamed(rpcPath, dashboard)).served,
+        socketBehind: yield* dial(
+          [rpcSocketProtocol, bearerProtocol(dashboard)],
+          `?${clientVersionHeader}=${behind}`,
+        ),
+        socketCurrent: yield* dial(
+          [rpcSocketProtocol, bearerProtocol(dashboard)],
+          `?${clientVersionHeader}=${running}`,
+        ),
+        socketNamingNone: yield* dial([
+          rpcSocketProtocol,
+          bearerProtocol(dashboard),
+        ]),
+      };
+    }),
+  );
+
+  expect(result.refused).toEqual({
+    status: 426,
+    served: running,
+    body: {
+      error: "This dashboard is on another version than the server",
+      version: running,
+    },
+  });
+
+  expect(result.current).not.toBe(426);
+  expect(result.cli).not.toBe(426);
+  expect(result.worker).not.toBe(426);
+  expect(result.dev).not.toBe(426);
+  expect(result.answered).toBe(running);
+  expect(result.socketBehind).toBe("refused");
+  expect(result.socketCurrent).toBe(`open ${rpcSocketProtocol}`);
+  expect(result.socketNamingNone).toBe(`open ${rpcSocketProtocol}`);
 });
 
 test("a backup download matches its own route before the dashboard's catch-all", async () => {

@@ -6,7 +6,9 @@
  * page had loaded. The token rides as a subprotocol, since a browser can't
  * set a header on a WebSocket. `http` is the same calls over HTTP at
  * `rpcPath`, with the NDJSON serialization and the token as the bearer, for
- * a host that carries no WebSockets. Areas run their calls on the one
+ * a host that carries no WebSockets. Both name the build version for the
+ * server's guard and keep the page watching which version the server runs
+ * (`version.ts`). Areas run their calls on the one
  * `ManagedRuntime` the shell provides in `remoteContext`, never one of their
  * own.
  */
@@ -23,7 +25,6 @@ import * as Machines from "@upkeep/api/machines/Rpc";
 import * as Notifier from "@upkeep/api/notifier/Rpc";
 import {
   bearerProtocol,
-  rpcPath,
   rpcSocketPath,
   rpcSocketProtocol,
 } from "@upkeep/api/protocol";
@@ -31,11 +32,14 @@ import * as Runs from "@upkeep/api/runs/Rpc";
 import * as Sessions from "@upkeep/api/sessions/Rpc";
 import * as Wiki from "@upkeep/api/wiki/Rpc";
 import * as Work from "@upkeep/api/work/Rpc";
-import { Layer, ManagedRuntime } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
+import { versionQuery } from "./build-version.ts";
 import type { Transport } from "./contexts.ts";
+import { overHttp } from "./http.ts";
+import { checkVersion, watchLayer } from "./version.ts";
+import { keepWorkerSession } from "./worker-session.ts";
 
 /** Where the page keeps its token once it's paired. */
 export const tokenKey = "upkeep.token";
@@ -58,9 +62,13 @@ const services = Layer.mergeAll(
   Work.layerRemote,
 );
 
-/** The socket's address on `server`: `ws:` for `http:`, `wss:` for `https:`. */
+/**
+ * The socket's address on `server`: `ws:` for `http:`, `wss:` for `https:`,
+ * with the dashboard's build version as the query parameter the server's
+ * version guard reads, as a browser can't set a header here.
+ */
 export const socketUrl = (server: string) => {
-  const url = new URL(rpcSocketPath, server);
+  const url = new URL(`${rpcSocketPath}${versionQuery}`, server);
 
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 
@@ -88,6 +96,28 @@ export const offeredProtocols = (token: string) =>
     ? [rpcSocketProtocol, bearerProtocol(token)]
     : [rpcSocketProtocol];
 
+/**
+ * The global WebSocket, which asks the server what version it runs when the
+ * socket fails: a refused upgrade (a 426) tells the page nothing more.
+ */
+const checkingConstructor = (server: string) =>
+  Layer.effect(Socket.WebSocketConstructor)(
+    Effect.gen(function* () {
+      const open = yield* Socket.WebSocketConstructor;
+
+      return (url, options) => {
+        const socket = open(url, options);
+
+        socket.addEventListener(
+          "error",
+          () => void Effect.runPromise(checkVersion(server)),
+        );
+
+        return socket;
+      };
+    }),
+  ).pipe(Layer.provide(Socket.layerWebSocketConstructorGlobal));
+
 const overSocket = (server: string, token: string) =>
   RpcClient.layerProtocolSocket().pipe(
     Layer.provide(
@@ -95,19 +125,8 @@ const overSocket = (server: string, token: string) =>
         protocols: offeredProtocols(token),
       }),
     ),
-    Layer.provide(Socket.layerWebSocketConstructorGlobal),
+    Layer.provide(checkingConstructor(server)),
     Layer.provide(RpcSerialization.layerJson),
-  );
-
-const overHttp = (server: string, token: string) =>
-  RpcClient.layerProtocolHttp({
-    url: new URL(rpcPath, server).href,
-    transformClient: HttpClient.mapRequest(
-      HttpClientRequest.bearerToken(token),
-    ),
-  }).pipe(
-    Layer.provide(RpcSerialization.layerNdjson),
-    Layer.provide(FetchHttpClient.layer),
   );
 
 /** Every service, answered by the server at `server` with `token`. */
@@ -115,15 +134,22 @@ export const remote = (
   server: string,
   token: string,
   transport: Transport = "socket",
-) =>
-  ManagedRuntime.make(
-    services.pipe(
-      Layer.provide(
-        transport === "http"
-          ? overHttp(server, token)
-          : overSocket(server, token),
+) => {
+  // The worker answers a notification's button with what the page last connected with
+  void keepWorkerSession(server, token);
+
+  return ManagedRuntime.make(
+    Layer.mergeAll(
+      services.pipe(
+        Layer.provide(
+          transport === "http"
+            ? overHttp(server, token)
+            : overSocket(server, token),
+        ),
       ),
+      watchLayer(server),
     ),
   );
+};
 
 export type Remote = ReturnType<typeof remote>;

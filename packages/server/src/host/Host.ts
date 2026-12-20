@@ -11,7 +11,8 @@
  *
  * The dashboard is one page at `/`. Its panels and sheets open from the
  * page, never from paths, so any other path that isn't a built file is a
- * 404, old routes included.
+ * 404, old routes included. A dashboard on another version than the server is
+ * refused at the RPC route and the socket with a 426 (`guard.ts`).
  */
 import { protocol, rpcPath } from "@upkeep/api/protocol";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -25,6 +26,7 @@ import * as PairingHttp from "../pairing/Http.ts";
 import * as RepositoriesHttp from "../repositories/Http.ts";
 import { version } from "../version.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
+import * as Guard from "./guard.ts";
 import * as RpcSocket from "./socket.ts";
 
 const health = HttpRouter.add(
@@ -70,6 +72,7 @@ export const layer = HttpRouter.serve(
     RepositoriesHttp.route,
     ChannelHttp.route(ServerRpcs),
     dashboard,
+    Guard.layer,
   ),
   { disableListenLog: true },
 );
