@@ -40,6 +40,11 @@
       "action": "gh.write *",
       "resource": "gh_*delete* timmo001/groundwork*",
       "effect": "ask"
+    },
+    {
+      "action": "git.write *",
+      "resource": "git_branch_delete --force",
+      "effect": "allow"
     }
   ]
 }
