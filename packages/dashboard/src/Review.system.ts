@@ -2,23 +2,24 @@
  * The Review sheet's browser suite, over a held batch of wiki decision changes
  * (five proposals to two pages, two of them replacing the same entry). The
  * sheet opens with the page, by the first open item a review is for, and its
- * actions reject one proposal from the page, answer the batch (Approve all,
+ * actions reject or approve one proposal from the page, answer the batch (Approve all,
  * Reject all) and press j and k. It checks that every proposal drawn is the
- * server's, under the page it names, with a Reject of its own (unless it's the
+ * server's, under the page it names, with an Approve and a Reject of its own (unless it's the
  * only one left, which is open, names its page once and has Reject all at the
- * foot), that the footer
+ * foot, or is queued to land, which the row says once the server has it queued), that the footer
  * is always the item's own two answers, that changes replacing the same entry
  * are said so once and hold Approve all back until they're settled, and that j
  * and k move between proposals and stop at the ends.
  *
- * The suite's wiki has no pages, so every change reads as a new page and what
- * a diff draws is for `review/diff.test.ts`.
+ * The suite's wiki holds one stub page for each of the two paths, so the
+ * proposals can be made, and what a diff draws is for `review/diff.test.ts`.
  */
 import { expect } from "@anomaly/tear/mbt";
 import { CoordinatorId, WikiPath } from "@upkeep/api/ids";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
+import { seedPage } from "./live/seed.ts";
 import { serverView } from "./system-harness.ts";
 
 const proposals = [
@@ -29,8 +30,21 @@ const proposals = [
   ["sources/acme", "Automation style"],
 ] as const;
 
+const pages = [
+  ["repos/acme/thing", "repo"],
+  ["sources/acme", "note"],
+] as const;
+
 const seed = Effect.gen(function* () {
   const wiki = yield* Wiki.Service;
+
+  for (const [path, kind] of pages)
+    yield* seedPage({
+      path,
+      title: path,
+      kind,
+      markdown: `---\ntitle: ${path}\n---\n\n## Decisions\n\n### Earlier\n\nKind: fact\nSays: What the page already held.\n`,
+    });
 
   for (const [index, [path, heading]] of proposals.entries())
     yield* wiki.propose({
@@ -76,6 +90,9 @@ const ViewSchema = Schema.Struct({
       id: Schema.String,
       page: Schema.String,
       reject: Schema.Boolean,
+      approve: Schema.Boolean,
+      /** The row says it's queued to land, in place of the two buttons. */
+      queued: Schema.Boolean,
       open: Schema.Boolean,
     }),
   ),
@@ -101,6 +118,7 @@ const ViewSchema = Schema.Struct({
 
 type DriveAct =
   | { readonly kind: "reject-first" }
+  | { readonly kind: "approve-first" }
   | { readonly kind: "answer"; readonly answer: "approve" | "reject" }
   | { readonly kind: "key"; readonly key: "j" | "k" };
 
@@ -126,6 +144,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           id: li.getAttribute("data-proposal") ?? "",
           page: li.closest("[data-page]")?.getAttribute("data-page") ?? "",
           reject: li.querySelector("[data-reject]") != null,
+          approve: li.querySelector("[data-approve]") != null,
+          queued:
+            li.querySelector("[data-queued]")?.textContent === "Queued to land",
           open: li.querySelector("gw-expansion")?.hasAttribute("open") === true,
         })),
         headings: root?.querySelectorAll(".group h4").length ?? 0,
@@ -160,6 +181,14 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
       if (act.kind === "reject-first") {
         const button = root?.querySelector("[data-reject]");
+
+        if (button instanceof HTMLElement) button.click();
+
+        return;
+      }
+
+      if (act.kind === "approve-first") {
+        const button = root?.querySelector("[data-approve]");
 
         if (button instanceof HTMLElement) button.click();
 
@@ -217,6 +246,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
     return [
       ...out,
       step(drive<DriveAct, never>({ kind: "reject-first" })),
+      step(drive<DriveAct, never>({ kind: "approve-first" })),
       step(drive<DriveAct, never>({ kind: "key", key: "k" })),
       step(drive<DriveAct, never>({ kind: "answer", answer: "approve" })),
       step(drive<DriveAct, never>({ kind: "answer", answer: "reject" })),
@@ -231,6 +261,10 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
 
     const lone = view.rows.length === 1;
 
+    const stateOf = new Map(
+      server.proposals.map((each) => [each.id, each.state]),
+    );
+
     for (const row of view.rows) {
       expect(pathOf.get(row.id), "every-proposal-drawn-is-the-servers").toEqual(
         row.page,
@@ -238,7 +272,15 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       expect(
         row.reject,
         "a-proposal-has-its-own-reject-unless-it-is-the-only-one",
-      ).toEqual(!lone);
+      ).toEqual(!lone && !row.queued);
+      expect(
+        row.approve,
+        "a-proposal-has-its-own-approve-beside-its-reject",
+      ).toEqual(row.reject);
+      expect(
+        row.queued,
+        "a-proposal-says-queued-to-land-only-once-the-server-has-queued-it",
+      ).toEqual(row.queued && stateOf.get(row.id) === "queued");
     }
 
     // The only proposal left is open whatever its size, names its page once, and its diff runs the sheet's height

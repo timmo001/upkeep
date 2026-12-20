@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { rewrite as serverRewrite } from "@upkeep/api/wiki/rewrite";
+import { rewrite as serverRewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 
 const words = ["alpha", "beta", "gamma", "- item", "", "### Entry", "+ plus"];
@@ -100,6 +100,7 @@ const pageWords = [
   "### One",
   "### Two",
   "## Other",
+  "## Decisions",
   "Text.",
   "```",
   "### Not a heading",
@@ -110,6 +111,8 @@ const rows = [
   { kind: "decision", heading: "One", text: "Second." },
   { kind: "fix", heading: "### Two", text: "\nTwo, again.\n" },
   { kind: "fix", heading: "Three", text: "- a\n- b" },
+  { kind: "fix", heading: "Four", text: "- c", section: "Other" },
+  { kind: "decision", heading: "Five", text: "Chosen." },
   { kind: "decision", heading: undefined, text: "The body." },
   { kind: "new-page", heading: "Ignored", text: "# Fresh\n\nWhole." },
   { kind: "new-page", heading: undefined, text: "# Fresh\n" },
@@ -122,7 +125,7 @@ const landed = (current: string, row: (typeof rows)[number]) =>
     ? row.text.endsWith("\n")
       ? row.text
       : `${row.text}\n`
-    : serverRewrite(current, row.heading, row.text);
+    : serverRewrite(current, row.heading, row.text, sectionOf(row));
 
 propTest(
   "the preview is the page the server writes landing the same proposals in order, and each one finds the page the last left",

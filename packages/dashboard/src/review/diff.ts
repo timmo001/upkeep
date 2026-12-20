@@ -6,7 +6,7 @@
  * Proposals land one after another, each on what the last wrote, so `apply`
  * takes the page as it stands and a batch is a fold of it.
  */
-import { rewrite } from "@upkeep/api/wiki/rewrite";
+import { rewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
 
 /** A section before and after, with where it starts in the page (0-based). */
 export interface Change {
@@ -24,6 +24,7 @@ export interface Edit {
 export interface Written {
   readonly kind: string;
   readonly heading?: string | undefined;
+  readonly section?: string | undefined;
   readonly text: string;
 }
 
@@ -33,7 +34,7 @@ export const apply = (markdown: string, proposal: Written): string =>
     ? proposal.text.endsWith("\n")
       ? proposal.text
       : `${proposal.text}\n`
-    : rewrite(markdown, proposal.heading, proposal.text);
+    : rewrite(markdown, proposal.heading, proposal.text, sectionOf(proposal));
 
 /** The page after the proposals land on it one after another, in the order given. */
 export const land = (markdown: string, proposals: ReadonlyArray<Written>) =>

@@ -17,9 +17,10 @@
  * after rejecting the rest) is open whatever its size, with its diff running
  * the sheet's height and no Reject of its own, as Reject all is at the foot.
  * A panel draws only when it opens, so a batch of ninety stays quick. Each
- * proposal can be rejected on its own;
+ * proposal can be approved or rejected on its own (an approved one is queued
+ * to land on the next filing, without answering the item);
  * Approve all and Reject all, kept at the foot, answer the held item. Once the
- * last proposal is rejected the sheet closes with one toast.
+ * last proposal is decided the sheet closes with one toast.
  *
  * A code or skill review shows the change the server keeps for it
  * (`held.detail`): the facts, the builder's summary and the reviewer's notes,
@@ -156,6 +157,8 @@ export class Review extends Sheet implements AnswerHost {
     pages: { state: true },
     rejected: { state: true },
     rejecting: { state: true },
+    queued: { state: true },
+    approving: { state: true },
     names: { state: true },
     done: { state: true },
   };
@@ -356,6 +359,9 @@ export class Review extends Sheet implements AnswerHost {
   declare private pages: ReadonlyMap<WikiPath, Read>;
   declare private rejected: ReadonlySet<string>;
   declare private rejecting: ReadonlySet<string>;
+  /** The proposals approved on their own, queued to land on the next filing. */
+  declare private queued: ReadonlySet<string>;
+  declare private approving: ReadonlySet<string>;
   declare private names: ReadonlyMap<CoordinatorId, string>;
   declare private done: boolean;
 
@@ -389,6 +395,8 @@ export class Review extends Sheet implements AnswerHost {
     this.pages = new Map();
     this.rejected = new Set();
     this.rejecting = new Set();
+    this.queued = new Set();
+    this.approving = new Set();
     this.names = new Map();
     this.done = false;
 
@@ -504,6 +512,11 @@ export class Review extends Sheet implements AnswerHost {
     );
   }
 
+  /** The proposals still to decide: those queued on their own are decided already, though they stay in the list. */
+  private undecided() {
+    return this.order().filter((id) => !this.queued.has(id));
+  }
+
   /** The proposals still to decide, in the order they land. */
   private visible(): ReadonlyArray<Proposal> {
     return this.loaded.kind === "ready"
@@ -562,6 +575,7 @@ export class Review extends Sheet implements AnswerHost {
 
     this.loadedFor = item.id;
     this.rejected = new Set();
+    this.queued = new Set();
     this.loaded = { kind: "loading" };
 
     this.calls.run(
@@ -569,9 +583,17 @@ export class Review extends Sheet implements AnswerHost {
       Effect.flatMap(Wiki.Service, (wiki) => wiki.proposals()).pipe(
         Effect.match({
           onSuccess: (all) => {
+            // Those approved on their own stay in the batch, queued
             const proposals = all.filter(
               (proposal) =>
-                proposal.held === item.id && proposal.state === "held",
+                proposal.held === item.id &&
+                (proposal.state === "held" || proposal.state === "queued"),
+            );
+
+            this.queued = new Set(
+              proposals
+                .filter((proposal) => proposal.state === "queued")
+                .map((proposal) => proposal.id),
             );
 
             const layout = pagesOf(proposals).map(
@@ -930,7 +952,7 @@ export class Review extends Sheet implements AnswerHost {
   private reject(proposal: Proposal) {
     if (this.rejecting.has(proposal.id)) return;
 
-    const order = this.order();
+    const order = this.undecided();
     const at = order.indexOf(proposal.id);
     const next = order[at + 1] ?? order[at - 1];
 
@@ -950,9 +972,11 @@ export class Review extends Sheet implements AnswerHost {
       this.rejected = new Set(this.rejected).add(proposal.id);
       this.repaint(proposal.path);
 
-      if (this.order().length === 0) {
+      if (this.undecided().length === 0) {
         announce(
-          `Rejected: ${this.last?.title ?? "every change in this batch"}`,
+          this.queued.size > 0
+            ? `Decided: ${this.last?.title ?? "every change in this batch"}`
+            : `Rejected: ${this.last?.title ?? "every change in this batch"}`,
           "success",
         );
         this.finish();
@@ -980,6 +1004,66 @@ export class Review extends Sheet implements AnswerHost {
     );
   }
 
+  /** Approves one change on its own: it's queued to land on the next filing, and the item closes once every change in it is decided. */
+  private approve(proposal: Proposal) {
+    if (this.approving.has(proposal.id)) return;
+
+    const order = this.undecided();
+    const at = order.indexOf(proposal.id);
+    const next = order[at + 1] ?? order[at - 1];
+
+    const held =
+      this.proposalRow(proposal.id)?.matches(":focus-within") === true;
+
+    const flag = (on: boolean) => {
+      const set = new Set(this.approving);
+
+      if (on) set.add(proposal.id);
+      else set.delete(proposal.id);
+
+      this.approving = set;
+    };
+
+    const queued = () => {
+      this.queued = new Set(this.queued).add(proposal.id);
+
+      if (this.undecided().length === 0) {
+        announce(
+          `Queued to land: ${this.last?.title ?? "every change in this batch"}`,
+          "success",
+        );
+        this.finish();
+      } else if (held && next !== undefined) this.focusProposal(next);
+    };
+
+    flag(true);
+    this.run(
+      Effect.flatMap(Wiki.Service, (wiki) =>
+        wiki.approve({ proposal: proposal.id }),
+      ).pipe(
+        Effect.map(queued),
+        Effect.catchTag("NotApproved", () =>
+          Effect.sync(() =>
+            announce(
+              "This change can't be approved on its own any more: its batch was answered or the change was rejected.",
+              "danger",
+            ),
+          ),
+        ),
+        Effect.catchTag("ProposalNotFound", () => Effect.sync(queued)),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            announce(
+              "The server didn't answer, so the change isn't approved. Try again.",
+              "danger",
+            ),
+          ),
+        ),
+        Effect.ensuring(Effect.sync(() => flag(false))),
+      ),
+    );
+  }
+
   /** Puts the focus on the first proposal (or the item's main answer), once the sheet has opened; a person who has already put it in the sheet keeps it. */
   private place() {
     if (!this.placing) return;
@@ -990,7 +1074,7 @@ export class Review extends Sheet implements AnswerHost {
       return;
     }
 
-    const first = this.order()[0];
+    const first = this.undecided()[0];
 
     // The proposals are still being read: the first of them is where the focus goes
     if (
@@ -1220,9 +1304,10 @@ export class Review extends Sheet implements AnswerHost {
     </div>`;
   }
 
-  /** One proposal's panel: what it is in a line, the Reject, and its why and diff when it opens. */
+  /** One proposal's panel: what it is in a line, the Approve and Reject (or that it's queued to land), and its why and diff when it opens. */
   private proposalItem(proposal: Proposal, heading: string) {
     const only = this.visible().length === 1;
+    const queued = this.queued.has(proposal.id);
 
     return html`<li class="item" data-proposal=${proposal.id}>
       <gw-expansion
@@ -1233,18 +1318,34 @@ export class Review extends Sheet implements AnswerHost {
         @toggle=${(event: Event) => event.stopPropagation()}
       >
         ${
-          only
-            ? nothing
-            : html`<gw-button
+          queued
+            ? html`<gw-chip
                 slot="actions"
                 size="small"
-                appearance="outlined"
-                variant="danger"
-                data-reject=${proposal.id}
-                ?loading=${this.rejecting.has(proposal.id)}
-                @click=${() => this.reject(proposal)}
-                >Reject</gw-button
+                tone="success"
+                data-queued=${proposal.id}
+                >Queued to land</gw-chip
               >`
+            : only
+              ? nothing
+              : html`<gw-button
+                    slot="actions"
+                    size="small"
+                    appearance="outlined"
+                    data-approve=${proposal.id}
+                    ?loading=${this.approving.has(proposal.id)}
+                    @click=${() => this.approve(proposal)}
+                    >Approve</gw-button
+                  ><gw-button
+                    slot="actions"
+                    size="small"
+                    appearance="outlined"
+                    variant="danger"
+                    data-reject=${proposal.id}
+                    ?loading=${this.rejecting.has(proposal.id)}
+                    @click=${() => this.reject(proposal)}
+                    >Reject</gw-button
+                  >`
         }
       </gw-expansion>
     </li>`;
