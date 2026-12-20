@@ -12,7 +12,7 @@ import type { WikiPath } from "@upkeep/api/ids";
 import type { Page } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { Effect, Fiber } from "effect";
-import { css, html, LitElement } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
@@ -136,8 +136,13 @@ export class WikiSheet extends LitElement {
           >The server didn't answer for ${shown.path}.</gw-alert
         >`;
       case "page":
+        // A page that opens with its own H1 already says its title
         return html`<article data-path=${shown.path}>
-          <h2>${shown.page.entry.title}</h2>
+          ${
+            /^\s*#\s/.test(shown.page.markdown)
+              ? nothing
+              : html`<h2>${shown.page.entry.title}</h2>`
+          }
           <gw-markdown .content=${shown.page.markdown}></gw-markdown>
           ${
             shown.page.decisions.length === 0
