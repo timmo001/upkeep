@@ -44,6 +44,10 @@ export const fingerprint = (message: TranscriptMessage) => {
   return `${message.role}.${message.text.length}.${hash(message.text)}.${parts.length}.${hash(parts)}`;
 };
 
+/** The same for its text alone, which is all its Markdown depends on. */
+export const textPrint = (message: TranscriptMessage) =>
+  `${message.text.length}.${hash(message.text)}`;
+
 const same = (a: TranscriptMessage, b: TranscriptMessage) =>
   a === b ||
   (a.role === b.role &&

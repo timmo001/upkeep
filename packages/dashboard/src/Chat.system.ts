@@ -154,6 +154,40 @@ const seed = Effect.gen(function* () {
           text: "**Started** on `chat/index.ts` v0",
         },
         {
+          id: "w2b",
+          role: "assistant",
+          text: "",
+          parts: [
+            {
+              type: "reasoning",
+              text: "Looking at the chat first",
+              time: { created: 1000, completed: 13_000 },
+            },
+            {
+              type: "tool",
+              id: "call_read",
+              name: "read",
+              state: {
+                status: "completed",
+                input: { filePath: "/home/me/repos/upkeep/chat/index.ts" },
+                content: [{ type: "text", text: "export const chat = 1" }],
+              },
+              time: { created: 13_000, ran: 13_000, completed: 13_400 },
+            },
+            {
+              type: "tool",
+              id: "call_run",
+              name: "bash",
+              state: {
+                status: "error",
+                input: { command: "mise run check" },
+                error: { message: "exit 1" },
+              },
+              time: { created: 14_000, ran: 14_000, completed: 20_000 },
+            },
+          ],
+        },
+        {
           id: "w3",
           role: "assistant",
           text: "I need a decision v0",
@@ -509,11 +543,22 @@ export default areaTest<Server>({
           newest.id,
         );
 
-      if (chat.session === "ses_w1")
+      if (chat.session === "ses_w1") {
         expect(
           chat.heldLinks,
           "a-message-that-asked-him-links-to-decisions",
         ).toEqual([view.asked]);
+
+        // Its tool-only step is a row in its turn, not a bubble of its own
+        // (until a rewrite gives it words, which then splits its work around them)
+        if (drawn.includes("w2") && drawn.includes("w3"))
+          expect(
+            chat.groups.length,
+            `a-tool-only-step-is-one-work-row-in-its-turn (${chat.groups.join(",")} of ${drawn.join(",")})`,
+          ).toEqual(drawn.includes("w2b") ? 2 : 1);
+      }
+
+      expect(chat.details, "the-transcript-has-no-bare-details").toEqual(0);
     }
 
     // A fresh session continues an ended one, and the ended one reads as ended

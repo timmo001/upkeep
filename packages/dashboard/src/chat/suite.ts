@@ -105,6 +105,10 @@ const ChatView = Schema.Struct({
   clientHeight: Schema.Number,
   messages: Schema.Array(MessageRow),
   heldLinks: Schema.Array(Schema.String),
+  /** The tool rows drawn, the work groups they sit in, and the bare `<details>` left in the transcript (there should be none). */
+  tools: Schema.Number,
+  groups: Schema.Array(Schema.String),
+  details: Schema.Number,
   /** Where he had scrolled to in this session when he last left it, if the last action came back to it. */
   returned: Schema.NullOr(
     Schema.Struct({ top: Schema.Number, pinned: Schema.Boolean }),
@@ -366,7 +370,7 @@ const extra = (page: Page) =>
       });
     };
 
-    watch(chat, "article.message");
+    watch(chat, ".body");
 
     const edits = (element: Element) =>
       Number(element.getAttribute("data-tear-edits") ?? "0");
@@ -474,14 +478,20 @@ const extra = (page: Page) =>
           scroller instanceof HTMLElement ? scroller.scrollHeight : 0,
         clientHeight:
           scroller instanceof HTMLElement ? scroller.clientHeight : 0,
-        messages: [
-          ...(chatRoot?.querySelectorAll("article.message") ?? []),
-        ].map((message) => ({
-          id: message.getAttribute("data-id") ?? "",
-          role: message.getAttribute("data-role") ?? "",
-          text: text(message.querySelector(".body")),
-          edits: edits(message),
-        })),
+        messages: [...(chatRoot?.querySelectorAll(".said .body") ?? [])].map(
+          (body) => ({
+            id: body.getAttribute("data-message") ?? "",
+            role:
+              body.closest("article.message")?.getAttribute("data-role") ?? "",
+            text: text(body),
+            edits: edits(body),
+          }),
+        ),
+        tools: chatRoot?.querySelectorAll("[data-tool]").length ?? 0,
+        groups: [...(chatRoot?.querySelectorAll(".work[data-work]") ?? [])].map(
+          (each) => each.getAttribute("data-work") ?? "",
+        ),
+        details: chatRoot?.querySelectorAll("details").length ?? 0,
         heldLinks: [...(chatRoot?.querySelectorAll("[data-held]") ?? [])].map(
           (link) => link.getAttribute("data-held") ?? "",
         ),

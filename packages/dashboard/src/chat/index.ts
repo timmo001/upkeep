@@ -22,12 +22,14 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./about.ts";
 import "./composer.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
 import { getStorage } from "@timmo001/groundwork-ui";
+import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
 import { VirtualizerController } from "@tanstack/lit-virtual";
 import type {
@@ -37,7 +39,7 @@ import type {
   CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { HeldId, type CoordinatorId, type SessionId } from "@upkeep/api/ids";
+import { type CoordinatorId, type SessionId } from "@upkeep/api/ids";
 import { unauthorized } from "@upkeep/api/remote";
 import type {
   LinkFailed,
@@ -59,7 +61,6 @@ import {
   Option,
   Predicate,
   Result,
-  Schema,
   Stream,
 } from "effect";
 import { css, html, LitElement, nothing } from "lit";
@@ -74,13 +75,21 @@ import {
 import type { Remote } from "../shell/remote.ts";
 import { reconnecting } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
-import { phArrowClockwise, phPencilSimple, phX } from "../icons.ts";
+import {
+  phArrowClockwise,
+  phArrowDown,
+  phCheck,
+  phCopy,
+  phPencilSimple,
+  phX,
+} from "../icons.ts";
 import {
   type Composer,
   type ComposerSend,
   readDraft,
   writeDraft,
 } from "./composer.ts";
+import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
@@ -100,11 +109,13 @@ import { enrich } from "./rich.ts";
 import {
   applyMessage,
   empty,
-  fingerprint,
   mergeLatest,
   prependPage,
+  textPrint,
   type Transcript,
 } from "./transcript.ts";
+import { askedHeld, entriesOf, spoken, type Turn } from "./turns.ts";
+import { workGroup, workStyles, type WorkView } from "./work.ts";
 
 type Status = "none" | "loading" | "live" | "ended" | "missing" | "unreachable";
 
@@ -130,6 +141,7 @@ interface Kept {
 type Item =
   | { readonly key: string; readonly divider: SessionId }
   | { readonly key: string; readonly message: TranscriptMessage }
+  | { readonly key: string; readonly turn: Turn }
   | { readonly key: string; readonly pending: Entry };
 
 interface Rendered {
@@ -159,21 +171,12 @@ const keptSessions = 8;
 
 const bottomGap = 48;
 
-const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ held: HeldId }));
+/** A message longer than this folds to a few lines, with Show more. */
+const longChars = 1800;
+const longLines = 28;
 
-/**
- * The held item a message asked him about, when the runner marked its parts
- * with one (`{ held: "<id>" }`, alone or among the parts).
- */
-const askedHeld = (parts: TranscriptMessage["parts"]): HeldId | undefined =>
-  [parts]
-    .flat()
-    .flatMap((part) => {
-      const asked = decodeAsked(part);
-
-      return Option.isSome(asked) ? [asked.value.held] : [];
-    })
-    .at(0);
+const isLong = (text: string) =>
+  text.length > longChars || text.split("\n").length > longLines;
 
 const time = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
@@ -232,6 +235,9 @@ export class Chat extends LitElement {
     outbox: { state: true },
     announce: { state: true },
     connection: { state: true },
+    display: { state: true },
+    away: { state: true },
+    copied: { state: true },
   };
 
   static override readonly styles = css`
@@ -307,6 +313,22 @@ export class Chat extends LitElement {
       outline: 2px solid var(--gw-color-focus, Highlight);
     }
 
+    .frame {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      container-type: inline-size;
+      --reading: 52rem;
+    }
+
+    @container (min-width: 70rem) {
+      .frame {
+        --reading: 60rem;
+      }
+    }
+
     .scroll {
       flex: 1 1 auto;
       min-height: 0;
@@ -327,31 +349,110 @@ export class Chat extends LitElement {
       box-sizing: border-box;
     }
 
+    .column {
+      max-width: var(--reading);
+      margin-inline: auto;
+    }
+
     .empty {
       margin: var(--gw-space-4, 1rem);
       color: var(--gw-color-text-secondary, GrayText);
     }
 
+    .skeleton {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-5, 1.25rem);
+      max-width: var(--reading);
+      margin-inline: auto;
+      padding: var(--gw-space-4, 1rem) var(--gw-space-3, 0.75rem);
+      box-sizing: border-box;
+    }
+
+    .skeleton gw-skeleton {
+      width: 8rem;
+      height: 1rem;
+    }
+
+    .skeleton .you {
+      align-self: flex-end;
+      width: min(100%, 22rem);
+    }
+
+    .jump {
+      position: absolute;
+      inset-inline: 0;
+      inset-block-end: var(--gw-space-3, 0.75rem);
+      width: max-content;
+      margin-inline: auto;
+      box-shadow: var(--gw-shadow-s, none);
+    }
+
     .message,
     .pending {
-      max-width: 60rem;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      min-width: 0;
       border-radius: var(--gw-radius-panel, 0.5rem);
-      background: var(--gw-color-surface-lower, rgb(128 128 128 / 0.08));
+    }
+
+    .message[data-role="assistant"] {
+      padding: var(--gw-space-1, 0.25rem) 0;
     }
 
     .message[data-role="user"],
     .pending {
+      max-width: min(100%, 44rem);
+      margin-inline-start: auto;
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.15));
+    }
+
+    .message[data-role="system"] {
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      background: var(--gw-color-surface-lower, rgb(128 128 128 / 0.08));
+      color: var(--gw-color-text-secondary, GrayText);
     }
 
     .message > header,
     .pending > header {
       display: flex;
       gap: var(--gw-space-2, 0.5rem);
-      align-items: baseline;
+      align-items: center;
+      min-height: 1.75rem;
       font-weight: var(--gw-font-weight-strong, 600);
       font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    .message > header .copy {
+      margin-inline-start: auto;
+      opacity: 0;
+      transition: opacity var(--gw-motion-fast, 120ms);
+    }
+
+    .message:hover > header .copy,
+    .message:focus-within > header .copy,
+    .copy:focus-visible,
+    .copy[data-copied] {
+      opacity: 1;
+    }
+
+    @media (hover: none) {
+      .message > header .copy {
+        opacity: 1;
+      }
+    }
+
+    .said {
+      position: relative;
+    }
+
+    .said[data-clamped] .body {
+      max-height: 18rem;
+      overflow: hidden;
+      mask-image: linear-gradient(black 70%, transparent);
+    }
+
+    .said gw-button.more {
+      margin-block-start: var(--gw-space-1, 0.25rem);
     }
 
     .body {
@@ -391,15 +492,7 @@ export class Chat extends LitElement {
       max-width: 100%;
     }
 
-    details.parts {
-      margin-block-start: var(--gw-space-1, 0.25rem);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    details.parts pre {
-      overflow-x: auto;
-      max-height: 16rem;
-    }
+    ${workStyles}
 
     .divider {
       display: flex;
@@ -465,7 +558,19 @@ export class Chat extends LitElement {
   declare private outbox: ReadonlyArray<Entry>;
   declare private announce: string;
   declare private connection: Connection;
+  declare private display: Display;
+  declare private away: boolean;
+  /** The message or turn whose copy button just copied, for a moment. */
+  declare private copied: string | undefined;
 
+  /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
+  private readonly toggled = new Map<string, boolean>();
+  /** The long messages he has opened in full. */
+  private readonly unfolded = new Set<string>();
+  private readonly copying = new CopyFeedback((state) => {
+    if (state === "idle") this.copied = undefined;
+  });
+  private stopDisplay: (() => void) | undefined;
   private remote: Remote | undefined;
   private coordinatorFiber: Fiber.Fiber<void> | undefined;
   private sessionFiber: Fiber.Fiber<void> | undefined;
@@ -520,6 +625,9 @@ export class Chat extends LitElement {
     this.outbox = decode(storage.get(outboxKey));
     this.announce = "";
     this.connection = "unpaired";
+    this.display = readDisplay();
+    this.away = false;
+    this.copied = undefined;
 
     new ContextConsumer(this, {
       context: remoteContext,
@@ -535,6 +643,10 @@ export class Chat extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     window.addEventListener("gw-share", this.onShare);
+    this.display = readDisplay();
+    this.stopDisplay = watchDisplay(() => {
+      this.display = readDisplay();
+    });
 
     // The share target's parameters are taken off the address before the chat
     // loads, so the navigation that brought the page still has them
@@ -558,6 +670,8 @@ export class Chat extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("gw-share", this.onShare);
+    this.stopDisplay?.();
+    this.stopDisplay = undefined;
     this.stop();
   }
 
@@ -622,6 +736,11 @@ export class Chat extends LitElement {
     const loaded = (list: ReadonlyArray<Coordinator>) => {
       this.coordinators = new Map(list.map((each) => [each.id, each]));
       this.connection = "connected";
+
+      // With no session to follow, there is nothing left to wait for
+      if (this.following === undefined && this.view.status === "loading")
+        this.view = none;
+
       this.retarget();
     };
 
@@ -1094,8 +1213,28 @@ export class Chat extends LitElement {
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <
       bottomGap;
 
+    // Reactive, so the jump button shows only while he's away from the bottom
+    this.away = !this.pinned;
+
     if (scroller.scrollTop < 240) this.loadOlder();
   };
+
+  /** Back to the newest message, and following it again. */
+  private jump() {
+    const last = this.items.length - 1;
+
+    this.pinned = true;
+    this.away = false;
+
+    if (last >= 0)
+      this.virtualizer.getVirtualizer().scrollToIndex(last, { align: "end" });
+
+    void this.updateComplete.then(() => {
+      const scroller = this.scroller.value;
+
+      if (scroller !== undefined) scroller.scrollTop = scroller.scrollHeight;
+    });
+  }
 
   /** The coordinator whose own chat is open, which is the one pending messages show in. */
   private get bubbles(): CoordinatorId | undefined {
@@ -1144,10 +1283,11 @@ export class Chat extends LitElement {
         ...(replaces === undefined
           ? []
           : [{ key: "divider", divider: replaces }]),
-        ...transcript.messages.map((message) => ({
-          key: message.id,
-          message,
-        })),
+        ...entriesOf(transcript.messages).map((entry) =>
+          entry.kind === "turn"
+            ? { key: entry.turn.key, turn: entry.turn }
+            : { key: entry.message.id, message: entry.message },
+        ),
         ...(scope === undefined ? [] : pendingOf(this.outbox, scope)).map(
           (entry) => ({ key: `pending:${entry.key}`, pending: entry }),
         ),
@@ -1200,7 +1340,7 @@ export class Chat extends LitElement {
 
   /** A message's HTML, made again only when its content changed. */
   private markup(message: TranscriptMessage): Rendered {
-    const print = fingerprint(message);
+    const print = textPrint(message);
     const known = this.rendered.get(message.id);
 
     if (known?.print === print) return known;
@@ -1223,43 +1363,134 @@ export class Chat extends LitElement {
     return next;
   }
 
-  private message(message: TranscriptMessage) {
+  /** Copies what he'd read, and shows the check for a moment. */
+  private copy(key: string, text: string) {
+    void this.copying.copy(text).then((worked) => {
+      if (worked) this.copied = key;
+    });
+  }
+
+  private copyButton(key: string, text: string) {
+    const done = this.copied === key;
+
+    return html`<gw-button
+      class="copy"
+      size="xs"
+      appearance="plain"
+      variant="neutral"
+      labels="hide"
+      icon=${done ? phCheck : phCopy}
+      ?data-copied=${done}
+      data-copy
+      @click=${() => this.copy(key, text)}
+      >${done ? "Copied" : "Copy message"}</gw-button
+    >`;
+  }
+
+  /** What was said in one message: its Markdown, folded when it's long, and a link to Decisions when it asked him something. */
+  private said(message: TranscriptMessage) {
     const { html: body, renders } = this.markup(message);
     const held = askedHeld(message.parts);
     const open = this.openConsumer.value;
+    const long = isLong(message.text);
+    const folded = long && !this.unfolded.has(message.id);
 
+    return html`<div class="said" ?data-clamped=${folded}>
+      <div class="body" data-message=${message.id} data-renders=${renders}>
+        ${unsafeHTML(body)}
+      </div>
+      ${
+        long
+          ? html`<gw-button
+              class="more"
+              size="xs"
+              appearance="plain"
+              variant="neutral"
+              data-more
+              @click=${() => {
+                if (folded) this.unfolded.add(message.id);
+                else this.unfolded.delete(message.id);
+
+                this.requestUpdate();
+              }}
+              >${folded ? "Show more" : "Show less"}</gw-button
+            >`
+          : nothing
+      }
+      ${
+        held === undefined
+          ? nothing
+          : html`<gw-button
+              size="xs"
+              appearance="plain"
+              variant="neutral"
+              data-held=${held}
+              @click=${() =>
+                open?.open({ area: "decisions", params: { held } })}
+              >Open in Decisions</gw-button
+            >`
+      }
+    </div>`;
+  }
+
+  /** A person's message, or a note from the system. */
+  private message(message: TranscriptMessage) {
     return html`<article
       class="message"
       data-id=${message.id}
       data-role=${message.role}
-      data-renders=${renders}
     >
       <header>
         <span>${roleName(message.role)}</span>
         <span class="time">${time.format(DateTime.toDateUtc(message.at))}</span>
+        ${this.copyButton(message.id, message.text)}
       </header>
-      <div class="body">${unsafeHTML(body)}</div>
-      ${
-        held === undefined
-          ? nothing
-          : html`<button
-              type="button"
-              class="link"
-              data-held=${held}
-              @click=${() =>
-                open?.open({ area: "decisions", params: { held } })}
-            >
-              Open in Decisions
-            </button>`
-      }
-      ${
-        message.parts === undefined
-          ? nothing
-          : html`<details class="parts">
-              <summary>Details</summary>
-              <pre>${JSON.stringify(message.parts, null, 2)}</pre>
-            </details>`
-      }
+      ${this.said(message)}
+    </article>`;
+  }
+
+  /** What the work rows need from the chat: the setting, whether it's going on now, and what he has opened. */
+  private workView(live: boolean): WorkView {
+    return {
+      display: this.display,
+      live,
+      open: (key, fallback) => this.toggled.get(key) ?? fallback,
+      toggled: (key, open) => {
+        this.toggled.set(key, open);
+
+        // He's reading, so the view stays where he is while the row glides,
+        // and follows the bottom again after it if that's where it ends up
+        this.pinned = false;
+        window.setTimeout(this.onScroll, 400);
+      },
+    };
+  }
+
+  /** One assistant turn as one block: what it said, with its work in rows between. */
+  private turn(turn: Turn, live: boolean) {
+    const view = this.workView(live);
+    const text = spoken(turn);
+
+    return html`<article
+      class="message"
+      data-id=${turn.key}
+      data-role="assistant"
+      data-turn
+    >
+      <header>
+        <span>Assistant</span>
+        <span class="time">${time.format(DateTime.toDateUtc(turn.at))}</span>
+        ${text === "" ? nothing : this.copyButton(turn.key, text)}
+      </header>
+      ${repeat(
+        turn.blocks,
+        (block) =>
+          block.kind === "say" ? block.message.id : `work:${block.key}`,
+        (block) =>
+          block.kind === "say"
+            ? this.said(block.message)
+            : workGroup(block, view),
+      )}
     </article>`;
   }
 
@@ -1342,6 +1573,8 @@ export class Chat extends LitElement {
 
   private row(item: Item) {
     if ("message" in item) return this.message(item.message);
+
+    if ("turn" in item) return this.turn(item.turn, this.live(item.key));
 
     if ("pending" in item) return this.pendingBubble(item.pending);
 
@@ -1449,46 +1682,89 @@ export class Chat extends LitElement {
     return nothing;
   }
 
+  /** Whether the turn is the newest one in a session still at work, so a call with no result is still running. */
+  private live(key: string) {
+    const state = this.view.session?.state;
+
+    if (state === undefined || state === "idle" || state === "ended")
+      return false;
+
+    return this.items.findLast((each) => "turn" in each)?.key === key;
+  }
+
   private list() {
     const virtualizer = this.virtualizer.getVirtualizer();
     const { status } = this.view;
+    const loadingFirst = status === "loading" && this.items.length === 0;
 
-    return html`<div
-      class="scroll"
-      data-scroller
-      ${ref(this.scroller)}
-      @scroll=${this.onScroll}
-    >
+    return html`<div class="frame">
+      <div
+        class="scroll"
+        data-scroller
+        ${ref(this.scroller)}
+        @scroll=${this.onScroll}
+      >
+        ${
+          this.items.length === 0 && status !== "loading"
+            ? html`<p class="empty">
+                ${status === "none" ? "Nothing to show yet." : "No messages yet."}
+              </p>`
+            : nothing
+        }
+        ${
+          loadingFirst
+            ? html`<div
+                class="skeleton"
+                role="status"
+                aria-busy="true"
+                aria-label="Loading messages"
+                data-skeleton
+              >
+                <gw-skeleton class="you"></gw-skeleton>
+                <gw-skeleton-lines lines="3"></gw-skeleton-lines>
+                <gw-skeleton></gw-skeleton>
+                <gw-skeleton-lines lines="4"></gw-skeleton-lines>
+              </div>`
+            : nothing
+        }
+        <div class="sizer" style="height: ${virtualizer.getTotalSize()}px">
+          ${repeat(
+            virtualizer.getVirtualItems(),
+            (virtual) => virtual.key,
+            (virtual) => {
+              const item = this.items[virtual.index];
+
+              return item === undefined
+                ? nothing
+                : html`<div
+                    class="row"
+                    data-index=${virtual.index}
+                    style="transform: translateY(${virtual.start}px)"
+                    ${ref((element) => {
+                      if (element instanceof HTMLElement)
+                        virtualizer.measureElement(element);
+                    })}
+                  >
+                    <div class="column">${this.row(item)}</div>
+                  </div>`;
+            },
+          )}
+        </div>
+      </div>
       ${
-        this.items.length === 0 && status !== "loading"
-          ? html`<p class="empty">
-              ${status === "none" ? "Nothing to show yet." : "No messages yet."}
-            </p>`
+        this.away && this.items.length > 0
+          ? html`<gw-button
+              class="jump"
+              size="small"
+              appearance="filled"
+              variant="neutral"
+              icon=${phArrowDown}
+              data-jump
+              @click=${() => this.jump()}
+              >Jump to latest</gw-button
+            >`
           : nothing
       }
-      <div class="sizer" style="height: ${virtualizer.getTotalSize()}px">
-        ${repeat(
-          virtualizer.getVirtualItems(),
-          (virtual) => virtual.key,
-          (virtual) => {
-            const item = this.items[virtual.index];
-
-            return item === undefined
-              ? nothing
-              : html`<div
-                  class="row"
-                  data-index=${virtual.index}
-                  style="transform: translateY(${virtual.start}px)"
-                  ${ref((element) => {
-                    if (element instanceof HTMLElement)
-                      virtualizer.measureElement(element);
-                  })}
-                >
-                  ${this.row(item)}
-                </div>`;
-          },
-        )}
-      </div>
     </div>`;
   }
 

@@ -42,6 +42,7 @@ import { patched } from "../search/patched.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
+import "./chat.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
@@ -1280,6 +1281,7 @@ export class SettingsSheet extends Sheet {
         <h3>Coordinators</h3>
         ${this.coordinators.map((found) => this.coordinatorBlock(found))}
       </section>
+      <upkeep-chat-settings></upkeep-chat-settings>
       ${this.accessSection()} ${this.machinesSection()} ${this.backupsSection()}
       ${this.notificationsSection()}
       <gw-popover
