@@ -69,4 +69,6 @@ export const statements: ReadonlyArray<string> = [
 export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "activity", type: "TEXT" },
   { table: "sessions", name: "context_pct", type: "INTEGER" },
+  /** When the session entered its current state, so the left column counts the turn, not the session. */
+  { table: "sessions", name: "state_at", type: "TEXT" },
 ];

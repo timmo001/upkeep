@@ -5,8 +5,10 @@
  * the agents any of them started (OpenCode's own child sessions too) nested
  * under that one, folding like any nav-list row. Every session in the tree
  * is on exactly one row. A state chip names what an agent is doing and for
- * how long it has run; one waiting on a permission shows that instead, so
- * the thing he has to answer is never hidden in the list. Descriptions are
+ * how long it has been in that state (this turn, not since it started); one
+ * waiting on a permission shows that instead, so
+ * the thing he has to answer is never hidden in the list. A row's count is
+ * its context use, and a coordinator's also its unread messages. Descriptions are
  * not here: they're behind the chat header's About. An agent's row is named
  * for its repository, as the server lists it (see `names.ts`), with the
  * repository's name above the topic when it isn't the group's own.
@@ -55,7 +57,7 @@ const toneOf = (state: string): Tone => {
   return "neutral";
 };
 
-/** How long a row has been going, whatever it's doing: a row that is idle or waiting shows it too. */
+/** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. */
 export const chipOf = (row: Row, asks: number, now: number) => {
   if (asks > 0)
     return {
@@ -63,7 +65,7 @@ export const chipOf = (row: Row, asks: number, now: number) => {
       tone: "danger" as const,
     };
 
-  const elapsed = since(row.since, now);
+  const elapsed = since(row.stateSince, now);
   const state = elapsed === "now" ? row.state : `${row.state} ${elapsed}`;
 
   return {
@@ -197,8 +199,19 @@ const stated = (
     ? item
     : Object.assign({}, item, { chip: state.chip, chipTone: state.tone });
 
-const counted = (item: NavItem, count: number): NavItem =>
+const counted = (item: NavItem, count: string | number): NavItem =>
   count === 0 ? item : Object.assign({}, item, { count });
+
+/**
+ * A coordinator row's one count slot: its unread messages as a plain number,
+ * its own session's context use with a `%`, and both as "3 · 53%" (unread
+ * first, since it's the one he acts on) when both apply.
+ */
+const countOf = (unread: number, contextPct: number | undefined) => {
+  if (contextPct === undefined) return unread;
+
+  return unread === 0 ? `${contextPct}%` : `${unread} · ${contextPct}%`;
+};
 
 /** Every root of a branch, the ones started for open work and the rest, oldest first. */
 const rootsOf = (branch: Branch): ReadonlyArray<Node> =>
@@ -238,7 +251,7 @@ export const navOf = (input: NavInput): NavItem[] => {
       open: true,
     };
 
-    return counted(stated(item, state), unread);
+    return counted(stated(item, state), countOf(unread, own?.row.contextPct));
   });
 };
 

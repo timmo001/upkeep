@@ -990,6 +990,42 @@ test("a worker going idle, waiting and ended wakes its coordinator once for each
   );
 });
 
+test("a session's state clock starts when its state changes, is kept while it stays so, and starts again on the next turn", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const at = (state: "running" | "idle", after: Duration.Input) =>
+        TestClock.adjust(after).pipe(
+          Effect.andThen(sessions.observe({ session: worker.id, state })),
+          Effect.map(
+            (session) =>
+              DateTime.toEpochMillis(session.stateSince ?? session.startedAt) -
+              DateTime.toEpochMillis(worker.startedAt),
+          ),
+        );
+
+      return {
+        still: yield* at("running", "1 hour"),
+        idle: yield* at("idle", "5 minutes"),
+        stillIdle: yield* at("idle", "5 minutes"),
+        again: yield* at("running", "20 minutes"),
+      };
+    }),
+  );
+
+  const minute = 60_000;
+
+  // A session starts running, and its clock isn't moved by being seen running
+  expect(result.still).toBe(0);
+  expect(result.idle).toBe(65 * minute);
+  expect(result.stillIdle).toBe(65 * minute);
+  expect(result.again).toBe(90 * minute);
+});
+
 /** Whole minutes of the test clock, with the stall check's own work let run after each. */
 const minutes = (count: number) =>
   Effect.gen(function* () {

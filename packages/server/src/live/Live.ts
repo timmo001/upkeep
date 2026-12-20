@@ -81,6 +81,9 @@ const sessionItem = (session: Session): LiveItem =>
     ...(session.contextPct !== undefined && {
       contextPct: session.contextPct,
     }),
+    ...(session.stateSince !== undefined && {
+      stateSince: session.stateSince,
+    }),
   });
 
 const checkItem = (check: Check, coordinator: LiveItem["coordinator"]) =>

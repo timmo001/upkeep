@@ -26,6 +26,7 @@ const row = (state: string, since: number, until?: string): Row => ({
   unowned: false,
   directory: undefined,
   since,
+  stateSince: since,
 });
 
 const labels = ["State", "Doing", "Role", "Machine", "Model"];
@@ -126,5 +127,20 @@ propTest(
     expect(chip).toBe(
       state === "running" ? "running 1m · shell" : `${state} 1m`,
     );
+  }),
+);
+
+propTest(
+  "a row's clock counts from when its state began, so a new turn starts it again, and not from when the session started",
+  property(states, minutes, (state, minute) => {
+    const hours = 3 * 3_600_000;
+    const now = hours + minute * 60_000;
+    const turn = { ...row(state, 0), stateSince: hours };
+
+    expect(chipOf(turn, 0, now).chip).toBe(`${state} ${minute}m`);
+    expect(peekFacts(turn, undefined, now)[0]?.value).toBe(
+      `${state} for ${minute}m`,
+    );
+    expect(chipOf({ ...turn, stateSince: now }, 0, now).chip).toBe(state);
   }),
 );

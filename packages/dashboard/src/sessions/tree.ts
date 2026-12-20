@@ -42,6 +42,8 @@ export interface Row {
   readonly directory: string | undefined;
   /** When it started, in milliseconds, which orders the rows. */
   readonly since: number;
+  /** When it entered its current state, in milliseconds, which the row's clock counts from: the turn, not the session. */
+  readonly stateSince: number;
   /** The tool it's running now, while it runs one. */
   readonly activity?: string;
   /** How much of its context window it has used, 0 to 100. */
@@ -88,6 +90,7 @@ export const rowOf = (session: Session): Row => ({
   unowned: session.owner.flagged === "unowned",
   directory: session.directory,
   since: DateTime.toEpochMillis(session.startedAt),
+  stateSince: DateTime.toEpochMillis(session.stateSince ?? session.startedAt),
   ...(session.activity !== undefined && { activity: session.activity }),
   ...(session.contextPct !== undefined && { contextPct: session.contextPct }),
 });
@@ -105,6 +108,7 @@ const sameRow = (a: Row, b: Row) =>
   a.unowned === b.unowned &&
   a.directory === b.directory &&
   a.since === b.since &&
+  a.stateSince === b.stateSince &&
   a.activity === b.activity &&
   a.contextPct === b.contextPct;
 
@@ -310,6 +314,10 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     unowned: item.coordinator === general ? (known?.unowned ?? false) : false,
     directory: known?.directory,
     since: known?.since ?? DateTime.toEpochMillis(item.since),
+    stateSince:
+      item.stateSince === undefined
+        ? (known?.stateSince ?? DateTime.toEpochMillis(item.since))
+        : DateTime.toEpochMillis(item.stateSince),
     ...(item.activity !== undefined && { activity: item.activity }),
     ...(item.contextPct !== undefined && { contextPct: item.contextPct }),
   };

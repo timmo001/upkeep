@@ -91,6 +91,8 @@ export const Session = Schema.Struct({
   activity: Schema.optionalKey(Schema.String),
   /** How much of its context window it has used, 0 to 100. */
   contextPct: Schema.optionalKey(ContextPct),
+  /** When it entered its current state, from the worker's observations; the left column counts a turn from here, not from `startedAt`. */
+  stateSince: Schema.optionalKey(Instant),
 });
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}

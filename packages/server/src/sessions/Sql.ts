@@ -118,6 +118,7 @@ interface Row {
   readonly compacted_at: string | null;
   readonly activity: string | null;
   readonly context_pct: number | null;
+  readonly state_at: string | null;
 }
 
 interface WakeRow {
@@ -167,6 +168,7 @@ const toSession = (row: Row): Session =>
       ["replaces", row.replaces],
       ["activity", row.activity],
       ["contextPct", row.context_pct],
+      ["stateSince", row.state_at],
     ]),
   );
 
@@ -513,12 +515,12 @@ export const layerSql = Layer.effect(
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at)
+            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at)
               VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
                 ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
                 ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
                 ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
-                ${session.replaces ?? null}, ${compactedAt ?? null})
+                ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)})
               ON CONFLICT (id) DO NOTHING`;
 
             yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
@@ -537,7 +539,7 @@ export const layerSql = Layer.effect(
       if (row.state !== "ended") {
         const at = yield* nowIso;
 
-        yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${row.id}`.pipe(
+        yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${row.id}`.pipe(
           Effect.orDie,
         );
       }
@@ -1049,7 +1051,7 @@ export const layerSql = Layer.effect(
         Effect.gen(function* () {
           const at = yield* nowIso;
 
-          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
+          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
             Effect.orDie,
           );
           yield* sql`UPDATE session_wakes SET session = ${successor.id} WHERE session = ${old.id}`.pipe(
@@ -1174,7 +1176,7 @@ export const layerSql = Layer.effect(
 
       const at = yield* nowIso;
 
-      yield* sql`UPDATE sessions SET state = 'compacting', compacted_at = ${at} WHERE id = ${row.id}`.pipe(
+      yield* sql`UPDATE sessions SET state = 'compacting', compacted_at = ${at}, state_at = ${at} WHERE id = ${row.id}`.pipe(
         Effect.orDie,
       );
       yield* publish(row.id);
@@ -1219,7 +1221,9 @@ export const layerSql = Layer.effect(
       }
 
       if (row.state === "running") {
-        yield* sql`UPDATE sessions SET state = 'idle', activity = NULL WHERE id = ${row.id} AND state = 'running'`.pipe(
+        const at = yield* nowIso;
+
+        yield* sql`UPDATE sessions SET state = 'idle', activity = NULL, state_at = ${at} WHERE id = ${row.id} AND state = 'running'`.pipe(
           Effect.orDie,
         );
         yield* publish(row.id);
@@ -1442,11 +1446,13 @@ export const layerSql = Layer.effect(
       const endedAt =
         input.state === "ended" ? (before.ended_at ?? at) : before.ended_at;
 
+      const stateAt = input.state === before.state ? before.state_at : at;
+
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* sql`UPDATE sessions SET state = ${input.state}, until = ${input.until ?? null},
-              title = ${title}, ended_at = ${endedAt},
+              title = ${title}, ended_at = ${endedAt}, state_at = ${stateAt},
               activity = ${input.activity ?? null}, context_pct = ${input.contextPct ?? null}
               WHERE id = ${before.id}`;
 

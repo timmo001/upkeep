@@ -21,7 +21,7 @@ export const peekFacts = (
   now: number,
   repository?: Repository,
 ): ReadonlyArray<Fact> => {
-  const elapsed = since(row.since, now);
+  const elapsed = since(row.stateSince, now);
   const until = session?.until ?? row.until;
 
   const state = elapsed === "now" ? row.state : `${row.state} for ${elapsed}`;

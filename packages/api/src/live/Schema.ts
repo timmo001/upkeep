@@ -40,6 +40,8 @@ export const LiveItem = Schema.TaggedUnion({
     /** The tool or step it's on now (release-17: 3b). */
     activity: Schema.optionalKey(Schema.String),
     contextPct: Schema.optionalKey(ContextPct),
+    /** When it entered its current state. */
+    stateSince: Schema.optionalKey(Instant),
   },
   Run: {
     ...common,
