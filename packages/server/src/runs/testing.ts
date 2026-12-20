@@ -225,17 +225,24 @@ export const standIns = Layer.effectContext(
           );
         }),
       disconnect: (machine) =>
-        Ref.update(connections, (all) => {
-          const next = new Map(all);
-          const known = next.get(machine);
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
 
-          if (known !== undefined)
-            next.set(machine, {
-              machine: Object.assign({}, known.machine, { connected: false }),
-              client: undefined,
-            });
+          yield* Ref.update(connections, (all) => {
+            const next = new Map(all);
+            const known = next.get(machine);
 
-          return next;
+            if (known !== undefined)
+              next.set(machine, {
+                machine: Object.assign({}, known.machine, {
+                  connected: false,
+                  lastSeen: now,
+                }),
+                client: undefined,
+              });
+
+            return next;
+          });
         }),
       nudges: Ref.get(nudges),
       cancels: Ref.get(cancels),

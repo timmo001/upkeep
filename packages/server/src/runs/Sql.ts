@@ -216,7 +216,6 @@ const verb = {
   held: "needs you",
   failed: "failed",
   cancelled: "was cancelled",
-  // release-17: Part D says who interrupted it and what was lost
   interrupted: "was interrupted",
 } as const satisfies Record<Finished["result"], string>;
 
@@ -366,6 +365,10 @@ export const layerSql = Layer.effect(
       const failures: Array<DateTime.Utc> = [];
 
       for (const row of recent) {
+        // An interrupted run says nothing about the automation: it neither
+        // adds to a failure streak nor ends one
+        if (row.result === "interrupted") continue;
+
         if (row.result !== "failed") break;
 
         failures.push(DateTime.makeUnsafe(row.at));
@@ -1117,9 +1120,44 @@ export const layerSql = Layer.effect(
         Effect.orDie,
       );
 
+      const seen = new Map<string, number>(
+        (yield* machines.list()).map((machine) => [
+          machine.id,
+          DateTime.toEpochMillis(machine.lastSeen),
+        ]),
+      );
+
       let requeued = false;
 
       for (const row of lapsed) {
+        // A running run whose machine's link closed, or said hello again,
+        // after the run's last heartbeat was cut off by a restart of the
+        // worker or the server: nothing it did is lost to a fault, so it
+        // closes as interrupted, which heals nothing, and the next run
+        // catches up
+        const lastBeat =
+          row.lease_until === null
+            ? 0
+            : DateTime.toEpochMillis(DateTime.makeUnsafe(row.lease_until)) -
+              Duration.toMillis(leaseFor);
+
+        if (
+          row.state === "running" &&
+          row.lease_machine !== null &&
+          (seen.get(row.lease_machine) ?? 0) > lastBeat
+        ) {
+          yield* close(toRun(row), {
+            result: "interrupted",
+            summary: "its worker restarted; the next run catches up",
+            steps: 0,
+            outputs: [],
+            agent: false,
+            lapsedBefore: nowIso,
+          });
+
+          continue;
+        }
+
         if (row.attempt >= 2) {
           yield* close(toRun(row), {
             result: "failed",

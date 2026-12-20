@@ -664,7 +664,26 @@ const runsHost = host<App, Act, string, Snap>({
       peakLanes: app.sim.peakLanes,
     };
   },
-  close: (app) => Effect.runPromise(Scope.close(app.scope, Exit.void)),
+  close: async (app) => {
+    // A run in hand tells the server it was interrupted, which a frozen clock
+    // would never time out if the link is already gone, so time moves meanwhile
+    let closed = false;
+
+    const closing = Effect.runPromise(
+      Scope.close(app.scope, Exit.void),
+    ).finally(() => {
+      closed = true;
+    });
+
+    for (let second = 0; second < 15 && !closed; second++) {
+      await Effect.runPromise(
+        Effect.provide(TestClock.adjust(1_000), app.clock),
+      );
+      await settle(app);
+    }
+
+    await closing;
+  },
 });
 
 const plans: ReadonlyArray<ReadonlyArray<Kind>> = [

@@ -44,7 +44,7 @@ const idle = Layer.effect(
       start: () => Effect.succeed(false),
       running: Effect.succeed([]),
       cancel: () => Effect.void,
-      cancelAll: Effect.void,
+      interruptAll: Effect.void,
       idle: Effect.void,
       ended,
     });
@@ -141,7 +141,7 @@ const midRun = (gate: Deferred.Deferred<void>, counts: Ref.Ref<Counts>) => {
         start: () => Effect.succeed(false),
         running: Effect.succeed([run]),
         cancel: () => Effect.void,
-        cancelAll: Deferred.isDone(gate).pipe(
+        interruptAll: Deferred.isDone(gate).pipe(
           Effect.flatMap((finished) =>
             finished
               ? Effect.void

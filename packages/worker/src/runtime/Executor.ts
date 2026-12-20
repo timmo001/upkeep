@@ -4,9 +4,13 @@
  * every step, the retry of a transient failure, and `runs.finish` at the end.
  *
  * The run ends one of three ways, raced: its steps end (finish with their
- * result), `worker.cancelRun` is called (finish `cancelled` with the outcomes
- * so far), or the server says the lease is gone (nothing more is said to the
- * server, since another machine may hold the run now).
+ * result), it's stopped (`worker.cancelRun` finishes it `cancelled`; a drain
+ * that runs out of time finishes it `interrupted`, both with the outcomes so
+ * far), or the server says the lease is gone (nothing more is said to the
+ * server, since another machine may hold the run now). A worker told to stop
+ * while a run is going (SIGTERM) finishes it `interrupted` too, before its
+ * link closes, so the server doesn't fail it or heal it: the next run catches
+ * up.
  */
 import { NotRunningHere } from "@upkeep/api/channel";
 import type { RunId } from "@upkeep/api/ids";
@@ -44,13 +48,13 @@ import {
 } from "effect";
 import { finishRetry, heartbeatDelay, transientDelay } from "./backoff.ts";
 import { Identity } from "./Hello.ts";
-import { agentOf, resultOf, summaryOf } from "./outcome.ts";
+import { agentOf, resultOf, type Stopped, summaryOf } from "./outcome.ts";
 import { RunLog } from "./RunLog.ts";
 import { ServerClient } from "./Server.ts";
 import { type Current, StepRegistry } from "./Steps.ts";
 
 interface Entry {
-  readonly cancel: Deferred.Deferred<void>;
+  readonly stop: Deferred.Deferred<Stopped>;
 }
 
 interface Done {
@@ -66,7 +70,8 @@ export class Executor extends Context.Service<
     readonly running: Effect.Effect<ReadonlyArray<RunId>>;
     /** Ends the run with `cancelled`, once its fiber has stopped. */
     readonly cancel: (run: RunId) => Effect.Effect<void, NotRunningHere>;
-    readonly cancelAll: Effect.Effect<void>;
+    /** Ends every run here with `interrupted`, for a drain that has waited long enough. */
+    readonly interruptAll: Effect.Effect<void>;
     /** Completes once no run is running here. */
     readonly idle: Effect.Effect<void>;
     /** Wakes whenever a run has ended, so the claim loop can fill the lane. */
@@ -158,7 +163,7 @@ export const layer = Layer.effect(
 
     const execute = Effect.fnUntraced(function* (
       run: Run,
-      cancelled: Deferred.Deferred<void>,
+      stop: Deferred.Deferred<Stopped>,
     ) {
       const done: Array<Done> = [];
       const lost = yield* Deferred.make<void>();
@@ -354,6 +359,63 @@ export const layer = Layer.effect(
           )
         : 15_000;
 
+      /** Tells the server how the run ended, with the outcomes so far. */
+      const report = Effect.fnUntraced(function* (
+        stopped: Stopped | undefined,
+        retries = true,
+      ) {
+        const result = resultOf(
+          done.map(({ outcome }) => outcome),
+          stopped,
+        );
+
+        const text = yield* log.text(run.id);
+
+        const base = {
+          key: `${run.id}:${attemptNumber}:finish`,
+          run: run.id,
+          machine,
+          result,
+          summary: summaryOf(done),
+          steps: done.map(({ outcome }) => outcome),
+          outputs: done.flatMap(({ outcome }) => outcome.outputs),
+          agent: agentOf(done.map(({ outcome }) => outcome)),
+        };
+
+        const finished: Finished =
+          result === "failed" || result === "held"
+            ? { ...base, log: text }
+            : base;
+
+        const refused = (error: RunNotFound | LeaseLost | Unauthorized) =>
+          log.write(
+            run.id,
+            "warn",
+            `The server didn't take the finish: ${error._tag}`,
+          );
+
+        yield* client["runs.finish"](finished).pipe(
+          Effect.retry({
+            while: Predicate.isTagged("RpcClientError"),
+            schedule: Schedule.spaced(Duration.millis(finishRetry.every)),
+            times: retries ? finishRetry.giveUp / finishRetry.every : 0,
+          }),
+          Effect.catchTags({
+            RpcClientError: () =>
+              log.write(
+                run.id,
+                "error",
+                "Gave up telling the server how the run ended",
+              ),
+            RunNotFound: refused,
+            LeaseLost: refused,
+            Unauthorized: refused,
+          }),
+        );
+
+        yield* log.close(run.id);
+      });
+
       const how = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(beat(first));
@@ -361,9 +423,30 @@ export const layer = Layer.effect(
           return yield* Effect.raceAll([
             steps.pipe(Effect.as("ended" as const)),
             Deferred.await(lost).pipe(Effect.as("lost" as const)),
-            Deferred.await(cancelled).pipe(Effect.as("cancelled" as const)),
+            Deferred.await(stop),
           ]);
         }),
+      ).pipe(
+        // A worker told to stop with this run in hand (SIGTERM) says so while
+        // its link is still up, so the run is closed `interrupted` and isn't
+        // left to lapse, fail and be healed
+        Effect.onInterrupt(() =>
+          Deferred.isDone(lost).pipe(
+            Effect.flatMap((gone) =>
+              gone
+                ? Effect.void
+                : log
+                    .write(
+                      run.id,
+                      "warn",
+                      "The worker is stopping, so this run was interrupted",
+                    )
+                    .pipe(Effect.andThen(report("interrupted", false))),
+            ),
+            Effect.timeoutOption("10 seconds"),
+            Effect.ignore,
+          ),
+        ),
       );
 
       if (how === "lost" || (yield* Deferred.isDone(lost))) {
@@ -376,70 +459,21 @@ export const layer = Layer.effect(
         return yield* log.close(run.id);
       }
 
-      const result = resultOf(
-        done.map(({ outcome }) => outcome),
-        how === "cancelled",
-      );
-
-      const text = yield* log.text(run.id);
-
-      const base = {
-        key: `${run.id}:${attemptNumber}:finish`,
-        run: run.id,
-        machine,
-        result,
-        summary: summaryOf(done),
-        steps: done.map(({ outcome }) => outcome),
-        outputs: done.flatMap(({ outcome }) => outcome.outputs),
-        agent: agentOf(done.map(({ outcome }) => outcome)),
-      };
-
-      const finished: Finished =
-        result === "failed" || result === "held"
-          ? { ...base, log: text }
-          : base;
-
-      const refused = (error: RunNotFound | LeaseLost | Unauthorized) =>
-        log.write(
-          run.id,
-          "warn",
-          `The server didn't take the finish: ${error._tag}`,
-        );
-
-      yield* client["runs.finish"](finished).pipe(
-        Effect.retry({
-          while: Predicate.isTagged("RpcClientError"),
-          schedule: Schedule.spaced(Duration.millis(finishRetry.every)),
-          times: finishRetry.giveUp / finishRetry.every,
-        }),
-        Effect.catchTags({
-          RpcClientError: () =>
-            log.write(
-              run.id,
-              "error",
-              "Gave up telling the server how the run ended",
-            ),
-          RunNotFound: refused,
-          LeaseLost: refused,
-          Unauthorized: refused,
-        }),
-      );
-
-      yield* log.close(run.id);
+      yield* report(how === "ended" ? undefined : how);
     });
 
     const start = Effect.fnUntraced(function* (run: Run) {
-      const cancel = yield* Deferred.make<void>();
+      const stop = yield* Deferred.make<Stopped>();
 
       const added = yield* Ref.modify(entries, (all) =>
         all.has(run.id)
           ? ([false, all] as const)
-          : ([true, new Map(all).set(run.id, { cancel })] as const),
+          : ([true, new Map(all).set(run.id, { stop })] as const),
       );
 
       if (!added) return false;
 
-      yield* execute(run, cancel).pipe(
+      yield* execute(run, stop).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.void
@@ -467,12 +501,12 @@ export const layer = Layer.effect(
 
       if (entry === undefined) return yield* new NotRunningHere({ run });
 
-      yield* Deferred.succeed(entry.cancel, undefined);
+      yield* Deferred.succeed(entry.stop, "cancelled");
     });
 
-    const cancelAll = Effect.gen(function* () {
+    const interruptAll = Effect.gen(function* () {
       for (const entry of (yield* Ref.get(entries)).values())
-        yield* Deferred.succeed(entry.cancel, undefined);
+        yield* Deferred.succeed(entry.stop, "interrupted");
     });
 
     const idle = Effect.scoped(
@@ -483,6 +517,6 @@ export const layer = Layer.effect(
       }),
     );
 
-    return Executor.of({ start, running, cancel, cancelAll, idle, ended });
+    return Executor.of({ start, running, cancel, interruptAll, idle, ended });
   }),
 );

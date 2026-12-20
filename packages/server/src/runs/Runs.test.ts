@@ -874,6 +874,119 @@ test("a lease that lapses requeues the run once, and fails it the second time wi
   ).toBe(true);
 });
 
+test("a run a worker finishes interrupted fires no automation.failed, queues no heal and doesn't count towards backoff", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* runs.finish(
+        finished("end", claim.id, alpha, {
+          result: "interrupted",
+          summary: "noop: cut by a restart",
+        }),
+      );
+
+      const open = yield* runs.list({});
+      const next = yield* runs.queue({ automation: noop, fired: byHand });
+      const rows = (yield* runLog).entries;
+
+      return { open, next, rows };
+    }),
+  );
+
+  expect(result.open).toEqual([]);
+  expect(result.next.decision._tag).toBe("Queued");
+
+  const ended = result.rows.filter((row) => row.text.includes("interrupted"));
+
+  expect(ended).toHaveLength(1);
+  expect(ended[0]?.level).toBe("info");
+  expect(ended[0]?.notable).toBe(true);
+});
+
+test("a running run whose worker restarted lapses as interrupted, not failed, healed or requeued, and one that merely stopped beating still fails", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      const startRun = (machine: MachineId, key: string) =>
+        Effect.gen(function* () {
+          yield* runs.queue({ automation: noop, fired: byHand });
+
+          const [claim] = yield* runs.claim({ machine, lanes: 1 });
+
+          if (claim === undefined) throw new Error("nothing claimed");
+
+          yield* runs.progress({ key, run: claim.id, machine, step: 0 });
+
+          return claim;
+        });
+
+      // One run on alpha, which then restarts and so closes its link
+      const cut = yield* startRun(alpha, "cut:0");
+
+      yield* TestClock.adjust(minutes(1));
+      yield* fixture.disconnect("alpha");
+      yield* TestClock.adjust(minutes(11));
+
+      const afterRestart = yield* runs.list({});
+
+      // Then one on beta, whose link never closes, that just stops beating
+      const stuck = yield* startRun(beta, "stuck:0");
+
+      yield* TestClock.adjust(minutes(11));
+
+      const afterStuck = yield* runs.list({});
+      const rows = (yield* runLog).entries;
+
+      return { cut, stuck, afterRestart, afterStuck, rows };
+    }),
+  );
+
+  // The restarted one is closed interrupted: no heal queued, nothing requeued
+  expect(result.afterRestart).toEqual([]);
+
+  const cutRow = result.rows.find((row) => row.run === result.cut.id);
+
+  expect(cutRow?.text).toContain("was interrupted");
+  expect(cutRow?.level).toBe("info");
+
+  // The one that stopped beating on a link that stayed up is requeued as before
+  expect(result.afterStuck.map((open) => open.id)).toEqual([result.stuck.id]);
+  expect(result.afterStuck[0]?.state).toBe("queued");
+});
+
 test("a heartbeat or progress keeps a lease from lapsing", async () => {
   const result = await run(
     Effect.gen(function* () {

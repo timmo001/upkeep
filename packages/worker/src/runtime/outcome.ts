@@ -8,15 +8,19 @@ import type { StepOutcome } from "@upkeep/api/steps";
 
 export type Result = Finished["result"];
 
+/** Why a run was stopped before its steps ended: asked to by hand, or cut by a worker that's going. */
+export type Stopped = "cancelled" | "interrupted";
+
 /**
- * Cancelled when it was; else failed if any step failed; else held if any
- * held; else done if any did; else nothing, which is also what no steps are.
+ * Cancelled or interrupted when it was stopped; else failed if any step
+ * failed; else held if any held; else done if any did; else nothing, which is
+ * also what no steps are.
  */
 export const resultOf = (
   outcomes: ReadonlyArray<Pick<StepOutcome, "outcome">>,
-  cancelled: boolean,
+  stopped: Stopped | undefined,
 ): Result => {
-  if (cancelled) return "cancelled";
+  if (stopped !== undefined) return stopped;
 
   const has = (outcome: StepOutcome["outcome"]) =>
     outcomes.some((step) => step.outcome === outcome);

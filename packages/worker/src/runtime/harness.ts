@@ -52,6 +52,8 @@ export interface Harness {
   readonly server: () => WorkerClient | null;
   readonly tick: (seconds: number) => Promise<void>;
   readonly close: () => Promise<void>;
+  /** Closes the worker's scope alone, as a SIGTERM does, leaving the stand-in server up. */
+  readonly stopWorker: () => Promise<void>;
 }
 
 export const start = Date.parse("2026-03-10T12:00:00Z");
@@ -192,6 +194,9 @@ export const startHarness = async <E>(
 ): Promise<Harness> => {
   const seed = "harness";
   const scope = Scope.makeUnsafe();
+  // The worker's own scope, so a test can stop it while the server's end of
+  // the link is still up, as a SIGTERM does
+  const workerScope = Scope.forkUnsafe(scope);
 
   const seeded = <A, F>(effect: Effect.Effect<A, F>) =>
     Effect.runPromise(Random.withSeed(effect, seed));
@@ -224,7 +229,7 @@ export const startHarness = async <E>(
     Layer.provideMerge(Layer.succeedContext(clock)),
   );
 
-  const ctx = await seeded(Layer.buildWithScope(worker, scope));
+  const ctx = await seeded(Layer.buildWithScope(worker, workerScope));
 
   const acceptor = Effect.gen(function* () {
     while (true) {
@@ -263,5 +268,6 @@ export const startHarness = async <E>(
       }
     },
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+    stopWorker: () => Effect.runPromise(Scope.close(workerScope, Exit.void)),
   };
 };

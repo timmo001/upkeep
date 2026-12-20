@@ -21,7 +21,7 @@ import { type StopReason, Worker } from "./Worker.ts";
 /** The most `worker.inboxSend` keys remembered. */
 export const sentKeys = 1_000;
 
-/** How long a self-update waits for running runs before cancelling the rest. */
+/** How long a self-update waits for running runs before interrupting the rest. */
 export const drainFor = Duration.minutes(30);
 
 /** The text inside an AppleScript string literal. */
@@ -128,7 +128,7 @@ export const layer = WorkerRpcs.toLayer(
       Effect.gen(function* () {
         yield* lanes.drain.pipe(Effect.timeoutOption("1 minute"));
         yield* executor.idle.pipe(Effect.timeoutOption(drainFor));
-        yield* executor.cancelAll;
+        yield* executor.interruptAll;
         yield* executor.idle.pipe(Effect.timeoutOption("1 minute"));
         yield* worker.stop(reason);
       });

@@ -1,8 +1,8 @@
 /**
- * The result of a run's steps as properties: cancelling wins, then a failed
- * step, then a held one, then a done one, and nothing otherwise; the agent
- * flag is set exactly when some step started one; a summary never runs past
- * 1,000 characters.
+ * The result of a run's steps as properties: being stopped wins (cancelled or
+ * interrupted, as it was), then a failed step, then a held one, then a done
+ * one, and nothing otherwise; the agent flag is set exactly when some step
+ * started one; a summary never runs past 1,000 characters.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -21,24 +21,29 @@ const steps = gen.array(
 
 propTest(
   "resultOf follows the precedence, and an empty list is nothing",
-  property(steps, gen.bool(), (list, cancelled, cx) => {
-    const kinds = new Set(list.map((step) => step.outcome));
-    const result = resultOf(list, cancelled);
+  property(
+    steps,
+    gen.constantFrom(undefined, "cancelled" as const, "interrupted" as const),
+    (list, stopped, cx) => {
+      const kinds = new Set(list.map((step) => step.outcome));
+      const result = resultOf(list, stopped);
 
-    cx.collect(result);
+      cx.collect(result);
 
-    const expected = cancelled
-      ? "cancelled"
-      : kinds.has("failed")
-        ? "failed"
-        : kinds.has("held")
-          ? "held"
-          : kinds.has("done")
-            ? "done"
-            : "nothing";
+      const expected =
+        stopped !== undefined
+          ? stopped
+          : kinds.has("failed")
+            ? "failed"
+            : kinds.has("held")
+              ? "held"
+              : kinds.has("done")
+                ? "done"
+                : "nothing";
 
-    expect(result).toBe(expected);
-  }),
+      expect(result).toBe(expected);
+    },
+  ),
 );
 
 propTest(
