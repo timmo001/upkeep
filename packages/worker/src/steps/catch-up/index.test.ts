@@ -54,6 +54,7 @@ const wiki = Wiki.of({
   search: () => unused,
   brief: () => unused,
   propose: () => unused,
+  saveState: () => unused,
   proposals: () => unused,
   land: () => unused,
   reject: () => unused,

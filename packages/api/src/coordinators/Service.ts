@@ -10,6 +10,7 @@ import type {
   AttachSession,
   Brief,
   CannotRetire,
+  CheckpointRequest,
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
@@ -77,12 +78,29 @@ export interface Interface {
   readonly attachSession: (
     input: AttachSession,
   ) => Effect.Effect<Coordinator, CoordinatorNotFound>;
-  /** Starts a new session from a written handover; the old one stays readable. */
+  /**
+   * Starts a new session from the coordinator's saved state page (and any
+   * handover text), moves its running workers to it and archives its idle
+   * sessions; the old one stays readable unless it still has a running
+   * subagent.
+   */
   readonly freshSession: (
     input: FreshSession,
   ) => Effect.Effect<
     Session,
     CoordinatorNotFound | CoordinatorRetired | NoRunner | LinkFailed
+  >;
+  /**
+   * Asks the coordinator to save its state and start fresh: it's woken with
+   * the closure prompt, and its checkpoint is pending until it calls
+   * `freshSession` (or 15 minutes pass). A repeat while one is pending
+   * changes nothing.
+   */
+  readonly checkpoint: (
+    input: CheckpointRequest,
+  ) => Effect.Effect<
+    Coordinator,
+    CoordinatorNotFound | CoordinatorRetired | NoRunner
   >;
   readonly retire: (
     input: Retire,

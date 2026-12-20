@@ -104,6 +104,7 @@ export const coordinatorsLayer = Layer.succeed(
     brief: unused,
     attachSession: unused,
     freshSession: unused,
+    checkpoint: unused,
     retire: unused,
     changes: () => Stream.empty,
   }),

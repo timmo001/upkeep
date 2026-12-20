@@ -27,6 +27,7 @@ import {
   PageNotFound,
   ProposalInvalid,
   ProposalNotFound,
+  stateSections,
 } from "@upkeep/api/wiki/Schema";
 import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { NewProposal } from "@upkeep/api/wiki/Schema";
@@ -1534,6 +1535,102 @@ test("saving his automation lands the file as his own commit and reloads it", as
       expect(failed.message).toContain("refused");
       expect(yield* dirty).toBe("");
       expect(yield* read("automations/other.md")).toBeUndefined();
+    }),
+  );
+});
+
+test("saveState lands a coordinator's state page at once as one commit, reads back, replaces the last one, and refuses a missing section or a design decision", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const hooks = yield* CoordinatorHooks;
+      const sections = stateSections.map((name) => `## ${name}\n\nNone.\n`);
+      const page = (extra = "") => `${sections.join("\n")}${extra}`;
+      const before = yield* commitCount;
+
+      const saved = yield* wiki.saveState({
+        coordinator: coordinator("upkeep"),
+        text: page(),
+      });
+
+      expect(String(saved.path)).toBe("coordinators/upkeep/state");
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* lastMessage).toBe(
+        "Save coordinators/upkeep/state\n\nSaved-by: coordinator/upkeep",
+      );
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("coordinators/upkeep/state.md")).toContain(
+        "# Upkeep state",
+      );
+      expect(yield* hooks.wikiState(coordinator("upkeep"))).toContain(
+        "## Open work",
+      );
+      expect((yield* wiki.page({ path: saved.path })).markdown).toContain(
+        "## Later",
+      );
+
+      yield* wiki.saveState({
+        coordinator: coordinator("upkeep"),
+        text: page("\nOne more line.\n"),
+      });
+
+      expect(yield* commitCount).toBe(before + 2);
+      expect(yield* read("coordinators/upkeep/state.md")).toContain(
+        "One more line.",
+      );
+
+      const missing = yield* Effect.flip(
+        wiki.saveState({
+          coordinator: coordinator("upkeep"),
+          text: "## Open work\n\nNone.\n",
+        }),
+      );
+
+      expect(missing._tag).toBe("ProposalInvalid");
+
+      const decided = yield* Effect.flip(
+        wiki.saveState({
+          coordinator: coordinator("upkeep"),
+          text: page(
+            "\n### Rebuild\n\nKind: design decision, set by him on 2026-12-19\nSays: Rebuild it.\n",
+          ),
+        }),
+      );
+
+      expect(decided._tag).toBe("ProposalInvalid");
+      expect(yield* commitCount).toBe(before + 2);
+
+      yield* refusePushes;
+
+      const failed = yield* Effect.flip(
+        wiki.saveState({
+          coordinator: coordinator("upkeep"),
+          text: page("\nPush me.\n"),
+        }),
+      );
+
+      expect(failed._tag).toBe("LandingFailed");
+      expect(yield* dirty).toBe("");
+    }),
+  );
+});
+
+test("the brief leaves the coordinator's own state page out", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      yield* wiki.saveState({
+        coordinator: coordinator("upkeep"),
+        text: stateSections.map((name) => `## ${name}\n\nNone.\n`).join("\n"),
+      });
+
+      const brief = yield* wiki.brief({ coordinator: coordinator("upkeep") });
+
+      expect(brief.pages.map((entry) => String(entry.path))).not.toContain(
+        "coordinators/upkeep/state",
+      );
     }),
   );
 });

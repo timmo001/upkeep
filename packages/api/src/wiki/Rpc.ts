@@ -25,6 +25,7 @@ import {
   ProposalNotFound,
   ProposalRef,
   Rely,
+  SaveState,
   Stamp,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -47,6 +48,11 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([ProposalInvalid, PageNotFound]),
   }),
   Rpc.make("wiki.proposals", { success: Schema.Array(Proposal) }),
+  Rpc.make("wiki.saveState", {
+    payload: SaveState,
+    success: IndexEntry,
+    error: Schema.Union([ProposalInvalid, LandingFailed]),
+  }),
   Rpc.make("wiki.land", {
     payload: Land,
     success: Landed,
@@ -87,6 +93,7 @@ export const layerRemote = Layer.effect(
       brief: (input) => call(client["wiki.brief"](input)),
       propose: (input) => call(client["wiki.propose"](input)),
       proposals: () => call(client["wiki.proposals"]()),
+      saveState: (input) => call(client["wiki.saveState"](input)),
       land: (input) => call(client["wiki.land"](input)),
       reject: (input) => call(client["wiki.reject"](input)),
       approve: (input) => call(client["wiki.approve"](input)),

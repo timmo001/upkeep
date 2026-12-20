@@ -53,13 +53,17 @@ export const repoOf = (path: string) => {
     : undefined;
 };
 
-/** `coordinators/<id>` and `machines/<id>`: the id after the folder. */
+const isState = (parts: ReadonlyArray<string>) =>
+  parts.length === 3 && parts[2] === "state";
+
+/** `coordinators/<id>` and `machines/<id>`: the id after the folder; a coordinator's `state` page under it counts as its own. */
 export const idOf = (path: string, folder: "coordinators" | "machines") => {
   const parts = path.split("/");
 
-  return parts.length === 2 && parts[0] === folder && parts[1] !== ""
-    ? parts[1]
-    : undefined;
+  const own =
+    parts.length === 2 || (folder === "coordinators" && isState(parts));
+
+  return own && parts[0] === folder && parts[1] !== "" ? parts[1] : undefined;
 };
 
 export interface Entry {

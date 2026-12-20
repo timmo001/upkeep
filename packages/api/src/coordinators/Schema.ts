@@ -36,6 +36,29 @@ export const Remit = Schema.Struct({
 
 export interface Remit extends Schema.Schema.Type<typeof Remit> {}
 
+/** Why a checkpoint starts: a work item is done, the user pressed Start fresh, or the session is old. */
+export const CheckpointReason = Schema.Literals([
+  "work-done",
+  "by-hand",
+  "age",
+]);
+
+export type CheckpointReason = typeof CheckpointReason.Type;
+
+/**
+ * Where a coordinator is in its checkpoints: one asked for and not yet taken
+ * (the coordinator has been told to save its state and start fresh), and
+ * when the last one finished.
+ */
+export const Checkpoint = Schema.Struct({
+  pending: Schema.optionalKey(
+    Schema.Struct({ at: Instant, reason: CheckpointReason }),
+  ),
+  lastAt: Schema.optionalKey(Instant),
+});
+
+export interface Checkpoint extends Schema.Schema.Type<typeof Checkpoint> {}
+
 export const Coordinator = Schema.Struct({
   id: CoordinatorId,
   name: Schema.NonEmptyString,
@@ -45,6 +68,7 @@ export const Coordinator = Schema.Struct({
   session: Schema.optionalKey(SessionId),
   state: Schema.Literals(["active", "retired"]),
   successor: Schema.optionalKey(CoordinatorId),
+  checkpoint: Schema.optionalKey(Checkpoint),
 });
 
 export interface Coordinator extends Schema.Schema.Type<typeof Coordinator> {}
@@ -236,14 +260,27 @@ export interface AttachSession extends Schema.Schema.Type<
   typeof AttachSession
 > {}
 
-/** Starts a fresh session for a coordinator from a written handover. */
+/**
+ * Starts a fresh session for a coordinator. It starts from the coordinator's
+ * saved state page; `handover` is extra text, put under it.
+ */
 export const FreshSession = Schema.Struct({
   coordinator: CoordinatorId,
-  handover: Schema.NonEmptyString,
-  reason: Schema.Literals(["compaction", "periodic", "switch", "by-hand"]),
+  handover: Schema.optionalKey(Schema.NonEmptyString),
+  reason: Schema.Literals(["work-done", "age", "switch", "by-hand"]),
 });
 
 export interface FreshSession extends Schema.Schema.Type<typeof FreshSession> {}
+
+/** Asks a coordinator to save its state and start fresh at its next idle moment. */
+export const CheckpointRequest = Schema.Struct({
+  coordinator: CoordinatorId,
+  reason: CheckpointReason,
+});
+
+export interface CheckpointRequest extends Schema.Schema.Type<
+  typeof CheckpointRequest
+> {}
 
 export const Retire = Schema.Struct({
   coordinator: CoordinatorId,

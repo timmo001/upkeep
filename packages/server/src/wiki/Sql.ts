@@ -72,6 +72,7 @@ import {
   ProposalNotFound,
   type ProposalRef,
   type Rely,
+  type SaveState,
   type Stamp,
 } from "@upkeep/api/wiki/Schema";
 import { Service } from "@upkeep/api/wiki/Service";
@@ -113,6 +114,7 @@ import {
 } from "./landing.ts";
 import { configOf, escaped, lintPage, textProblems } from "./lint.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
+import { stateMarkdown, stateProblems } from "./state.ts";
 
 interface PageRow {
   readonly path: string;
@@ -536,9 +538,10 @@ export const layerSql = Layer.effect(
       const own = `coordinators/${input.coordinator}`;
 
       const rows = yield* sql<PageRow>`SELECT * FROM wiki_pages
-        WHERE EXISTS (SELECT 1 FROM json_each(coordinators) WHERE value = ${input.coordinator})
+        WHERE (EXISTS (SELECT 1 FROM json_each(coordinators) WHERE value = ${input.coordinator})
           OR path = ${own}
-          OR path IN (SELECT path FROM wiki_relies WHERE coordinator = ${input.coordinator})
+          OR path IN (SELECT path FROM wiki_relies WHERE coordinator = ${input.coordinator}))
+          AND path != ${`${own}/state`}
         ORDER BY path`;
 
       const now = yield* Clock.currentTimeMillis;
@@ -1777,8 +1780,11 @@ export const layerSql = Layer.effect(
       );
     });
 
-    /** His own edit from the dashboard: written whole and committed, with no proposal and no landing guard. */
-    const write = Effect.fn("Wiki.write")(function* (input: Save) {
+    /** A page written whole and committed, with no proposal and no landing guard: the user's own edit from the dashboard, or a coordinator's state page. */
+    const saveFile = Effect.fn("Wiki.write")(function* (
+      input: Save,
+      by: string,
+    ) {
       const failed = (message: string) =>
         new SaveFailed({ path: input.path, message });
 
@@ -1790,7 +1796,7 @@ export const layerSql = Layer.effect(
           commitChanges(
             () => ({
               subject: `Save ${input.path}`,
-              trailers: ["Saved-by: dashboard"],
+              trailers: [`Saved-by: ${by}`],
             }),
             (created) =>
               Effect.gen(function* () {
@@ -1828,6 +1834,59 @@ export const layerSql = Layer.effect(
       yield* reindex();
     });
 
+    const write = (input: Save) => saveFile(input, "dashboard");
+
+    const saveState = Effect.fn("Wiki.saveState")(function* (input: SaveState) {
+      const path = pathOf(`coordinators/${input.coordinator}/state`);
+
+      const owner = yield* coordinators
+        .get({ coordinator: input.coordinator })
+        .pipe(
+          Effect.catchTag("CoordinatorNotFound", () =>
+            Effect.fail(
+              refusal(path, [`${input.coordinator} isn't a coordinator`]),
+            ),
+          ),
+        );
+
+      const problems = stateProblems(input.text);
+
+      if (problems.length > 0) return yield* refusal(path, problems);
+
+      const page = stateMarkdown(owner.name, input.text);
+      const rules = yield* lintRules();
+
+      if (rules !== undefined) {
+        const file = `${path}.md`;
+        const found = lintPage(file, page, rules);
+
+        const fresh =
+          found.length === 0
+            ? []
+            : newFindings(
+                found,
+                lintPage(file, (yield* pageRow(path))?.markdown ?? "", rules),
+              );
+
+        if (fresh.length > 0)
+          return yield* refusal(
+            path,
+            fresh.map((each) => `line ${each.line}: ${each.what}`),
+          );
+      }
+
+      yield* saveFile(
+        { path, text: page },
+        `coordinator/${input.coordinator}`,
+      ).pipe(
+        Effect.mapError(
+          (error) => new LandingFailed({ message: error.message }),
+        ),
+      );
+
+      return entryOf(yield* requirePage(path).pipe(Effect.orDie));
+    });
+
     const pull = checkout.withPermit(
       Effect.gen(function* () {
         const pulled = yield* git.attempt(["pull", "--rebase"]);
@@ -1848,6 +1907,13 @@ export const layerSql = Layer.effect(
     yield* coordinatorHooks.registerWiki((coordinator) =>
       brief({ coordinator }).pipe(
         Effect.map((found) => found.pages.map((each) => each.path)),
+        orDieSql,
+      ),
+    );
+
+    yield* coordinatorHooks.registerState((coordinator) =>
+      pageRow(`coordinators/${coordinator}/state`).pipe(
+        Effect.map((row) => row?.markdown),
         orDieSql,
       ),
     );
@@ -1898,6 +1964,7 @@ export const layerSql = Layer.effect(
       search: (input) => search(input).pipe(orDieSql),
       brief: (input) => brief(input).pipe(orDieSql),
       propose: (input) => propose(input).pipe(orDieSql),
+      saveState: (input) => saveState(input).pipe(orDieSql),
       proposals: () => proposals().pipe(orDieSql),
       land: (input) => land(input).pipe(orDieSql),
       reject: (input) => reject(input).pipe(orDieSql),

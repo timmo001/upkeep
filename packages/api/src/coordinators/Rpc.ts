@@ -12,6 +12,7 @@ import {
   AttachSession,
   Brief,
   CannotRetire,
+  CheckpointRequest,
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
@@ -103,6 +104,11 @@ export class Rpcs extends RpcGroup.make(
       LinkFailed,
     ]),
   }),
+  Rpc.make("coordinators.checkpoint", {
+    payload: CheckpointRequest,
+    success: Coordinator,
+    error: Schema.Union([CoordinatorNotFound, CoordinatorRetired, NoRunner]),
+  }),
   Rpc.make("coordinators.retire", {
     payload: Retire,
     success: Coordinator,
@@ -135,6 +141,7 @@ export const layerRemote = Layer.effect(
       attachSession: (input) =>
         call(client["coordinators.attachSession"](input)),
       freshSession: (input) => call(client["coordinators.freshSession"](input)),
+      checkpoint: (input) => call(client["coordinators.checkpoint"](input)),
       retire: (input) => call(client["coordinators.retire"](input)),
       changes: () => stream(client["coordinators.changes"]()),
     });

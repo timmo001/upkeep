@@ -1160,6 +1160,7 @@ export class Server {
         brief: unused,
         attachSession: unused,
         freshSession: unused,
+        checkpoint: unused,
         retire: unused,
         changes: () => Stream.die("not used"),
       } satisfies CoordinatorsInterface),

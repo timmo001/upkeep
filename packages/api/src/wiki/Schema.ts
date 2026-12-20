@@ -124,6 +124,28 @@ export const NewProposal = Schema.Struct({
 
 export interface NewProposal extends Schema.Schema.Type<typeof NewProposal> {}
 
+/**
+ * The sections a coordinator's state page has: what the next session needs
+ * to carry on without asking what it was doing.
+ */
+export const stateSections = [
+  "Open work",
+  "Workers",
+  "Waiting on the user",
+  "Promised",
+  "The user's direction",
+  "Kept branches and builds",
+  "Later",
+] as const;
+
+/** A coordinator's state page, saved at once: it lands at `coordinators/<id>/state` and holds no decisions. */
+export const SaveState = Schema.Struct({
+  coordinator: CoordinatorId,
+  text: Schema.NonEmptyString,
+});
+
+export interface SaveState extends Schema.Schema.Type<typeof SaveState> {}
+
 /** Told to each coordinator relying on an entry that changed. */
 export const Notice = Schema.Struct({
   path: WikiPath,

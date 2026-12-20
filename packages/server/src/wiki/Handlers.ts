@@ -85,6 +85,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "wiki.saveState",
+    Effect.gen(function* () {
+      const wiki = yield* Service;
+
+      return (input) =>
+        requireScope(...agents).pipe(
+          Effect.andThen(() => wiki.saveState(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "wiki.rely",
     Effect.gen(function* () {
       const wiki = yield* Service;

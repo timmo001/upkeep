@@ -450,6 +450,7 @@ const newRuntime = (app: () => App, root: string) => {
       }),
     index: nope,
     page: nope,
+    saveState: nope,
     search: nope,
     brief: nope,
     proposals: nope,

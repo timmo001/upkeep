@@ -24,6 +24,7 @@ import type {
   ProposalNotFound,
   ProposalRef,
   Rely,
+  SaveState,
   Stamp,
 } from "./Schema.ts";
 import type { CoordinatorRef } from "../coordinators/Schema.ts";
@@ -40,6 +41,14 @@ export interface Interface {
     input: NewProposal,
   ) => Effect.Effect<Proposal, ProposalInvalid | PageNotFound>;
   readonly proposals: () => Effect.Effect<ReadonlyArray<Proposal>>;
+  /**
+   * Saves a coordinator's state page at once: refused with a design decision
+   * or a missing section, otherwise written, committed, pushed and indexed
+   * before it returns. Decision changes still go through `propose`.
+   */
+  readonly saveState: (
+    input: SaveState,
+  ) => Effect.Effect<IndexEntry, ProposalInvalid | LandingFailed>;
   /** Lands a batch of what's queued or approved as one commit, then sends notices. */
   readonly land: (input: Land) => Effect.Effect<Landed, LandingFailed>;
   readonly reject: (
