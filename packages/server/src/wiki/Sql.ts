@@ -74,6 +74,7 @@ import {
 } from "@upkeep/api/wiki/Schema";
 import { Service } from "@upkeep/api/wiki/Service";
 import { nextLanding, named } from "@upkeep/api/wiki/landing";
+import { rewrite } from "@upkeep/api/wiki/rewrite";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
   Clock,
@@ -105,7 +106,6 @@ import {
   ownFindings,
 } from "./landing.ts";
 import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
-import { rewrite } from "./rewrite.ts";
 
 interface PageRow {
   readonly path: string;

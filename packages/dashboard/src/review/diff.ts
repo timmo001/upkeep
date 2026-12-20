@@ -1,13 +1,12 @@
 /**
  * What a wiki proposal would write, as a unified diff for `gw-code`: the page
  * as it reads now against the page as Approve leaves it. Pure: strings in, a
- * patch out. `rewrite` and `sections` here read a page the way the server's
- * own `wiki/rewrite.ts` and `wiki/sections.ts` do (a `###` entry replaced, or
- * with no heading the body after the page's title), because a package never
- * imports another's source; `diff.test.ts` holds the two to the same result.
+ * patch out. The page is written by `@upkeep/api/wiki/rewrite`, the same
+ * function the server lands with, so the preview can't drift from the page.
  * Proposals land one after another, each on what the last wrote, so `apply`
  * takes the page as it stands and a batch is a fold of it.
  */
+import { rewrite } from "@upkeep/api/wiki/rewrite";
 
 /** A section before and after, with where it starts in the page (0-based). */
 export interface Change {
@@ -27,135 +26,6 @@ export interface Written {
   readonly heading?: string | undefined;
   readonly text: string;
 }
-
-interface Heading {
-  readonly level: number;
-  readonly text: string;
-  readonly line: number;
-}
-
-const headingLine = /^(#{1,6})[ \t]+(.+?)[ \t]*$/;
-
-const fence = /^[ \t]*(```|~~~)/;
-
-const named = (heading: string) => heading.replace(/^#+[ \t]*/, "").trim();
-
-const clean = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
-
-/** The index of the front matter's closing `---`, or -1 when the page has none. */
-const frontMatterEnd = (lines: ReadonlyArray<string>) => {
-  if (lines[0]?.trimEnd() !== "---") return -1;
-
-  for (let index = 1; index < lines.length; index++) {
-    if (lines[index]?.trimEnd() === "---") return index;
-  }
-
-  return -1;
-};
-
-/** Whether each line is inside a fenced code block, or is its fence. */
-const fenced = (lines: ReadonlyArray<string>) => {
-  const inside: Array<boolean> = [];
-  let open = false;
-
-  for (const line of lines) {
-    if (fence.test(line)) {
-      inside.push(true);
-      open = !open;
-    } else {
-      inside.push(open);
-    }
-  }
-
-  return inside;
-};
-
-/** Every heading outside front matter and fences, in order. */
-const headingsOf = (lines: ReadonlyArray<string>) => {
-  const inside = fenced(lines);
-  const found: Array<Heading> = [];
-
-  for (let line = frontMatterEnd(lines) + 1; line < lines.length; line++) {
-    if (inside[line] === true) continue;
-
-    const match = headingLine.exec((lines[line] ?? "").replace(/\r$/, ""));
-
-    if (match?.[1] !== undefined && match[2] !== undefined)
-      found.push({ level: match[1].length, text: match[2], line });
-  }
-
-  return found;
-};
-
-/** The line where the heading at `index` ends: the next heading of its level or higher, or the end. */
-const sectionEnd = (
-  headings: ReadonlyArray<Heading>,
-  index: number,
-  total: number,
-) => {
-  const level = Math.min(headings[index]?.level ?? 3, 3);
-
-  for (let next = index + 1; next < headings.length; next++) {
-    const heading = headings[next];
-
-    if (heading !== undefined && heading.level <= level) return heading.line;
-  }
-
-  return total;
-};
-
-/** The page with `text` as its `### <heading>` entry, or as its body when there's no heading. */
-export const rewrite = (
-  markdown: string,
-  heading: string | undefined,
-  text: string,
-): string => {
-  const body = clean(text);
-  const lines = markdown.split("\n");
-
-  if (heading === undefined) {
-    const title = headingsOf(lines).find((found) => found.level === 1);
-    const end = frontMatterEnd(lines);
-
-    const prefix = (
-      title === undefined
-        ? lines.slice(0, end + 1)
-        : lines.slice(0, title.line + 1)
-    ).join("\n");
-
-    if (prefix === "") return body === "" ? "" : `${body}\n`;
-
-    return body === "" ? `${prefix}\n` : `${prefix}\n\n${body}\n`;
-  }
-
-  const name = named(heading);
-  const headings = headingsOf(lines);
-
-  const index = headings.findIndex(
-    (found) => found.level === 3 && found.text === name,
-  );
-
-  const entry = headings[index];
-
-  const section = [
-    `### ${name}`,
-    ...(body === "" ? [] : ["", ...body.split("\n")]),
-    "",
-  ];
-
-  if (entry === undefined) {
-    const separated = markdown === "" || markdown.endsWith("\n\n");
-    const ended = markdown === "" || markdown.endsWith("\n");
-
-    return `${markdown}${ended ? "" : "\n"}${separated ? "" : "\n"}${section.join("\n")}`;
-  }
-
-  return [
-    ...lines.slice(0, entry.line),
-    ...section,
-    ...lines.slice(sectionEnd(headings, index, lines.length)),
-  ].join("\n");
-};
 
 /** The page after one proposal lands on it: a new page is the text whole, anything else replaces its entry. */
 export const apply = (markdown: string, proposal: Written): string =>

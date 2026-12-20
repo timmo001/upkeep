@@ -11,6 +11,7 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { named, nextLanding } from "@upkeep/api/wiki/landing";
+import { rewrite } from "@upkeep/api/wiki/rewrite";
 import { expect } from "bun:test";
 import {
   findingOf,
@@ -19,7 +20,6 @@ import {
   newFindings,
   ownFindings,
 } from "./landing.ts";
-import { rewrite } from "./rewrite.ts";
 
 interface Row {
   readonly id: number;

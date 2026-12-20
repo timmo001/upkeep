@@ -6,8 +6,7 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-// The server's own rewrite, as the oracle: a test may read it though the dashboard never ships it
-import { rewrite as serverRewrite } from "../../../server/src/wiki/rewrite.ts";
+import { rewrite as serverRewrite } from "@upkeep/api/wiki/rewrite";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 
 const words = ["alpha", "beta", "gamma", "- item", "", "### Entry", "+ plus"];
@@ -117,7 +116,7 @@ const rows = [
   { kind: "fix", heading: "Three", text: "" },
 ];
 
-/** What the server's own `Wiki.land` writes for one proposal: `wiki/Sql.ts`, with `rewrite` from `wiki/rewrite.ts`. */
+/** What the server's own `Wiki.land` writes for one proposal: `wiki/Sql.ts`, with `rewrite` from `@upkeep/api/wiki/rewrite`. */
 const landed = (current: string, row: (typeof rows)[number]) =>
   row.kind === "new-page"
     ? row.text.endsWith("\n")

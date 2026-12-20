@@ -4,7 +4,7 @@
  * never stacks history, which is git's. Everything else in the page stays
  * byte for byte, and applying the same text twice gives the same page.
  */
-import { named } from "@upkeep/api/wiki/landing";
+import { named } from "./landing.ts";
 import { frontMatterEnd, headingsOf, linesOf, sectionEnd } from "./sections.ts";
 
 /** The text without leading blank lines or trailing space. */
