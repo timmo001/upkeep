@@ -159,7 +159,9 @@ description = "Run every package's unit and property tests, and the trial kit's 
 depends = ["install"]
 run = [
   "bun run --filter './packages/*' test",
-  "bun test scripts/trial scripts/switch scripts/live",
+  # Each file in its own module registry: scripts/live's tests load lib.ts against
+  # a throwaway HOME of their own, which a shared registry would keep from the first.
+  "bun test --isolate scripts/trial scripts/switch scripts/live",
 ]
 
 # A tested branch build put live on this machine without waiting for CI to
