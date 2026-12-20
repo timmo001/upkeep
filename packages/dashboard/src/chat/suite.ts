@@ -58,6 +58,7 @@ export type ChatAction =
   | { kind: "row-menu"; id: string; via: "context" | "key" | "more" }
   | { kind: "row-stop"; id: string }
   | { kind: "row-archive"; id: string }
+  | { kind: "fold-key"; id: string }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
 
 const MessageRow = Schema.Struct({
@@ -249,6 +250,14 @@ const Extra = Schema.Struct({
     ),
     /** How many times Stop was pressed in a row menu. */
     stops: Schema.Number,
+    /** The last Enter or Space on an Idle row's label: the coordinator it sat under, and whether the row was open before and after. */
+    foldKey: Schema.NullOr(
+      Schema.Struct({
+        id: Schema.String,
+        before: Schema.Boolean,
+        after: Schema.Boolean,
+      }),
+    ),
     /** The last bulk archive's dialog: its heading and the titles it listed, and how many rows were ticked when Archive was pressed. */
     bulk: Schema.NullOr(
       Schema.Struct({
@@ -289,6 +298,7 @@ const extraKinds: ReadonlyArray<string> = [
   "row-menu",
   "row-stop",
   "row-archive",
+  "fold-key",
   "bulk-archive",
 ];
 
@@ -705,6 +715,49 @@ const doChat = async (page: Page, action: ChatAction) => {
         ?.shadowRoot?.querySelector("upkeep-sessions")
         ?.requestUpdate();
     });
+
+  if (action.kind === "fold-key")
+    return page.evaluate((id) => {
+      const list = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-sessions")
+        ?.shadowRoot?.querySelector("gw-nav-list");
+
+      const find = () => {
+        const link = list?.shadowRoot?.querySelector(
+          `button.link[data-key="idle:${id}"]`,
+        );
+
+        return {
+          link,
+          open:
+            link?.parentElement
+              ?.querySelector("[part~=toggle]")
+              ?.getAttribute("aria-expanded") === "true",
+        };
+      };
+
+      const { link, open } = find();
+
+      if (!(link instanceof HTMLElement)) return;
+
+      // What Enter and Space do to a button: a click with no position, which an untrusted key event doesn't make
+      link.focus();
+      link.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          detail: 0,
+        }),
+      );
+
+      document.documentElement.dataset["tearFoldKey"] = JSON.stringify({
+        id,
+        before: open,
+        after: find().open,
+      });
+    }, action.id);
 
   if (action.kind === "bulk-archive")
     return page.evaluate(async (ids) => {
@@ -1291,6 +1344,9 @@ const extra = (page: Page) =>
           ),
         })),
         stops: Number(document.documentElement.dataset["tearStops"] ?? "0"),
+        foldKey: JSON.parse(
+          document.documentElement.dataset["tearFoldKey"] ?? "null",
+        ),
         bulk: JSON.parse(
           document.documentElement.dataset["tearBulk"] ?? "null",
         ),

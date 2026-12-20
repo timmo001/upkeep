@@ -250,6 +250,11 @@ export default areaTest<Server>({
         choice<Action<ChatAction, Server>>({ page: { kind: "open", sheet } }),
       ),
       choice<Action<ChatAction, Server>>({ page: { kind: "close" } }),
+      ...snap.column.folds.map((fold) =>
+        choice<Action<ChatAction, Server>>({
+          page: { kind: "fold-key", id: fold.id },
+        }),
+      ),
       ...(snap.column.skewed
         ? []
         : [
@@ -479,6 +484,13 @@ export default areaTest<Server>({
         "menu-has-the-copies-and-select",
       ).toEqual(true);
     }
+
+    // Enter or Space on an Idle row's label opens or closes it, as a press does
+    if (snap.column.foldKey !== null)
+      expect(
+        snap.column.foldKey.after,
+        `enter-on-the-idle-row-of-${snap.column.foldKey.id}-toggles-it`,
+      ).toEqual(!snap.column.foldKey.before);
 
     // Bulk archive lists what was ticked, and the sessions it ended are gone
     if (bulk !== null) {
