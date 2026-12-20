@@ -70,9 +70,11 @@ export class Permissions extends Sheet implements AnswerHost {
       min-height: 0;
     }
 
+    /* Two cards sit side by side only when each fits all five controls on one
+       row: the narrowest card that does is about 29rem (measured), 30rem leaves room */
     :host([foot]) ul {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(28rem, 100%), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(30rem, 100%), 1fr));
       align-items: start;
       box-sizing: border-box;
       max-block-size: 40dvh;
