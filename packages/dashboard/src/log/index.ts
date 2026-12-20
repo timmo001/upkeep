@@ -268,7 +268,7 @@ export class LogPanel extends LitElement {
     {
       getScrollElement: () => this.scroller.value ?? null,
       count: 0,
-      estimateSize: () => 56,
+      estimateSize: () => this.rowHeight,
       overscan: 6,
       getItemKey: (index) => this.shown[index]?.id ?? index,
     },
@@ -685,9 +685,17 @@ export class LogPanel extends LitElement {
 
   private focused: LogEntryId | undefined;
 
+  /** What a row not measured yet is taken to be: the last one measured, as rows are alike at a width */
+  private rowHeight = 56;
+
   private readonly measure = (element: Element | undefined) => {
-    if (element !== undefined)
-      this.virtual.getVirtualizer().measureElement(element);
+    if (element === undefined) return;
+
+    const height = element.getBoundingClientRect().height;
+
+    if (height > 0) this.rowHeight = height;
+
+    this.virtual.getVirtualizer().measureElement(element);
   };
 
   private entryRow(
