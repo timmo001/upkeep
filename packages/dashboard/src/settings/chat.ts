@@ -8,8 +8,8 @@
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-setting-row.ts";
-import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import { GwSwitch } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { css, html, LitElement } from "lit";
 import { sheetStyles } from "../search/sheet.ts";
 import {
@@ -100,7 +100,7 @@ export class ChatSettings extends LitElement {
   };
 
   private readonly onStream = (event: Event) => {
-    if (event.currentTarget instanceof GwCheckbox)
+    if (event.currentTarget instanceof GwSwitch)
       writeStreaming(event.currentTarget.checked);
   };
 
@@ -125,6 +125,7 @@ export class ChatSettings extends LitElement {
       >
         <gw-switch
           label="Stream replies live"
+          label-hidden
           data-stream
           .checked=${this.streaming}
           @change=${this.onStream}
