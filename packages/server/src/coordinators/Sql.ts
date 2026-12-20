@@ -848,7 +848,6 @@ export const layerSql = Layer.effect(
         openWork: own.map((item) => item.id),
         othersOnRepos: others.flat(),
         unreadMessages: unread.map(messageOf),
-        // release-17: Part A sets `heldMore` to what the cap cuts off (3e)
         held: open
           .toSorted(
             (a, b) =>
@@ -865,6 +864,9 @@ export const layerSql = Layer.effect(
             title: item.title,
             at: item.createdAt,
           })),
+        ...(open.length > briefHeldCap && {
+          heldMore: open.length - briefHeldCap,
+        }),
         wiki: yield* hooks.wikiPages(self.id),
         prompt: promptFor(self.id),
       };

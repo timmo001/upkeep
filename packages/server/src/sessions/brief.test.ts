@@ -29,6 +29,7 @@ interface Parts {
   readonly onRepos: ReadonlyArray<number>;
   readonly wiki: ReadonlyArray<number>;
   readonly held: ReadonlyArray<{ title: string; hours: number }>;
+  readonly heldMore?: number;
   readonly messages: ReadonlyArray<{
     kind: (typeof kinds)[number];
     body: string;
@@ -104,6 +105,7 @@ const briefOf = (given: Parts) =>
       title: item.title === "" ? `Failure ${index}` : item.title,
       at: DateTime.formatIso(DateTime.subtract(now, { hours: item.hours })),
     })),
+    ...(given.heldMore !== undefined && { heldMore: given.heldMore }),
     wiki: given.wiki.map((id) => `repos/page-${id}`),
     prompt: given.prompt,
   });
@@ -176,6 +178,43 @@ propTest(
           (each, index) =>
             `- held_${index} (failure, ${each}h): Failure ${index}`,
         ),
+      );
+    },
+  ),
+);
+
+propTest(
+  "held items the server's cap cut off are counted on the last line of their section, whatever else is shortened",
+  property(
+    gen.int({ min: 1, max: 30 }),
+    gen.int({ min: 1, max: 10 }),
+    (more, shown) => {
+      const rendered = renderBrief(
+        briefOf({
+          name: "",
+          description: "",
+          prompt: "",
+          others: [],
+          work: [],
+          onRepos: [],
+          wiki: [],
+          messages: [],
+          held: Array.from({ length: shown }, (_, index) => ({
+            title: `Failure ${index}`,
+            hours: 1,
+          })),
+          heldMore: more,
+        }),
+        now,
+      );
+
+      const section = rendered
+        .split("\n")
+        .slice(rendered.split("\n").indexOf("## Held for him") + 1);
+
+      expect(section.slice(0, shown + 1).at(-1)).toBe(`- ... and ${more} more`);
+      expect(section.filter((line) => line.startsWith("- held_"))).toHaveLength(
+        shown,
       );
     },
   ),

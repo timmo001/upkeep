@@ -28,10 +28,12 @@ const ageOf = (from: DateTime.Utc, now: DateTime.Utc) => {
   return `${Math.floor(minutes / (24 * 60))}d`;
 };
 
-const list = (items: ReadonlyArray<string>, keep: number) =>
-  items.length <= keep
-    ? items
-    : [...items.slice(0, keep), more(items.length - keep)];
+/** `beyond` is how many more there are than `items` lists, already cut by the server. */
+const list = (items: ReadonlyArray<string>, keep: number, beyond = 0) => {
+  const hidden = Math.max(0, items.length - keep) + beyond;
+
+  return hidden === 0 ? items : [...items.slice(0, keep), more(hidden)];
+};
 
 const section = (title: string, lines: ReadonlyArray<string>) =>
   lines.length === 0 ? [] : [`## ${title}`, ...lines, ""];
@@ -99,6 +101,7 @@ const render = (
             `- ${item.id} (${item.kind}, ${ageOf(item.at, now)}): ${item.title}`,
         ),
         keep,
+        brief.heldMore,
       ),
     ),
     ...section(
