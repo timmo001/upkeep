@@ -9,9 +9,14 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// lib.ts reads HOME once when it loads, so it loads against a throwaway one
+const realHome = process.env["HOME"];
+
 process.env["HOME"] = mkdtempSync(join(tmpdir(), "upkeep-guard-home-"));
 
 const { guardLiveSwap, must } = await import("./lib.ts");
+
+process.env["HOME"] = realHome;
 
 const folder = mkdtempSync(join(tmpdir(), "upkeep-guard-"));
 const git = async (dir: string, ...args: ReadonlyArray<string>) =>

@@ -45,6 +45,9 @@ const server = Bun.serve({
   fetch: () => Response.json(served),
 });
 
+// lib.ts reads HOME once when it loads, so it loads against a throwaway one
+const realHome = process.env["HOME"];
+
 process.env["HOME"] = home;
 process.env["PATH"] = `${stubs}:${process.env["PATH"]}`;
 process.env["UPKEEP_SERVER"] = `http://127.0.0.1:${server.port}`;
@@ -57,6 +60,8 @@ afterAll(() => {
 const { apply, logEvent, paths, readState, restartWorker } =
   await import("./lib.ts");
 const { rollbackHolding } = await import("./rollback.ts");
+
+process.env["HOME"] = realHome;
 
 const state = (name: string, previous?: string) => ({
   commit: name.padEnd(40, "0"),
