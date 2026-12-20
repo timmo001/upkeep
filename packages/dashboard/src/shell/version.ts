@@ -58,6 +58,8 @@ export interface WatchOptions {
   readonly visibility?: Visibility;
   /** The build the page is on. */
   readonly own?: string;
+  /** How the server's version is read; the page asks its health route, a test gives its own answer. */
+  readonly read?: (server: string) => Effect.Effect<string | undefined>;
 }
 
 /**
@@ -74,6 +76,7 @@ export const versionWatch = (
     onChanged = announce,
     visibility = pageVisibility,
     own = buildVersion,
+    read = (url) => Effect.promise(() => serverVersion(url)),
   }: WatchOptions = {},
 ) => {
   let changed = false;
@@ -81,10 +84,12 @@ export const versionWatch = (
   const check = Effect.suspend(() =>
     changed || visibility.hidden()
       ? Effect.void
-      : Effect.promise(() => serverVersion(server)).pipe(
+      : read(server).pipe(
           Effect.flatMap((running) =>
-            running !== undefined && !changed && isOtherBuild(running, own)
+            running !== undefined && isOtherBuild(running, own)
               ? Effect.sync(() => {
+                  if (changed) return;
+
                   changed = true;
                   onChanged(running);
                 })

@@ -3,39 +3,46 @@
  * shown again asks once at once, the 20-second poll runs only while it's
  * showing, and a watch that has told the page asks nothing more; the socket's
  * reconnecting waits for good once it has. A swapped build and the package of
- * its commit are one build.
+ * its commit are one build. The watch reads the version through a reader the
+ * test gives it, which counts each question as it's asked and answers without
+ * a socket, so nothing here waits on real time; the production reader is
+ * checked once against a real server.
  */
 import { afterEach, expect, test } from "bun:test";
-import { Effect, Fiber, Layer, Ref } from "effect";
+import { Deferred, Effect, Fiber, Layer, Ref } from "effect";
 import { TestClock } from "effect/testing";
 import { protocol } from "@upkeep/api/protocol";
 import { isOtherBuild } from "./build-version.ts";
 import { reconnecting } from "./remote.ts";
-import { versionWatch, type Visibility } from "./version.ts";
+import { serverVersion, versionWatch, type Visibility } from "./version.ts";
 
 const own = "0.87.0.r200.gabc1234";
+const other = "0.88.0.r201.gdef5678";
 const servers: Array<{ readonly stop: () => Promise<void> }> = [];
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((started) => started.stop()));
 });
 
-/** A server whose health route answers `running()`, counting the questions. */
-const server = (running: () => string) => {
+/**
+ * A reader of the server's version that counts the questions in the step they
+ * are asked, then answers `running()` once `gate` is open, at once by default.
+ */
+const reader = (
+  running: () => string,
+  gate: Deferred.Deferred<void> | undefined = undefined,
+) => {
   const asked = { count: 0 };
 
-  const started = Bun.serve({
-    port: 0,
-    fetch: () => {
+  const read = () =>
+    Effect.sync(() => {
       asked.count += 1;
+    }).pipe(
+      Effect.andThen(gate === undefined ? Effect.void : Deferred.await(gate)),
+      Effect.andThen(Effect.sync(running)),
+    );
 
-      return Response.json({ version: running(), protocol });
-    },
-  });
-
-  servers.push(started);
-
-  return { asked, url: started.url.href };
+  return { asked, read };
 };
 
 interface PageState {
@@ -63,24 +70,16 @@ const page = () => {
   return { state, visibility };
 };
 
-/**
- * Waits in real time, at least 5 ms and at most a second, until `done` holds:
- * the fetches and the promises behind them, which no clock drives, have run.
- */
-const settle = (done: () => boolean = () => true) =>
-  Effect.promise(() => Bun.sleep(5)).pipe(
-    Effect.repeat({ until: done, times: 200 }),
-  );
-
 test("a hidden page asks nothing, a page shown again asks once at once, then every 20 seconds while it shows, and nothing once it has told the page", async () => {
   let running = own;
-  const { asked, url } = server(() => running);
+  const { asked, read } = reader(() => running);
   const told: Array<string> = [];
   const { state, visibility } = page();
 
-  const watch = versionWatch(url, {
+  const watch = versionWatch("http://upkeep.test", {
     own,
     visibility,
+    read,
     onChanged: (version) => told.push(version),
   });
 
@@ -95,37 +94,31 @@ test("a hidden page asks nothing, a page shown again asks once at once, then eve
         // Hidden: a minute passes and nothing is asked, not even when the socket's failing asks
         yield* TestClock.adjust("60 seconds");
         yield* watch.check;
-        yield* settle();
         yield* note;
 
         // Shown: one question at once
         state.hidden = false;
         state.shown?.();
-        yield* settle(() => asked.count >= 1);
         yield* note;
 
         // Still showing: the poll asks again after 20 seconds
         yield* TestClock.adjust("20 seconds");
-        yield* settle(() => asked.count >= 2);
         yield* note;
 
         // Hidden again: the poll's next turns ask nothing
         state.hidden = true;
         yield* TestClock.adjust("60 seconds");
-        yield* settle();
         yield* note;
 
         // The server moves on, and the page is shown: it asks, and tells the page
-        running = "0.88.0.r201.gdef5678";
+        running = other;
         state.hidden = false;
         state.shown?.();
-        yield* settle(watch.changed);
         yield* note;
 
         // Told: neither the poll nor showing the page asks again
         yield* TestClock.adjust("60 seconds");
         state.shown?.();
-        yield* settle();
         yield* note;
 
         return counts;
@@ -134,8 +127,64 @@ test("a hidden page asks nothing, a page shown again asks once at once, then eve
   );
 
   expect(count).toEqual([0, 1, 2, 2, 3, 3]);
-  expect(told).toEqual(["0.88.0.r201.gdef5678"]);
+  expect(told).toEqual([other]);
   expect(watch.changed()).toBe(true);
+});
+
+test("checks that overlap on a changed build tell the page once", async () => {
+  const told: Array<string> = [];
+  const { visibility, state } = page();
+  state.hidden = false;
+
+  const asking = await Effect.runPromise(
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const { asked, read } = reader(() => other, gate);
+
+      const watch = versionWatch("http://upkeep.test", {
+        own,
+        visibility,
+        read,
+        onChanged: (version) => told.push(version),
+      });
+
+      const first = yield* Effect.forkChild(watch.check, {
+        startImmediately: true,
+      });
+
+      const second = yield* Effect.forkChild(watch.check, {
+        startImmediately: true,
+      });
+
+      const overlapping = asked.count;
+
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(first);
+      yield* Fiber.join(second);
+
+      return overlapping;
+    }),
+  );
+
+  expect(asking).toBe(2);
+  expect(told).toEqual([other]);
+});
+
+test("the server's version is read from its health route, and nothing when it doesn't answer", async () => {
+  const answering = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ version: own, protocol }),
+  });
+
+  const failing = Bun.serve({
+    port: 0,
+    fetch: () => new Response("no", { status: 500 }),
+  });
+
+  servers.push(answering, failing);
+
+  expect(await serverVersion(answering.url.href)).toBe(own);
+  expect(await serverVersion(failing.url.href)).toBeUndefined();
 });
 
 test("a swapped build and the package of its commit are one build, and any other commit is another", () => {
