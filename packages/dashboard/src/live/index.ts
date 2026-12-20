@@ -600,7 +600,11 @@ export class LivePanel extends LitElement {
   }
 
   private bar(counts: ReadonlyMap<string, number>) {
-    return html`<div class="bar" role="group" aria-label="Runs and checks filters">
+    return html`<div
+      class="bar"
+      role="group"
+      aria-label="Runs and checks filters"
+    >
       <gw-input
         type="search"
         size="small"

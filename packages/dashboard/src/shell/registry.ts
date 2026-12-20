@@ -22,8 +22,6 @@ export interface Area {
   readonly tag: string;
   /** A sheet the command menu lists first, as its own group. */
   readonly launcher: boolean;
-  /** A sheet that is more than a list: as wide as the window, still over it (`data-wide` on its `gw-sheet`). */
-  readonly wide?: boolean;
   readonly load: () => Promise<object>;
 }
 
@@ -82,7 +80,6 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-activity",
     launcher: true,
-    wide: true,
     load: () => import("../activity/index.ts"),
   },
   {
@@ -99,7 +96,6 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-work",
     launcher: true,
-    wide: true,
     load: () => import("../work/index.ts"),
   },
   {

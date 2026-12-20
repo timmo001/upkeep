@@ -878,7 +878,12 @@ export class WorkSheet extends Sheet {
     const { filters } = this;
     const { counts } = view;
 
-    return html`<div class="bar" role="group" aria-label="Work filters" data-bar>
+    return html`<div
+      class="bar"
+      role="group"
+      aria-label="Work filters"
+      data-bar
+    >
       <gw-input
         type="search"
         size="small"

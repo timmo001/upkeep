@@ -732,15 +732,17 @@ export class LogPanel extends LitElement {
           <span class="title" data-text>${entry.text}</span>
         </button>
         <span class="quiet coordinator">${entry.coordinator ?? ""}</span>
-        ${[entry.coordinator, entry.run, entry.automation].some(
-          (part) => part !== undefined,
-        )
-          ? html`<span class="quiet meta"
-              >${[entry.coordinator, entry.run, entry.automation]
-                .filter((part) => part !== undefined)
-                .join(" · ")}</span
-            >`
-          : nothing}
+        ${
+          [entry.coordinator, entry.run, entry.automation].some(
+            (part) => part !== undefined,
+          )
+            ? html`<span class="quiet meta"
+                >${[entry.coordinator, entry.run, entry.automation]
+                  .filter((part) => part !== undefined)
+                  .join(" · ")}</span
+              >`
+            : nothing
+        }
       </div>
     </div>`;
   }
