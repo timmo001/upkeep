@@ -262,7 +262,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : null;
       };
 
-      const count = text(root?.querySelector("[data-count]"));
+      const count =
+        text(root?.querySelector("[data-count]"))?.match(/\d+/)?.[0] ?? null;
 
       const fieldValue = (element: Element | null | undefined) =>
         element instanceof HTMLElement && "value" in element

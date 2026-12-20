@@ -21,6 +21,8 @@
  * automation.
  */
 import { ContextConsumer } from "@lit/context";
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { parseDefinition } from "@upkeep/api/automations/definition";
 import type { Automation, Issue } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
@@ -171,6 +173,7 @@ export class AutomationsSheet extends LitElement {
     automations: { state: true },
     runsOf: { state: true },
     parks: { state: true },
+    names: { state: true },
     load: { state: true },
     expanded: { state: true },
     rows: { state: true },
@@ -213,6 +216,7 @@ export class AutomationsSheet extends LitElement {
   declare private automations: ReadonlyArray<Automation>;
   declare private runsOf: Readonly<Record<string, ReadonlyArray<Run>>>;
   declare private parks: ReadonlyArray<Park>;
+  declare private names: Readonly<Record<string, string>>;
   declare private load: Load;
   declare private expanded: AutomationId | undefined;
   declare private rows: Readonly<Record<string, RowState>>;
@@ -255,6 +259,7 @@ export class AutomationsSheet extends LitElement {
     this.automations = [];
     this.runsOf = {};
     this.parks = [];
+    this.names = {};
     this.load = "loading";
     this.expanded = undefined;
     this.rows = {};
@@ -327,11 +332,15 @@ export class AutomationsSheet extends LitElement {
     const loaded = (
       automations: ReadonlyArray<Automation>,
       parks: ReadonlyArray<Park>,
+      coordinators: ReadonlyArray<Coordinator>,
     ) => {
       if (!current()) return;
 
       this.automations = automations;
       this.parks = parks;
+      this.names = Object.fromEntries(
+        coordinators.map((found) => [found.id, found.name]),
+      );
       this.load = "ready";
     };
 
@@ -357,12 +366,13 @@ export class AutomationsSheet extends LitElement {
         Effect.forkScoped({ startImmediately: true }),
       );
 
-      const [automations, parks] = yield* Effect.all([
+      const [automations, parks, coordinators] = yield* Effect.all([
         Effect.flatMap(Automations.Service, (service) => service.list({})),
         runs.parks(),
+        Effect.flatMap(Coordinators.Service, (service) => service.list()),
       ]);
 
-      loaded(automations, parks);
+      loaded(automations, parks, coordinators);
 
       const open = expanded();
 
@@ -1082,9 +1092,6 @@ export class AutomationsSheet extends LitElement {
                 >Imported from ${definition.source}</gw-chip
               >`
         }
-        <gw-chip tone=${automation.enabled ? "success" : "neutral"}>
-          ${automation.enabled ? "On" : "Off"}
-        </gw-chip>
       </div>
       <div class="muted">${definition.description}</div>
       <div class="muted">
@@ -1169,7 +1176,11 @@ export class AutomationsSheet extends LitElement {
               (group) =>
                 html`<section class="stack" data-group=${group.owner}>
                   <h3>
-                    ${group.owner === "by-repo" ? "By repository" : group.owner}
+                    ${
+                      group.owner === "by-repo"
+                        ? "By repository"
+                        : (this.names[group.owner] ?? group.owner)
+                    }
                   </h3>
                   <ul class="stack">
                     ${repeat(

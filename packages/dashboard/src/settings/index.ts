@@ -40,11 +40,13 @@ import * as Notifier from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { patched } from "../search/patched.ts";
 import { css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-control-group.ts";
 import "@timmo001/groundwork-ui/define/gw-copy.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -450,12 +452,12 @@ export class SettingsSheet extends Sheet {
     checked: boolean,
     set: (checked: boolean) => void,
   ) {
-    return html`<gw-checkbox
+    return html`<gw-switch
       label=${label}
       data-field=${name}
-      ?checked=${checked}
+      .checked=${live(checked)}
       @change=${(event: Event) => set(checkedOf(event))}
-    ></gw-checkbox>`;
+    ></gw-switch>`;
   }
 
   private edit(part: Partial<SettingsForm>) {
@@ -522,23 +524,30 @@ export class SettingsSheet extends Sheet {
         form.follows,
         (follows) => this.edit({ follows }),
       )}
-      <div class="row" data-days>
-        ${weekdays.map((day) =>
-          this.check(
-            `day-${day.id}`,
-            day.label,
-            form.days.includes(day.id),
-            (on) =>
-              this.edit({
-                days: weekdays
-                  .map((each) => each.id)
-                  .filter((id) =>
-                    id === day.id ? on : form.days.includes(id),
-                  ),
-              }),
-          ),
+      <gw-control-group label="Work days" data-days>
+        ${weekdays.map(
+          (day) =>
+            html`<gw-button
+              toggle
+              size="small"
+              appearance="plain"
+              variant="neutral"
+              data-field=${`day-${day.id}`}
+              ?pressed=${form.days.includes(day.id)}
+              @click=${() =>
+                this.edit({
+                  days: weekdays
+                    .map((each) => each.id)
+                    .filter((id) =>
+                      id === day.id
+                        ? !form.days.includes(id)
+                        : form.days.includes(id),
+                    ),
+                })}
+              >${day.label}</gw-button
+            >`,
         )}
-      </div>
+      </gw-control-group>
       <div class="fields">
         ${this.text("start", "Work starts", form.start, (start) => this.edit({ start }), { type: "time" })}
         ${this.text("end", "Work ends", form.end, (end) => this.edit({ end }), { type: "time" })}

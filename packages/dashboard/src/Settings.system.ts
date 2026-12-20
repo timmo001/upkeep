@@ -282,6 +282,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           [...(scope?.querySelectorAll("[data-field]") ?? [])].map((each) => {
             const field: unknown = each;
 
+            if (field instanceof HTMLElement && field.hasAttribute("toggle"))
+              return [
+                each.getAttribute("data-field") ?? "",
+                String(field.hasAttribute("pressed")),
+              ];
+
             if (field instanceof HTMLElement && "checked" in field)
               return [
                 each.getAttribute("data-field") ?? "",
@@ -409,7 +415,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           if (!(element instanceof HTMLElement)) return;
 
-          if ("checked" in element) {
+          if (element.hasAttribute("toggle")) {
+            if (element.hasAttribute("pressed") !== (value === "true"))
+              element.click();
+          } else if ("checked" in element) {
             Object.assign(element, { checked: value === "true" });
             element.dispatchEvent(new Event("change", { bubbles: true }));
           } else {

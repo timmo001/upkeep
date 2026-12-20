@@ -1074,7 +1074,9 @@ export class WorkSheet extends Sheet {
             this.repo = this.repos().find((found) => found === valueOf(event));
           }}
         ></gw-select>
-        <gw-chip slot="end" size="small" data-count>${total}</gw-chip>
+        <gw-chip slot="end" size="small" data-count
+          >${total} ${total === 1 ? "item" : "items"}</gw-chip
+        >
         <gw-button
           slot="end"
           size="small"
