@@ -673,7 +673,7 @@ export class Needs extends Sheet {
       description=${
         list === undefined
           ? (this.commitsError ?? "")
-          : `Latest ${list.commits.length} on the default branch`
+          : `Latest ${shown.length} on the default branch`
       }
       storage-key="upkeep.needs-commits"
       @toggle=${(event: Event) => {
