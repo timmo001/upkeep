@@ -44,6 +44,9 @@
  *   recommending Start fresh.
  * - `reviseResume`: Request changes with a note, resuming the builder,
  *   prompts the builder's own session with the note and nothing else.
+ * - `reviseRebase`: Request changes on a held drift rebase, resuming the
+ *   builder, holds it again still a rebase onto its parent, to be landed with
+ *   a lease, not as the branch's whole change.
  * - `reviseFresh`: Request changes, starting fresh, starts a new builder
  *   on a fresh checkout with the earlier change applied, and a prompt that
  *   carries the note.
@@ -93,6 +96,7 @@ const scenarios = [
   "forcePush",
   "forceMoved",
   "reviseResume",
+  "reviseRebase",
   "reviseFresh",
   "freshAway",
   "drop",
@@ -212,6 +216,13 @@ type Reply =
       readonly op: "reviseResume";
       readonly result: string | undefined;
       readonly prompts: ReadonlyArray<string>;
+      readonly moved: boolean;
+    }
+  | {
+      readonly op: "reviseRebase";
+      readonly result: string | undefined;
+      readonly parent: string | undefined;
+      readonly rebased: boolean | undefined;
       readonly moved: boolean;
     }
   | {
@@ -875,7 +886,7 @@ const rebase = async (app: Suite): Promise<Reply> => {
  * worktree's machine can land it: its settle run is placed there by the
  * worktree, as a real rebase's is.
  */
-const rebasedBranch = async (app: Suite, repo: string) => {
+const rebasedBranch = async (app: Suite, repo: string, resumable = false) => {
   const { origin, work } = await makeOrigin(app, repo);
 
   await git(work, ["checkout", "--quiet", "-b", "follow"]);
@@ -895,11 +906,22 @@ const rebasedBranch = async (app: Suite, repo: string) => {
 
   await git(tree.path, ["rebase", "--quiet", "refs/remotes/origin/main"]);
 
+  // A builder's session to resume, and the flag a drift rebase's held change carries
+  const session = resumable
+    ? app.opencode.get(workerA)?.fake.seed({
+        title: "Builder",
+        directory: tree.path,
+        metadata: {},
+      })
+    : undefined;
+
   const item = await hold(
     app,
     repo,
     await keptDetail(repo, tree, {
       branch: "follow",
+      ...(resumable && { rebased: true }),
+      ...(session !== undefined && { session: sessionId(session.id) }),
       rebase: {
         parent: "main",
         from: await git(origin, ["rev-parse", "main~1"]),
@@ -1063,6 +1085,45 @@ const reviseResume = async (app: Suite): Promise<Reply> => {
   };
 };
 
+const reviseRebase = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/reviserebase";
+  const { origin, item } = await rebasedBranch(app, repo, true);
+  const before = await git(origin, ["rev-parse", "follow"]);
+  const stop = answering(app.opencode.get(workerA)?.fake, "Covered the case");
+
+  const ended = await settled(app, item, "revise-resume", {
+    text: note,
+    within: 120_000,
+  }).finally(stop);
+
+  const again = await waitFor(
+    "the revised rebase to be held again",
+    async () => {
+      const open = await on(
+        app,
+        Effect.flatMap(Held, (held) =>
+          held.list({ states: ["open"], kinds: ["review"] }),
+        ),
+      );
+
+      return open.find((each) => each.about.repo === repoSlug(repo));
+    },
+  );
+
+  const detail = await on(
+    app,
+    Effect.flatMap(Held, (held) => held.detail({ held: again.id })),
+  );
+
+  return {
+    op: "reviseRebase",
+    result: ended?.result,
+    parent: detail?.rebase?.parent,
+    rebased: detail?.rebased,
+    moved: (await git(origin, ["rev-parse", "follow"])) !== before,
+  };
+};
+
 /** The stand-in OpenCode of every worker, so a fresh builder is answered on whichever one runs it. */
 const answeringEverywhere = (app: Suite, summary: string) => {
   const stops = workers.map((machine) =>
@@ -1169,6 +1230,7 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   forcePush,
   forceMoved,
   reviseResume,
+  reviseRebase,
   reviseFresh,
   freshAway,
   drop,
@@ -1398,6 +1460,18 @@ const judge = (reply: Reply) => {
         "resume-prompts-the-builders-session-with-the-note",
       ).toEqual([note]);
       assert(!reply.moved, "resume-lands-nothing", "the origin moved");
+
+      return;
+    case "reviseRebase":
+      expect(reply.result, "revised-rebase-is-held-again").toEqual("held");
+      expect(reply.parent, "revised-rebase-is-still-onto-its-parent").toEqual(
+        "main",
+      );
+      expect(
+        reply.rebased,
+        "revised-rebase-is-still-pushed-with-a-lease",
+      ).toEqual(true);
+      assert(!reply.moved, "revised-rebase-lands-nothing", "the origin moved");
 
       return;
     case "reviseFresh":
