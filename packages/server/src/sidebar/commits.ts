@@ -92,3 +92,62 @@ export const mark = (
 /** Newest first, the order every list in the column keeps; commits at the same time stay in the order they were read, which is GitHub's, child before parent. */
 export const newestFirst = (commits: ReadonlyArray<Commit>) =>
   commits.toSorted((a, b) => b.at - a.at);
+
+/** Where a page of commits stopped: the last commit it listed. */
+export interface Cursor {
+  readonly at: number;
+  readonly sha: string;
+}
+
+export const cursorText = (commit: Cursor) => `${commit.at}.${commit.sha}`;
+
+const cursorPattern = /^(\d{1,16})\.([0-9a-f]{4,64})$/;
+
+/** A cursor as `cursorText` wrote it, or `undefined` for any other text. */
+export const parseCursor = (text: string): Cursor | undefined => {
+  const found = cursorPattern.exec(text);
+
+  return found?.[1] === undefined || found[2] === undefined
+    ? undefined
+    : { at: Number(found[1]), sha: found[2] };
+};
+
+/** One page of `newestFirst` commits: the `limit` after the cursor's commit, and where the next page starts, when there is one. A cursor whose commit has gone (a rewritten branch) starts at the first commit older than it. */
+export const pageOf = <C extends Cursor>(
+  sorted: ReadonlyArray<C>,
+  before: Cursor | undefined,
+  limit: number,
+) => {
+  const at =
+    before === undefined
+      ? -1
+      : sorted.findIndex(
+          (commit) => commit.sha === before.sha && commit.at === before.at,
+        );
+
+  const rest =
+    before === undefined
+      ? sorted
+      : at >= 0
+        ? sorted.slice(at + 1)
+        : sorted.filter((commit) => commit.at < before.at);
+
+  const commits = rest.slice(0, limit);
+  const last = commits.at(-1);
+
+  return {
+    commits,
+    next:
+      rest.length > limit && last !== undefined ? cursorText(last) : undefined,
+  };
+};
+
+/** Whether a source's reads reach far enough for a page: more than `limit` of them are older than the cursor (counting only those strictly older, so commits at the cursor's own time never make it fall short), so a page, and whether another follows, can be had from them. */
+export const reachesPage = (
+  reads: ReadonlyArray<Cursor>,
+  before: Cursor | undefined,
+  limit: number,
+) =>
+  (before === undefined
+    ? reads.length
+    : reads.filter((read) => read.at < before.at).length) > limit;

@@ -21,7 +21,12 @@ import {
 } from "@upkeep/api/coordinators/repos";
 import * as Github from "@upkeep/api/github/Service";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
-import type { LogEntryId, RepoSlug, WorkId } from "@upkeep/api/ids";
+import type {
+  CoordinatorId,
+  LogEntryId,
+  RepoSlug,
+  WorkId,
+} from "@upkeep/api/ids";
 import * as Held from "@upkeep/api/held/Service";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
@@ -29,6 +34,7 @@ import {
   type CatchUp,
   type Commit,
   commitsListed,
+  commitsMost,
   commitsPerRepo,
   upkeepRepo,
 } from "@upkeep/api/sidebar";
@@ -55,16 +61,24 @@ import {
   mark,
   type Missing,
   newestFirst,
+  pageOf,
   type Read,
   readOf,
+  reachesPage,
 } from "./commits.ts";
-import { Sidebar } from "./Sidebar.ts";
+import { type CommitsQuery, Sidebar } from "./Sidebar.ts";
 
 /** How long a repository's commits are kept when no push has landed. */
 const keptFor = 5 * 60 * 1000;
 
 /** The most repositories a coordinator's commits are read from, as the brief's scan takes. */
 const mostRepos = 30;
+
+/** The most commits of one source that are read, in pages of `commitsPerRepo`. */
+const mostPages = 30;
+
+/** The most sources every coordinator's commits are read from together. */
+const mostSources = 60;
 
 /** The most compared builds kept. */
 const mostComparisons = 40;
@@ -77,6 +91,10 @@ const openStates = ["backlog", "todo", "in-progress", "review"] as const;
 interface Kept {
   readonly at: number;
   readonly reads: ReadonlyArray<Read>;
+  /** How many pages of `commitsPerRepo` have been read. */
+  readonly pages: number;
+  /** Whether the last page read was the last there is. */
+  readonly complete: boolean;
 }
 
 export const layerSql = Layer.effect(
@@ -111,7 +129,7 @@ export const layerSql = Layer.effect(
       );
     });
 
-    const readSource = ({ repo, path }: Source) =>
+    const readSource = ({ repo, path }: Source, page: number) =>
       user
         .use((client) =>
           client.rest(
@@ -120,6 +138,7 @@ export const layerSql = Layer.effect(
               endpoint: `repos/${repo}/commits`,
               query: {
                 per_page: commitsPerRepo,
+                ...(page > 1 && { page }),
                 ...(path !== undefined && { path }),
               },
             },
@@ -130,31 +149,75 @@ export const layerSql = Layer.effect(
           Effect.map((replies) => replies.map((reply) => readOf(repo, reply))),
         );
 
-    /** A source's commits: from the cache while it holds, else read again, keeping what it held when GitHub fails. */
-    const commitsOf = Effect.fnUntraced(function* (source: Source) {
+    /**
+     * A source's commits: from the cache while it holds, else read again,
+     * keeping what it held when GitHub fails. Older pages are read, and kept,
+     * until `enough` says the reads reach as far as is asked for.
+     */
+    const commitsOf = Effect.fnUntraced(function* (
+      source: Source,
+      enough: (reads: ReadonlyArray<Read>) => boolean,
+    ) {
       const key = sourceKey(source);
       const now = yield* Clock.currentTimeMillis;
       const cached = (yield* Ref.get(kept)).get(key);
 
-      if (
+      const usable =
         cached !== undefined &&
         now - cached.at < keptFor &&
         !(yield* pushedSince(source.repo, cached.at))
-      )
-        return cached.reads;
+          ? cached
+          : undefined;
 
-      const read = yield* readSource(source).pipe(Effect.result);
+      let current: Kept;
 
-      if (Result.isFailure(read))
-        return cached === undefined
-          ? yield* Effect.fail(read.failure)
-          : cached.reads;
+      if (usable === undefined) {
+        const read = yield* readSource(source, 1).pipe(Effect.result);
 
-      yield* Ref.update(kept, (all) =>
-        new Map(all).set(key, { at: now, reads: read.success }),
-      );
+        if (Result.isFailure(read))
+          return cached === undefined
+            ? yield* Effect.fail(read.failure)
+            : cached.reads;
 
-      return read.success;
+        const first: Kept = {
+          at: now,
+          reads: read.success,
+          pages: 1,
+          complete: read.success.length < commitsPerRepo,
+        };
+
+        yield* Ref.update(kept, (all) => new Map(all).set(key, first));
+        current = first;
+      } else current = usable;
+
+      while (
+        !current.complete &&
+        current.pages < mostPages &&
+        !enough(current.reads)
+      ) {
+        const more = yield* readSource(source, current.pages + 1).pipe(
+          Effect.result,
+        );
+
+        if (Result.isFailure(more)) break;
+
+        const known = new Set(current.reads.map((read) => read.sha));
+
+        const next: Kept = {
+          at: current.at,
+          reads: [
+            ...current.reads,
+            ...more.success.filter((read) => !known.has(read.sha)),
+          ],
+          pages: current.pages + 1,
+          complete: more.success.length < commitsPerRepo,
+        };
+
+        yield* Ref.update(kept, (all) => new Map(all).set(key, next));
+        current = next;
+      }
+
+      return current.reads;
     });
 
     /** The commits of `main` a build lacks, from one comparison kept while the branch's tip stays; `undefined` when the build has no commit in it or GitHub can't say. */
@@ -217,22 +280,46 @@ export const layerSql = Layer.effect(
       } satisfies Builds;
     });
 
-    /** Every commit read for the coordinator's repositories, marked, newest first, and the repositories that couldn't be read. */
-    const marked = Effect.fnUntraced(function* (input: CoordinatorRef) {
-      const self = yield* coordinators.get(input);
+    /** What a coordinator's commits are read from, or every active coordinator's when none is named. */
+    const sourcesOf = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId | undefined,
+    ) {
+      if (coordinator !== undefined) {
+        const self = yield* coordinators.get({ coordinator });
 
-      const open = yield* works.list({
-        coordinator: self.id,
-        states: openStates,
-      });
+        const open = yield* works.list({
+          coordinator: self.id,
+          states: openStates,
+        });
 
-      const sources = watchedSources(self, open).slice(0, mostRepos);
+        return watchedSources(self, open).slice(0, mostRepos);
+      }
 
+      const open = yield* works.list({ states: openStates });
+      const found = new Map<string, Source>();
+
+      for (const self of yield* coordinators.list()) {
+        if (self.state !== "active") continue;
+
+        const mine = open.filter((item) => item.coordinator === self.id);
+
+        for (const source of watchedSources(self, mine).slice(0, mostRepos))
+          found.set(sourceKey(source), source);
+      }
+
+      return [...found.values()].slice(0, mostSources);
+    });
+
+    /** Every commit read from the sources, marked, newest first, and the repositories that couldn't be read. */
+    const marked = Effect.fnUntraced(function* (
+      sources: ReadonlyArray<Source>,
+      enough: (reads: ReadonlyArray<Read>) => boolean = () => true,
+    ) {
       const results = yield* lock.withPermit(
         Effect.forEach(
           sources,
           (source) =>
-            commitsOf(source).pipe(
+            commitsOf(source, enough).pipe(
               Effect.result,
               Effect.map((result) => ({ source, result })),
             ),
@@ -284,12 +371,30 @@ export const layerSql = Layer.effect(
     });
 
     const commits = Effect.fn("Sidebar.commits")(function* (
-      input: CoordinatorRef,
+      input: CommitsQuery,
     ) {
-      const found = yield* marked(input);
+      const scope = yield* sourcesOf(input.coordinator);
+
+      const sources =
+        input.repo === undefined
+          ? scope
+          : scope.filter((source) => source.repo === input.repo);
+
+      const limit = Math.max(
+        1,
+        Math.min(input.limit ?? commitsListed, commitsMost),
+      );
+
+      const found = yield* marked(sources, (reads) =>
+        reachesPage(reads, input.before, limit),
+      );
+
+      const page = pageOf(found.commits, input.before, limit);
 
       return {
-        commits: found.commits.slice(0, commitsListed),
+        commits: page.commits,
+        ...(page.next !== undefined && { next: page.next }),
+        repos: [...new Set(scope.map((source) => source.repo))],
         notLive: found.commits.filter(
           (commit) => commit.standing === "not-live",
         ).length,
@@ -357,7 +462,7 @@ export const layerSql = Layer.effect(
 
       const none: ReadonlyArray<Commit> = [];
 
-      const read = yield* marked(input).pipe(
+      const read = yield* marked(yield* sourcesOf(input.coordinator)).pipe(
         Effect.catchTag("GitHubUnavailable", () =>
           Effect.succeed({ commits: none }),
         ),

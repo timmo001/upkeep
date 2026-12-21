@@ -9,15 +9,25 @@ import type {
   CoordinatorRef,
 } from "@upkeep/api/coordinators/Schema";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
+import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { CatchUp, CommitList } from "@upkeep/api/sidebar";
 import { Context, type Effect } from "effect";
+import type { Cursor } from "./commits.ts";
+
+/** Which commits to list: those of the repositories of `coordinator` (every active coordinator's when it's missing), narrowed to `repo`, the `limit` after the cursor. */
+export interface CommitsQuery {
+  readonly coordinator?: CoordinatorId;
+  readonly repo?: RepoSlug;
+  readonly before?: Cursor;
+  readonly limit?: number;
+}
 
 export class Sidebar extends Context.Service<
   Sidebar,
   {
-    /** The newest commits on the default branch of the coordinator's repositories, from a cache that a push webhook empties. */
+    /** The newest commits on the default branch of the repositories asked for, from a cache that a push webhook empties; older pages are read from GitHub as they are asked for. */
     readonly commits: (
-      input: CoordinatorRef,
+      input: CommitsQuery,
     ) => Effect.Effect<CommitList, CoordinatorNotFound | GitHubUnavailable>;
     /** What has changed for the coordinator since the user last caught up. */
     readonly catchUp: (

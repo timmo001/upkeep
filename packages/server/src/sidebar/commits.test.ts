@@ -12,8 +12,11 @@ import { RepoSlug } from "@upkeep/api/ids";
 import { upkeepRepo } from "@upkeep/api/sidebar";
 import {
   type Builds,
+  cursorText,
   mark,
   newestFirst,
+  pageOf,
+  parseCursor,
   type Read,
   readOf,
 } from "./commits.ts";
@@ -159,4 +162,55 @@ test("a commit as GitHub replies is read to its first line, author and time", ()
     at: Date.parse("2026-12-18T13:00:00Z"),
     url: "https://github.com/timmo001/upkeep/commit/abc",
   });
+});
+
+const shaFor = (index: number) => index.toString(16).padStart(8, "0");
+
+propTest(
+  "pages of any size join up to the whole list, each cursor is read back, and only the last has no next",
+  property(
+    gen.record({
+      times: gen.array(gen.int({ min: 0, max: 5 }), { maxLength: 40 }),
+      limit: gen.int({ min: 1, max: 12 }),
+    }),
+    ({ times, limit }) => {
+      const sorted = times
+        .map((step, index) => ({ at: 1000 - step, sha: shaFor(index) }))
+        .toSorted((a, b) => b.at - a.at);
+
+      const joined: Array<string> = [];
+      let before: ReturnType<typeof parseCursor>;
+
+      for (let turn = 0; turn <= sorted.length; turn++) {
+        const page = pageOf(sorted, before, limit);
+
+        joined.push(...page.commits.map((commit) => commit.sha));
+
+        if (page.next === undefined) {
+          expect(joined).toEqual(sorted.map((commit) => commit.sha));
+
+          return;
+        }
+
+        expect(page.commits).toHaveLength(limit);
+
+        before = parseCursor(page.next);
+
+        expect(before).toBeDefined();
+      }
+
+      throw new Error("the pages never ended");
+    },
+  ),
+);
+
+test("a cursor is only what cursorText writes", () => {
+  expect(parseCursor(cursorText({ at: 1234, sha: "abcdef01" }))).toEqual({
+    at: 1234,
+    sha: "abcdef01",
+  });
+  expect(parseCursor("")).toBeUndefined();
+  expect(parseCursor("12.zz")).toBeUndefined();
+  expect(parseCursor("-1.abcdef01")).toBeUndefined();
+  expect(parseCursor("12.abcdef01;drop")).toBeUndefined();
 });

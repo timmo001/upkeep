@@ -9,13 +9,15 @@ import {
   CatchUp,
   catchUpPath,
   CommitList,
+  commitsMost,
   commitsPath,
 } from "@upkeep/api/sidebar";
-import { CoordinatorId } from "@upkeep/api/ids";
-import { Effect, Layer, Option, Schema } from "effect";
+import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import { Effect, Layer, Option, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { authorize } from "../tokens/Authenticated.ts";
-import { Sidebar } from "./Sidebar.ts";
+import { parseCursor } from "./commits.ts";
+import { type CommitsQuery, Sidebar } from "./Sidebar.ts";
 
 interface Failure {
   readonly _tag: string;
@@ -52,12 +54,17 @@ const json = <
 
 const decodeCoordinator = Schema.decodeUnknownOption(CoordinatorId);
 
-/** A route: authorised first, and the coordinator named in `?coordinator=`. */
-const route = <E extends Failure, R>(
+const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
+
+const invalid = (error: string) =>
+  HttpServerResponse.jsonUnsafe({ error }, { status: 400 });
+
+/** A route: authorised first, then given the query it was asked with. */
+const guarded = <E extends Failure, R>(
   method: "GET" | "PUT",
   path: `/${string}`,
   handle: (
-    coordinator: CoordinatorId,
+    query: URLSearchParams,
   ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
 ) =>
   HttpRouter.add(
@@ -68,32 +75,85 @@ const route = <E extends Failure, R>(
 
       yield* authorize(request.headers, "dashboard", "cli", "worker");
 
-      const named = new URL(request.url, "http://upkeep").searchParams.get(
-        "coordinator",
-      );
-
-      const coordinator = Option.flatMap(
-        Option.fromNullishOr(named),
-        decodeCoordinator,
-      );
-
-      if (Option.isNone(coordinator))
-        return HttpServerResponse.jsonUnsafe(
-          { error: "Say which coordinator with ?coordinator=" },
-          { status: 400 },
-        );
-
-      return yield* handle(coordinator.value);
+      return yield* handle(new URL(request.url, "http://upkeep").searchParams);
     }).pipe(Effect.catch((error: Failure) => Effect.succeed(refused(error)))),
   );
 
-const commits = route("GET", commitsPath, (coordinator) =>
-  Effect.gen(function* () {
-    const sidebar = yield* Sidebar;
+/** A route that needs a coordinator: the one named in `?coordinator=`. */
+const route = <E extends Failure, R>(
+  method: "GET" | "PUT",
+  path: `/${string}`,
+  handle: (
+    coordinator: CoordinatorId,
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+  guarded(method, path, (query) => {
+    const coordinator = Option.flatMap(
+      Option.fromNullishOr(query.get("coordinator")),
+      decodeCoordinator,
+    );
 
-    return yield* json(CommitList, yield* sidebar.commits({ coordinator }));
-  }),
-);
+    return Option.isNone(coordinator)
+      ? Effect.succeed(invalid("Say which coordinator with ?coordinator="))
+      : handle(coordinator.value);
+  });
+
+/** What `GET commitsPath` was asked for, or why it can't be answered. */
+const commitsQueryOf = (
+  query: URLSearchParams,
+): Result.Result<CommitsQuery, string> => {
+  const asked = {
+    coordinator: query.get("coordinator"),
+    repo: query.get("repo"),
+    before: query.get("before"),
+    limit: query.get("limit"),
+  };
+
+  const coordinator =
+    asked.coordinator === null
+      ? Option.none()
+      : decodeCoordinator(asked.coordinator);
+
+  const repo = asked.repo === null ? Option.none() : decodeRepo(asked.repo);
+
+  const before = asked.before === null ? undefined : parseCursor(asked.before);
+
+  const limit = asked.limit === null ? undefined : Number(asked.limit);
+
+  if (asked.coordinator !== null && Option.isNone(coordinator))
+    return Result.fail("Invalid ?coordinator=");
+
+  if (asked.repo !== null && Option.isNone(repo))
+    return Result.fail("Invalid ?repo=");
+
+  if (asked.before !== null && before === undefined)
+    return Result.fail("Invalid ?before=");
+
+  if (
+    limit !== undefined &&
+    !(Number.isInteger(limit) && limit >= 1 && limit <= commitsMost)
+  )
+    return Result.fail(`?limit= is a whole number from 1 to ${commitsMost}`);
+
+  return Result.succeed({
+    ...(Option.isSome(coordinator) && { coordinator: coordinator.value }),
+    ...(Option.isSome(repo) && { repo: repo.value }),
+    ...(before !== undefined && { before }),
+    ...(limit !== undefined && { limit }),
+  } satisfies CommitsQuery);
+};
+
+const commits = guarded("GET", commitsPath, (query) => {
+  return Result.match(commitsQueryOf(query), {
+    onFailure: (reason) => Effect.succeed(invalid(reason)),
+    onSuccess: (asked) =>
+      Effect.gen(function* () {
+        const sidebar = yield* Sidebar;
+
+        return yield* json(CommitList, yield* sidebar.commits(asked));
+      }),
+  });
+});
 
 const seen = route("GET", catchUpPath, (coordinator) =>
   Effect.gen(function* () {

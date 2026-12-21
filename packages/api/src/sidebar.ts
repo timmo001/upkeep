@@ -3,13 +3,19 @@
  * the protocol changes (as `/api/pull-requests` is). Both take a dashboard or
  * CLI token; times are epoch milliseconds.
  *
- * - `GET commitsPath?coordinator=` answers a `CommitList`: the newest commits
- *   on the default branch of the coordinator's repositories (its remit and the
- *   repositories its open work is in, as the brief takes them), read from
- *   GitHub as the user, kept for a few minutes and read again when a push
- *   webhook lands. Each says whether it is live. In Upkeep's own repository
- *   that is judged against the build the server runs and each machine's;
- *   everywhere else a commit is only `pushed`.
+ * - `GET commitsPath?coordinator=&repo=&before=&limit=` answers a
+ *   `CommitList`: the newest commits on the default branch of the
+ *   coordinator's repositories (its remit and the repositories its open work
+ *   is in, as the brief takes them, a folder entry of its remit read through
+ *   that folder only), read from GitHub as the user, kept for a few minutes
+ *   and read again when a push webhook lands. Each says whether it is live. In
+ *   Upkeep's own repository that is judged against the build the server runs
+ *   and each machine's; everywhere else a commit is only `pushed`. Every
+ *   query is optional: with no `coordinator` the repositories are every active
+ *   coordinator's, `repo` narrows them to one, `limit` (up to `commitsMost`)
+ *   says how many, and `before` is a `next` from an earlier answer, asking for
+ *   the commits after it; older pages are read from GitHub as they are asked
+ *   for.
  * - `GET catchUpPath?coordinator=` answers a `CatchUp`: what has happened for a
  *   coordinator since the point its user last pressed Caught up, put together
  *   from facts with no model. `PUT catchUpPath?coordinator=` moves that point
@@ -31,8 +37,11 @@ export const upkeepRepo = RepoSlug.make("timmo001/upkeep");
 /** How many commits of a repository are read, and kept, at most. */
 export const commitsPerRepo = 100;
 
-/** How many commits one answer lists, newest first. */
+/** How many commits one answer lists, newest first, when `limit` isn't given. */
 export const commitsListed = 40;
+
+/** The most commits one answer lists. */
+export const commitsMost = 50;
 
 /**
  * Whether a commit is in use: `pushed` is only on GitHub's default branch
@@ -62,8 +71,12 @@ export const Commit = Schema.Struct({
 export interface Commit extends Schema.Schema.Type<typeof Commit> {}
 
 export const CommitList = Schema.Struct({
-  /** Newest first, at most `commitsListed`. */
+  /** Newest first, at most `limit` (`commitsListed` by default). */
   commits: Schema.Array(Commit),
+  /** What to ask `before` for the commits after these; missing when there are none. */
+  next: Schema.optionalKey(Schema.NonEmptyString),
+  /** The repositories the commits are of, before `repo` narrowed them, for a filter by repository. */
+  repos: Schema.Array(RepoSlug),
   /** How many of the commits read, listed or not, aren't on a machine yet. */
   notLive: Schema.Int,
   /** Repositories that couldn't be read, and why. */

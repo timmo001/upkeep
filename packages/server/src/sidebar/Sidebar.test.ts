@@ -20,7 +20,7 @@ import {
 } from "@upkeep/api/ids";
 import * as Machines from "@upkeep/api/machines/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
-import { upkeepRepo } from "@upkeep/api/sidebar";
+import { commitsPerRepo, upkeepRepo } from "@upkeep/api/sidebar";
 import * as Work from "@upkeep/api/work/Service";
 import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect";
 import { testLayer } from "../coordinators/testing.ts";
@@ -29,6 +29,7 @@ import { recordedHttp, type Reply, type Seen } from "../github/testing.ts";
 import { layer as userGitHubLayer } from "../github/UserGitHub.ts";
 import { layerEnv as userTokenLayer } from "../github/UserToken.ts";
 import { RunningVersion } from "../host/guard.ts";
+import { type Cursor, parseCursor } from "./commits.ts";
 import { layerSql } from "./Sql.ts";
 import { Sidebar } from "./Sidebar.ts";
 
@@ -47,16 +48,21 @@ interface World {
 
 const server = "0.0.0.r10.gaaaaaaa";
 
-const reply = (repo: string, sha: string, minute: number) => ({
-  sha,
-  html_url: `https://github.com/${repo}/commit/${sha}`,
-  commit: {
-    message: `Change ${sha}\n\nMore`,
-    author: { name: "Aidan", date: `2026-12-18T12:${minute}:00Z` },
-    committer: { date: `2026-12-18T12:${minute}:00Z` },
-  },
-  author: { login: "timmo001" },
-});
+/** The reply for the commit at `index` of a repository, a minute older than the one before it. */
+const reply = (repo: string, sha: string, index: number) => {
+  const date = new Date(Date.UTC(2026, 11, 18, 13, 0, 0) - index * 60_000);
+
+  return {
+    sha,
+    html_url: `https://github.com/${repo}/commit/${sha}`,
+    commit: {
+      message: `Change ${sha}\n\nMore`,
+      author: { name: "Aidan", date: date.toISOString() },
+      committer: { date: date.toISOString() },
+    },
+    author: { login: "timmo001" },
+  };
+};
 
 const answer =
   (world: World, seen: Array<Seen>) =>
@@ -67,13 +73,16 @@ const answer =
 
     const commits = /^\/repos\/(.+)\/commits$/.exec(call.path)?.[1];
 
-    if (commits !== undefined)
+    if (commits !== undefined) {
+      const page = Number(new URLSearchParams(call.search).get("page") ?? 1);
+
       return {
         status: 200,
-        body: (world.commits[commits] ?? []).map((sha, index) =>
-          reply(commits, sha, 50 - index),
-        ),
+        body: (world.commits[commits] ?? [])
+          .map((sha, index) => reply(commits, sha, index))
+          .slice((page - 1) * commitsPerRepo, page * commitsPerRepo),
       };
+    }
 
     const compare = /^\/repos\/.+\/compare\/(.+)$/.exec(call.path)?.[1];
 
@@ -397,4 +406,74 @@ test("only the machines that are connected are behind, named as they are shown",
   );
 
   expect(list.commits[1]?.behind).toEqual(["Laptop"]);
+});
+
+const shaOf = (index: number) => `${index.toString(16).padStart(8, "0")}`;
+
+test("older commits are read a page at a time as they are asked for, and the pages join up", async () => {
+  const seen: Array<Seen> = [];
+  const all = Array.from({ length: 130 }, (_, index) => shaOf(index));
+
+  const kestrel = CoordinatorId.make("kestrel");
+
+  const pages = await run(
+    world({ commits: { "timmo001/kestrel": all } }),
+    seen,
+    Effect.gen(function* () {
+      const sidebar = yield* Sidebar;
+      const found: Array<ReadonlyArray<string>> = [];
+      let before: Cursor | undefined;
+
+      for (let page = 0; page < 5; page++) {
+        const list = yield* sidebar.commits({
+          coordinator: kestrel,
+          limit: 50,
+          ...(before !== undefined && { before }),
+        });
+
+        found.push(list.commits.map((commit) => commit.sha));
+
+        if (list.next === undefined) break;
+
+        before = parseCursor(list.next);
+      }
+
+      return found;
+    }),
+  );
+
+  expect(pages.map((page) => page.length)).toEqual([50, 50, 30]);
+  expect(pages.flat()).toEqual(all);
+  expect(seen.filter((call) => call.search.includes("page=2"))).toHaveLength(1);
+});
+
+test("commits of every coordinator come with the repositories to filter by, and narrow to one", async () => {
+  const given = world({
+    commits: {
+      "timmo001/kestrel": ["a1000001", "a1000002"],
+      "timmo001/groundwork": ["b2000001"],
+    },
+  });
+
+  const { everyone, one } = await run(
+    given,
+    [],
+    Effect.gen(function* () {
+      const sidebar = yield* Sidebar;
+
+      return {
+        everyone: yield* sidebar.commits({}),
+        one: yield* sidebar.commits({
+          repo: RepoSlug.make("timmo001/groundwork"),
+        }),
+      };
+    }),
+  );
+
+  expect(everyone.commits).toHaveLength(3);
+  expect(everyone.repos.map(String)).toContain("timmo001/kestrel");
+  expect(everyone.repos.map(String)).toContain("timmo001/groundwork");
+  expect(one.commits.map((commit) => commit.sha)).toEqual(["b2000001"]);
+  expect(one.repos).toEqual(everyone.repos);
+  expect(everyone.next).toBeUndefined();
 });
