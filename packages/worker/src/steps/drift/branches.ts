@@ -147,9 +147,25 @@ export type Standing =
 export interface Inputs {
   readonly behind: (entry: Managed) => number;
   readonly foundAt: (branch: string) => number | undefined;
-  readonly held: boolean;
+  /** Whether a change for this branch is held open. */
+  readonly held: (entry: Managed) => boolean;
   readonly now: number;
 }
+
+/**
+ * Whether a held item is the change for this branch of the repository: the
+ * agent step's subject for a branch finding ends `@<branch>:branch`, so a
+ * review stuck for one branch doesn't quiet the repository's others.
+ */
+export const heldFor = (
+  item: {
+    readonly about: { readonly repo?: string; readonly subject?: string };
+  },
+  repo: string,
+  branch: string,
+) =>
+  item.about.repo === repo &&
+  item.about.subject?.endsWith(`@${branch}:branch`) === true;
 
 /**
  * Where each branch stands, parents first. One whose parent isn't in step,
@@ -166,7 +182,11 @@ export const standings = (order: ReadonlyArray<Managed>, inputs: Inputs) => {
       : ((behind): Standing =>
           behind === 0
             ? { kind: "in-step" }
-            : stuck(inputs.foundAt(entry.branch), inputs.held, inputs.now)
+            : stuck(
+                  inputs.foundAt(entry.branch),
+                  inputs.held(entry),
+                  inputs.now,
+                )
               ? { kind: "quiet", behind }
               : { kind: "behind", behind })(inputs.behind(entry));
 

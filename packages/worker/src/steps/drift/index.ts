@@ -211,8 +211,6 @@ const checkBranches = Effect.fn("drift.checkBranches")(function* (
     states: ["open"],
   });
 
-  const stuck = open.some((item) => item.about.repo === repo);
-
   const behind = new Map<string, number>();
 
   for (const entry of order)
@@ -221,7 +219,8 @@ const checkBranches = Effect.fn("drift.checkBranches")(function* (
   const standings = Branches.standings(order, {
     behind: (entry) => behind.get(entry.branch) ?? 0,
     foundAt: (branch) => stored[branch]?.foundAt,
-    held: stuck,
+    held: (entry) =>
+      open.some((item) => Branches.heldFor(item, repo, entry.branch)),
     now,
   });
 

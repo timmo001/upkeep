@@ -12,11 +12,14 @@ import { Result } from "effect";
 import {
   day,
   decodeBranchFile,
+  heldFor,
   inOrder,
   standings,
   stuck,
   type BranchFile,
 } from "./branches.ts";
+import { subjectOf } from "../agent/index.ts";
+import { RepoSlug } from "@upkeep/api/ids";
 
 test("a branch file says own, or rebase with a parent, and nothing else", () => {
   expect(decodeBranchFile("mode: own")).toEqual(
@@ -61,6 +64,47 @@ test("a branch stuck in Held is quiet for a day, and only then", () => {
   expect(stuck(undefined, true, 1)).toBe(false);
 });
 
+test("only a change held for a branch makes that branch quiet, not one for another branch of the repository", () => {
+  const repo = RepoSlug.make("timmo001/dotfiles");
+
+  const itemFor = (branch: string, where = repo) => ({
+    about: {
+      repo: where,
+      subject: subjectOf("drift-branches", 1, {
+        repo: where,
+        ref: branch,
+        kind: "branch",
+        findings: [],
+      }),
+    },
+  });
+
+  const open = [itemFor("distro/arch-station")];
+
+  expect(heldFor(open[0] ?? itemFor(""), repo, "distro/arch-station")).toBe(
+    true,
+  );
+
+  const quiet = (branch: string) =>
+    standings([{ branch, parent: "main", ignore: [] }], {
+      behind: () => 3,
+      foundAt: () => 0,
+      held: (entry) => open.some((item) => heldFor(item, repo, entry.branch)),
+      now: 1,
+    })[0]?.[1].kind;
+
+  expect(quiet("distro/arch-station")).toBe("quiet");
+  expect(quiet("distro/ubuntu-server")).toBe("behind");
+  expect(
+    heldFor(
+      itemFor("distro/arch-station", RepoSlug.make("timmo001/other")),
+      repo,
+      "distro/arch-station",
+    ),
+  ).toBe(false);
+  expect(heldFor({ about: { repo } }, repo, "distro/arch-station")).toBe(false);
+});
+
 propTest(
   "a stuck branch is found at most once in 24 hours, and a repeat is found again only after the day",
   property(
@@ -82,7 +126,7 @@ propTest(
         const standing = standings([entry], {
           behind: () => behindBy,
           foundAt: () => foundAt,
-          held: true,
+          held: () => true,
           now,
         })[0]?.[1];
 
@@ -135,7 +179,7 @@ propTest(
     const standing = standings(order, {
       behind: (entry) => behinds[names.indexOf(entry.branch)] ?? 0,
       foundAt: () => 0,
-      held,
+      held: () => held,
       now: 1,
     });
 
