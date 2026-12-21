@@ -50,6 +50,18 @@ test("output that isn't JSON is an unknown session", async () => {
   expect(await load("ses_1")).toBeUndefined();
 });
 
+test("a session id goes to the binary on standard input, not in its arguments", async () => {
+  process.env.UPKEEP_BIN = script(
+    `[ "$3" = "--json" ] && [ "$4" = "-" ] && [ "$#" = 4 ] && grep -q ses_1 && echo '{"role":"worker","owner":{"coordinator":"upkeep"}}'`,
+  );
+
+  expect(await load("ses_1")).toEqual({
+    role: "worker",
+    owner: { coordinator: "upkeep" },
+    chain: [],
+  });
+});
+
 test("a session the server knows comes back with its owner", async () => {
   process.env.UPKEEP_BIN = script(
     `echo '{"role":"coordinator","owner":{"coordinator":"upkeep","work":"wrk_1"}}'`,

@@ -22,15 +22,15 @@ export interface Known {
 
 const maxDepth = 6;
 
-/** The binary's JSON output for `args`, or undefined when it can't be had. */
-export const run = async (args: ReadonlyArray<string>) => {
+/** The binary's JSON output for `args`, with `stdin` on its standard input when given, or undefined when it can't be had. */
+export const run = async (args: ReadonlyArray<string>, stdin?: string) => {
   try {
     const token = await pluginToken();
 
     const child = Bun.spawn([process.env.UPKEEP_BIN ?? "upkeep", ...args], {
       stdout: "pipe",
       stderr: "ignore",
-      stdin: "ignore",
+      stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
       env: {
         ...process.env,
         ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
@@ -48,23 +48,19 @@ export const run = async (args: ReadonlyArray<string>) => {
 };
 
 const ownerOf = async (session: string): Promise<Owner | undefined> => {
-  const found = await run([
-    "sessions",
-    "ownerOf",
-    "--json",
+  const found = await run(
+    ["sessions", "ownerOf", "--json", "-"],
     JSON.stringify({ session }),
-  ]);
+  );
 
   return typeof found?.coordinator === "string" ? found : undefined;
 };
 
 export const load = async (session: string): Promise<Known | undefined> => {
-  const found = await run([
-    "sessions",
-    "get",
-    "--json",
+  const found = await run(
+    ["sessions", "get", "--json", "-"],
     JSON.stringify({ session }),
-  ]);
+  );
 
   if (typeof found?.owner !== "object" || found.owner === null)
     return undefined;
