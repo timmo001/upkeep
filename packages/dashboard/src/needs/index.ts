@@ -539,6 +539,7 @@ export class Needs extends Sheet {
 
     return html`<gw-card
       class="line needs"
+      level="3"
       data-needs
       ?data-some=${line.count > 0}
     >
