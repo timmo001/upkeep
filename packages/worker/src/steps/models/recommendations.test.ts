@@ -324,9 +324,10 @@ test("the first run reads each source, records the figures with their dates, and
 
     const builder = record.roles.find((entry) => entry.role === "builder");
 
+    // The seed's Sonnet 5.6 isn't ranked yet, so it's listed by its id with no figures
     expect(builder?.listed.map((each) => each.name)).toEqual([
       "Claude Opus 5.5",
-      "Claude Sonnet 5.5",
+      "github-copilot/claude-sonnet-5.6",
     ]);
     expect(builder?.others.map((each) => each.name)).toEqual([
       "GPT-6.3 Astra",
@@ -337,7 +338,9 @@ test("the first run reads each source, records the figures with their dates, and
     expect(world.filed).toHaveLength(1);
     expect(world.filed[0]?.path).toBe("sources/model-choices");
     expect(world.filed[0]?.text).toContain("LiveBench 2.0 as of 2026-12-10");
-    expect(world.filed[0]?.text).toContain("Claude Sonnet 5.5");
+    expect(world.filed[0]?.text).toContain(
+      "github-copilot/claude-sonnet-5.6 (no figures)",
+    );
   }));
 
 test(

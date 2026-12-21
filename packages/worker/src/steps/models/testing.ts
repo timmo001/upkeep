@@ -84,6 +84,7 @@ export const arenaPage = (
 export const served: ReadonlyArray<Served> = [
   { model: "github-copilot/claude-opus-5.5", context: 432_000 },
   { model: "github-copilot/claude-sonnet-5.5", context: 432_000 },
+  { model: "github-copilot/claude-sonnet-5.6", context: 432_000 },
   { model: "github-copilot/claude-haiku-5.5", context: 1_000_000 },
   { model: "github-copilot/gemini-4-neon", context: 1_048_576 },
   { model: "github-copilot/gemini-4-carbon", context: 1_000_000 },
