@@ -256,6 +256,9 @@ export class CommitsSheet extends Sheet {
     this.reading = controller;
 
     if (!older) {
+      this.rows = [];
+      this.next = undefined;
+      this.failed = [];
       this.loading = true;
       this.error = undefined;
     }
@@ -301,6 +304,7 @@ export class CommitsSheet extends Sheet {
 
     this.scope = Option.getOrElse(decodeCoordinator(chosen), () => everything);
     this.repo = undefined;
+    this.repos = [];
   }
 
   private chooseRepo(event: Event) {
