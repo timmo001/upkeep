@@ -263,7 +263,9 @@ export const startHarness = async <E>(
   };
 
   // A scope's finalizers can wait on the test clock (a worker closing says its
-  // restart within a few seconds), so closing moves time on until they're done
+  // restart within a few seconds), so closing moves time on until they're done,
+  // settling between seconds as `tick` does: with one turn a second, a hand-back
+  // that needs a few round trips could see its own time-out first
   const closing = async (target: Scope.Closeable) => {
     let done = false;
 
@@ -275,7 +277,7 @@ export const startHarness = async <E>(
 
     while (!done) {
       await run(TestClock.adjust(1_000));
-      await run(Effect.yieldNow);
+      await settle();
     }
 
     await closed;

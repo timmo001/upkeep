@@ -15,9 +15,10 @@
  * and starts none. When the server can't take the release the run is
  * finished `interrupted` instead, so it isn't left to lapse, fail and be
  * healed: the next run catches up. So is a run cut off in a step that can't
- * be run twice (`settling`), which would repeat what it already did. A worker
- * that is stopping, not restarting, doesn't pin a run that had no machine to
- * itself, since it may not come back.
+ * be run twice (`settling`), which would repeat what it already did, and such
+ * a step's act isn't tried again after a dropped call either: the run fails
+ * instead. A worker that is stopping, not restarting, doesn't pin a run that
+ * had no machine to itself, since it may not come back.
  */
 import { NotRunningHere } from "@upkeep/api/channel";
 import type { RunId } from "@upkeep/api/ids";
@@ -71,7 +72,8 @@ const releaseWithin = Duration.seconds(3);
 /**
  * Steps that change things outside Upkeep as they settle an answer (landing a
  * change, sending a builder its note) and can't be run again from the top: a
- * run cut off in one is finished interrupted, never queued again.
+ * run cut off in one is finished interrupted, never queued again, and a
+ * dropped call in its act fails the run rather than running the act again.
  */
 const settling: ReadonlyArray<StepId> = ["review-settle"];
 
@@ -178,6 +180,18 @@ export const layer = Layer.effect(
             if (Cause.hasInterrupts(cause)) return Effect.failCause(cause);
 
             const error = failureOf(step, cause);
+
+            // Its act may already have done part of what it does, such as
+            // sending a builder its note, which another go would do again
+            if (error.transient && phase === "act" && settling.includes(step))
+              return log
+                .write(
+                  run,
+                  "warn",
+                  `${step} act: ${error.message}; not tried again, as ${step} can't be run twice`,
+                )
+                .pipe(Effect.andThen(Effect.fail(error)));
+
             const delay = error.transient ? transientDelay(retry) : undefined;
 
             if (delay === undefined) return Effect.fail(error);

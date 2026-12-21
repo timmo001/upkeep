@@ -5,7 +5,7 @@
  * and the run finishes failed. A worker stopped with a run in hand hands it
  * back to the queue.
  */
-import { defineStep, StepCall } from "@upkeep/api/steps";
+import { defineStep, StepCall, StepFailed } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { offering, startHarness, queueRun } from "./harness.ts";
@@ -144,4 +144,64 @@ test("a run cut off in review-settle is finished interrupted, never queued again
       StepCall.cases["review-settle"].make({}),
     ),
   ).toEqual({ finishes: ["interrupted"], releases: [] });
+});
+
+/** A step whose act drops its call the first time, counting each go. */
+const dropping = (id: "noop" | "review-settle", acts: { count: number }) =>
+  registerSteps([
+    defineStep({
+      id,
+      check: () =>
+        Effect.succeed([{ key: "one", kind: "one", summary: "one" }]),
+      act: () =>
+        Effect.suspend(() => {
+          acts.count++;
+
+          return acts.count === 1
+            ? Effect.fail(
+                new StepFailed({
+                  step: id,
+                  message: "dropped",
+                  transient: true,
+                }),
+              )
+            : Effect.succeed({
+                outcome: "done" as const,
+                summary: "done",
+                findings: [],
+                outputs: [],
+                agent: false,
+              });
+        }),
+    }),
+  ]);
+
+const afterDrop = async (id: "noop" | "review-settle", call: StepCall) => {
+  const acts = { count: 0 };
+  const harness = await startHarness(dropping(id, acts));
+
+  try {
+    queueRun(harness.sim, "run_1", [call]);
+
+    await harness.settle();
+    await harness.tick(120);
+
+    return {
+      acts: acts.count,
+      finishes: harness.sim.finishes.map((entry) => entry.result),
+    };
+  } finally {
+    await harness.close();
+  }
+};
+
+test("a dropped call in review-settle's act fails the run rather than acting twice, where another step's act is tried again", async () => {
+  expect(
+    await afterDrop("review-settle", StepCall.cases["review-settle"].make({})),
+  ).toEqual({ acts: 1, finishes: ["failed"] });
+
+  expect(await afterDrop("noop", StepCall.cases.noop.make({}))).toEqual({
+    acts: 2,
+    finishes: ["done"],
+  });
 });
