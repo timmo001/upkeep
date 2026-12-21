@@ -120,6 +120,8 @@ export class Fixture extends Context.Service<
     readonly disconnect: (machine: string) => Effect.Effect<void>;
     /** The next this many `startSession` and `message` calls fail as a dropped link does. */
     readonly drop: Ref.Ref<number>;
+    /** `worker.models` dies while this is set, as a service with no model list does. */
+    readonly modelsDie: Ref.Ref<boolean>;
     /** `startSession` fails `RunnerFailed` while this is set. */
     readonly runnerFails: Ref.Ref<boolean>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
@@ -244,6 +246,7 @@ export const standIns = Layer.effectContext(
     const focused = yield* Ref.make<ReadonlySet<string>>(new Set());
     const drop = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
+    const modelsDie = yield* Ref.make(false);
     const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
     const transcript = yield* Ref.make<ReadonlyArray<TranscriptMessage>>([]);
@@ -404,7 +407,12 @@ export const standIns = Layer.effectContext(
           ),
         "worker.models": () =>
           Ref.update(modelReads, (all) => [...all, machine]).pipe(
-            Effect.andThen(Ref.get(modelList)),
+            Effect.andThen(Ref.get(modelsDie)),
+            Effect.flatMap((dies) =>
+              dies
+                ? Effect.die("OpenCode has no model list")
+                : Ref.get(modelList),
+            ),
           ),
         "worker.setSessionModel": ({ session, model }) =>
           hereOrGone(machine, session).pipe(
@@ -691,6 +699,7 @@ export const standIns = Layer.effectContext(
           });
         }),
       drop,
+      modelsDie,
       runnerFails,
       refusals,
       attempts: Ref.get(attempts),

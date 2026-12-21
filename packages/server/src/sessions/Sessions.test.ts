@@ -3533,3 +3533,19 @@ test("a start that OpenCode refuses for a limit goes on to the next entry, and o
     ),
   ).toBe(true);
 });
+
+test("a machine that can't say what its models hold still starts a session, on the top of its list", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* listed([opus, copilot]);
+      yield* Ref.set(fixture.modelsDie, true);
+
+      return yield* begin({ prompt: "x".repeat(2000) });
+    }),
+  );
+
+  expect<string>(result.profile).toBe(opus);
+  expect(result.position).toBe(0);
+});

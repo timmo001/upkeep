@@ -653,16 +653,16 @@ export const layerSql = Layer.effectContext(
 
       const read = yield* viaModelWorker(machine, (worker) =>
         worker["worker.models"](),
-      ).pipe(Effect.result);
+      ).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
 
-      if (Result.isFailure(read)) {
+      if (read === undefined) {
         const unknown: Limits = new Map();
 
         return unknown;
       }
 
       const limits: Limits = new Map(
-        read.success.flatMap((model) =>
+        read.flatMap((model) =>
           model.limit === undefined
             ? []
             : [[`${model.providerID}/${model.id}`, model.limit] as const],
