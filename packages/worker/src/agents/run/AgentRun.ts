@@ -105,6 +105,20 @@ export interface AgentRequest {
   readonly on?: Worktree;
   /** Hold the change for review whatever the repository's push policy says. */
   readonly reviewFirst?: boolean;
+  /**
+   * With `push: "caller"`, review the change and send the reviewer's points
+   * back to the builder once before returning, as a policy run does, and say
+   * what came of it on the result's `review`.
+   */
+  readonly review?: boolean;
+}
+
+/** What a review of a change came to. */
+export interface ReviewResult {
+  /** Points are still open after the builder's one rework. */
+  readonly open: boolean;
+  /** Those points, or a line saying the review ran and passed clean. */
+  readonly notes: string;
 }
 
 export interface AgentResult {
@@ -113,6 +127,14 @@ export interface AgentResult {
   readonly text: string;
   readonly session: SessionId;
   readonly worktree?: Worktree;
+  /** Present when a reviewer looked at the change a `push: "caller"` run made. */
+  readonly review?: ReviewResult;
+}
+
+/** What the run knows after its last turn: the agent's last message, and the review it settled. */
+interface Latest {
+  text: string;
+  review?: ReviewResult;
 }
 
 export interface Interface {
@@ -155,6 +177,20 @@ const toFailed = <A, R>(
 
 const points = (findings: ReadonlyArray<Finding>) =>
   findings.map((finding) => `- ${finding.summary}`).join("\n");
+
+/** A review that ran always says so: its points, or that it passed clean. */
+const reviewResult = (
+  found: ReadonlyArray<Finding>,
+  reworked: boolean,
+): ReviewResult =>
+  found.length > 0
+    ? { open: true, notes: points(found) }
+    : {
+        open: false,
+        notes: reworked
+          ? "Reviewed, reworked once on the reviewer's points, and the second review passed clean."
+          : "Reviewed: the reviewer raised no points.",
+      };
 
 /** What a session needs to start: the request's own, or a reviewer's. */
 interface Spec {
@@ -554,12 +590,114 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  /**
+   * The reviewer's points on the worktree's commits, sent back to the builder
+   * once, then a second review of what it did. A builder that asks a question
+   * or undoes its commits ends it with the outcome to return.
+   */
+  const reviewAndRework = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    workspace: Workspace,
+    worktree: Worktree,
+    conversation: Conversation,
+    keepOpen: Effect.Effect<void>,
+    latest: Latest,
+    commits: ReadonlyArray<{ readonly sha: string; readonly subject: string }>,
+  ) {
+    let summary = conversation.parsed.outcome.summary;
+
+    let found = yield* review(request, workspace, worktree, summary, "review");
+
+    if (found.length === 0)
+      return Result.succeed({
+        found,
+        base: conversation.parsed.outcome,
+        summary,
+        commits,
+        reworked: false,
+      });
+
+    yield* runLog.info(
+      `The reviewer raised ${found.length} points, sending them back once`,
+    );
+
+    yield* opencode
+      .prompt(
+        conversation.session,
+        `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          failed(error.message, error.kind === "unavailable"),
+        ),
+      );
+
+    yield* awaitIdle(
+      conversation.session,
+      minutesFor(request.role, request.minutes),
+    ).pipe(
+      Effect.catchTag("Unavailable", (error) =>
+        Effect.fail(failed(error.message, error.transient)),
+      ),
+    );
+
+    const reworked = yield* readConversation(
+      conversation.session,
+      "change",
+    ).pipe(
+      Effect.catchTag("Unavailable", (error) =>
+        Effect.fail(failed(error.message, error.transient)),
+      ),
+    );
+
+    latest.text = reworked.text;
+
+    if (reworked.parsed.question !== undefined) {
+      const output = yield* hold(
+        request,
+        "question",
+        conversation.session,
+        yield* asQuestion(reworked.parsed.question),
+      );
+
+      return Result.fail(
+        yield* Effect.as(
+          keepOpen,
+          restated(reworked.parsed.outcome, "held", [
+            ...reworked.parsed.outcome.outputs,
+            output,
+          ]),
+        ),
+      );
+    }
+
+    const base = reworked.parsed.outcome;
+
+    summary = base.summary;
+
+    const after = yield* checkouts
+      .commits(worktree)
+      .pipe(Effect.mapError(checkoutFailed));
+
+    if (after.length === 0) return Result.fail(restated(base, "nothing"));
+
+    found = yield* review(request, workspace, worktree, summary, "re-review");
+
+    return Result.succeed({
+      found,
+      base,
+      summary,
+      commits: after,
+      reworked: true,
+    });
+  });
+
   const change = Effect.fnUntraced(function* (
     request: AgentRequest,
     workspace: Workspace,
     conversation: Conversation,
     keepOpen: Effect.Effect<void>,
-    latest: { text: string },
+    latest: Latest,
   ) {
     const current = yield* CurrentRun;
     const { worktree } = workspace;
@@ -567,9 +705,9 @@ export const make = Effect.gen(function* () {
     if (worktree === undefined)
       return yield* failed("A change needs a checkout of its repository");
 
-    let summary = conversation.parsed.outcome.summary;
+    const summary = conversation.parsed.outcome.summary;
 
-    let commits = yield* checkouts
+    const commits = yield* checkouts
       .commits(worktree)
       .pipe(Effect.mapError(checkoutFailed));
 
@@ -579,7 +717,27 @@ export const make = Effect.gen(function* () {
     const done = (outputs: StepOutcome["outputs"]) =>
       restated(conversation.parsed.outcome, "done", outputs);
 
-    if (request.push === "caller") return done([]);
+    if (request.push === "caller") {
+      if (request.review !== true) return done([]);
+
+      const reviewed = yield* reviewAndRework(
+        request,
+        workspace,
+        worktree,
+        conversation,
+        keepOpen,
+        latest,
+        commits,
+      );
+
+      if (Result.isFailure(reviewed)) return reviewed.failure;
+
+      const result = reviewed.success;
+
+      latest.review = reviewResult(result.found, result.reworked);
+
+      return restated(result.base, "done", []);
+    }
 
     const settings = yield* infra.settings();
 
@@ -649,79 +807,28 @@ export const make = Effect.gen(function* () {
     }
 
     // Review-first, or under hold: nothing is pushed before he says
-    let found = yield* review(request, workspace, worktree, summary, "review");
-    let base = conversation.parsed.outcome;
+    const reviewed = yield* reviewAndRework(
+      request,
+      workspace,
+      worktree,
+      conversation,
+      keepOpen,
+      latest,
+      commits,
+    );
 
-    if (found.length > 0) {
-      yield* runLog.info(
-        `The reviewer raised ${found.length} points, sending them back once`,
-      );
+    if (Result.isFailure(reviewed)) return reviewed.failure;
 
-      yield* opencode
-        .prompt(
-          conversation.session,
-          `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            failed(error.message, error.kind === "unavailable"),
-          ),
-        );
+    const result = reviewed.success;
 
-      yield* awaitIdle(
-        conversation.session,
-        minutesFor(request.role, request.minutes),
-      ).pipe(
-        Effect.catchTag("Unavailable", (error) =>
-          Effect.fail(failed(error.message, error.transient)),
-        ),
-      );
-
-      const reworked = yield* readConversation(
-        conversation.session,
-        "change",
-      ).pipe(
-        Effect.catchTag("Unavailable", (error) =>
-          Effect.fail(failed(error.message, error.transient)),
-        ),
-      );
-
-      latest.text = reworked.text;
-
-      if (reworked.parsed.question !== undefined) {
-        const output = yield* hold(
-          request,
-          "question",
-          conversation.session,
-          yield* asQuestion(reworked.parsed.question),
-        );
-
-        return yield* Effect.as(
-          keepOpen,
-          restated(reworked.parsed.outcome, "held", [
-            ...reworked.parsed.outcome.outputs,
-            output,
-          ]),
-        );
-      }
-
-      base = reworked.parsed.outcome;
-      summary = base.summary;
-
-      commits = yield* checkouts
-        .commits(worktree)
-        .pipe(Effect.mapError(checkoutFailed));
-
-      if (commits.length === 0) return restated(base, "nothing");
-
-      found = yield* review(request, workspace, worktree, summary, "re-review");
-    }
+    const { found, base } = result;
+    const verdict = reviewResult(found, result.reworked);
 
     const heldReview = (outputs: StepOutcome["outputs"]) =>
       Effect.as(keepOpen, restated(base, "held", outputs));
 
     /** The change itself, kept with the item so Approve can land it: nothing for a checkout that wasn't of a branch. */
-    const changeDetail = Effect.fnUntraced(function* (notes?: string) {
+    const changeDetail = Effect.fnUntraced(function* () {
       const branch = worktree.branch;
 
       if (branch === undefined) return undefined;
@@ -734,14 +841,14 @@ export const make = Effect.gen(function* () {
         repo: worktree.repo,
         branch,
         base: worktree.base,
-        commits: commits.map((each) => ({
+        commits: result.commits.map((each) => ({
           sha: each.sha,
           subject: each.subject,
         })),
         patch,
         reason: request.why,
-        agentSummary: summary,
-        ...(notes !== undefined && { reviewNotes: notes }),
+        agentSummary: result.summary,
+        reviewNotes: verdict.notes,
         worktree: worktree.path,
         machine: current.machine,
         session: conversation.session,
@@ -749,7 +856,7 @@ export const make = Effect.gen(function* () {
     });
 
     if (found.length > 0) {
-      const detail = yield* changeDetail(points(found));
+      const detail = yield* changeDetail();
 
       const heldOutput = yield* hold(request, "review", conversation.session, {
         kind: "review",
@@ -779,7 +886,7 @@ export const make = Effect.gen(function* () {
     const heldOutput = yield* hold(request, "change", conversation.session, {
       kind: "review",
       title: `Review: ${request.title}`,
-      summary: `${summary}\n\nNot pushed. Commits:\n${commits.map((each) => `- ${each.subject}`).join("\n")}`,
+      summary: `${result.summary}\n\nNot pushed. Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`,
       ...(detail === undefined
         ? {
             choices: [
@@ -799,7 +906,7 @@ export const make = Effect.gen(function* () {
     workspace: Workspace,
     conversation: Conversation,
     keepOpen: Effect.Effect<void>,
-    latest: { text: string },
+    latest: Latest,
   ) {
     const current = yield* CurrentRun;
     const { parsed } = conversation;
@@ -970,7 +1077,7 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-          const latest = { text: conversation.text };
+          const latest: Latest = { text: conversation.text };
 
           const outcome = yield* settle(
             request,
@@ -989,6 +1096,7 @@ export const make = Effect.gen(function* () {
             ...(workspace.worktree !== undefined && {
               worktree: workspace.worktree,
             }),
+            ...(latest.review !== undefined && { review: latest.review }),
           } satisfies AgentResult;
         }),
       );
