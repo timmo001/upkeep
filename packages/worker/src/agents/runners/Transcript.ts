@@ -11,6 +11,7 @@
  */
 import { SessionId } from "@upkeep/api/ids";
 import {
+  type ImagePart,
   type Transcript,
   TranscriptMessage,
   type ReadTranscript,
@@ -69,13 +70,47 @@ const roleOf = (type: string) => {
   return Option.none();
 };
 
-/** What a user message says, with a line naming the files it carried. */
-const userText = (message: Wire.MessageInfo) => {
-  const names = (message.files ?? []).map(
-    (file) => `\`${file.name ?? file.mime ?? "file"}\``,
-  );
+/** The biggest image, in base64 characters, a message carries to the dashboard; a bigger one is only named. */
+const maxImageData = 1_500_000;
 
+type WireFile = NonNullable<Wire.MessageInfo["files"]>[number];
+
+/** The image a file is, when its bytes came with it and it isn't too big to send. */
+const imageOf = (file: WireFile, text: string): Option.Option<ImagePart> => {
+  const { data, mime, mention } = file;
+
+  if (
+    data === undefined ||
+    data === null ||
+    data === "" ||
+    data.length > maxImageData ||
+    mime === undefined ||
+    mime === null ||
+    !mime.startsWith("image/")
+  )
+    return Option.none();
+
+  const found =
+    mention !== undefined &&
+    mention !== null &&
+    text.slice(mention.start, mention.end) === mention.text;
+
+  return Option.some({
+    type: "image",
+    mime,
+    name: file.name ?? "image",
+    data,
+    ...(found && { mention: { start: mention.start, end: mention.end } }),
+  });
+};
+
+/** What a user message says, with a line naming the files it carried that its images don't show. */
+const userText = (message: Wire.MessageInfo) => {
   const text = message.text ?? "";
+
+  const names = (message.files ?? [])
+    .filter((file) => Option.isNone(imageOf(file, text)))
+    .map((file) => `\`${file.name ?? file.mime ?? "file"}\``);
 
   if (names.length === 0) return text;
 
@@ -84,12 +119,22 @@ const userText = (message: Wire.MessageInfo) => {
   return text === "" ? attached : `${text}\n\n${attached}`;
 };
 
+/** A user message's images, in the order it carried them. */
+const userImages = (message: Wire.MessageInfo) =>
+  (message.files ?? []).flatMap((file) =>
+    Option.toArray(imageOf(file, message.text ?? "")),
+  );
+
 /** A message as the dashboard reads it, or none for a kind it doesn't show. */
 export const toTranscript = (
   message: Wire.MessageInfo,
 ): Option.Option<TranscriptMessage> =>
   Option.flatMap(roleOf(message.type), (role) => {
-    const others = (message.content ?? []).filter((part) => !isText(part));
+    const content = (message.content ?? []).filter((part) => !isText(part));
+
+    const others: ReadonlyArray<Schema.Json> =
+      role === "user" ? [...content, ...userImages(message)] : content;
+
     const children = childrenOf(others);
 
     return decodeMessage({

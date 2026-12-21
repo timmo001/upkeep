@@ -4,6 +4,7 @@
  */
 import { expect, test } from "bun:test";
 import { Option, type Schema } from "effect";
+import type * as Wire from "@upkeep/opencode-client/Schema";
 import { toTranscript } from "./Transcript.ts";
 
 const user = (
@@ -30,6 +31,71 @@ test("a user message's files are named under its text, or alone", () => {
     Option.some("Attached: `a.png`"),
   );
   expect(Option.map(none, (shown) => shown.text)).toEqual(Option.some("hi"));
+});
+
+const pasted = {
+  name: "clipboard",
+  mime: "image/png",
+  data: "iVBORw0KGgo=",
+  mention: { start: 0, end: 9, text: "[Image 1]" },
+};
+
+test("an image with its bytes is carried as a part, with where its mention stands, and isn't named under the text", () => {
+  const shown = toTranscript({
+    id: "msg_3",
+    type: "user",
+    time: { created: 1_700_000_000_000 },
+    text: "[Image 1] what is this",
+    files: [pasted, { name: "notes.txt", mime: "text/plain" }],
+  });
+
+  expect(Option.map(shown, (each) => each.text)).toEqual(
+    Option.some("[Image 1] what is this\n\nAttached: `notes.txt`"),
+  );
+  expect(Option.map(shown, (each) => each.parts)).toEqual(
+    Option.some([
+      {
+        type: "image",
+        mime: "image/png",
+        name: "clipboard",
+        data: "iVBORw0KGgo=",
+        mention: { start: 0, end: 9 },
+      },
+    ]),
+  );
+});
+
+test("an image without its bytes, too big to send, or whose mention doesn't match the text stays a chip or loses only the mention", () => {
+  const sent = (
+    file: NonNullable<Wire.MessageInfo["files"]>[number],
+    text = "[Image 1] hi",
+  ) =>
+    toTranscript({
+      id: "msg_4",
+      type: "user",
+      time: { created: 1_700_000_000_000 },
+      text,
+      files: [file],
+    });
+
+  const bare = sent({ name: "clipboard", mime: "image/png" });
+  const huge = sent({ ...pasted, data: "A".repeat(1_500_001) });
+  const moved = sent(pasted, "hello [Image 1]");
+
+  expect(Option.map(bare, (each) => each.parts)).toEqual(
+    Option.some(undefined),
+  );
+  expect(Option.map(bare, (each) => each.text)).toEqual(
+    Option.some("[Image 1] hi\n\nAttached: `clipboard`"),
+  );
+  expect(Option.map(huge, (each) => each.parts)).toEqual(
+    Option.some(undefined),
+  );
+  expect(
+    Option.map(moved, (each) => JSON.stringify(each.parts)).pipe(
+      Option.getOrElse(() => ""),
+    ),
+  ).not.toContain("mention");
 });
 
 const assistant = (...parts: ReadonlyArray<Schema.Json>) =>
