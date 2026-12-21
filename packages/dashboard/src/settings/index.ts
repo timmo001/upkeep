@@ -702,9 +702,9 @@ export class SettingsSheet extends Sheet implements Guard {
       .recommended summary {
         display: flex;
         flex-wrap: wrap;
-        align-items: baseline;
+        align-items: center;
         gap: var(--gw-space-1) var(--gw-space-3);
-        min-block-size: var(--gw-space-8);
+        min-block-size: max(var(--gw-target-min, 0px), var(--gw-space-8));
         cursor: pointer;
       }
 
@@ -1497,6 +1497,10 @@ export class SettingsSheet extends Sheet implements Guard {
       tries >= 40
         ? Effect.sync(() => {
             this.refresh = "idle";
+            this.say("recommended", {
+              tone: "bad",
+              text: "It hasn't finished yet. Check again in a few minutes.",
+            });
           })
         : Effect.sleep("3 seconds").pipe(
             Effect.andThen(

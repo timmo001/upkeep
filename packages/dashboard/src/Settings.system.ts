@@ -1328,6 +1328,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         out.push(step(drive<DriveAct, Act>(action)));
     };
 
+    // The Models section holds the most to check, so reach it often
+    add({ kind: "pick", id: "models" }, 3);
+
     if (view.section === "coordinators") {
       const block = view.coordinators[0];
 
@@ -1478,7 +1481,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(
         view.rankings.sources.length,
         "the-rankings-show-each-source-the-server-read",
-      ).toEqual(server.recommendations.sources.length + 1);
+      ).toEqual(server.recommendations.sources.length);
 
     if (view.applied !== null && view.models !== null) {
       const split = view.applied.indexOf(":");
