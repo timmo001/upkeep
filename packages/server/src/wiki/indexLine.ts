@@ -22,13 +22,12 @@ export const lineProblems = (path: string, line: string) => {
   if (/[\r\n]/.test(line.trim()))
     problems.push("indexLine is one line: a single list item");
 
-  if (!line.trim().startsWith("- "))
-    problems.push("indexLine starts with `- `, as an index list item does");
+  const own = line.trim();
 
-  const link = wikilink.exec(line);
-
-  if (link?.[1]?.trim() !== path)
-    problems.push(`indexLine names the page first, as [[${path}]]`);
+  if (!own.startsWith(`- [[${path}]]`) && !own.startsWith(`- [[${path}|`))
+    problems.push(
+      `indexLine starts with \`- [[${path}]]\`, naming the page first`,
+    );
 
   return problems;
 };
@@ -143,20 +142,17 @@ export const withLine = (index: string, path: string, line: string) => {
 
   while (last > start && (lines[last] ?? "").trim() === "") last--;
 
+  // An empty section: a blank line after the heading and one after the item, before the next heading or the end of the file
   if (last === start) {
-    const gap = (lines[start + 1] ?? "").trim() === "";
+    const rest = [...lines.slice(start + 2, end), ...lines.slice(end)];
 
-    return gap
-      ? [...lines.slice(0, start + 2), text, ...lines.slice(start + 2)].join(
-          "\n",
-        )
-      : [
-          ...lines.slice(0, start + 1),
-          "",
-          text,
-          "",
-          ...lines.slice(start + 1),
-        ].join("\n");
+    return [
+      ...lines.slice(0, start + 1),
+      "",
+      text,
+      ...(rest[0]?.trim() === "" ? [] : [""]),
+      ...rest,
+    ].join("\n");
   }
 
   return [...lines.slice(0, last + 1), text, ...lines.slice(last + 1)].join(

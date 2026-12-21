@@ -105,6 +105,36 @@ test("a line has to be one list item naming the page first", () => {
   expect(
     lineProblems("sources/hex", "- [[sources/hex]]: two\n- lines"),
   ).toHaveLength(1);
+  expect(
+    lineProblems("sources/bad", "- ## Injected [[sources/bad]]: heading"),
+  ).toHaveLength(1);
+  expect(
+    lineProblems("sources/bad", "- any text [[sources/bad]]"),
+  ).toHaveLength(1);
+});
+
+test("a page into an empty section keeps a blank line before the next heading", () => {
+  const next = withLine(
+    "## Sources\n\n## Repos\n\n- [[repos/a]]\n",
+    "sources/hex",
+    "- [[sources/hex]]: x.",
+  );
+
+  expect(next).toBe(
+    "## Sources\n\n- [[sources/hex]]: x.\n\n## Repos\n\n- [[repos/a]]\n",
+  );
+});
+
+test("a page into an empty last section keeps a trailing newline", () => {
+  expect(withLine("## Sources\n", "sources/hex", "- [[sources/hex]]: x.")).toBe(
+    "## Sources\n\n- [[sources/hex]]: x.\n",
+  );
+  expect(
+    withLine("## Sources\n\n", "sources/hex", "- [[sources/hex]]: x."),
+  ).toBe("## Sources\n\n- [[sources/hex]]: x.\n");
+  expect(
+    withLine("## Sources\n## Repos\n", "sources/hex", "- [[sources/hex]]: x."),
+  ).toBe("## Sources\n\n- [[sources/hex]]: x.\n\n## Repos\n");
 });
 
 test("the index lists a page as the vault's check reads it", () => {
