@@ -81,18 +81,24 @@ export const rateLimited = /API rate limit exceeded|secondary rate limit/i;
 /** How many lines before a step's `##[error]` count as what made it fail. */
 export const failureLines = 10;
 
+/** The error that ends a failed step with its exit code, saying nothing else. */
+const exitTrailer =
+  /^##\[error\](?:The process '.*' failed with exit code \d+|Process completed with exit code \d+)\.?$/;
+
 const timestamp = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/;
 
 const tidyGroup = /^##\[group\](Post |Complete job$|Set up job$)/;
 
 /**
- * A job's raw log as text: without timestamps, and without the groups of the
+ * A job's raw log as lines: without timestamps, and without the groups of the
  * steps that only tidy up after a job, such as `Post Run actions/checkout`,
- * whose lines would push out the failure itself.
+ * whose lines would push out the failure itself. Each line has the number of
+ * the step it belongs to.
  */
-export const plainLog = (raw: string) => {
-  const kept: Array<string> = [];
+const plainLines = (raw: string) => {
+  const kept: Array<{ readonly text: string; readonly step: number }> = [];
   let tidy = false;
+  let step = 0;
 
   for (const line of raw.split("\n")) {
     const text = line.replace(timestamp, "").trimEnd();
@@ -107,11 +113,19 @@ export const plainLog = (raw: string) => {
 
     if (text.startsWith("##[endgroup]")) continue;
 
-    kept.push(text.replace(/^##\[group\]/, ""));
+    if (text.startsWith("##[group]Run ")) step += 1;
+
+    kept.push({ text: text.replace(/^##\[group\]/, ""), step });
   }
 
-  return kept.join("\n");
+  return kept;
 };
+
+/** A job's raw log as text, as `plainLines` keeps it. */
+export const plainLog = (raw: string) =>
+  plainLines(raw)
+    .map((line) => line.text)
+    .join("\n");
 
 /** How many lines of a failed job's log a red finding keeps. */
 export const logLines = 100;
@@ -203,21 +217,34 @@ export const Red = Data.taggedEnum<Red>();
  * Whether a failed job's log only ran out of GitHub's rate limit: each
  * `##[error]` in it names the limit, on its own line or in the few lines
  * before it. A mention anywhere else, such as a passing test's name, isn't
- * what failed.
+ * what failed. A step's closing exit-code error says nothing of its own, so
+ * it needs no limit near it when an earlier error in the same step named one,
+ * as `actions/checkout`'s does after its cleanup.
  */
 const limitedLog = (raw: string) => {
-  const lines = plainLog(raw).split("\n");
+  const lines = plainLines(raw);
 
   const errors = lines.flatMap((line, index) =>
-    line.startsWith("##[error]") ? [index] : [],
+    line.text.startsWith("##[error]") ? [index] : [],
   );
+
+  const named = (index: number) =>
+    lines
+      .slice(Math.max(0, index - failureLines), index + 1)
+      .some((line) => rateLimited.test(line.text));
 
   return (
     errors.length > 0 &&
-    errors.every((index) =>
-      lines
-        .slice(Math.max(0, index - failureLines), index + 1)
-        .some((line) => rateLimited.test(line)),
+    errors.every(
+      (index) =>
+        named(index) ||
+        (exitTrailer.test(lines[index]?.text ?? "") &&
+          errors.some(
+            (earlier) =>
+              earlier < index &&
+              lines[earlier]?.step === lines[index]?.step &&
+              named(earlier),
+          )),
     )
   );
 };
