@@ -235,17 +235,25 @@ const withdraw = ServerRpcs.toLayerHandler(
       // A pull-back of an item already answered or closed doesn't take: the
       // agent is told so, with the answer that stood, rather than an ok for
       // an item left as it was. Checked again after, for an answer that lands
-      // in between
+      // in between, and for one withdrawn by someone else in between, which
+      // leaves the item withdrawn but not by this pull-back
       if (item.state !== "open") return yield* closed(item);
+
+      const reason = input.reason.trim();
 
       const pulled = yield* held.withdraw({
         held: input.held,
         by: "system",
-        reason: input.reason.trim(),
+        reason,
         session: session.id,
       });
 
-      if (pulled.state !== "withdrawn") return yield* closed(pulled);
+      if (
+        pulled.state !== "withdrawn" ||
+        pulled.pulledBack?.session !== session.id ||
+        pulled.pulledBack.reason !== reason
+      )
+        return yield* closed(pulled);
 
       return pulled;
     });
