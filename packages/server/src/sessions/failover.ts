@@ -83,7 +83,9 @@ export const resetOf = (
   now: DateTime.Utc,
 ): DateTime.Utc | undefined => {
   if (failure.retryAfterMs !== undefined && failure.retryAfterMs > 0)
-    return DateTime.add(now, { milliseconds: failure.retryAfterMs });
+    return failure.retryAfterMs <= Duration.toMillis(furthest)
+      ? DateTime.add(now, { milliseconds: failure.retryAfterMs })
+      : undefined;
 
   const text = `${failure.message}\n${failure.body ?? ""}`;
   const named = isoWhen.exec(text)?.[0] ?? usWhen.exec(text)?.[1];

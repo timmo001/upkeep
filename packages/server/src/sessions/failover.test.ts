@@ -97,6 +97,24 @@ test("a limit lifts at the provider's wait, a time in its words, or an hour on",
       DateTime.toEpochMillis(now),
   ).toBe(104190214);
 
+  // a wait beyond 31 days isn't believed: an hour on
+  expect(
+    DateTime.formatIso(
+      cooldownUntil(
+        { message: "limit", retryAfterMs: 32 * 24 * 3_600_000 },
+        now,
+      ),
+    ),
+  ).toBe("2026-12-21T13:00:00.000Z");
+  expect(
+    DateTime.formatIso(
+      cooldownUntil(
+        { message: "limit", retryAfterMs: 31 * 24 * 3_600_000 },
+        now,
+      ),
+    ),
+  ).toBe("2027-01-21T12:00:00.000Z");
+
   const early = DateTime.makeUnsafe("2026-12-17T12:00:00Z");
 
   const named = resetOf({ message: weekly.message }, early);
