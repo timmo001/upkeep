@@ -2278,6 +2278,13 @@ export const layerSql = Layer.effectContext(
 
       const ending = endingOf(looked.message);
 
+      if (
+        endsAfterReport.includes(row.role) &&
+        looked.message !== undefined &&
+        (ending !== "report" || asksYou(looked.message.text))
+      )
+        yield* markRead(row.id, row.state_at ?? row.started_at);
+
       if (ending === "report") {
         partway.delete(row.id);
 
@@ -2355,8 +2362,61 @@ export const layerSql = Layer.effectContext(
       }
     });
 
+    /** What open held items are about: a session one names is waited on, and stays for the answer. */
+    const waitedOn = Effect.fnUntraced(function* () {
+      return new Set<string>(
+        (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
+          item.about.session === undefined ? [] : [item.about.session],
+        ),
+      );
+    });
+
+    /** The sessions with a wake stored for them, which ending one would drop. */
+    const wakePending = Effect.fnUntraced(function* () {
+      const rows = yield* sql<{
+        readonly session: string;
+      }>`SELECT DISTINCT session FROM session_wakes`.pipe(Effect.orDie);
+
+      return new Set<string>(rows.map((row) => row.session));
+    });
+
+    /** The sessions no auto-end touches: one an open held item is about, or one with a wake stored for it. */
+    const spared = Effect.fnUntraced(function* () {
+      const kept = yield* waitedOn();
+
+      for (const id of yield* wakePending()) kept.add(id);
+
+      return kept;
+    });
+
+    /**
+     * What a reviewer or researcher said in an idle that wasn't an end (a
+     * question, or a turn that stopped partway), kept for the idle it was
+     * said in so the sweep doesn't read it again, or end the session when its
+     * worker can't be reached, even across a restart.
+     */
+    const readKey = (id: string, idleAt: string) => `read:${id}:${idleAt}`;
+
+    const markRead = (id: string, idleAt: string) =>
+      claimKey(readKey(id, idleAt), id);
+
+    const wasRead = Effect.fnUntraced(function* (id: string, idleAt: string) {
+      const found = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${readKey(id, idleAt)}`.pipe(
+        Effect.orDie,
+      );
+
+      return found.length > 0;
+    });
+
     /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
     const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
+      const live = yield* rowOf(row.id);
+
+      // Another path got there first, from the row it read earlier
+      if (live === undefined || live.state === "ended") return;
+
       yield* note(
         `Ending ${row.role} ${row.title}: ${why}`,
         row,
@@ -2369,8 +2429,11 @@ export const layerSql = Layer.effectContext(
       );
     });
 
-    /** Ends the worker's session when the work it's on is done, unless something is still running below it. Whether it did. */
-    const endIfWorkDone = Effect.fnUntraced(function* (row: Row) {
+    /** Ends the worker's session when the work it's on is done, unless something is still running below it, an open item is about it or a wake is stored for it. Whether it did. */
+    const endIfWorkDone = Effect.fnUntraced(function* (
+      row: Row,
+      kept?: ReadonlySet<string>,
+    ) {
       if (row.owner_work === null || row.role === "coordinator") return false;
 
       const found = yield* works
@@ -2380,7 +2443,8 @@ export const layerSql = Layer.effectContext(
       if (
         Option.isNone(found) ||
         found.value.state !== "done" ||
-        (yield* busyBelow(row.id, false))
+        (yield* busyBelow(row.id, false)) ||
+        (kept ?? (yield* spared())).has(row.id)
       )
         return false;
 
@@ -2395,7 +2459,9 @@ export const layerSql = Layer.effectContext(
         WHERE owner_work = ${work} AND state = 'idle' AND role != 'coordinator'
         ORDER BY started_at, id`.pipe(Effect.orDie);
 
-      for (const row of idle) yield* endIfWorkDone(row);
+      const kept = yield* spared();
+
+      for (const row of idle) yield* endIfWorkDone(row, kept);
     });
 
     const react = Effect.fnUntraced(function* (before: Row, after: Row) {
@@ -2440,8 +2506,15 @@ export const layerSql = Layer.effectContext(
       );
 
       // A reviewer or researcher is done once its report is in; the coordinator
-      // reads it from the transcript, which stays
-      if (said.final && endsAfterReport.includes(after.role))
+      // reads it from the transcript, which stays. One something is still
+      // running below, an open item is about or a wake is stored for is left
+      // for the sweep
+      if (
+        said.final &&
+        endsAfterReport.includes(after.role) &&
+        !(yield* busyBelow(after.id, false)) &&
+        !(yield* spared()).has(after.id)
+      )
         yield* endFinished(after, "its report is in");
     });
 
@@ -3125,15 +3198,6 @@ export const layerSql = Layer.effectContext(
 
     // ---- sessions nothing needs any more --------------------------------
 
-    /** What open held items are about: a session one names is waited on, and stays for the answer. */
-    const waitedOn = Effect.fnUntraced(function* () {
-      return new Set<string>(
-        (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
-          item.about.session === undefined ? [] : [item.about.session],
-        ),
-      );
-    });
-
     /**
      * Ends the sessions of runs that have left the table when nothing needs
      * them. A run's finish ends its sessions (`endRunSessions`), and the sweep
@@ -3144,7 +3208,8 @@ export const layerSql = Layer.effectContext(
      * pruned before this ran. A session stays when:
      *
      * - its run is still there (queued, running or deferred);
-     * - an open item is about it, or something below it is busy;
+     * - an open item is about it, a wake is stored for it, or something below
+     *   it is busy;
      * - a review about it was answered "resume" and its note hasn't gone to it
      *   yet (the answer is newer than its idle clock and still within the
      *   week its worktree is kept), or a `review-settle` run for an answered
@@ -3157,7 +3222,7 @@ export const layerSql = Layer.effectContext(
 
       const now = yield* DateTime.now;
 
-      const waiting = yield* waitedOn();
+      const waiting = yield* spared();
 
       const gone = yield* Effect.filter(candidates, (row) =>
         row.owner_run === null || waiting.has(row.id)
@@ -3229,9 +3294,6 @@ export const layerSql = Layer.effectContext(
       yield* endGoneRunSessions(own);
     });
 
-    /** The idle each report-ending role was last read in, when what it said wasn't an end: read once, not every pass. */
-    const readFor = new Map<string, string>();
-
     /**
      * The sweep, at startup and every `checkStuckEvery`, over every idle
      * session whatever its age or how it got there, since the events that end
@@ -3245,6 +3307,9 @@ export const layerSql = Layer.effectContext(
      *   event's: it tells the coordinator first). A worker that can't be
      *   reached is tried again on the next pass, and its session ends once
      *   it has idled for an hour, since its coordinator has had the report.
+     *
+     * None of them ends while an open item is about it, a wake is stored for
+     * it or something below it is busy.
      */
     const sweepFinished = Effect.gen(function* () {
       const idle =
@@ -3253,22 +3318,18 @@ export const layerSql = Layer.effectContext(
 
       yield* endGoneRunSessions(idle.filter((row) => row.owner_run !== null));
 
-      const waiting = yield* waitedOn();
-
-      const live = new Set(idle.map((row) => row.id));
-
-      for (const id of readFor.keys()) if (!live.has(id)) readFor.delete(id);
+      const kept = yield* spared();
 
       for (const row of idle) {
-        if (row.owner_run !== null || waiting.has(row.id)) continue;
+        if (row.owner_run !== null || kept.has(row.id)) continue;
 
-        if (yield* endIfWorkDone(row)) continue;
+        if (yield* endIfWorkDone(row, kept)) continue;
 
         const idleAt = row.state_at ?? row.started_at;
 
         if (
           !endsAfterReport.includes(row.role) ||
-          readFor.get(row.id) === idleAt
+          (yield* wasRead(row.id, idleAt))
         )
           continue;
 
@@ -3280,7 +3341,8 @@ export const layerSql = Layer.effectContext(
 
           if (
             now - DateTime.toEpochMillis(DateTime.makeUnsafe(idleAt)) >=
-            Duration.toMillis(unreadableFor)
+              Duration.toMillis(unreadableFor) &&
+            !(yield* busyBelow(row.id, false))
           )
             yield* endFinished(
               row,
@@ -3294,15 +3356,13 @@ export const layerSql = Layer.effectContext(
 
         const message = read.message;
 
-        if (
-          endingOf(message) !== "report" ||
-          asksYou(message.text) ||
-          (yield* busyBelow(row.id, false))
-        ) {
-          readFor.set(row.id, idleAt);
+        if (endingOf(message) !== "report" || asksYou(message.text)) {
+          yield* markRead(row.id, idleAt);
 
           continue;
         }
+
+        if (yield* busyBelow(row.id, false)) continue;
 
         if (
           DateTime.toEpochMillis(yield* DateTime.now) - (read.activity ?? 0) <
@@ -3337,8 +3397,9 @@ export const layerSql = Layer.effectContext(
      * A restart cuts off the turns that were running, and a worker's turn that
      * was waiting on a background run it started never hears of the end. Half
      * an hour after the server came up, a worker on work still in progress
-     * that has been idle since the restart (it went idle before, or as its
-     * worker reconnected) and whose last turn didn't end with a report is
+     * that was there when it came up, has been idle since the restart (it
+     * went idle before, or as its worker reconnected), isn't named by an open
+     * item and whose last turn didn't end with a report is
      * told to carry on, once for each restart. A turn that goes idle again
      * with no report is flagged to its coordinator in `idleSaid`.
      */
@@ -3355,12 +3416,17 @@ export const layerSql = Layer.effectContext(
         DateTime.addDuration(bootedAt, reconnectedWithin),
       );
 
+      // Only a session that was there when the server came up lost its turn to the restart
       const idle =
         yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
-        AND owner_run IS NULL AND owner_work IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
+        AND owner_run IS NULL AND owner_work IS NOT NULL AND started_at <= ${DateTime.formatIso(bootedAt)}
+        AND COALESCE(state_at, started_at) <= ${cutoff}
         ORDER BY started_at, id`.pipe(Effect.orDie);
 
+      const waiting = yield* waitedOn();
+
       for (const row of idle) {
+        if (waiting.has(row.id)) continue;
         const key = `restart:${row.id}:${DateTime.formatIso(bootedAt)}`;
 
         const told = yield* sql<{

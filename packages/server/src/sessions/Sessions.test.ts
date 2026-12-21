@@ -4097,3 +4097,372 @@ test("a restart's sweep ends the idle sessions of pruned runs, of finished work 
     "Ending reviewer Unreachable: its worker can't be reached and it has been idle for an hour",
   ]);
 });
+
+/** A subagent running under the session, as OpenCode makes one (not a worker a coordinator started). */
+const subagentUnder = (parent: SessionId) =>
+  Effect.gen(function* () {
+    const sessions = yield* Service;
+    const sql = yield* SqlClient.SqlClient;
+    const sub = yield* begin({ parent, title: "Subagent" });
+
+    yield* sql`DELETE FROM session_starts WHERE session = ${sub.id}`;
+    yield* sessions.observe({ session: sub.id, state: "running" });
+
+    return sub;
+  });
+
+const endedTitles = Effect.map(
+  Service.use((sessions) => sessions.list({ states: ["ended"] })),
+  (all) => all.map((session) => session.title).toSorted(),
+);
+
+const endings = Effect.map(
+  Log.Service.use((log) => log.read({ kinds: ["session"], limit: 200 })),
+  (read) =>
+    read.entries
+      .map((entry) => entry.text)
+      .filter((text) => text.startsWith("Ending "))
+      .toSorted(),
+);
+
+const report = "Reviewed: the change is sound, no points to raise.";
+
+test("no auto-end drops a wake stored for a session: it stays until the wake is delivered, then ends", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* fixture.connect("beta");
+
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const queued = yield* queuedRun;
+      const finished = yield* newWork(upkeep);
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const onDone = yield* begin({
+        work: finished.id,
+        title: "On done work",
+        machine: beta,
+      });
+
+      const orphan = yield* begin({
+        run: queued.id,
+        title: "Orphan",
+        machine: beta,
+      });
+
+      const unreachable = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Unreachable",
+        machine: beta,
+      });
+
+      yield* sessions.observe({ session: onDone.id, state: "idle" });
+      yield* idleSince([orphan.id], "run_pruned");
+      yield* idleSince([unreachable.id]);
+      yield* saying(report, undefined, 30 * 60_000);
+      yield* fixture.disconnect("beta");
+
+      for (const session of [onDone, orphan, unreachable])
+        yield* sessions.wake({
+          session: session.id,
+          reason: "ask",
+          message: "Which branch?",
+        });
+
+      const stored = (yield* wakeRows).length;
+
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+      yield* settle;
+      yield* minutes(2);
+
+      const away = yield* endedTitles;
+
+      yield* fixture.connect("beta");
+      yield* settle;
+      yield* minutes(2);
+
+      return {
+        stored,
+        away,
+        after: yield* endedTitles,
+        left: yield* wakeRows,
+      };
+    }),
+  );
+
+  expect(result.stored).toBe(3);
+  expect(result.away).toEqual([]);
+  expect(result.after).toEqual(["On done work", "Orphan", "Unreachable"]);
+  expect(result.left).toEqual([]);
+});
+
+test("no auto-end ends a session an open held item is about, whether its work is done or its report is in", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const work = yield* Work.Service;
+      const finished = yield* newWork(upkeep);
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({
+        work: finished.id,
+        patch: { state: "in-progress" },
+      });
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const builder = yield* begin({ work: finished.id, title: "Builder" });
+
+      const reviewer = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Reviewer",
+      });
+
+      for (const id of [builder.id, reviewer.id])
+        yield* held.hold({
+          kind: "decision",
+          coordinator: upkeep,
+          title: "Which way?",
+          summary: "Two ways",
+          choices: [{ id: "a", label: "A" }],
+          about: { session: id },
+        });
+
+      yield* sessions.observe({ session: builder.id, state: "idle" });
+      yield* saying(report);
+      yield* sessions.observe({ session: reviewer.id, state: "running" });
+      yield* sessions.observe({ session: reviewer.id, state: "idle" });
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+      yield* settle;
+
+      return {
+        states: [yield* stateOf(builder.id), yield* stateOf(reviewer.id)],
+        endings: yield* endings,
+      };
+    }),
+  );
+
+  expect(result.states).toEqual(["idle", "idle"]);
+  expect(result.endings).toEqual([]);
+});
+
+test("a reviewer whose worker can't be reached isn't ended after an hour while something runs below it, and one that asked is kept across it and a restart", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const reviewerOn = (title: string) =>
+        begin({ work: open.id, role: "reviewer", title });
+
+      const asking = yield* reviewerOn("Asking");
+      const busy = yield* reviewerOn("Busy");
+      const plain = yield* reviewerOn("Plain");
+      const sub = yield* subagentUnder(busy.id);
+
+      yield* saying("Which of the two branches should I review?");
+      yield* sessions.observe({ session: asking.id, state: "running" });
+      yield* sessions.observe({ session: asking.id, state: "idle" });
+      yield* idleSince([busy.id, plain.id]);
+      yield* fixture.disconnect("alpha");
+      yield* minutes(61);
+
+      const hour = yield* endedTitles;
+
+      yield* restartedServer;
+
+      const restarted = yield* endedTitles;
+
+      yield* sessions.observe({ session: sub.id, state: "idle" });
+      yield* minutes(1);
+
+      return { hour, restarted, after: yield* endedTitles };
+    }),
+  );
+
+  expect(result.hour).toEqual(["Plain"]);
+  expect(result.restarted).toEqual(["Plain"]);
+  expect(result.after).toEqual(["Busy", "Plain", "Subagent"]);
+});
+
+test("a reviewer's report doesn't end it while something runs below it, and the sweep ends it once that is done", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const reviewer = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Reviewer",
+      });
+
+      const sub = yield* subagentUnder(reviewer.id);
+
+      yield* saying(report);
+      yield* sessions.observe({ session: reviewer.id, state: "running" });
+      yield* sessions.observe({ session: reviewer.id, state: "idle" });
+      yield* settle;
+
+      const reported = yield* stateOf(reviewer.id);
+
+      yield* sessions.observe({ session: sub.id, state: "idle" });
+      yield* minutes(11);
+
+      return { reported, after: yield* stateOf(reviewer.id) };
+    }),
+  );
+
+  expect(result.reported).toBe("idle");
+  expect(result.after).toBe("ended");
+});
+
+test("the sweep reads a reviewer's report again once what ran below it is done, instead of exempting it for that idle", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const reviewer = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Reviewer",
+      });
+
+      const sub = yield* subagentUnder(reviewer.id);
+
+      yield* saying(report, undefined, 30 * 60_000);
+      yield* idleSince([reviewer.id]);
+      yield* minutes(3);
+
+      const busy = yield* stateOf(reviewer.id);
+
+      yield* sessions.observe({ session: sub.id, state: "idle" });
+      yield* minutes(1);
+
+      return { busy, after: yield* stateOf(reviewer.id) };
+    }),
+  );
+
+  expect(result.busy).toBe("idle");
+  expect(result.after).toBe("ended");
+});
+
+test("a restart's nudge skips a worker that started after the server came up and one an open item is about, and a builder waiting on its watcher is never flagged", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const work = yield* Work.Service;
+      const open = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+      const before = yield* begin({ work: open.id, title: "Before" });
+      const asked = yield* begin({ work: open.id, title: "Asked" });
+
+      yield* held.hold({
+        kind: "decision",
+        coordinator: upkeep,
+        title: "Which way?",
+        summary: "Two ways",
+        choices: [{ id: "a", label: "A" }],
+        about: { session: asked.id },
+      });
+
+      yield* saying("Waiting for the CI run to finish.");
+
+      for (const session of [before, asked])
+        yield* sessions.observe({ session: session.id, state: "idle" });
+
+      yield* minutes(2);
+
+      const late = yield* begin({ work: open.id, title: "Late" });
+
+      yield* sessions.observe({ session: late.id, state: "running" });
+      yield* sessions.observe({ session: late.id, state: "idle" });
+      yield* minutes(40);
+
+      const carried = {
+        before: (yield* carriedOn(before.id)).length,
+        asked: (yield* carriedOn(asked.id)).length,
+        late: (yield* carriedOn(late.id)).length,
+      };
+
+      yield* sessions.observe({ session: late.id, state: "running" });
+      yield* sessions.observe({ session: late.id, state: "idle" });
+
+      return { carried, flagged: yield* failures };
+    }),
+  );
+
+  expect(result.carried).toEqual({ before: 1, asked: 0, late: 0 });
+  expect(result.flagged).toEqual([]);
+});
+
+test("a reviewer that reports on work that is already done is ended once, with one Log row", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const finished = yield* newWork(upkeep);
+
+      yield* coordinatorOf(upkeep);
+      yield* work.update({
+        work: finished.id,
+        patch: { state: "in-progress" },
+      });
+
+      const reviewer = yield* begin({
+        work: finished.id,
+        role: "reviewer",
+        title: "Reviewer",
+      });
+
+      yield* sessions.observe({ session: reviewer.id, state: "running" });
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+      yield* saying(report);
+      yield* sessions.observe({ session: reviewer.id, state: "idle" });
+      yield* settle;
+
+      return { state: yield* stateOf(reviewer.id), endings: yield* endings };
+    }),
+  );
+
+  expect(result.state).toBe("ended");
+  expect(result.endings).toEqual([
+    "Ending reviewer Reviewer: its report is in",
+  ]);
+});
