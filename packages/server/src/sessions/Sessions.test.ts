@@ -2869,3 +2869,192 @@ test("list filters, search finds by title and why for one coordinator, and chang
   ]);
   expect(result.one).toHaveLength(1);
 });
+
+const reviewOf = (session: SessionId, title: string) =>
+  Held.Service.use((held) =>
+    held.hold({
+      kind: "review",
+      coordinator: upkeep,
+      title,
+      summary: title,
+      choices: [
+        { id: "approve", label: "Approve & push" },
+        { id: "revise-resume", label: "Request changes: resume the builder" },
+        { id: "drop", label: "Drop" },
+      ],
+      about: { session },
+      detail: {
+        repo: RepoSlug.make("acme/thing"),
+        branch: "main",
+        base: "a".repeat(40),
+        commits: [{ sha: "b".repeat(40), subject: title }],
+        patch: "diff --git a/a.txt b/a.txt\n",
+      },
+    }),
+  );
+
+test("a finished run's idle session is ended after 15 minutes, unless it is held for, being resumed, being settled, or isn't a run's", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const runs = yield* Runs.Service;
+      const log = yield* Log.Service;
+      const queued = yield* queuedRun;
+      const own = yield* coordinatorOf(upkeep);
+
+      const forRun = (title: string) =>
+        begin({ run: queued.id, title }).pipe(
+          Effect.tap((session) =>
+            sessions.observe({ session: session.id, state: "idle" }),
+          ),
+        );
+
+      yield* forRun("Plain");
+
+      const asking = yield* forRun("Asking");
+      const resume = yield* forRun("Resume");
+      const landing = yield* forRun("Settle");
+      const working = yield* forRun("Working");
+
+      const workOwned = yield* begin({
+        work: (yield* newWork(upkeep)).id,
+        title: "Work-owned",
+      });
+
+      yield* sessions.observe({ session: workOwned.id, state: "idle" });
+      yield* sessions.observe({ session: own.id, state: "idle" });
+      yield* sessions.observe({ session: working.id, state: "running" });
+
+      const question = yield* held.hold({
+        kind: "decision",
+        coordinator: upkeep,
+        title: "Which way?",
+        summary: "Two ways",
+        choices: [{ id: "a", label: "A" }],
+        about: { session: asking.id },
+      });
+
+      const resumeReview = yield* reviewOf(resume.id, "Resume review");
+      const settleReview = yield* reviewOf(landing.id, "Settle review");
+
+      const ended = Effect.map(sessions.list({ states: ["ended"] }), (all) =>
+        all.map((session) => session.title).toSorted(),
+      );
+
+      const later = (after: Duration.Input) =>
+        TestClock.adjust(after).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+            }),
+          ),
+        );
+
+      yield* later("1 minute");
+
+      // There's no review-settle automation yet, so nothing is queued to settle this one (Runs logs that)
+      yield* held.answer({
+        held: resumeReview.id,
+        choice: "revise-resume",
+        from: "dashboard",
+      });
+
+      yield* later("9 minutes");
+
+      // Started late, so still inside its grace when the run goes
+      const late = yield* forRun("Late");
+
+      yield* later("2 minutes");
+      yield* runs.cancel({ run: queued.id });
+      yield* later("1 minute");
+
+      const whileRunning = yield* ended;
+
+      yield* later("4 minutes");
+
+      const afterGrace = yield* ended;
+
+      yield* later("10 minutes");
+
+      const afterLate = yield* ended;
+
+      yield* held.answer({ held: question.id, choice: "a", from: "dashboard" });
+      yield* later("1 minute");
+
+      const afterAnswer = yield* ended;
+
+      // The resume note went to the builder, and its turn is over again
+      yield* sessions.observe({ session: resume.id, state: "running" });
+      yield* sessions.observe({ session: resume.id, state: "idle" });
+
+      yield* RunsFixture.use((fixture) =>
+        fixture.put(definitionOf({ id: "review-settle" })),
+      );
+
+      yield* held.answer({
+        held: settleReview.id,
+        choice: "revise-resume",
+        from: "dashboard",
+      });
+      yield* later("1 minute");
+
+      const settling = yield* runs.list({
+        automation: AutomationId.make("review-settle"),
+      });
+
+      // Its note went to the builder and the turn is over, but the run that resumed it is still going
+      yield* sessions.observe({ session: landing.id, state: "running" });
+      yield* sessions.observe({ session: landing.id, state: "idle" });
+      yield* later("16 minutes");
+
+      const whileSettling = yield* ended;
+
+      for (const pending of settling) yield* runs.cancel({ run: pending.id });
+
+      yield* later("1 minute");
+
+      const entries = (yield* log.read({ kinds: ["session"], limit: 100 }))
+        .entries;
+
+      return {
+        late,
+        whileRunning,
+        afterGrace,
+        afterLate,
+        afterAnswer,
+        settling: settling.length,
+        whileSettling,
+        afterSettling: yield* ended,
+        reasons: entries
+          .map((entry) => entry.text)
+          .filter((text) => text.startsWith("Ending ")),
+        coordinator: (yield* sessions.get({ session: own.id })).state,
+        workOwned: (yield* sessions.get({ session: workOwned.id })).state,
+        working: (yield* sessions.get({ session: working.id })).state,
+      };
+    }),
+  );
+
+  // The run was still there, then the sessions had not idled long enough
+  expect(result.whileRunning).toEqual([]);
+  // Plain idled a quarter of an hour; open, resumed and settled ones, work-owned and the coordinator's stay
+  expect(result.afterGrace).toEqual(["Plain"]);
+  expect(result.afterLate).toEqual(["Late", "Plain"]);
+  expect(result.afterAnswer).toEqual(["Asking", "Late", "Plain"]);
+  expect(result.settling).toBe(1);
+  expect(result.whileSettling).toEqual(["Asking", "Late", "Plain", "Resume"]);
+  expect(result.afterSettling).toEqual([
+    "Asking",
+    "Late",
+    "Plain",
+    "Resume",
+    "Settle",
+  ]);
+  expect(result.reasons).toHaveLength(5);
+  expect(result.coordinator).toBe("idle");
+  expect(result.workOwned).toBe("idle");
+  expect(result.working).toBe("running");
+});

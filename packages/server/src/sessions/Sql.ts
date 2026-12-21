@@ -19,7 +19,8 @@
  * coordinator its last message and whether the turn ended with a report, is
  * waiting on something it started or stopped partway; a second idle in a row
  * that stopped is held as a `failure`, and a waiting one only wakes it when
- * it asks something.
+ * it asks something. Every minute it also ends a finished run's session that
+ * has idled for 15 minutes with nothing waiting on it.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
@@ -30,12 +31,21 @@ import {
 } from "@upkeep/api/coordinators/checkpoint";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
-import { CoordinatorId, MachineId, SessionId, WorkId } from "@upkeep/api/ids";
+import {
+  AutomationId,
+  CoordinatorId,
+  HeldId,
+  MachineId,
+  RunId,
+  SessionId,
+  WorkId,
+} from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
 import {
   type Fresh,
   type FollowSession,
@@ -154,6 +164,11 @@ const decodeSessionId = Schema.decodeUnknownSync(SessionId);
 const decodeWorkId = Schema.decodeUnknownSync(WorkId);
 const decodeCoordinatorId = Schema.decodeUnknownSync(CoordinatorId);
 const decodeRunner = Schema.decodeUnknownSync(Runner);
+
+const decodeSettling = Schema.decodeUnknownOption(
+  Schema.Struct({ held: HeldId }),
+);
+
 const ownerJson = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownSync(ownerJson);
 const encodeJson = Schema.encodeSync(ownerJson);
@@ -208,6 +223,9 @@ class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
 const retries = 3;
 const retryEvery = Duration.seconds(1);
 const keptFor = Duration.days(7);
+
+/** How long a finished run's session idles, with nothing waiting on it, before the sweep ends it. */
+const leakedAfter = Duration.minutes(15);
 
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
 const partwaySubject = (session: string) => `partway:${session}`;
@@ -2560,6 +2578,119 @@ export const layerSql = Layer.effectContext(
 
     yield* Effect.sleep(checkStuckEvery).pipe(
       Effect.andThen(checkStuck.pipe(logged("checking for stalls"))),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    // ---- leaked run sessions --------------------------------------------
+
+    /**
+     * Ends a run's idle session that nothing needs any more. Nothing ends one
+     * when its question is answered or superseded, when a retried step makes a
+     * second builder for a review that already exists, or when the link drops
+     * under the step's own end, so this does, whatever the cause. A session
+     * stays when:
+     *
+     * - it's a coordinator's, or has no run;
+     * - its run is still there (queued, running or deferred);
+     * - an open item is about it, or something below it is busy;
+     * - a review about it was answered "resume" and its note hasn't gone to it
+     *   yet (the answer is newer than its idle clock and still within the
+     *   week its worktree is kept), or a `review-settle` run for an answered
+     *   review about it is still queued or running.
+     *
+     * The grace is its idle clock, which starts again with each turn.
+     */
+    const sweepLeaked = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+
+      const cutoff = DateTime.formatIso(
+        DateTime.subtractDuration(now, leakedAfter),
+      );
+
+      const idle =
+        yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
+        AND owner_run IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
+        ORDER BY started_at, id`.pipe(Effect.orDie);
+
+      if (idle.length === 0) return;
+
+      const waiting = new Set<string>(
+        (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
+          item.about.session === undefined ? [] : [item.about.session],
+        ),
+      );
+
+      const gone = yield* Effect.filter(idle, (row) =>
+        row.owner_run === null || waiting.has(row.id)
+          ? Effect.succeed(false)
+          : runs.get({ run: RunId.make(row.owner_run) }).pipe(
+              Effect.as(false),
+              Effect.catchTag("RunNotFound", () => Effect.succeed(true)),
+            ),
+      );
+
+      if (gone.length === 0) return;
+
+      const answers = yield* held.list({
+        kinds: ["review"],
+        states: ["answered"],
+        area: "all",
+      });
+
+      const settling = new Set<string>();
+
+      for (const pending of yield* runs.list({
+        automation: AutomationId.make("review-settle"),
+      })) {
+        const named = Fired.guards.Upkeep(pending.fired)
+          ? decodeSettling(pending.fired.payload)
+          : Option.none();
+
+        if (Option.isSome(named)) settling.add(named.value.held);
+      }
+
+      const keptSince = DateTime.toEpochMillis(
+        DateTime.subtractDuration(now, keptFor),
+      );
+
+      for (const row of gone) {
+        const idleSince = DateTime.toEpochMillis(
+          DateTime.makeUnsafe(row.state_at ?? row.started_at),
+        );
+
+        const wanted = answers.some((item) => {
+          if (item.about.session !== row.id || item.answer === undefined)
+            return false;
+
+          const answeredAt = DateTime.toEpochMillis(item.answer.at);
+
+          return (
+            settling.has(item.id) ||
+            (item.answer.choice === "revise-resume" &&
+              answeredAt > idleSince &&
+              answeredAt >= keptSince)
+          );
+        });
+
+        if (wanted || (yield* busyBelow(row.id, false))) continue;
+
+        yield* note(
+          `Ending ${row.role} ${row.title}: its run ${row.owner_run} is gone and nothing is waiting on it`,
+          row,
+          "info",
+        );
+
+        yield* end({ session: decodeSessionId(row.id) }).pipe(
+          Effect.catchTag("SessionNotFound", () => Effect.void),
+        );
+      }
+    });
+
+    yield* Effect.sleep(checkStuckEvery).pipe(
+      Effect.andThen(
+        sweepLeaked.pipe(logged("ending the sessions of finished runs")),
+      ),
       Effect.forever,
       Effect.forkScoped,
     );
