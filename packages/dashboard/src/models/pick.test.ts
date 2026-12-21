@@ -104,14 +104,29 @@ propTest(
       expect(labelOf(profile, list, "Model")).toContain(picked.name);
 
       const parts = partsOf(profile, list, "Model");
+      const always = partsOf(profile, list, "Model", "always");
+
+      const shared = list.some(
+        (each) => each.name === picked.name && keyOf(each) !== keyOf(picked),
+      );
 
       expect(parts.name).toBe(picked.name);
       expect(parts.variant).toBe(parseProfile(profile)?.variant);
+      expect(parts.provider).toBe(shared ? picked.providerName : undefined);
+      expect(always.provider).toBe(picked.providerName);
+
       expect(labelOf(profile, list, "Model")).toBe(
-        parts.variant === undefined
-          ? parts.name
-          : `${parts.name} · ${parts.variant}`,
+        [parts.name, parts.variant, parts.provider]
+          .filter((part) => part !== undefined)
+          .join(" · "),
       );
+
+      expect(labelOf(profile, list, "Model", "always")).toBe(
+        [picked.name, parts.variant, picked.providerName]
+          .filter((part) => part !== undefined)
+          .join(" · "),
+      );
+
       expect(unlisted(profile, list)).toBe(false);
       expect(labelOf("nope/none#x", list, "Model")).toBe("nope/none#x");
       expect(unlisted("nope/none#x", list)).toBe(true);

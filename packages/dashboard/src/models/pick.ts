@@ -5,8 +5,9 @@
  * are the models by `<provider>/<id>` (favourites first, then recents, then
  * each provider), a model is picked with the variant it was last used with
  * (else the one already chosen, else its first), and the button reads the
- * value as the model's name and variant, or as written when the machine
- * doesn't list it.
+ * value as the model's name and variant (and its provider, where Settings
+ * shows it or another listed model has the same name), or as written when the
+ * machine doesn't list it.
  */
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Machine } from "@upkeep/api/machines/Schema";
@@ -110,27 +111,41 @@ export const optionsOf = (
   return built;
 };
 
-/** A button's text: the model's name, and its variant, apart. */
+/** A button's text: the model's name, its variant and its provider, apart. */
 export interface ModelLabel {
   readonly name: string;
   readonly variant: string | undefined;
+  readonly provider: string | undefined;
 }
 
-/** What the button says, as the model's name and the variant apart (so the name can give way and the variant stays), the value as written when it isn't listed, or `empty` for none. */
+/** When a label names the provider: always, or only where another listed model has the same name. */
+export type ProviderShown = "always" | "shared";
+
+/** What the button says, as the model's name, the variant and the provider apart (so the name can give way and the rest stays), the value as written when it isn't listed, or `empty` for none. */
 export const partsOf = (
   value: string,
   models: ReadonlyArray<ModelInfo> | undefined,
   empty: string,
+  shown: ProviderShown = "shared",
 ): ModelLabel => {
-  if (value === "") return { name: empty, variant: undefined };
+  if (value === "")
+    return { name: empty, variant: undefined, provider: undefined };
 
   const parsed = parseProfile(value);
   const found = models === undefined ? undefined : find(models, parsed);
 
-  if (parsed === undefined || found === undefined)
-    return { name: value, variant: undefined };
+  if (parsed === undefined || found === undefined || models === undefined)
+    return { name: value, variant: undefined, provider: undefined };
 
-  return { name: found.name, variant: parsed.variant };
+  const shared = models.some(
+    (each) => each.name === found.name && keyOf(each) !== keyOf(found),
+  );
+
+  return {
+    name: found.name,
+    variant: parsed.variant,
+    provider: shown === "always" || shared ? found.providerName : undefined,
+  };
 };
 
 /** The parts as one line. */
@@ -138,10 +153,13 @@ export const labelOf = (
   value: string,
   models: ReadonlyArray<ModelInfo> | undefined,
   empty: string,
+  shown: ProviderShown = "shared",
 ) => {
-  const { name, variant } = partsOf(value, models, empty);
+  const { name, variant, provider } = partsOf(value, models, empty, shown);
 
-  return variant === undefined ? name : `${name} · ${variant}`;
+  return [name, variant, provider]
+    .filter((part) => part !== undefined)
+    .join(" · ");
 };
 
 /** Whether a set value is one the list doesn't have, so the picker says so. */

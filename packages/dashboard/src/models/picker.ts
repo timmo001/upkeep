@@ -138,6 +138,15 @@ export class ModelPicker extends LitElement {
       white-space: pre;
     }
 
+    .text .provider {
+      flex: 0 1 auto;
+      min-inline-size: 0;
+      max-inline-size: 60%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: pre;
+    }
+
     button svg {
       flex: none;
       inline-size: 0.85rem;
@@ -417,8 +426,9 @@ export class ModelPicker extends LitElement {
   }
 
   override render() {
-    const parts = partsOf(this.value, this.models, this.empty);
-    const text = labelOf(this.value, this.models, this.empty);
+    const shown = this.appearance === "field" ? "always" : "shared";
+    const parts = partsOf(this.value, this.models, this.empty, shown);
+    const text = labelOf(this.value, this.models, this.empty, shown);
 
     return html`<button
         type="button"
@@ -432,7 +442,7 @@ export class ModelPicker extends LitElement {
       >
         <span class="text" data-model-label
           ><span class="name">${parts.name}</span
-          >${parts.variant === undefined ? nothing : html`<span class="variant"> · ${parts.variant}</span>`}</span
+          >${parts.variant === undefined ? nothing : html`<span class="variant"> · ${parts.variant}</span>`}${parts.provider === undefined ? nothing : html`<span class="provider" data-model-provider> · ${parts.provider}</span>`}</span
         >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d=${phCaretDown}></path>
