@@ -104,24 +104,123 @@ export const candidate = (form: SettingsForm) => {
     : { ...base, terminalOpener: form.opener };
 };
 
+/** Each role's models as picked, in order; an entry is blank while a new one is being chosen. */
+export type Lists = Readonly<Record<string, ReadonlyArray<string>>>;
+
 export interface ProfilesForm {
-  readonly roles: Readonly<Record<string, string>>;
-  /** Overrides per coordinator id; empty means none. */
-  readonly overrides: Readonly<Record<string, string>>;
+  /** The global list of each role. */
+  readonly roles: Lists;
+  /** Each coordinator's lists, by id, for the roles it sets. */
+  readonly overrides: Readonly<Record<string, Lists>>;
+  /** Each repository's lists, by slug, for the roles it sets. */
+  readonly repos: Readonly<Record<string, Lists>>;
 }
 
+const listsOf = (
+  held: Readonly<Partial<Record<Role, ReadonlyArray<string>>>>,
+): Lists =>
+  Object.fromEntries(
+    roles.flatMap((role) => {
+      const list = held[role];
+
+      return list === undefined ? [] : [[role, list] as const];
+    }),
+  );
+
+const eachListsOf = (
+  held: Readonly<
+    Record<string, Readonly<Partial<Record<Role, ReadonlyArray<string>>>>>
+  >,
+) =>
+  Object.fromEntries(
+    Object.entries(held).map(([id, lists]) => [id, listsOf(lists)] as const),
+  );
+
 export const toProfilesForm = (profiles: Profiles): ProfilesForm => ({
-  roles: profiles.roles,
-  overrides: profiles.coordinators,
+  roles: listsOf(profiles.roles),
+  overrides: eachListsOf(profiles.coordinators),
+  repos: eachListsOf(profiles.repos),
 });
 
+/** The list with a blank entry at its end, for a model to be chosen. */
+export const withEntry = (list: ReadonlyArray<string>) => [...list, ""];
+
+export const withoutEntry = (list: ReadonlyArray<string>, index: number) =>
+  list.filter((_, at) => at !== index);
+
+export const withEntryAt = (
+  list: ReadonlyArray<string>,
+  index: number,
+  entry: string,
+) => list.map((each, at) => (at === index ? entry : each));
+
+/** The entry at `index` moved one place up (`-1`) or down (`1`); a list's ends stay where they are. */
+export const withEntryMoved = (
+  list: ReadonlyArray<string>,
+  index: number,
+  by: -1 | 1,
+) => {
+  const to = index + by;
+
+  if (index < 0 || index >= list.length || to < 0 || to >= list.length)
+    return list;
+
+  return list.map((each, at) =>
+    at === index
+      ? (list[to] ?? each)
+      : at === to
+        ? (list[index] ?? each)
+        : each,
+  );
+};
+
+const kept = (list: ReadonlyArray<string>) =>
+  list.flatMap((entry) => (entry.trim() === "" ? [] : [entry.trim()]));
+
+/** The roles of an override that hold a model: the others use the list one level up. */
+const setLists = (lists: Lists) =>
+  Object.fromEntries(
+    roles.flatMap((role) => {
+      const list = kept(lists[role] ?? []);
+
+      return list.length === 0 ? [] : [[role, list] as const];
+    }),
+  );
+
+const setEachLists = (each: Readonly<Record<string, Lists>>) =>
+  Object.fromEntries(
+    Object.entries(each)
+      .flatMap(([id, lists]) => {
+        const found = setLists(lists);
+
+        return Object.keys(found).length > 0 ? [[id, found] as const] : [];
+      })
+      .toSorted(([a], [b]) => a.localeCompare(b)),
+  );
+
+/** What to decode as `Profiles`: blank entries are dropped, and an override with no model left is none. */
 export const profilesCandidate = (form: ProfilesForm) => ({
   roles: Object.fromEntries(
-    roles.map((role) => [role, (form.roles[role] ?? "").trim()] as const),
+    roles.map((role) => [role, kept(form.roles[role] ?? [])] as const),
   ),
-  coordinators: Object.fromEntries(
-    Object.entries(form.overrides)
-      .map(([id, profile]) => [id, profile.trim()] as const)
-      .filter(([, profile]) => profile !== ""),
-  ),
+  coordinators: setEachLists(form.overrides),
+  repos: setEachLists(form.repos),
 });
+
+const keyed = (each: Readonly<Record<string, Lists>>) =>
+  Object.entries(each)
+    .toSorted(([a], [b]) => a.localeCompare(b))
+    .map(([id, lists]) => [id, roles.map((role) => lists[role] ?? [])]);
+
+/** Whether two forms say the same, whatever order their coordinators and repositories were added in; a blank entry counts. */
+export const sameProfilesForm = (a: ProfilesForm, b: ProfilesForm) =>
+  JSON.stringify([
+    roles.map((role) => a.roles[role] ?? []),
+    keyed(a.overrides),
+    keyed(a.repos),
+  ]) ===
+  JSON.stringify([
+    roles.map((role) => b.roles[role] ?? []),
+    keyed(b.overrides),
+    keyed(b.repos),
+  ]);

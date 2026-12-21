@@ -66,8 +66,9 @@ const seed = Effect.gen(function* () {
 
   yield* infra.setProfiles(
     Schema.decodeUnknownSync(Profiles)({
-      roles: Object.fromEntries(roles.map((role) => [role, profile])),
+      roles: Object.fromEntries(roles.map((role) => [role, [profile]])),
       coordinators: {},
+      repos: {},
     }),
   );
 
@@ -209,6 +210,14 @@ type DriveAct =
       readonly scope: string;
       readonly value: string;
     }
+  | {
+      readonly kind: "list";
+      readonly op: "add" | "up" | "down" | "remove";
+      readonly list: string;
+      readonly index: number;
+    }
+  | { readonly kind: "repo"; readonly slug: string }
+  | { readonly kind: "unrepo"; readonly slug: string }
   | { readonly kind: "save"; readonly scope: string }
   | { readonly kind: "issue"; readonly name: string; readonly scope: string }
   | { readonly kind: "done" }
@@ -477,13 +486,23 @@ const settingEdits: ReadonlyArray<Edit> = [
 
 const modelEdits: ReadonlyArray<Edit> = [
   [
-    "role-coordinator",
+    "role-coordinator-0",
     [profile, "github-copilot/model-two#high", "stand-in/starred#low"],
   ],
-  ["role-quick", [profile, "github-copilot/model-three", "stand-in/plain"]],
-  ["role-builder", ["not a model"]],
-  ["override-general", ["stand-in/starred#high", ""]],
+  ["role-quick-0", [profile, "github-copilot/model-three", "stand-in/plain"]],
+  ["role-builder-0", ["not a model"]],
 ];
+
+/** The lists the suite adds to, takes from and reorders: two global, one coordinator's and one repository's. */
+const editedLists = [
+  "role-builder",
+  "role-reviewer",
+  "override-general-reviewer",
+  "override-kestrel-builder",
+  "repo-timmo001/upkeep-reviewer",
+];
+
+const overrideRepos = ["timmo001/upkeep", "timmo001/skills"];
 
 const remitEdits: ReadonlyArray<
   readonly [coordinator: string, values: ReadonlyArray<string>]
@@ -591,18 +610,42 @@ const settingsFields = (
   ),
 });
 
+/** A list's entries as the page names their fields: `<prefix>-<role>-<place>`. */
+const listFields = (
+  prefix: string,
+  lists: Readonly<
+    Partial<Record<(typeof roles)[number], ReadonlyArray<string>>>
+  >,
+) =>
+  Object.fromEntries(
+    roles.flatMap((role) =>
+      (lists[role] ?? []).map((entry, place) => [
+        `${prefix}-${role}-${place}`,
+        entry,
+      ]),
+    ),
+  );
+
 const modelFields = (
   profiles: typeof Profiles.Type,
   coordinators: ReadonlyArray<typeof Coordinator.Type>,
 ) => ({
-  ...Object.fromEntries(
-    roles.map((role) => [`role-${role}`, profiles.roles[role] ?? ""]),
-  ),
+  ...listFields("role", profiles.roles),
   ...Object.fromEntries(
     coordinators.flatMap((found) =>
       found.state === "active"
-        ? [[`override-${found.id}`, profiles.coordinators[found.id] ?? ""]]
+        ? Object.entries(
+            listFields(
+              `override-${found.id}`,
+              profiles.coordinators[found.id] ?? {},
+            ),
+          )
         : [],
+    ),
+  ),
+  ...Object.fromEntries(
+    Object.entries(profiles.repos).flatMap(([slug, lists]) =>
+      Object.entries(listFields(`repo-${slug}`, lists)),
     ),
   ),
 });
@@ -1025,6 +1068,29 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "remit":
         return set(scopeOf(action.scope).section, "remit-repos", action.value);
 
+      case "list":
+        return press(
+          `[data-op="${action.op}"][data-list="${action.list}"]${action.op === "add" ? "" : `[data-index="${action.index}"]`}`,
+        );
+
+      case "repo":
+        await page.evaluate((slug) => {
+          const picker: unknown = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")
+            ?.shadowRoot?.querySelector("[data-repo-add]");
+
+          if (!(picker instanceof HTMLElement)) return;
+
+          Object.assign(picker, { value: slug });
+          picker.dispatchEvent(new Event("change", { bubbles: true }));
+        }, action.slug);
+
+        return press("[data-add-repo]");
+
+      case "unrepo":
+        return press(`[data-remove-repo="${action.slug}"]`);
+
       case "save": {
         const { save } = scopeOf(action.scope);
 
@@ -1137,10 +1203,32 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         for (const value of values)
           add({ kind: "change", scope: "settings", field, value });
 
-    if (view.section === "models")
+    if (view.section === "models") {
       for (const [field, values] of modelEdits)
         for (const value of values)
           add({ kind: "change", scope: "models", field, value });
+
+      const places = (list: string) =>
+        Object.keys(view.models?.fields ?? {}).filter((field) =>
+          new RegExp(`^${list.replace(/[/.]/g, "\\$&")}-\\d+$`).test(field),
+        ).length;
+
+      for (const list of editedLists) {
+        add({ kind: "list", op: "add", list, index: 0 }, 2);
+
+        for (let index = 0; index < places(list); index += 1)
+          for (const op of ["up", "down", "remove"] as const)
+            add({ kind: "list", op, list, index });
+      }
+
+      for (const slug of overrideRepos) {
+        add({ kind: "repo", slug });
+        add({ kind: "unrepo", slug });
+      }
+
+      if (view.models?.saveDisabled === false)
+        add({ kind: "save", scope: "models" }, 4);
+    }
 
     if (view.section === "access") {
       for (const scope of tokenScopes)
@@ -1189,6 +1277,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.settings.fields,
         "saved-settings-show-what-the-server-holds",
       ).toEqual(settingsFields(server.settings, server.coordinators));
+
+    if (view.models !== null)
+      for (const role of roles)
+        expect(
+          view.models.fields[`role-${role}-0`] !== undefined,
+          "every-role-shows-a-first-model",
+        ).toEqual(true);
 
     if (view.models?.saveDisabled === true)
       expect(

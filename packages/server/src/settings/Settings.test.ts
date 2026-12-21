@@ -4,6 +4,7 @@
  * starts as the approved models table.
  */
 import { expect, test } from "bun:test";
+import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
@@ -106,10 +107,19 @@ test("profiles start as the approved table and a change replaces the map and wri
       yield* infra.setProfiles(
         Struct.assign(seed, {
           roles: Struct.assign(seed.roles, {
-            builder: Schema.decodeUnknownSync(Profile)(
-              "github-copilot/claude-haiku-5.5#high",
-            ),
+            builder: [
+              Schema.decodeUnknownSync(Profile)(
+                "github-copilot/claude-haiku-5.5#high",
+              ),
+            ] as const,
           }),
+          repos: {
+            [RepoSlug.make("home-assistant/core")]: {
+              reviewer: [
+                Schema.decodeUnknownSync(Profile)("claude-agent/opus#high"),
+              ] as const,
+            },
+          },
         }),
       );
 
@@ -125,16 +135,54 @@ test("profiles start as the approved table and a change replaces the map and wri
     "researcher",
     "reviewer",
   ]);
-  expect<string>(seed.roles.reviewer).toBe(
+  expect<ReadonlyArray<string>>(seed.roles.reviewer).toEqual([
     "github-copilot/gemini-4-neon#medium",
-  );
-  expect<string>(seed.roles.builder).toBe(
-    "github-copilot/claude-sonnet-5.5#high",
-  );
-  expect<string>(stored.roles.builder).toBe(
-    "github-copilot/claude-haiku-5.5#high",
-  );
-  expect(rows.map((row) => row.text)).toEqual([
-    "Model profiles changed: roles.builder",
+    "github-copilot/gpt-6.3-astra#medium",
   ]);
+  expect<ReadonlyArray<string>>(seed.roles.builder).toEqual([
+    "github-copilot/claude-sonnet-5.5#high",
+    "github-copilot/claude-opus-5.5#high",
+  ]);
+  expect<ReadonlyArray<string>>(stored.roles.builder).toEqual([
+    "github-copilot/claude-haiku-5.5#high",
+  ]);
+  expect<ReadonlyArray<string>>(
+    stored.repos[RepoSlug.make("home-assistant/core")]?.reviewer ?? [],
+  ).toEqual(["claude-agent/opus#high"]);
+  expect(rows.map((row) => row.text)).toEqual([
+    "Model profiles changed: roles.builder, repos.home-assistant/core",
+  ]);
+});
+
+test("a stored map in the old shape still reads, as lists of one", async () => {
+  const stored = await run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const infra = yield* Infra.Service;
+
+      yield* sql`INSERT INTO settings (key, value) VALUES ('profiles', ${JSON.stringify(
+        {
+          roles: {
+            coordinator: "github-copilot/claude-opus-5.5#high",
+            researcher: "github-copilot/gemini-4-neon#high",
+            investigator: "github-copilot/claude-opus-5.5#high",
+            builder: "github-copilot/claude-sonnet-5.5#high",
+            reviewer: "github-copilot/gemini-4-neon#medium",
+            quick: "github-copilot/claude-sonnet-5.5#high",
+          },
+          coordinators: { "home-assistant": "claude-agent/opus#xhigh" },
+        },
+      )})`;
+
+      return yield* infra.profiles();
+    }),
+  );
+
+  expect<ReadonlyArray<string>>(stored.roles.quick).toEqual([
+    "github-copilot/claude-sonnet-5.5#high",
+  ]);
+  expect<ReadonlyArray<string> | undefined>(
+    stored.coordinators[CoordinatorId.make("home-assistant")]?.coordinator,
+  ).toEqual(["claude-agent/opus#xhigh"]);
+  expect(stored.repos).toEqual({});
 });

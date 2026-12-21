@@ -41,6 +41,7 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
@@ -141,6 +142,8 @@ interface Row {
   readonly activity: string | null;
   readonly context_pct: number | null;
   readonly state_at: string | null;
+  readonly models: string | null;
+  readonly position: number | null;
 }
 
 interface WakeRow {
@@ -187,6 +190,8 @@ const toSession = (row: Row): Session =>
       ["why", row.why],
       ["until", row.until],
       ["profile", row.profile],
+      ["models", row.models === null ? null : decodeJson(row.models)],
+      ["position", row.position],
       ["machine", row.machine],
       ["runner", row.runner],
       ["directory", row.directory],
@@ -522,17 +527,34 @@ export const layerSql = Layer.effectContext(
 
     // ---- profiles -------------------------------------------------------
 
-    const profileFor = Effect.fnUntraced(function* (
-      role: Role,
-      coordinator: CoordinatorId,
-    ) {
+    /**
+     * The models a session of this role and owner may run on, in order: the
+     * list of its work's or run's repository, else its coordinator's, else
+     * the role's. A session starts on the first.
+     */
+    const profileFor = Effect.fnUntraced(function* (role: Role, owner: Owner) {
       const profiles = yield* infra.profiles();
 
-      return (
-        (role === "coordinator"
-          ? profiles.coordinators[coordinator]
-          : undefined) ?? profiles.roles[role]
-      );
+      const fromWork =
+        owner.work === undefined
+          ? []
+          : yield* works.get({ work: owner.work }).pipe(
+              Effect.map((found) => found.repos),
+              Effect.catchTag("WorkNotFound", () => Effect.succeed([])),
+            );
+
+      const fromRun =
+        owner.run === undefined
+          ? undefined
+          : yield* runs.get({ run: owner.run }).pipe(
+              Effect.map((found) => found.bindings.repo),
+              Effect.catchTag("RunNotFound", () => Effect.succeed(undefined)),
+            );
+
+      return modelsFor(profiles, role, {
+        coordinator: owner.coordinator,
+        repos: fromRun === undefined ? fromWork : [...fromWork, fromRun],
+      });
     });
 
     // ---- writing --------------------------------------------------------
@@ -544,12 +566,13 @@ export const layerSql = Layer.effectContext(
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at)
+            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position)
               VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
                 ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
                 ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
                 ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
-                ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)})
+                ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
+                ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null})
               ON CONFLICT (id) DO NOTHING`;
 
             yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
@@ -922,7 +945,8 @@ export const layerSql = Layer.effectContext(
         coordinator: spec.coordinator,
       });
 
-      const profile = yield* profileFor(spec.role, owner.coordinator);
+      const models = yield* profileFor(spec.role, owner);
+      const profile = models[0];
       const brief = yield* briefFor(spec.role, owner.coordinator);
       const started = yield* launch(spec, profile, brief);
 
@@ -933,6 +957,8 @@ export const layerSql = Layer.effectContext(
         owner,
         why: spec.why,
         profile,
+        models,
+        position: 0,
         machine: started.machine,
         runner: started.runner,
         directory: started.directory,
@@ -1039,7 +1065,8 @@ export const layerSql = Layer.effectContext(
       const { owner } = session;
       const coordinator = owner.coordinator;
 
-      const profile = yield* profileFor(session.role, coordinator);
+      const models = yield* profileFor(session.role, owner);
+      const profile = models[0];
 
       const brief = yield* briefFor(session.role, coordinator).pipe(
         Effect.catchTag("CoordinatorNotFound", Effect.die),
@@ -1068,6 +1095,8 @@ export const layerSql = Layer.effectContext(
         owner,
         why: session.why,
         profile,
+        models,
+        position: 0,
         machine: started.machine,
         runner: started.runner,
         directory: started.directory,
@@ -1511,7 +1540,13 @@ export const layerSql = Layer.effectContext(
 
       const profile = profileOf(input.model);
 
-      yield* sql`UPDATE sessions SET profile = ${profile} WHERE id = ${row.id}`.pipe(
+      // `position` follows the model: its place in the list, or none off it
+      const { models } = toSession(row);
+
+      const position =
+        models === undefined ? undefined : positionOf(models, profile);
+
+      yield* sql`UPDATE sessions SET profile = ${profile}, position = ${position ?? null} WHERE id = ${row.id}`.pipe(
         Effect.orDie,
       );
 

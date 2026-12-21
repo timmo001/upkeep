@@ -16,6 +16,7 @@ import {
   Schema,
 } from "effect";
 import type { Role } from "@upkeep/api/sessions/Schema";
+import { modelsFor } from "@upkeep/api/infra/models";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
@@ -92,7 +93,16 @@ export const layer = Layer.effect(
       const unavailable = (message: string) => failure("unavailable", message);
 
       const profiles = yield* infra.profiles();
-      const profile = splitProfile(profiles.roles[input.role ?? "quick"]);
+
+      const profile = splitProfile(
+        modelsFor(profiles, input.role ?? "quick", {
+          coordinator: current.run.coordinator,
+          repos:
+            current.run.bindings.repo === undefined
+              ? []
+              : [current.run.bindings.repo],
+        })[0],
+      );
 
       const description = JSON.stringify(
         Schema.toJsonSchemaDocument(input.schema).schema,

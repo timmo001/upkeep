@@ -47,7 +47,7 @@ export const sections: Readonly<Record<SectionId, Section>> = {
   },
   models: {
     title: "Models",
-    hint: "One model per role, and coordinator overrides",
+    hint: "Ordered models per role, and coordinator and repository overrides",
     icon: phBrain,
   },
   chat: {
@@ -209,18 +209,24 @@ export const settingsOf = (
   ...roles.map((role) =>
     entry(
       `role-${role}`,
-      `Model for ${role}`,
-      `The model every ${role} runs on. Nothing here picks one for you.`,
+      `Models for ${role}`,
+      `The models every ${role} may run on, in order: the first that can take the job runs. Nothing here picks one for you.`,
       "models",
     ),
   ),
   ...coordinators.map((found) =>
     entry(
       `override-${found.id}`,
-      `${found.name} model override (optional)`,
-      "A model for this coordinator in place of its role's. Rarely used.",
+      `${found.name} model overrides (optional)`,
+      "Lists for this coordinator and its workers in place of a role's global list. Rarely used.",
       "models",
     ),
+  ),
+  entry(
+    "repo-overrides",
+    "Repository model overrides (optional)",
+    "Lists for one repository, in place of its coordinator's and the global ones.",
+    "models",
   ),
   entry(
     "chat-display",

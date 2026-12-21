@@ -219,8 +219,26 @@ export const check = Effect.fn("model-check.check")(function* (
   );
 
   const profiles = yield* infra.profiles();
-  const roles: Profiles = profiles.roles;
-  const places = yield* readPlaces(roles, profiles.coordinators);
+
+  // Stage A keeps what it checks as it was: each role's first model, and the first of a coordinator's own override
+  const roles: Profiles = {
+    coordinator: profiles.roles.coordinator[0],
+    researcher: profiles.roles.researcher[0],
+    investigator: profiles.roles.investigator[0],
+    builder: profiles.roles.builder[0],
+    reviewer: profiles.roles.reviewer[0],
+    quick: profiles.roles.quick[0],
+  };
+
+  const overrides = Object.fromEntries(
+    Object.entries(profiles.coordinators).flatMap(([id, set]) => {
+      const first = set.coordinator?.[0];
+
+      return first === undefined ? [] : [[id, first] as const];
+    }),
+  );
+
+  const places = yield* readPlaces(roles, overrides);
 
   const findings: Array<Finding> = placeFlags(places, served, roles).map(
     (flag) =>

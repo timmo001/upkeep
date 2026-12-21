@@ -51,7 +51,7 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
-import type { ModelInfo } from "@upkeep/api/sessions/Schema";
+import type { ModelInfo, Role } from "@upkeep/api/sessions/Schema";
 import {
   DateTime,
   Effect,
@@ -74,6 +74,7 @@ import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
 import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
+import { ifDefined } from "lit/directives/if-defined.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import "./chat.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -93,7 +94,13 @@ import "@timmo001/groundwork-ui/define/gw-table.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import { memoised } from "../live/support.ts";
-import { phCaretLeft } from "../icons.ts";
+import {
+  phArrowDown,
+  phArrowUp,
+  phCaretLeft,
+  phPlus,
+  phTrash,
+} from "../icons.ts";
 import {
   checkedOf,
   foundStyles,
@@ -118,13 +125,19 @@ import "../models/picker.ts";
 import type { ModelPick } from "../models/picker.ts";
 import {
   candidate,
+  type Lists,
   type ProfilesForm,
   profilesCandidate,
   roles,
+  sameProfilesForm,
   type SettingsForm,
   toForm,
   toProfilesForm,
   weekdays,
+  withEntry,
+  withEntryAt,
+  withEntryMoved,
+  withoutEntry,
 } from "./form.ts";
 import {
   clashes,
@@ -158,6 +171,15 @@ interface ModelList {
   readonly problem: string | undefined;
   readonly loading: boolean;
 }
+
+/** One list of models in the Models form: a role's global list, or what a coordinator or repository sets for a role. */
+type ListRef =
+  | { readonly where: "roles"; readonly role: Role }
+  | {
+      readonly where: "overrides" | "repos";
+      readonly key: string;
+      readonly role: Role;
+    };
 
 interface CoordForm {
   readonly name: string;
@@ -303,6 +325,8 @@ export class SettingsSheet extends Sheet implements Guard {
     form: { state: true },
     profilesForm: { state: true },
     modelList: { state: true },
+    openBlocks: { state: true },
+    repoToAdd: { state: true },
     coordinators: { state: true },
     coordForms: { state: true },
     previews: { state: true },
@@ -538,13 +562,6 @@ export class SettingsSheet extends Sheet implements Guard {
         align-items: start;
       }
 
-      .pick {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-1);
-        min-inline-size: 0;
-      }
-
       .pick-label {
         font-size: var(--gw-font-size-s);
         font-weight: var(--gw-font-weight-strong);
@@ -553,6 +570,104 @@ export class SettingsSheet extends Sheet implements Guard {
       .pick-hint {
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-xs);
+      }
+
+      /* Models: each role's list, then the overrides that open */
+      .roles,
+      .overrides,
+      .override-lists {
+        display: grid;
+        gap: var(--gw-space-4);
+      }
+
+      .roles {
+        grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+        align-items: start;
+      }
+
+      .models {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        min-inline-size: 0;
+      }
+
+      .entries {
+        display: grid;
+        gap: var(--gw-space-2);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .entry {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: var(--gw-space-2);
+        min-inline-size: 0;
+      }
+
+      .rank {
+        min-inline-size: 1.25rem;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
+        text-align: center;
+      }
+
+      .entry-tools {
+        display: flex;
+        gap: var(--gw-space-1);
+      }
+
+      /* Where the row is too narrow for the tools beside the model, they go under it */
+      @container (max-width: 32rem) {
+        .entry {
+          grid-template-columns: auto minmax(0, 1fr);
+        }
+
+        .entry-tools {
+          grid-column: 2;
+        }
+      }
+
+      .entry-add {
+        display: flex;
+      }
+
+      .override {
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        padding: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .override summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--gw-space-1) var(--gw-space-3);
+        min-block-size: var(--gw-space-8);
+        cursor: pointer;
+      }
+
+      .override summary:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: 2px;
+      }
+
+      .override-name {
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .override-lists {
+        padding-block: var(--gw-space-3) var(--gw-space-1);
+      }
+
+      .repo-add {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: end;
       }
 
       /* Where Save is: in the detail's header row, in view as the form scrolls */
@@ -627,6 +742,10 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private form: SettingsForm | undefined;
   declare private profilesForm: ProfilesForm | undefined;
   declare private modelList: ModelList;
+  /** Which coordinator and repository blocks of Models are open, where the person opened or closed one; the rest are open when they set a list. */
+  declare private openBlocks: ReadonlyMap<string, boolean>;
+  /** The repository picked to get an override of its own, until Add. */
+  declare private repoToAdd: string;
   declare private coordinators: ReadonlyArray<Coordinator>;
   declare private coordForms: ReadonlyMap<CoordinatorId, CoordForm>;
   declare private previews: ReadonlyMap<CoordinatorId, Preview>;
@@ -731,6 +850,8 @@ export class SettingsSheet extends Sheet implements Guard {
       loading: true,
     };
     this.coordinators = [];
+    this.openBlocks = new Map();
+    this.repoToAdd = "";
     this.coordForms = new Map();
     this.previews = new Map();
     this.tokens = [];
@@ -1140,6 +1261,66 @@ export class SettingsSheet extends Sheet implements Guard {
     this.say("models", undefined);
   }
 
+  private listIn(form: ProfilesForm, list: ListRef): ReadonlyArray<string> {
+    if (list.where === "roles") return form.roles[list.role] ?? [];
+
+    return form[list.where][list.key]?.[list.role] ?? [];
+  }
+
+  /** Changes one list of models, and nothing else. */
+  private changeList(
+    list: ListRef,
+    change: (entries: ReadonlyArray<string>) => ReadonlyArray<string>,
+  ) {
+    const form = this.profilesForm;
+
+    if (form === undefined) return;
+
+    const entries = change(this.listIn(form, list));
+
+    if (list.where === "roles")
+      this.editModels({ roles: { ...form.roles, [list.role]: entries } });
+    else if (list.where === "overrides")
+      this.editModels({
+        overrides: {
+          ...form.overrides,
+          [list.key]: { ...form.overrides[list.key], [list.role]: entries },
+        },
+      });
+    else
+      this.editModels({
+        repos: {
+          ...form.repos,
+          [list.key]: { ...form.repos[list.key], [list.role]: entries },
+        },
+      });
+  }
+
+  private addRepo() {
+    const form = this.profilesForm;
+
+    if (form === undefined || this.repoToAdd === "") return;
+
+    this.editModels({ repos: { ...form.repos, [this.repoToAdd]: {} } });
+    this.openBlocks = new Map(this.openBlocks).set(
+      `repo:${this.repoToAdd}`,
+      true,
+    );
+    this.repoToAdd = "";
+  }
+
+  private removeRepo(slug: string) {
+    const form = this.profilesForm;
+
+    if (form === undefined) return;
+
+    this.editModels({
+      repos: Object.fromEntries(
+        Object.entries(form.repos).filter(([each]) => each !== slug),
+      ),
+    });
+  }
+
   private saveModels() {
     if (this.profilesForm === undefined) return;
 
@@ -1148,7 +1329,7 @@ export class SettingsSheet extends Sheet implements Guard {
     if (Option.isNone(decoded)) {
       this.say("models", {
         tone: "bad",
-        text: "A model must read provider/model, with #variant if it has one.",
+        text: "Every role needs a model, written provider/model, with #variant if it has one.",
       });
 
       return;
@@ -1173,8 +1354,7 @@ export class SettingsSheet extends Sheet implements Guard {
     return (
       this.profilesForm !== undefined &&
       (this.profiles === undefined ||
-        JSON.stringify(this.profilesForm) !==
-          JSON.stringify(toProfilesForm(this.profiles)))
+        !sameProfilesForm(this.profilesForm, toProfilesForm(this.profiles)))
     );
   }
 
@@ -1209,41 +1389,213 @@ export class SettingsSheet extends Sheet implements Guard {
     });
   }
 
-  /** A model of a role or coordinator: a picker of the machine's models, or the text it is written as when none could be listed. */
+  /** A model in a list: a picker of the machine's models, or the text it is written as when none could be listed. */
   private modelField(
     id: string,
+    label: string,
     value: string,
     set: (value: string) => void,
-    none?: string,
   ) {
     const list = this.modelList;
 
     if (list.models === undefined && !list.loading)
-      return this.field(id, value, set);
+      return this.text(id, label, value, set);
 
-    const { label, help } = this.about(id);
+    return html`<upkeep-model-picker
+      appearance="field"
+      data-field=${id}
+      label=${label}
+      empty="Choose a model"
+      .value=${value}
+      .models=${list.models}
+      ?loading=${list.loading}
+      .problem=${list.problem}
+      @model-open=${() => this.readModels()}
+      @model-pick=${(event: CustomEvent<ModelPick>) => {
+        event.stopPropagation();
+        set(event.detail.value);
+      }}
+    ></upkeep-model-picker>`;
+  }
 
-    return html`<div class="pick">
+  /**
+   * One role's models in order: each a picker with its place in the order, and
+   * buttons to move it up or down or take it out, then a button to add one.
+   * Left empty, an override says it uses the list one level up.
+   */
+  private modelLists(
+    list: ListRef,
+    id: string,
+    label: string,
+    help: string,
+    required: boolean,
+    find?: string,
+  ) {
+    const form = this.profilesForm;
+    const entries = form === undefined ? [] : this.listIn(form, list);
+    const last = entries.length - 1;
+
+    const tool = (
+      op: "up" | "down" | "remove",
+      index: number,
+      icon: string,
+      words: string,
+      disabled: boolean,
+      run: () => void,
+    ) =>
+      html`<gw-button
+        size="small"
+        appearance="plain"
+        variant="neutral"
+        labels="hide"
+        label=${`${words} ${label} model ${index + 1}`}
+        title=${words}
+        icon=${icon}
+        data-op=${op}
+        data-list=${id}
+        data-index=${index}
+        ?disabled=${disabled}
+        @click=${run}
+        >${words}</gw-button
+      >`;
+
+    return html`<div
+      class="models"
+      role="group"
+      aria-label=${label}
+      tabindex=${ifDefined(find === undefined ? undefined : "-1")}
+      data-find=${ifDefined(find)}
+    >
       <span class="pick-label">${label}</span>
-      <upkeep-model-picker
-        appearance="field"
-        data-field=${id}
-        data-find=${id}
-        label=${label}
-        empty=${none ?? "Choose a model"}
-        .none=${none}
-        .value=${value}
-        .models=${list.models}
-        ?loading=${list.loading}
-        .problem=${list.problem}
-        @model-open=${() => this.readModels()}
-        @model-pick=${(event: CustomEvent<ModelPick>) => {
-          event.stopPropagation();
-          set(event.detail.value);
-        }}
-      ></upkeep-model-picker>
       ${help === "" ? nothing : html`<span class="pick-hint">${help}</span>`}
+      ${
+        entries.length === 0
+          ? html`<span class="pick-hint" data-uses-global>
+              Uses the global list
+            </span>`
+          : html`<ol class="entries">
+              ${entries.map(
+                (entry, index) =>
+                  html`<li class="entry" data-entry=${`${id}-${index}`}>
+                    <span class="rank" aria-hidden="true">${index + 1}</span>
+                    ${this.modelField(
+                      `${id}-${index}`,
+                      `${label}, model ${index + 1}`,
+                      entry,
+                      (value) =>
+                        this.changeList(list, (each) =>
+                          withEntryAt(each, index, value),
+                        ),
+                    )}
+                    <div class="entry-tools">
+                      ${tool(
+                        "up",
+                        index,
+                        phArrowUp,
+                        "Move up",
+                        index === 0,
+                        () =>
+                          this.changeList(list, (each) =>
+                            withEntryMoved(each, index, -1),
+                          ),
+                      )}
+                      ${tool(
+                        "down",
+                        index,
+                        phArrowDown,
+                        "Move down",
+                        index === last,
+                        () =>
+                          this.changeList(list, (each) =>
+                            withEntryMoved(each, index, 1),
+                          ),
+                      )}
+                      ${tool(
+                        "remove",
+                        index,
+                        phTrash,
+                        "Remove",
+                        required && entries.length === 1,
+                        () =>
+                          this.changeList(list, (each) =>
+                            withoutEntry(each, index),
+                          ),
+                      )}
+                    </div>
+                  </li>`,
+              )}
+            </ol>`
+      }
+      <div class="entry-add">
+        <gw-button
+          size="small"
+          appearance="plain"
+          icon=${phPlus}
+          data-op="add"
+          data-list=${id}
+          @click=${() => this.changeList(list, withEntry)}
+          >${entries.length === 0 ? "Set a list" : "Add a model"}</gw-button
+        >
+      </div>
     </div>`;
+  }
+
+  /** What a coordinator or repository changes, in a block that opens: its name and what it sets, then a list for each role. */
+  private overrideBlock(
+    key: string,
+    where: "overrides" | "repos",
+    name: string,
+    found: Lists,
+    find: string | undefined,
+    remove?: () => void,
+  ) {
+    const set = roles.filter((role) => (found[role]?.length ?? 0) > 0);
+    const blockKey = `${where}:${key}`;
+
+    return html`<details
+      class="override"
+      data-override=${blockKey}
+      ?open=${this.openBlocks.get(blockKey) ?? set.length > 0}
+      @toggle=${(event: Event) => {
+        const { currentTarget } = event;
+
+        if (currentTarget instanceof HTMLDetailsElement)
+          this.openBlocks = new Map(this.openBlocks).set(
+            blockKey,
+            currentTarget.open,
+          );
+      }}
+    >
+      <summary data-find=${ifDefined(find)}>
+        <span class="override-name">${name}</span>
+        <span class="pick-hint" data-sets>
+          ${set.length === 0 ? "Uses the global lists" : `Sets ${set.join(", ")}`}
+        </span>
+      </summary>
+      <div class="override-lists">
+        ${roles.map((role) =>
+          this.modelLists(
+            { where, key, role },
+            `${where === "overrides" ? "override" : "repo"}-${key}-${role}`,
+            role.charAt(0).toUpperCase() + role.slice(1),
+            "",
+            false,
+          ),
+        )}
+        ${
+          remove === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="plain"
+                variant="danger"
+                data-remove-repo=${key}
+                @click=${remove}
+                >Remove this override</gw-button
+              >`
+        }
+      </div>
+    </details>`;
   }
 
   private modelsSection(form: ProfilesForm) {
@@ -1251,8 +1603,21 @@ export class SettingsSheet extends Sheet implements Guard {
 
     const from = this.machines.find((each) => each.id === machine);
 
+    const addable = [
+      ...new Set([
+        ...(this.saved?.repos ?? []),
+        ...this.coordinators.flatMap((found) => found.remit.repos),
+      ]),
+    ]
+      .filter((slug) => form.repos[slug] === undefined)
+      .toSorted();
+
     return html`<section data-section="models">
-      <p class="muted">One model per role. Nothing here picks one for you.</p>
+      <p class="muted">
+        Each role has its models in order, and a session starts on the first it
+        can use. A repository's list wins over its coordinator's, which wins
+        over the global list. Nothing here picks one for you.
+      </p>
       ${
         models === undefined || from === undefined
           ? nothing
@@ -1270,28 +1635,74 @@ export class SettingsSheet extends Sheet implements Guard {
       }
       <div class="group">
         <h3>Roles</h3>
-        <div class="fields">
-          ${roles.map((role) =>
-            this.modelField(`role-${role}`, form.roles[role] ?? "", (value) =>
-              this.editModels({ roles: { ...form.roles, [role]: value } }),
+        <div class="roles">
+          ${roles.map((role) => {
+            const { label, help } = this.about(`role-${role}`);
+
+            return this.modelLists(
+              { where: "roles", role },
+              `role-${role}`,
+              label,
+              help,
+              true,
+              `role-${role}`,
+            );
+          })}
+        </div>
+      </div>
+      <div class="group">
+        <h3>Coordinator overrides</h3>
+        <p class="muted">
+          A coordinator's own list for any role, for its sessions and its
+          workers. A role left empty uses the global list.
+        </p>
+        <div class="overrides">
+          ${this.coordinators.map((found) =>
+            this.overrideBlock(
+              found.id,
+              "overrides",
+              found.name,
+              form.overrides[found.id] ?? {},
+              `override-${found.id}`,
             ),
           )}
         </div>
       </div>
       <div class="group">
-        <h3>Coordinator overrides</h3>
-        <div class="fields">
-          ${this.coordinators.map((found) =>
-            this.modelField(
-              `override-${found.id}`,
-              form.overrides[found.id] ?? "",
-              (value) =>
-                this.editModels({
-                  overrides: { ...form.overrides, [found.id]: value },
-                }),
-              "None (use the role's model)",
-            ),
-          )}
+        <h3>Repository overrides</h3>
+        <p class="muted">
+          For a repository that needs different models, such as one reviewed on
+          another provider. Wins over the coordinator's list.
+        </p>
+        <div class="overrides">
+          ${Object.entries(form.repos)
+            .toSorted(([a], [b]) => a.localeCompare(b))
+            .map(([slug, lists]) =>
+              this.overrideBlock(slug, "repos", slug, lists, undefined, () =>
+                this.removeRepo(slug),
+              ),
+            )}
+        </div>
+        <div class="repo-add" data-find="repo-overrides">
+          <gw-select
+            label="Repository"
+            data-repo-add
+            .value=${this.repoToAdd}
+            .options=${[
+              { value: "", label: "Choose a repository" },
+              ...addable.map((slug) => ({ value: slug, label: slug })),
+            ]}
+            @change=${(event: Event) => {
+              this.repoToAdd = valueOf(event);
+            }}
+          ></gw-select>
+          <gw-button
+            size="small"
+            data-add-repo
+            ?disabled=${this.repoToAdd === ""}
+            @click=${() => this.addRepo()}
+            >Add override</gw-button
+          >
         </div>
       </div>
     </section>`;
@@ -2568,6 +2979,12 @@ export class SettingsSheet extends Sheet implements Guard {
       this.coordinator = this.coordinators.find(
         (found) => found.id === setting.coordinator,
       )?.id;
+
+    if (setting.id.startsWith("override-"))
+      this.openBlocks = new Map(this.openBlocks).set(
+        `overrides:${setting.id.slice("override-".length)}`,
+        true,
+      );
 
     this.select(setting.section, anchor);
 

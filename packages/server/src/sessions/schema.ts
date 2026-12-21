@@ -71,4 +71,7 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "context_pct", type: "INTEGER" },
   /** When the session entered its current state, so the left column counts the turn, not the session. */
   { table: "sessions", name: "state_at", type: "TEXT" },
+  /** The model list the session was started from (JSON) and the place in it it runs on. */
+  { table: "sessions", name: "models", type: "TEXT" },
+  { table: "sessions", name: "position", type: "INTEGER" },
 ];

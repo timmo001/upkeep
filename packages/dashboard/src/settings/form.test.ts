@@ -4,7 +4,7 @@
  * likewise the model profiles and a coordinator's remit, so saving what he
  * didn't touch never changes anything.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Profiles, Settings } from "@upkeep/api/infra/Schema";
@@ -14,9 +14,14 @@ import {
   candidate,
   profilesCandidate,
   roles,
+  sameProfilesForm,
   toForm,
   toProfilesForm,
   weekdays,
+  withEntry,
+  withEntryAt,
+  withEntryMoved,
+  withoutEntry,
 } from "./form.ts";
 import { parseRemit, remitTexts } from "./remit.ts";
 
@@ -89,21 +94,36 @@ propTest(
   }),
 );
 
+const modelLists = gen.array(gen.constantFrom(...models), {
+  minLength: 1,
+  maxLength: 3,
+});
+
 propTest(
-  "the model profiles round-trip, and an empty override is none",
+  "the model lists round-trip, and an override with no model left is none",
   property(
-    gen.array(gen.constantFrom(...models), {
-      minLength: roles.length,
-      maxLength: roles.length,
-    }),
+    gen.array(modelLists, { minLength: roles.length, maxLength: roles.length }),
     some(["general", "upkeep"]),
-    (picked, overridden) => {
+    some(["a/one", "b/two"]),
+    gen.array(gen.bool(), { minLength: roles.length, maxLength: roles.length }),
+    (picked, overridden, repos, set) => {
+      const lists = Object.fromEntries(
+        roles.flatMap((role, index) =>
+          set[index] === true ? [[role, picked[index]]] : [],
+        ),
+      );
+
+      const used = Object.keys(lists).length > 0;
+
       const held = decodeProfiles({
         roles: Object.fromEntries(
           roles.map((role, index) => [role, picked[index]]),
         ),
         coordinators: Object.fromEntries(
-          [...new Set(overridden)].map((id) => [id, "x/y"]),
+          used ? [...new Set(overridden)].map((id) => [id, lists]) : [],
+        ),
+        repos: Object.fromEntries(
+          used ? [...new Set(repos)].map((slug) => [slug, lists]) : [],
         ),
       });
 
@@ -117,17 +137,83 @@ propTest(
         Option.getOrUndefined(decodeProfiles(profilesCandidate(form))),
       ).toEqual(held.value);
 
+      const blanked = (each: typeof form.overrides) =>
+        Object.fromEntries(
+          Object.entries(each).map(([id, byRole]) => [
+            id,
+            Object.fromEntries(
+              Object.entries(byRole).map(([role, list]) => [
+                role,
+                list.map(() => "  "),
+              ]),
+            ),
+          ]),
+        );
+
       const cleared = profilesCandidate({
         ...form,
-        overrides: Object.fromEntries(
-          Object.keys(form.overrides).map((id) => [id, "  "]),
-        ),
+        overrides: blanked(form.overrides),
+        repos: blanked(form.repos),
       });
 
       expect(cleared.coordinators).toEqual({});
+      expect(cleared.repos).toEqual({});
     },
   ),
 );
+
+propTest(
+  "a model is added, removed and moved without losing or repeating another, and an end stays put",
+  property(
+    gen.array(gen.constantFrom(...models), { minLength: 1, maxLength: 5 }),
+    gen.int({ min: 0, max: 4 }),
+    gen.constantFrom(-1, 1),
+    (list, at, by) => {
+      const index = Math.min(at, list.length - 1);
+      const moved = withEntryMoved(list, index, by);
+
+      expect(moved.toSorted()).toEqual(list.toSorted());
+
+      if (index + by < 0 || index + by >= list.length)
+        expect(moved).toEqual(list);
+      else expect(moved[index + by]).toEqual(list[index]);
+
+      expect(withEntry(list)).toEqual([...list, ""]);
+      expect(withoutEntry(list, index)).toHaveLength(list.length - 1);
+      expect(withEntryAt(list, index, "x/z")[index]).toBe("x/z");
+    },
+  ),
+);
+
+test("a blank entry counts as an edit, and the order coordinators were added in doesn't", () => {
+  const held = decodeProfiles({
+    roles: Object.fromEntries(roles.map((role) => [role, ["x/y"]])),
+    coordinators: {
+      a: { builder: ["x/y"] },
+      b: { builder: ["x/y"] },
+    },
+  });
+
+  expect(Option.isSome(held)).toBe(true);
+
+  if (Option.isNone(held)) return;
+
+  const form = toProfilesForm(held.value);
+
+  expect(sameProfilesForm(form, toProfilesForm(held.value))).toBe(true);
+  expect(
+    sameProfilesForm(form, {
+      ...form,
+      overrides: { b: form.overrides["b"] ?? {}, a: form.overrides["a"] ?? {} },
+    }),
+  ).toBe(true);
+  expect(
+    sameProfilesForm(form, {
+      ...form,
+      roles: { ...form.roles, builder: withEntry(form.roles["builder"] ?? []) },
+    }),
+  ).toBe(false);
+});
 
 propTest(
   "a remit round-trips through its text",

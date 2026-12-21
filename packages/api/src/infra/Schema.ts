@@ -4,7 +4,7 @@
  * baseline writes it, and a restore refuses any store without it, so a
  * legacy store can never be restored into this build.
  */
-import { Schema } from "effect";
+import { Effect, Schema, SchemaGetter } from "effect";
 import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
 import { Profile, Role } from "../sessions/Schema.ts";
 
@@ -66,11 +66,60 @@ export const Settings = Schema.Struct({
 
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
-/** One model per role, from the approved models table in `spec/models.md`. No model picks another. */
+/**
+ * A role's models in the order they're tried: the first that can take the job
+ * runs. A lone profile decodes as a list of one, so what an older client or
+ * the stored setting holds still reads.
+ */
+export const Models = Schema.Union([
+  Schema.NonEmptyArray(Profile),
+  Schema.String.pipe(
+    Schema.decodeTo(Schema.NonEmptyArray(Profile), {
+      decode: SchemaGetter.transform((profile: string): readonly [string] => [
+        profile,
+      ]),
+      encode: SchemaGetter.forbidden(() => "A lone profile is only ever read"),
+    }),
+  ),
+]);
+
+export type Models = typeof Models.Type;
+
+/** The roles an override sets; the others keep the list one level up. */
+export const RoleModels = Schema.Record(Role, Schema.optionalKey(Models));
+
+export type RoleModels = typeof RoleModels.Type;
+
+/**
+ * A coordinator's overrides. An older client's lone profile was the
+ * coordinator's own model, so it decodes as the `coordinator` role's list.
+ */
+export const Overrides = Schema.Union([
+  RoleModels,
+  Schema.String.pipe(
+    Schema.decodeTo(RoleModels, {
+      decode: SchemaGetter.transform(
+        (profile: string): typeof RoleModels.Encoded => ({
+          coordinator: [profile],
+        }),
+      ),
+      encode: SchemaGetter.forbidden(() => "A lone profile is only ever read"),
+    }),
+  ),
+]);
+
+/**
+ * The model lists, from the approved table in `spec/models.md`: each role's
+ * global list, then overrides per coordinator and per repository, each for the
+ * roles it sets. A session reads the repository's list, else its
+ * coordinator's, else the global one. No model picks another; the lists decide.
+ */
 export const Profiles = Schema.Struct({
-  roles: Schema.Record(Role, Profile),
-  /** Per coordinator overrides, rarely used. */
-  coordinators: Schema.Record(CoordinatorId, Profile),
+  roles: Schema.Record(Role, Models),
+  coordinators: Schema.Record(CoordinatorId, Overrides),
+  repos: Schema.Record(RepoSlug, RoleModels).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed({})),
+  ),
 });
 
 export interface Profiles extends Schema.Schema.Type<typeof Profiles> {}

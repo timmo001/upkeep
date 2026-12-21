@@ -871,7 +871,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const ran = agentRan
         ? yield* agentRun.run({
             key,
-            role: "builder",
+            role: "investigator",
             prompt: promptFor({
               repo,
               pull,

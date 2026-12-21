@@ -1,28 +1,31 @@
-# Models: one profile per role
+# Models: an ordered list per role
 
-The approved role table, which Infra seeds into `Profiles.roles` in the baseline (S1) and which coordinators start every worker from. No agent picks a model: a session's `role` names its profile, and a coordinator override in `Profiles.coordinators` is the only exception.
+The approved role lists, which Infra seeds into `Profiles.roles` in the baseline (S1) and which coordinators start every worker from. No agent picks a model: a session's `role` names its list, a coordinator's or a repository's list for the role wins over the global one, and the lists decide. A session starts on the first model of its list; moving down it on a failure is the failure rules' only job.
 
 ## Profile strings
 
 A profile is written `<provider>/<id>#<variant>`, such as `github-copilot/claude-opus-5.5#high`. The variant is optional. `Profile` in `packages/api/src/sessions/Schema.ts` checks the shape; the worker splits it into OpenCode's provider, model and variant when it starts a session.
 
-## The table
+## The lists
 
-Six roles, the `Role` literals in `packages/api/src/sessions/Schema.ts`. There is no `writer` role: writing (docs, reports, wiki proposals) is a builder's job from a full brief.
+`Profiles` in `packages/api/src/infra/Schema.ts` holds each role's global list (`roles`), then lists a coordinator sets for any role (`coordinators`) and lists a repository sets for any role (`repos`). A list is never empty. A session reads its repository's list for its role (from its work's repositories, else its run's), else its coordinator's, else the global one (`modelsFor` in `packages/api/src/infra/models.ts`). The settings written before lists, a lone profile for a role and a lone profile for a coordinator, still decode: a lone profile is a list of one, and a coordinator's is its `coordinator` list.
 
-| Role           | Profile                                 | Runner-up                                                     | Used for                                             |
-| -------------- | --------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------- |
-| `coordinator`  | `github-copilot/claude-opus-5.5#high`   | `github-copilot/gemini-4-neon#high`                           | Each coordinator's own long-lived session            |
-| `researcher`   | `github-copilot/gemini-4-neon#high`     | `github-copilot/claude-opus-5.5#high`                         | Research stages, catch-up, sorting sources           |
-| `investigator` | `github-copilot/claude-opus-5.5#high`   | `github-copilot/gemini-4-neon#high`                           | Bugs, failures, root causes and security             |
-| `builder`      | `github-copilot/claude-sonnet-5.5#high` | `github-copilot/claude-haiku-5.5#high` (one-place parts only) | Build stages and agent steps, from a full spec       |
-| `reviewer`     | `github-copilot/gemini-4-neon#medium`   | `github-copilot/claude-opus-5.5#high`                         | The review after every change, and the `review` step |
-| `quick`        | `github-copilot/claude-sonnet-5.5#high` | `github-copilot/claude-haiku-5.5#high`                        | Mechanical edits with no decisions                   |
+A session records the list it was started from and the place in it that it runs on (`models` and `position` on `Session`); the place is empty once it's switched by hand to a model that isn't in the list.
+
+Six roles, the `Role` literals in `packages/api/src/sessions/Schema.ts`. There is no `writer` role: writing (docs, reports, wiki proposals) is a builder's job from a full brief. A Shepherd fix runs on the investigator's list.
+
+| Role           | First                                   | Second                                | Used for                                              |
+| -------------- | --------------------------------------- | ------------------------------------- | ----------------------------------------------------- |
+| `coordinator`  | `github-copilot/claude-opus-5.5#high`   | `claude-agent/opus#high`              | Each coordinator's own long-lived session             |
+| `researcher`   | `github-copilot/gemini-4-neon#high`     | `github-copilot/claude-opus-5.5#high` | Research stages, catch-up, sorting sources            |
+| `investigator` | `github-copilot/claude-opus-5.5#high`   | `claude-agent/opus#high`              | Bugs, failures, root causes, security, Shepherd fixes |
+| `builder`      | `github-copilot/claude-sonnet-5.5#high` | `github-copilot/claude-opus-5.5#high` | Build stages and agent steps, from a full spec        |
+| `reviewer`     | `github-copilot/gemini-4-neon#medium`   | `github-copilot/gpt-6.3-astra#medium` | The review after every change, and the `review` step  |
+| `quick`        | `github-copilot/claude-sonnet-5.5#high` | `github-copilot/claude-haiku-5.5`     | Mechanical edits with no decisions                    |
 
 ## Rules that go with it
 
-- Every role runs on `github-copilot`; none runs on a subscription with a weekly limit, since a review runs after every change.
 - The reviewer is from a different lab than the builder, so a change is checked by another family of model.
-- A builder that fails twice on the same part goes up to the investigator's profile. That's the coordinator's move, recorded on the work; the builder never switches itself.
-- Runner-ups are for when a profile's model is unavailable. The model check step (`model-check`) holds a decision when a profile's model disappears from what OpenCode serves; it never switches on its own.
-- Changing the table is his decision. The models review (18 December 2026) that chose it is on the wiki's model-choices page, which this file follows.
+- A builder that fails twice on the same part goes up to the investigator's list. That's the coordinator's move, recorded on the work; the builder never switches itself.
+- The model check step (`model-check`) holds a decision when a model in use disappears from what OpenCode serves; it never switches on its own.
+- Changing the lists is his decision, in Settings > Models, where each role's list can be reordered, added to and taken from, and coordinators and repositories can set their own. The models review (18 December 2026) that chose the first models is on the wiki's model-choices page, which this file follows.

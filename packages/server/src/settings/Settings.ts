@@ -117,6 +117,7 @@ export const make = Effect.gen(function* () {
           input.coordinators,
           "coordinators.",
         ),
+        ...changedKeys(previous.repos, input.repos, "repos."),
       ])}`,
       notable: true,
       level: "info",

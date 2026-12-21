@@ -25,6 +25,7 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import { Profiles } from "@upkeep/api/infra/Schema";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
@@ -39,6 +40,7 @@ import {
   Fiber,
   type Layer,
   Ref,
+  Schema,
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
@@ -216,10 +218,11 @@ test("a session starts under each owner path, and nothing unowned goes anywhere 
   );
 
   expect(result.own.owner).toEqual({ coordinator: upkeep });
-  expect(result.own.profile).toBe(
-    result.profiles.coordinators[upkeep] ?? result.profiles.roles.coordinator,
-  );
-  expect(result.byWork.profile).toBe(result.profiles.roles.builder);
+  expect(result.own.profile).toBe(result.profiles.roles.coordinator[0]);
+  expect(result.own.models).toEqual(result.profiles.roles.coordinator);
+  expect(result.own.position).toBe(0);
+  expect(result.byWork.profile).toBe(result.profiles.roles.builder[0]);
+  expect(result.byWork.models).toEqual(result.profiles.roles.builder);
   expect(result.byWork.owner.coordinator).toBe(kestrel);
   expect(result.byWork.owner.work).toBeDefined();
   expect(result.byParent.owner).toEqual({
@@ -691,9 +694,118 @@ test("models come from a session's machine or one named, and a pick reaches the 
   ]);
   expect(String(result.switched.profile)).toBe("stand-in/worker#high");
   expect(String(result.row.profile)).toBe("stand-in/worker#high");
+  expect(result.row.models).toBeDefined();
+  expect(result.row.position).toBeUndefined();
   expect(result.endedList).toMatchObject({ _tag: "SessionEnded" });
   expect(result.endedPick).toMatchObject({ _tag: "SessionEnded" });
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a session's list is its work's repository's, else its coordinator's, else the role's, for every role, and the session records its place in it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const infra = yield* Infra.Service;
+      const works = yield* Work.Service;
+      const seed = yield* infra.profiles();
+      const repo = RepoSlug.make("kestrel/camera");
+
+      yield* infra.setProfiles(
+        Schema.decodeUnknownSync(Profiles)({
+          ...Schema.encodeSync(Profiles)(seed),
+          coordinators: {
+            kestrel: {
+              builder: [
+                "claude-agent/opus#high",
+                "github-copilot/claude-opus-5.5#high",
+              ],
+              reviewer: ["claude-agent/claude-fable-5-2#medium"],
+            },
+          },
+          repos: {
+            [repo]: { reviewer: ["github-copilot/gpt-6.3-astra#medium"] },
+          },
+        }),
+      );
+
+      const inRepo = yield* works.create({
+        kind: "task",
+        title: "In the repository",
+        stages: ["build"],
+        coordinator: kestrel,
+        repos: [repo],
+      });
+
+      const elsewhere = yield* newWork(kestrel);
+
+      const reviewer = yield* begin({ role: "reviewer", work: inRepo.id });
+
+      const reviewerElsewhere = yield* begin({
+        role: "reviewer",
+        work: elsewhere.id,
+      });
+
+      const builder = yield* begin({ role: "builder", work: inRepo.id });
+
+      const quick = yield* begin({ role: "quick", work: inRepo.id });
+
+      const other = yield* begin({
+        role: "builder",
+        work: (yield* newWork(upkeep)).id,
+      });
+
+      const second = yield* sessions.setModel({
+        session: builder.id,
+        model: {
+          providerID: "github-copilot",
+          id: "claude-opus-5.5",
+          variant: "high",
+        },
+      });
+
+      const off = yield* sessions.setModel({
+        session: builder.id,
+        model: { providerID: "stand-in", id: "worker" },
+      });
+
+      return {
+        seed,
+        reviewer,
+        reviewerElsewhere,
+        builder,
+        quick,
+        other,
+        second,
+        off,
+      };
+    }),
+  );
+
+  expect<ReadonlyArray<string> | undefined>(result.reviewer.models).toEqual([
+    "github-copilot/gpt-6.3-astra#medium",
+  ]);
+  expect<string>(result.reviewer.profile).toBe(
+    "github-copilot/gpt-6.3-astra#medium",
+  );
+  expect<ReadonlyArray<string> | undefined>(
+    result.reviewerElsewhere.models,
+  ).toEqual(["claude-agent/claude-fable-5-2#medium"]);
+  expect<ReadonlyArray<string> | undefined>(result.builder.models).toEqual([
+    "claude-agent/opus#high",
+    "github-copilot/claude-opus-5.5#high",
+  ]);
+  expect<string>(result.builder.profile).toBe("claude-agent/opus#high");
+  expect(result.builder.position).toBe(0);
+  expect<ReadonlyArray<string> | undefined>(result.quick.models).toEqual(
+    result.seed.roles.quick,
+  );
+  expect<ReadonlyArray<string> | undefined>(result.other.models).toEqual(
+    result.seed.roles.builder,
+  );
+  expect(result.second.position).toBe(1);
+  expect(result.off.position).toBeUndefined();
 });
 
 test("a worker built before the model methods is WorkerOutdated, and a pick on it leaves the profile alone", async () => {

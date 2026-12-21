@@ -79,6 +79,10 @@ export const Session = Schema.Struct({
   /** Why it's still there, when it's waiting or idle. */
   until: Schema.optionalKey(Schema.String),
   profile: Profile,
+  /** The list it was started from, resolved for its role, owner and repository; absent on a session Upkeep didn't start. */
+  models: Schema.optionalKey(Schema.NonEmptyArray(Profile)),
+  /** Where `profile` sits in `models`, from 0; absent when it was switched to a model that isn't in the list. */
+  position: Schema.optionalKey(Schema.Int),
   machine: MachineId,
   runner: Runner,
   directory: Schema.String,
