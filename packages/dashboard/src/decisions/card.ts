@@ -35,7 +35,6 @@ import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import { permissionAnswers } from "./actions.ts";
 import type { Sending } from "./answers.ts";
-import { inMilliseconds } from "./leave.ts";
 import {
   asksQuestion,
   chipOf,
@@ -359,10 +358,7 @@ export class HeldCard extends LitElement {
       this.entry !== undefined && heldOf(this.entry)?.kind === "permission",
     );
 
-    if (changed.has("expanded")) {
-      inMilliseconds(this);
-      this.heightWas = this.offsetHeight;
-    }
+    if (changed.has("expanded")) this.heightWas = this.offsetHeight;
   }
 
   override updated(changed: Map<string, unknown>) {

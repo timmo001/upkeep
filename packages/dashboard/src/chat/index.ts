@@ -86,7 +86,6 @@ import { css, html, LitElement, nothing, render } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { inMilliseconds } from "../decisions/leave.ts";
 import { Clock, memoised } from "../live/support.ts";
 import {
   openContext,
@@ -866,10 +865,8 @@ export class Chat extends LitElement {
       this.selectedConsumer.value?.selectSession(id);
     },
     drawn: (id, card) => {
-      if (card instanceof HTMLElement && this.freshAgents.delete(id)) {
-        inMilliseconds(card);
+      if (card instanceof HTMLElement && this.freshAgents.delete(id))
         fadeIn(card);
-      }
     },
   };
 

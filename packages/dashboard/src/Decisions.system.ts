@@ -1172,15 +1172,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           if (!(head instanceof HTMLElement)) return;
 
-          // A fold's toggle that gets as far as the drawer's sheet closes it, as the sheet takes any toggle for its own
-          sheet.addEventListener("toggle", (event) => {
-            const from = event.composedPath()[0];
-
-            if (
-              from instanceof HTMLElement &&
-              from.localName === "gw-expansion"
-            )
-              document.body.dataset["railKept"] = "no";
+          // A fold's toggle must not close the drawer's sheet, which takes only its own toggle
+          sheet.addEventListener("close", () => {
+            document.body.dataset["railKept"] = "no";
           });
 
           document.body.dataset["railKept"] = "yes";

@@ -24,7 +24,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { type AnswerHost, HeldAnswers } from "../decisions/answers.ts";
 import { type CardAnswer } from "../decisions/card.ts";
 import "../decisions/card.ts";
-import { inMilliseconds, leave } from "../decisions/leave.ts";
+import { leave } from "../decisions/leave.ts";
 import { ageText, Entry } from "../decisions/view.ts";
 import { needsOf } from "../needs/groups.ts";
 import { Sheet, type Services } from "../search/sheet.ts";
@@ -164,7 +164,6 @@ export class Permissions extends Sheet implements AnswerHost {
       this.drawn !== undefined &&
       this.visible.some((item) => !this.drawn?.has(item.id))
     ) {
-      inMilliseconds(list);
       this.slide = measureLayout(list, {
         key: (item) => item.getAttribute("data-key"),
       });
@@ -185,10 +184,7 @@ export class Permissions extends Sheet implements AnswerHost {
       if (!before.has(item.id)) {
         const row = this.renderRoot.querySelector(`li[data-held="${item.id}"]`);
 
-        if (row instanceof HTMLElement) {
-          inMilliseconds(row);
-          fadeIn(row);
-        }
+        if (row instanceof HTMLElement) fadeIn(row);
       }
   }
 

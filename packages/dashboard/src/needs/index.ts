@@ -690,10 +690,6 @@ export class Needs extends Sheet {
           : `Latest ${shown.length} on the default branch`
       }
       storage-key="upkeep.needs-commits"
-      @toggle=${(event: Event) => {
-        // A drawer's gw-sheet takes any toggle that reaches it for its own closing
-        event.stopPropagation();
-      }}
     >
       ${
         list === undefined || list.notLive === 0
@@ -761,9 +757,6 @@ export class Needs extends Sheet {
       heading="Work"
       description=${`${open.length} open · ${workers} ${workers === 1 ? "worker" : "workers"}`}
       storage-key="upkeep.needs-work"
-      @toggle=${(event: Event) => {
-        event.stopPropagation();
-      }}
     >
       ${
         open.length === 0
