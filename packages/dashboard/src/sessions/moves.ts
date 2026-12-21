@@ -7,7 +7,7 @@
  * server keeps one that ended for an hour, which is how long a failure shows.
  */
 import type { MachineId, SessionId } from "@upkeep/api/ids";
-import { awayDoing } from "@upkeep/api/machines/away";
+import { awayComesBack, awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
 import { DateTime } from "effect";
@@ -171,7 +171,10 @@ export const unreachableNote = (
 
   const doing = awayDoing(machine);
 
-  return doing === undefined
-    ? `${name} hasn't been reachable since ${clock(since)}.`
-    : `${name} is ${doing} (since ${clock(since)}). Messages show again once it's back.`;
+  if (doing === undefined)
+    return `${name} hasn't been reachable since ${clock(since)}.`;
+
+  return awayComesBack(machine)
+    ? `${name} is ${doing} (since ${clock(since)}). Messages show again once it's back.`
+    : `${name} was ${doing} (since ${clock(since)}).`;
 };

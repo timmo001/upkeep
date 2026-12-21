@@ -6,7 +6,7 @@
  * failure within the hour that nothing has moved the session since; a row's
  * chip says where it's moving to, under a permission and above its state.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
@@ -358,3 +358,29 @@ propTest(
     );
   }),
 );
+
+test("an unreachable session says when its machine is shutting down, rebooting or was stopped, and a stop isn't said to come back", () => {
+  const clock = (at: Date) => `t${at.getTime()}`;
+  const away = DateTime.makeUnsafe(5_000);
+  const names = new Map([["box", "Box"]]);
+
+  const noteFor = (reason: "stopped" | "shutting-down" | "rebooting") =>
+    unreachableNote(
+      machineOf("box", false, [], undefined, {
+        awaySince: away,
+        restart: { reason, since: away },
+      }),
+      names,
+      clock,
+    );
+
+  expect(noteFor("shutting-down")).toBe(
+    "Box is shutting down (since t5000). Messages show again once it's back.",
+  );
+
+  expect(noteFor("rebooting")).toBe(
+    "Box is rebooting (since t5000). Messages show again once it's back.",
+  );
+
+  expect(noteFor("stopped")).toBe("Box was stopped (since t5000).");
+});

@@ -46,6 +46,7 @@ import {
   StartPairing,
 } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
+import { awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
@@ -272,14 +273,22 @@ const sectionIn = (url: URL) => {
 /** The keys that move between the sections. */
 const moves: ReadonlyArray<string> = ["ArrowUp", "ArrowDown", "Home", "End"];
 
-/** What a pending restart says: the version it goes to, when the machine knows it, against the one it runs now. */
+/** What a pending restart says: the version it goes to, when the machine knows it, against the one it runs now; or, when the worker says it's being stopped, shut down or rebooted, that. */
 const restartText = (
   restart: NonNullable<Machine["restart"]>,
   running: string,
-) =>
-  restart.installed === undefined
+) => {
+  const doing =
+    restart.reason === undefined || restart.reason === "restarting"
+      ? undefined
+      : awayDoing({ version: running, restart });
+
+  if (doing !== undefined) return `${doing[0]?.toUpperCase()}${doing.slice(1)}`;
+
+  return restart.installed === undefined
     ? `Restart pending, running ${running}`
     : `Restart pending: installed ${restart.installed}, running ${running}`;
+};
 
 const slide = (from: SectionId | undefined, to: SectionId | undefined) =>
   to === undefined ||
