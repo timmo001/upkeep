@@ -622,7 +622,7 @@ export class SettingsSheet extends Sheet implements Guard {
 
       .entry-tools {
         display: flex;
-        gap: var(--gw-space-1);
+        gap: max(var(--gw-space-1), calc(var(--gw-target-min, 0px) - 2rem));
       }
 
       /* Where the row is too narrow for the tools beside the model, they go under it */
@@ -649,9 +649,9 @@ export class SettingsSheet extends Sheet implements Guard {
       .override summary {
         display: flex;
         flex-wrap: wrap;
-        align-items: baseline;
+        align-items: center;
         gap: var(--gw-space-1) var(--gw-space-3);
-        min-block-size: var(--gw-space-8);
+        min-block-size: max(var(--gw-target-min, 0px), var(--gw-space-8));
         cursor: pointer;
       }
 
