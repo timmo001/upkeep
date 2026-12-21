@@ -740,11 +740,16 @@ export class SettingsSheet extends Sheet implements Guard {
         font-weight: var(--gw-font-weight-strong);
       }
 
-      .apply {
+      .apply,
+      .refresh {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
         align-items: end;
+      }
+
+      .refresh {
+        align-items: center;
       }
 
       /* Where Save is: in the detail's header row, in view as the form scrolls */
@@ -1556,6 +1561,15 @@ export class SettingsSheet extends Sheet implements Guard {
             ),
           ),
         ),
+        Effect.catchTag("AutomationNotFound", () =>
+          Effect.sync(() => {
+            this.refresh = "idle";
+            this.say("recommended", {
+              tone: "bad",
+              text: "This server has no model-check automation to run.",
+            });
+          }),
+        ),
         Effect.catchCause(() =>
           Effect.sync(() => {
             this.refresh = "idle";
@@ -1609,7 +1623,7 @@ export class SettingsSheet extends Sheet implements Guard {
               </li>
             </ul>`
       }
-      <div class="row">
+      <div class="refresh">
         <gw-button
           size="small"
           data-refresh-recommended
