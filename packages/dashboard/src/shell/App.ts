@@ -585,6 +585,13 @@ export class App extends LitElement {
   private readonly close = () => {
     this.target = undefined;
 
+    // A fix reviewed from the Pull requests sheet returns to it, at the same pull request
+    if (this.under() === "pull-requests") {
+      history.back();
+
+      return;
+    }
+
     this.setSheet(undefined);
     this.drawer = undefined;
     this.provideOpen();
