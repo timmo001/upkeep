@@ -870,19 +870,16 @@ const rebase = async (app: Suite): Promise<Reply> => {
 
 /**
  * What a drift rebase leaves for review: a branch `follow` that follows main,
- * rebased in a kept worktree on `worker-a` over a main that has moved. Its own
- * commit holds a binary file, so the change is stored partly and its settle
- * run is placed where the worktree is, as a real rebase's is.
+ * rebased in a kept worktree on `worker-a` over a main that has moved. Its
+ * change is text only, so it is stored whole and nothing but the kept
+ * worktree's machine can land it: its settle run is placed there by the
+ * worktree, as a real rebase's is.
  */
 const rebasedBranch = async (app: Suite, repo: string) => {
   const { origin, work } = await makeOrigin(app, repo);
 
   await git(work, ["checkout", "--quiet", "-b", "follow"]);
   await write(`${work}/station.txt`, "station\n");
-  await writeBytes(
-    `${work}/logo.bin`,
-    new Uint8Array([0, 1, 2, 3, 255, 0, 7, 9]),
-  );
   await git(work, ["add", "-A"]);
   await git(work, ["commit", "--quiet", "-m", "Station commit"]);
   await git(work, ["push", "--quiet", "origin", "HEAD:follow"]);
@@ -1332,7 +1329,7 @@ const judge = (reply: Reply) => {
       return;
     case "forcePush":
       expect(reply.result, "force-push-lands").toEqual("done");
-      expect(reply.partial, "force-push-is-stored-partly").toEqual(true);
+      expect(reply.partial === true, "force-push-is-text-only").toEqual(false);
       expect(reply.follow, "force-push-lands-the-tip-he-saw").toEqual(
         reply.head,
       );

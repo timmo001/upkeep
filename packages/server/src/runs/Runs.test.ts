@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import * as Automations from "@upkeep/api/automations/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
+import type { ReviewDetail } from "@upkeep/api/held/Schema";
 import {
   AutomationId,
   CoordinatorId,
@@ -661,6 +662,62 @@ test("an answered review is settled only once review-settle is queued: a failed 
   expect(result.failed[0]?.data).toMatchObject({ held: result.item });
   expect(result.queuedBefore).toBe(0);
   expect(result.queued).toEqual([AutomationId.make("review-settle")]);
+});
+
+const settlePlacement = (choice: string, more: Partial<ReviewDetail>) =>
+  run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const fixture = yield* Fixture;
+      const repo = RepoSlug.make("timmo001/upkeep");
+
+      yield* TestClock.adjust(minutes(1));
+
+      yield* fixture.put(
+        definitionOf({
+          id: "review-settle",
+          triggers: [{ _tag: "Upkeep", event: "review.answered" }],
+          steps: [{ _tag: "review-settle" }],
+        }),
+      );
+
+      const item = yield* held.hold({
+        kind: "review",
+        coordinator: CoordinatorId.make("upkeep"),
+        title: "A change",
+        summary: "A change to land.",
+        choices: [{ id: choice, label: choice }],
+        about: { repo },
+        detail: {
+          repo,
+          branch: "main",
+          base: "a".repeat(40),
+          commits: [],
+          patch: "",
+          ...more,
+        },
+      });
+
+      yield* held.answer({ held: item.id, choice, from: "cli" });
+      yield* TestClock.adjust(minutes(1));
+
+      return (yield* runs.list({})).map((each) => each.machine);
+    }),
+  );
+
+test("Approve of a change with a kept worktree, or one made as a rebase, is placed on its builder's machine, and a plain one anywhere", async () => {
+  const kept = { worktree: "/work/builder", machine: alpha };
+
+  expect(await settlePlacement("approve", kept)).toEqual([alpha]);
+  expect(await settlePlacement("approve", { ...kept, partial: true })).toEqual([
+    alpha,
+  ]);
+  expect(
+    await settlePlacement("approve", { rebased: true, machine: alpha }),
+  ).toEqual([alpha]);
+  expect(await settlePlacement("approve", {})).toEqual([undefined]);
+  expect(await settlePlacement("revise-fresh", kept)).toEqual([undefined]);
 });
 
 test("cancelling a deferred first-party update withdraws its held failure", async () => {

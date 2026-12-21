@@ -728,13 +728,17 @@ const approve = Effect.fnUntraced(function* (
 
   const rewritten = yield* rewrites(detail).pipe(Effect.result);
 
-  const rebase = Result.isSuccess(rewritten) && rewritten.success;
+  // A change made as a rebase is pushed from its worktree or not landed: a
+  // machine without the worktree can't tell one apart, so the change says
+  const rebase =
+    detail.rebased === true ||
+    (Result.isSuccess(rewritten) && rewritten.success);
 
   const landed = yield* (
-    Result.isFailure(rewritten)
-      ? Effect.fail(rewritten.failure)
-      : rebase
-        ? forcePush(detail, context)
+    rebase
+      ? forcePush(detail, context)
+      : Result.isFailure(rewritten)
+        ? Effect.fail(rewritten.failure)
         : byPatch(detail, context)
   ).pipe(Effect.result);
 

@@ -173,6 +173,12 @@ export const ReviewDetail = Schema.Struct({
   /** The kept worktree, on `machine`. */
   worktree: Schema.optionalKey(Schema.NonEmptyString),
   machine: Schema.optionalKey(MachineId),
+  /**
+   * The change rewrites the branch (a rebase), so only the kept worktree's
+   * push can land it: Approve is placed on `machine` and never applies the
+   * patch.
+   */
+  rebased: Schema.optionalKey(Schema.Boolean),
   /** The builder's session, which Request changes may resume. */
   session: Schema.optionalKey(SessionId),
   /** What to run before landing; the repository's `mise run check` when absent. */

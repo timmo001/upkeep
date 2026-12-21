@@ -1404,10 +1404,15 @@ export const layerSql = Layer.effect(
 
       if (detail === null || detail.handler !== undefined) return;
 
+      // Approve lands on the builder's machine whenever it kept a worktree: a
+      // rebase can only be pushed from there, and nothing else can tell one
       const here =
         choice === "drop" ||
         choice === "revise-resume" ||
-        (choice === "approve" && detail.partial === true);
+        (choice === "approve" &&
+          (detail.partial === true ||
+            detail.rebased === true ||
+            detail.worktree !== undefined));
 
       const queued = yield* Effect.exit(
         queue({

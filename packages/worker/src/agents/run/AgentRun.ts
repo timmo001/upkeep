@@ -875,6 +875,7 @@ export const make = Effect.gen(function* () {
         worktree: worktree.path,
         machine: current.machine,
         session: conversation.session,
+        ...(request.force === true && { rebased: true }),
       } satisfies ReviewDetail;
     });
 
