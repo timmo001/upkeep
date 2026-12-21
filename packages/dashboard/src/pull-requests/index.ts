@@ -97,6 +97,7 @@ import {
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { storedToken, tokenKey } from "../shell/remote.ts";
+import { Refused, type Server } from "../shell/plain-http.ts";
 import "../diff/index.ts";
 import { startAgent } from "./agent.ts";
 import { briefOf, defaultAsk } from "./brief.ts";
@@ -108,10 +109,8 @@ import {
   hideItem,
   markRead,
   mergeItem,
-  Refused,
   refreshList,
   reviewItem,
-  type Server,
 } from "./client.ts";
 import {
   aside,

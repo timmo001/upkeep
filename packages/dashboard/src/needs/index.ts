@@ -1,141 +1,289 @@
 /**
- * The right column, `<upkeep-needs>`: everything waiting on him and nothing
- * else. Every open permission prompt sits at the very top with its answers on
- * the row (`<upkeep-permissions>`); under them the other held items in groups,
- * Now, Reviews and decisions, GitHub asks you and Handovers. Each is the same
- * collapsed card the Decisions sheet draws (`<upkeep-held-card>`): what it is,
- * a title, a line of summary and its recommendation with Do it. Pressing one
- * opens it in place, one at a time, to its question and its Answer button.
- * Answering fades the row and the rest close the gap; the answer is told in a
- * toast. The keys are the sheet's (`Cards`): arrows or j and k move between
- * rows, Enter opens one, Esc closes it. The
- * heading's All button opens the full Decisions sheet, and the count is every
- * row listed, handovers included. An Activity card opens the Activity sheet.
+ * The right column, `<upkeep-needs>`: the context of the coordinator whose
+ * chat is open (`selectedContext`), in as little room as it can. Top to
+ * bottom: every open permission prompt, whoever it's for, with its answers on
+ * the row (`<upkeep-permissions>`); the coordinator's name with a Here / All
+ * switch; what needs the user on one line, with the first of it and how many
+ * are elsewhere, opening Decisions; since the user last pressed Caught up, what
+ * landed, in one line; the status tiles the coordinator sets itself; the
+ * commits, folded, with how many aren't live yet; and the work, folded.
  *
- * The held items come from the page's one feed (`heldContext`); the handovers
- * and the names are followed by `Roster`, and the counts on the Activity card
- * here, one row at a time.
+ * The held items come from the page's one feed (`heldContext`); the
+ * handovers, the names and the coordinator's work and workers are followed one
+ * row at a time on the page's runtime, and the commits and the catch-up are
+ * plain HTTP (`client.ts`), read again every minute (the server keeps the
+ * commits until a push webhook lands, so a read costs GitHub nothing).
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
-import type { InboxPayload } from "@upkeep/api/held/Schema";
-import type { HeldId } from "@upkeep/api/ids";
-import type { LiveItem } from "@upkeep/api/live/Schema";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-dot.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import type { Tile } from "@upkeep/api/coordinators/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { isStale } from "@upkeep/api/coordinators/tiles";
+import { CoordinatorId, type WorkId } from "@upkeep/api/ids";
+import { LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
-import { Effect, Fiber, Predicate, Stream } from "effect";
+import type { CatchUp, CommitList } from "@upkeep/api/sidebar";
+import { isQuiet } from "@upkeep/api/sidebar";
+import type { Work as WorkItem } from "@upkeep/api/work/Schema";
+import * as WorkService from "@upkeep/api/work/Service";
+import { DateTime, Effect, Fiber, Schedule, Stream } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { type AnswerHost, HeldAnswers } from "../decisions/answers.ts";
-import { type CardAnswer } from "../decisions/card.ts";
-import "../decisions/card.ts";
-import { Cards, type CardsHost, itemStyles } from "../decisions/cards.ts";
-import { leave } from "../decisions/leave.ts";
-import { followLink } from "../decisions/links.ts";
 import { Roster } from "../decisions/roster.ts";
-import {
-  ageText,
-  coordinatorOf,
-  createdOf,
-  type Entry,
-  entriesOf,
-  heldOf,
-  type Link,
-} from "../decisions/view.ts";
 import { applyChange } from "../live/apply.ts";
-import { Clock, follow, type Following, stop } from "../live/support.ts";
+import { Clock, follow, type Following, since, stop } from "../live/support.ts";
 import "../permission/list.ts";
-import { type Services, Sheet } from "../search/sheet.ts";
-import { type OpenHeld, heldContext, needCount } from "../shell/held.ts";
-import type { Remote } from "../shell/remote.ts";
+import { Sheet } from "../search/sheet.ts";
+import { type OpenHeld, heldContext } from "../shell/held.ts";
+import { Refused, type Server } from "../shell/plain-http.ts";
+import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { serverContext } from "../shell/contexts.ts";
+import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
+import {
+  catchUpText,
+  commitsShown,
+  type Need,
+  lineOf,
+  type Scope,
+  scopes,
+  shortSha,
+  tileTone,
+} from "./view.ts";
 
-const notSession = Predicate.not(Predicate.isTagged("Session"));
+/** The coordinator a column with no selection reads as. */
+const generalId = CoordinatorId.make("general");
 
-/** Rows are in groups: the held ones as `needsOf` groups them, then the handovers. */
-interface Section {
-  readonly id: string;
-  readonly label: string;
-  readonly entries: ReadonlyArray<Entry>;
-}
+/** Work in these states is open, as the coordinator's brief counts it. */
+const openStates = ["backlog", "todo", "in-progress", "review"] as const;
 
-export class Needs extends Sheet implements AnswerHost, CardsHost {
+/** How many open pieces of work the Work fold lists before it points to the sheet. */
+const workListed = 8;
+
+/** How often the commits, the catch-up and the tiles are read again. */
+const refreshMs = 60_000;
+
+/** Where the page keeps which of Here and All the user last chose. */
+const scopeKey = "upkeep.needs-scope";
+
+const storedScope = (): Scope =>
+  localStorage.getItem(scopeKey) === "all" ? "all" : "here";
+
+export class Needs extends Sheet {
   static override readonly properties = {
-    activity: { state: true },
     needing: { state: true },
+    scope: { state: true },
+    commits: { state: true },
+    commitsError: { state: true },
+    catchUp: { state: true },
+    tiles: { state: true },
+    work: { state: true },
+    sessions: { state: true },
   };
 
-  static override readonly styles = [
-    itemStyles,
-    css`
-      :host {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-3, 0.75rem);
-        box-sizing: border-box;
-        min-height: 100%;
-        padding: var(--gw-space-3, 0.75rem);
-        color: var(--gw-color-text-primary);
-        font-size: var(--gw-font-size-s, 0.875rem);
-      }
+  static override readonly styles = css`
+    :host {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-3, 0.75rem);
+      box-sizing: border-box;
+      min-height: 100%;
+      padding: var(--gw-space-3, 0.75rem);
+      color: var(--gw-color-text-primary);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
 
-      header {
-        display: flex;
-        align-items: center;
-        gap: var(--gw-space-2, 0.5rem);
-      }
+    header {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+    }
 
-      h2 {
-        margin: 0;
-        color: var(--gw-color-text-strong);
-        font-size: var(--gw-font-size-l, 1.125rem);
-      }
+    h2 {
+      flex: 1;
+      min-width: 0;
+      margin: 0;
+      overflow: hidden;
+      color: var(--gw-color-text-strong);
+      font-size: var(--gw-font-size-l, 1.125rem);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
-      header gw-button {
-        margin-inline-start: auto;
-      }
+    /* The one-line cards: little padding, the heading at the size of text */
+    .line {
+      --gw-card-padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      --gw-card-gap: var(--gw-space-1, 0.25rem);
+      --gw-card-shadow: none;
+    }
 
-      .quiet {
-        margin: 0;
-        color: var(--gw-color-text-secondary);
-      }
+    .line::part(heading) {
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
 
-      ul {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-2, 0.5rem);
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
+    .needs[data-some] {
+      --gw-card-border-color: var(--gw-color-border-warning);
+    }
 
-      .heading {
-        margin-block: var(--gw-space-2, 0.5rem) 0;
-        color: var(--gw-color-text-secondary);
-        font-size: var(--gw-font-size-xs, 0.75rem);
-        font-weight: var(--gw-font-weight-strong, 600);
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-      }
+    .heading {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+    }
 
-      .heading:first-child {
-        margin-block-start: 0;
-      }
+    .sub {
+      display: flex;
+      gap: var(--gw-space-1, 0.25rem);
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
 
-      gw-card {
-        margin-block-start: auto;
-      }
-    `,
-  ];
+    .first {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
 
-  declare private activity: ReadonlyArray<LiveItem>;
+    .elsewhere {
+      flex: none;
+      font-weight: normal;
+    }
+
+    .caption {
+      margin: 0 0 var(--gw-space-1, 0.25rem);
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--gw-space-2, 0.5rem);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .tile {
+      --gw-card-padding: var(--gw-space-1-5, 0.375rem) var(--gw-space-2, 0.5rem);
+      --gw-card-gap: 0;
+      --gw-card-shadow: none;
+      --gw-card-radius: var(--gw-radius-control, 0.5rem);
+    }
+
+    .tile::part(heading) {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      font-weight: normal;
+    }
+
+    .tile[data-stale] {
+      opacity: 0.55;
+    }
+
+    .value {
+      display: flex;
+      align-items: baseline;
+      gap: var(--gw-space-1-5, 0.375rem);
+      min-width: 0;
+      overflow-wrap: anywhere;
+      color: var(--gw-color-text-strong);
+    }
+
+    .value gw-dot {
+      align-self: center;
+    }
+
+    .age {
+      flex: none;
+      margin-inline-start: auto;
+      white-space: nowrap;
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    ul.rows {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-1, 0.25rem);
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .commit {
+      display: flex;
+      gap: var(--gw-space-2, 0.5rem);
+      align-items: baseline;
+      min-width: 0;
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .commit:hover .subject {
+      text-decoration: underline;
+    }
+
+    .commit code {
+      flex: none;
+      color: var(--gw-color-accent);
+      font-family: var(--gw-font-mono);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    .commit[data-standing="not-live"] .subject {
+      color: var(--gw-color-warning);
+    }
+
+    .subject {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .quiet {
+      margin: 0;
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    .behind {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+  `;
+
   declare private needing: OpenHeld;
+  declare private scope: Scope;
+  declare private commits: CommitList | undefined;
+  declare private commitsError: string | undefined;
+  declare private catchUp: CatchUp | undefined;
+  declare private tiles: ReadonlyArray<Tile>;
+  declare private work: ReadonlyMap<WorkId, WorkItem>;
+  declare private sessions: ReadonlyArray<LiveItem>;
 
   private readonly roster = new Roster(this);
-  private readonly answers = new HeldAnswers(this);
-  private readonly cards = new Cards(this);
+
+  private readonly server = new ContextConsumer(this, {
+    context: serverContext,
+    subscribe: true,
+  });
+
+  /** The coordinator the column is following, and what follows it. */
+  private followed: CoordinatorId | undefined;
   private following: Following | undefined;
+  private reading: AbortController | undefined;
+  private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor() {
     super();
@@ -147,52 +295,163 @@ export class Needs extends Sheet implements AnswerHost, CardsHost {
       },
     });
     new Clock(this);
-    this.activity = [];
     this.needing = { items: [], connection: "unpaired" };
+    this.scope = storedScope();
+    this.commits = undefined;
+    this.commitsError = undefined;
+    this.catchUp = undefined;
+    this.tiles = [];
+    this.work = new Map();
+    this.sessions = [];
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.timer = setInterval(() => this.read(), refreshMs);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    clearInterval(this.timer);
+    this.timer = undefined;
+    this.reading?.abort();
+    this.reading = undefined;
     stop(this.following);
     this.following = undefined;
+    this.followed = undefined;
   }
 
   protected override opened(remote: Remote) {
     stop(this.following);
+    this.following = undefined;
+    this.followed = undefined;
 
     this.roster.start(remote);
-    this.following = follow(remote, this.watch(), () => undefined);
+    this.follow(remote);
   }
 
-  run(effect: Effect.Effect<unknown, unknown, Services>) {
+  override updated() {
     const remote = this.remote.value;
 
-    if (remote !== undefined) this.calls.run(remote, effect);
+    if (
+      remote !== undefined &&
+      this.selected.value?.coordinator !== this.followed
+    )
+      this.follow(remote);
+
+    const line = this.line();
+
+    this.dataset["count"] = String(line.count);
+    this.dataset["elsewhere"] = String(line.elsewhere);
+    this.dataset["permissions"] = String(this.permissions().length);
   }
 
-  async depart(id: HeldId, remove: () => void | Promise<void>) {
-    await leave(
-      this.cards.row(id),
-      this.renderRoot.querySelector("[data-rows]"),
-      async () => {
-        await remove();
-        await this.updateComplete;
-      },
-      this.renderRoot,
-    );
+  /** Follows the selected coordinator's work, workers and tiles, and reads its commits and catch-up. */
+  private follow(remote: Remote) {
+    const coordinator = this.selected.value?.coordinator;
+
+    if (coordinator === undefined) return;
+
+    stop(this.following);
+
+    this.followed = coordinator;
+    this.commits = undefined;
+    this.commitsError = undefined;
+    this.catchUp = undefined;
+    this.tiles = [];
+    this.work = new Map();
+    this.sessions = [];
+
+    this.following = follow(remote, this.watch(coordinator), () => undefined);
+    this.read();
   }
 
-  /** The live runs and checks the Activity card counts, then each change to them. */
-  private watch() {
+  private serverOf(): Server | undefined {
+    const base = this.server.value;
+    const token = storedToken(localStorage.getItem(tokenKey));
+
+    return base === undefined || token === undefined
+      ? undefined
+      : { base, token };
+  }
+
+  /** Reads the commits and the catch-up of the followed coordinator, the last reading giving way to this one. */
+  private read() {
+    const coordinator = this.followed;
+    const server = this.serverOf();
+
+    if (coordinator === undefined || server === undefined) return;
+
+    this.reading?.abort();
+
+    const controller = new AbortController();
+
+    this.reading = controller;
+
+    void this.readCommits(server, coordinator, controller.signal);
+    void this.readCatchUp(server, coordinator, controller.signal);
+  }
+
+  private async readCommits(
+    server: Server,
+    coordinator: CoordinatorId,
+    signal: AbortSignal,
+  ) {
+    try {
+      const commits = await fetchCommits(server, coordinator, signal);
+
+      if (signal.aborted) return;
+
+      this.commits = commits;
+      this.commitsError = undefined;
+    } catch (error) {
+      if (!signal.aborted && error instanceof Refused)
+        this.commitsError = error.message;
+    }
+  }
+
+  private async readCatchUp(
+    server: Server,
+    coordinator: CoordinatorId,
+    signal: AbortSignal,
+  ) {
+    try {
+      const catchUp = await fetchCatchUp(server, coordinator, signal);
+
+      if (!signal.aborted) this.catchUp = catchUp;
+    } catch {
+      // The line stays as it was; the next reading tries again
+    }
+  }
+
+  private async pressCaughtUp() {
+    const coordinator = this.followed;
+    const server = this.serverOf();
+
+    if (coordinator === undefined || server === undefined) return;
+
+    try {
+      const catchUp = await caughtUp(server, coordinator);
+
+      if (this.followed === coordinator) this.catchUp = catchUp;
+    } catch {
+      // The button stays, so it can be pressed again
+    }
+  }
+
+  /** The coordinator's open work, its workers and its tiles, then each change to them. */
+  private watch(coordinator: CoordinatorId) {
     return Effect.gen({ self: this }, function* () {
       const live = yield* Live.Service;
+      const work = yield* WorkService.Service;
+      const coordinators = yield* Coordinators.Service;
 
-      const following = yield* Effect.forkScoped(
-        live.changes({}).pipe(
+      const liveFollow = yield* Effect.forkScoped(
+        live.changes({ coordinator }).pipe(
           Stream.runForEach((change) =>
             Effect.sync(() => {
-              this.activity = applyChange(this.activity, change).filter(
-                notSession,
+              this.sessions = applyChange(this.sessions, change).filter(
+                isWorker,
               );
             }),
           ),
@@ -200,200 +459,372 @@ export class Needs extends Sheet implements AnswerHost, CardsHost {
         { startImmediately: true },
       );
 
-      this.activity = (yield* live.snapshot({})).filter(notSession);
+      const workFollow = yield* Effect.forkScoped(
+        work.changes().pipe(
+          Stream.runForEach((item) =>
+            Effect.sync(() => {
+              this.work = withWork(this.work, item, coordinator);
+            }),
+          ),
+        ),
+        { startImmediately: true },
+      );
 
-      yield* Fiber.join(following);
+      this.sessions = (yield* live.snapshot({ coordinator })).filter(isWorker);
+
+      this.work = new Map(
+        (yield* work.list({ coordinator, states: openStates })).map((item) => [
+          item.id,
+          item,
+        ]),
+      );
+
+      const tiles = coordinators.status({ coordinator }).pipe(
+        Effect.tap((found) =>
+          Effect.sync(() => {
+            this.tiles = found;
+          }),
+        ),
+        Effect.repeat(Schedule.spaced("1 minute")),
+        Effect.asVoid,
+      );
+
+      yield* Effect.all(
+        [Fiber.join(liveFollow), Fiber.join(workFollow), tiles],
+        { concurrency: "unbounded", discard: true },
+      );
     });
   }
 
-  private sections(): ReadonlyArray<Section> {
-    const needs = needsOf(this.answers.shown(this.needing.items));
-
-    const held = needs.groups.map((group): Section => ({
-      id: group.id,
-      label: group.label,
-      entries: entriesOf(group.items, []),
-    }));
-
-    return this.roster.handovers.length === 0
-      ? held
-      : [
-          ...held,
-          {
-            id: "handovers",
-            label: "Handovers",
-            entries: entriesOf([], this.roster.handovers),
-          },
-        ];
-  }
-
   private permissions() {
-    return needsOf(this.answers.shown(this.needing.items)).permissions;
+    return needsOf(this.needing.items).permissions;
   }
 
-  order() {
-    return this.sections().flatMap((section) =>
-      section.entries.map((entry) => entry.id),
+  /** What waits on the user besides permissions: the open held items in the server's order, then the handovers. */
+  private needs(): ReadonlyArray<Need> {
+    return [
+      ...needsOf(this.needing.items).groups.flatMap((group) =>
+        group.items.map((item) => ({
+          coordinator: item.coordinator,
+          title: item.title,
+        })),
+      ),
+      ...this.roster.handovers.map((message) => ({
+        coordinator: message.to,
+        title: `Handover from ${this.roster.nameOf(message.from)}`,
+      })),
+    ];
+  }
+
+  private line() {
+    return lineOf(
+      this.needs(),
+      this.scope,
+      this.selected.value?.coordinator ?? generalId,
     );
   }
 
-  /** Permission prompts are drawn apart, above the rows, so every row opens. */
-  openable() {
-    return true;
+  private chooseScope(event: Event) {
+    const value = event.currentTarget;
+
+    if (!(value instanceof HTMLElement) || !("value" in value)) return;
+
+    this.scope = value.value === "all" ? "all" : "here";
+    localStorage.setItem(scopeKey, this.scope);
   }
 
-  private summary() {
-    const runs = this.activity.filter(Predicate.isTagged("Run")).length;
-    const checks = this.activity.filter(Predicate.isTagged("Check")).length;
+  private needsCard() {
+    const line = this.line();
 
-    const parts = [
-      runs === 0 ? undefined : `${runs} ${runs === 1 ? "run" : "runs"}`,
-      checks === 0
-        ? undefined
-        : `${checks} ${checks === 1 ? "check" : "checks"} running`,
-    ].filter((part) => part !== undefined);
-
-    return parts.length === 0 ? "Nothing running." : parts.join(" · ");
+    return html`<gw-card
+      class="line needs"
+      data-needs
+      ?data-some=${line.count > 0}
+    >
+      <span slot="heading" class="heading">
+        <gw-badge
+          data-count=${line.count}
+          size="xs"
+          tone=${line.count === 0 ? "neutral" : "warning"}
+          >${line.count}</gw-badge
+        >
+        <span>needs you</span>
+      </span>
+      <gw-button
+        slot="actions"
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-open-decisions
+        @click=${() => this.open.value?.open("decisions")}
+        >Decisions</gw-button
+      >
+      <span class="sub">
+        <span class="first">
+          ${line.count === 0 ? "Nothing here." : (line.first ?? "")}
+        </span>
+        ${
+          line.elsewhere === 0
+            ? nothing
+            : html`<span class="elsewhere" data-elsewhere>
+                +${line.elsewhere} elsewhere
+              </span>`
+        }
+      </span>
+    </gw-card>`;
   }
 
-  private row(entry: Entry) {
-    const age = ageText(Date.now(), createdOf(entry));
-    const name = this.roster.nameOf(coordinatorOf(entry));
-    const item = heldOf(entry);
-    const open = this.cards.open === entry.id;
+  private catchUpCard() {
+    const catchUp = this.catchUp;
 
-    return html`<li
-      class="item"
-      data-key=${entry.id}
-      data-held=${entry.id}
-      ?data-urgent=${item?.urgent === true}
-      ?data-open=${open}
-      tabindex=${this.cards.tabbable() === entry.id ? 0 : -1}
-      @focus=${() => {
-        this.cards.focused = entry.id;
+    if (catchUp === undefined) return nothing;
+
+    return html`<gw-card
+      class="line"
+      data-catch-up
+      description=${catchUpText(catchUp, Date.now())}
+    >
+      ${
+        isQuiet(catchUp)
+          ? nothing
+          : html`<gw-button
+              slot="actions"
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              data-caught-up
+              @click=${() => this.pressCaughtUp()}
+              >Caught up</gw-button
+            >`
+      }
+    </gw-card>`;
+  }
+
+  private tile(tile: Tile, now: DateTime.Utc) {
+    const stale = isStale(tile, now);
+    const age = since(DateTime.toEpochMillis(tile.setAt), Date.now());
+
+    const body = html`<span class="value">
+      <gw-dot
+        tone=${tileTone(tile, now)}
+        label=${stale ? "Stale" : tile.state}
+      ></gw-dot>
+      <span>${tile.value}</span>
+      ${stale ? html`<span class="age">${age}</span>` : nothing}
+    </span>`;
+
+    return html`<gw-card
+      class="tile"
+      level="3"
+      heading=${tile.link === undefined ? tile.label : ""}
+      title=${stale ? `Stale: set ${age} ago` : ""}
+      data-tile=${tile.label}
+      data-state=${tile.state}
+      ?data-stale=${stale}
+    >
+      ${
+        tile.link === undefined
+          ? nothing
+          : html`<a
+              slot="heading"
+              href=${tile.link}
+              target="_blank"
+              rel="noopener"
+              >${tile.label}</a
+            >`
+      }
+      ${body}
+    </gw-card>`;
+  }
+
+  private tilesSection() {
+    if (this.tiles.length === 0) return nothing;
+
+    const now = DateTime.makeUnsafe(Date.now());
+
+    return html`<section data-status>
+      <p class="caption">Status</p>
+      <ul class="tiles">
+        ${repeat(
+          this.tiles,
+          (tile) => tile.label,
+          (tile) => html`<li>${this.tile(tile, now)}</li>`,
+        )}
+      </ul>
+    </section>`;
+  }
+
+  private commitsSection() {
+    const list = this.commits;
+
+    if (list === undefined && this.commitsError === undefined) return nothing;
+
+    if (
+      list !== undefined &&
+      list.commits.length === 0 &&
+      list.failed.length === 0
+    )
+      return nothing;
+
+    const shown = list === undefined ? [] : commitsShown(list.commits);
+
+    return html`<gw-expansion
+      data-commits
+      heading="Commits"
+      description=${
+        list === undefined
+          ? (this.commitsError ?? "")
+          : `Latest ${list.commits.length} on the default branch`
+      }
+      storage-key="upkeep.needs-commits"
+      @toggle=${(event: Event) => {
+        // A drawer's gw-sheet takes any toggle that reaches it for its own closing
+        event.stopPropagation();
       }}
     >
-      <upkeep-held-card
-        .entry=${entry}
-        .name=${name}
-        .age=${age}
-        .expanded=${open}
-        .busy=${item !== undefined && this.answers.busy.has(item.id)}
-        .draft=${(item && this.answers.drafts.get(item.id)) ?? ""}
-        .sending=${item && this.answers.sending.get(item.id)}
-        .sent=${item && this.answers.sent.get(item.id)}
-        @toggle=${(event: Event) => {
-          // A drawer's gw-sheet takes any toggle that reaches it for its own closing
-          event.stopPropagation();
-          this.cards.toggle(entry.id);
-        }}
-        @answer=${(event: CustomEvent<CardAnswer>) => {
-          if (item !== undefined) this.answers.answer(item, event.detail);
-        }}
-        @draft=${(event: CustomEvent<string>) => {
-          if (item !== undefined) this.answers.draft(item.id, event.detail);
-        }}
-        @preview=${() => {
-          if (item !== undefined) this.answers.preview(item);
-        }}
-        @send=${(event: CustomEvent<InboxPayload>) => {
-          if (item !== undefined) this.answers.send(item, event.detail);
-        }}
-        @cancel-send=${() => {
-          if (item !== undefined) this.answers.cancelSending(item.id);
-        }}
-        @open-link=${(event: CustomEvent<Link>) =>
-          followLink(
-            event.detail,
-            item?.coordinator,
-            this.open.value,
-            this.selected.value,
-          )}
-        @open-chat=${() => this.selected.value?.select(coordinatorOf(entry))}
-      ></upkeep-held-card>
-    </li>`;
+      ${
+        list === undefined || list.notLive === 0
+          ? nothing
+          : html`<gw-chip slot="actions" size="xs" tone="warning" data-not-live
+              >${list.notLive} not live</gw-chip
+            >`
+      }
+      ${
+        shown.length === 0
+          ? html`<p class="quiet">No commits read.</p>`
+          : html`<ul class="rows">
+              ${repeat(
+                shown,
+                (commit) => `${commit.repo}@${commit.sha}`,
+                (commit) =>
+                  html`<li>
+                    <a
+                      class="commit"
+                      href=${commit.url}
+                      target="_blank"
+                      rel="noopener"
+                      data-commit=${commit.sha}
+                      data-standing=${commit.standing}
+                      title=${commit.subject}
+                    >
+                      <code>${shortSha(commit)}</code>
+                      <span class="subject">${commit.subject}</span>
+                    </a>
+                    ${
+                      commit.behind === undefined
+                        ? nothing
+                        : html`<span class="behind"
+                            >${commit.behind.join(", ")} behind</span
+                          >`
+                    }
+                  </li>`,
+              )}
+            </ul>`
+      }
+      ${
+        list === undefined || list.failed.length === 0
+          ? nothing
+          : html`<p class="quiet">
+              Couldn't read ${list.failed.map((each) => each.repo).join(", ")}.
+            </p>`
+      }
+    </gw-expansion>`;
+  }
+
+  private workSection() {
+    const open = [...this.work.values()];
+    const workers = this.sessions.length;
+
+    return html`<gw-expansion
+      data-work
+      heading="Work"
+      description=${`${open.length} open · ${workers} ${workers === 1 ? "worker" : "workers"}`}
+      storage-key="upkeep.needs-work"
+      @toggle=${(event: Event) => {
+        event.stopPropagation();
+      }}
+    >
+      ${
+        open.length === 0
+          ? html`<p class="quiet">Nothing open.</p>`
+          : html`<ul class="rows">
+                ${repeat(
+                  open.slice(0, workListed),
+                  (item) => item.id,
+                  (item) =>
+                    html`<li>
+                      ${item.title} <span class="behind">${item.state}</span>
+                    </li>`,
+                )}
+              </ul>
+              ${
+                open.length > workListed
+                  ? html`<p class="quiet">+${open.length - workListed} more</p>`
+                  : nothing
+              }`
+      }
+      <gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        @click=${() => this.open.value?.open("work")}
+        >Open work</gw-button
+      >
+    </gw-expansion>`;
   }
 
   override render() {
-    const sections = this.sections();
+    const coordinator = this.selected.value?.coordinator;
     const permissions = this.permissions();
-    const all = sections.flatMap((section) => section.entries);
-    const count = permissions.length + all.length;
-    const total = needCount(this.needing.items, this.roster.handovers.length);
-    const inDrawer = this.open.value?.drawers.includes("right") === true;
 
-    return html`<header>
-        ${inDrawer ? nothing : html`<h2>Needs you</h2>`}
-        <gw-badge
-          data-count=${total}
-          size="xs"
-          tone=${total === 0 ? "neutral" : "warning"}
-          >${total}</gw-badge
-        >
-        <gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          data-open-decisions
-          @click=${() => this.open.value?.open("decisions")}
-          >All</gw-button
-        >
-      </header>
-      ${
+    return html`${
         permissions.length === 0
           ? nothing
           : html`<upkeep-permissions
               .names=${this.roster.names}
             ></upkeep-permissions>`
       }
-      ${
-        count === 0
-          ? html`<p class="quiet" data-empty>Nothing needs you.</p>`
-          : html`<ul
-              data-rows
-              aria-label="Needs you"
-              @keydown=${(event: KeyboardEvent) => this.cards.key(event)}
-            >
-              ${repeat(
-                sections,
-                (section) => section.id,
-                (section) =>
-                  html`<li
-                      class="heading"
-                      data-key=${`heading:${section.id}`}
-                      role="presentation"
-                    >
-                      ${section.label} · ${section.entries.length}
-                    </li>
-                    ${repeat(
-                      section.entries,
-                      (entry) => entry.id,
-                      (entry) => this.row(entry),
-                    )}`,
-              )}
-            </ul>`
-      }
-      <gw-card heading="Activity" description=${this.summary()} data-activity>
-        <gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          data-open-activity
-          @click=${() => this.open.value?.open("activity")}
-          >Open activity</gw-button
-        >
-      </gw-card>`;
-  }
-
-  override updated() {
-    this.dataset["count"] = String(
-      this.permissions().length +
-        this.sections().reduce(
-          (sum, section) => sum + section.entries.length,
-          0,
-        ),
-    );
+      <header>
+        <h2 data-coordinator>
+          ${coordinator === undefined ? "" : this.roster.nameOf(coordinator)}
+        </h2>
+        <gw-segmented
+          size="xs"
+          label="Needs you for"
+          value=${this.scope}
+          .options=${scopes.map((value) => ({
+            value,
+            label: value === "here" ? "Here" : "All",
+          }))}
+          @change=${(event: Event) => this.chooseScope(event)}
+        ></gw-segmented>
+      </header>
+      ${this.needsCard()} ${this.catchUpCard()} ${this.tilesSection()}
+      ${this.commitsSection()} ${this.workSection()}`;
   }
 }
+
+/** A session that works for the coordinator, not the coordinator's own. */
+const isWorker = (item: LiveItem) =>
+  LiveItem.guards.Session(item) && item.role !== "coordinator";
+
+/** Whether work in this state is open. */
+const isOpen = (state: WorkItem["state"]) =>
+  openStates.some((open) => open === state);
+
+/** `work` with `item` in it while it's the coordinator's and open, and without it otherwise. */
+const withWork = (
+  work: ReadonlyMap<WorkId, WorkItem>,
+  item: WorkItem,
+  coordinator: CoordinatorId,
+): ReadonlyMap<WorkId, WorkItem> => {
+  const next = new Map(work);
+
+  if (item.coordinator === coordinator && isOpen(item.state))
+    next.set(item.id, item);
+  else next.delete(item.id);
+
+  return next;
+};
 
 customElements.define("upkeep-needs", Needs);

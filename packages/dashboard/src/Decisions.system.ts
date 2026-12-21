@@ -403,10 +403,12 @@ const ViewSchema = Schema.Struct({
       escape: Schema.NullOr(Schema.String),
     }),
   ),
-  /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
+  /** The Needs-you column: what waits on the user for the coordinator shown and elsewhere, and the permission prompts it holds at the top, each with its answers on it. */
   needs: Schema.Struct({
     present: Schema.Boolean,
     count: Schema.NullOr(Schema.Number),
+    /** The "+N elsewhere" beside the count; 0 where there is none. */
+    elsewhere: Schema.Number,
     countIsBadge: Schema.Boolean,
     all: Schema.Boolean,
     permissions: Schema.Array(
@@ -786,6 +788,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         needs: {
           present: needs != null,
           count: needsCount === null ? null : Number(needsCount),
+          elsewhere: Number(
+            /\d+/.exec(
+              text(needs?.querySelector("[data-elsewhere]")) ?? "",
+            )?.[0] ?? 0,
+          ),
           countIsBadge:
             needs?.querySelector("[data-count]")?.localName === "gw-badge",
           all: needs?.querySelector("[data-open-decisions]") != null,
@@ -1132,20 +1139,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const head = app.shadowRoot
             ?.querySelector("upkeep-needs")
-            ?.shadowRoot?.querySelector(
-              "li[data-held] upkeep-held-card:not([data-permission])",
-            )
-            ?.shadowRoot?.querySelector("[data-head]");
+            ?.shadowRoot?.querySelector("gw-expansion[data-work]")
+            ?.shadowRoot?.querySelector("summary");
 
           if (!(head instanceof HTMLElement)) return;
 
-          // A row's toggle that gets as far as the drawer's sheet closes it, as the sheet takes any toggle for its own
+          // A fold's toggle that gets as far as the drawer's sheet closes it, as the sheet takes any toggle for its own
           sheet.addEventListener("toggle", (event) => {
             const from = event.composedPath()[0];
 
             if (
               from instanceof HTMLElement &&
-              from.localName === "upkeep-held-card"
+              from.localName === "gw-expansion"
             )
               document.body.dataset["railKept"] = "no";
           });
@@ -1264,8 +1269,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   choices: (w, _snap, view) => {
     const server = serverView(w, ServerView);
 
-    // Once there's something in the rail, a run's next step presses a row in its drawer, which only a phone has
-    if (view.railPress === null && (view.needs.count ?? 0) > 0)
+    // Once the page can be a phone, a run's next step presses a fold in the Needs-you drawer, which only a phone has
+    if (view.railPress === null)
       return [
         view.rightDrawer
           ? step(drive<DriveAct, Act>({ kind: "rail-row" }))
@@ -1429,10 +1434,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       server.held.map((held) => [held.id, held]),
     );
 
-    // Pressing a row in the Needs-you drawer opens it, and never closes the drawer
+    // Pressing a fold in the Needs-you drawer opens it, and never closes the drawer
     expect(
       view.railPress !== "no",
-      "pressing-a-rail-row-keeps-the-drawer",
+      "pressing-a-rail-fold-keeps-the-drawer",
     ).toEqual(true);
 
     // Whatever was pressed on a card, the dashboard never approved a wiki change: its Approve is in the Review sheet
@@ -1786,9 +1791,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         .map((held) => held.id)
         .toSorted(),
     );
-    expect(view.needs.count, "needs-counts-every-open-item").toEqual(
-      open.length,
-    );
+    expect(
+      (view.needs.count ?? 0) +
+        view.needs.elsewhere +
+        view.needs.permissions.length,
+      "needs-counts-every-open-item",
+    ).toEqual(open.length);
     // Out of sight, the Needs-you column's permissions are pinned over the
     // chat, the same ones; in sight, nothing is repeated there
     expect(

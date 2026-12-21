@@ -28,73 +28,8 @@ import {
   type ReviewRequest,
   reviewPath,
 } from "@upkeep/api/pull-requests";
-import { Option, Schema } from "effect";
-
-export interface Server {
-  readonly base: string;
-  readonly token: string;
-}
-
-/** A call the server refused or couldn't answer. */
-export class Refused extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-const decodeRefusal = Schema.decodeUnknownOption(
-  Schema.Struct({ error: Schema.String }),
-);
-
-const reasonOf = async (reply: Response) => {
-  const refusal = await reply.json().then(
-    (body: Schema.Json) => decodeRefusal(body),
-    () => Option.none(),
-  );
-
-  return Option.isSome(refusal)
-    ? refusal.value.error
-    : `The server answered ${reply.status}`;
-};
-
-const send = async (
-  server: Server,
-  path: string,
-  init: RequestInit = {},
-  signal?: AbortSignal,
-) => {
-  let reply: Response;
-
-  const headers = new Headers(init.headers);
-
-  headers.set("authorization", bearer(server.token));
-
-  if (init.body !== undefined) headers.set("content-type", "application/json");
-
-  const request: RequestInit = {
-    ...init,
-    headers,
-    cache: "no-store",
-  };
-
-  if (signal !== undefined) request.signal = signal;
-
-  try {
-    reply = await fetch(new URL(path, server.base), request);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError")
-      throw error;
-
-    throw new Refused(0, "The server didn't answer.");
-  }
-
-  if (!reply.ok) throw new Refused(reply.status, await reasonOf(reply));
-
-  return reply.json();
-};
+import { Schema } from "effect";
+import { reasonOf, Refused, send, type Server } from "../shell/plain-http.ts";
 
 type Body =
   HideRequest | ReviewRequest | MergeRequest | CommentRequest | MarkReadRequest;

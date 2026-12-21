@@ -401,11 +401,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         counts: {
           needs: (() => {
-            const heading = app
-              ?.querySelector("upkeep-needs")
-              ?.shadowRoot?.querySelector("[data-count]")?.textContent;
+            const column = app?.querySelector("upkeep-needs");
+            const root = column?.shadowRoot;
+            const heading = root?.querySelector("[data-count]")?.textContent;
 
-            return heading == null ? null : Number(heading);
+            if (heading == null) return null;
+
+            // What waits here, what waits elsewhere and the permission prompts above them
+            const elsewhere = /\d+/.exec(
+              root?.querySelector("[data-elsewhere]")?.textContent ?? "",
+            )?.[0];
+
+            return (
+              Number(heading) +
+              Number(elsewhere ?? 0) +
+              (root
+                ?.querySelector("upkeep-permissions")
+                ?.shadowRoot?.querySelectorAll(
+                  "[data-permissions] > li[data-held]",
+                ).length ?? 0)
+            );
           })(),
         },
         count: (() => {
@@ -947,7 +962,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     if (view.counts.needs !== null && snap.heldCount !== null)
       expect(
         view.counts.needs,
-        "the-needs-heading-shows-the-same-count",
+        "the-needs-column-counts-the-same-items",
       ).toEqual(snap.heldCount);
 
     if (view.count !== null) {
