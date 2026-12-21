@@ -1,13 +1,14 @@
 /**
  * The Sessions tags' handlers on the server's one RPC group. Reads and the
  * streams are open to any authenticated caller; starting, linking,
- * compacting, interrupting and freshening are for the dashboard, CLI and plugin; starting
- * and ending are theirs too, and a worker's for an agent step (it starts a
+ * compacting, interrupting and freshening are for the dashboard, CLI, plugin
+ * and workers; a worker's start and end are held to an agent step (it starts a
  * session on its own machine for a run whose lease it holds, owned by that
  * run's coordinator, and ends only a session of a run it still holds the lease
- * on); waking is theirs and a worker's (it
- * wakes the coordinator of a session it saw cut off); `say` is his own
- * message, so the dashboard and CLI only, and so are listing a machine's models and switching a session's, which agents never do; and a worker reports only on its own
+ * on); waking is every one of theirs (a worker wakes the coordinator of a
+ * session it saw cut off); `say` is his own message, so the dashboard, CLI and
+ * workers only, and so are listing a machine's models and switching a
+ * session's, which agents never do; and a worker reports only on its own
  * machine's sessions.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
@@ -19,7 +20,7 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { DateTime, Effect, Layer } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
-const editors = ["dashboard", "cli", "plugin"] as const;
+const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -51,7 +52,7 @@ export const layer = Layer.unwrap(
 
     /** An agent step's start: its own machine, a run it holds, never a coordinator, and owned by the run's coordinator. */
     const requireStart = Effect.fnUntraced(function* (spec: StartSpec) {
-      const caller = yield* requireScope(...editors, "worker");
+      const caller = yield* requireScope(...editors);
 
       if (caller.scope !== "worker") return;
 
@@ -79,7 +80,7 @@ export const layer = Layer.unwrap(
 
     /** An agent step's end: a session on its own machine, of a run whose lease it still holds. */
     const requireEnd = Effect.fnUntraced(function* (input: SessionRef) {
-      const caller = yield* requireScope(...editors, "worker");
+      const caller = yield* requireScope(...editors);
 
       if (caller.scope !== "worker") return;
 
@@ -122,9 +123,7 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(sessions.link(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.wake", (input) =>
-        requireScope(...editors, "worker").pipe(
-          Effect.andThen(sessions.wake(input)),
-        ),
+        requireScope(...editors).pipe(Effect.andThen(sessions.wake(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.compact", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.compact(input))),
@@ -147,17 +146,17 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(sessions.focus(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.models", (input) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(sessions.models(input)),
         ),
       ),
       ServerRpcs.toLayerHandler("sessions.setModel", (input) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(sessions.setModel(input)),
         ),
       ),
       ServerRpcs.toLayerHandler("sessions.say", (input) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(sessions.say(input)),
         ),
       ),

@@ -1,9 +1,9 @@
 /**
  * The Automations tags' handlers on the server's one RPC group. Reading
  * (`list`, `get`, `validate`, the step state) is for every scope; reloading,
- * the switch and Try it for the dashboard, CLI and plugin; saving a
- * definition for the dashboard and CLI; and a step's state is written by
- * workers, and by the CLI for the import. The integrator merges this layer
+ * the switch and Try it for the dashboard, CLI, plugin and workers; saving a
+ * definition for the dashboard, CLI and workers; and a step's state is written
+ * by workers, and by the CLI for the import. The integrator merges this layer
  * into the RPC route.
  */
 import { Service } from "@upkeep/api/automations/Service";
@@ -11,8 +11,8 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
-const controllers = ["dashboard", "cli", "plugin"] as const;
-const editors = ["dashboard", "cli"] as const;
+const controllers = ["dashboard", "cli", "plugin", "worker"] as const;
+const editors = ["dashboard", "cli", "worker"] as const;
 const stateWriters = ["worker", "cli"] as const;
 
 export const layer = Layer.mergeAll(

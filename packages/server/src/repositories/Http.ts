@@ -1,5 +1,5 @@
 /**
- * `GET /api/repositories` for the dashboard and the CLI: the repositories
+ * `GET /api/repositories` for the dashboard, the CLI and workers: the repositories
  * `dot` lists, from `Repositories`. No token is a 401, another scope a 401.
  */
 import { repositoriesPath } from "@upkeep/api/repositories";
@@ -15,7 +15,7 @@ export const route = HttpRouter.add(
     const request = yield* HttpServerRequest.HttpServerRequest;
     const repositories = yield* Repositories;
 
-    yield* authorize(request.headers, "dashboard", "cli");
+    yield* authorize(request.headers, "dashboard", "cli", "worker");
 
     return yield* HttpServerResponse.json(yield* repositories.list);
   }).pipe(

@@ -8,7 +8,7 @@ import { Service } from "@upkeep/api/work/Service";
 import { Effect, Layer } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
-const editors = ["dashboard", "cli", "plugin"] as const;
+const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -53,9 +53,7 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(work.workOn(input))),
       ),
       ServerRpcs.toLayerHandler("work.release", (input) =>
-        requireScope("worker", ...editors).pipe(
-          Effect.andThen(work.release(input)),
-        ),
+        requireScope(...editors).pipe(Effect.andThen(work.release(input))),
       ),
       ServerRpcs.toLayerHandler("work.claimForRun", (input) =>
         requireMachine(input.machine).pipe(

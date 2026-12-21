@@ -1,7 +1,7 @@
 /**
  * The Pull requests sheet's routes (`@upkeep/api/pull-requests` has their
  * paths and shapes), plain HTTP beside the RPC group, so nothing here is in
- * the protocol. A dashboard or CLI token is needed for each: none is a 401,
+ * the protocol. A dashboard, CLI or worker token is needed for each: none is a 401,
  * another scope a 401. A body that doesn't read is a 400, an item that isn't
  * on the sheet a 404, an action GitHub won't take a 409 and GitHub being
  * unreachable a 502; each says why as `{ error }`.
@@ -77,7 +77,7 @@ const route = <E extends Failure, R>(
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
 
-      yield* authorize(request.headers, "dashboard", "cli");
+      yield* authorize(request.headers, "dashboard", "cli", "worker");
 
       return yield* handle(request);
     }).pipe(Effect.catch((error: Failure) => Effect.succeed(refused(error)))),

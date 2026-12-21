@@ -1,14 +1,14 @@
 /**
  * The Moves tags' handlers on the server's one RPC group. Reading is for any
  * authenticated caller; starting and cancelling a move are for the dashboard,
- * CLI and plugin, which is how `dot session` reaches them.
+ * CLI, plugin and workers, which is how `dot session` reaches them.
  */
 import { Service } from "@upkeep/api/moves/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
-const editors = ["dashboard", "cli", "plugin"] as const;
+const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {

@@ -15,7 +15,7 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer, Predicate } from "effect";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
-const editors = ["dashboard", "cli", "plugin"] as const;
+const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
 /** What a by-hand firing says it came from, for each scope that may queue one. */
 const byHandFrom: Readonly<
@@ -74,7 +74,7 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("runs.queue", (input) =>
         Effect.gen(function* () {
-          const caller = yield* requireScope(...editors, "worker");
+          const caller = yield* requireScope(...editors);
 
           if (caller.scope === "worker") {
             // A heal retries a failed run by replaying the firing that made it,
@@ -104,9 +104,7 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(runs.cancel(input))),
       ),
       ServerRpcs.toLayerHandler("runs.park", (input) =>
-        requireScope(...editors, "worker").pipe(
-          Effect.andThen(runs.park(input)),
-        ),
+        requireScope(...editors).pipe(Effect.andThen(runs.park(input))),
       ),
       ServerRpcs.toLayerHandler("runs.unpark", (input) =>
         requireScope(...editors).pipe(Effect.andThen(runs.unpark(input))),

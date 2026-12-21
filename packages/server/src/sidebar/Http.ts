@@ -1,7 +1,7 @@
 /**
  * The right column's routes (`@upkeep/api/sidebar` has their paths and
  * shapes), plain HTTP beside the RPC group, so nothing here is in the
- * protocol. A dashboard or CLI token is needed for each: none is a 401, and
+ * protocol. A dashboard, CLI or worker token is needed for each: none is a 401, and
  * another scope a 401 too. No coordinator named is a 400, an unknown one a 404
  * and GitHub being unreachable a 502; each says why as `{ error }`.
  */
@@ -66,7 +66,7 @@ const route = <E extends Failure, R>(
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
 
-      yield* authorize(request.headers, "dashboard", "cli");
+      yield* authorize(request.headers, "dashboard", "cli", "worker");
 
       const named = new URL(request.url, "http://upkeep").searchParams.get(
         "coordinator",

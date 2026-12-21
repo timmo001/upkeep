@@ -3,7 +3,7 @@
  * caller's scope, then calls the service. The VAPID key and the subscription
  * list are readable by every scope; subscribing is the dashboard's (and the
  * Android app's, which holds a dashboard token); sending is for the
- * dashboard, CLI and plugin.
+ * dashboard, CLI, plugin and workers.
  */
 import { Service } from "@upkeep/api/notifier/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -19,7 +19,7 @@ export const layer = Layer.mergeAll(
       const notifier = yield* Service;
 
       return (input) =>
-        requireScope("dashboard", "cli", "plugin").pipe(
+        requireScope("dashboard", "cli", "plugin", "worker").pipe(
           Effect.andThen(() => notifier.notify(input)),
         );
     }),

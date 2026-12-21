@@ -235,6 +235,14 @@ const outcome = <A, E>(
     ),
   );
 
+/** Like `outcome`, but a call that gets past the scope check says so, whatever the service then answers. */
+const pastScope = <A, E>(effect: Effect.Effect<A, E, Remote>, token?: string) =>
+  outcome(effect, token).pipe(
+    Effect.map((result) =>
+      result.startsWith("Unauthorized") ? result : "past the scope check",
+    ),
+  );
+
 const get = (path: string, token?: string) =>
   Effect.gen(function* () {
     const http = yield* HttpClient.HttpClient;
@@ -1098,10 +1106,28 @@ test("held.answer credits only the token's own surface, and only writers hold an
         }),
       );
 
-      const answer = (from: "dashboard" | "inbox" | "session" | "cli") =>
+      const answer = (
+        from: "dashboard" | "inbox" | "session" | "cli",
+        on: typeof item = item,
+      ) =>
         Effect.flatMap(HeldService, (held) =>
-          held.answer({ held: item.id, from, choice: "yes" }),
+          held.answer({ held: on.id, from, choice: "yes" }),
         );
+
+      const another = yield* Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          kind: "decision",
+          coordinator: CoordinatorId.make("general"),
+          title: "Ship it too?",
+          summary: "",
+          recommendation: "yes",
+          choices: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+          about: {},
+        }),
+      );
 
       const withHeld = <A, E>(
         f: (held: HeldService["Service"]) => Effect.Effect<A, E>,
@@ -1112,7 +1138,9 @@ test("held.answer credits only the token's own surface, and only writers hold an
         cliAsDashboard: yield* outcome(answer("dashboard"), scoped.cli),
         pluginAsCli: yield* outcome(answer("cli"), scoped.plugin),
         dashboardAsSession: yield* outcome(answer("session"), scoped.dashboard),
-        worker: yield* outcome(answer("session"), scoped.worker),
+        workerAsSession: yield* outcome(answer("session"), scoped.worker),
+        workerAsDashboard: yield* outcome(answer("dashboard"), scoped.worker),
+        workerAsCli: yield* outcome(answer("cli", another), scoped.worker),
         dashboardHolds: yield* outcome(
           withHeld((held) =>
             held.hold({
@@ -1149,7 +1177,9 @@ test("held.answer credits only the token's own surface, and only writers hold an
     pluginAsCli: "Unauthorized: A plugin token can't answer as cli",
     dashboardAsSession:
       "Unauthorized: A dashboard token can't answer as session",
-    worker: "Unauthorized: A worker token can't do this",
+    workerAsSession: "Unauthorized: A worker token can't answer as session",
+    workerAsDashboard: "Unauthorized: A worker token can't answer as dashboard",
+    workerAsCli: "ok",
     dashboardHolds: "Unauthorized: A dashboard token can't do this",
     dashboardWithdraws: "ok",
     dashboardSends: "Unauthorized: A dashboard token can't do this",
@@ -1553,6 +1583,25 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.plugin,
         ),
+        // Reads the profiles, then writes the same value back
+        infraSetProfilesAsPlugin: yield* outcome(
+          Effect.flatMap(InfraService, (infra) =>
+            Effect.flatMap(infra.profiles(), infra.setProfiles),
+          ),
+          scoped.plugin,
+        ),
+        infraSetProfilesAsWorker: yield* outcome(
+          Effect.flatMap(InfraService, (infra) =>
+            Effect.flatMap(infra.profiles(), infra.setProfiles),
+          ),
+          scoped.worker,
+        ),
+        infraSetProfilesAsCli: yield* outcome(
+          Effect.flatMap(InfraService, (infra) =>
+            Effect.flatMap(infra.profiles(), infra.setProfiles),
+          ),
+          scoped.cli,
+        ),
         logAppend: yield* outcome(
           Effect.flatMap(LogService, (log) =>
             log.append({
@@ -1564,7 +1613,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.dashboard,
         ),
-        logPrune: yield* outcome(
+        logPrune: yield* pastScope(
           Effect.flatMap(LogService, (log) => log.prune()),
           scoped.worker,
         ),
@@ -1577,7 +1626,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.plugin,
         ),
-        workCreate: yield* outcome(
+        workCreate: yield* pastScope(
           Effect.flatMap(WorkService, (work) =>
             work.create({
               kind: "task",
@@ -1600,7 +1649,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(ChecksService, (checks) => checks.start(start)),
           scoped.worker,
         ),
-        automationsReload: yield* outcome(
+        automationsReload: yield* pastScope(
           Effect.flatMap(AutomationsService, (automations) =>
             automations.reload(),
           ),
@@ -1671,7 +1720,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
           scoped.plugin,
         ),
-        runsCancel: yield* outcome(
+        runsCancel: yield* pastScope(
           Effect.flatMap(RunsService, (runs) =>
             runs.cancel({ run: RunId.make("run_host") }),
           ),
@@ -1735,7 +1784,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ).pipe(Effect.catchTag("GitHubUnavailable", () => Effect.void)),
           scoped.worker,
         ),
-        githubShepherdAdd: yield* outcome(
+        githubShepherdAdd: yield* pastScope(
           Effect.flatMap(GitHubService, (github) =>
             github.shepherdAdd(shepherd),
           ),
@@ -1759,9 +1808,9 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
-        // The sweep lets go of a merged pull request with `shepherdRemove`,
-        // which a worker may call; the stop by hand is the person's
-        githubShepherdStopAsWorker: yield* outcome(
+        // The sweep lets go of a merged pull request with `shepherdRemove`;
+        // a worker token is a machine's CLI, so it may stop one by hand too
+        githubShepherdStopAsWorker: yield* pastScope(
           Effect.flatMap(GitHubService, (github) =>
             github.shepherdStop(shepherd),
           ),
@@ -1777,7 +1826,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
-        notifierNotify: yield* outcome(
+        notifierNotify: yield* pastScope(
           Effect.flatMap(NotifierService, (notifier) =>
             notifier.notify({
               title: "Host test",
@@ -1805,7 +1854,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(NotifierService, (notifier) => notifier.publicKey()),
           scoped.worker,
         ),
-        sessionsLinkAsWorker: yield* outcome(link, scoped.worker),
+        sessionsLinkAsWorker: yield* pastScope(link, scoped.worker),
         sessionsLink: yield* outcome(link, scoped.plugin),
         sessionsList: yield* outcome(
           Effect.flatMap(SessionsService, (sessions) => sessions.list({})),
@@ -1847,7 +1896,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.plugin,
         ),
-        inboxSend: yield* outcome(
+        inboxSend: yield* pastScope(
           Effect.flatMap(InboxService, (inbox) =>
             inbox.send({ subject: "From a worker", body: "Hello" }),
           ),
@@ -1893,7 +1942,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           wikiCall((wiki) => wiki.reindex()),
           scoped.cli,
         ),
-        wikiApprove: yield* outcome(
+        wikiApprove: yield* pastScope(
           wikiCall((wiki) => wiki.approve({ proposal: "wpr_none" })),
           scoped.worker,
         ),
@@ -1907,15 +1956,18 @@ test("each service's handlers refuse the scopes that may not call them", async (
 
   expect(result).toEqual({
     infraIssue: "Unauthorized: A plugin token can't do this",
+    infraSetProfilesAsPlugin: "Unauthorized: A plugin token can't do this",
+    infraSetProfilesAsWorker: "ok",
+    infraSetProfilesAsCli: "ok",
     logAppend: "Unauthorized: A dashboard token can't do this",
-    logPrune: "Unauthorized: A worker token can't do this",
+    logPrune: "past the scope check",
     coordinatorsRetire: "Unauthorized: A plugin token can't do this",
-    workCreate: "Unauthorized: A worker token can't do this",
+    workCreate: "past the scope check",
     workClaimForRun:
       "Unauthorized: This token is for another machine than other",
     checksStart: "Unauthorized: A dashboard token can't do this",
     checksStartAsWorker: "ok",
-    automationsReload: "Unauthorized: A worker token can't do this",
+    automationsReload: "past the scope check",
     automationsReloadAsPlugin: "ok",
     automationsList: "ok",
     machinesForget: "Unauthorized: A plugin token can't do this",
@@ -1930,7 +1982,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
       "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
     runsQueueAsAnotherSurface:
       "Unauthorized: A plugin token can only queue a by-hand run of its own",
-    runsCancel: "Unauthorized: A worker token can't do this",
+    runsCancel: "past the scope check",
     runsPark: "ok",
     runsParkAsDashboard: "ok",
     runsClaim: "Unauthorized: This token is for another machine than other",
@@ -1946,17 +1998,17 @@ test("each service's handlers refuse the scopes that may not call them", async (
     githubToken: "Unauthorized: A plugin token can't do this",
     githubAttention: "ok",
     githubRefreshAttentionAsWorker: "ok",
-    githubShepherdAdd: "Unauthorized: A worker token can't do this",
+    githubShepherdAdd: "past the scope check",
     githubShepherdAddAsPlugin: "ok",
     githubShepherdRecord: "Unauthorized: A plugin token can't do this",
     githubShepherdRecordAsWorker: "ok",
-    githubShepherdStopAsWorker: "Unauthorized: A worker token can't do this",
+    githubShepherdStopAsWorker: "past the scope check",
     githubShepherdUpdateAsWorker: "ok",
-    notifierNotify: "Unauthorized: A worker token can't do this",
+    notifierNotify: "past the scope check",
     notifierSubscribe: "Unauthorized: A cli token can't do this",
     notifierSubscribeAsDashboard: "ok",
     notifierPublicKey: "ok",
-    sessionsLinkAsWorker: "Unauthorized: A worker token can't do this",
+    sessionsLinkAsWorker: "past the scope check",
     sessionsLink: "ok",
     sessionsList: "ok",
     sessionsStart:
@@ -1970,7 +2022,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     inboxDoors: "ok",
     inboxThreads: "ok",
     inboxSetPrimary: "Unauthorized: A plugin token can't do this",
-    inboxSend: "Unauthorized: A worker token can't do this",
+    inboxSend: "past the scope check",
     inboxIngestAsDashboard: "Unauthorized: A dashboard token can't do this",
     inboxIngestAnotherDoor:
       "Unauthorized: This token is for another machine than other",
@@ -1982,7 +2034,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     wikiLand: "Unauthorized: A plugin token can't do this",
     wikiReindex: "Unauthorized: A plugin token can't do this",
     wikiReindexAsCli: "ok",
-    wikiApprove: "Unauthorized: A worker token can't do this",
+    wikiApprove: "past the scope check",
     wikiReject: "Unauthorized: A plugin token can't do this",
   });
 });

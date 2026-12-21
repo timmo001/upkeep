@@ -1,9 +1,9 @@
 /**
  * The Inbox tags' handlers on the server's one RPC group. Reading doors and
  * threads is for every scope; sending and withdrawing are for the dashboard,
- * CLI and plugin; setting the primary door is for the dashboard and CLI;
- * marking replies handled at the switch is for the CLI; and a reply comes in
- * only from the worker whose door it was read on.
+ * CLI, plugin and workers; setting the primary door is for the dashboard, CLI
+ * and workers; marking replies handled at the switch is for the CLI and
+ * workers; and a reply comes in only from the worker whose door it was read on.
  */
 import { Service } from "@upkeep/api/inbox/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -25,7 +25,7 @@ const setPrimary = ServerRpcs.toLayerHandler(
     const inbox = yield* Service;
 
     return (input) =>
-      requireScope("dashboard", "cli").pipe(
+      requireScope("dashboard", "cli", "worker").pipe(
         Effect.andThen(inbox.setPrimary(input)),
       );
   }),
@@ -37,7 +37,7 @@ const send = ServerRpcs.toLayerHandler(
     const inbox = yield* Service;
 
     return (input) =>
-      requireScope("dashboard", "cli", "plugin").pipe(
+      requireScope("dashboard", "cli", "plugin", "worker").pipe(
         Effect.andThen(inbox.send(input)),
       );
   }),
@@ -49,7 +49,7 @@ const sendHeld = ServerRpcs.toLayerHandler(
     const inbox = yield* Service;
 
     return (input) =>
-      requireScope("dashboard", "cli", "plugin").pipe(
+      requireScope("dashboard", "cli", "plugin", "worker").pipe(
         Effect.andThen(inbox.sendHeld(input)),
       );
   }),
@@ -61,7 +61,7 @@ const withdraw = ServerRpcs.toLayerHandler(
     const inbox = yield* Service;
 
     return (input) =>
-      requireScope("dashboard", "cli", "plugin").pipe(
+      requireScope("dashboard", "cli", "plugin", "worker").pipe(
         Effect.andThen(inbox.withdraw(input)),
       );
   }),
@@ -83,7 +83,9 @@ const markHandled = ServerRpcs.toLayerHandler(
     const inbox = yield* Service;
 
     return (input) =>
-      requireScope("cli").pipe(Effect.andThen(inbox.markHandled(input)));
+      requireScope("cli", "worker").pipe(
+        Effect.andThen(inbox.markHandled(input)),
+      );
   }),
 );
 

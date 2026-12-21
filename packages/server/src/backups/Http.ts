@@ -1,6 +1,6 @@
 /**
- * Downloads a backup file: `GET /api/backups/<id>` for the dashboard and
- * the CLI, streamed as the file is. An unknown id, or a file that's gone,
+ * Downloads a backup file: `GET /api/backups/<id>` for the dashboard, the
+ * CLI and workers, streamed as the file is. An unknown id, or a file that's gone,
  * is a 404.
  */
 import { Effect, FileSystem } from "effect";
@@ -21,7 +21,7 @@ export const route = HttpRouter.add(
     const fs = yield* FileSystem.FileSystem;
     const { id = "" } = yield* HttpRouter.params;
 
-    yield* authorize(request.headers, "dashboard", "cli");
+    yield* authorize(request.headers, "dashboard", "cli", "worker");
 
     const backup = yield* locate(id);
 

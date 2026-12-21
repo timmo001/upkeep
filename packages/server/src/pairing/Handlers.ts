@@ -1,6 +1,6 @@
 /**
- * The RPC handlers for pairing. Starting one is for the dashboard and the
- * CLI; completing one is open to any caller here, and a new device with no
+ * The RPC handlers for pairing. Starting one is for the dashboard, the CLI and
+ * workers; completing one is open to any caller here, and a new device with no
  * token yet does it over `POST /api/pairing/complete` instead.
  */
 import * as Infra from "@upkeep/api/infra/Service";
@@ -14,7 +14,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (pairing) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(infra.startPairing(pairing)),
         ),
     ),

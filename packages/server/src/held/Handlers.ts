@@ -2,7 +2,8 @@
  * The Held service's RPC handlers: each tag checks the caller's scope, then
  * calls the service. Answers must come from the surface the token belongs to
  * (the Inbox answers only through S11, in process), so an answer can't be
- * credited to a place it didn't come from. A session's answer is attributed to
+ * credited to a place it didn't come from; a worker's token is the machine's
+ * CLI and answers as `cli`. A session's answer is attributed to
  * the session that recorded it, and never one of a permission. Withdrawing sets
  * `by` from the token: the dashboard is his Dismiss, of an item with nothing to
  * choose; every other caller is the system. An agent pulls an item back only
@@ -33,6 +34,7 @@ const live: ReadonlyArray<SessionState> = [
 const answerSource = {
   dashboard: "dashboard",
   cli: "cli",
+  worker: "cli",
   plugin: "session",
 } as const;
 
@@ -71,12 +73,14 @@ const answer = ServerRpcs.toLayerHandler(
     const sessions = yield* Sessions;
 
     return Effect.fn("Held.handlers.answer")(function* (input) {
-      const caller = yield* requireScope("dashboard", "cli", "plugin");
+      const caller = yield* requireScope(
+        "dashboard",
+        "cli",
+        "plugin",
+        "worker",
+      );
 
-      if (
-        caller.scope === "worker" ||
-        answerSource[caller.scope] !== input.from
-      )
+      if (answerSource[caller.scope] !== input.from)
         return yield* new Unauthorized({
           message: `A ${caller.scope} token can't answer as ${input.from}`,
         });

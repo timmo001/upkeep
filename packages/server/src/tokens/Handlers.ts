@@ -1,7 +1,7 @@
 /**
  * The RPC handlers for tokens. `verify` answers for any caller, since it
- * only says who the secret given belongs to; the rest are for the dashboard
- * and the CLI.
+ * only says who the secret given belongs to; the rest are for the dashboard,
+ * the CLI and workers.
  */
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -14,7 +14,9 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => () =>
-        requireScope("dashboard", "cli").pipe(Effect.andThen(infra.tokens())),
+        requireScope("dashboard", "cli", "worker").pipe(
+          Effect.andThen(infra.tokens()),
+        ),
     ),
   ),
   ServerRpcs.toLayerHandler(
@@ -22,7 +24,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (token) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(infra.issueToken(token)),
         ),
     ),
@@ -32,7 +34,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (ref) =>
-        requireScope("dashboard", "cli").pipe(
+        requireScope("dashboard", "cli", "worker").pipe(
           Effect.andThen(infra.revokeToken(ref)),
         ),
     ),
