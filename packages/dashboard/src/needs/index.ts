@@ -584,7 +584,7 @@ export class Needs extends Sheet {
       </span>
       ${
         line.count > 1 || line.elsewhere > 0
-          ? this.showAll("decisions", this.scope === "here" && line.count > 0)
+          ? this.showAll("decisions", this.scope === "here" && line.count > 1)
           : nothing
       }
     </gw-card>`;
