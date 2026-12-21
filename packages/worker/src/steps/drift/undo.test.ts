@@ -7,6 +7,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Service as Log } from "@upkeep/api/log/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
 import type { StepContext } from "@upkeep/api/steps";
 import {
   Fixture,
@@ -31,15 +32,25 @@ import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { layer as stepStateLayer, StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import * as Branches from "./branches.ts";
-import { handle } from "./undo.ts";
+import { run } from "./undo.ts";
 
 const repo = repoSlug("acme/b");
+
+interface Asked {
+  /** What fired the run: the dashboard's hand by default. */
+  readonly fired?: Fired;
+  /** Whether the firing names the repository. */
+  readonly named?: boolean;
+  /** The branch the landing was onto: `main` by default. */
+  readonly parent?: string;
+}
 
 /** Asks drift to undo `feat`'s landing, which made `newTip` over `oldTip`, and what that left behind. */
 const undone = async (
   setup: (root: string) => { oldTip: string; newTip: string },
-  hold = false,
+  asked: Asked = {},
 ) => {
+  const hold = false;
   const root = tempRoot();
 
   seedOrigin(root, repo);
@@ -79,22 +90,31 @@ const undone = async (
       hold,
     });
 
-    const current = makeCurrent(claimed, "drift");
+    const current = {
+      ...makeCurrent(claimed, "drift"),
+      fired: asked.fired ?? Fired.cases.ByHand.make({ by: "dashboard", repo }),
+    };
 
     const context: StepContext = {
       run: claimed.id,
       automation: claimed.automation,
       coordinator: claimed.coordinator,
       machine: current.machine,
-      bindings: { repo },
+      bindings: asked.named === false ? {} : { repo },
       hold,
     };
 
     return await runtime.runPromise(
       Effect.gen(function* () {
-        yield* handle(
-          repo,
-          { undo: { branch: "feat", parent: "main", oldTip, newTip } },
+        yield* run(
+          {
+            undo: {
+              branch: "feat",
+              parent: asked.parent ?? "main",
+              oldTip,
+              newTip,
+            },
+          },
           context,
         );
         const state = yield* StepState;
@@ -151,5 +171,46 @@ test("an undo refuses when the branch has moved since the landing, pushes nothin
   expect(seen.feat).toBe(moved);
   expect(seen.rows).toHaveLength(1);
   expect(seen.rows[0]).toContain("Undo refused");
+  expect(seen.parked).toBeUndefined();
+});
+
+const landed = (root: string) => ({
+  oldTip: outsidePush(root, repo, "feat", "a.txt", "a\n", "Own"),
+  newTip: outsidePush(root, repo, "feat", "b.txt", "b\n", "Landed"),
+});
+
+test("an undo asked by a session or an event is refused, with a warning, and pushes and parks nothing", async () => {
+  for (const fired of [
+    Fired.cases.ByHand.make({ by: "session", repo }),
+    Fired.cases.Upkeep.make({
+      event: "anything",
+      repo,
+      payload: { undo: {} },
+    }),
+  ]) {
+    const seen = await undone(landed, { fired });
+
+    expect(seen.feat).not.toBe(seen.oldTip);
+    expect(seen.rows).toHaveLength(1);
+    expect(seen.rows[0]).toContain("was refused");
+    expect(seen.parked).toBeUndefined();
+  }
+});
+
+test("an undo that can't read the parent's tip pushes nothing, rather than restoring a branch it can't park", async () => {
+  const seen = await undone(landed, { parent: "gone" });
+
+  expect(seen.feat).not.toBe(seen.oldTip);
+  expect(seen.rows).toHaveLength(1);
+  expect(seen.rows[0]).toContain("can't be parked");
+  expect(seen.parked).toBeUndefined();
+});
+
+test("an undo that names no repository is refused rather than going to every tracked one", async () => {
+  const seen = await undone(landed, { named: false });
+
+  expect(seen.feat).not.toBe(seen.oldTip);
+  expect(seen.rows).toHaveLength(1);
+  expect(seen.rows[0]).toContain("names no repository");
   expect(seen.parked).toBeUndefined();
 });

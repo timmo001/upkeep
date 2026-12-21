@@ -228,8 +228,14 @@ const checkBranches = Effect.fn("drift.checkBranches")(function* (
     foundAt: (branch) => stored[branch]?.foundAt,
     held: (entry) =>
       open.some((item) => Branches.heldFor(item, repo, entry.branch)),
-    undone: (entry) =>
-      stored[entry.branch]?.undone?.parentTip === parentTips.get(entry.branch),
+    undone: (entry) => {
+      const parked = stored[entry.branch]?.undone;
+
+      return (
+        parked !== undefined &&
+        parked.parentTip === parentTips.get(entry.branch)
+      );
+    },
     now,
   });
 
@@ -310,18 +316,18 @@ export const check = Effect.fn("drift.check")(function* (
   context: StepContext,
 ) {
   const settings = yield* config;
-  const repos = yield* targets(input);
   const log = yield* RunLog;
 
   // The Log's Undo and Unpark buttons fire this step with a request in the payload: it does that and nothing else
   const asked = Undo.decodeRequest(context.bindings.payload);
 
   if (Option.isSome(asked)) {
-    for (const repo of repos) yield* Undo.handle(repo, asked.value, context);
+    yield* Undo.run(asked.value, context);
 
     return [];
   }
 
+  const repos = yield* targets(input);
   const findings: Array<Finding> = [];
   const candidates: Array<Candidate> = [];
   let examined = 0;

@@ -8,6 +8,7 @@
  */
 import { Service as Log } from "@upkeep/api/log/Service";
 import type { RepoSlug } from "@upkeep/api/ids";
+import { Fired } from "@upkeep/api/runs/Schema";
 import type { StepContext } from "@upkeep/api/steps";
 import { Clock, Effect, Option, Result, Schema } from "effect";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
@@ -133,6 +134,48 @@ const withUndone = (
   },
 });
 
+/** Who may ask for an Undo or Unpark: the dashboard and the CLI, the user's own hands. A session's or an event's firing is refused. */
+const hands = new Set(["dashboard", "cli"]);
+
+/**
+ * Does what a firing's payload asks, for the one repository it names, when
+ * the user's own hand fired it (the dashboard or the CLI); a request from any
+ * other firing, or without a repository, is refused with a warning and does
+ * nothing, and never falls back to every tracked repository.
+ */
+export const run = Effect.fn("drift.undo.run")(function* (
+  request: Request,
+  context: StepContext,
+) {
+  const current = yield* CurrentRun;
+  const by = Fired.guards.ByHand(current.fired) ? current.fired.by : undefined;
+  const repo = context.bindings.repo;
+  const what = "undo" in request ? "undo" : "unpark";
+
+  const branch =
+    "undo" in request ? request.undo.branch : request.unpark.branch;
+
+  const refuse = (why: string, key: string) =>
+    said(
+      context,
+      `An ${what} request for ${branch} was refused: ${why}. Nothing was pushed.`,
+      "warn",
+      { refused: key },
+      `refused:${branch}`,
+    );
+
+  if (by === undefined || !hands.has(by))
+    return yield* refuse(
+      "only the dashboard or the CLI may ask for one, and this run was fired some other way",
+      "not fired by hand",
+    );
+
+  if (repo === undefined)
+    return yield* refuse("it names no repository", "no repository");
+
+  return yield* handle(repo, request, context);
+});
+
 export const handle = Effect.fn("drift.undo")(function* (
   repo: RepoSlug,
   request: Request,
@@ -167,6 +210,21 @@ export const handle = Effect.fn("drift.undo")(function* (
 
   const { branch, parent, oldTip, newTip } = request.undo;
 
+  // The parent's tip before anything is pushed: the park is lifted when it differs, so an undo that couldn't set one isn't done
+  const parentTip = yield* mirrorOf(repo).pipe(
+    Effect.flatMap((mirror) => Branches.tipOf(mirror, parent)),
+    Effect.option,
+  );
+
+  if (Option.isNone(parentTip))
+    return yield* said(
+      context,
+      `Undo refused: ${repo} ${branch} can't be parked because ${parent}'s tip couldn't be read. Nothing was pushed.`,
+      "warn",
+      { repo, branch, parent, refused: `${parent}'s tip couldn't be read` },
+      `${branch}:undo`,
+    );
+
   const tried = yield* putBack(repo, request.undo, context).pipe(Effect.result);
 
   const refused = Result.isFailure(tried)
@@ -182,17 +240,11 @@ export const handle = Effect.fn("drift.undo")(function* (
       `${branch}:undo`,
     );
 
-  // The parent's tip now, from a fresh mirror: drift lifts the park when it differs
-  const parentTip = yield* mirrorOf(repo).pipe(
-    Effect.flatMap((mirror) => Branches.tipOf(mirror, parent)),
-    Effect.option,
-  );
-
   if (!context.hold)
     yield* state.set(
       Branches.branchesKey(repo),
       Branches.BranchesState,
-      withUndone(stored, branch, now, Option.getOrUndefined(parentTip)),
+      withUndone(stored, branch, now, parentTip.value),
     );
 
   return yield* said(
@@ -203,11 +255,7 @@ export const handle = Effect.fn("drift.undo")(function* (
       repo,
       branch,
       parent,
-      undone: {
-        oldTip,
-        newTip,
-        ...(Option.isSome(parentTip) && { parentTip: parentTip.value }),
-      },
+      undone: { oldTip, newTip, parentTip: parentTip.value },
     },
     `${branch}:undo`,
   );
