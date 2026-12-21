@@ -10,9 +10,17 @@ import { type Gen, gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { ServerRpcs } from "@upkeep/api/server";
 import { expect, test } from "bun:test";
-import { ConfigProvider, Effect, Exit, Predicate, Schema } from "effect";
+import {
+  ConfigProvider,
+  Effect,
+  Exit,
+  Predicate,
+  Schema,
+  Stdio,
+  Stream,
+} from "effect";
 import { toolTags, tools } from "../tools/manifest.ts";
-import { codecOf, decodeInput, parseJson } from "./codec.ts";
+import { codecOf, decodeInput, jsonText, parseJson } from "./codec.ts";
 import { withKey, withSession } from "./run.ts";
 import { restricted } from "./scopes.ts";
 import { find, operations } from "./table.ts";
@@ -105,6 +113,25 @@ const direct = (tag: string, value: unknown) =>
 test("the valid inputs decode", () => {
   for (const [tag, input] of valid)
     expect(Exit.isSuccess(decodeText(tag, JSON.stringify(input)))).toBe(true);
+});
+
+test("--json - reads the input from standard input, however large, and any other text is the input itself", async () => {
+  const { op } = codec("wiki.propose");
+  const big = JSON.stringify({ text: "x".repeat(300_000) });
+
+  const via = (text: string, stdin: string) =>
+    Effect.runPromise(
+      jsonText(op, text).pipe(
+        Effect.provide(
+          Stdio.layerTest({
+            stdin: Stream.make(new TextEncoder().encode(stdin)),
+          }),
+        ),
+      ),
+    );
+
+  expect(await via("-", big)).toBe(big);
+  expect(await via('{"a":1}', big)).toBe('{"a":1}');
 });
 
 propTest(

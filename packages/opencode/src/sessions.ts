@@ -17,7 +17,7 @@ import {
   type Where,
 } from "./link";
 
-/** One call of the binary, as `upkeep <service> <op> --json <input>`. */
+/** One call of the binary, as `upkeep <service> <op> --json -` with the input on standard input. */
 export type Call = (
   service: string,
   op: string,

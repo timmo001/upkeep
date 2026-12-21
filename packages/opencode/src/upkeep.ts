@@ -1,7 +1,8 @@
 /**
  * Running the `upkeep` binary: the plugin's only way to Upkeep. It reads the
  * tools manifest from `upkeep ops --json` and calls `upkeep <service> <op>
- * --json <input>` for each tool call, so the binary does the typed decoding
+ * --json -` for each tool call, with the input on standard input, so the
+ * binary does the typed decoding
  * and the plugin imports nothing of Upkeep's. A call made with a plugin
  * token (`UPKEEP_PLUGIN_TOKEN`, or the one in `plugin.env`, see `token.ts`)
  * sends it as the binary's `UPKEEP_TOKEN`;
@@ -44,8 +45,8 @@ export interface Run {
 
 const binary = () => process.env.UPKEEP_BIN ?? "upkeep";
 
-/** Runs the binary to completion with `args`, as the plugin token's holder when one is set. */
-export const execute = (args: ReadonlyArray<string>) =>
+/** Runs the binary to completion with `args`, as the plugin token's holder when one is set, with `stdin` on its standard input when given. */
+export const execute = (args: ReadonlyArray<string>, stdin?: string) =>
   Effect.tryPromise({
     try: async (): Promise<Run> => {
       const token = await pluginToken();
@@ -53,7 +54,7 @@ export const execute = (args: ReadonlyArray<string>) =>
       const child = Bun.spawn([binary(), ...args], {
         stdout: "pipe",
         stderr: "pipe",
-        stdin: "ignore",
+        stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
         env: {
           ...process.env,
           ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
@@ -97,14 +98,16 @@ export const inputOf = (
         ...(stamped.has(tool.tag) && { session: sessionID }),
       };
 
-/** `<service> <op>` with a JSON input: the call's output, or a failed tool call carrying the reason. */
+/**
+ * `<service> <op>` with a JSON input, handed over on standard input (`--json
+ * -`), as one argument over 128 KiB can't be passed at all: the call's
+ * output, or a failed tool call carrying the reason.
+ */
 export const call = (service: string, op: string, input: object | null) =>
   Effect.flatMap(
-    execute([
-      service,
-      op,
-      ...(input === null ? [] : ["--json", JSON.stringify(input)]),
-    ]),
+    input === null
+      ? execute([service, op])
+      : execute([service, op, "--json", "-"], JSON.stringify(input)),
     (run) =>
       run.exitCode === 0
         ? Effect.succeed(

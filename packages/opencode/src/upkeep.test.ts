@@ -1,10 +1,44 @@
 /**
  * What a tool call hands the binary: a message to a coordinator, an answer
  * recorded for him or a pull-back of a held item carries the session it was
- * called from, over any the agent gave, and no other tool does.
+ * called from, over any the agent gave, and no other tool does; and the input
+ * goes over standard input, so one over 128 KiB (a whole wiki page) isn't an
+ * argument too long for the binary to start with.
  */
-import { expect, test } from "bun:test";
-import { inputOf } from "./upkeep";
+/* oxlint-disable timmo-effect/prefer-platform-services -- the test stands in for the binary with a script on disk */
+import { afterEach, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { call, inputOf } from "./upkeep";
+
+const folders: Array<string> = [];
+const bin = process.env.UPKEEP_BIN;
+
+afterEach(() => {
+  if (bin === undefined) delete process.env.UPKEEP_BIN;
+  else process.env.UPKEEP_BIN = bin;
+
+  for (const folder of folders.splice(0))
+    rmSync(folder, { recursive: true, force: true });
+});
+
+test("a 300 KB input reaches the binary on standard input, where as an argument it would fail with E2BIG", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "upkeep-call-"));
+  const file = join(folder, "upkeep");
+
+  folders.push(folder);
+  writeFileSync(file, "#!/bin/sh\nwc -c\n");
+  chmodSync(file, 0o755);
+  process.env.UPKEEP_BIN = file;
+
+  const input = { path: "sources/big", text: "x".repeat(300_000) };
+
+  expect(await Effect.runPromise(call("wiki", "propose", input))).toBe(
+    JSON.stringify(input).length,
+  );
+});
 
 const send = { tag: "coordinators.send", empty: false, fixed: {} };
 

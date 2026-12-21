@@ -4,7 +4,7 @@
  * and the plugin's tools accept is exactly what the server's schema decodes.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- the codecs are generic over every operation's schema, and JSON in and out is untyped until decoded */
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stdio, Stream } from "effect";
 import type { Operation } from "./table.ts";
 
 export class InputInvalid extends Schema.TaggedError<InputInvalid>()(
@@ -29,6 +29,30 @@ export const codecOf = (schema: Schema.Top): JsonCodec => {
 };
 
 const firstIssue = (message: string) => message.split("\n")[0] ?? message;
+
+/**
+ * What a `--json` argument holds: the text itself, or for `-` standard
+ * input, which is how the plugin hands over an input too big for an argument
+ * (Linux caps one at 128 KiB, so a large wiki page fails with E2BIG there).
+ */
+export const jsonText = Effect.fnUntraced(function* (
+  op: Operation,
+  text: string,
+) {
+  if (text !== "-") return text;
+
+  const stdio = yield* Stdio.Stdio;
+
+  return yield* stdio.stdin.pipe(Stream.decodeText(), Stream.mkString).pipe(
+    Effect.mapError(
+      (error) =>
+        new InputInvalid({
+          op: op.tag,
+          message: `The input couldn't be read from standard input: ${firstIssue(error.message)}`,
+        }),
+    ),
+  );
+});
 
 /** The text a `--json` argument holds, parsed. Empty text means no input: `{}`, or `null` where the contract takes none. */
 export const parseJson = Effect.fnUntraced(function* (

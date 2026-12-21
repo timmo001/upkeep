@@ -25,7 +25,7 @@ import { layer as apiLayer } from "./client.ts";
 import { load, loadFile } from "./connection.ts";
 import { exitCodeFor } from "./drain.ts";
 import { movesCommand, movesService } from "./moves.ts";
-import { parseJson } from "./ops/codec.ts";
+import { jsonText, parseJson } from "./ops/codec.ts";
 import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
 import { pair } from "./pair.ts";
@@ -365,7 +365,7 @@ const opCommand = (op: Operation) =>
     {
       json: Flag.String("json").pipe(
         Flag.withDescription(
-          "The input as JSON; none for an operation that takes none",
+          "The input as JSON, or - to read it from standard input; none for an operation that takes none",
         ),
         Flag.withDefault(""),
       ),
@@ -378,7 +378,7 @@ const opCommand = (op: Operation) =>
     },
     (options) =>
       Effect.gen(function* () {
-        const input = yield* parseJson(op, options.json);
+        const input = yield* parseJson(op, yield* jsonText(op, options.json));
         const api = apiLayer(yield* load);
 
         yield* (
