@@ -77,6 +77,7 @@ import {
   changeDiff,
   changeSummary,
   fileCounts,
+  filesHeading,
   filesOfChange,
 } from "./code.ts";
 import { followLink } from "../decisions/links.ts";
@@ -1768,7 +1769,7 @@ export class Review extends Sheet implements AnswerHost {
       <div class="rows" slot="list" data-list>
         ${this.picked.narrow ? summary : nothing}
         <h4 class="files-heading muted" data-files-heading>
-          ${files.length} ${files.length === 1 ? "file" : "files"} changed
+          ${filesHeading(detail, files.length)}
         </h4>
         <ul data-files>
           ${repeat(

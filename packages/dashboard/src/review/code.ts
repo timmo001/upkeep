@@ -3,7 +3,10 @@
  * keeps: why it didn't land when it was held again, the facts about it, the
  * builder's summary and the reviewer's notes (the summary, above the diff),
  * the files as the rows of its list, and the diff of all of them, which the
- * list takes you to a file of. The
+ * list takes you to a file of. A rebase's change (`detail.rebase`) is only what
+ * differs: the commits it picked up and a count of the replayed ones that came
+ * out as they were, and its "files" are the range-diff of each commit that
+ * changed, was added or dropped. The
  * sheet owns where these go and which file is picked; this is what goes there.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -11,7 +14,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
-import type { Held, ReviewDetail } from "@upkeep/api/held/Schema";
+import type { Held, ReviewDetail, ReviewRebase } from "@upkeep/api/held/Schema";
 import { type FileChange, filesOf } from "@upkeep/api/held/patch";
 import { html, nothing } from "lit";
 import "../diff/index.ts";
@@ -31,6 +34,28 @@ const place = (link: Link, follow: (link: Link) => void, text: string) =>
     ><code>${text}</code></gw-button
   >`;
 
+/** A rebase's facts: the parent's commits it picked up, and how many of those it replayed came out as they were. */
+const rebaseFacts = (rebase: ReviewRebase) => {
+  const counts = [
+    `${rebase.unchanged} replayed unchanged`,
+    ...(rebase.changed.length > 0 ? [`${rebase.changed.length} changed`] : []),
+    ...(rebase.added.length > 0 ? [`${rebase.added.length} added`] : []),
+    ...(rebase.dropped.length > 0 ? [`${rebase.dropped.length} dropped`] : []),
+  ];
+
+  return html`<dt>Picked up</dt>
+    <dd>
+      <ul class="commits" data-commits data-picked>
+        ${rebase.picked.map(
+          (commit) =>
+            html`<li><code>${short(commit.sha)}</code> ${commit.subject}</li>`,
+        )}
+      </ul>
+    </dd>
+    <dt>Replayed</dt>
+    <dd data-replayed>${counts.join(" · ")}</dd>`;
+};
+
 /** Who made the change and where it lands, for the facts at the top. */
 const facts = (
   item: Held,
@@ -44,18 +69,31 @@ const facts = (
     <dd>${detail.repo}</dd>
     <dt>Lands on</dt>
     <dd>
-      <code>${detail.branch}</code>, on top of
-      <code>${short(detail.base)}</code>
+      <code>${detail.branch}</code>,
+      ${
+        detail.rebase === undefined
+          ? html`on top of <code>${short(detail.base)}</code>`
+          : html`rebased onto <code>${detail.rebase.parent}</code> (<code
+                >${short(detail.rebase.from)}</code
+              >
+              to <code>${short(detail.rebase.to)}</code>)`
+      }
     </dd>
-    <dt>Commits</dt>
-    <dd>
-      <ul class="commits" data-commits>
-        ${detail.commits.map(
-          (commit) =>
-            html`<li><code>${short(commit.sha)}</code> ${commit.subject}</li>`,
-        )}
-      </ul>
-    </dd>
+    ${
+      detail.rebase === undefined
+        ? html`<dt>Commits</dt>
+            <dd>
+              <ul class="commits" data-commits>
+                ${detail.commits.map(
+                  (commit) =>
+                    html`<li>
+                      <code>${short(commit.sha)}</code> ${commit.subject}
+                    </li>`,
+                )}
+              </ul>
+            </dd>`
+        : rebaseFacts(detail.rebase)
+    }
     ${
       detail.reason === undefined
         ? nothing
@@ -112,6 +150,16 @@ const facts = (
 
 /** No semantic diffs, one array, so a review without them doesn't draw its files again on every render. */
 const unread: ReadonlyArray<never> = [];
+
+/** What the list of files above the diff is headed with: a rebase's are the commits it changed, so one that changed nothing says so. */
+export const filesHeading = (detail: ReviewDetail, count: number) => {
+  if (detail.rebase === undefined)
+    return `${count} ${count === 1 ? "file" : "files"} changed`;
+
+  return count === 0
+    ? "No replayed commit changed"
+    : `${count} ${count === 1 ? "commit" : "commits"} changed`;
+};
 
 /** The change's diff, every file in a fold of its own, with the Semantic / Plain switch above, Semantic when the worker saved sem-jiff's read of it. */
 export const changeDiff = (detail: ReviewDetail) =>
