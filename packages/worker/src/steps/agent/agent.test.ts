@@ -9,7 +9,9 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Service as Held } from "@upkeep/api/held/Service";
-import { RepoSlug, SessionId } from "@upkeep/api/ids";
+import { AutomationId, RepoSlug, SessionId } from "@upkeep/api/ids";
+import { Fired } from "@upkeep/api/runs/Schema";
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   StepCall,
   StepFailed,
@@ -17,7 +19,11 @@ import {
   type StepContext,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { layer as heldLayer } from "@upkeep/server/held/testing";
+import {
+  Fixture,
+  definitionOf,
+  layer as runsLayer,
+} from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -89,8 +95,15 @@ const run = (
   findings: ReadonlyArray<Finding>,
   call: ReturnType<typeof input>,
   reply: (request: AgentRequest) => Effect.Effect<AgentResult, StepFailed>,
-  /** A review item an earlier run left open, about this subject and repository. */
-  open?: { readonly subject: string; readonly repo: string },
+  /**
+   * A review item an earlier run left, about this subject and repository:
+   * open, or answered with its settle run still open (`settling`) or ended.
+   */
+  open?: {
+    readonly subject: string;
+    readonly repo: string;
+    readonly answered?: "settling" | "settled";
+  },
 ) => {
   const requests: Array<AgentRequest> = [];
 
@@ -126,6 +139,32 @@ const run = (
       about: { subject: open.subject, repo: repo(open.repo) },
     });
 
+    if (open.answered === undefined) return item.id;
+
+    yield* service.answer({ held: item.id, choice: "approve", from: "cli" });
+
+    if (open.answered === "settling") {
+      const fixture = yield* Fixture;
+      const runs = yield* Runs;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "review-settle",
+          triggers: [{ _tag: "Upkeep", event: "review.answered" }],
+          steps: [{ _tag: "review-settle" }],
+        }),
+      );
+
+      yield* runs.queue({
+        automation: AutomationId.make("review-settle"),
+        fired: Fired.cases.Upkeep.make({
+          event: "review.answered",
+          repo: repo(open.repo),
+          payload: { held: item.id, choice: "approve" },
+        }),
+      });
+    }
+
     return item.id;
   });
 
@@ -136,7 +175,7 @@ const run = (
           .act(findings, call, context)
           .pipe(Effect.map((outcome) => ({ outcome, waiting }))),
       ),
-      Effect.provide(Layer.mergeAll(stub, heldLayer())),
+      Effect.provide(Layer.mergeAll(stub, runsLayer())),
       Effect.provideService(CurrentRun, current),
       Effect.result,
     ),
@@ -318,6 +357,39 @@ test("a change waits on its open review: that group starts no agent, the others 
   });
 
   expect(reading.requests).toHaveLength(2);
+});
+
+test("a change also waits on an answered review until its settle run has ended, not after", async () => {
+  const findings: ReadonlyArray<Finding> = [
+    { key: "a", summary: "a", repo: repo("acme/a") },
+  ];
+
+  const subject = subjectOf("noop-automation", 0, {
+    repo: repo("acme/a"),
+    findings: [],
+  });
+
+  const settling = await run(findings, input("change"), ok, {
+    subject,
+    repo: "acme/a",
+    answered: "settling",
+  });
+
+  expect(settling.requests).toEqual([]);
+  expect(settling.outcome).toBe("nothing");
+  expect(settling.agent).toBe(false);
+  expect(settling.summary).toContain(
+    `Waiting on review ${settling.waiting} to settle`,
+  );
+
+  const settled = await run(findings, input("change"), ok, {
+    subject,
+    repo: "acme/a",
+    answered: "settled",
+  });
+
+  expect(settled.requests.map((each) => each.repo)).toEqual([repo("acme/a")]);
+  expect(settled.agent).toBe(true);
 });
 
 test("check passes on the previous step's findings, none meaning no agent", async () => {

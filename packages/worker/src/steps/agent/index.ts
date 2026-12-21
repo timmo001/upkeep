@@ -4,10 +4,12 @@
  * `act` groups them by repository and branch (and by kind when the step names
  * a prompt per kind) and runs one agent per group, one after another, each in
  * a checkout of its branch or, with no repository, an empty scratch folder.
- * A change for a group whose earlier review still waits starts no agent.
+ * A change for a group whose earlier review still waits starts no agent: one
+ * still open, or answered and not yet settled by its `review-settle` run.
  */
-import type { RepoSlug } from "@upkeep/api/ids";
+import { AutomationId, HeldId, type RepoSlug } from "@upkeep/api/ids";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   defineStep,
   type Finding,
@@ -37,6 +39,11 @@ const Hints = Schema.Struct({
 });
 
 const decodeHints = Schema.decodeUnknownOption(Hints);
+
+/** What Runs puts in a `review-settle` firing's payload. */
+const decodeSettling = Schema.decodeUnknownOption(
+  Schema.Struct({ held: HeldId }),
+);
 
 const hintsOf = (finding: Finding) =>
   Option.getOrElse(decodeHints(finding.data), (): typeof Hints.Type => ({}));
@@ -117,7 +124,30 @@ export const act = Effect.fn("agent.act")(function* (
   const current = yield* CurrentRun;
   const agentRun = yield* AgentRun;
   const held = yield* Held;
+  const runs = yield* Runs;
   const automation = current.run.definition.title;
+
+  /** The answered reviews whose settle run is still open. */
+  const unsettled = Effect.gen(function* () {
+    const settling = yield* runs.list({
+      automation: AutomationId.make("review-settle"),
+    });
+
+    const items = yield* Effect.forEach(
+      settling.flatMap((each) =>
+        Option.toArray(decodeSettling(each.bindings.payload)),
+      ),
+      (each) => held.get({ held: each.held }).pipe(Effect.option),
+    );
+
+    return items.flatMap((item) =>
+      Option.isSome(item) &&
+      item.value.kind === "review" &&
+      item.value.state === "answered"
+        ? [item.value]
+        : [],
+    );
+  });
 
   const groups = groupFindings(
     findings,
@@ -125,15 +155,20 @@ export const act = Effect.fn("agent.act")(function* (
     input.prompts !== undefined,
   );
 
-  // A change waits for its review, so a repeat firing doesn't pile up another
+  // A change waits for its review, so a repeat firing doesn't pile up another:
+  // one still open, or one answered whose settle run hasn't ended, since what
+  // is being landed isn't in its branch yet and would be built again
   const reviews =
     input.output === "change" && groups.length > 0
-      ? yield* held.list({
-          coordinator: context.coordinator,
-          kinds: ["review"],
-          states: ["open"],
-          area: "all",
-        })
+      ? [
+          ...(yield* held.list({
+            coordinator: context.coordinator,
+            kinds: ["review"],
+            states: ["open"],
+            area: "all",
+          })),
+          ...(yield* unsettled),
+        ]
       : [];
 
   const outcomes: Array<StepOutcome> = [];
@@ -150,7 +185,10 @@ export const act = Effect.fn("agent.act")(function* (
     if (waiting !== undefined) {
       outcomes.push({
         outcome: "nothing",
-        summary: `Waiting on open review ${waiting.id}`,
+        summary:
+          waiting.state === "open"
+            ? `Waiting on open review ${waiting.id}`
+            : `Waiting on review ${waiting.id} to settle`,
         findings: [],
         outputs: [],
         agent: false,
@@ -208,7 +246,7 @@ export const act = Effect.fn("agent.act")(function* (
   } satisfies StepOutcome;
 });
 
-export const step = defineStep<"agent", AgentRun | CurrentRun | Held>({
+export const step = defineStep<"agent", AgentRun | CurrentRun | Held | Runs>({
   id: "agent",
   check,
   act,
