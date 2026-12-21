@@ -16,10 +16,14 @@ import { phDotsThreeVertical } from "../icons.ts";
 import * as Actions from "../sessions/actions.ts";
 import "../sessions/confirm.ts";
 import type { ArchiveDialog } from "../sessions/confirm.ts";
+import "../sessions/focus.ts";
+import type { FocusDialog } from "../sessions/focus.ts";
 import "../sessions/move.ts";
 import type { MoveDialog } from "../sessions/move.ts";
 import { menuItems, resumeCommand, rowActionOf } from "../sessions/menu.ts";
 import { elsewhereOf, holding } from "../sessions/moves.ts";
+import "../sessions/rename.ts";
+import type { RenameDialog } from "../sessions/rename.ts";
 import { capitalised } from "../sessions/title.ts";
 import { memoised } from "../live/support.ts";
 import {
@@ -58,6 +62,8 @@ export class SessionMenu extends LitElement {
 
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
+  private readonly renamer = createRef<RenameDialog>();
+  private readonly focuser = createRef<FocusDialog>();
 
   private readonly items = memoised(
     (
@@ -107,6 +113,18 @@ export class SessionMenu extends LitElement {
 
     switch (action) {
       case "open":
+        return;
+      case "rename":
+        void Actions.rename(this.renamer.value, remote, {
+          id: session.id,
+          title: session.title,
+        });
+
+        return;
+      case "focus":
+        if (moving !== undefined)
+          void Actions.focus(this.focuser.value, remote, moving, session, name);
+
         return;
       case "move":
         if (moving !== undefined)
@@ -196,7 +214,9 @@ export class SessionMenu extends LitElement {
         @select=${this.onSelect}
       ></gw-menu-button>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
-      <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>`;
+      <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
+      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>`;
   }
 }
 

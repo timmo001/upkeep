@@ -129,10 +129,12 @@ const moveOf = (state: Move["state"]): Move => ({
 const whereOf = (
   online: ReadonlyArray<string>,
   targets: ReadonlyArray<string>,
+  desktops: ReadonlyArray<string> = [],
 ) => ({
   known: true,
   online: new Set(online),
   targets,
+  desktops,
 });
 
 const menuOf = (
@@ -146,8 +148,33 @@ const menuOf = (
     ...extra,
   });
 
+const itemOf = (items: ReturnType<typeof menuOf>, value: string) =>
+  items.find((item) => item.value === value);
+
 propTest(
-  "Move comes right after Open, offers any machine but its own, and is greyed out with a reason while it's moving or its machine is offline",
+  "Rename, Bring to front and Move follow Open in that order, then Stop and the copies",
+  property(state, gen.bool(), (each, own) => {
+    const values = menuOf(
+      {
+        machine: "station",
+        coordinator: own,
+        where: whereOf(
+          ["station", "desktop"],
+          ["desktop", "station"],
+          ["desktop"],
+        ),
+      },
+      each,
+    ).map((item) => item.value);
+
+    expect(values.slice(0, 4)).toEqual(["open", "rename", "focus", "move"]);
+
+    if (values.includes("stop")) expect(values[4]).toBe("stop");
+  }),
+);
+
+propTest(
+  "Move is offered to any machine but its own, and is greyed out with a reason while it's moving or its machine is offline",
   property(
     state,
     gen.bool(),
@@ -165,9 +192,8 @@ propTest(
         each,
       );
 
-      const item = items[1];
+      const item = itemOf(items, "move");
 
-      expect(item?.value).toBe("move");
       expect(item?.label).toBe("Move to another machine");
 
       if (open !== undefined) {
@@ -188,6 +214,91 @@ propTest(
 );
 
 propTest(
+  "Rename is greyed out with a reason while its machine is offline or an open move holds it, and offered otherwise",
+  property(
+    state,
+    gen.bool(),
+    gen.constantFrom(
+      undefined,
+      "moving" as const,
+      "waiting" as const,
+      "landed" as const,
+    ),
+    (each, online, open) => {
+      const item = itemOf(
+        menuOf(
+          {
+            machine: "station",
+            move: open === undefined ? undefined : moveOf(open),
+            where: whereOf(online ? ["station"] : ["desktop"], ["desktop"]),
+          },
+          each,
+        ),
+        "rename",
+      );
+
+      expect(item?.label).toBe("Rename");
+
+      if (open !== undefined) {
+        expect(item?.disabled).toBe(true);
+        expect(item?.description).toContain("moving to Desktop");
+      } else if (!online) {
+        expect(item?.disabled).toBe(true);
+        expect(item?.description).toBe(
+          "Station is offline, so it can be renamed once it's back",
+        );
+      } else {
+        expect(item?.disabled).toBeFalsy();
+      }
+    },
+  ),
+);
+
+propTest(
+  "Bring to front is greyed out with a reason while no Herdr desktop is connected or the session's machine is offline, and offered otherwise",
+  property(state, gen.bool(), gen.bool(), (each, online, desktop) => {
+    const item = itemOf(
+      menuOf(
+        {
+          machine: "station",
+          where: whereOf(
+            online ? ["station"] : ["laptop"],
+            ["laptop"],
+            desktop ? ["laptop"] : [],
+          ),
+        },
+        each,
+      ),
+      "focus",
+    );
+
+    expect(item?.label).toBe("Bring to front");
+
+    if (!desktop) {
+      expect(item?.disabled).toBe(true);
+      expect(item?.description).toBe("No Herdr desktop is connected");
+    } else if (!online) {
+      expect(item?.disabled).toBe(true);
+      expect(item?.description).toBe(
+        "Station is offline, so it can come to the front once it's back",
+      );
+    } else {
+      expect(item?.disabled).toBeFalsy();
+    }
+  }),
+);
+
+propTest(
+  "before the machines are listed nothing is greyed out for being offline or having no desktop",
+  property(state, (each) => {
+    const items = menuOf({ machine: "station" }, each);
+
+    expect(itemOf(items, "rename")?.disabled).toBeFalsy();
+    expect(itemOf(items, "focus")?.disabled).toBeFalsy();
+  }),
+);
+
+propTest(
   "a session whose move is waiting offers Cancel move in place of Move, and one with nowhere else to go offers neither",
   property(state, gen.bool(), (each, alone) => {
     const waiting = menuOf(
@@ -199,8 +310,7 @@ propTest(
       each,
     );
 
-    expect(waiting[1]?.value).toBe("cancel-move");
-    expect(waiting[1]?.disabled).toBeFalsy();
+    expect(itemOf(waiting, "cancel-move")?.disabled).toBeFalsy();
     expect(waiting.some((item) => item.value === "move")).toBe(false);
 
     const none = menuOf(

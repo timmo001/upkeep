@@ -97,9 +97,13 @@ import { type Connection, noteFor, reconnecting } from "./watch.ts";
 import * as Actions from "./actions.ts";
 import "./confirm.ts";
 import type { ArchiveDialog } from "./confirm.ts";
+import "./focus.ts";
+import type { FocusDialog } from "./focus.ts";
 import "./move.ts";
 import type { MoveDialog } from "./move.ts";
 import { elsewhereOf, heldBy, holding } from "./moves.ts";
+import "./rename.ts";
+import type { RenameDialog } from "./rename.ts";
 import {
   machinesOf,
   menuItems,
@@ -341,6 +345,8 @@ export class Sessions extends LitElement {
   private readonly menu = createRef<GwContextMenu>();
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
+  private readonly renamer = createRef<RenameDialog>();
+  private readonly focuser = createRef<FocusDialog>();
   /** The row key the last pointer, key or press was on, for the menu that opens for it. */
   private aimed: string | undefined;
   /** What the open menu is for. */
@@ -925,6 +931,21 @@ export class Sessions extends LitElement {
     const moving = this.movingConsumer.value;
 
     switch (action) {
+      case "rename":
+        this.refocus = false;
+        void Actions.rename(this.renamer.value, remote, {
+          id: row.id,
+          title: row.title,
+        });
+
+        return;
+      case "focus":
+        if (moving === undefined) return;
+
+        this.refocus = false;
+        void Actions.focus(this.focuser.value, remote, moving, row, name);
+
+        return;
       case "move":
         if (row.machine === undefined || moving === undefined) return;
 
@@ -1349,6 +1370,8 @@ export class Sessions extends LitElement {
       </gw-context-menu>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
+      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}
         data-peek

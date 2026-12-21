@@ -10,17 +10,22 @@ import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import { type Move, MoveId, type MoveState } from "@upkeep/api/moves/Schema";
+import { DateTime } from "effect";
 import { chipOf } from "./nav.ts";
 import {
   applyMove,
+  elsewhereOf,
   failedFor,
   heldBy,
   holding,
   isOnline,
+  lastFirst,
   latest,
   noWhere,
 } from "./moves.ts";
+import { renamedTo } from "./title.ts";
 import type { Row } from "./tree.ts";
 
 const now = 1_000 * failedFor;
@@ -174,7 +179,100 @@ propTest(
   property(gen.constantFrom("station", "desktop", "laptop"), (machine) => {
     expect(isOnline(noWhere, machine)).toBe(true);
     expect(
-      isOnline({ known: true, online: new Set(), targets: [] }, machine),
+      isOnline(
+        { known: true, online: new Set(), targets: [], desktops: [] },
+        machine,
+      ),
     ).toBe(false);
+  }),
+);
+
+const machineOf = (
+  id: string,
+  connected: boolean,
+  tools: ReadonlyArray<string>,
+): Machine => ({
+  id: MachineId.make(id),
+  version: "0",
+  protocol: 20,
+  capabilities: { os: "linux", arch: "x64", runners: [], tools, steps: [] },
+  placement: {
+    lanes: 2,
+    takesRuns: true,
+    takesSessions: true,
+    herdrHome: false,
+  },
+  connected,
+  lastSeen: DateTime.makeUnsafe(0),
+  startedAt: DateTime.makeUnsafe(0),
+});
+
+propTest(
+  "a desktop is a connected machine with both herdr-app and hc, listed by name",
+  property(
+    gen.array(gen.tuple(gen.bool(), gen.bool(), gen.bool()), {
+      minLength: 0,
+      maxLength: 6,
+    }),
+    (flags) => {
+      const machines = flags.map(([connected, app, hc], index) =>
+        machineOf(`m${String.fromCharCode(97 + 5 - index)}`, connected, [
+          ...(app ? ["herdr-app"] : []),
+          ...(hc ? ["hc"] : []),
+        ]),
+      );
+
+      const { desktops } = elsewhereOf(machines, []);
+
+      expect(desktops).toEqual(
+        machines
+          .filter(
+            (machine, index) =>
+              machine.connected &&
+              flags[index]?.[1] === true &&
+              flags[index]?.[2] === true,
+          )
+          .map((machine) => machine.id)
+          .toSorted((a, b) => a.localeCompare(b)),
+      );
+    },
+  ),
+);
+
+propTest(
+  "the machine picked last is offered first and the rest keep their order; a last pick that isn't there changes nothing",
+  property(
+    gen.array(gen.constantFrom("a", "b", "c", "d"), {
+      minLength: 0,
+      maxLength: 4,
+    }),
+    gen.constantFrom("a", "b", "c", "d", "z", undefined),
+    (picks, last) => {
+      const machines: Array<string> = [...new Set(picks)];
+      const listed = lastFirst(machines, last);
+
+      expect([...listed].toSorted()).toEqual([...machines].toSorted());
+
+      if (last !== undefined && machines.includes(last))
+        expect(listed[0]).toBe(last);
+      else expect(listed).toEqual(machines);
+
+      expect(listed.filter((machine) => machine !== last)).toEqual(
+        machines.filter((machine) => machine !== last),
+      );
+    },
+  ),
+);
+
+propTest(
+  "a rename saves the trimmed title, and nothing when it's empty or the one it has",
+  property(gen.string(), gen.string(), (draft, title) => {
+    const saved = renamedTo(draft, title);
+
+    if (draft.trim() === "" || draft.trim() === title.trim())
+      expect(saved).toBeUndefined();
+    else expect(saved).toBe(draft.trim());
+
+    expect(renamedTo(` ${title} `, title)).toBeUndefined();
   }),
 );

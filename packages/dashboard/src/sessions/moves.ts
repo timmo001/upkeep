@@ -81,24 +81,42 @@ export const latest = (
     : undefined;
 };
 
-/** What the page knows of the machines: who is online, and who a session can move to. */
+/** What the page knows of the machines: who is online, who a session can move to, and where a Herdr window can open. */
 export interface Elsewhere {
   /** Whether the machines have been listed: before that nothing is known to be offline. */
   readonly known: boolean;
   readonly online: ReadonlySet<string>;
   /** The machines a session can move to, online or not. */
   readonly targets: ReadonlyArray<string>;
+  /** The connected machines with a Herdr window to open in: `herdr-app` and `hc` both. */
+  readonly desktops: ReadonlyArray<string>;
 }
 
 export const noWhere: Elsewhere = {
   known: false,
   online: new Set(),
   targets: [],
+  desktops: [],
 };
 
 /** Whether a machine is online, as far as is known: a machine isn't called offline before the list is there. */
 export const isOnline = (where: Elsewhere, machine: string) =>
   !where.known || where.online.has(machine);
+
+/** The machines with the one picked last first, the rest as they were; a last pick that isn't among them changes nothing. */
+export const lastFirst = (
+  machines: ReadonlyArray<string>,
+  last: string | undefined,
+): ReadonlyArray<string> =>
+  last !== undefined && machines.includes(last)
+    ? [last, ...machines.filter((machine) => machine !== last)]
+    : machines;
+
+/** Whether a machine can show a session in a Herdr window. */
+const isDesktop = (machine: Machine) =>
+  machine.connected &&
+  machine.capabilities.tools.includes("herdr-app") &&
+  machine.capabilities.tools.includes("hc");
 
 export const elsewhereOf = (
   machines: ReadonlyArray<Machine>,
@@ -109,4 +127,7 @@ export const elsewhereOf = (
     machines.flatMap((machine) => (machine.connected ? [machine.id] : [])),
   ),
   targets,
+  desktops: machines
+    .flatMap((machine) => (isDesktop(machine) ? [machine.id] : []))
+    .toSorted((a, b) => a.localeCompare(b)),
 });

@@ -16,8 +16,10 @@ import {
   phChatCircle,
   phChecks,
   phCopy,
+  phPencilSimple,
   phStop,
   phTerminal,
+  phTerminalWindow,
   phX,
 } from "../icons.ts";
 import { type Elsewhere, isOnline, noWhere } from "./moves.ts";
@@ -34,6 +36,8 @@ export const idleFoldAfter = 6 * hour;
 /** What a row's menu can do, by the `value` of its item. */
 export type RowAction =
   | "open"
+  | "rename"
+  | "focus"
   | "move"
   | "cancel-move"
   | "stop"
@@ -45,6 +49,8 @@ export type RowAction =
 export const rowActionOf = (value: string): RowAction | undefined => {
   switch (value) {
     case "open":
+    case "rename":
+    case "focus":
     case "move":
     case "cancel-move":
     case "stop":
@@ -154,12 +160,78 @@ const moveItems = (target: MenuTarget): ReadonlyArray<MenuItem> => {
   ];
 };
 
-/** The items of a session's menu, in the order they show: Open, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
+/**
+ * Rename: greyed out, with why in its description, while the session's machine
+ * is offline (the worker renames it in OpenCode) and while an open move holds
+ * it, which would carry the old title.
+ */
+const renameItem = (target: MenuTarget): MenuItem => {
+  const { machine, move } = target;
+  const where = target.where ?? noWhere;
+
+  const item = {
+    value: "rename",
+    label: "Rename",
+    icon: phPencilSimple,
+  };
+
+  if (move !== undefined)
+    return {
+      ...item,
+      description: `It's moving to ${capitalised(move.to)}, so it can be renamed once it's there`,
+      disabled: true,
+    };
+
+  if (machine !== undefined && !isOnline(where, machine))
+    return {
+      ...item,
+      description: `${capitalised(machine)} is offline, so it can be renamed once it's back`,
+      disabled: true,
+    };
+
+  return item;
+};
+
+/**
+ * Bring to front: opens the session in a Herdr window on a connected desktop,
+ * so greyed out, with why, when no desktop is connected or the session's own
+ * machine is offline.
+ */
+const focusItem = (target: MenuTarget): MenuItem => {
+  const { machine } = target;
+  const where = target.where ?? noWhere;
+
+  const item = {
+    value: "focus",
+    label: "Bring to front",
+    icon: phTerminalWindow,
+  };
+
+  if (where.known && where.desktops.length === 0)
+    return {
+      ...item,
+      description: "No Herdr desktop is connected",
+      disabled: true,
+    };
+
+  if (machine !== undefined && !isOnline(where, machine))
+    return {
+      ...item,
+      description: `${capitalised(machine)} is offline, so it can come to the front once it's back`,
+      disabled: true,
+    };
+
+  return item;
+};
+
+/** The items of a session's menu, in the order they show: Open, Rename, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
 export const menuItems = (
   session: SessionId,
   target: MenuTarget,
 ): ReadonlyArray<MenuItem> => [
   openItem,
+  renameItem(target),
+  focusItem(target),
   ...moveItems(target),
   ...(inTurn(target.state)
     ? [

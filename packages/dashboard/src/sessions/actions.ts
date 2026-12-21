@@ -5,7 +5,8 @@
  * session's subagents on the server; a session that is already gone counts as
  * archived. Each outcome is one toast, never a row in a list.
  */
-import { Cause, Effect, Option } from "effect";
+import { Cause, Effect, Option, Schema } from "effect";
+import { getStorage } from "@timmo001/groundwork-ui";
 import { unauthorized } from "@upkeep/api/remote";
 import { MachineId, type SessionId } from "@upkeep/api/ids";
 import type { MoveId } from "@upkeep/api/moves/Schema";
@@ -14,9 +15,11 @@ import * as SessionsService from "@upkeep/api/sessions/Service";
 import { announce } from "../decisions/toast.ts";
 import type { Moving } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
+import type { FocusDialog } from "./focus.ts";
 import { archiveSummary } from "./menu.ts";
 import type { MoveDialog } from "./move.ts";
-import { elsewhereOf, isOnline } from "./moves.ts";
+import { elsewhereOf, isOnline, lastFirst } from "./moves.ts";
+import type { RenameDialog } from "./rename.ts";
 import { capitalised } from "./title.ts";
 
 /** How many sessions a bulk archive ends at once: enough to be quick, few enough not to flood the worker. */
@@ -93,6 +96,130 @@ export const chooseMove = async (
 
   if (to !== undefined)
     await move(remote, session.id, name, to, isOnline(where, to));
+};
+
+/**
+ * Asks for a new title and renames the session, in the store and in OpenCode.
+ * Nothing is said when it works: the title changing on its row is the answer.
+ * A session that couldn't be renamed says why in a toast.
+ */
+export const rename = async (
+  dialog: RenameDialog | undefined,
+  remote: Remote,
+  session: { readonly id: SessionId; readonly title: string },
+) => {
+  const title = await dialog?.ask(session.title);
+
+  if (title === undefined) return;
+
+  const reason = await remote.runPromise(
+    SessionsService.Service.use((sessions) =>
+      sessions.rename({ session: session.id, title }),
+    ).pipe(
+      Effect.as(undefined),
+      Effect.catchTags({
+        SessionNotFound: () => Effect.succeed("it is already gone"),
+        SessionEnded: () => Effect.succeed("it has ended"),
+        NoRunner: () => Effect.succeed("its machine isn't connected"),
+      }),
+      Effect.catchCause((cause) => Effect.succeed(reasonOf(cause))),
+    ),
+  );
+
+  if (reason !== undefined)
+    announce(`Couldn't rename ${session.title}: ${reason}`, "danger");
+};
+
+/** Where Bring to front opened a session last, to offer first next time. */
+const focusKey = "upkeep.focus-on";
+
+const storage = getStorage();
+
+const decodeLast = Schema.decodeUnknownOption(MachineId);
+
+/** Opens or focuses the session in a Herdr window on `on` and says which; Herdr's or hc's own refusal is the toast's text. */
+const bringToFront = (
+  remote: Remote,
+  session: SessionId,
+  name: string,
+  on: string,
+) =>
+  remote.runPromise(
+    SessionsService.Service.use((sessions) =>
+      sessions.focus({ session, on: MachineId.make(on) }),
+    ).pipe(
+      Effect.map((focused) => {
+        storage.set(focusKey, on);
+        announce(
+          focused.opened
+            ? `Opened on ${capitalised(focused.machine)}`
+            : `Brought to front on ${capitalised(focused.machine)}`,
+          "success",
+        );
+      }),
+      Effect.catchTags({
+        FocusFailed: (failed) =>
+          Effect.succeed(announce(failed.message, "danger")),
+        SessionNotFound: () =>
+          Effect.succeed(
+            announce(
+              `Couldn't bring ${name} to front: it is already gone`,
+              "danger",
+            ),
+          ),
+        SessionEnded: () =>
+          Effect.succeed(
+            announce(`Couldn't bring ${name} to front: it has ended`, "danger"),
+          ),
+        NoRunner: () =>
+          Effect.succeed(
+            announce(
+              `Couldn't bring ${name} to front: no connected desktop or machine can show it`,
+              "danger",
+            ),
+          ),
+      }),
+      Effect.catchCause((cause) =>
+        Effect.succeed(
+          announce(
+            `Couldn't bring ${name} to front: ${reasonOf(cause)}`,
+            "danger",
+          ),
+        ),
+      ),
+    ),
+  );
+
+/**
+ * Brings a session to the front in a Herdr window: straight away with one
+ * desktop connected, else asking which, the one picked last first.
+ */
+export const focus = async (
+  dialog: FocusDialog | undefined,
+  remote: Remote,
+  moving: Moving,
+  session: { readonly id: SessionId },
+  name: string,
+) => {
+  const desktops = lastFirst(
+    elsewhereOf(moving.machines, moving.targets).desktops,
+    Option.getOrUndefined(decodeLast(storage.get(focusKey))),
+  );
+
+  if (desktops.length === 0) {
+    announce("No Herdr desktop is connected", "warning");
+
+    return;
+  }
+
+  const [only] = desktops;
+
+  const on =
+    desktops.length === 1 && only !== undefined
+      ? only
+      : await dialog?.ask({ title: name, desktops });
+
+  if (on !== undefined) await bringToFront(remote, session.id, name, on);
 };
 
 /** Takes back a move that is waiting for its machine, and says so; a refusal is a warning in the server's words. */
