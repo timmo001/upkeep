@@ -237,11 +237,32 @@ test("a commit on the branch that conflicts with the parent is left for the next
 });
 
 test("only a refusal because the branch moved is one a run looks at again", () => {
-  const rejected = (reason: PushRejected["reason"]) =>
-    new PushRejected({ repo: "acme/site", branch: "b", reason, message: "" });
+  const rejected = (reason: PushRejected["reason"], message = "") =>
+    new PushRejected({ repo: "acme/site", branch: "b", reason, message });
 
-  expect(branchMoved(rejected("moved"))).toBe(true);
+  expect(branchMoved(rejected("moved", "[rejected] (stale info)"))).toBe(true);
 
   for (const reason of ["protected", "denied", "other"] as const)
     expect(branchMoved(rejected(reason))).toBe(false);
+});
+
+test("a remote refusing a non-fast-forward is not a moved branch, and fails the push", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  sh(originOf(root, repo), ["config", "receive.denyNonFastForwards", "true"]);
+
+  const refused = await program(
+    Effect.gen(function* () {
+      const { made } = yield* rebased(repo);
+
+      return yield* pushRebase(made);
+    }),
+  );
+
+  const error = Option.getOrUndefined(Exit.findErrorOption(refused));
+
+  expect(Exit.isFailure(refused)).toBe(true);
+  expect(error).toBeInstanceOf(PushRejected);
+  expect(error instanceof PushRejected && error.reason).toBe("moved");
+  expect(wasMoved(refused)).toBe(false);
 });

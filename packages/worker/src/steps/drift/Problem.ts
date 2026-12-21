@@ -41,17 +41,18 @@ export const ofGit = (error: GitFailed) =>
     : failure(error.message, true);
 
 /**
- * A push the remote refused because the branch moved since it was read: its
- * lease (`stale info`), a non-fast-forward, or a branch that now exists. The
- * branch and the push aren't wrong, the run's view of the branch is stale
- * (another run pushed it, or someone did by hand), so the run looks again and
- * decides (`agents/run/Moved.ts`) rather than failing. Any other refusal stays
- * what `ofCheckouts` makes of it.
+ * A push the remote refused because its lease no longer held (`stale info`):
+ * the branch moved since it was read. The branch and the push aren't wrong,
+ * the run's view of the branch is stale (another run pushed it, or someone did
+ * by hand), so the run looks again and decides (`agents/run/Moved.ts`) rather
+ * than failing. Any other refusal stays what `ofCheckouts` makes of it,
+ * including a remote's own `[remote rejected] (non-fast-forward)`, which a
+ * fresh lease doesn't cure.
  */
 export const branchMoved = (
   error: PushRejected,
 ): error is PushRejected & { readonly reason: "moved" } =>
-  error.reason === "moved";
+  error.reason === "moved" && /stale info/i.test(error.message);
 
 /** What Checkouts can fail with, as the repository's problem or the step's. */
 export const ofCheckouts = (
