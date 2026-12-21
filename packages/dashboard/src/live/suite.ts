@@ -238,15 +238,9 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           return;
 
         case "forward":
-          await page.evaluate(
-            () =>
-              new Promise<void>((resolve) => {
-                // The page's popstate lands in a task of its own: wait for it, or give up when there was no entry to go to
-                addEventListener("popstate", () => resolve(), { once: true });
-                setTimeout(resolve, 150);
-                history.forward();
-              }),
-          );
+          await page.evaluate(() => {
+            history.forward();
+          });
 
           return;
 

@@ -104,26 +104,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     }
 
     if (action.kind === "back" || action.kind === "forward") {
-      // Back only from an entry the trial pushed, so it never leaves the page; the page's popstate lands in a task of its own
-      await page.evaluate(
-        (what) =>
-          new Promise<void>((resolve) => {
-            const pushed = history.state?.tearEntry === true;
-
-            if (what === "back" && !pushed) {
-              resolve();
-
-              return;
-            }
-
-            addEventListener("popstate", () => resolve(), { once: true });
-            setTimeout(resolve, 150);
-
-            if (what === "back") history.back();
-            else history.forward();
-          }),
-        action.kind,
-      );
+      // Back only from an entry the trial pushed, so it never leaves the page
+      await page.evaluate((what) => {
+        if (what === "forward") history.forward();
+        else if (history.state?.tearEntry === true) history.back();
+      }, action.kind);
 
       return;
     }
