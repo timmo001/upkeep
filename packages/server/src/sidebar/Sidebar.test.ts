@@ -151,6 +151,7 @@ const run = <A, E>(
       shepherdAdd: unused,
       shepherdUpdate: unused,
       shepherdStop: unused,
+      shepherdRemove: unused,
       shepherdRecord: unused,
       shepherdEvents: unused,
     }),
