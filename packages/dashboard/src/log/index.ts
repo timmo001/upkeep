@@ -20,8 +20,10 @@
 import { ContextConsumer } from "@lit/context";
 import { VirtualizerController } from "@tanstack/lit-virtual";
 import {
+  HeldId,
   LogEntryId,
   RepoSlug,
+  SessionId,
   type AutomationId,
   type RunId,
 } from "@upkeep/api/ids";
@@ -62,6 +64,18 @@ import { readOf } from "./filter.ts";
 import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
 type Load = "loading" | "ready" | "unreachable";
+
+const heldIn = Schema.decodeUnknownOption(Schema.Struct({ held: HeldId }));
+
+const sessionIn = Schema.decodeUnknownOption(
+  Schema.Struct({ session: SessionId }),
+);
+
+/** The decision and the session a row's data names, for its Open buttons. */
+const linksOf = (data: Entry["data"]) => ({
+  held: Option.getOrUndefined(heldIn(data))?.held,
+  session: Option.getOrUndefined(sessionIn(data))?.session,
+});
 
 type Raw =
   | { readonly kind: "loading"; readonly run: RunId }
@@ -935,6 +949,7 @@ export class LogPanel extends LitElement {
   private detailView(entry: Entry) {
     const talk = entry.kind === "talk" ? talkOf(entry.text) : undefined;
     const data = entry.data;
+    const { held, session } = linksOf(data);
 
     return html`<div
       class="details"
@@ -1026,6 +1041,40 @@ export class LogPanel extends LitElement {
                     });
                 }}
                 >Open the work</gw-button
+              >`
+        }
+        ${
+          held === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-held
+                @click=${() =>
+                  this.open.value?.open({
+                    area: "decisions",
+                    params: { held },
+                  })}
+                >Open the decision</gw-button
+              >`
+        }
+        ${
+          session === undefined
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-open-session
+                @click=${() => {
+                  if (entry.coordinator !== undefined)
+                    this.selected.value?.select(entry.coordinator);
+
+                  this.selected.value?.selectSession(session);
+                  this.open.value?.open("chat");
+                }}
+                >Open the session</gw-button
               >`
         }
         ${this.actionsOf(entry)}

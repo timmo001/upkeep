@@ -6,6 +6,7 @@
  * built, and a change moves or removes one item without loading anything.
  */
 import { heldOrder } from "@upkeep/api/held/order";
+import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
 import { isSkillsSubject } from "@upkeep/api/runs/heal";
 import type {
   Choice,
@@ -54,6 +55,37 @@ export const permissionGroups = (choices: ReadonlyArray<Choice>) => ({
     (choice) => !choice.id.startsWith("allow-") && choice.id !== "deny",
   ),
 });
+
+/** How an item that is no longer open was settled, as its read-only page says it: never an agent's pull-back or recorded answer as his own. */
+export const closedLine = (item: Held) => {
+  const pulled = pulledBackLine(item);
+
+  if (pulled !== undefined) return pulled;
+
+  switch (item.state) {
+    case "open":
+      return "Still open";
+    case "superseded":
+      return "Replaced by a newer one";
+    case "withdrawn":
+      return "Withdrawn";
+    case "answered": {
+      const recorded = recordedLine(item.answer);
+
+      if (recorded !== undefined) return recorded;
+
+      const choice = item.choices.find(
+        (each) => each.id === item.answer?.choice,
+      );
+
+      const said = choice?.label ?? item.answer?.text?.trim();
+
+      return said === undefined || said === ""
+        ? "You answered"
+        : `You answered: ${said}`;
+    }
+  }
+};
 
 /** How long ago, in the words the sheet uses. */
 export const ageText = (nowMs: number, thenMs: number) => {

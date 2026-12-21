@@ -24,8 +24,9 @@
  * over the page), that j, sent wherever the focus is, lands on a row, that
  * the Needs-you column holds exactly the open permissions with the same
  * answers on them (pressed from there too) and an All button, that assigning
- * an unowned session moves it, and that a change to the stream moves one row
- * and refetches nothing.
+ * an unowned session moves it, that a jump to an item no longer open shows
+ * it read-only, saying how it was settled as the server has it, and that a
+ * change to the stream moves one row and refetches nothing.
  *
  * Under tear-browser 0.4.0 an open stream stops reaching the page after a
  * real press, and only the harness's own `open` and `close` make one, so the
@@ -50,6 +51,7 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Match, Schema } from "effect";
 import {
   choicesOf,
+  closedLine,
   entriesOf,
   groupsOf,
   reviewOf,
@@ -183,6 +185,18 @@ const seed = Effect.gen(function* () {
   );
 
   yield* held.withdraw({ held: gone.id });
+
+  const pulled = yield* held.hold(
+    item("pulled", "decision", "Pulled-back question", {
+      choices: choices("a", "b"),
+    }),
+  );
+
+  yield* held.withdraw({
+    held: pulled.id,
+    reason: "The branch it asked about was merged",
+    session: SessionId.make("ses_stray"),
+  });
 
   yield* sessions.link({
     session: SessionId.make("ses_stray"),
@@ -325,6 +339,10 @@ const ViewSchema = Schema.Struct({
     }),
   ),
   detail: Schema.NullOr(CardSchema),
+  /** The read-only page of an item asked for that is no longer open: its id and how it says it was settled. */
+  closed: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, line: Schema.String }),
+  ),
   /** The Answered list answers used to add to a card: gone, a toast says it instead. */
   outcomeRows: Schema.Number,
   /** What the last j sent to the open sheet found: how many rows it had, and whether one had the focus after; null before one. */
@@ -693,6 +711,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .toSorted(),
         })),
         detail,
+        closed: (() => {
+          const page = root?.querySelector("[data-detail] [data-closed]");
+
+          return page == null
+            ? null
+            : {
+                id: page.getAttribute("data-closed") ?? "",
+                line: text(page.querySelector("[data-closed-line]")) ?? "",
+              };
+        })(),
         outcomeRows:
           root?.querySelectorAll("[data-outcome], [data-answered]").length ?? 0,
         jPress:
@@ -1314,6 +1342,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     for (const held of server.held.filter((each) => each.state === "open"))
       out.push(step(drive<DriveAct, Act>({ kind: "jump", held: held.id })));
 
+    // A jump to one no longer open, as the Log's Open the decision does
+    for (const held of server.held.filter((each) => each.state !== "open"))
+      out.push(step(drive<DriveAct, Act>({ kind: "jump", held: held.id })));
+
     if (view.page === "detail")
       out.push(step(drive<DriveAct, Act>({ kind: "back" })));
 
@@ -1672,6 +1704,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(view.jumpPress.picked, "a-jump-picks-the-item").toEqual(
         view.jumpPress.id,
       );
+
+    // One no longer open shows read-only, saying how it was settled as the server has it
+    if (view.closed !== null) {
+      const closed = view.closed;
+      const found = server.held.find((each) => each.id === closed.id);
+
+      expect(
+        found !== undefined && found.state !== "open",
+        "a-closed-page-is-for-one-no-longer-open",
+      ).toEqual(true);
+      expect(view.picked, "a-closed-page-is-the-one-picked").toEqual(closed.id);
+
+      if (found !== undefined)
+        expect(closed.line, "a-closed-page-says-how-it-was-settled").toEqual(
+          closedLine(Schema.decodeUnknownSync(HeldSchema)(found)),
+        );
+    }
 
     // The chevron back shows the list again with the row it came from focused, and the sheet still open
     if (view.backPress !== null) {

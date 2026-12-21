@@ -11,11 +11,12 @@
  * (so a tailed row appears once, at the top, and a page of older rows follows
  * the last without a gap); an older page is read only for each scroll to the
  * end, a tailed row costs no read; a failed run's raw log shows its words
- * while kept and says it's gone once it isn't.
+ * while kept and says it's gone once it isn't; a row whose data names a held
+ * item or a session offers to open each.
  */
 import { CoordinatorId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
-import { DateTime, Effect, Schema } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
 import {
   type Action,
   choice,
@@ -35,7 +36,15 @@ const View = Schema.Struct({
   /** Newest first, by the page's filter: `<coordinator or *>:<notable only>`. */
   lists: Schema.Record(
     Schema.String,
-    Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String })),
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        text: Schema.String,
+        /** Whether the row's data names a held item, and a session. */
+        held: Schema.Boolean,
+        session: Schema.Boolean,
+      }),
+    ),
   ),
   /** Whether each seeded run's raw log is still kept. */
   raws: Schema.Record(Schema.String, Schema.Boolean),
@@ -91,6 +100,24 @@ const seed = Effect.gen(function* () {
       coordinator: id("kestrel"),
     });
 
+  // Rows about a held item, as a pull-back and a recorded answer log them, and one with only the item
+  yield* log.append({
+    kind: "system",
+    text: "Ship it? Pulled back by kestrel: merged",
+    notable: true,
+    level: "info",
+    coordinator: id("kestrel"),
+    data: { held: "held_pulled", session: "ses_kestrel" },
+  });
+  yield* log.append({
+    kind: "system",
+    text: "Held item dismissed",
+    notable: true,
+    level: "info",
+    coordinator: id("kestrel"),
+    data: { held: "held_dismissed" },
+  });
+
   // Failed runs: two with their raw log kept, two whose raw log has been let go
   const failed: ReadonlyArray<{
     run: string;
@@ -136,9 +163,21 @@ const act = (action: Act) =>
     }),
   ).pipe(Effect.ignore);
 
+const heldIn = Schema.decodeUnknownOption(
+  Schema.Struct({ held: Schema.NonEmptyString }),
+);
+
+const sessionIn = Schema.decodeUnknownOption(
+  Schema.Struct({ session: Schema.NonEmptyString }),
+);
+
 const observe = Effect.gen(function* () {
   const log = yield* Log.Service;
-  const lists: Record<string, ReadonlyArray<{ id: string; text: string }>> = {};
+
+  const lists: Record<
+    string,
+    ReadonlyArray<{ id: string; text: string; held: boolean; session: boolean }>
+  > = {};
 
   for (const name of [...coordinators, "*"])
     for (const notableOnly of [true, false]) {
@@ -151,6 +190,8 @@ const observe = Effect.gen(function* () {
       lists[`${name}:${notableOnly}`] = page.entries.map((entry) => ({
         id: entry.id,
         text: entry.text,
+        held: Option.isSome(heldIn(entry.data)),
+        session: Option.isSome(sessionIn(entry.data)),
       }));
     }
 
@@ -355,11 +396,22 @@ export default rightTest<never, Act>({
       row.row.startsWith("detail:"),
     );
 
-    if (picked !== undefined && detail !== undefined)
+    if (picked !== undefined && detail !== undefined) {
       expect(
         detail.text.includes(picked.text),
         "the-detail-says-what-the-server-logged",
       ).toEqual(true);
+
+      // A row about a held item opens it, and the session that acted
+      expect(
+        detail.text.includes("Open the decision"),
+        "a-row-naming-a-decision-offers-to-open-it",
+      ).toEqual(picked.held);
+      expect(
+        detail.text.includes("Open the session"),
+        "a-row-naming-a-session-offers-to-open-it",
+      ).toEqual(picked.session);
+    }
 
     const count = Number(host["count"] ?? "0");
 

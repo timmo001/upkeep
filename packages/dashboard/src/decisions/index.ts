@@ -42,8 +42,9 @@ import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import * as Infra from "@upkeep/api/infra/Service";
+import * as HeldService from "@upkeep/api/held/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
-import type { HeldId } from "@upkeep/api/ids";
+import { HeldId } from "@upkeep/api/ids";
 import * as Runs from "@upkeep/api/runs/Service";
 import { Clock, DateTime, Duration, Effect } from "effect";
 import { css, html, nothing } from "lit";
@@ -69,6 +70,7 @@ import {
   ageText,
   categories,
   chipOf,
+  closedLine,
   coordinatorOf,
   countsOf,
   createdOf,
@@ -78,6 +80,7 @@ import {
   everything,
   groupsOf,
   heldOf,
+  kindLabel,
   type Link,
   neighbour,
   quickChoiceOf,
@@ -115,6 +118,7 @@ export class Decisions extends Sheet implements AnswerHost {
     filter: { state: true },
     targeted: { state: true },
     focused: { state: true },
+    closed: { state: true },
   };
 
   static override readonly styles = [
@@ -324,6 +328,57 @@ export class Decisions extends Sheet implements AnswerHost {
         border-color: var(--gw-color-border-danger);
       }
 
+      /* An item that is no longer open: read-only, with no answers */
+      .closed {
+        display: grid;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-3);
+        background: var(--gw-color-surface-raised);
+        border: var(--gw-border-width) solid var(--gw-color-border-normal);
+        border-radius: var(--gw-radius-panel);
+      }
+
+      .closed h3 {
+        margin: 0;
+        color: var(--gw-color-text-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .closed p {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .closed-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1) var(--gw-space-2);
+        align-items: center;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .closed-line {
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .closed-summary {
+        color: var(--gw-color-text-secondary);
+      }
+
+      .closed-facts {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: var(--gw-space-1) var(--gw-space-3);
+        margin: 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
+      }
+
+      .closed-facts dd {
+        margin: 0;
+      }
+
       gw-alert {
         margin: var(--gw-space-3) var(--gw-space-3) 0;
       }
@@ -336,6 +391,9 @@ export class Decisions extends Sheet implements AnswerHost {
   declare private targeted: string | undefined;
   /** The row the keys last reached, which a Tab into the list lands on. */
   declare private focused: string | undefined;
+  /** An item asked for that is no longer open, shown read-only while it's the one picked; no item when the server doesn't know it. */
+  declare private closed:
+    { readonly id: string; readonly item: Held | undefined } | undefined;
 
   private readonly roster = new Roster(this);
   private readonly answers = new HeldAnswers(this);
@@ -357,6 +415,9 @@ export class Decisions extends Sheet implements AnswerHost {
     row: (id) => this.rowOf(id),
     list: () => within(this, ".items"),
     enter: () => this.answerFor(),
+    changed: (id) => {
+      if (id !== this.closed?.id) this.closed = undefined;
+    },
   });
 
   private readonly entries = memoised(
@@ -380,6 +441,7 @@ export class Decisions extends Sheet implements AnswerHost {
     this.filter = everything;
     this.targeted = undefined;
     this.focused = undefined;
+    this.closed = undefined;
 
     this.addEventListener("keydown", this.onKey);
 
@@ -800,6 +862,66 @@ export class Decisions extends Sheet implements AnswerHost {
     );
   }
 
+  /** Reads an item asked for that is no longer open, then picks it, so its page shows how it was settled. */
+  private lookUp(id: string) {
+    this.run(
+      Effect.flatMap(HeldService.Service, (held) =>
+        held.get({ held: HeldId.make(id) }),
+      ).pipe(
+        Effect.map((item): Held | undefined => item),
+        Effect.catchTag("HeldNotFound", () => Effect.succeed(undefined)),
+        Effect.tap((item) =>
+          Effect.sync(() => {
+            this.closed = { id, item };
+            this.picked.pick(id);
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** An item that is no longer open, as a page that only reads: how it was settled, and what it asked. */
+  private closedView(closed: NonNullable<Decisions["closed"]>) {
+    const { item } = closed;
+
+    if (item === undefined)
+      return html`<gw-empty-state
+        heading="Not found"
+        data-closed=${closed.id}
+        data-closed-missing
+        >The server doesn't know this decision any more.</gw-empty-state
+      >`;
+
+    const now = Date.now();
+
+    return html`<article class="closed" data-closed=${item.id}>
+      <div class="closed-meta">
+        <gw-chip size="small">${kindLabel[item.kind]}</gw-chip>
+        <gw-chip size="small" tone="neutral">Closed</gw-chip>
+        <span>${this.roster.nameOf(item.coordinator)}</span>
+      </div>
+      <h3>${item.title}</h3>
+      <p class="closed-line" data-closed-line>${closedLine(item)}</p>
+      ${
+        item.summary.trim() === ""
+          ? nothing
+          : html`<p class="closed-summary">${item.summary}</p>`
+      }
+      <dl class="closed-facts">
+        <dt>Asked</dt>
+        <dd>${ageText(now, DateTime.toEpochMillis(item.createdAt))}</dd>
+        ${
+          item.settledAt === undefined
+            ? nothing
+            : html`<dt>Closed</dt>
+                <dd>
+                  ${ageText(now, DateTime.toEpochMillis(item.settledAt))}
+                </dd>`
+        }
+      </dl>
+    </article>`;
+  }
+
   /** An item the user asked for is shown: the filter changes to include it, and it is picked, scrolled to, takes the focus and is marked. Then the page keeps something picked: the first on a wide screen, the next when the one picked is answered, the list on a narrow one. */
   override willUpdate() {
     this.hadFocus = this.matches(":focus-within");
@@ -850,6 +972,10 @@ export class Decisions extends Sheet implements AnswerHost {
             if (this.targeted === wanted) this.targeted = undefined;
           }, 2500);
         });
+      } else if (this.needing.connection === "connected") {
+        // No longer open: the server's own record of it, read-only
+        this.handled = target;
+        this.lookUp(wanted);
       }
     }
 
@@ -858,7 +984,11 @@ export class Decisions extends Sheet implements AnswerHost {
     const order = this.order();
     const chosen = this.picked.selected;
 
-    if (chosen !== undefined && !order.includes(chosen)) {
+    if (
+      chosen !== undefined &&
+      chosen !== this.closed?.id &&
+      !order.includes(chosen)
+    ) {
       if (this.picked.narrow) this.picked.back();
       else {
         const at = this.last.indexOf(chosen);
@@ -1049,6 +1179,11 @@ export class Decisions extends Sheet implements AnswerHost {
     const chosen = this.picked.selected;
     const entry = shown.find((each) => each.id === chosen);
 
+    const closed =
+      this.closed !== undefined && this.closed.id === chosen
+        ? this.closed
+        : undefined;
+
     return html`<upkeep-split
       page=${this.picked.page ?? nothing}
       storage-key="upkeep.decisions.list.width"
@@ -1104,13 +1239,15 @@ export class Decisions extends Sheet implements AnswerHost {
             : nothing
         }
         ${
-          entry === undefined
-            ? shown.length === 0 && connected
-              ? html`<gw-empty-state heading="Nothing waiting on you"
-                  >Nothing is held under this view.</gw-empty-state
-                >`
-              : nothing
-            : this.card(entry)
+          closed !== undefined
+            ? this.closedView(closed)
+            : entry === undefined
+              ? shown.length === 0 && connected
+                ? html`<gw-empty-state heading="Nothing waiting on you"
+                    >Nothing is held under this view.</gw-empty-state
+                  >`
+                : nothing
+              : this.card(entry)
         }
       </div>
     </upkeep-split>`;
