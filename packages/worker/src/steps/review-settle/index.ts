@@ -20,10 +20,11 @@
  *   `--force-with-lease` over the tip the rebase started from, so a branch
  *   that moved since is never overwritten. A rebase whose worktree is gone or
  *   has moved, or whose branch moved, is held again recommending Start fresh.
- * - `revise-resume` sends the note to the builder's own session in its kept
- *   worktree; `revise-fresh` starts a new builder, on any machine, on a fresh
- *   checkout with the earlier change applied and the note. Either holds the
- *   new change as a review.
+ * - `revise-resume` sends the builder's own session in its kept worktree the
+ *   note with why the change came back, once per answer; `revise-fresh` starts
+ *   a new builder, on any machine, on a fresh checkout with the earlier change
+ *   applied and the note. Either holds the new change as a review, unless the
+ *   resumed builder commits nothing, which ends the settle there.
  * - `drop` releases the kept worktree and ends the builder.
  *
  * The step is queued only for items that nobody else settles: Shepherd's held
@@ -882,6 +883,29 @@ const startFresh = Effect.fnUntraced(function* (
   );
 });
 
+/**
+ * What a resumed builder is told: what he asked for, and why the change came
+ * back to it (a failed landing's error, the reviewer's notes), so a revise
+ * with no note isn't a bare "revise". A turn that commits nothing ends the
+ * settle without holding the change again.
+ */
+const resumePrompt = (answered: Answered, note: string) => {
+  const { detail } = answered;
+
+  return [
+    note === ""
+      ? "Your change was sent back to you to revise."
+      : `Your change was sent back to you to revise. What the user asked for:\n${note}`,
+    ...(detail.error === undefined
+      ? []
+      : [`Why it came back: ${detail.error}`]),
+    ...(detail.reviewNotes === undefined
+      ? []
+      : [`What a reviewer said about it:\n${detail.reviewNotes}`]),
+    "Revise it in this worktree and commit, then end with your outcome block. If there's nothing to change, commit nothing and say why in your outcome block: the change is then not held for review again.",
+  ].join("\n\n");
+};
+
 const revise = Effect.fnUntraced(function* (
   answered: Answered,
   context: StepContext,
@@ -924,7 +948,7 @@ const revise = Effect.fnUntraced(function* (
     const resumed = yield* Effect.scoped(
       agent.run({
         ...base,
-        prompt: note === "" ? "Please revise your change." : note,
+        prompt: resumePrompt(answered, note),
         resume: { session: detail.session, worktree: detail.worktree },
       }),
     ).pipe(Effect.result);

@@ -43,7 +43,11 @@
  *   the lease refuses, nothing is overwritten, and the review is held again
  *   recommending Start fresh.
  * - `reviseResume`: Request changes with a note, resuming the builder,
- *   prompts the builder's own session with the note and nothing else.
+ *   prompts the builder's own session once, with the note, and holds what it
+ *   revised.
+ * - `reviseNothing`: the recommended Request changes with no note on a review
+ *   that didn't land prompts the builder once, saying why it came back; the
+ *   builder commits nothing, so the settle ends with nothing held again.
  * - `reviseRebase`: Request changes on a held drift rebase, resuming the
  *   builder, holds it again still a rebase onto its parent, to be landed with
  *   a lease, not as the branch's whole change.
@@ -96,6 +100,7 @@ const scenarios = [
   "forcePush",
   "forceMoved",
   "reviseResume",
+  "reviseNothing",
   "reviseRebase",
   "reviseFresh",
   "freshAway",
@@ -216,6 +221,13 @@ type Reply =
       readonly op: "reviseResume";
       readonly result: string | undefined;
       readonly prompts: ReadonlyArray<string>;
+      readonly moved: boolean;
+    }
+  | {
+      readonly op: "reviseNothing";
+      readonly result: string | undefined;
+      readonly prompts: ReadonlyArray<string>;
+      readonly again: number;
       readonly moved: boolean;
     }
   | {
@@ -941,7 +953,7 @@ const rebasedBranch = async (app: Suite, repo: string, resumable = false) => {
     }),
   );
 
-  return { origin, tree, item };
+  return { origin, tree, item, session };
 };
 
 const forcePush = async (app: Suite): Promise<Reply> => {
@@ -1005,7 +1017,11 @@ const forceMoved = async (app: Suite): Promise<Reply> => {
 };
 
 /** A builder's kept worktree and its session on `worker-a`, with a held review for them. */
-const builder = async (app: Suite, repo: string) => {
+const builder = async (
+  app: Suite,
+  repo: string,
+  more: Partial<ReviewDetail> = {},
+) => {
   const { work } = await makeOrigin(app, repo);
   const tree = await keptWorktree(app, workerA, repo);
 
@@ -1035,6 +1051,7 @@ const builder = async (app: Suite, repo: string) => {
       worktree: tree.path,
       machine: workerA,
       ...(session !== undefined && { session: sessionId(session.id) }),
+      ...more,
     }),
   );
 
@@ -1045,15 +1062,46 @@ const builder = async (app: Suite, repo: string) => {
 const outcomeBlock = (summary: string) =>
   `Done.\n\`\`\`outcome\n${JSON.stringify({ summary, result: "changed", verdict: "pass", findings: [] })}\n\`\`\`\n`;
 
-/** The stand-in OpenCode answers every prompt at once with an outcome block, as a model that has already finished would. */
-const answering = (fake: FakeOpenCode | undefined, summary: string) => {
+/** A commit the builder makes in its worktree during its turn, as a revising model would. */
+const commitInTurn = (directory: string) => {
+  // A test author's git, outside the layers of the code under test, and
+  // synchronous so it lands before the turn's answer is written
+  // oxlint-disable-next-line timmo-effect/prefer-platform-services
+  const made = Bun.spawnSync([
+    "sh",
+    "-c",
+    'printf "empty\\n" > "$1/empty.txt" && git -C "$1" add -A && git -C "$1" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false commit --quiet -m "Cover the empty case"',
+    "sh",
+    directory,
+  ]);
+
+  if (made.exitCode !== 0)
+    throw new Error(`The builder's commit failed: ${made.stderr.toString()}`);
+};
+
+/**
+ * The stand-in OpenCode answers every prompt at once with an outcome block, as
+ * a model that has already finished would. The `revising` session, when
+ * named, commits in its worktree first, as a builder that revised its change.
+ */
+const answering = (
+  fake: FakeOpenCode | undefined,
+  summary: string,
+  revising?: string,
+) => {
   if (fake === undefined) return () => undefined;
 
   const push = fake.prompts.push.bind(fake.prompts);
 
   fake.prompts.push = (...prompted) => {
-    for (const each of prompted)
+    for (const each of prompted) {
+      const directory = fake.sessions.get(each.session)?.directory;
+
+      if (each.session === revising && directory !== undefined)
+        commitInTurn(directory);
+
       fake.write(each.session, "assistant", outcomeBlock(summary));
+    }
 
     return push(...prompted);
   };
@@ -1068,7 +1116,7 @@ const reviseResume = async (app: Suite): Promise<Reply> => {
   const { item, session } = await builder(app, repo);
   const before = await tip(app, repo);
   const fake = app.opencode.get(workerA)?.fake;
-  const stop = answering(fake, "Covered the empty case");
+  const stop = answering(fake, "Covered the empty case", session?.id);
 
   const ended = await settled(app, item, "revise-resume", {
     text: note,
@@ -1085,11 +1133,50 @@ const reviseResume = async (app: Suite): Promise<Reply> => {
   };
 };
 
+/** Why the review in `reviseNothing` came back, as a failed landing holds it again. */
+const didntLand =
+  "It didn't land: The change doesn't apply to main any more, even rebased";
+
+const reviseNothing = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/nothing";
+  const { item, session } = await builder(app, repo, { error: didntLand });
+  const before = await tip(app, repo);
+  const fake = app.opencode.get(workerA)?.fake;
+  const stop = answering(fake, "Nothing to change: it's on main already");
+
+  // The recommended Request changes, pressed with no note
+  const ended = await settled(app, item, "revise-resume", {
+    within: 120_000,
+  }).finally(stop);
+
+  const open = await on(
+    app,
+    Effect.flatMap(Held, (held) =>
+      held.list({ states: ["open"], kinds: ["review"] }),
+    ),
+  );
+
+  return {
+    op: "reviseNothing",
+    result: ended?.result,
+    prompts: (fake?.prompts ?? [])
+      .filter((prompt) => prompt.session === session?.id)
+      .map((prompt) => prompt.text),
+    again: open.filter((each) => each.about.repo === repoSlug(repo)).length,
+    moved: (await tip(app, repo)) !== before,
+  };
+};
+
 const reviseRebase = async (app: Suite): Promise<Reply> => {
   const repo = "acme/reviserebase";
-  const { origin, item } = await rebasedBranch(app, repo, true);
+  const { origin, item, session } = await rebasedBranch(app, repo, true);
   const before = await git(origin, ["rev-parse", "follow"]);
-  const stop = answering(app.opencode.get(workerA)?.fake, "Covered the case");
+
+  const stop = answering(
+    app.opencode.get(workerA)?.fake,
+    "Covered the case",
+    session?.id,
+  );
 
   const ended = await settled(app, item, "revise-resume", {
     text: note,
@@ -1230,6 +1317,7 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   forcePush,
   forceMoved,
   reviseResume,
+  reviseNothing,
   reviseRebase,
   reviseFresh,
   freshAway,
@@ -1455,11 +1543,31 @@ const judge = (reply: Reply) => {
       return;
     case "reviseResume":
       expect(reply.result, "resume-ends").toEqual("held");
-      expect(
-        reply.prompts,
-        "resume-prompts-the-builders-session-with-the-note",
-      ).toEqual([note]);
+      assert(
+        reply.prompts.length === 1 &&
+          reply.prompts.every((each) => each.includes(note)),
+        "resume-prompts-the-builders-session-once-with-the-note",
+        JSON.stringify(reply.prompts),
+      );
       assert(!reply.moved, "resume-lands-nothing", "the origin moved");
+
+      return;
+    case "reviseNothing":
+      expect(reply.result, "nothing-to-change-ends-the-settle").toEqual(
+        "nothing",
+      );
+      assert(
+        reply.prompts.length === 1 &&
+          reply.prompts.every(
+            (each) =>
+              each.includes(`Why it came back: ${didntLand}`) &&
+              !each.includes("Please revise your change."),
+          ),
+        "nothing-prompts-once-saying-why-it-came-back",
+        JSON.stringify(reply.prompts),
+      );
+      expect(reply.again, "nothing-holds-no-review-again").toEqual(0);
+      assert(!reply.moved, "nothing-lands-nothing", "the origin moved");
 
       return;
     case "reviseRebase":

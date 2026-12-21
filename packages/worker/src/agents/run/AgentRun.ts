@@ -4,9 +4,10 @@
  * agent's last message against its output contract (one repair turn, never a
  * guess), and what each contract does with it. A `change` is read off the
  * worktree's commits, reviewed by a separate reviewer session, and pushed or
- * held for him by the repository's push policy; a question from the agent is
- * held for him with the session left open for his answer (as a failure when
- * the run is a heal, fired by a failed run).
+ * held for him by the repository's push policy; a resumed builder whose turn
+ * leaves its commits as they were has nothing new, and nothing is held. A
+ * question from the agent is held for him with the session left open for his
+ * answer (as a failure when the run is a heal, fired by a failed run).
  *
  * A step that holds calls `held.hold` itself, keyed `<key>:<what>`, and
  * records `Output.Held` with the returned id and the same title and summary.
@@ -306,6 +307,8 @@ interface Conversation {
   readonly session: SessionId;
   readonly text: string;
   readonly parsed: Parsed;
+  /** For a resumed builder, the commits its worktree had before the turn. */
+  readonly before?: ReadonlyArray<string>;
 }
 
 /**
@@ -661,11 +664,23 @@ export const make = Effect.gen(function* () {
       return yield* attempt.pipe(Effect.catchTag("Unavailable", again));
     });
 
-  /** The next turn of a builder that's still open, start to outcome; whatever happens, its session is the caller's to end. */
+  /**
+   * The next turn of a builder that's still open, start to outcome, with the
+   * commits its worktree had before the turn; whatever happens, its session is
+   * the caller's to end.
+   */
   const resumed = Effect.fnUntraced(function* (
     request: AgentRequest,
     session: SessionId,
+    workspace: Workspace,
   ) {
+    const before =
+      workspace.worktree === undefined
+        ? undefined
+        : (yield* checkouts
+            .commits(workspace.worktree)
+            .pipe(Effect.mapError(checkoutFailed))).map((each) => each.sha);
+
     yield* runLog.info(`Resuming session ${session}`);
 
     yield* toFailed(
@@ -678,7 +693,11 @@ export const make = Effect.gen(function* () {
 
     const read = yield* toFailed(readConversation(session, request.output));
 
-    return { session, ...read } satisfies Conversation;
+    return {
+      session,
+      ...read,
+      ...(before !== undefined && { before }),
+    } satisfies Conversation;
   });
 
   /**
@@ -1176,6 +1195,22 @@ export const make = Effect.gen(function* () {
 
     if (commits.length === 0)
       return restated(conversation.parsed.outcome, "nothing");
+
+    // A builder sent back that changed nothing has nothing new to review: the
+    // run ends there rather than holding the same change for another answer
+    const before = conversation.before;
+
+    if (
+      before !== undefined &&
+      before.length === commits.length &&
+      commits.every((each, at) => each.sha === before[at])
+    ) {
+      yield* runLog.info(
+        "The builder changed nothing, so the change isn't held for review again",
+      );
+
+      return restated(conversation.parsed.outcome, "nothing");
+    }
 
     const done = (outputs: StepOutcome["outputs"]) =>
       restated(conversation.parsed.outcome, "done", outputs);
@@ -1747,7 +1782,7 @@ export const make = Effect.gen(function* () {
                   },
                   workspace,
                 )
-              : yield* resumed(request, request.resume.session);
+              : yield* resumed(request, request.resume.session, workspace);
 
           yield* Effect.addFinalizer((exit) =>
             Effect.gen(function* () {
