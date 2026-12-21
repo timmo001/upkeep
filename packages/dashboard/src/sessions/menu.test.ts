@@ -11,7 +11,8 @@ import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
-import { CoordinatorId, SessionId, WorkId } from "@upkeep/api/ids";
+import { CoordinatorId, MachineId, SessionId, WorkId } from "@upkeep/api/ids";
+import { type Move, MoveId } from "@upkeep/api/moves/Schema";
 import { Schema } from "effect";
 import {
   archiveSummary,
@@ -109,6 +110,127 @@ propTest(
 
     for (const item of items)
       expect(rowActionOf(item.value ?? "")).toBeDefined();
+  }),
+);
+
+const moveOf = (state: Move["state"]): Move => ({
+  id: MoveId.make("move_1"),
+  session: SessionId.make("ses_1"),
+  title: "t",
+  from: MachineId.make("station"),
+  to: MachineId.make("desktop"),
+  state,
+  sessions: [SessionId.make("ses_1")],
+  message: null,
+  createdAt: now,
+  updatedAt: now,
+});
+
+const whereOf = (
+  online: ReadonlyArray<string>,
+  targets: ReadonlyArray<string>,
+) => ({
+  known: true,
+  online: new Set(online),
+  targets,
+});
+
+const menuOf = (
+  extra: Partial<Parameters<typeof menuItems>[1]>,
+  each = "idle",
+) =>
+  menuItems(SessionId.make("ses_1"), {
+    title: "t",
+    state: each,
+    coordinator: false,
+    ...extra,
+  });
+
+propTest(
+  "Move comes right after Open, offers any machine but its own, and is greyed out with a reason while it's moving or its machine is offline",
+  property(
+    state,
+    gen.bool(),
+    gen.constantFrom(undefined, "moving" as const, "landed" as const),
+    (each, online, open) => {
+      const items = menuOf(
+        {
+          machine: "station",
+          move: open === undefined ? undefined : moveOf(open),
+          where: whereOf(online ? ["station", "desktop"] : ["desktop"], [
+            "desktop",
+            "station",
+          ]),
+        },
+        each,
+      );
+
+      const item = items[1];
+
+      expect(item?.value).toBe("move");
+      expect(item?.label).toBe("Move to another machine");
+
+      if (open !== undefined) {
+        expect(item?.disabled).toBe(true);
+        expect(item?.description).toBe(
+          open === "landed" ? "Landed on Desktop" : "Moving to Desktop",
+        );
+      } else if (!online) {
+        expect(item?.disabled).toBe(true);
+        expect(item?.description).toBe(
+          "Station is offline, so it can move once it's back",
+        );
+      } else {
+        expect(item?.disabled).toBeFalsy();
+      }
+    },
+  ),
+);
+
+propTest(
+  "a session whose move is waiting offers Cancel move in place of Move, and one with nowhere else to go offers neither",
+  property(state, gen.bool(), (each, alone) => {
+    const waiting = menuOf(
+      {
+        machine: "station",
+        move: moveOf("waiting"),
+        where: whereOf(["station"], ["desktop", "station"]),
+      },
+      each,
+    );
+
+    expect(waiting[1]?.value).toBe("cancel-move");
+    expect(waiting[1]?.disabled).toBeFalsy();
+    expect(waiting.some((item) => item.value === "move")).toBe(false);
+
+    const none = menuOf(
+      {
+        machine: alone ? "station" : undefined,
+        where: whereOf(["station"], alone ? ["station"] : ["desktop"]),
+      },
+      each,
+    );
+
+    expect(none.some((item) => item.value === "move")).toBe(false);
+    expect(none.some((item) => item.value === "cancel-move")).toBe(false);
+  }),
+);
+
+propTest(
+  "Copy resume command and Move don't share an icon with anything else in the menu",
+  property(state, gen.bool(), (each, own) => {
+    const icons = menuOf(
+      {
+        machine: "station",
+        coordinator: own,
+        where: whereOf(["station", "desktop"], ["desktop", "station"]),
+      },
+      each,
+    )
+      .map((item) => item.icon)
+      .filter((icon) => icon !== undefined);
+
+    expect(new Set(icons).size).toBe(icons.length);
   }),
 );
 

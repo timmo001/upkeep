@@ -9,14 +9,19 @@
  */
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { SessionId, WorkId } from "@upkeep/api/ids";
+import type { Move } from "@upkeep/api/moves/Schema";
 import {
   phArchive,
+  phArrowsLeftRight,
   phChatCircle,
   phChecks,
   phCopy,
   phStop,
-  phTerminalWindow,
+  phTerminal,
+  phX,
 } from "../icons.ts";
+import { type Elsewhere, isOnline, noWhere } from "./moves.ts";
+import { capitalised } from "./title.ts";
 import type { Row } from "./tree.ts";
 
 const hour = 60 * 60 * 1000;
@@ -28,11 +33,20 @@ export const idleFoldAfter = 6 * hour;
 
 /** What a row's menu can do, by the `value` of its item. */
 export type RowAction =
-  "open" | "stop" | "copy-id" | "copy-resume" | "select-like" | "archive";
+  | "open"
+  | "move"
+  | "cancel-move"
+  | "stop"
+  | "copy-id"
+  | "copy-resume"
+  | "select-like"
+  | "archive";
 
 export const rowActionOf = (value: string): RowAction | undefined => {
   switch (value) {
     case "open":
+    case "move":
+    case "cancel-move":
     case "stop":
     case "copy-id":
     case "copy-resume":
@@ -56,11 +70,19 @@ export const inTurn = (state: string) =>
 const busy = (state: string) =>
   inTurn(state) || state === "compacting" || state === "starting";
 
-/** What a menu is for. A coordinator's is its own session's: it can't be ticked, and archiving it asks first. */
+/**
+ * What a menu is for. A coordinator's is its own session's: it can't be
+ * ticked, and archiving it asks first. `machine` is where it runs, when known;
+ * `move` the open move that holds it, and `where` what the page knows of the
+ * machines, which decide what Move offers.
+ */
 export interface MenuTarget {
   readonly title: string;
   readonly state: string;
   readonly coordinator: boolean;
+  readonly machine?: string | undefined;
+  readonly move?: Move | undefined;
+  readonly where?: Elsewhere;
 }
 
 /** Open, the first item of every menu: a coordinator with no session of its own has only this. */
@@ -71,12 +93,74 @@ export const openItem: MenuItem = {
   icon: phChatCircle,
 };
 
-/** The items of a session's menu, in the order they show: Open, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
+/**
+ * Move, or Cancel move while the session's move is waiting for its machine,
+ * or nothing when there is nowhere else to go. Move is greyed out, with why in
+ * its description, while the session is moving and while its machine is
+ * offline, which the server refuses to move from.
+ */
+const moveItems = (target: MenuTarget): ReadonlyArray<MenuItem> => {
+  const { machine, move } = target;
+  const where = target.where ?? noWhere;
+
+  if (move?.state === "waiting")
+    return [
+      {
+        value: "cancel-move",
+        label: "Cancel move",
+        description: `Waiting for ${capitalised(move.to)}; it stays on ${capitalised(move.from)}`,
+        icon: phX,
+      },
+    ];
+
+  if (machine === undefined) return [];
+
+  if (move === undefined && !where.targets.some((each) => each !== machine))
+    return [];
+
+  const item = {
+    value: "move",
+    label: "Move to another machine",
+    icon: phArrowsLeftRight,
+  };
+
+  if (move !== undefined)
+    return [
+      {
+        ...item,
+        description:
+          move.state === "landed"
+            ? `Landed on ${capitalised(move.to)}`
+            : `Moving to ${capitalised(move.to)}`,
+        disabled: true,
+      },
+    ];
+
+  if (!isOnline(where, machine))
+    return [
+      {
+        ...item,
+        description: `${capitalised(machine)} is offline, so it can move once it's back`,
+        disabled: true,
+      },
+    ];
+
+  return [
+    {
+      ...item,
+      description:
+        "Stops a running turn, then moves it with its workers and changes",
+    },
+  ];
+};
+
+/** The items of a session's menu, in the order they show: Open, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
 export const menuItems = (
   session: SessionId,
   target: MenuTarget,
 ): ReadonlyArray<MenuItem> => [
   openItem,
+  ...moveItems(target),
   ...(inTurn(target.state)
     ? [
         {
@@ -92,7 +176,7 @@ export const menuItems = (
     value: "copy-resume",
     label: "Copy resume command",
     description: resumeCommand(session),
-    icon: phTerminalWindow,
+    icon: phTerminal,
   },
   ...(target.coordinator
     ? []

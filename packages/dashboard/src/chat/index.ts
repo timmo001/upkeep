@@ -25,6 +25,7 @@
  * one at a time in order, and stays until the transcript shows it, or, when it
  * didn't go, until he retries it or takes it back into the box.
  */
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
@@ -52,6 +53,7 @@ import {
   type SessionId,
   type WorkId,
 } from "@upkeep/api/ids";
+import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type {
@@ -89,6 +91,9 @@ import {
   serverContext,
 } from "../shell/contexts.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
+import { movingContext } from "../shell/moves.ts";
+import * as Actions from "../sessions/actions.ts";
+import { latest } from "../sessions/moves.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
@@ -322,6 +327,7 @@ export class Chat extends LitElement {
     narrow: { state: true },
     held: { state: true },
     repositories: { state: true },
+    cancelling: { state: true },
   };
 
   static override readonly styles = css`
@@ -402,6 +408,11 @@ export class Chat extends LitElement {
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       background: var(--gw-color-surface-raised, rgb(128 128 128 / 0.12));
       font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    gw-alert.move {
+      flex: none;
+      margin: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
     }
 
     .link {
@@ -710,7 +721,8 @@ export class Chat extends LitElement {
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
   declare private repositories: ReadonlyArray<Repository>;
-
+  /** Whether Cancel move was pressed and hasn't answered yet. */
+  declare private cancelling: boolean;
   /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
   private readonly toggled = new Map<string, boolean>();
   /** The long messages he has opened in full. */
@@ -844,6 +856,11 @@ export class Chat extends LitElement {
     subscribe: true,
   });
 
+  private readonly movingConsumer = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
+
   private readonly serverConsumer = new ContextConsumer(this, {
     context: serverContext,
     subscribe: true,
@@ -874,6 +891,7 @@ export class Chat extends LitElement {
     this.narrow = false;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
+    this.cancelling = false;
     // The agents' elapsed times move on once a minute, as the left column's do
     new Clock(this);
 
@@ -1288,6 +1306,11 @@ export class Chat extends LitElement {
     const successor = (found: SessionId | undefined) =>
       this.revise(id, (view) => ({ ...view, successor: found }));
 
+    /** The session landed on another machine: what was followed there is gone, so follow it again where it is. */
+    const relocated = () => {
+      if (this.following === id) this.restream();
+    };
+
     /** The session set among the coordinator's, unless it reads the same as the one there. */
     const kin = (each: Session) =>
       this.revise(id, (view) => {
@@ -1365,6 +1388,7 @@ export class Chat extends LitElement {
       // lane, and its coordinator's other sessions', for the agents it started
       const earlyKin: Array<Session> = [];
       let kinListed = false;
+      let machine = session.machine;
 
       yield* sessions.changes().pipe(
         Stream.filter(
@@ -1375,6 +1399,11 @@ export class Chat extends LitElement {
         Stream.runForEach((each) =>
           Effect.sync(() => {
             if (each.id === id && session.state !== "ended") changed(each);
+
+            if (each.id === id && each.machine !== machine) {
+              machine = each.machine;
+              relocated();
+            }
 
             if (kinListed) kin(each);
             else earlyKin.push(each);
@@ -2498,7 +2527,77 @@ export class Chat extends LitElement {
     </header>`;
   }
 
+  /**
+   * What the session's move says: the open move that holds it (moving and
+   * landed are information, a waiting one a warning with Cancel move), or
+   * danger for one that failed within the hour.
+   */
+  private moveBanner() {
+    const id = this.following;
+    const moving = this.movingConsumer.value;
+
+    if (id === undefined || moving === undefined) return nothing;
+
+    const move = latest(moving.moves, id, Date.now());
+
+    if (move === undefined) return nothing;
+
+    const to = capitalised(move.to);
+
+    if (move.state === "failed")
+      return html`<gw-alert
+        class="move"
+        tone="danger"
+        data-banner="move"
+        data-move="failed"
+        >Moving to ${to}
+        failed${move.message === null ? "" : `: ${move.message}`}</gw-alert
+      >`;
+
+    const waiting = move.state === "waiting";
+
+    return html`<gw-alert
+      class="move"
+      tone=${waiting ? "warning" : "info"}
+      data-banner="move"
+      data-move=${move.state}
+      >${move.message ?? (move.state === "landed" ? `Landed on ${to}` : `Moving to ${to}`)}
+      ${
+        waiting
+          ? html`<gw-button
+              slot="actions"
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              data-cancel-move
+              ?disabled=${this.cancelling}
+              @click=${() => this.cancelMove(move.id, move.title)}
+              >Cancel move</gw-button
+            >`
+          : nothing
+      }</gw-alert
+    >`;
+  }
+
+  private async cancelMove(move: MoveId, title: string) {
+    const { remote } = this;
+
+    if (remote === undefined || this.cancelling) return;
+
+    this.cancelling = true;
+
+    try {
+      await Actions.cancelMove(remote, move, capitalised(title));
+    } finally {
+      this.cancelling = false;
+    }
+  }
+
   private banner(coordinator: Coordinator | undefined) {
+    return html`${this.moveBanner()}${this.statusBanner(coordinator)}`;
+  }
+
+  private statusBanner(coordinator: Coordinator | undefined) {
     const { status, successor } = this.view;
     const selected = this.selectedConsumer.value;
 

@@ -16,7 +16,10 @@ import { phDotsThreeVertical } from "../icons.ts";
 import * as Actions from "../sessions/actions.ts";
 import "../sessions/confirm.ts";
 import type { ArchiveDialog } from "../sessions/confirm.ts";
+import "../sessions/move.ts";
+import type { MoveDialog } from "../sessions/move.ts";
 import { menuItems, resumeCommand, rowActionOf } from "../sessions/menu.ts";
+import { elsewhereOf, holding } from "../sessions/moves.ts";
 import { capitalised } from "../sessions/title.ts";
 import { memoised } from "../live/support.ts";
 import {
@@ -24,6 +27,7 @@ import {
   selectedContext,
   SelectLike,
 } from "../shell/contexts.ts";
+import { type Moving, movingContext } from "../shell/moves.ts";
 
 export class SessionMenu extends LitElement {
   static override readonly properties = {
@@ -47,13 +51,33 @@ export class SessionMenu extends LitElement {
     subscribe: true,
   });
 
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
+
   private readonly confirm = createRef<ArchiveDialog>();
+  private readonly mover = createRef<MoveDialog>();
 
   private readonly items = memoised(
-    (session: Session["id"], title: string, state: string, own: boolean) =>
-      menuItems(session, { title, state, coordinator: own }).filter(
-        (item) => item.value !== "open",
-      ),
+    (
+      session: Session["id"],
+      title: string,
+      state: string,
+      own: boolean,
+      machine: string,
+      moving: Moving | undefined,
+    ) =>
+      menuItems(session, {
+        title,
+        state,
+        coordinator: own,
+        machine,
+        ...(moving !== undefined && {
+          move: holding(moving.moves, session),
+          where: elsewhereOf(moving.machines, moving.targets),
+        }),
+      }).filter((item) => item.value !== "open"),
   );
 
   constructor() {
@@ -62,11 +86,15 @@ export class SessionMenu extends LitElement {
     this.coordinator = undefined;
   }
 
+  /** Who is online isn't streamed: the machines are read again as the menu opens. */
+  private readonly onOpen = () => this.moving.value?.refresh();
+
   private readonly onSelect = (event: CustomEvent<{ value: string }>) => {
     const action = rowActionOf(event.detail.value);
     const { session, coordinator } = this;
     const remote = this.remote.value;
     const selected = this.selected.value;
+    const moving = this.moving.value;
 
     if (action === undefined || session === undefined || remote === undefined)
       return;
@@ -80,6 +108,26 @@ export class SessionMenu extends LitElement {
     switch (action) {
       case "open":
         return;
+      case "move":
+        if (moving !== undefined)
+          void Actions.chooseMove(
+            this.mover.value,
+            remote,
+            moving,
+            { id: session.id, machine: session.machine },
+            name,
+            own,
+          );
+
+        return;
+      case "cancel-move": {
+        const open = holding(moving?.moves ?? [], session.id);
+
+        if (open !== undefined) void Actions.cancelMove(remote, open.id, name);
+
+        return;
+      }
+
       case "stop":
         void Actions.stop(remote, session.id, name);
 
@@ -141,10 +189,14 @@ export class SessionMenu extends LitElement {
           session.title,
           session.state,
           session.role === "coordinator",
+          session.machine,
+          this.moving.value,
         )}
+        @click=${this.onOpen}
         @select=${this.onSelect}
       ></gw-menu-button>
-      <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>`;
+      <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
+      <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>`;
   }
 }
 

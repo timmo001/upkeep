@@ -99,6 +99,7 @@ const names = [
   "star",
   "stop",
   "tag",
+  "terminal",
   "terminal-window",
   "trash",
   "tray",

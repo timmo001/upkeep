@@ -23,6 +23,7 @@ import {
 import type { Repository } from "@upkeep/api/repositories";
 import type { Work } from "@upkeep/api/work/Schema";
 import type { Held } from "@upkeep/api/held/Schema";
+import type { Move } from "@upkeep/api/moves/Schema";
 import { since } from "../live/support.ts";
 import { phCheckCircle, phCircle } from "../icons.ts";
 import { staleIdle } from "./menu.ts";
@@ -64,12 +65,18 @@ const toneOf = (state: string): Tone => {
   return "neutral";
 };
 
-/** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. */
-export const chipOf = (row: Row, asks: number, now: number) => {
+/** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. A session in a move that's going on says where it's moving to, under a permission it asks. */
+export const chipOf = (row: Row, asks: number, now: number, move?: Move) => {
   if (asks > 0)
     return {
       chip: asks > 1 ? `permission ×${asks}` : "permission",
       tone: "danger" as const,
+    };
+
+  if (move?.state === "moving" || move?.state === "waiting")
+    return {
+      chip: `${move.state} → ${move.to}`,
+      tone: move.state === "waiting" ? ("warning" as const) : ("info" as const),
     };
 
   const elapsed = since(row.stateSince, now);
@@ -93,6 +100,8 @@ export interface NavInput {
   readonly repositories: ReadonlyArray<Repository>;
   /** The open work, for the repository a session's work touches. */
   readonly work: ReadonlyArray<Work>;
+  /** The open moves, by each session they hold: a row says where it's moving to. */
+  readonly moving?: ReadonlyMap<SessionId, Move>;
   readonly now: number;
   /** While selecting: the sessions ticked, each agent's icon showing it. Left out when not selecting. */
   readonly ticked?: ReadonlySet<SessionId>;
@@ -180,7 +189,13 @@ const rowItem = (
   slugs: ReadonlyMap<WorkId, ReadonlyArray<string>>,
 ): NavItem => {
   const { row } = node;
-  const { chip, tone } = chipOf(row, input.asking.get(row.id) ?? 0, input.now);
+
+  const { chip, tone } = chipOf(
+    row,
+    input.asking.get(row.id) ?? 0,
+    input.now,
+    input.moving?.get(row.id),
+  );
 
   const { badge, title } = agentName(
     row,
@@ -262,7 +277,12 @@ export const navOf = (input: NavInput): NavItem[] => {
     const state =
       own === undefined
         ? undefined
-        : chipOf(own.row, input.asking.get(own.row.id) ?? 0, input.now);
+        : chipOf(
+            own.row,
+            input.asking.get(own.row.id) ?? 0,
+            input.now,
+            input.moving?.get(own.row.id),
+          );
 
     // The coordinator's own session gives its row the state; its agents come under the row
     const agents = [...(own?.children ?? []), ...rest];

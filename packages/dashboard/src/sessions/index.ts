@@ -47,6 +47,7 @@ import {
 } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
+import type { Move } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
@@ -58,6 +59,7 @@ import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { Clock, memoised } from "../live/support.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
+import { type Moving, movingContext } from "../shell/moves.ts";
 import {
   remoteContext,
   Running,
@@ -95,6 +97,9 @@ import { type Connection, noteFor, reconnecting } from "./watch.ts";
 import * as Actions from "./actions.ts";
 import "./confirm.ts";
 import type { ArchiveDialog } from "./confirm.ts";
+import "./move.ts";
+import type { MoveDialog } from "./move.ts";
+import { elsewhereOf, heldBy, holding } from "./moves.ts";
 import {
   machinesOf,
   menuItems,
@@ -132,6 +137,8 @@ const moreMask = unsafeCSS(
 );
 
 type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
+
+const noMoves: ReadonlyArray<Move> = [];
 
 /** The agent whose facts the popover shows, and its record once that has arrived. */
 interface Peek {
@@ -333,10 +340,13 @@ export class Sessions extends LitElement {
   private readonly list = createRef<HTMLElement>();
   private readonly menu = createRef<GwContextMenu>();
   private readonly confirm = createRef<ArchiveDialog>();
+  private readonly mover = createRef<MoveDialog>();
   /** The row key the last pointer, key or press was on, for the menu that opens for it. */
   private aimed: string | undefined;
   /** What the open menu is for. */
   private menuFor: Subject | undefined;
+  /** The moves and machines the open menu was last drawn from, so it is drawn again when they change. */
+  private shownMoving: Moving | undefined;
   /** Whether the focus goes back to the row when its menu closes; an action that opens a dialog takes it. */
   private refocus = true;
   private loaded = false;
@@ -357,6 +367,11 @@ export class Sessions extends LitElement {
 
   private readonly serverConsumer = new ContextConsumer(this, {
     context: serverContext,
+    subscribe: true,
+  });
+
+  private readonly movingConsumer = new ContextConsumer(this, {
+    context: movingContext,
     subscribe: true,
   });
 
@@ -835,15 +850,37 @@ export class Sessions extends LitElement {
     }
 
     this.menuFor = subject;
-    menu.items =
-      subject.row === undefined
-        ? [openItem]
-        : menuItems(subject.row.id, {
-            title: subject.row.title,
-            state: subject.row.state,
-            coordinator: subject.own,
-          });
+    this.shownMoving = this.movingConsumer.value;
+
+    // Who is online isn't streamed: it's read again as a menu opens, and the open menu follows
+    this.shownMoving?.refresh();
+    menu.items = this.itemsOf(subject);
   };
+
+  /** The items of a row's menu, from what the page knows now of its moves and machines. */
+  private itemsOf(subject: Subject): ReadonlyArray<MenuItem> {
+    const { own } = subject;
+
+    const row =
+      subject.row === undefined
+        ? undefined
+        : (this.tree.rows.get(subject.row.id) ?? subject.row);
+
+    const moving = this.movingConsumer.value;
+
+    return row === undefined
+      ? [openItem]
+      : menuItems(row.id, {
+          title: row.title,
+          state: row.state,
+          coordinator: own,
+          machine: row.machine,
+          ...(moving !== undefined && {
+            move: holding(moving.moves, row.id),
+            where: elsewhereOf(moving.machines, moving.targets),
+          }),
+        });
+  }
 
   private readonly onMenuSelect = (event: CustomEvent<{ value: string }>) => {
     const action = rowActionOf(event.detail.value);
@@ -885,8 +922,31 @@ export class Sessions extends LitElement {
     if (row === undefined || remote === undefined) return;
 
     const name = own ? coordinator.name : capitalised(row.title);
+    const moving = this.movingConsumer.value;
 
     switch (action) {
+      case "move":
+        if (row.machine === undefined || moving === undefined) return;
+
+        this.refocus = false;
+        void Actions.chooseMove(
+          this.mover.value,
+          remote,
+          moving,
+          { id: row.id, machine: row.machine },
+          name,
+          own,
+        );
+
+        return;
+      case "cancel-move": {
+        const open = holding(moving?.moves ?? [], row.id);
+
+        if (open !== undefined) void Actions.cancelMove(remote, open.id, name);
+
+        return;
+      }
+
       case "stop":
         void Actions.stop(remote, row.id, name);
 
@@ -1159,6 +1219,9 @@ export class Sessions extends LitElement {
     askingBy(held.items),
   );
 
+  /** The open moves by each session they hold, one slot memoised on the moves list. */
+  private readonly movingOf = memoised(heldBy);
+
   /** The rows, drawn again only when what they show changes, and once a minute for the times on them. */
   private readonly nav = memoised(
     (
@@ -1166,6 +1229,7 @@ export class Sessions extends LitElement {
       work: Tree["work"],
       unread: Unread,
       asking: ReadonlyMap<SessionId, number>,
+      moving: ReadonlyMap<SessionId, Move>,
       repositories: ReadonlyArray<Repository>,
       minute: number,
       ticked: ReadonlySet<SessionId> | undefined,
@@ -1176,6 +1240,7 @@ export class Sessions extends LitElement {
         work,
         unread,
         asking,
+        moving,
         repositories,
         now: minute * 60_000,
         ...(ticked !== undefined && { ticked }),
@@ -1268,6 +1333,7 @@ export class Sessions extends LitElement {
             tree.work,
             this.unread,
             this.askingOf(this.held),
+            this.movingOf(this.movingConsumer.value?.moves ?? noMoves),
             this.repositories,
             Math.floor(Date.now() / 60_000),
             this.selection,
@@ -1282,6 +1348,7 @@ export class Sessions extends LitElement {
         ></gw-nav-list>
       </gw-context-menu>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
+      <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}
         data-peek
@@ -1305,6 +1372,18 @@ export class Sessions extends LitElement {
 
   override updated() {
     this.dataset["connection"] = this.connection;
+
+    // The open menu follows the moves and machines as they change
+    const moving = this.movingConsumer.value;
+
+    if (moving !== this.shownMoving) {
+      this.shownMoving = moving;
+
+      const menu = this.menu.value;
+
+      if (menu?.open === true && this.menuFor !== undefined)
+        menu.items = this.itemsOf(this.menuFor);
+    }
 
     let running = 0;
 

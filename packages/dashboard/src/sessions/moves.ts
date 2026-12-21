@@ -1,0 +1,112 @@
+/**
+ * What the page makes of the server's moves, as pure functions so they can be
+ * property-tested: a change applied to the list, the open move holding a
+ * session (its own, or one of the workers a coordinator's move carries), the
+ * move a row's chip and the chat's banner say, and which machines are online.
+ * A move is open while it's moving, waiting for its target or landed; the
+ * server keeps one that ended for an hour, which is how long a failure shows.
+ */
+import type { MachineId, SessionId } from "@upkeep/api/ids";
+import type { Machine } from "@upkeep/api/machines/Schema";
+import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
+
+/** How long a failed move shows in the chat after it ended, as the server keeps it. */
+export const failedFor = 60 * 60 * 1000;
+
+/** Newest first, as `moves.list` has them. */
+const newest = (a: Move, b: Move) =>
+  b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+
+/** The list with a change applied: the move replaced when the change is no older than what's known, or added. */
+export const applyMove = (
+  moves: ReadonlyArray<Move>,
+  move: Move,
+): ReadonlyArray<Move> => {
+  const known = moves.find((each) => each.id === move.id);
+
+  if (known === undefined) return [...moves, move].toSorted(newest);
+
+  if (known.updatedAt > move.updatedAt) return moves;
+
+  return moves.map((each) => (each.id === move.id ? move : each));
+};
+
+/** The moves of a list that are still going on. */
+export const openMoves = (moves: ReadonlyArray<Move>) =>
+  moves.filter((move) => !moveEnded(move.state));
+
+/** Whether a move carries a session: the one it was asked for, or a worker or subagent of the tree. */
+const carries = (move: Move, session: SessionId) =>
+  move.session === session || move.sessions.includes(session);
+
+/** The open move that holds a session, if one does. */
+export const holding = (
+  moves: ReadonlyArray<Move>,
+  session: SessionId,
+): Move | undefined => openMoves(moves).find((move) => carries(move, session));
+
+/** Each session an open move holds, with that move, for the rows. */
+export const heldBy = (
+  moves: ReadonlyArray<Move>,
+): ReadonlyMap<SessionId, Move> => {
+  const held = new Map<SessionId, Move>();
+
+  for (const move of openMoves(moves))
+    for (const session of [move.session, ...move.sessions])
+      if (!held.has(session)) held.set(session, move);
+
+  return held;
+};
+
+/**
+ * What a session's chat says of its moves: the open one that holds it, or the
+ * latest one if it failed within the hour and nothing has moved it since.
+ */
+export const latest = (
+  moves: ReadonlyArray<Move>,
+  session: SessionId,
+  now: number,
+): Move | undefined => {
+  const open = holding(moves, session);
+
+  if (open !== undefined) return open;
+
+  const last = moves
+    .filter((move) => carries(move, session))
+    .toSorted(newest)
+    .at(0);
+
+  return last?.state === "failed" && now - last.updatedAt < failedFor
+    ? last
+    : undefined;
+};
+
+/** What the page knows of the machines: who is online, and who a session can move to. */
+export interface Elsewhere {
+  /** Whether the machines have been listed: before that nothing is known to be offline. */
+  readonly known: boolean;
+  readonly online: ReadonlySet<string>;
+  /** The machines a session can move to, online or not. */
+  readonly targets: ReadonlyArray<string>;
+}
+
+export const noWhere: Elsewhere = {
+  known: false,
+  online: new Set(),
+  targets: [],
+};
+
+/** Whether a machine is online, as far as is known: a machine isn't called offline before the list is there. */
+export const isOnline = (where: Elsewhere, machine: string) =>
+  !where.known || where.online.has(machine);
+
+export const elsewhereOf = (
+  machines: ReadonlyArray<Machine>,
+  targets: ReadonlyArray<MachineId>,
+): Elsewhere => ({
+  known: machines.length > 0,
+  online: new Set(
+    machines.flatMap((machine) => (machine.connected ? [machine.id] : [])),
+  ),
+  targets,
+});

@@ -1,0 +1,167 @@
+/**
+ * The moves and the machines they go between, followed once for the whole
+ * page: the left column's rows and menus and the chat's banner and header
+ * menu all read them from `movingContext` rather than each opening
+ * `moves.changes` of their own. As with the held feed, it subscribes first,
+ * then loads `moves.list` and `machines.list` and applies any change that
+ * landed in between over them; after that it applies one move at a time. There
+ * is no stream of who is online, so the machines are loaded again on every
+ * move change and when a session menu opens (`refresh`). A dropped stream
+ * reconnects and loads the lists again.
+ */
+import { createContext } from "@lit/context";
+import type { MachineId } from "@upkeep/api/ids";
+import * as MachinesService from "@upkeep/api/machines/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
+import type { Move } from "@upkeep/api/moves/Schema";
+import * as MovesService from "@upkeep/api/moves/Service";
+import { unauthorized } from "@upkeep/api/remote";
+import { type Cause, Effect, Fiber, Option, Schedule, Stream } from "effect";
+import { applyMove } from "../sessions/moves.ts";
+import type { Connection } from "./held.ts";
+import type { Remote } from "./remote.ts";
+
+export interface Moving {
+  readonly moves: ReadonlyArray<Move>;
+  /** The machines a session can move to. */
+  readonly targets: ReadonlyArray<MachineId>;
+  readonly machines: ReadonlyArray<Machine>;
+  readonly connection: Connection;
+  /** Loads the machines again, for a menu that is about to open. */
+  readonly refresh: () => void;
+}
+
+export const emptyMoving: Moving = {
+  moves: [],
+  targets: [],
+  machines: [],
+  connection: "unpaired",
+  refresh: () => undefined,
+};
+
+export const movingContext = createContext<Moving>(Symbol("upkeep.moving"));
+
+/** Follows the moves and machines on `remote` and hands each new state to `emit`. */
+export class MovesFeed {
+  private watching: Fiber.Fiber<void> | undefined;
+  private remote: Remote | undefined;
+  private state: Moving;
+
+  constructor(private readonly emit: (state: Moving) => void) {
+    this.state = { ...emptyMoving, refresh: () => this.refresh() };
+  }
+
+  private set(state: Moving) {
+    this.state = state;
+    this.emit(state);
+  }
+
+  stop() {
+    if (this.watching !== undefined)
+      void Effect.runFork(Fiber.interrupt(this.watching));
+
+    this.watching = undefined;
+  }
+
+  /** Loads the machines and the targets again, once the feed has listed them. */
+  private refresh() {
+    const { remote } = this;
+
+    if (remote === undefined || this.state.connection !== "connected") return;
+
+    void remote.runFork(
+      Effect.gen({ self: this }, function* () {
+        const moves = yield* MovesService.Service;
+        const machines = yield* MachinesService.Service;
+
+        const [listed, all] = yield* Effect.all(
+          [moves.list(), machines.list()],
+          { concurrency: 2 },
+        );
+
+        this.set({
+          ...this.state,
+          targets: listed.targets,
+          machines: all,
+          moves: listed.moves.reduce(applyMove, this.state.moves),
+        });
+      }).pipe(Effect.ignore),
+    );
+  }
+
+  start(remote: Remote | undefined) {
+    this.stop();
+    this.remote = remote;
+
+    if (remote === undefined) {
+      this.set({ ...emptyMoving, refresh: this.state.refresh });
+
+      return;
+    }
+
+    this.set({ ...this.state, connection: "connecting" });
+
+    const take = (move: Move) => {
+      const moves = applyMove(this.state.moves, move);
+
+      if (moves !== this.state.moves) this.set({ ...this.state, moves });
+
+      this.refresh();
+    };
+
+    const failed = (cause: Cause.Cause<unknown>) => {
+      this.set({
+        ...this.state,
+        connection: Option.isSome(unauthorized(cause))
+          ? "refused"
+          : "unreachable",
+      });
+    };
+
+    const follow = Effect.gen({ self: this }, function* () {
+      const moves = yield* MovesService.Service;
+      const machines = yield* MachinesService.Service;
+      // Changes that land before the lists do are applied over them
+      const early: Array<Move> = [];
+      let listed = false;
+
+      const following = yield* moves.changes().pipe(
+        Stream.runForEach((move) =>
+          Effect.sync(() => (listed ? take(move) : early.push(move))),
+        ),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      const [list, all] = yield* Effect.all([moves.list(), machines.list()], {
+        concurrency: 2,
+      });
+
+      this.set({
+        ...this.state,
+        moves: list.moves.reduce<ReadonlyArray<Move>>(applyMove, []),
+        targets: list.targets,
+        machines: all,
+        connection: "connected",
+      });
+
+      for (const move of early) take(move);
+
+      listed = true;
+
+      yield* Fiber.join(following);
+    }).pipe(
+      Effect.tapCause((cause) => Effect.sync(() => failed(cause))),
+      Effect.sandbox,
+      // A refused token stays refused until the page pairs again
+      Effect.retry({
+        schedule: Schedule.spaced("5 seconds"),
+        while: (cause) => Option.isNone(unauthorized(cause)),
+      }),
+      // A stream the server ended reconnects and loads the lists again
+      Effect.repeat(Schedule.spaced("1 second")),
+      Effect.ignore,
+    );
+
+    this.watching = remote.runFork(follow);
+  }
+}

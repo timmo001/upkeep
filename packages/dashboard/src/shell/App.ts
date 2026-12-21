@@ -66,6 +66,7 @@ import "./reload.ts";
 import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
+import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
 import { guardOf } from "./guard.ts";
 import {
   type Area,
@@ -349,6 +350,8 @@ export class App extends LitElement {
   private readonly remoteProvider: ContextProvider<typeof remoteContext>;
   private readonly heldProvider: ContextProvider<typeof heldContext>;
   private readonly heldFeed: HeldFeed;
+  private readonly movingProvider: ContextProvider<typeof movingContext>;
+  private readonly movesFeed: MovesFeed;
   private readonly handoverProvider: ContextProvider<typeof handoverContext>;
   /** The unread handovers, for the count the header and phone bar show. */
   private readonly roster = new Roster(this);
@@ -416,6 +419,13 @@ export class App extends LitElement {
       initialValue: emptyHeld,
     });
     this.heldFeed = new HeldFeed((state) => this.heldProvider.setValue(state));
+    this.movingProvider = new ContextProvider(this, {
+      context: movingContext,
+      initialValue: emptyMoving,
+    });
+    this.movesFeed = new MovesFeed((state) =>
+      this.movingProvider.setValue(state),
+    );
     this.handoverProvider = new ContextProvider(this, {
       context: handoverContext,
       initialValue: 0,
@@ -493,6 +503,7 @@ export class App extends LitElement {
     }
 
     this.heldFeed.start(this.remote);
+    this.movesFeed.start(this.remote);
 
     if (this.remote !== undefined) this.roster.start(this.remote);
 
@@ -517,6 +528,7 @@ export class App extends LitElement {
     clearTimeout(this.leaving);
     clearTimeout(this.settling);
     this.heldFeed.stop();
+    this.movesFeed.stop();
 
     // The runtime holds the socket and its reconnecting fibers
     void this.remote?.dispose();

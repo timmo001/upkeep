@@ -22,6 +22,7 @@ import * as Infra from "@upkeep/api/infra/Rpc";
 import * as Live from "@upkeep/api/live/Rpc";
 import * as Log from "@upkeep/api/log/Rpc";
 import * as Machines from "@upkeep/api/machines/Rpc";
+import * as Moves from "@upkeep/api/moves/Rpc";
 import * as Notifier from "@upkeep/api/notifier/Rpc";
 import {
   bearerProtocol,
@@ -55,6 +56,7 @@ const services = Layer.mergeAll(
   Live.layerRemote,
   Log.layerRemote,
   Machines.layerRemote,
+  Moves.layerRemote,
   Notifier.layerRemote,
   Runs.layerRemote,
   Sessions.layerRemote,
