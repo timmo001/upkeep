@@ -20,6 +20,7 @@ import type {
   HeldId,
   LogEntryId,
   RunId,
+  RepoSlug,
   SessionId,
   WikiPath,
   WorkId,
@@ -107,8 +108,18 @@ export interface Params {
   };
   readonly automations: { readonly automation?: AutomationId };
   readonly settings: { readonly section?: SectionId };
-  readonly work: { readonly work?: WorkId };
-  readonly decisions: { readonly held?: HeldId };
+  readonly commits: {
+    readonly coordinator?: CoordinatorId;
+    readonly repo?: RepoSlug;
+  };
+  readonly work: {
+    readonly work?: WorkId;
+    readonly coordinator?: CoordinatorId;
+  };
+  readonly decisions: {
+    readonly held?: HeldId;
+    readonly coordinator?: CoordinatorId;
+  };
   readonly review: { readonly held?: HeldId };
   readonly report: { readonly id?: string };
   readonly wiki: { readonly path: WikiPath };

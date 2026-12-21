@@ -6,7 +6,11 @@
  * switch; what needs the user on one line, with the first of it and how many
  * are elsewhere, opening Decisions; since the user last pressed Caught up, what
  * landed, in one line; the status tiles the coordinator sets itself; the
- * commits, folded, with how many aren't live yet; and the work, folded.
+ * commits, folded, with how many aren't live yet and an All commits button
+ * that opens the Commits sheet for the coordinator; and the work, folded. A
+ * panel that is cut short (the Needs-you card with more than its first line,
+ * the work past the few listed) ends in a Show all button, which opens its
+ * sheet filtered to the coordinator; a panel that shows everything has none.
  *
  * The held items come from the page's one feed (`heldContext`); the
  * handovers, the names and the coordinator's work and workers are followed one
@@ -41,8 +45,8 @@ import { Clock, follow, type Following, since, stop } from "../live/support.ts";
 import "../permission/list.ts";
 import { Sheet } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
-import { Refused, type Server } from "../shell/plain-http.ts";
-import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
+import type { Remote } from "../shell/remote.ts";
 import { serverContext } from "../shell/contexts.ts";
 import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
@@ -367,19 +371,10 @@ export class Needs extends Sheet {
     this.read();
   }
 
-  private serverOf(): Server | undefined {
-    const base = this.server.value;
-    const token = storedToken(localStorage.getItem(tokenKey));
-
-    return base === undefined || token === undefined
-      ? undefined
-      : { base, token };
-  }
-
   /** Reads the commits and the catch-up of the followed coordinator, the last reading giving way to this one. */
   private read() {
     const coordinator = this.followed;
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (coordinator === undefined || server === undefined) return;
 
@@ -399,7 +394,7 @@ export class Needs extends Sheet {
     signal: AbortSignal,
   ) {
     try {
-      const commits = await fetchCommits(server, coordinator, signal);
+      const commits = await fetchCommits(server, { coordinator }, signal);
 
       if (signal.aborted) return;
 
@@ -427,7 +422,7 @@ export class Needs extends Sheet {
 
   private async pressCaughtUp() {
     const coordinator = this.followed;
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (coordinator === undefined || server === undefined) return;
 
@@ -534,6 +529,29 @@ export class Needs extends Sheet {
     localStorage.setItem(scopeKey, this.scope);
   }
 
+  /** Opens a sheet over the page, filtered to the coordinator the column follows when it is the scope the panel shows. */
+  private openSheet(sheet: "commits" | "work" | "decisions", filtered = true) {
+    const coordinator = filtered ? this.followed : undefined;
+
+    this.open.value?.open(
+      coordinator === undefined
+        ? sheet
+        : { area: sheet, params: { coordinator } },
+    );
+  }
+
+  /** The button at the bottom of a panel that is cut short, opening its sheet with all of it. */
+  private showAll(sheet: "work" | "decisions", filtered = true) {
+    return html`<gw-button
+      size="small"
+      appearance="outlined"
+      variant="neutral"
+      data-show-all=${sheet}
+      @click=${() => this.openSheet(sheet, filtered)}
+      >Show all</gw-button
+    >`;
+  }
+
   private needsCard() {
     const line = this.line();
 
@@ -552,15 +570,6 @@ export class Needs extends Sheet {
         >
         <span>needs you</span>
       </span>
-      <gw-button
-        slot="actions"
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        data-open-decisions
-        @click=${() => this.open.value?.open("decisions")}
-        >Decisions</gw-button
-      >
       <span class="sub">
         <span class="first">
           ${line.count === 0 ? "Nothing here." : (line.first ?? "")}
@@ -573,6 +582,11 @@ export class Needs extends Sheet {
               </span>`
         }
       </span>
+      ${
+        line.count > 1 || line.elsewhere > 0
+          ? this.showAll("decisions", this.scope === "here" && line.count > 0)
+          : nothing
+      }
     </gw-card>`;
   }
 
@@ -727,6 +741,14 @@ export class Needs extends Sheet {
               Couldn't read ${list.failed.map((each) => each.repo).join(", ")}.
             </p>`
       }
+      <gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-all-commits
+        @click=${() => this.openSheet("commits")}
+        >All commits</gw-button
+      >
     </gw-expansion>`;
   }
 
@@ -762,13 +784,7 @@ export class Needs extends Sheet {
                   : nothing
               }`
       }
-      <gw-button
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        @click=${() => this.open.value?.open("work")}
-        >Open work</gw-button
-      >
+      ${open.length > workListed ? this.showAll("work") : nothing}
     </gw-expansion>`;
   }
 

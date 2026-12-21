@@ -1,9 +1,10 @@
 /**
- * The right column's plain HTTP calls: the coordinator's commits, and its
- * catch-up (read, and moved to now). Plain HTTP beside the RPC, as the Pull
- * requests sheet's are, so the protocol doesn't change.
+ * The right column's and the Commits sheet's plain HTTP calls: commits (a
+ * coordinator's, every coordinator's, or one repository's, a page at a time),
+ * and a coordinator's catch-up (read, and moved to now). Plain HTTP beside the
+ * RPC, as the Pull requests sheet's are, so the protocol doesn't change.
  */
-import type { CoordinatorId } from "@upkeep/api/ids";
+import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import {
   CatchUp,
   catchUpPath,
@@ -16,14 +17,27 @@ import { send, type Server } from "../shell/plain-http.ts";
 const queryOf = (coordinator: CoordinatorId) =>
   `?${new URLSearchParams({ coordinator })}`;
 
+/** Which commits to read: of a coordinator's repositories (every coordinator's when it's left out), of one repository, the page after `before`, the `next` an earlier answer gave. */
+export interface CommitsQuery {
+  readonly coordinator?: CoordinatorId | undefined;
+  readonly repo?: RepoSlug | undefined;
+  readonly before?: string | undefined;
+}
+
 export const fetchCommits = async (
   server: Server,
-  coordinator: CoordinatorId,
+  query: CommitsQuery,
   signal: AbortSignal,
-) =>
-  Schema.decodeUnknownSync(CommitList)(
-    await send(server, `${commitsPath}${queryOf(coordinator)}`, {}, signal),
+) => {
+  const asked = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(query))
+    if (value !== undefined) asked.set(key, value);
+
+  return Schema.decodeUnknownSync(CommitList)(
+    await send(server, `${commitsPath}?${asked}`, {}, signal),
   );
+};
 
 export const fetchCatchUp = async (
   server: Server,

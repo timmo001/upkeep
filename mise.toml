@@ -222,7 +222,7 @@ TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 bunx tear test "$file" --r
 '''
 
 [tasks."test:tear:dashboard"]
-description = "Build the dashboard and run one area's browser suite against the real server, 5 runs: Chat, Sessions, Now, Work, Decisions, Automations, Log, GitHub, Settings, Header or App"
+description = "Build the dashboard and run one area's browser suite against the real server, 5 runs: Chat, Sessions, Now, Work, Decisions, Automations, Log, GitHub, Settings, Header, Commits or App"
 depends = ["install"]
 dir = "packages/dashboard"
 usage = '''

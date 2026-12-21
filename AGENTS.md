@@ -144,7 +144,7 @@ is how it gathers debt, so:
     `test/system/harness.ts`. Run one with `mise run test:tear:system <area>`.
   - Browser suites by area against the real built server over a seeded store,
     one per area: `Chat`, `Sessions`, `Now`, `Work`, `Decisions`,
-    `Automations`, `Log`, `GitHub`, `Settings`, `Header` and `App` (the page as
+    `Automations`, `Log`, `GitHub`, `Settings`, `Header`, `Commits` and `App` (the page as
     the Android app opens it, with a stand-in bridge and no token in
     `localStorage`) (`packages/dashboard/src/<Area>.system.ts`), sharing
     `src/system-harness.ts`. Put a new check in its area's suite, or in the

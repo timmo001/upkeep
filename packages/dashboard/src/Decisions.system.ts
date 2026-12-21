@@ -795,7 +795,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ),
           countIsBadge:
             needs?.querySelector("[data-count]")?.localName === "gw-badge",
-          all: needs?.querySelector("[data-open-decisions]") != null,
+          all: needs?.querySelector('[data-show-all="decisions"]') != null,
           permissions: rows(needs?.querySelector("upkeep-permissions")),
         },
         away,
@@ -1814,7 +1814,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       view.needs.countIsBadge,
       "the-needs-count-is-a-groundwork-badge",
     ).toEqual(true);
-    expect(view.needs.all, "the-needs-heading-has-an-all-button").toEqual(true);
+    expect(
+      view.needs.all,
+      "a-card-cut-short-has-a-show-all-button-and-one-that-isnt-has-none",
+    ).toEqual((view.needs.count ?? 0) > 1 || view.needs.elsewhere > 0);
     // The page's held feed (the Needs-you column, the Decisions sheet and the
     // permission prompts all draw from it) and the command menu each read the
     // list once; a change refetches nothing

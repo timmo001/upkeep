@@ -806,8 +806,22 @@ export class Decisions extends Sheet implements AnswerHost {
 
     const target = this.open.value?.target;
 
-    const wanted =
-      target?.area === "decisions" ? target.params.held : undefined;
+    const asked = target?.area === "decisions" ? target.params : undefined;
+    const wanted = asked?.held;
+
+    // Show all from the right column: this coordinator's items, whatever the area
+    if (
+      wanted === undefined &&
+      asked?.coordinator !== undefined &&
+      this.handled !== target
+    ) {
+      this.handled = target;
+      this.filter = {
+        ...everything,
+        split: "all",
+        coordinator: asked.coordinator,
+      };
+    }
 
     if (wanted !== undefined && this.handled !== target) {
       const everyone = this.all();

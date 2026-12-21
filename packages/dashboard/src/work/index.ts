@@ -1697,10 +1697,19 @@ export class WorkSheet extends Sheet {
 
     if (target === this.seenTarget) return;
 
-    const wanted = target?.area === "work" ? target.params.work : undefined;
+    const asked = target?.area === "work" ? target.params : undefined;
+    const wanted = asked?.work;
 
     if (wanted === undefined) {
       this.seenTarget = target;
+
+      // Show all from the right column: this coordinator's open work
+      if (asked?.coordinator !== undefined)
+        this.filter({
+          ...noFilter,
+          coordinator: asked.coordinator,
+          states: states.filter((state) => state !== "done"),
+        });
 
       return;
     }

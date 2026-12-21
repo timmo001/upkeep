@@ -96,6 +96,15 @@ export const areas = [
     load: () => import("../pull-requests/index.ts"),
   },
   {
+    id: "commits",
+    title: "Commits",
+    place: "sheet",
+    tag: "upkeep-commits",
+    launcher: true,
+    wide: true,
+    load: () => import("../commits/index.ts"),
+  },
+  {
     id: "work",
     title: "Work",
     place: "sheet",

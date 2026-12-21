@@ -96,8 +96,7 @@ import {
 } from "../shell/contexts.ts";
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
-import { storedToken, tokenKey } from "../shell/remote.ts";
-import { Refused, type Server } from "../shell/plain-http.ts";
+import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import "../diff/index.ts";
 import { startAgent } from "./agent.ts";
 import { briefOf, defaultAsk } from "./brief.ts";
@@ -447,19 +446,10 @@ export class UpkeepPullRequests extends LitElement {
     return this.scopeChoice ?? defaultScope(this.meta.workTime);
   }
 
-  private serverOf(): Server | undefined {
-    const base = this.server.value;
-    const token = storedToken(localStorage.getItem(tokenKey));
-
-    return base === undefined || token === undefined
-      ? undefined
-      : { base, token };
-  }
-
   // The list and its change feed
 
   private connect() {
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (server === undefined || !this.isConnected) return;
 
@@ -560,7 +550,7 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private async refresh() {
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (server === undefined || this.refreshing) return;
 
@@ -598,7 +588,7 @@ export class UpkeepPullRequests extends LitElement {
 
   /** Reads an item's detail unless the one held is of its present state; `fresh` reads it again. */
   private ensureDetail(item: PullRequestItem, fresh: boolean, show: boolean) {
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (server === undefined || !this.wantsDetail(item)) return;
 
@@ -751,7 +741,7 @@ export class UpkeepPullRequests extends LitElement {
       readonly item: PullRequestItem | null;
     }>,
   ) {
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (server === undefined) return;
 
@@ -845,7 +835,7 @@ export class UpkeepPullRequests extends LitElement {
     item: PullRequestItem,
     how: "shown" | "until-changed" | "forever",
   ) {
-    const server = this.serverOf();
+    const server = serverOf(this.server.value);
 
     if (server === undefined) return;
 
@@ -1047,7 +1037,7 @@ export class UpkeepPullRequests extends LitElement {
     if (this.agentInput !== undefined) this.agentInput.value = "";
 
     if (this.repositories.length === 0) {
-      const server = this.serverOf();
+      const server = serverOf(this.server.value);
 
       if (server !== undefined)
         void fetchRepositories(server.base, server.token).then((listed) => {

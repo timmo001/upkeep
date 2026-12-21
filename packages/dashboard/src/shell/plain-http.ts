@@ -6,11 +6,21 @@
  */
 import { bearer } from "@upkeep/api/protocol";
 import { Option, Schema } from "effect";
+import { storedToken, tokenKey } from "./remote.ts";
 
 export interface Server {
   readonly base: string;
   readonly token: string;
 }
+
+/** Where to call and as whom: the server the page talks to and the token it is paired with, once it has both. */
+export const serverOf = (base: string | undefined): Server | undefined => {
+  const token = storedToken(localStorage.getItem(tokenKey));
+
+  return base === undefined || token === undefined
+    ? undefined
+    : { base, token };
+};
 
 /** A call the server refused or couldn't answer. */
 export class Refused extends Error {
