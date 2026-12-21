@@ -57,7 +57,8 @@ test.each([
     "releases: Couldn't get a GitHub token: The GitHub App's private key couldn't sign",
     "missing-token",
   ],
-  ["Unauthorized: A worker token can't do this", "missing-token"],
+  // A scope refusal is a call the code shouldn't make, not a token to give
+  ["Unauthorized: A worker token can't do this", "other"],
   ["GitHub: Bad credentials (HTTP 401)", "missing-token"],
   ["GitHub: API rate limit exceeded for installation (HTTP 403)", "rate-limit"],
   ["GitHub: You have exceeded a secondary rate limit (HTTP 403)", "rate-limit"],

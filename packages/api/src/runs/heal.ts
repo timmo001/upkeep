@@ -45,7 +45,7 @@ const patterns: ReadonlyArray<readonly [Cause, RegExp]> = [
   ],
   [
     "missing-token",
-    /couldn't get a github token|private key couldn't sign|bad credentials|HTTP 401|no (github )?token|token (is )?(missing|expired|invalid|revoked)|not logged in|requires authentication|A (worker|plugin|cli|dashboard) token can't do this/i,
+    /couldn't get a github token|private key couldn't sign|bad credentials|HTTP 401|no (github )?token|token (is )?(missing|expired|invalid|revoked)|not logged in|requires authentication/i,
   ],
   [
     "missing-permission",
