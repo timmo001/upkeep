@@ -99,8 +99,13 @@ export class RenameDialog extends LitElement {
       event.key === "Enter" &&
       !event.isComposing &&
       this.saved() !== undefined
-    )
+    ) {
+      // Closing hands focus back to the button that opened it, which would
+      // take this Enter and ask again, answering the save with nothing
+      event.preventDefault();
+      event.stopPropagation();
       this.dialog.value?.close("save");
+    }
   };
 
   override render() {
