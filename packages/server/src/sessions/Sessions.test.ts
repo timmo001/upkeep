@@ -3909,19 +3909,23 @@ const restartedServer = Effect.gen(function* () {
 });
 
 /** Puts sessions idle with no event, as they stood when a server went down. */
-const idleSince = (ids: ReadonlyArray<SessionId>, run?: string) =>
+const idleSince = (
+  ids: ReadonlyArray<SessionId>,
+  run?: string,
+  since = "1969-12-31T00:00:00.000Z",
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
 
     for (const id of ids)
-      yield* sql`UPDATE sessions SET state = 'idle', state_at = '1969-12-31T00:00:00.000Z',
+      yield* sql`UPDATE sessions SET state = 'idle', state_at = ${since},
         owner_run = COALESCE(${run ?? null}, owner_run) WHERE id = ${id}`;
   });
 
 test("a restart's sweep ends the idle sessions of pruned runs, of finished work and of reported reviews, spares what's waited on, and the sweep's timer ends the next", async () => {
   const result = await run(
     Effect.gen(function* () {
-      yield* ready;
+      const fixture = yield* ready;
 
       const sessions = yield* Service;
       const held = yield* Held.Service;
@@ -3947,6 +3951,18 @@ test("a restart's sweep ends the idle sessions of pruned runs, of finished work 
       });
 
       const builder = yield* begin({ work: open.id, title: "Builder" });
+
+      const unreachable = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Unreachable",
+      });
+
+      const unreachableNow = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Unreachable, just idle",
+      });
 
       const reviewer = yield* begin({
         work: open.id,
@@ -4027,6 +4043,20 @@ test("a restart's sweep ends the idle sessions of pruned runs, of finished work 
 
       for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
 
+      const afterTimer = yield* ended;
+
+      // A reviewer's worker that can't be reached: it ends once idle for an hour, and not before
+      yield* fixture.disconnect("alpha");
+      yield* idleSince([unreachable.id]);
+      yield* idleSince(
+        [unreachableNow.id],
+        undefined,
+        DateTime.formatIso(yield* DateTime.now),
+      );
+      yield* TestClock.adjust("1 minute");
+
+      for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+
       const entries = (yield* log.read({ kinds: ["session"], limit: 200 }))
         .entries;
 
@@ -4034,7 +4064,8 @@ test("a restart's sweep ends the idle sessions of pruned runs, of finished work 
         afterFirst,
         withFresh,
         withQuestion,
-        afterTimer: yield* ended,
+        afterTimer,
+        afterUnreachable: yield* ended,
         reasons: entries
           .map((entry) => entry.text)
           .filter((text) => text.startsWith("Ending "))
@@ -4054,11 +4085,15 @@ test("a restart's sweep ends the idle sessions of pruned runs, of finished work 
   expect(result.afterTimer).toEqual(
     [...result.afterFirst, "Late orphan"].toSorted(),
   );
+  expect(result.afterUnreachable).toEqual(
+    [...result.afterTimer, "Unreachable"].toSorted(),
+  );
   expect(result.reasons).toEqual([
     "Ending builder Late orphan: its run run_pruned is gone and nothing is waiting on it",
     "Ending builder On done work: its work is done",
     "Ending builder Orphan: its run run_pruned is gone and nothing is waiting on it",
     "Ending researcher Researcher: its report is in",
     "Ending reviewer Reviewer: its report is in",
+    "Ending reviewer Unreachable: its worker can't be reached and it has been idle for an hour",
   ]);
 });

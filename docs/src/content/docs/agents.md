@@ -105,7 +105,8 @@ work's sessions when the work is done.
 Upkeep also checks every idle session when it starts and every minute after, so
 sessions left idle before a restart end too: those of an automation run that no
 longer exists, of work that is done, and of a reviewer or researcher whose
-report went out more than ten minutes ago.
+report went out more than ten minutes ago (or, when its machine can't be
+reached, that has been idle for an hour).
 
 ## The brief after a compaction
 

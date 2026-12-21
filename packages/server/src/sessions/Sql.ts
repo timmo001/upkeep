@@ -266,6 +266,9 @@ const keptFor = Duration.days(7);
 /** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
 const reportedFor = Duration.minutes(10);
 
+/** How long a reviewer or researcher idles, with its worker out of reach, before the sweep ends it without reading its report. */
+const unreadableFor = Duration.hours(1);
+
 /** The roles that are done once a turn ends with their report. */
 const endsAfterReport: ReadonlyArray<string> = ["reviewer", "researcher"];
 
@@ -3240,7 +3243,8 @@ export const layerSql = Layer.effectContext(
      * - a reviewer's or researcher's whose last turn ended with a report that
      *   asks nothing and went out `reportedFor` ago (a newer one is the idle
      *   event's: it tells the coordinator first). A worker that can't be
-     *   reached is tried again on the next pass.
+     *   reached is tried again on the next pass, and its session ends once
+     *   it has idled for an hour, since its coordinator has had the report.
      */
     const sweepFinished = Effect.gen(function* () {
       const idle =
@@ -3270,7 +3274,23 @@ export const layerSql = Layer.effectContext(
 
         const read = yield* lookAt(row);
 
-        if (read?.message === undefined) continue;
+        if (read === undefined) {
+          // Its worker can't be asked: after an hour idle its coordinator has long had its report
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+          if (
+            now - DateTime.toEpochMillis(DateTime.makeUnsafe(idleAt)) >=
+            Duration.toMillis(unreadableFor)
+          )
+            yield* endFinished(
+              row,
+              "its worker can't be reached and it has been idle for an hour",
+            );
+
+          continue;
+        }
+
+        if (read.message === undefined) continue;
 
         const message = read.message;
 
