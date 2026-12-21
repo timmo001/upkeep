@@ -14,7 +14,11 @@
  */
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
-import { watchedRepos } from "@upkeep/api/coordinators/repos";
+import {
+  type Source,
+  sourceKey,
+  watchedSources,
+} from "@upkeep/api/coordinators/repos";
 import * as Github from "@upkeep/api/github/Service";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import type { LogEntryId, RepoSlug, WorkId } from "@upkeep/api/ids";
@@ -87,7 +91,7 @@ export const layerSql = Layer.effect(
     const github = yield* Github.Service;
     const user = yield* UserGitHub;
 
-    const kept = yield* Ref.make<ReadonlyMap<RepoSlug, Kept>>(new Map());
+    const kept = yield* Ref.make<ReadonlyMap<string, Kept>>(new Map());
     const compared = yield* Ref.make<ReadonlyMap<string, Missing>>(new Map());
     const lock = yield* Semaphore.make(1);
 
@@ -107,14 +111,17 @@ export const layerSql = Layer.effect(
       );
     });
 
-    const readRepo = (repo: RepoSlug) =>
+    const readSource = ({ repo, path }: Source) =>
       user
         .use((client) =>
           client.rest(
             {
               method: "GET",
               endpoint: `repos/${repo}/commits`,
-              query: { per_page: commitsPerRepo },
+              query: {
+                per_page: commitsPerRepo,
+                ...(path !== undefined && { path }),
+              },
             },
             Schema.Array(CommitReply),
           ),
@@ -123,19 +130,20 @@ export const layerSql = Layer.effect(
           Effect.map((replies) => replies.map((reply) => readOf(repo, reply))),
         );
 
-    /** A repository's commits: from the cache while it holds, else read again, keeping what it held when GitHub fails. */
-    const commitsOf = Effect.fnUntraced(function* (repo: RepoSlug) {
+    /** A source's commits: from the cache while it holds, else read again, keeping what it held when GitHub fails. */
+    const commitsOf = Effect.fnUntraced(function* (source: Source) {
+      const key = sourceKey(source);
       const now = yield* Clock.currentTimeMillis;
-      const cached = (yield* Ref.get(kept)).get(repo);
+      const cached = (yield* Ref.get(kept)).get(key);
 
       if (
         cached !== undefined &&
         now - cached.at < keptFor &&
-        !(yield* pushedSince(repo, cached.at))
+        !(yield* pushedSince(source.repo, cached.at))
       )
         return cached.reads;
 
-      const read = yield* readRepo(repo).pipe(Effect.result);
+      const read = yield* readSource(source).pipe(Effect.result);
 
       if (Result.isFailure(read))
         return cached === undefined
@@ -143,7 +151,7 @@ export const layerSql = Layer.effect(
           : cached.reads;
 
       yield* Ref.update(kept, (all) =>
-        new Map(all).set(repo, { at: now, reads: read.success }),
+        new Map(all).set(key, { at: now, reads: read.success }),
       );
 
       return read.success;
@@ -216,15 +224,15 @@ export const layerSql = Layer.effect(
         states: openStates,
       });
 
-      const repos = watchedRepos(self, open).slice(0, mostRepos);
+      const sources = watchedSources(self, open).slice(0, mostRepos);
 
       const results = yield* lock.withPermit(
         Effect.forEach(
-          repos,
-          (repo) =>
-            commitsOf(repo).pipe(
+          sources,
+          (source) =>
+            commitsOf(source).pipe(
               Effect.result,
-              Effect.map((result) => ({ repo, result })),
+              Effect.map((result) => ({ source, result })),
             ),
           { concurrency: 4 },
         ),
@@ -239,29 +247,38 @@ export const layerSql = Layer.effect(
 
       let unavailable: GitHubUnavailable | undefined;
 
-      for (const { repo, result } of results) {
+      for (const { source, result } of results) {
         if (Result.isSuccess(result)) reads.push(...result.success);
         else {
           unavailable ??= result.failure;
-          failed.push({ repo, reason: result.failure.message });
+          failed.push({ repo: source.repo, reason: result.failure.message });
         }
       }
 
       if (
-        repos.length > 0 &&
-        failed.length === repos.length &&
+        sources.length > 0 &&
+        failed.length === sources.length &&
         unavailable !== undefined
       )
         return yield* Effect.fail(unavailable);
 
       const tip = reads.find((read) => read.repo === upkeepRepo)?.sha;
 
-      const builds =
-        tip === undefined || !repos.includes(upkeepRepo)
-          ? undefined
-          : yield* buildsFor(tip);
+      const builds = tip === undefined ? undefined : yield* buildsFor(tip);
 
-      return { commits: newestFirst(mark(reads, builds)), failed };
+      return {
+        commits: newestFirst(
+          mark(
+            [
+              ...new Map(
+                reads.map((read) => [`${read.repo}@${read.sha}`, read]),
+              ).values(),
+            ],
+            builds,
+          ),
+        ),
+        failed,
+      };
     });
 
     const commits = Effect.fn("Sidebar.commits")(function* (

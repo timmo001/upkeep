@@ -336,3 +336,37 @@ test("the catch-up counts work finished since, moves its point to now on Caught 
   });
   expect(other).toMatchObject({ seen: false, finished: 0 });
 });
+
+test("a repository the remit only names a folder of is read through that folder, not whole", async () => {
+  const seen: Array<Seen> = [];
+
+  const list = await run(
+    world({
+      commits: {
+        "timmo001/system-bridge": ["s1"],
+        "home-assistant/core": ["h1"],
+      },
+    }),
+    seen,
+    Effect.flatMap(Sidebar, (sidebar) =>
+      sidebar.commits({ coordinator: CoordinatorId.make("system-bridge") }),
+    ),
+  );
+
+  expect(list.commits.map((commit) => String(commit.repo)).toSorted()).toEqual([
+    "home-assistant/core",
+    "timmo001/system-bridge",
+  ]);
+
+  const core = seen.find((call) =>
+    call.path.startsWith("/repos/home-assistant"),
+  );
+
+  expect(new URLSearchParams(core?.search).get("path")).toBe(
+    "homeassistant/components/system_bridge",
+  );
+
+  const bridge = seen.find((call) => call.path.startsWith("/repos/timmo001"));
+
+  expect(new URLSearchParams(bridge?.search).has("path")).toBe(false);
+});
