@@ -48,7 +48,7 @@ import { CurrentRun } from "../../runtime/Steps.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
-import { patchOf } from "./Patch.ts";
+import { diffOf, patchOf } from "./Patch.ts";
 import { compose } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
 import { standingNotes } from "./Standing.ts";
@@ -837,6 +837,8 @@ export const make = Effect.gen(function* () {
         Effect.mapError(checkoutFailed),
       );
 
+      const diff = yield* diffOf(git, worktree);
+
       return {
         repo: worktree.repo,
         branch,
@@ -846,6 +848,7 @@ export const make = Effect.gen(function* () {
           subject: each.subject,
         })),
         patch,
+        ...diff,
         reason: request.why,
         agentSummary: result.summary,
         reviewNotes: verdict.notes,
