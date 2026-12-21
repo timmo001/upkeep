@@ -9,6 +9,8 @@
  *
  * A binary on another protocol, or none, gets no tools, no session calls and a
  * notice in every session, so the mismatch is seen rather than guessed at. A
+ * plugin with no plugin token gets a notice in every session too, as its calls
+ * fall back to the machine's worker pairing. A
  * `LinkFailed` reaches the session as a notice on its first step; nothing
  * falls back to a coordinator.
  */
@@ -21,6 +23,7 @@ import { hostname } from "node:os";
 import * as Inbox from "./inbox";
 import * as Reviews from "./reviews";
 import { make } from "./sessions";
+import { missingNotice, pluginToken } from "./token";
 import { call, inputOf, loadManifest, usable } from "./upkeep";
 
 /** Tool input as JSON, read for the Inbox calls it adds to. */
@@ -43,8 +46,14 @@ export default Plugin.define({
       const loaded = yield* loadManifest.pipe(Effect.result);
       const ready = usable(loaded);
 
-      // Notices for every session's first step: a missing binary, a mismatch
+      // Notices for every session's first step: a missing binary, a mismatch,
+      // no plugin token
       const everywhere: Array<string> = [];
+
+      if ((yield* Effect.promise(() => pluginToken())) === undefined) {
+        yield* Effect.logWarning(`upkeep: ${missingNotice}`);
+        everywhere.push(missingNotice);
+      }
 
       if (Result.isFailure(ready)) {
         yield* Effect.logWarning(`upkeep: ${ready.failure}`);

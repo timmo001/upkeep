@@ -25,6 +25,10 @@ export const tokenIn = (text: string) => {
   return undefined;
 };
 
+/** The notice every session gets when the plugin loads with no plugin token. */
+export const missingNotice =
+  "Upkeep: this OpenCode has no plugin token (UPKEEP_PLUGIN_TOKEN, or upkeep/plugin.env under the config folder), so its Upkeep calls use this machine's own pairing, which is the worker's, and a coordinator is refused its own tools. Set the token and restart OpenCode.";
+
 /** The plugin token from the environment, else from `plugin.env` under `XDG_CONFIG_HOME` or `~/.config`. */
 export const pluginToken = async (
   env: Readonly<Record<string, string | undefined>> = process.env,
