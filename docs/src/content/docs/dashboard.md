@@ -33,6 +33,13 @@ of the header, and the left column stays docked until a phone (under 600px),
 where it is a drawer too and the bar above the composer has **Needs you** (with
 how many are asking a permission) and **Agents** buttons instead.
 
+A panel in Needs you that is cut short ends in **Show all**, which opens its
+sheet (Decisions or Work) for that coordinator; one that shows everything has no
+button. The Commits fold ends in **All commits**, which opens the **Commits**
+sheet: a table of commits with their repository, short sha, message, author,
+time and whether they are live, filtered by coordinator and repository, with
+older ones loading as you scroll.
+
 Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
 **Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
