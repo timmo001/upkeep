@@ -31,10 +31,22 @@ export const Placement = Schema.Struct({
 
 export interface Placement extends Schema.Schema.Type<typeof Placement> {}
 
+/** Why a worker is stopping, as it can tell: restarting onto what's installed, stopped by hand, or the machine shutting down or rebooting. Left out, it's a restart. */
+export const Stopping = Schema.Literals([
+  "restarting",
+  "stopped",
+  "shutting-down",
+  "rebooting",
+]);
+
+export type Stopping = Schema.Schema.Type<typeof Stopping>;
+
 /** A worker that's been asked to restart onto a newer install, and is finishing what it has in hand first. */
 export const Restart = Schema.Struct({
   /** The version installed now, read from the binary the service starts; left out when it couldn't be read. */
   installed: Schema.optionalKey(Schema.NonEmptyString),
+  /** Why it's stopping; left out when the worker couldn't tell, which reads as a restart. */
+  reason: Schema.optionalKey(Stopping),
   /** When it started draining. */
   since: Instant,
 });
@@ -75,7 +87,10 @@ export const Hello = Schema.Struct({
   instance: Schema.NonEmptyString,
   /** Said again while the worker drains to restart, so the server can show a restart is pending; left out otherwise, and a new process says none. */
   restart: Schema.optionalKey(
-    Schema.Struct({ installed: Schema.optionalKey(Schema.NonEmptyString) }),
+    Schema.Struct({
+      installed: Schema.optionalKey(Schema.NonEmptyString),
+      reason: Schema.optionalKey(Stopping),
+    }),
   ),
 });
 

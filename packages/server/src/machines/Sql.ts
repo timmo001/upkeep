@@ -35,7 +35,7 @@ import {
   type Hello,
 } from "@upkeep/api/machines/Schema";
 import { Service } from "@upkeep/api/machines/Service";
-import { awayFor } from "@upkeep/api/machines/away";
+import { announced, awayFor } from "@upkeep/api/machines/away";
 import { openLink, makeLinkServer } from "@upkeep/api/mux";
 import { protocol } from "@upkeep/api/protocol";
 import {
@@ -201,6 +201,9 @@ export const layerService = Layer.effect(
                     ...(input.restart.installed !== undefined && {
                       installed: input.restart.installed,
                     }),
+                    ...(input.restart.reason !== undefined && {
+                      reason: input.restart.reason,
+                    }),
                     since: Option.getOrElse(began, () =>
                       DateTime.makeUnsafe(now),
                     ),
@@ -236,7 +239,10 @@ export const layerService = Layer.effect(
         text:
           input.restart === undefined
             ? `${input.machine} connected (version ${input.version})${away === undefined ? "" : `, away ${away}`}`
-            : `${input.machine} will restart from ${input.version}${input.restart.installed === undefined ? "" : ` to ${input.restart.installed}`}`,
+            : announced(input.machine, {
+                version: input.version,
+                restart: input.restart,
+              }),
         notable: changed || input.restart !== undefined,
         level: "info",
       });

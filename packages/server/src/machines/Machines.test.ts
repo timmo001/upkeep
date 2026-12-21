@@ -279,6 +279,61 @@ test("a worker that announced a restart is away for that restart, one that didn'
   ]);
 });
 
+test("a worker that says why it's stopping has that in its state and the Log", async () => {
+  const reasons = [
+    "stopped",
+    "shutting-down",
+    "rebooting",
+    "restarting",
+  ] as const;
+
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+
+      const states = yield* Effect.forEach(reasons, (reason) =>
+        Effect.gen(function* () {
+          const id = machineId(reason);
+          const worker = yield* attach(id);
+
+          yield* sayHello(worker, { restart: { reason } });
+          yield* worker.drop;
+
+          yield* until(machines.list(), (all) =>
+            all.every((each) => each.id !== id || !each.connected),
+          );
+
+          return (yield* machines.get({ machine: id })).restart?.reason;
+        }),
+      );
+
+      const rows = yield* log.read({ limit: 40, kinds: ["system"] });
+
+      return {
+        states,
+        lines: rows.entries
+          .map(({ text }) => text)
+          .filter((text) => !text.includes("connected"))
+          .toSorted((a, b) => a.localeCompare(b)),
+      };
+    }),
+  );
+
+  expect(result.states).toEqual([...reasons]);
+
+  expect(result.lines).toEqual([
+    "rebooting is rebooting",
+    "rebooting went away: rebooting",
+    "restarting went away: restarting",
+    "restarting will restart from 1.0.0",
+    "shutting-down is shutting down",
+    "shutting-down went away: shutting down",
+    "stopped is being stopped",
+    "stopped went away: stopped",
+  ]);
+});
+
 test("a second hello on the same connection leaves it connected, announcing nothing new", async () => {
   const result = await run(
     Effect.gen(function* () {
