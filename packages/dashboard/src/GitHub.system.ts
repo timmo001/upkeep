@@ -307,12 +307,16 @@ export default rightTest({
           },
         }),
       ),
-      choice<Action>({
-        page: {
-          kind: "press",
-          selector: `${area} [data-scope] input:not(:checked)`,
-        },
-      }),
+      ...(host["view"] === "shepherd"
+        ? []
+        : [
+            choice<Action>({
+              page: {
+                kind: "press",
+                selector: `${area} [data-scope] input:not(:checked)`,
+              },
+            }),
+          ]),
       choice<Action>({
         page: {
           kind: "press",
@@ -478,6 +482,13 @@ export default rightTest({
             "an-item-stands-in-its-group",
           ).toEqual(true);
         }
+
+        // A notification has no pull request to read, so its own words stand in, never a skeleton
+        if (picked?.kind === "notification")
+          expect(
+            detail.text.includes("Open on GitHub"),
+            "a-notification-has-its-own-detail",
+          ).toEqual(true);
 
         // An approval counting down shows its Undo
         if ((host["approving"] ?? "").split(" ").includes(selected))

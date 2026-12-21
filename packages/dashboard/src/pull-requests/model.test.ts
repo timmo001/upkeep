@@ -25,12 +25,15 @@ import {
   forget,
   groupsOf,
   type HeldDetail,
+  keptFilters,
   labelStyle,
   linkOf,
+  neighboursAmong,
   neighboursOf,
   needsRead,
   remember,
   startingApproval,
+  type Step,
 } from "./model.ts";
 
 const itemOf = (
@@ -207,7 +210,7 @@ propTest(
 
     for (const group of groups) {
       const visited: Array<string> = [];
-      let at = group.items[0];
+      let at: Step | undefined = group.items[0];
 
       while (at !== undefined && visited.length <= group.items.length) {
         visited.push(at.url);
@@ -357,4 +360,51 @@ test("a read is out, so it is not started again, and asking for it fresh reads a
   expect(needsRead({ ...out, refreshing: false }, "a", true)).toEqual(true);
   expect(needsRead({ kind: "failed" }, "a", false)).toEqual(false);
   expect(needsRead({ kind: "failed" }, "a", true)).toEqual(true);
+});
+
+test("a scope switch keeps a repository or label only where the new scope still has it", () => {
+  const items = [
+    itemOf(1, {
+      work: true,
+      repo: RepoSlug.make("acme/work"),
+      labels: ["bug"],
+    }),
+    itemOf(2, {
+      work: false,
+      repo: RepoSlug.make("me/home"),
+      labels: ["docs"],
+    }),
+  ];
+
+  expect(keptFilters(items, "work", "acme/work", "bug")).toEqual({
+    repo: "acme/work",
+    label: "bug",
+  });
+  expect(keptFilters(items, "personal", "acme/work", "bug")).toEqual({
+    repo: undefined,
+    label: undefined,
+  });
+  expect(keptFilters(items, "all", "me/home", "docs")).toEqual({
+    repo: "me/home",
+    label: "docs",
+  });
+});
+
+test("the Shepherd tab steps along its own list, ends included", () => {
+  const steps = [
+    { url: "a", title: "A" },
+    { url: "b", title: "B" },
+    { url: "c", title: "C" },
+  ];
+
+  expect(neighboursAmong(steps, "b")).toEqual({
+    group: "shepherd",
+    at: 2,
+    total: 3,
+    previous: steps[0],
+    next: steps[2],
+  });
+  expect(neighboursAmong(steps, "a")?.previous).toBeUndefined();
+  expect(neighboursAmong(steps, "c")?.next).toBeUndefined();
+  expect(neighboursAmong(steps, "z")).toBeUndefined();
 });

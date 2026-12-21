@@ -127,12 +127,14 @@ import {
   groupHeading,
   groupHelp,
   groupsOf,
+  keptFilters,
   labelStyle,
   linkOf,
   mergeBlock,
   type Neighbours,
-  neighboursOf,
   needsRead,
+  neighboursAmong,
+  neighboursOf,
   plainLabel,
   refOf,
   remember,
@@ -140,6 +142,7 @@ import {
   scopeCounts,
   signalColors,
   startingApproval,
+  type Step,
   typing,
   undoMs,
   waysFor,
@@ -361,6 +364,13 @@ export class UpkeepPullRequests extends LitElement {
     param: "item",
     widthKey: "upkeep.pull-requests.list.width",
     transition: false,
+    shown: (id) => {
+      const row = this.renderRoot.querySelector(
+        `[data-open="${CSS.escape(id)}"]`,
+      );
+
+      return row === null || row.closest("gw-section[collapsed]") === null;
+    },
     decode: (raw) => (raw === null || raw === "" ? undefined : raw),
   });
 
@@ -671,6 +681,15 @@ export class UpkeepPullRequests extends LitElement {
 
     if (url === undefined) return undefined;
 
+    if (this.view === "shepherd")
+      return neighboursAmong(
+        this.watchedShown().map((found) => ({
+          url: found.url,
+          title: found.item?.title ?? `${found.pr.repo}#${found.pr.number}`,
+        })),
+        url,
+      );
+
     const found = neighboursOf(this.groups(), url);
 
     if (found !== undefined) {
@@ -689,9 +708,9 @@ export class UpkeepPullRequests extends LitElement {
     )
       return undefined;
 
-    const alive = (item: PullRequestItem | undefined) =>
-      item !== undefined && this.items.some((each) => each.url === item.url)
-        ? item
+    const alive = (step: Step | undefined) =>
+      step !== undefined && this.items.some((each) => each.url === step.url)
+        ? step
         : undefined;
 
     return {
@@ -1272,9 +1291,35 @@ export class UpkeepPullRequests extends LitElement {
     );
   }
 
-  /** The held fix of a PR Shepherd looks after, from the page's held items. */
+  /** The held fix of a pull request on the sheet that Shepherd looks after, from the page's held items. */
   private heldOf(item: PullRequestItem): Held | undefined {
-    return heldFixOf((this.held.value ?? emptyHeld).items, item);
+    return item.shepherd === null
+      ? undefined
+      : heldFixOf((this.held.value ?? emptyHeld).items, item);
+  }
+
+  /** The held fix of a pull request Shepherd has, on the sheet or not. */
+  private heldOfPr(pr: ShepherdPr): Held | undefined {
+    return heldFixOf((this.held.value ?? emptyHeld).items, pr);
+  }
+
+  /** The held fix of the pull request at a page, by the Shepherd record it has, so one that isn't on the sheet still shows it. */
+  private heldFor(
+    url: string,
+    item: PullRequestItem | undefined,
+  ): Held | undefined {
+    const pr = this.prs.find((each) =>
+      item === undefined
+        ? urlOf(each) === url
+        : each.number === item.number &&
+          each.repo.toLowerCase() === item.repo.toLowerCase(),
+    );
+
+    return pr === undefined
+      ? item === undefined
+        ? undefined
+        : this.heldOf(item)
+      : this.heldOfPr(pr);
   }
 
   private reviewFix(held: Held) {
@@ -1330,7 +1375,11 @@ export class UpkeepPullRequests extends LitElement {
     return all;
   }
 
-  private tagsOf(item: PullRequestItem, limit: number | undefined) {
+  private tagsOf(
+    item: PullRequestItem,
+    limit: number | undefined,
+    fold = false,
+  ) {
     const all = this.pills(item);
     const shown = limit === undefined ? all : all.slice(0, limit);
     const rest = all.length - shown.length;
@@ -1359,7 +1408,23 @@ export class UpkeepPullRequests extends LitElement {
           >
             +${rest}
           </button>`
-        : nothing
+        : fold &&
+            limit === undefined &&
+            this.expanded.has(item.url) &&
+            all.length > rowLabels
+          ? html`<button
+              type="button"
+              class="more-labels"
+              aria-label="Show fewer labels"
+              @click=${(event: Event) => {
+                event.stopPropagation();
+                this.expanded.delete(item.url);
+                this.touch();
+              }}
+            >
+              Fewer
+            </button>`
+          : nothing
     }`;
   }
 
@@ -1579,7 +1644,7 @@ export class UpkeepPullRequests extends LitElement {
       ${
         this.pills(item).length === 0
           ? nothing
-          : html`<div class="tags">${this.tagsOf(item, limit)}</div>`
+          : html`<div class="tags">${this.tagsOf(item, limit, true)}</div>`
       }
       ${this.rowActions(item)}
     </li>`;
@@ -1678,99 +1743,117 @@ export class UpkeepPullRequests extends LitElement {
           this.query = valueOf(event);
         }}
       ></gw-input>
-      <div class="scope-bar">
-        <gw-segmented
-          size="small"
-          label="Scope"
-          data-scope
-          .value=${this.scope}
-          .options=${[
-            { value: "work", label: `Work ${counts.work}` },
-            { value: "personal", label: `Personal ${counts.personal}` },
-            { value: "all", label: `All ${counts.all}` },
-          ]}
-          @change=${(event: Event) => {
-            const value = valueOf(event);
+      ${
+        this.view === "shepherd"
+          ? nothing
+          : html`<div class="scope-bar">
+                <gw-segmented
+                  size="small"
+                  label="Scope"
+                  data-scope
+                  .value=${this.scope}
+                  .options=${[
+                    { value: "work", label: `Work ${counts.work}` },
+                    { value: "personal", label: `Personal ${counts.personal}` },
+                    { value: "all", label: `All ${counts.all}` },
+                  ]}
+                  @change=${(event: Event) => {
+                    const value = valueOf(event);
 
-            this.scopeChoice =
-              value === "work" || value === "personal" || value === "all"
-                ? value
-                : undefined;
-          }}
-        ></gw-segmented>
-        <gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          icon=${phArrowClockwise}
-          data-action="refresh"
-          ?loading=${this.refreshing || this.meta.collecting}
-          ?disabled=${tooSoon}
-          title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
-          @click=${() => void this.refresh()}
-          >Refresh</gw-button
-        >
-        <span class="stamp">${stamp}</span>
-      </div>
-      <gw-select
-        size="small"
-        label="Repository"
-        label-hidden
-        data-filter="repo"
-        search="always"
-        .value=${this.repo ?? ""}
-        .options=${[
-          { value: "", label: "Any repository" },
-          ...facets.repos.map((found) => ({
-            value: found.value,
-            label: found.value,
-            description: `${found.count} items`,
-          })),
-        ]}
-        @change=${(event: Event) => {
-          this.repo = valueOf(event) || undefined;
-        }}
-      ></gw-select>
-      <gw-select
-        size="small"
-        label="Label"
-        label-hidden
-        data-filter="label"
-        search="always"
-        .value=${this.label ?? ""}
-        .options=${[
-          { value: "", label: "Any label" },
-          ...facets.labels.map((found) => ({
-            value: found.value,
-            label: found.value,
-            description: `${found.count} items`,
-          })),
-        ]}
-        @change=${(event: Event) => {
-          this.label = valueOf(event) || undefined;
-        }}
-      ></gw-select>
-      <gw-select
-        size="small"
-        label="Kind"
-        label-hidden
-        data-filter="kind"
-        .value=${this.kind ?? ""}
-        .options=${[
-          { value: "", label: "Any kind" },
-          { value: "pull", label: "Pull requests" },
-          { value: "issue", label: "Issues" },
-          { value: "notification", label: "Notifications" },
-        ]}
-        @change=${(event: Event) => {
-          const value = valueOf(event);
+                    this.scopeChoice =
+                      value === "work" ||
+                      value === "personal" ||
+                      value === "all"
+                        ? value
+                        : undefined;
 
-          this.kind =
-            value === "pull" || value === "issue" || value === "notification"
-              ? value
-              : undefined;
-        }}
-      ></gw-select>
+                    const kept = keptFilters(
+                      this.items,
+                      this.scope,
+                      this.repo,
+                      this.label,
+                    );
+
+                    this.repo = kept.repo;
+                    this.label = kept.label;
+                  }}
+                ></gw-segmented>
+                <gw-button
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  icon=${phArrowClockwise}
+                  data-action="refresh"
+                  ?loading=${this.refreshing || this.meta.collecting}
+                  ?disabled=${tooSoon}
+                  title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
+                  @click=${() => void this.refresh()}
+                  >Refresh</gw-button
+                >
+                <span class="stamp">${stamp}</span>
+              </div>
+              <gw-select
+                size="small"
+                label="Repository"
+                label-hidden
+                data-filter="repo"
+                search="always"
+                .value=${this.repo ?? ""}
+                .options=${[
+                  { value: "", label: "Any repository" },
+                  ...facets.repos.map((found) => ({
+                    value: found.value,
+                    label: found.value,
+                    description: `${found.count} items`,
+                  })),
+                ]}
+                @change=${(event: Event) => {
+                  this.repo = valueOf(event) || undefined;
+                }}
+              ></gw-select>
+              <gw-select
+                size="small"
+                label="Label"
+                label-hidden
+                data-filter="label"
+                search="always"
+                .value=${this.label ?? ""}
+                .options=${[
+                  { value: "", label: "Any label" },
+                  ...facets.labels.map((found) => ({
+                    value: found.value,
+                    label: found.value,
+                    description: `${found.count} items`,
+                  })),
+                ]}
+                @change=${(event: Event) => {
+                  this.label = valueOf(event) || undefined;
+                }}
+              ></gw-select>
+              <gw-select
+                size="small"
+                label="Kind"
+                label-hidden
+                data-filter="kind"
+                .value=${this.kind ?? ""}
+                .options=${[
+                  { value: "", label: "Any kind" },
+                  { value: "pull", label: "Pull requests" },
+                  { value: "issue", label: "Issues" },
+                  { value: "notification", label: "Notifications" },
+                ]}
+                @change=${(event: Event) => {
+                  const value = valueOf(event);
+
+                  this.kind =
+                    value === "pull" ||
+                    value === "issue" ||
+                    value === "notification"
+                      ? value
+                      : undefined;
+                }}
+              ></gw-select>`
+      }
     </div>`;
   }
 
@@ -1853,14 +1936,18 @@ export class UpkeepPullRequests extends LitElement {
 
   // Drawing: the Shepherd tab
 
-  private shepherdList(now: number) {
-    const watched = watchedOf(this.prs, this.items, this.watchEvents).filter(
+  private watchedShown() {
+    return watchedOf(this.prs, this.items, this.watchEvents).filter(
       (found) =>
         this.query === "" ||
         `${found.pr.repo}#${found.pr.number} ${found.item?.title ?? ""}`
           .toLowerCase()
           .includes(this.query.toLowerCase()),
     );
+  }
+
+  private shepherdList(now: number) {
+    const watched = this.watchedShown();
 
     this.md.stops = watched.map((found) => found.url);
 
@@ -1925,7 +2012,7 @@ export class UpkeepPullRequests extends LitElement {
                       watched,
                       (found) => found.url,
                       (found) => {
-                        const held = found.item && this.heldOf(found.item);
+                        const held = this.heldOfPr(found.pr);
 
                         return html`<li
                           class="item watched"
@@ -2191,7 +2278,7 @@ export class UpkeepPullRequests extends LitElement {
 
   private stepBar(place: Neighbours | undefined) {
     const button = (
-      to: PullRequestItem | undefined,
+      to: Step | undefined,
       label: string,
       key: string,
       icon: string,
@@ -2225,8 +2312,8 @@ export class UpkeepPullRequests extends LitElement {
           place === undefined
             ? nothing
             : html`<span data-place
-                >${groupHeading[place.group]} · ${place.at} of
-                ${place.total}</span
+                >${place.group === "shepherd" ? "Shepherd" : groupHeading[place.group]}
+                · ${place.at} of ${place.total}</span
               >`
         }
       </div>
@@ -2559,9 +2646,7 @@ export class UpkeepPullRequests extends LitElement {
     </div>`;
   }
 
-  private heldBanner(item: PullRequestItem) {
-    const held = this.heldOf(item);
-
+  private heldBanner(held: Held | undefined) {
     if (held === undefined) return nothing;
 
     return html`<gw-alert tone="info" data-held=${held.id} class="banner">
@@ -2827,7 +2912,31 @@ export class UpkeepPullRequests extends LitElement {
     </gw-section>`;
   }
 
+  private notificationBody(item: PullRequestItem) {
+    const note = item.notification;
+
+    return html`<div data-detail-notification>
+      <p class="description">
+        ${
+          note === null
+            ? "GitHub notified you of this."
+            : `GitHub sent this as ${note.reason.replaceAll("_", " ")}${note.unread ? " and it's unread" : ""}, ${since(note.updatedAt, Date.now())} ago.`
+        }
+      </p>
+      <p class="description">
+        <a
+          href=${linkOf(item.url) ?? ""}
+          target="_blank"
+          rel="noopener noreferrer"
+          >Open on GitHub</a
+        >
+      </p>
+    </div>`;
+  }
+
   private body(item: PullRequestItem, entry: DetailEntry | undefined) {
+    if (item.kind === "notification") return this.notificationBody(item);
+
     if (entry === undefined || entry.kind === "loading")
       return html`<gw-skeleton-lines
         lines="6"
@@ -2900,6 +3009,7 @@ export class UpkeepPullRequests extends LitElement {
 
       return html`<div class="details">
         ${this.stepBar(place)} ${this.trailLines(undefined)} ${this.status(url)}
+        ${this.heldBanner(this.heldFor(url, undefined))}
         <gw-empty-state
           class="empty"
           heading="That one isn't on the sheet"
@@ -2921,7 +3031,8 @@ export class UpkeepPullRequests extends LitElement {
       data-row=${`detail:${item.url}`}
     >
       ${this.stepBar(place)} ${this.trailLines(item)}
-      ${this.header(item, entry)} ${this.heldBanner(item)}
+      ${this.header(item, entry)}
+      ${this.heldBanner(this.heldFor(item.url, item))}
       ${this.shepherdPanel(item.url, item)} ${this.body(item, entry)}
     </div>`;
   }
@@ -3167,12 +3278,18 @@ export class UpkeepPullRequests extends LitElement {
       // Read ahead, so stepping on shows the next at once
       const next = this.placeOf()?.next;
 
+      const ahead =
+        next === undefined
+          ? undefined
+          : this.items.find((each) => each.url === next.url);
+
       if (
         next !== undefined &&
+        ahead !== undefined &&
         this.lastAutoRead !== `${item.url}>${next.url}`
       ) {
         this.lastAutoRead = `${item.url}>${next.url}`;
-        this.ensureDetail(next, false, false);
+        this.ensureDetail(ahead, false, false);
       }
     }
 

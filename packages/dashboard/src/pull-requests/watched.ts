@@ -129,17 +129,17 @@ export const watchedOf = (
           DateTime.toEpochMillis(a.last?.at ?? a.pr.updatedAt),
     );
 
-/** The open held fix a PR has: a held item about its number, on a PR Shepherd looks after. */
+/** The open held fix a pull request has: a held item about its number, whether or not it's on the sheet. */
 export const heldFixOf = (
   held: ReadonlyArray<Held>,
-  item: Pick<PullRequestItem, "repo" | "number" | "shepherd">,
+  ref: { readonly repo: string; readonly number: number | null },
 ) =>
-  item.shepherd === null || item.number === null
+  ref.number === null
     ? undefined
     : held.find(
         (each) =>
           (each.kind === "review" || each.kind === "decision") &&
           each.state === "open" &&
-          each.about.number === item.number &&
-          each.about.repo?.toLowerCase() === item.repo.toLowerCase(),
+          each.about.number === ref.number &&
+          each.about.repo?.toLowerCase() === ref.repo.toLowerCase(),
       );

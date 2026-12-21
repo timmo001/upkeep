@@ -75,6 +75,8 @@ export interface MasterDetailOptions<Id extends string> {
   readonly decode: (raw: string | null) => Id | undefined;
   /** Brings a row the list doesn't draw (a virtualised one) into view, so the keys and the focus can reach it. */
   readonly reveal?: (id: string) => void;
+  /** Whether a row is on show, so the keys skip rows the list holds but hides (inside a folded group). */
+  readonly shown?: (id: string) => boolean;
   /**
    * Whether the page swap on a narrow screen runs in a View Transition, which
    * it does unless this is `false`. The Log's virtualised list sets it off:
@@ -355,7 +357,15 @@ export class MasterDetail<Id extends string> implements ReactiveController {
 
     if (from === undefined) return;
 
-    const to = stepped(this.stops, from, event.key);
+    const { shown } = this.options;
+
+    const to = stepped(
+      shown === undefined
+        ? this.stops
+        : this.stops.filter((stop) => stop === from || shown(stop)),
+      from,
+      event.key,
+    );
 
     event.preventDefault();
 

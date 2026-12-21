@@ -261,15 +261,56 @@ export const applyChange = (
     Match.exhaustive,
   );
 
+/** The repository and label filters that still exist in a scope, so a switch never leaves one the new scope can't show. */
+export const keptFilters = (
+  items: ReadonlyArray<PullRequestItem>,
+  scope: Scope,
+  repo: string | undefined,
+  label: string | undefined,
+) => {
+  const facets = facetsOf(items, scope);
+
+  return {
+    repo: facets.repos.some((each) => each.value === repo) ? repo : undefined,
+    label: facets.labels.some((each) => each.value === label)
+      ? label
+      : undefined,
+  };
+};
+
+/** Something a step lands on: an item of the sheet or a pull request Shepherd looks after that isn't on it. */
+export interface Step {
+  readonly url: string;
+  readonly title: string;
+}
+
 /** Where an item stands among its group's, with the ones either side of it. */
 export interface Neighbours {
-  readonly group: GroupId;
+  readonly group: GroupId | "shepherd";
   /** One-based. */
   readonly at: number;
   readonly total: number;
-  readonly previous: PullRequestItem | undefined;
-  readonly next: PullRequestItem | undefined;
+  readonly previous: Step | undefined;
+  readonly next: Step | undefined;
 }
+
+/** `url`'s neighbours among the pull requests Shepherd's tab lists, `undefined` when it isn't one. */
+export const neighboursAmong = (
+  steps: ReadonlyArray<Step>,
+  url: string | undefined,
+): Neighbours | undefined => {
+  const index = steps.findIndex((step) => step.url === url);
+
+  return index === -1
+    ? undefined
+    : {
+        group: "shepherd",
+        at: index + 1,
+        total: steps.length,
+        previous: steps[index - 1],
+        next: steps[index + 1],
+      };
+};
 
 /** `url`'s neighbours in the group that holds it, `undefined` when none does. */
 export const neighboursOf = (
