@@ -4,7 +4,9 @@
  * message on screen needs it. A block that can't be drawn stays as the source
  * text it was. Each block is handled once, marked by `data-enriched`.
  */
-const unique = () => `mermaid-${crypto.randomUUID().replaceAll("-", "")}`;
+import { uuid } from "../shell/uuid.ts";
+
+const unique = () => `mermaid-${uuid().replaceAll("-", "")}`;
 
 const drawMermaid = async (block: HTMLElement, source: string) => {
   const { default: mermaid } = await import("mermaid");

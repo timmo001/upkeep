@@ -107,9 +107,12 @@ export const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
 /**
  * Records page errors on the root element, where `observe` reads them back,
  * and counts each RPC the page sends by its tag, from the NDJSON request
- * lines in each `fetch` body, without changing what's sent.
+ * lines in each `fetch` body, without changing what's sent. It also takes
+ * `crypto.randomUUID` away, as a page that isn't a secure context (plain HTTP
+ * on a LAN address) hasn't it, so every suite holds that nothing needs it.
  */
 export const monitorScript = `
+  Reflect.deleteProperty(Crypto.prototype, "randomUUID");
   const calls = {};
   const sent = window.fetch;
   const decoder = new TextDecoder();

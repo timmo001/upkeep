@@ -26,7 +26,8 @@
  * but Stop and the chevron, so it never moves the transcript.
  *
  * It sends nothing itself: it tells the chat what he wrote
- * (`composer-send`, with the files and whether it steers) or that he stopped
+ * (`composer-send`, with the files and whether it steers, cancelled by the chat
+ * when it couldn't take the message, which puts it back in the box) or that he stopped
  * the turn (`composer-stop`). The chat queues a message in the outbox and
  * shows it as a pending bubble, so the box is empty and focused again at
  * once. The
@@ -669,6 +670,7 @@ export class Composer extends LitElement {
     if (this.blocked !== undefined || this.blank || this.reading > 0) return;
 
     const attachments = this.attached;
+    const draft = this.text;
 
     if (text !== "") {
       this.history = remember(this.history, text);
@@ -681,13 +683,22 @@ export class Composer extends LitElement {
     this.recall = idle;
     this.keep();
 
-    this.dispatchEvent(
+    const accepted = this.dispatchEvent(
       new CustomEvent<ComposerSend>("composer-send", {
         detail: { text, attachments, steer },
         bubbles: true,
+        cancelable: true,
         composed: true,
       }),
     );
+
+    // The chat cancels the event when it couldn't take the message: it goes back in the box
+    if (!accepted) {
+      this.text = draft;
+      this.attached = attachments;
+      this.problem = "Couldn't send that, try again";
+      this.keep();
+    }
 
     // The pointer or the Send button had the focus; typing carries on from here
     this.box.value?.focus();

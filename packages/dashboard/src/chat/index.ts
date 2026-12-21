@@ -97,6 +97,7 @@ import { movingContext } from "../shell/moves.ts";
 import * as Actions from "../sessions/actions.ts";
 import { latest, machineLabel, namesOf } from "../sessions/moves.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { uuid } from "../shell/uuid.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
 import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
@@ -1659,27 +1660,36 @@ export class Chat extends LitElement {
 
     const detail: ComposerSend = event.detail;
     const mine = this.view.session?.id === coordinator.session;
-    const key = `say_${crypto.randomUUID()}`;
 
-    if (detail.attachments.length > 0)
-      this.attached.set(key, detail.attachments);
+    // The composer has already emptied its box: cancelling the event gives the text back
+    try {
+      const key = `say_${uuid()}`;
 
-    this.pinned = true;
-    this.setOutbox(
-      enqueue(this.outbox, {
-        key,
-        scope: coordinator.id,
-        text: detail.text,
-        at: Date.now(),
-        users: mine ? usersOf(this.view.transcript) : [],
-        files: detail.attachments.map((each) => ({
-          name: each.name,
-          bytes: each.bytes,
-          ...(each.preview !== undefined && { preview: each.preview }),
-        })),
-        steer: detail.steer,
-      }),
-    );
+      if (detail.attachments.length > 0)
+        this.attached.set(key, detail.attachments);
+
+      this.pinned = true;
+      this.setOutbox(
+        enqueue(this.outbox, {
+          key,
+          scope: coordinator.id,
+          text: detail.text,
+          at: Date.now(),
+          users: mine ? usersOf(this.view.transcript) : [],
+          files: detail.attachments.map((each) => ({
+            name: each.name,
+            bytes: each.bytes,
+            ...(each.preview !== undefined && { preview: each.preview }),
+          })),
+          steer: detail.steer,
+        }),
+      );
+    } catch {
+      event.preventDefault();
+
+      return;
+    }
+
     this.say(
       detail.steer
         ? `Steering ${coordinator.name}`
