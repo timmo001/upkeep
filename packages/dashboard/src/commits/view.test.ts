@@ -11,7 +11,11 @@ import { RepoSlug } from "@upkeep/api/ids";
 import type { Commit } from "@upkeep/api/sidebar";
 import { appended, rowOf, timeText } from "./view.ts";
 
-const commit = (sha: string, repo = "timmo001/upkeep"): Commit => ({
+const commit = (
+  sha: string,
+  repo = "timmo001/upkeep",
+  extra: Partial<Commit> = {},
+): Commit => ({
   repo: RepoSlug.make(repo),
   sha,
   subject: `Change ${sha}`,
@@ -19,6 +23,7 @@ const commit = (sha: string, repo = "timmo001/upkeep"): Commit => ({
   at: 1000,
   url: `https://github.com/${repo}/commit/${sha}`,
   standing: "pushed",
+  ...extra,
 });
 
 const keys = gen.array(
@@ -41,11 +46,12 @@ propTest(
 );
 
 test("a row is keyed by repository and sha, shows the short sha, and names the machines behind", () => {
-  const row = rowOf({
-    ...commit("0123456789abcdef"),
-    standing: "live",
-    behind: ["Laptop", "Station"],
-  });
+  const row = rowOf(
+    commit("0123456789abcdef", "timmo001/upkeep", {
+      standing: "live",
+      behind: ["Laptop", "Station"],
+    }),
+  );
 
   expect(row.key).toBe("timmo001/upkeep@0123456789abcdef");
   expect(row.sha).toBe("0123456");
