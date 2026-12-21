@@ -77,8 +77,10 @@ Every caller has a token with a scope:
 
 A worker token may call everything a `cli` token may, so the `upkeep` command on
 a paired machine can do what you can. The plugin's token keeps its own, narrower
-limits: it can pull back held items but never answer them, and it can't change
-settings, profiles or tokens.
+limits: it can pull back held items, and it can record an answer you gave in
+chat on a held item that isn't a permission, but it can't answer a permission or
+answer as the CLI or dashboard, and it can't change settings, profiles or
+tokens.
 
 The first token is made on the server's own machine, with no server running
 needed:
