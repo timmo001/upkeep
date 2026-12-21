@@ -110,22 +110,38 @@ export const optionsOf = (
   return built;
 };
 
-/** What the button says: the model's name and variant, the value as written when it isn't listed, or `empty` for none. */
+/** A button's text: the model's name, and its variant, apart. */
+export interface ModelLabel {
+  readonly name: string;
+  readonly variant: string | undefined;
+}
+
+/** What the button says, as the model's name and the variant apart (so the name can give way and the variant stays), the value as written when it isn't listed, or `empty` for none. */
+export const partsOf = (
+  value: string,
+  models: ReadonlyArray<ModelInfo> | undefined,
+  empty: string,
+): ModelLabel => {
+  if (value === "") return { name: empty, variant: undefined };
+
+  const parsed = parseProfile(value);
+  const found = models === undefined ? undefined : find(models, parsed);
+
+  if (parsed === undefined || found === undefined)
+    return { name: value, variant: undefined };
+
+  return { name: found.name, variant: parsed.variant };
+};
+
+/** The parts as one line. */
 export const labelOf = (
   value: string,
   models: ReadonlyArray<ModelInfo> | undefined,
   empty: string,
 ) => {
-  if (value === "") return empty;
+  const { name, variant } = partsOf(value, models, empty);
 
-  const parsed = parseProfile(value);
-  const found = models === undefined ? undefined : find(models, parsed);
-
-  if (parsed === undefined || found === undefined) return value;
-
-  return parsed.variant === undefined
-    ? found.name
-    : `${found.name} · ${parsed.variant}`;
+  return variant === undefined ? name : `${name} · ${variant}`;
 };
 
 /** Whether a set value is one the list doesn't have, so the picker says so. */

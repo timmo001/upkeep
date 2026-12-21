@@ -32,6 +32,7 @@ import {
   noneValue,
   optionsOf,
   parseProfile,
+  partsOf,
   profileFor,
   unlisted,
 } from "./pick.ts";
@@ -112,10 +113,29 @@ export class ModelPicker extends LitElement {
       font-size: var(--gw-font-size-m, 1rem);
     }
 
+    /* A finger needs 44px, as Groundwork's own controls give it */
+    @media (any-pointer: coarse), (max-width: 40rem) {
+      button,
+      :host([appearance="field"]) button {
+        min-block-size: max(var(--gw-target-min, 0px), 2.75rem);
+      }
+    }
+
     .text {
+      display: flex;
+      min-inline-size: 0;
+    }
+
+    .text .name {
+      min-inline-size: 0;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .text .variant {
+      flex: none;
+      white-space: pre;
     }
 
     button svg {
@@ -127,6 +147,25 @@ export class ModelPicker extends LitElement {
 
     gw-popover {
       --gw-popover-width: min(29rem, 92vw);
+    }
+
+    /*
+     * The close button sits over the heading's end rather than in a column
+     * of its own beside the body, so the list has the popover's full width
+     */
+    gw-popover::part(header) {
+      position: relative;
+      margin-inline-end: 0;
+    }
+
+    gw-popover::part(heading) {
+      padding-inline-end: var(--gw-space-10, 2.5rem);
+    }
+
+    gw-popover::part(close) {
+      position: absolute;
+      inset-block-start: 0;
+      inset-inline-end: 0;
     }
 
     .body {
@@ -378,6 +417,7 @@ export class ModelPicker extends LitElement {
   }
 
   override render() {
+    const parts = partsOf(this.value, this.models, this.empty);
     const text = labelOf(this.value, this.models, this.empty);
 
     return html`<button
@@ -390,7 +430,10 @@ export class ModelPicker extends LitElement {
         ?disabled=${this.disabled}
         @click=${this.onOpen}
       >
-        <span class="text" data-model-label>${text}</span>
+        <span class="text" data-model-label
+          ><span class="name">${parts.name}</span
+          >${parts.variant === undefined ? nothing : html`<span class="variant"> · ${parts.variant}</span>`}</span
+        >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d=${phCaretDown}></path>
         </svg>

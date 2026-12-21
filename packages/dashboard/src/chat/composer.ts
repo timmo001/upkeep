@@ -337,7 +337,7 @@ export class Composer extends LitElement {
       min-inline-size: 9ch;
     }
 
-    /* The model button gives way after the name, and keeps its own room on a phone */
+    /* The model button gives way after the name, truncating its model name and never its variant */
     slot[name="model"] {
       display: block;
       flex: 0 1 auto;
@@ -347,7 +347,7 @@ export class Composer extends LitElement {
 
     @media (max-width: 40rem) {
       slot[name="model"] {
-        max-inline-size: 8rem;
+        max-inline-size: 9rem;
       }
     }
 

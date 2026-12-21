@@ -15,6 +15,7 @@ import {
   labelOf,
   optionsOf,
   parseProfile,
+  partsOf,
   profileFor,
   unlisted,
   variantFor,
@@ -101,6 +102,16 @@ propTest(
       const profile = profileFor(picked, undefined);
 
       expect(labelOf(profile, list, "Model")).toContain(picked.name);
+
+      const parts = partsOf(profile, list, "Model");
+
+      expect(parts.name).toBe(picked.name);
+      expect(parts.variant).toBe(parseProfile(profile)?.variant);
+      expect(labelOf(profile, list, "Model")).toBe(
+        parts.variant === undefined
+          ? parts.name
+          : `${parts.name} · ${parts.variant}`,
+      );
       expect(unlisted(profile, list)).toBe(false);
       expect(labelOf("nope/none#x", list, "Model")).toBe("nope/none#x");
       expect(unlisted("nope/none#x", list)).toBe(true);

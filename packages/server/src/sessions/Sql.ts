@@ -1444,7 +1444,7 @@ export const layerSql = Layer.effectContext(
               ? Effect.fail(
                   new WorkerOutdated({
                     machine: MachineId.make(machine),
-                    message: `${machine}'s worker needs updating before it can list or switch models`,
+                    message: `${machine}'s worker needs updating before it can list or switch models.`,
                   }),
                 )
               : Effect.failCause(cause),
