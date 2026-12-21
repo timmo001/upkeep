@@ -40,7 +40,7 @@ import {
   Schema,
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
-import { diffOf, patchOf } from "../../agents/run/Patch.ts";
+import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -1039,7 +1039,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
               return { sha, subject: subject.join("\t") };
             }),
-          patch,
+          ...storedPatch(patch),
           ...diff,
           reason: decided.row,
           agentSummary: ran?.outcome.summary ?? text,

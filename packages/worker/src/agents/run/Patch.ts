@@ -4,6 +4,7 @@
  * base by default), with binary files in full so `git am` can apply it.
  */
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
+import { capPatch } from "@upkeep/api/held/patch";
 import { Effect } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import type * as Git from "../../checkouts/Git.ts";
@@ -17,6 +18,22 @@ export const patchOf = (
   git.run(["format-patch", "--stdout", "--binary", `${from}..${to}`], {
     cwd: worktree.path,
   });
+
+/**
+ * The patch as a review item stores it, to spread into the detail: cut by the
+ * server's own rule (`capPatch`) here, so a large change doesn't cross the
+ * connection whole (Bun closes a WebSocket on a message over 16 MiB), and
+ * marked partial when it was cut, so landing uses the kept worktree.
+ */
+export const storedPatch = (
+  patch: string,
+): { readonly patch: string; readonly partial?: true } => {
+  const capped = capPatch(patch);
+
+  return capped.partial
+    ? { patch: capped.patch, partial: true }
+    : { patch: capped.patch };
+};
 
 /** What `diffOf` gives: the diff, or nothing to spread. */
 export interface SavedDiff {

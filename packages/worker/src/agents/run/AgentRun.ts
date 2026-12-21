@@ -48,7 +48,7 @@ import { CurrentRun } from "../../runtime/Steps.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
-import { diffOf, patchOf } from "./Patch.ts";
+import { diffOf, patchOf, storedPatch } from "./Patch.ts";
 import { compose } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
 import { standingNotes } from "./Standing.ts";
@@ -847,7 +847,7 @@ export const make = Effect.gen(function* () {
           sha: each.sha,
           subject: each.subject,
         })),
-        patch,
+        ...storedPatch(patch),
         ...diff,
         reason: request.why,
         agentSummary: result.summary,

@@ -37,7 +37,7 @@ import {
 } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { keepFor } from "../../agents/run/Workspace.ts";
-import { diffOf, patchOf } from "../../agents/run/Patch.ts";
+import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
 import { Checkouts, type Pushed } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -494,7 +494,7 @@ const land = Effect.fn("skills.land")(function* (
         branch: built.worktree.branch ?? built.worktree.ref,
         base: built.worktree.base,
         commits: [{ sha: made.value, subject }],
-        patch,
+        ...storedPatch(patch),
         ...diff,
         reason: "The shared skills' upstream sources moved",
         agentSummary: subject,
