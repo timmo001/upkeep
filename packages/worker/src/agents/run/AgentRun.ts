@@ -59,6 +59,11 @@ import type { Workspace } from "./Workspace.ts";
 export interface AgentRequest {
   /** Keys what this run holds and proposes, so a repeat after a dropped link makes one item. */
   readonly key: string;
+  /**
+   * What the items this run holds are about, the same on every run of the
+   * step, so a newer item supersedes the one still open. Absent: no dedupe.
+   */
+  readonly subject?: string;
   readonly role: Role;
   readonly prompt: string;
   readonly output: OutputContract;
@@ -449,6 +454,7 @@ export const make = Effect.gen(function* () {
         run: current.run.id,
         session,
         ...(request.repo !== undefined && { repo: request.repo }),
+        ...(request.subject !== undefined && { subject: request.subject }),
       },
     });
 

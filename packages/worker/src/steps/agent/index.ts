@@ -4,8 +4,10 @@
  * `act` groups them by repository and branch (and by kind when the step names
  * a prompt per kind) and runs one agent per group, one after another, each in
  * a checkout of its branch or, with no repository, an empty scratch folder.
+ * A change for a group whose earlier review still waits starts no agent.
  */
 import type { RepoSlug } from "@upkeep/api/ids";
+import { Service as Held } from "@upkeep/api/held/Service";
 import {
   defineStep,
   type Finding,
@@ -90,6 +92,14 @@ export const groupFindings = (
 
 const rank = { failed: 3, held: 2, done: 1, nothing: 0 } as const;
 
+/** What a group's held items are about, the same on every run of the automation: no run id in it. */
+export const subjectOf = (
+  automation: string,
+  index: number,
+  group: Group,
+): string =>
+  `agent:${automation}:${index}:${group.repo ?? ""}@${group.ref ?? ""}:${group.kind ?? ""}`;
+
 /** Failed if any failed, else held if any held, else done if any done, else nothing. */
 export const join = (
   outcomes: ReadonlyArray<StepOutcome>,
@@ -106,6 +116,7 @@ export const act = Effect.fn("agent.act")(function* (
 ) {
   const current = yield* CurrentRun;
   const agentRun = yield* AgentRun;
+  const held = yield* Held;
   const automation = current.run.definition.title;
 
   const groups = groupFindings(
@@ -114,14 +125,44 @@ export const act = Effect.fn("agent.act")(function* (
     input.prompts !== undefined,
   );
 
+  // A change waits for its review, so a repeat firing doesn't pile up another
+  const reviews =
+    input.output === "change" && groups.length > 0
+      ? yield* held.list({
+          coordinator: context.coordinator,
+          kinds: ["review"],
+          states: ["open"],
+          area: "all",
+        })
+      : [];
+
   const outcomes: Array<StepOutcome> = [];
 
   for (const group of groups) {
     const label = group.repo ?? group.findings[0]?.summary ?? automation;
+    const subject = subjectOf(context.automation, current.index, group);
+
+    const waiting = reviews.find(
+      (each) =>
+        each.about.subject === subject && each.about.repo === group.repo,
+    );
+
+    if (waiting !== undefined) {
+      outcomes.push({
+        outcome: "nothing",
+        summary: `Waiting on open review ${waiting.id}`,
+        findings: [],
+        outputs: [],
+        agent: false,
+      });
+
+      continue;
+    }
 
     const outcome = yield* Effect.scoped(
       agentRun.run({
         key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
+        subject,
         role: input.role,
         prompt:
           (group.kind === undefined
@@ -163,11 +204,11 @@ export const act = Effect.fn("agent.act")(function* (
       .join("; "),
     findings: outcomes.flatMap((each) => each.findings),
     outputs: outcomes.flatMap((each) => each.outputs),
-    agent: outcomes.length > 0,
+    agent: outcomes.some((each) => each.agent),
   } satisfies StepOutcome;
 });
 
-export const step = defineStep<"agent", AgentRun | CurrentRun>({
+export const step = defineStep<"agent", AgentRun | CurrentRun | Held>({
   id: "agent",
   check,
   act,

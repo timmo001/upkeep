@@ -103,7 +103,8 @@ means off on every path. The gate decides, in order:
 5. **Merged**: a firing that shares its coalescing key with a run that hasn't
    started folds into it, before any deferring, so a night of events makes one
    deferred run. `head-sha` folds by repository and commit, `repo` and
-   `release-burst` by repository.
+   `release-burst` by repository. A schedule names no repository, so `repo`
+   folds its firings by the one repository the definition's steps name.
 6. **Deferred by `when`**: `work-time` waits for work time, `overnight` waits
    until it isn't work time, and `any-time` never waits. Fixes may run
    overnight; reads and Shepherd wait for work time.
@@ -198,6 +199,10 @@ and `to`). When the definition leaves it out, it comes from the firing's pull
 request, else a range the event carries, else its branch. The reviewer gets a
 checkout at the head, and a change with no commits finds nothing, so no agent
 starts.
+
+An `agent` step with the `change` output starts no session for a group whose
+earlier review, about the same automation, step and repository, still waits in
+Decisions: it ends with nothing and says which review it waits on.
 
 `timeBox` is the minutes an agent may take. At expiry it gets one warning turn
 and two more minutes before it's interrupted. A role has a default.

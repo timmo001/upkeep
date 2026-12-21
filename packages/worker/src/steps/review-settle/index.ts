@@ -702,6 +702,7 @@ const revise = Effect.fnUntraced(function* (
     title: item.title.replace(/^Review( points)?: /, ""),
     why: detail.reason ?? item.title,
     repo: detail.repo,
+    ...(item.about.subject !== undefined && { subject: item.about.subject }),
     findings: [],
     workspace: "checkout",
     ref: detail.branch,

@@ -131,6 +131,7 @@ const Reply = Schema.Struct({
   proposals: Schema.Number,
   heldOpened: Schema.Number,
   heldSummaries: Schema.Array(Schema.String),
+  heldWithSubject: Schema.Number,
   feedback: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
   reworkedText: Schema.Boolean,
@@ -635,6 +636,7 @@ const agentHost = host<App, Act, Reply, Snap>({
         return yield* Effect.scoped(
           agentRun.run({
             key: `${run}:0:${change ? a.repo : ""}@`,
+            subject: `model:${run}`,
             role: change ? "builder" : "researcher",
             prompt: "Do the work",
             output: a.contract,
@@ -676,6 +678,11 @@ const agentHost = host<App, Act, Reply, Snap>({
       heldSummaries: heldAfter
         .filter((each) => !heldBefore.some((old) => old.id === each.id))
         .map((each) => each.summary),
+      heldWithSubject: heldAfter.filter(
+        (each) =>
+          !heldBefore.some((old) => old.id === each.id) &&
+          each.about.subject === `model:${run}`,
+      ).length,
       feedback: app.feedback,
     };
 
@@ -918,6 +925,9 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       );
       expect(reply.workspaceExists, "held-keeps-its-workspace").toEqual(true);
       expect(reply.builderEnded, "held-keeps-its-session").toEqual(0);
+      expect(reply.heldWithSubject, "held-items-carry-the-subject").toEqual(
+        reply.heldOpened,
+      );
       expect(reply.reviewerEnded, "held-ends-its-reviewers").toEqual(
         reply.reviewers,
       );

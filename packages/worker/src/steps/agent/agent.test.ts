@@ -3,10 +3,12 @@
  * every finding goes to exactly one request, requests split by repository,
  * branch and (when the step names prompts) kind, a repository means a
  * checkout and none a scratch folder, only `change` edits, a rewrite forces
- * its push, and the outcome joins as failed, held, done, then nothing.
+ * its push, and the outcome joins as failed, held, done, then nothing. A change
+ * whose earlier review still waits starts no agent; the rest of the findings do.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { Service as Held } from "@upkeep/api/held/Service";
 import { RepoSlug, SessionId } from "@upkeep/api/ids";
 import {
   StepCall,
@@ -15,6 +17,7 @@ import {
   type StepContext,
   type StepOutcome,
 } from "@upkeep/api/steps";
+import { layer as heldLayer } from "@upkeep/server/held/testing";
 import { expect, test } from "bun:test";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -24,7 +27,15 @@ import {
   type AgentRequest,
   type AgentResult,
 } from "../../agents/run/AgentRun.ts";
-import { check, groupFindings, join, refOf, rewrites, step } from "./index.ts";
+import {
+  check,
+  groupFindings,
+  join,
+  refOf,
+  rewrites,
+  step,
+  subjectOf,
+} from "./index.ts";
 
 const repo = Schema.decodeUnknownSync(RepoSlug);
 
@@ -78,6 +89,8 @@ const run = (
   findings: ReadonlyArray<Finding>,
   call: ReturnType<typeof input>,
   reply: (request: AgentRequest) => Effect.Effect<AgentResult, StepFailed>,
+  /** A review item an earlier run left open, about this subject and repository. */
+  open?: { readonly subject: string; readonly repo: string },
 ) => {
   const requests: Array<AgentRequest> = [];
 
@@ -97,19 +110,48 @@ const run = (
     "agent",
   );
 
+  const context = contextOf(current);
+
+  const held = Effect.gen(function* () {
+    if (open === undefined) return undefined;
+
+    const service = yield* Held;
+
+    const item = yield* service.hold({
+      kind: "review",
+      coordinator: context.coordinator,
+      title: "Review: an earlier change",
+      summary: "",
+      choices: [{ id: "approve", label: "Approve" }],
+      about: { subject: open.subject, repo: repo(open.repo) },
+    });
+
+    return item.id;
+  });
+
   return Effect.runPromise(
-    step
-      .act(findings, call, contextOf(current))
-      .pipe(
-        Effect.provide(stub),
-        Effect.provideService(CurrentRun, current),
-        Effect.result,
+    held.pipe(
+      Effect.flatMap((waiting) =>
+        step
+          .act(findings, call, context)
+          .pipe(Effect.map((outcome) => ({ outcome, waiting }))),
       ),
-  ).then((result) => ({
-    stepFailed: Result.isFailure(result),
-    outcome: Option.getOrUndefined(Result.getSuccess(result))?.outcome,
-    requests,
-  }));
+      Effect.provide(Layer.mergeAll(stub, heldLayer())),
+      Effect.provideService(CurrentRun, current),
+      Effect.result,
+    ),
+  ).then((result) => {
+    const success = Option.getOrUndefined(Result.getSuccess(result));
+
+    return {
+      stepFailed: Result.isFailure(result),
+      outcome: success?.outcome.outcome,
+      summary: success?.outcome.summary,
+      agent: success?.outcome.agent,
+      waiting: success?.waiting,
+      requests,
+    };
+  });
 };
 
 const ok = (request: AgentRequest) =>
@@ -227,6 +269,55 @@ test("a transient failure fails the whole step", async () => {
   );
 
   expect(stepFailed).toBe(true);
+});
+
+test("a change waits on its open review: that group starts no agent, the others do, and a stable subject goes with every request", async () => {
+  const findings: ReadonlyArray<Finding> = [
+    { key: "a", summary: "a", repo: repo("acme/a") },
+    { key: "b", summary: "b", repo: repo("acme/b") },
+  ];
+
+  const subjectA = subjectOf("noop-automation", 0, {
+    repo: repo("acme/a"),
+    findings: [],
+  });
+
+  const waiting = await run(findings, input("change"), ok, {
+    subject: subjectA,
+    repo: "acme/a",
+  });
+
+  expect(waiting.requests.map((each) => each.repo)).toEqual([repo("acme/b")]);
+  expect(waiting.requests.map((each) => each.subject)).toEqual([
+    subjectOf("noop-automation", 0, { repo: repo("acme/b"), findings: [] }),
+  ]);
+  expect(waiting.summary).toContain(
+    `Waiting on open review ${waiting.waiting}`,
+  );
+
+  const alone = await run(findings.slice(0, 1), input("change"), ok, {
+    subject: subjectA,
+    repo: "acme/a",
+  });
+
+  expect(alone.requests).toEqual([]);
+  expect(alone.outcome).toBe("nothing");
+  expect(alone.agent).toBe(false);
+
+  const free = await run(findings, input("change"), ok);
+
+  expect(free.requests.map((each) => each.subject)).toEqual([
+    subjectA,
+    subjectOf("noop-automation", 0, { repo: repo("acme/b"), findings: [] }),
+  ]);
+  expect(free.agent).toBe(true);
+
+  const reading = await run(findings, input("findings"), ok, {
+    subject: subjectA,
+    repo: "acme/a",
+  });
+
+  expect(reading.requests).toHaveLength(2);
 });
 
 test("check passes on the previous step's findings, none meaning no agent", async () => {
