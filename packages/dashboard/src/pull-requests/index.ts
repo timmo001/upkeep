@@ -15,8 +15,9 @@
  * a section and a tab of this sheet, with their setting, state and what they
  * need; a held fix shows as a chip in the list and a banner in the detail,
  * and is reviewed in the Review sheet, not here. `?repo=` in the address opens
- * the sheet on one repository's items (across every scope), and the address
- * follows the repository filter as it changes.
+ * the sheet on one repository's items (across every scope, and on the Shepherd
+ * tab too, where the repository select stays), and the address and the filter
+ * follow each other, Back and Forward included.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -99,7 +100,11 @@ import {
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
-import { keepRepoInAddress, repoInAddress } from "../shell/repo-param.ts";
+import {
+  followRepoInAddress,
+  keepRepoInAddress,
+  repoInAddress,
+} from "../shell/repo-param.ts";
 import "../diff/index.ts";
 import { startAgent } from "./agent.ts";
 import { briefOf, defaultAsk } from "./brief.ts";
@@ -168,6 +173,7 @@ import {
   stateWords,
   urlOf,
   watchedOf,
+  watchedRepos,
 } from "./watched.ts";
 
 type Load = "loading" | "ready" | "unreachable" | "refused";
@@ -359,6 +365,7 @@ export class UpkeepPullRequests extends LitElement {
   private lastPlace: (Neighbours & { readonly url: string }) | undefined;
   private lastAutoRead: string | undefined;
   private shepherdTimer: ReturnType<typeof setInterval> | undefined;
+  private stopFollowing: (() => void) | undefined;
 
   private readonly md = new MasterDetail<string>(this, {
     sheet: "pull-requests",
@@ -422,12 +429,20 @@ export class UpkeepPullRequests extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKeys);
+    this.stopFollowing = followRepoInAddress("pull-requests", (repo) => {
+      this.repo = repo;
+
+      if (repo !== undefined) this.scopeChoice = "all";
+    });
+    keepRepoInAddress(this.repo);
     this.connect();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKeys);
+    this.stopFollowing?.();
+    this.stopFollowing = undefined;
     this.connection?.abort();
     this.reading?.abort();
     this.connection = undefined;
@@ -1701,6 +1716,9 @@ export class UpkeepPullRequests extends LitElement {
     const counts = scopeCounts(items);
     const facets = facetsOf(items, this.scope);
 
+    const repos =
+      this.view === "shepherd" ? watchedRepos(this.prs) : facets.repos;
+
     const stamp =
       this.meta.collecting || this.refreshing
         ? "Collecting…"
@@ -1746,81 +1764,83 @@ export class UpkeepPullRequests extends LitElement {
         this.view === "shepherd"
           ? nothing
           : html`<div class="scope-bar">
-                <gw-segmented
-                  size="small"
-                  label="Scope"
-                  data-scope
-                  .value=${this.scope}
-                  .options=${[
-                    { value: "work", label: `Work ${counts.work}` },
-                    { value: "personal", label: `Personal ${counts.personal}` },
-                    { value: "all", label: `All ${counts.all}` },
-                  ]}
-                  @change=${(event: Event) => {
-                    const value = valueOf(event);
-
-                    this.scopeChoice =
-                      value === "work" ||
-                      value === "personal" ||
-                      value === "all"
-                        ? value
-                        : undefined;
-
-                    const kept = keptFilters(
-                      this.items,
-                      this.scope,
-                      this.repo,
-                      this.label,
-                    );
-
-                    this.setRepo(kept.repo);
-                    this.label = kept.label;
-                  }}
-                ></gw-segmented>
-                <gw-button
-                  size="small"
-                  appearance="outlined"
-                  variant="neutral"
-                  icon=${phArrowClockwise}
-                  data-action="refresh"
-                  ?loading=${this.refreshing || this.meta.collecting}
-                  ?disabled=${tooSoon}
-                  title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
-                  @click=${() => void this.refresh()}
-                  >Refresh</gw-button
-                >
-                <span class="stamp">${stamp}</span>
-              </div>
-              <gw-select
+              <gw-segmented
                 size="small"
-                label="Repository"
-                label-hidden
-                data-filter="repo"
-                search="always"
-                .value=${this.repo ?? ""}
+                label="Scope"
+                data-scope
+                .value=${this.scope}
                 .options=${[
-                  { value: "", label: "Any repository" },
-                  ...facets.repos.map((found) => ({
-                    value: found.value,
-                    label: found.value,
-                    description: `${found.count} items`,
-                  })),
-                  ...(this.repo === undefined ||
-                  facets.repos.some((found) => found.value === this.repo)
-                    ? []
-                    : [
-                        {
-                          value: this.repo,
-                          label: this.repo,
-                          description: "0 items",
-                        },
-                      ]),
+                  { value: "work", label: `Work ${counts.work}` },
+                  { value: "personal", label: `Personal ${counts.personal}` },
+                  { value: "all", label: `All ${counts.all}` },
                 ]}
                 @change=${(event: Event) => {
-                  this.setRepo(valueOf(event) || undefined);
+                  const value = valueOf(event);
+
+                  this.scopeChoice =
+                    value === "work" || value === "personal" || value === "all"
+                      ? value
+                      : undefined;
+
+                  const kept = keptFilters(
+                    this.items,
+                    this.scope,
+                    this.repo,
+                    this.label,
+                  );
+
+                  this.setRepo(kept.repo);
+                  this.label = kept.label;
                 }}
-              ></gw-select>
-              <gw-select
+              ></gw-segmented>
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phArrowClockwise}
+                data-action="refresh"
+                ?loading=${this.refreshing || this.meta.collecting}
+                ?disabled=${tooSoon}
+                title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
+                @click=${() => void this.refresh()}
+                >Refresh</gw-button
+              >
+              <span class="stamp">${stamp}</span>
+            </div>`
+      }
+      <gw-select
+        size="small"
+        label="Repository"
+        label-hidden
+        data-filter="repo"
+        search="always"
+        .value=${this.repo ?? ""}
+        .options=${[
+          { value: "", label: "Any repository" },
+          ...repos.map((found) => ({
+            value: found.value,
+            label: found.value,
+            description: `${found.count} items`,
+          })),
+          ...(this.repo === undefined ||
+          repos.some((found) => found.value === this.repo)
+            ? []
+            : [
+                {
+                  value: this.repo,
+                  label: this.repo,
+                  description: "0 items",
+                },
+              ]),
+        ]}
+        @change=${(event: Event) => {
+          this.setRepo(valueOf(event) || undefined);
+        }}
+      ></gw-select>
+      ${
+        this.view === "shepherd"
+          ? nothing
+          : html`<gw-select
                 size="small"
                 label="Label"
                 label-hidden
@@ -1964,10 +1984,12 @@ export class UpkeepPullRequests extends LitElement {
   private watchedShown() {
     return watchedOf(this.prs, this.items, this.watchEvents).filter(
       (found) =>
-        this.query === "" ||
-        `${found.pr.repo}#${found.pr.number} ${found.item?.title ?? ""}`
-          .toLowerCase()
-          .includes(this.query.toLowerCase()),
+        (this.repo === undefined ||
+          found.pr.repo.toLowerCase() === this.repo.toLowerCase()) &&
+        (this.query === "" ||
+          `${found.pr.repo}#${found.pr.number} ${found.item?.title ?? ""}`
+            .toLowerCase()
+            .includes(this.query.toLowerCase())),
     );
   }
 
@@ -1978,6 +2000,17 @@ export class UpkeepPullRequests extends LitElement {
 
     const tabbable = this.md.tabbable();
     const live = this.prs.filter((each) => each.state !== "stopped").length;
+
+    const empty =
+      this.repo === undefined
+        ? {
+            heading: "Shepherd has nothing yet",
+            body: "Add a pull request from its menu and Shepherd looks after it.",
+          }
+        : {
+            heading: `Shepherd has nothing in ${this.repo}`,
+            body: "Pick another repository, or clear the filter to see everything.",
+          };
 
     return html`${this.bar(this.items)}
       <div class="pause">
@@ -2028,9 +2061,10 @@ export class UpkeepPullRequests extends LitElement {
                 ? html`<gw-empty-state
                     class="empty"
                     data-empty
-                    heading="Shepherd has nothing yet"
-                    >Add a pull request from its menu and Shepherd looks after
-                    it.</gw-empty-state
+                    data-row="empty"
+                    data-heading=${empty.heading}
+                    heading=${empty.heading}
+                    >${empty.body}</gw-empty-state
                   >`
                 : html`<ul>
                     ${repeat(
@@ -3294,6 +3328,7 @@ export class UpkeepPullRequests extends LitElement {
     this.dataset["count"] = String(this.items.length);
     this.dataset["query"] = this.query;
     this.dataset["repo"] = this.repo ?? "";
+    this.dataset["shepherdLoad"] = this.shepherdLoad;
     this.dataset["approving"] = [...this.approving.keys()].join(" ");
 
     const item = this.selectedItem();

@@ -4,13 +4,17 @@
  * leaves it: work and personal ones, a crossover one, an issue, a
  * notification and one hidden for good. GitHub itself is out of reach, so a
  * detail is never readable; the list, its filters, picking, stepping, hiding
- * and the approval's Undo are what the trial drives, at three widths, and a
+ * and the approval's Undo are what the trial drives, at three widths, with a
  * link with `?repo=` that opens the sheet on one repository (with the empty
- * notice for one with nothing).
+ * notice for one with nothing), the Shepherd tab (seeded with watched pull
+ * requests) filtering by repository like the list, and the browser's Forward
+ * after a phone's Back, which restores the address's repository.
  *
  * Invariants: the sheet lists exactly the kept items its scope, search,
  * repository and kind let through, with an item hidden for good shown
- * whatever the scope; the address names the repository the filter shows;
+ * whatever the scope, and the Shepherd tab the watched pull requests its
+ * search and repository let through; the address names the repository the
+ * filter shows, however the address got there;
  * what is hidden is what the store says is hidden; the page is the list, the
  * detail or both by its width; a picked item has its detail and "N of M"
  * among its group; an approval waiting shows its Undo; and nothing reads the
@@ -34,8 +38,8 @@ const area = "upkeep-pull-requests";
 
 const queries = ["fix", "kestrel", "zzz", ""];
 
-/** The repositories a link can open the sheet on: two with items, one with none. */
-const repos = ["acme/thing", "timmo001/kestrel", "acme/empty"];
+/** The repositories a link can open the sheet on: two with items, one with only a watched pull request, one with nothing. */
+const repos = ["acme/thing", "timmo001/kestrel", "acme/watched", "acme/empty"];
 
 const View = Schema.Struct({
   items: Schema.Array(
@@ -51,6 +55,10 @@ const View = Schema.Struct({
       crossover: Schema.Boolean,
       hiding: Schema.Literals(["none", "until-changed", "forever"]),
     }),
+  ),
+  /** The pull requests Shepherd looks after. */
+  watched: Schema.Array(
+    Schema.Struct({ repo: Schema.String, number: Schema.Number }),
   ),
 });
 
@@ -166,6 +174,14 @@ const seeded: ReadonlyArray<Seeded> = [
   },
 ];
 
+/** The pull requests Shepherd looks after: two of a repository with items (one of them on the sheet), one of another, and one of a repository the sheet has nothing in. */
+const shepherded = [
+  { repo: "acme/thing", number: 1 },
+  { repo: "acme/thing", number: 77 },
+  { repo: "timmo001/kestrel", number: 5 },
+  { repo: "acme/watched", number: 3 },
+];
+
 const urlOf = (item: Seeded) =>
   `https://github.com/${item.repo}/${item.kind === "issue" ? "issues" : "pull"}/${item.number}`;
 
@@ -235,6 +251,13 @@ const seed = Effect.gen(function* () {
 
   yield* sql`INSERT OR REPLACE INTO pull_request_meta (key, value)
     VALUES ('refreshed', ${String(now)})`;
+
+  const at = DateTime.formatIso(yield* DateTime.now);
+
+  for (const found of shepherded)
+    yield* sql`INSERT INTO shepherd_prs
+      (repo, number, setting, hours, state, stopped, seen, added_at, updated_at)
+      VALUES (${found.repo}, ${found.number}, NULL, NULL, 'watching', NULL, NULL, ${at}, ${at})`;
 }).pipe(Effect.orDie);
 
 const observe = Effect.gen(function* () {
@@ -250,9 +273,15 @@ const observe = Effect.gen(function* () {
     readonly mode: string;
   }>`SELECT url, mode FROM pull_request_hidden`;
 
+  const watched = yield* sql<{
+    readonly repo: string;
+    readonly number: number;
+  }>`SELECT repo, number FROM shepherd_prs`;
+
   const modes = new Map(hidden.map((row) => [row.url, row.mode]));
 
   return {
+    watched: watched.map((row) => ({ repo: row.repo, number: row.number })),
     items: rows.map((row) => {
       const found = Schema.decodeUnknownSync(
         Schema.fromJsonString(PullRequestFound),
@@ -344,17 +373,16 @@ export default rightTest({
       ...[...repos, null].map((repo) =>
         choice<Action>({ page: { kind: "repo", repo } }),
       ),
-      ...(host["view"] === "shepherd"
-        ? []
-        : ["", ...repos.slice(0, 2)].map((value) =>
-            choice<Action>({
-              page: {
-                kind: "choose",
-                selector: `${area} [data-filter="repo"]`,
-                value,
-              },
-            }),
-          )),
+      ...["", ...repos].map((value) =>
+        choice<Action>({
+          page: {
+            kind: "choose",
+            selector: `${area} [data-filter="repo"]`,
+            value,
+          },
+        }),
+      ),
+      choice<Action>({ page: { kind: "forward" } }),
       ...(selected !== ""
         ? [
             choice<Action>({ page: { kind: "key", key: "j" } }),
@@ -538,6 +566,49 @@ export default rightTest({
             "a-waiting-approval-shows-its-undo",
           ).toEqual(true);
       }
+    }
+
+    if (host["view"] === "shepherd" && host["shepherdLoad"] === "ready") {
+      const shown = all.filter((row) => row.row.startsWith("https://"));
+      const text = (host["query"] ?? "").toLowerCase();
+
+      const expected = view.watched.filter((found) => {
+        const item = view.items.find(
+          (each) =>
+            each.kind === "pull" &&
+            each.number === found.number &&
+            each.repo.toLowerCase() === found.repo.toLowerCase(),
+        );
+
+        return (
+          (repo === "" || found.repo.toLowerCase() === repo.toLowerCase()) &&
+          `${found.repo}#${found.number} ${item?.title ?? ""}`
+            .toLowerCase()
+            .includes(text)
+        );
+      });
+
+      // The Shepherd tab keeps the repository filter, and the address's repository narrows it too
+      expect(
+        shown.map((row) => row.row).toSorted(),
+        "the-shepherd-tab-lists-the-pull-requests-its-search-and-repository-let-through",
+      ).toEqual(
+        expected
+          .map(
+            (found) => `https://github.com/${found.repo}/pull/${found.number}`,
+          )
+          .toSorted(),
+      );
+
+      if (expected.length === 0)
+        expect(
+          all.find((row) => row.row === "empty")?.data["heading"],
+          "a-shepherd-tab-with-nothing-says-where",
+        ).toEqual(
+          repo === ""
+            ? "Shepherd has nothing yet"
+            : `Shepherd has nothing in ${repo}`,
+        );
     }
   },
 });

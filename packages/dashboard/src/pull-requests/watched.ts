@@ -129,6 +129,12 @@ export const watchedOf = (
           DateTime.toEpochMillis(a.last?.at ?? a.pr.updatedAt),
     );
 
+/** The repositories of the pull requests Shepherd has, most first, for its tab's repository filter. */
+export const watchedRepos = (prs: ReadonlyArray<Pick<ShepherdPr, "repo">>) =>
+  [...Map.groupBy(prs, (pr) => pr.repo)]
+    .map(([value, found]) => ({ value, count: found.length }))
+    .toSorted((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+
 /** The open held fix a pull request has: a held item about its number, whether or not it's on the sheet. */
 export const heldFixOf = (
   held: ReadonlyArray<Held>,

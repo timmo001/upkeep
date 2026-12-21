@@ -5,11 +5,13 @@
  * model switches it to every coordinator and to one of them, and the sheet
  * reads again for each, saying so when GitHub can't be reached. A link with
  * `?repo=` opens it on one repository (across every coordinator), and the
- * model follows such a link, then clears the filter again.
+ * model follows such a link, then clears the filter again, and goes Back and
+ * Forward over an entry it pushed, the sheet staying mounted.
  *
  * Invariants: the address names the sheet; the coordinator select says the
  * scope the sheet is reading for, and the repository select starts at any
- * repository or the one the address names, which the address always says;
+ * repository or the one the address names, which the address always says,
+ * after Back and Forward too;
  * once a read is done with nothing listed, the table says it has
  * no commits or the sheet says why; and the sheet has no raw `<button>` of
  * its own.
@@ -38,7 +40,11 @@ type Action =
   | { readonly kind: "scope"; readonly value: string }
   /** The page opens again at a link to the sheet on one repository, or on none. */
   | { readonly kind: "link"; readonly repo: string | null }
-  | { readonly kind: "any-repository" };
+  | { readonly kind: "any-repository" }
+  /** The page keeps its address as an entry of its own, as a sheet that pushed one would, so Back has somewhere to land. */
+  | { readonly kind: "entry" }
+  | { readonly kind: "back" }
+  | { readonly kind: "forward" };
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "commits",
@@ -89,6 +95,39 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       return;
     }
 
+    if (action.kind === "entry") {
+      await page.evaluate(() => {
+        history.pushState({ tearEntry: true }, "", location.href);
+      });
+
+      return;
+    }
+
+    if (action.kind === "back" || action.kind === "forward") {
+      // Back only from an entry the trial pushed, so it never leaves the page; the page's popstate lands in a task of its own
+      await page.evaluate(
+        (what) =>
+          new Promise<void>((resolve) => {
+            const pushed = history.state?.tearEntry === true;
+
+            if (what === "back" && !pushed) {
+              resolve();
+
+              return;
+            }
+
+            addEventListener("popstate", () => resolve(), { once: true });
+            setTimeout(resolve, 150);
+
+            if (what === "back") history.back();
+            else history.forward();
+          }),
+        action.kind,
+      );
+
+      return;
+    }
+
     await page.evaluate((what) => {
       if (what.kind === "look") return;
 
@@ -112,6 +151,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     step(drive<Action, never>({ kind: "link", repo: "timmo001/upkeep" })),
     step(drive<Action, never>({ kind: "link", repo: null })),
     step(drive<Action, never>({ kind: "any-repository" })),
+    step(drive<Action, never>({ kind: "entry" })),
+    step(drive<Action, never>({ kind: "back" })),
+    step(drive<Action, never>({ kind: "forward" })),
   ],
   check: (_w, _snap, view) => {
     expect(view.sheet, "the-address-names-the-commits-sheet").toEqual(

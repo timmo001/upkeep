@@ -99,6 +99,8 @@ export type SuiteAction =
   | { kind: "repo"; repo: string | null }
   /** A Groundwork select is set to a value, as choosing it does. */
   | { kind: "choose"; selector: string; value: string }
+  /** The browser's Forward: a no-op with no entry after this one, a popstate in the page with one. */
+  | { kind: "forward" }
   | { kind: "key"; key: string }
   | { kind: "scroll"; selector: string; to: "top" | "end" };
 
@@ -232,6 +234,19 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
               action.value,
               { timeout: 3000 },
             );
+
+          return;
+
+        case "forward":
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                // The page's popstate lands in a task of its own: wait for it, or give up when there was no entry to go to
+                addEventListener("popstate", () => resolve(), { once: true });
+                setTimeout(resolve, 150);
+                history.forward();
+              }),
+          );
 
           return;
 

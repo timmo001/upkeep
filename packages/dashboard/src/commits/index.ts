@@ -32,7 +32,11 @@ import { Sheet, sheetStyles, valueOf } from "../search/sheet.ts";
 import { serverContext } from "../shell/contexts.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
-import { keepRepoInAddress, repoInAddress } from "../shell/repo-param.ts";
+import {
+  followRepoInAddress,
+  keepRepoInAddress,
+  repoInAddress,
+} from "../shell/repo-param.ts";
 import {
   appended,
   type CommitRow,
@@ -163,6 +167,7 @@ export class CommitsSheet extends Sheet {
   /** The filters the rows on screen were read for, so a change of either reads again. */
   private readFor: string | undefined;
   private reading: AbortController | undefined;
+  private stopFollowing: (() => void) | undefined;
 
   constructor() {
     super();
@@ -178,8 +183,17 @@ export class CommitsSheet extends Sheet {
     this.error = undefined;
   }
 
+  override connectedCallback() {
+    super.connectedCallback();
+    this.stopFollowing = followRepoInAddress("commits", (repo) => {
+      this.repo = repo;
+    });
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.stopFollowing?.();
+    this.stopFollowing = undefined;
     this.reading?.abort();
     this.reading = undefined;
     this.readFor = undefined;
