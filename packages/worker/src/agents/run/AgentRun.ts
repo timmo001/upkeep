@@ -1067,7 +1067,15 @@ export const make = Effect.gen(function* () {
           wanted: inspection.rebase.to,
           run: current.run.id,
         },
-      ).pipe(Effect.mapError((error) => failed(error.message, true)));
+      ).pipe(
+        Effect.mapError((error) =>
+          Predicate.isTagged(error, "PushRejected") ||
+          Predicate.isTagged(error, "InvalidInput") ||
+          Predicate.isTagged(error, "ForeignCommit")
+            ? checkoutFailed(error)
+            : failed(error.message, true),
+        ),
+      );
 
       if (settled.kind !== "landed") {
         const note =
@@ -1096,11 +1104,11 @@ export const make = Effect.gen(function* () {
 
     const { pushed, rebase } = landed;
 
-    const how = `${
-      basis.check === undefined
+    const how = landed.again
+      ? "with nothing to review, redone on the branch's new tip after it moved"
+      : basis.check === undefined
         ? "with nothing to review"
-        : `after a review with no open points and ${basis.check} passing`
-    }${landed.again ? `, redone on the branch's new tip after it moved` : ""}`;
+        : `after a review with no open points and ${basis.check} passing`;
 
     yield* runLog.info(
       `Pushed the rebase of ${pushed.repo} ${branch} at ${pushed.sha}, ${how}`,
@@ -1129,7 +1137,7 @@ export const make = Effect.gen(function* () {
         replayed: rebase.replayed,
         pushed: pushed.sha,
         oldTip: landed.oldTip,
-        reviewed: basis.check !== undefined,
+        reviewed: !landed.again && basis.check !== undefined,
       },
     });
 
