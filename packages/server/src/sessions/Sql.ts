@@ -19,8 +19,12 @@
  * coordinator its last message and whether the turn ended with a report, is
  * waiting on something it started or stopped partway; a second idle in a row
  * that stopped is held as a `failure`, and a waiting one only wakes it when
- * it asks something. Every minute it also ends a finished run's session that
- * has idled for 15 minutes with nothing waiting on it.
+ * it asks something. Finished sessions end themselves: a run's when it
+ * finishes (and by a sweep for what that missed, after 15 idle minutes), a
+ * worker's when its work is done, a reviewer's or researcher's once a turn
+ * ends with its report. A worker idle across a restart, on work in progress,
+ * is told once to carry on 30 minutes after it, and flagged to its
+ * coordinator if it stops again with no report.
  *
  * A turn that fails on its model's provider is sorted (`failover.ts`): a
  * limit cools the model down until its reset and moves the session to the
@@ -55,6 +59,7 @@ import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
+import { RunChange } from "@upkeep/api/runs/Schema";
 import {
   type Failed,
   type Fresh,
@@ -135,6 +140,7 @@ import { type Placement, Relocation } from "./Relocation.ts";
 import { lacksMethod } from "./outdated.ts";
 import {
   activityOf,
+  asksYou,
   checkStuckEvery,
   endingOf,
   idleText,
@@ -259,6 +265,18 @@ const keptFor = Duration.days(7);
 /** How long a finished run's session idles, with nothing waiting on it, before the sweep ends it. */
 const leakedAfter = Duration.minutes(15);
 
+/** The roles that are done once a turn ends with their report. */
+const endsAfterReport: ReadonlyArray<string> = ["reviewer", "researcher"];
+
+/** How long after the server came up a worker idle across the restart is left before it's told to carry on. */
+const restartedAfter = Duration.minutes(30);
+
+/** How soon after the server came up a session still counts as idle across the restart: workers report again as they reconnect. */
+const reconnectedWithin = Duration.minutes(5);
+
+const carryOn =
+  "Continue: the server restarted while you were working, and your last turn didn't end with a report. Carry on with your work, and finish with a report of what is done and what is left.";
+
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
 const partwaySubject = (session: string) => `partway:${session}`;
 const midConversation = Duration.hours(1);
@@ -332,6 +350,11 @@ export const layerSql = Layer.effectContext(
 
     // Each machine's model limits as OpenCode last gave them, and when
     const limitCache = new Map<string, { at: number; limits: Limits }>();
+
+    // Workers told to carry on after a restart, until their next idle
+    const nudged = new Set<string>();
+
+    const bootedAt = yield* DateTime.now;
 
     const scope = yield* Effect.scope;
 
@@ -2232,12 +2255,15 @@ export const layerSql = Layer.effectContext(
      * waiting on something it started never counts and wakes no one.
      */
     const idleSaid = Effect.fnUntraced(function* (row: Row) {
+      // Told to carry on after a restart: a turn that ends with no report is flagged at once
+      const carried = nudged.delete(row.id);
       const looked = yield* lookAt(row);
 
       if (looked === undefined)
         return {
           text: `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`,
           wake: true,
+          final: false,
         };
 
       const text = idleText({
@@ -2251,12 +2277,17 @@ export const layerSql = Layer.effectContext(
       if (ending === "report") {
         partway.delete(row.id);
 
-        return { text, wake: true };
+        return {
+          text,
+          wake: true,
+          final: looked.message !== undefined && !asksYou(looked.message.text),
+        };
       }
 
-      if (ending === "waiting") return { text, wake: false };
+      if (ending === "waiting" && !carried)
+        return { text, wake: false, final: false };
 
-      const count = (partway.get(row.id) ?? 0) + 1;
+      const count = Math.max((partway.get(row.id) ?? 0) + 1, carried ? 2 : 0);
 
       partway.set(row.id, count);
 
@@ -2279,7 +2310,7 @@ export const layerSql = Layer.effectContext(
           },
         });
 
-      return { text, wake: count < 2 };
+      return { text, wake: count < 2, final: false };
     });
 
     const workerSaid = Effect.fnUntraced(function* (row: Row, before: string) {
@@ -2303,17 +2334,61 @@ export const layerSql = Layer.effectContext(
           return {
             text: `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`,
             wake: true,
+            final: false,
           };
         case "ended":
           partway.delete(row.id);
+          nudged.delete(row.id);
 
           return {
             text: `${row.title} (${row.id}) ended. sessions.transcript reads its output.`,
             wake: true,
+            final: false,
           };
         default:
           return undefined;
       }
+    });
+
+    /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
+    const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
+      yield* note(
+        `Ending ${row.role} ${row.title}: ${why}`,
+        row,
+        "info",
+        false,
+      );
+
+      yield* end({ session: decodeSessionId(row.id) }).pipe(
+        Effect.catchTag("SessionNotFound", () => Effect.void),
+      );
+    });
+
+    /** Ends the worker's session when the work it's on is done, unless something is still running below it. */
+    const endIfWorkDone = Effect.fnUntraced(function* (row: Row) {
+      if (row.owner_work === null || row.role === "coordinator") return;
+
+      const found = yield* works
+        .get({ work: decodeWorkId(row.owner_work) })
+        .pipe(Effect.option);
+
+      if (
+        Option.isNone(found) ||
+        found.value.state !== "done" ||
+        (yield* busyBelow(row.id, false))
+      )
+        return;
+
+      yield* endFinished(row, "its work is done");
+    });
+
+    /** A work item reached done: its idle sessions end now, and any still busy when they next go idle. */
+    const endForDoneWork = Effect.fnUntraced(function* (work: WorkId) {
+      const idle = yield* sql<Row>`SELECT * FROM sessions
+        WHERE owner_work = ${work} AND state = 'idle' AND role != 'coordinator'
+        ORDER BY started_at, id`.pipe(Effect.orDie);
+
+      for (const row of idle) yield* endIfWorkDone(row);
     });
 
     const react = Effect.fnUntraced(function* (before: Row, after: Row) {
@@ -2326,6 +2401,9 @@ export const layerSql = Layer.effectContext(
       if (after.owner_run !== null) return;
 
       yield* workerReacted(before, after);
+
+      if (after.state === "idle" && before.state !== "idle")
+        yield* endIfWorkDone(after);
 
       if (after.state === "ended" && before.state !== "ended")
         yield* checkpointCheck(decodeCoordinatorId(after.owner_coordinator));
@@ -2353,6 +2431,11 @@ export const layerSql = Layer.effectContext(
         "worker",
         said.text,
       );
+
+      // A reviewer or researcher is done once its report is in; the coordinator
+      // reads it from the transcript, which stays
+      if (said.final && endsAfterReport.includes(after.role))
+        yield* endFinished(after, "its report is in");
     });
 
     const observe = Effect.fn("Sessions.observe")(function* (input: Observed) {
@@ -3033,38 +3116,29 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
-    // ---- leaked run sessions --------------------------------------------
+    // ---- sessions nothing needs any more --------------------------------
 
     /**
-     * Ends a run's idle session that nothing needs any more. Nothing ends one
-     * when its question is answered or superseded, when a retried step makes a
-     * second builder for a review that already exists, or when the link drops
-     * under the step's own end, so this does, whatever the cause. A session
-     * stays when:
+     * Ends the sessions of runs that have left the table when nothing needs
+     * them. A run's finish ends its sessions (`endRunSessions`), and this also
+     * runs for what that missed: nothing else ends one when its question is
+     * answered or superseded, when a retried step makes a second builder for a
+     * review that already exists, or when the link drops under the step's own
+     * end. A session stays when:
      *
-     * - it's a coordinator's, or has no run;
      * - its run is still there (queued, running or deferred);
      * - an open item is about it, or something below it is busy;
      * - a review about it was answered "resume" and its note hasn't gone to it
      *   yet (the answer is newer than its idle clock and still within the
      *   week its worktree is kept), or a `review-settle` run for an answered
      *   review about it is still queued or running.
-     *
-     * The grace is its idle clock, which starts again with each turn.
      */
-    const sweepLeaked = Effect.gen(function* () {
+    const endGoneRunSessions = Effect.fnUntraced(function* (
+      candidates: ReadonlyArray<Row>,
+    ) {
+      if (candidates.length === 0) return;
+
       const now = yield* DateTime.now;
-
-      const cutoff = DateTime.formatIso(
-        DateTime.subtractDuration(now, leakedAfter),
-      );
-
-      const idle =
-        yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
-        AND owner_run IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
-        ORDER BY started_at, id`.pipe(Effect.orDie);
-
-      if (idle.length === 0) return;
 
       const waiting = new Set<string>(
         (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
@@ -3072,7 +3146,7 @@ export const layerSql = Layer.effectContext(
         ),
       );
 
-      const gone = yield* Effect.filter(idle, (row) =>
+      const gone = yield* Effect.filter(candidates, (row) =>
         row.owner_run === null || waiting.has(row.id)
           ? Effect.succeed(false)
           : runs.get({ run: RunId.make(row.owner_run) }).pipe(
@@ -3124,21 +3198,138 @@ export const layerSql = Layer.effectContext(
 
         if (wanted || (yield* busyBelow(row.id, false))) continue;
 
-        yield* note(
-          `Ending ${row.role} ${row.title}: its run ${row.owner_run} is gone and nothing is waiting on it`,
+        yield* endFinished(
           row,
-          "info",
+          `its run ${row.owner_run} is gone and nothing is waiting on it`,
+        );
+      }
+    });
+
+    /** A run finished, with any result and its output recorded: its sessions end, in whatever state they are. */
+    const endRunSessions = Effect.fnUntraced(function* (run: RunId) {
+      const own =
+        yield* sql<Row>`SELECT * FROM sessions WHERE owner_run = ${run}
+        AND state != 'ended' AND role != 'coordinator' ORDER BY started_at, id`.pipe(
+          Effect.orDie,
         );
 
-        yield* end({ session: decodeSessionId(row.id) }).pipe(
-          Effect.catchTag("SessionNotFound", () => Effect.void),
+      yield* endGoneRunSessions(own);
+    });
+
+    /** The sweep: a run's session that idled for 15 minutes after its run was gone. Its idle clock starts again with each turn. */
+    const sweepLeaked = Effect.gen(function* () {
+      const cutoff = DateTime.formatIso(
+        DateTime.subtractDuration(yield* DateTime.now, leakedAfter),
+      );
+
+      yield* endGoneRunSessions(
+        yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
+        AND owner_run IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
+        ORDER BY started_at, id`.pipe(Effect.orDie),
+      );
+    });
+
+    yield* Effect.sleep(checkStuckEvery).pipe(
+      Effect.andThen(
+        sweepLeaked.pipe(logged("ending the sessions of finished runs")),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    yield* runs.changes().pipe(
+      Stream.filter(RunChange.guards.Ended),
+      Stream.runForEach((change) =>
+        endRunSessions(change.run).pipe(
+          logged("ending the sessions of a finished run"),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+
+    // ---- workers idle across a restart ------------------------------------
+
+    /**
+     * A restart cuts off the turns that were running, and a worker's turn that
+     * was waiting on a background run it started never hears of the end. Half
+     * an hour after the server came up, a worker on work still in progress
+     * that has been idle since the restart (it went idle before, or as its
+     * worker reconnected) and whose last turn didn't end with a report is
+     * told to carry on, once for each restart. A turn that goes idle again
+     * with no report is flagged to its coordinator in `idleSaid`.
+     */
+    const nudgeRestarted = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+
+      if (
+        DateTime.toEpochMillis(now) - DateTime.toEpochMillis(bootedAt) <
+        Duration.toMillis(restartedAfter)
+      )
+        return;
+
+      const cutoff = DateTime.formatIso(
+        DateTime.addDuration(bootedAt, reconnectedWithin),
+      );
+
+      const idle =
+        yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
+        AND owner_run IS NULL AND owner_work IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
+        ORDER BY started_at, id`.pipe(Effect.orDie);
+
+      for (const row of idle) {
+        const key = `restart:${row.id}:${DateTime.formatIso(bootedAt)}`;
+
+        const told = yield* sql<{
+          readonly key: string;
+        }>`SELECT key FROM session_says WHERE key = ${key}`.pipe(Effect.orDie);
+
+        if (told.length > 0 || row.owner_work === null) continue;
+
+        const open = yield* works
+          .get({ work: decodeWorkId(row.owner_work) })
+          .pipe(Effect.option);
+
+        if (Option.isNone(open) || open.value.state !== "in-progress") continue;
+
+        const looked = yield* lookAt(row);
+
+        if (looked === undefined) continue;
+
+        yield* claimKey(key, row.id);
+
+        if (endingOf(looked.message) === "report") continue;
+
+        nudged.add(row.id);
+        yield* note(
+          `Told ${row.title} to carry on: it has been idle since the server restarted`,
+          row,
+          "info",
+          false,
+        );
+        yield* wake({
+          session: decodeSessionId(row.id),
+          reason: "check",
+          message: carryOn,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => nudged.delete(row.id)).pipe(
+              Effect.andThen(
+                warn(
+                  `Couldn't tell ${row.title} to carry on: ${error._tag}`,
+                  decodeCoordinatorId(row.owner_coordinator),
+                ),
+              ),
+            ),
+          ),
         );
       }
     });
 
     yield* Effect.sleep(checkStuckEvery).pipe(
       Effect.andThen(
-        sweepLeaked.pipe(logged("ending the sessions of finished runs")),
+        nudgeRestarted.pipe(
+          logged("telling workers to carry on after a restart"),
+        ),
       ),
       Effect.forever,
       Effect.forkScoped,
@@ -3158,8 +3349,9 @@ export const layerSql = Layer.effectContext(
     yield* works.changes().pipe(
       Stream.filter((item) => item.state === "done"),
       Stream.runForEach((item) =>
-        checkpointCheck(item.coordinator).pipe(
-          logged("checking for a checkpoint"),
+        endForDoneWork(item.id).pipe(
+          Effect.andThen(checkpointCheck(item.coordinator)),
+          logged("reacting to work that is done"),
         ),
       ),
       Effect.forkScoped,

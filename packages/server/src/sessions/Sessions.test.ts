@@ -3009,7 +3009,7 @@ const reviewOf = (session: SessionId, title: string) =>
     }),
   );
 
-test("a finished run's idle session is ended after 15 minutes, unless it is held for, being resumed, being settled, or isn't a run's", async () => {
+test("a finished run's sessions end when it finishes, and the idle ones the sweep catches after 15 minutes, unless it is held for, being resumed, being settled, or isn't a run's", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -3084,18 +3084,20 @@ test("a finished run's idle session is ended after 15 minutes, unless it is held
       const late = yield* forRun("Late");
 
       yield* later("2 minutes");
-      yield* runs.cancel({ run: queued.id });
-      yield* later("1 minute");
+
+      // Past the sweep's grace for the oldest, with the run still there
+      yield* later("4 minutes");
 
       const whileRunning = yield* ended;
 
-      yield* later("4 minutes");
+      yield* runs.cancel({ run: queued.id });
+      yield* later("1 minute");
+
+      const afterFinish = yield* ended;
+
+      yield* later("15 minutes");
 
       const afterGrace = yield* ended;
-
-      yield* later("10 minutes");
-
-      const afterLate = yield* ended;
 
       yield* held.answer({ held: question.id, choice: "a", from: "dashboard" });
       yield* later("1 minute");
@@ -3138,8 +3140,8 @@ test("a finished run's idle session is ended after 15 minutes, unless it is held
       return {
         late,
         whileRunning,
+        afterFinish,
         afterGrace,
-        afterLate,
         afterAnswer,
         settling: settling.length,
         whileSettling,
@@ -3154,25 +3156,32 @@ test("a finished run's idle session is ended after 15 minutes, unless it is held
     }),
   );
 
-  // The run was still there, then the sessions had not idled long enough
+  // The run was still there, so even the oldest idle session stayed past the sweep's grace
   expect(result.whileRunning).toEqual([]);
-  // Plain idled a quarter of an hour; open, resumed and settled ones, work-owned and the coordinator's stay
-  expect(result.afterGrace).toEqual(["Plain"]);
-  expect(result.afterLate).toEqual(["Late", "Plain"]);
-  expect(result.afterAnswer).toEqual(["Asking", "Late", "Plain"]);
+  // Its finish ended its sessions at once, whatever state they were in; the one being asked about, resumed or settled, the work-owned one and the coordinator's stay
+  expect(result.afterFinish).toEqual(["Late", "Plain", "Working"]);
+  expect(result.afterGrace).toEqual(["Late", "Plain", "Working"]);
+  expect(result.afterAnswer).toEqual(["Asking", "Late", "Plain", "Working"]);
   expect(result.settling).toBe(1);
-  expect(result.whileSettling).toEqual(["Asking", "Late", "Plain", "Resume"]);
+  expect(result.whileSettling).toEqual([
+    "Asking",
+    "Late",
+    "Plain",
+    "Resume",
+    "Working",
+  ]);
   expect(result.afterSettling).toEqual([
     "Asking",
     "Late",
     "Plain",
     "Resume",
     "Settle",
+    "Working",
   ]);
-  expect(result.reasons).toHaveLength(5);
+  expect(result.reasons).toHaveLength(6);
   expect(result.coordinator).toBe("idle");
   expect(result.workOwned).toBe("idle");
-  expect(result.working).toBe("running");
+  expect(result.working).toBe("ended");
 });
 
 test("a review-settle run started by hand keeps the builder it settles for", async () => {
@@ -3548,4 +3557,331 @@ test("a machine that can't say what its models hold still starts a session, on t
 
   expect<string>(result.profile).toBe(opus);
   expect(result.position).toBe(0);
+});
+
+/** The session's newest message, as the transcript the stand-in worker reads. */
+const saying = (
+  text: string,
+  status?: string,
+): Effect.Effect<void, never, Fixture> =>
+  Effect.gen(function* () {
+    const fixture = yield* Fixture;
+    const at = yield* DateTime.now;
+
+    yield* Ref.set(fixture.transcript, [
+      {
+        id: "m",
+        role: "assistant",
+        text,
+        parts:
+          status === undefined
+            ? []
+            : [{ type: "tool", name: "shell", state: { status } }],
+        at,
+      },
+    ]);
+  });
+
+const stateOf = (id: SessionId) =>
+  Effect.map(
+    Service.use((sessions) => sessions.get({ session: id })),
+    (session) => session.state,
+  );
+
+test("work set done ends its idle worker sessions at once, a busy one when its turn ends, and never another work's or a coordinator's", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const log = yield* Log.Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const finished = yield* newWork(upkeep);
+      const other = yield* newWork(upkeep);
+
+      yield* work.update({
+        work: finished.id,
+        patch: { state: "in-progress" },
+      });
+      yield* work.update({ work: other.id, patch: { state: "in-progress" } });
+
+      const idle = yield* begin({ work: finished.id, title: "Idle builder" });
+      const quick = yield* begin({
+        work: finished.id,
+        role: "quick",
+        title: "Quick",
+      });
+      const going = yield* begin({ work: finished.id, title: "Going" });
+      const elsewhere = yield* begin({ work: other.id, title: "Elsewhere" });
+
+      yield* saying("Fixed and pushed.");
+
+      for (const session of [idle, quick, elsewhere])
+        yield* sessions.observe({ session: session.id, state: "idle" });
+
+      yield* sessions.observe({ session: going.id, state: "running" });
+      yield* sessions.observe({ session: own.id, state: "idle" });
+
+      const before = [yield* stateOf(idle.id), yield* stateOf(going.id)];
+
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+      yield* settle;
+
+      const states = {
+        idle: yield* stateOf(idle.id),
+        quick: yield* stateOf(quick.id),
+        going: yield* stateOf(going.id),
+        elsewhere: yield* stateOf(elsewhere.id),
+        coordinator: yield* stateOf(own.id),
+      };
+
+      // The running one finishes its turn: its coordinator hears of it, then it ends
+      yield* sessions.observe({ session: going.id, state: "idle" });
+      yield* settle;
+
+      const entries = (yield* log.read({ kinds: ["session"], limit: 100 }))
+        .entries;
+
+      return {
+        before,
+        states,
+        going: yield* stateOf(going.id),
+        stops: yield* fixture.stops,
+        ids: { idle: idle.id, quick: quick.id, going: going.id },
+        heard: toSession(yield* fixture.delivered, own.id).map(
+          (delivery) => delivery.message,
+        ),
+        reasons: entries
+          .map((entry) => entry.text)
+          .filter((text) => text.startsWith("Ending ")),
+      };
+    }),
+  );
+
+  expect(result.before).toEqual(["idle", "running"]);
+  expect(result.states).toEqual({
+    idle: "ended",
+    quick: "ended",
+    going: "running",
+    elsewhere: "idle",
+    coordinator: "idle",
+  });
+  expect(result.going).toBe("ended");
+  expect(new Set(result.stops)).toEqual(
+    new Set([result.ids.idle, result.ids.quick, result.ids.going]),
+  );
+  expect(
+    result.heard.some((text) =>
+      text.startsWith(`Going (${result.ids.going}) is idle`),
+    ),
+  ).toBe(true);
+  expect(result.reasons.toSorted()).toEqual([
+    "Ending builder Going: its work is done",
+    "Ending builder Idle builder: its work is done",
+    "Ending quick Quick: its work is done",
+  ]);
+});
+
+test("a reviewer or researcher ends after the turn that reports, once its coordinator is told, and a builder, a question or a turn stopped partway keeps its session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const item = yield* newWork(upkeep);
+
+      const on = (role: "reviewer" | "researcher" | "builder", title: string) =>
+        begin({ work: item.id, role, title });
+
+      const turn = (session: SessionId) =>
+        sessions
+          .observe({ session, state: "running" })
+          .pipe(Effect.andThen(sessions.observe({ session, state: "idle" })));
+
+      const reviewer = yield* on("reviewer", "Reviewer");
+      const researcher = yield* on("researcher", "Researcher");
+      const builder = yield* on("builder", "Builder");
+      const asking = yield* on("reviewer", "Asking");
+      const partway = yield* on("researcher", "Partway");
+
+      yield* saying("Reviewed: the change is sound, no points to raise.");
+      yield* turn(reviewer.id);
+      yield* turn(researcher.id);
+      yield* turn(builder.id);
+
+      yield* saying("Which of the two branches should I review?");
+      yield* turn(asking.id);
+
+      yield* saying("", "completed");
+      yield* turn(partway.id);
+
+      const heard = toSession(yield* fixture.delivered, own.id).map(
+        (delivery) => delivery.message,
+      );
+
+      return {
+        heard,
+        states: {
+          reviewer: yield* stateOf(reviewer.id),
+          researcher: yield* stateOf(researcher.id),
+          builder: yield* stateOf(builder.id),
+          asking: yield* stateOf(asking.id),
+          partway: yield* stateOf(partway.id),
+        },
+        stops: yield* fixture.stops,
+        ids: { reviewer: reviewer.id, researcher: researcher.id },
+      };
+    }),
+  );
+
+  expect(result.states).toEqual({
+    reviewer: "ended",
+    researcher: "ended",
+    builder: "idle",
+    asking: "idle",
+    partway: "idle",
+  });
+  expect(new Set(result.stops)).toEqual(
+    new Set([result.ids.reviewer, result.ids.researcher]),
+  );
+  // Its coordinator was told of the report before the session ended, once
+  expect(
+    result.heard.filter((text) =>
+      text.startsWith(
+        `Reviewer (${result.ids.reviewer}) is idle. Its turn ended with a report`,
+      ),
+    ),
+  ).toHaveLength(1);
+});
+
+const restartedWorker = (transcript: string) =>
+  Effect.gen(function* () {
+    const sessions = yield* Service;
+    const work = yield* Work.Service;
+
+    yield* ready;
+    yield* coordinatorOf(upkeep);
+
+    const open = yield* newWork(upkeep);
+    const unstarted = yield* newWork(upkeep);
+
+    yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+
+    const worker = yield* begin({ work: open.id, title: "Worker" });
+    const notStarted = yield* begin({
+      work: unstarted.id,
+      title: "Not started",
+    });
+
+    yield* saying(transcript);
+
+    for (const session of [worker, notStarted])
+      yield* sessions.observe({ session: session.id, state: "idle" });
+
+    return { sessions, worker };
+  });
+
+const carriedOn = (session: SessionId) =>
+  Effect.map(
+    Fixture.use((fixture) => fixture.delivered),
+    (all) =>
+      toSession(all, session).filter((delivery) =>
+        delivery.message.startsWith("Continue:"),
+      ),
+  );
+
+test("a worker on work in progress that has idled since a restart, with no report, is told once to carry on after 30 minutes, and flagged to its coordinator when it stops again without one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { sessions, worker } = yield* restartedWorker(
+        "Waiting for the CI run to finish.",
+      );
+
+      yield* minutes(29);
+
+      const early = yield* carriedOn(worker.id);
+
+      yield* minutes(2);
+
+      const told = yield* carriedOn(worker.id);
+
+      yield* minutes(20);
+
+      const later = yield* carriedOn(worker.id);
+      const beforeStop = yield* failures;
+
+      // It carries on, and stops again with no report
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* sessions.observe({ session: worker.id, state: "idle" });
+
+      const flagged = yield* failures;
+
+      return {
+        early: early.length,
+        told: told.map((delivery) => delivery.message),
+        later: later.length,
+        beforeStop,
+        flagged,
+        carried: (yield* Fixture.use((fixture) => fixture.delivered)).filter(
+          (delivery) => delivery.message.startsWith("Continue:"),
+        ).length,
+      };
+    }),
+  );
+
+  expect(result.early).toBe(0);
+  expect(result.told).toHaveLength(1);
+  expect(result.told[0]).toContain("Continue:");
+  // Only the worker on work in progress: the one on work not started wasn't told
+  expect(result.carried).toBe(1);
+  expect(result.later).toBe(1);
+  expect(result.beforeStop).toEqual([]);
+  expect(result.flagged).toEqual(["Worker keeps stopping without a report"]);
+});
+
+test("a worker whose last turn ended with a report isn't told to carry on after a restart", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* restartedWorker(
+        "All done: the change is pushed and the checks pass.",
+      );
+
+      yield* minutes(40);
+
+      return (yield* carriedOn(worker.id)).length;
+    }),
+  );
+
+  expect(result).toBe(0);
+});
+
+test("a worker that went idle after the restart window isn't told to carry on, while one idle since the restart is", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { sessions, worker } = yield* restartedWorker(
+        "Waiting for the CI run to finish.",
+      );
+
+      const open = yield* newWork(upkeep);
+
+      yield* Work.Service.use((work) =>
+        work.update({ work: open.id, patch: { state: "in-progress" } }),
+      );
+
+      yield* minutes(10);
+
+      const late = yield* begin({ work: open.id, title: "Late" });
+
+      yield* sessions.observe({ session: late.id, state: "idle" });
+      yield* minutes(40);
+
+      return {
+        worker: (yield* carriedOn(worker.id)).length,
+        late: (yield* carriedOn(late.id)).length,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ worker: 1, late: 0 });
 });

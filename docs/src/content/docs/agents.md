@@ -80,6 +80,28 @@ model picks another.
 The plugin's TUI part adds a block to the session sidebar showing its
 coordinator, work and owner chain. It only reads.
 
+## When a session ends
+
+A session ends when nothing needs it any more, so finished ones don't pile up
+idle. Ending archives the session and keeps its transcript readable; nothing is
+deleted.
+
+- **An automation's session** ends when its run finishes, with any result. The
+  exception is a session a question or review is waiting on: it stays until
+  you answer.
+- **A worker's session** ends when its work is set to done. One in the middle of
+  a turn ends when the turn does.
+- **A reviewer or researcher** ends after the turn that gives its report, once its
+  coordinator has been told. One that asks its coordinator something stays open
+  for the answer.
+- **A worker idle after a server restart**, on work still in progress and
+  without a report, is told once to carry on, half an hour after the restart.
+  If it stops again with no report, it's flagged to its coordinator as a
+  decision.
+
+A coordinator ends each worker as soon as its result is in, and closes the
+work's sessions when the work is done.
+
 ## The brief after a compaction
 
 A coordinator's brief is built by the server (see [Coordinators](/coordinators#the-brief)).
