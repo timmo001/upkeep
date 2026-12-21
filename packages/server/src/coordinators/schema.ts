@@ -3,7 +3,8 @@
  * these in its fixed order; no other service reads or writes them.
  *
  * `remit`, `wiki` and `declined` hold JSON. `chain` is the id of the first
- * handover in a message's chain, or the message's own id.
+ * handover in a message's chain, or the message's own id. `coordinator_tiles`
+ * holds each coordinator's status tiles as one JSON array, replaced whole.
  */
 import type { Column } from "../store/baseline.ts";
 
@@ -35,6 +36,10 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS coordinator_messages_to ON coordinator_messages (to_id, read)`,
   `CREATE INDEX IF NOT EXISTS coordinator_messages_chain ON coordinator_messages (chain)`,
+  `CREATE TABLE IF NOT EXISTS coordinator_tiles (
+    coordinator TEXT PRIMARY KEY,
+    tiles TEXT NOT NULL
+  ) STRICT`,
 ];
 
 /**

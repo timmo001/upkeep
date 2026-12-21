@@ -6,22 +6,32 @@
  * from Sessions, the pull requests from GitHub's cache and the work's links,
  * and asks one worker for the repository scan, inside a budget: a scan that
  * is late or can't be had leaves that part of the brief marked unavailable and
- * never fails or holds the brief.
+ * never fails or holds the brief. It also registers the tiles Upkeep fills in
+ * for its own coordinator's status grid (`upkeep-tiles.ts`).
  */
 import * as Github from "@upkeep/api/github/Service";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { Brief } from "@upkeep/api/coordinators/Schema";
+import { remitRepos } from "@upkeep/api/coordinators/repos";
 import type { Scanned } from "@upkeep/api/channel";
-import { MachineId, type RepoSlug, WikiPath } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  MachineId,
+  type RepoSlug,
+  WikiPath,
+} from "@upkeep/api/ids";
 import * as Machines from "@upkeep/api/machines/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
+import { upkeepRepo } from "@upkeep/api/sidebar";
 import { buildOf } from "@upkeep/api/swap";
 import { frontMatterEnd, linesOf } from "@upkeep/api/wiki/sections";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import type { Work } from "@upkeep/api/work/Schema";
 import { DateTime, Effect, Layer, Option, Predicate } from "effect";
+import { RunningVersion } from "../host/guard.ts";
 import { Channel } from "../machines/Channel.ts";
 import { CoordinatorHooks, type BriefAsk, noMore } from "./Hooks.ts";
+import { upkeepTiles } from "./upkeep-tiles.ts";
 
 /** How long the scan may take, in all, before the brief goes without it. */
 export const scanBudget = "5 seconds";
@@ -48,12 +58,8 @@ const bodyOf = (markdown: string) => {
   return (end < 0 ? markdown : lines.slice(end + 1).join("\n")).trim();
 };
 
-const reposOf = (coordinator: Coordinator) => [
-  ...new Set([
-    ...coordinator.remit.repos,
-    ...coordinator.remit.paths.map((entry) => entry.repo),
-  ]),
-];
+/** The coordinator whose status tiles the server fills in: Upkeep's own. */
+const upkeepId = CoordinatorId.make("upkeep");
 
 /** What a scan of the machine came to: its repositories, or why there is none. */
 type Scan =
@@ -252,7 +258,7 @@ export const layer = Layer.effectDiscard(
     const repositories = Effect.fnUntraced(function* (ask: BriefAsk) {
       const open = [...new Set(ask.work.flatMap((item) => item.repos))];
 
-      const others = reposOf(ask.coordinator).filter(
+      const others = remitRepos(ask.coordinator).filter(
         (repo) => !open.includes(repo),
       );
 
@@ -315,6 +321,19 @@ export const layer = Layer.effectDiscard(
         ),
       };
     });
+
+    yield* hooks.registerTiles((id) =>
+      id !== upkeepId
+        ? Effect.succeed([])
+        : Effect.gen(function* () {
+            return upkeepTiles({
+              server: yield* RunningVersion,
+              machines: yield* machines.list(),
+              events: yield* github.events({ repo: upkeepRepo, limit: 100 }),
+              now: yield* DateTime.now,
+            });
+          }).pipe(quietly("status tiles", [])),
+    );
 
     yield* hooks.registerBrief((ask) =>
       Effect.all(

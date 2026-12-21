@@ -9,7 +9,8 @@
  * log is never in a brief; only these fields are read.
  */
 import { DateTime } from "effect";
-import type { Brief } from "./Schema.ts";
+import type { Brief, Tile } from "./Schema.ts";
+import { isStale } from "./tiles.ts";
 
 /** Everything of a brief but the text this makes. */
 export type Unrendered = Omit<Brief, "text">;
@@ -113,6 +114,19 @@ const decisionsSection = (brief: Unrendered) => {
   );
 };
 
+const tileLine = (tile: Tile, now: DateTime.Utc) =>
+  `- ${oneLine(tile.label, 40)}: ${oneLine(tile.value, 80)} [${tile.state}]${tile.by === "server" ? " (Upkeep's own)" : ""}${isStale(tile, now) ? `, STALE: set ${ageOf(tile.setAt, now)} ago and lasts ${ageOf(tile.setAt, DateTime.add(tile.setAt, { seconds: tile.ttl }))}` : ""}`;
+
+const statusSection = (brief: Unrendered, now: DateTime.Utc) => {
+  const mine = (brief.status ?? []).filter((tile) => tile.by === "coordinator");
+
+  return section("Status tiles", [
+    "These show beside your chat in the dashboard. Keep them current with coordinators.status when a fact changes, a few at most, each with a ttl.",
+    ...(brief.status ?? []).map((tile) => tileLine(tile, now)),
+    ...(mine.length === 0 ? ["- none of yours yet"] : []),
+  ]);
+};
+
 const workLine = (work: Brief["openWork"][number], now: DateTime.Utc) =>
   `- ${work.id} [${work.stage === undefined ? work.state : `${work.stage}, ${work.state}`}] ${oneLine(work.title)}${work.thread === undefined ? "" : ` (thread ${work.thread})`}, updated ${ageOf(work.updatedAt, now)} ago`;
 
@@ -196,6 +210,7 @@ const render = (
     ...remitLine("Topics", coordinator.remit.topics),
     "",
     ...stateSection(brief),
+    ...statusSection(brief, now),
     ...decisionsSection(brief),
     ...section(
       "Other coordinators",

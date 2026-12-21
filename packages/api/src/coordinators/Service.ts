@@ -31,6 +31,8 @@ import type {
   Routed,
   RouteSubject,
   Send,
+  SetStatus,
+  Tile,
   UpdateCoordinator,
 } from "./Schema.ts";
 import type { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
@@ -75,6 +77,14 @@ export interface Interface {
   readonly brief: (
     input: CoordinatorRef,
   ) => Effect.Effect<Brief, CoordinatorNotFound>;
+  /**
+   * The coordinator's status tiles: with `tiles` they replace its whole set,
+   * without they only read. Either way the answer is the grid the dashboard
+   * shows, the server's own tiles for the coordinator first.
+   */
+  readonly status: (
+    input: SetStatus,
+  ) => Effect.Effect<ReadonlyArray<Tile>, CoordinatorNotFound>;
   readonly attachSession: (
     input: AttachSession,
   ) => Effect.Effect<Coordinator, CoordinatorNotFound>;

@@ -35,6 +35,7 @@ export const restricted: Readonly<
   "coordinators.attachSession": people,
   "coordinators.freshSession": people,
   "coordinators.checkpoint": people,
+  "coordinators.status": people,
   "coordinators.create": operators,
   "coordinators.update": operators,
   "coordinators.retire": operators,

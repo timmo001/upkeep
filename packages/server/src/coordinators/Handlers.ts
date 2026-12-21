@@ -74,6 +74,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "coordinators.status",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.status(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "coordinators.changes",
     Effect.gen(function* () {
       const coordinators = yield* Service;

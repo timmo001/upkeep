@@ -2,7 +2,8 @@
  * The hooks that break the cycle between Coordinators and the services that
  * need it: Sessions wakes and starts coordinator sessions, and the brief's
  * enrichment (the wiki's pages, the workers, the repository scan, pull
- * requests) reads Sessions, Wiki, Machines and GitHub, all above it. The Wiki
+ * requests) reads Sessions, Wiki, Machines and GitHub, all above it, as do the
+ * server's own status tiles for a coordinator. The Wiki
  * also gives back a coordinator's state page. None can be a dependency of the
  * Coordinators layer, so this is a registry the later parts fill in when
  * their layers build. Until then waking only logs, a brief has nothing but
@@ -13,6 +14,7 @@ import type {
   Brief,
   Coordinator,
   FreshSession,
+  Tile,
 } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
@@ -79,6 +81,9 @@ export const noMore: BriefMore = {
 
 type EnrichBrief = (ask: BriefAsk) => Effect.Effect<BriefMore>;
 
+/** The tiles Upkeep fills in itself for a coordinator, each read afresh. */
+type ServerTiles = (c: CoordinatorId) => Effect.Effect<ReadonlyArray<Tile>>;
+
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 
@@ -87,9 +92,11 @@ export class CoordinatorHooks extends Context.Service<
   {
     readonly registerBrief: (impl: EnrichBrief) => Effect.Effect<void>;
     readonly registerState: (state: WikiState) => Effect.Effect<void>;
+    readonly registerTiles: (tiles: ServerTiles) => Effect.Effect<void>;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
     readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
+    readonly serverTiles: ServerTiles;
     readonly wake: (w: Wake) => Effect.Effect<boolean>;
     readonly startFresh: (
       s: StartFresh,
@@ -107,6 +114,7 @@ export const layer = Layer.effect(
     const log = yield* Log.Service;
     const brief = yield* Ref.make<EnrichBrief | undefined>(undefined);
     const state = yield* Ref.make<WikiState | undefined>(undefined);
+    const tiles = yield* Ref.make<ServerTiles | undefined>(undefined);
     const sessions = yield* Ref.make<SessionsImpl | undefined>(undefined);
 
     const enrichBrief = Effect.fn("CoordinatorHooks.enrichBrief")(function* (
@@ -123,6 +131,14 @@ export const layer = Layer.effect(
       const read = yield* Ref.get(state);
 
       return read ? yield* read(c) : undefined;
+    });
+
+    const serverTiles = Effect.fn("CoordinatorHooks.serverTiles")(function* (
+      c: CoordinatorId,
+    ) {
+      const read = yield* Ref.get(tiles);
+
+      return read ? yield* read(c) : [];
     });
 
     const wake = Effect.fn("CoordinatorHooks.wake")(function* (w: Wake) {
@@ -165,9 +181,11 @@ export const layer = Layer.effect(
     return CoordinatorHooks.of({
       registerBrief: (impl) => Ref.set(brief, impl),
       registerState: (read) => Ref.set(state, read),
+      registerTiles: (read) => Ref.set(tiles, read),
       registerSessions: (impl) => Ref.set(sessions, impl),
       enrichBrief,
       wikiState,
+      serverTiles,
       wake,
       startFresh,
       settleFresh,

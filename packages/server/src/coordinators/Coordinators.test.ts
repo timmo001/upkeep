@@ -1426,3 +1426,72 @@ test("a worker's token sends an FYI or an ask for the session it names, to that 
     }),
   );
 });
+
+test("status tiles are replaced whole by the call that sets them, read by the one that doesn't, and shown in the brief; the server's tiles lead and win a label", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+
+      expect(
+        yield* coordinators.status({ coordinator: id("kestrel") }),
+      ).toEqual([]);
+
+      const set = yield* coordinators.status({
+        coordinator: id("kestrel"),
+        tiles: [
+          { label: "Cameras", value: "4 of 4 online", state: "ok", ttl: 600 },
+          { label: "Storage", value: "91% full", state: "warn" },
+        ],
+      });
+
+      expect(
+        set.map((tile) => [tile.label, tile.state, tile.ttl, tile.by]),
+      ).toEqual([
+        ["Cameras", "ok", 600, "coordinator"],
+        ["Storage", "warn", 86400, "coordinator"],
+      ]);
+
+      const replaced = yield* coordinators.status({
+        coordinator: id("kestrel"),
+        tiles: [{ label: "Storage", value: "60% full", state: "ok" }],
+      });
+
+      expect(replaced.map((tile) => tile.value)).toEqual(["60% full"]);
+      expect(
+        (yield* coordinators.status({ coordinator: id("kestrel") })).map(
+          (tile) => tile.label,
+        ),
+      ).toEqual(["Storage"]);
+
+      expect(
+        (yield* coordinators.brief({ coordinator: id("kestrel") })).text,
+      ).toContain("Storage: 60% full [ok]");
+
+      yield* hooks.registerTiles(() =>
+        Effect.succeed([
+          {
+            label: "Storage",
+            value: "from the server",
+            state: "off" as const,
+            ttl: 300,
+            setAt: DateTime.makeUnsafe("2026-12-18T14:00:00.000Z"),
+            by: "server" as const,
+          },
+        ]),
+      );
+
+      expect(
+        (yield* coordinators.status({ coordinator: id("kestrel") })).map(
+          (tile) => tile.value,
+        ),
+      ).toEqual(["from the server"]);
+
+      const unknown = yield* coordinators
+        .status({ coordinator: id("nobody") })
+        .pipe(Effect.flip);
+
+      expect(unknown._tag).toBe("CoordinatorNotFound");
+    }),
+  );
+});

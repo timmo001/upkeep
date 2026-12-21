@@ -38,6 +38,8 @@ compaction, and follow it.
 - Every change gets a separate review agent once it's built.
 - Say what you start and why, so the live view always shows why each worker
   exists and why it's still there.
+- Keep your status tiles, the few facts beside your chat in the dashboard,
+  current with coordinators.status when one changes; \`coordinator-agent\` says how.
 - When you're woken about a failure, a stuck session, a permission, an asks-you
   item or a repeat, say what broke, the cause and the fix. Do the fix if it's
   obvious and the repository pushes first; otherwise hold it as a decision with

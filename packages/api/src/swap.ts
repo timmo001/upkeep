@@ -29,6 +29,18 @@ export const buildOf = (text: string) => {
 };
 
 /**
+ * How a build reads to a person: `r1860` for a package version such as
+ * `0.0.0.r1860.gd23b569` (the count of commits it was built from), marked
+ * `(swapped)` when it is a build put live by hand; any other version as it is.
+ */
+export const revisionOf = (version: string) => {
+  const found = /\.r(\d+)\./.exec(version);
+  const label = found?.[1] === undefined ? version : `r${found[1]}`;
+
+  return buildOf(version)?.swapped === true ? `${label} (swapped)` : label;
+};
+
+/**
  * Whether two versions are one build: built from the same commit, so a swapped
  * build and the package of that commit match. A version with no commit in it
  * matches only the same text.

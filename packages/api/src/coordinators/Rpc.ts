@@ -33,6 +33,8 @@ import {
   Routed,
   RouteSubject,
   Send,
+  SetStatus,
+  Tile,
   UpdateCoordinator,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -89,6 +91,11 @@ export class Rpcs extends RpcGroup.make(
     success: Brief,
     error: CoordinatorNotFound,
   }),
+  Rpc.make("coordinators.status", {
+    payload: SetStatus,
+    success: Schema.Array(Tile),
+    error: CoordinatorNotFound,
+  }),
   Rpc.make("coordinators.attachSession", {
     payload: AttachSession,
     success: Coordinator,
@@ -138,6 +145,7 @@ export const layerRemote = Layer.effect(
       markRead: (input) => call(client["coordinators.markRead"](input)),
       messages: (input) => call(client["coordinators.messages"](input)),
       brief: (input) => call(client["coordinators.brief"](input)),
+      status: (input) => call(client["coordinators.status"](input)),
       attachSession: (input) =>
         call(client["coordinators.attachSession"](input)),
       freshSession: (input) => call(client["coordinators.freshSession"](input)),

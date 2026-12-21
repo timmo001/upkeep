@@ -173,6 +173,61 @@ export const BriefWorker = Schema.Struct({
 
 export interface BriefWorker extends Schema.Schema.Type<typeof BriefWorker> {}
 
+export const TileState = Schema.Literals(["ok", "warn", "off"]);
+
+export type TileState = typeof TileState.Type;
+
+/** The most tiles a coordinator keeps: a status grid is a few facts, not a log. */
+export const mostTiles = 12;
+
+/**
+ * A status tile as a coordinator sets it: one fact about its area, in the grid
+ * beside its chat. `ttl` is how many seconds it stays current; past that it
+ * reads as stale, so a "running" nobody refreshed doesn't mislead. Left out it
+ * is a day.
+ */
+export const NewTile = Schema.Struct({
+  label: Schema.Trim.pipe(
+    Schema.check(Schema.isNonEmpty(), Schema.isMaxLength(40)),
+  ),
+  value: Schema.Trim.pipe(
+    Schema.check(Schema.isNonEmpty(), Schema.isMaxLength(80)),
+  ),
+  state: TileState,
+  link: Schema.optionalKey(Schema.NonEmptyString),
+  ttl: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+
+export interface NewTile extends Schema.Schema.Type<typeof NewTile> {}
+
+/** A tile as it's kept: when it was set, how long it lasts and who set it. */
+export const Tile = Schema.Struct({
+  label: Schema.NonEmptyString,
+  value: Schema.NonEmptyString,
+  state: TileState,
+  link: Schema.optionalKey(Schema.NonEmptyString),
+  ttl: Schema.Int,
+  setAt: Instant,
+  /** Upkeep fills some of its own coordinator's tiles itself; the coordinator can't replace those. */
+  by: Schema.Literals(["coordinator", "server"]),
+});
+
+export interface Tile extends Schema.Schema.Type<typeof Tile> {}
+
+/**
+ * Replaces a coordinator's whole set of tiles with `tiles`, or, left out,
+ * only reads them. Either way the answer is the grid as the dashboard shows
+ * it: the server's tiles for the coordinator first, then its own.
+ */
+export const SetStatus = Schema.Struct({
+  coordinator: CoordinatorId,
+  tiles: Schema.optionalKey(
+    Schema.Array(NewTile).check(Schema.isMaxLength(mostTiles)),
+  ),
+});
+
+export interface SetStatus extends Schema.Schema.Type<typeof SetStatus> {}
+
 export const BriefCommit = Schema.Struct({
   sha: Schema.NonEmptyString,
   subject: Schema.String,
@@ -260,6 +315,8 @@ export const Brief = Schema.Struct({
     Schema.Struct({ repo: RepoSlug, commits: Schema.Int }),
   ),
   lastCheckpointAt: Schema.optionalKey(Instant),
+  /** The status tiles on the coordinator's dashboard, its own and the server's, and how stale each is is worked out when the brief renders. */
+  status: Schema.optionalKey(Schema.Array(Tile)),
   othersOnRepos: Schema.Array(
     Schema.Struct({ work: WorkId, coordinator: CoordinatorId, repo: RepoSlug }),
   ),

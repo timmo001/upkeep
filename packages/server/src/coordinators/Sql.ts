@@ -1,7 +1,7 @@
 /**
  * The Coordinators service over SQL: the seven records, routing, the messages
- * between coordinators, briefs and fresh sessions. It owns `coordinators` and
- * `coordinator_messages` and nothing else reads them.
+ * between coordinators, briefs and fresh sessions. It owns `coordinators`,
+ * `coordinator_messages` and `coordinator_tiles` and nothing else reads them.
  *
  * Each write that must not interleave (a decline, an accept, a send's chain)
  * runs in one transaction that only touches these tables. What other
@@ -34,12 +34,16 @@ import {
   type Retire,
   type RouteSubject,
   type Send,
+  type SetStatus,
+  Tile,
   type UpdateCoordinator,
 } from "@upkeep/api/coordinators/Schema";
 import { Service } from "@upkeep/api/coordinators/Service";
 import { renderBrief, type Unrendered } from "@upkeep/api/coordinators/brief";
 import { checkpointExpiry } from "@upkeep/api/coordinators/checkpoint";
 import { route } from "@upkeep/api/coordinators/route";
+import { remitRepos } from "@upkeep/api/coordinators/repos";
+import { gridOf, keptOf } from "@upkeep/api/coordinators/tiles";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import {
@@ -145,6 +149,10 @@ const decodeJson = Schema.decodeUnknownSync(
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const encodeRemit = Schema.encodeSync(Schema.fromJsonString(Remit));
+
+const tilesJson = Schema.fromJsonString(Schema.Array(Tile));
+const decodeTiles = Schema.decodeUnknownSync(tilesJson);
+const encodeTiles = Schema.encodeSync(tilesJson);
 
 const decodeDeclined = Schema.decodeUnknownSync(
   Schema.Struct({ by: CoordinatorId, reason: Schema.NonEmptyString }),
@@ -371,6 +379,18 @@ export const layerSql = Layer.effect(
         }),
       )
       .pipe(Effect.catchTag("SqlError", Effect.die));
+
+    /** The grid for a coordinator: the server's own tiles, then the ones it set. */
+    const tilesOf = Effect.fnUntraced(function* (id: CoordinatorId) {
+      const rows = yield* sql<{
+        readonly tiles: string;
+      }>`SELECT tiles FROM coordinator_tiles WHERE coordinator = ${id}`;
+
+      return gridOf(
+        yield* hooks.serverTiles(id),
+        rows[0] === undefined ? [] : decodeTiles(rows[0].tiles),
+      );
+    });
 
     const list = Effect.fn("Coordinators.list")(function* () {
       return (yield* allRows).map(coordinatorOf);
@@ -842,6 +862,22 @@ export const layerSql = Layer.effect(
       return rows.map(messageOf);
     });
 
+    const status = Effect.fn("Coordinators.status")(function* (
+      input: SetStatus,
+    ) {
+      yield* requireCoordinator(input.coordinator);
+
+      if (input.tiles !== undefined) {
+        const kept = encodeTiles(keptOf(input.tiles, yield* DateTime.now));
+
+        yield* sql`INSERT INTO coordinator_tiles (coordinator, tiles)
+          VALUES (${input.coordinator}, ${kept})
+          ON CONFLICT (coordinator) DO UPDATE SET tiles = excluded.tiles`;
+      }
+
+      return yield* tilesOf(input.coordinator);
+    });
+
     const brief = Effect.fn("Coordinators.brief")(function* (
       input: CoordinatorRef,
     ) {
@@ -853,12 +889,7 @@ export const layerSql = Layer.effect(
         states: openStates,
       });
 
-      const repos = [
-        ...new Set([
-          ...self.remit.repos,
-          ...self.remit.paths.map((entry) => entry.repo),
-        ]),
-      ];
+      const repos = remitRepos(self);
 
       const others = yield* Effect.forEach(repos, (repo) =>
         works.list({ repo, states: openStates }).pipe(
@@ -898,6 +929,7 @@ export const layerSql = Layer.effect(
           .filter((c) => c.id !== self.id)
           .map((c) => ({ id: c.id, name: c.name, description: c.description })),
         ...more,
+        status: yield* tilesOf(self.id),
         openWork: own.map((item) => ({
           id: item.id,
           title: item.title,
@@ -1199,6 +1231,8 @@ export const layerSql = Layer.effect(
         messages(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       brief: (input) =>
         brief(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      status: (input) =>
+        status(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       attachSession: (input) =>
         attachSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
       freshSession: (input) =>
