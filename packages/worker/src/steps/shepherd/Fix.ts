@@ -40,7 +40,7 @@ import {
   Schema,
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
-import { patchOf } from "../../agents/run/Patch.ts";
+import { diffOf, patchOf } from "../../agents/run/Patch.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -991,6 +991,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           Effect.mapError(failure),
         );
 
+        const diff = yield* diffOf(git, landing, pull.head);
+
         const listed = yield* git
           .run(
             ["log", "--reverse", "--format=%H%x09%s", `${pull.head}..HEAD`],
@@ -1011,6 +1013,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               return { sha, subject: subject.join("\t") };
             }),
           patch,
+          ...diff,
           reason: decided.row,
           agentSummary: ran?.outcome.summary ?? text,
           ...(ran?.review !== undefined && { reviewNotes: ran.review.notes }),

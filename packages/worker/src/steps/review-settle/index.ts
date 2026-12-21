@@ -47,7 +47,7 @@ import {
   reviewChoices,
   sessionVanished,
 } from "../../agents/run/AgentRun.ts";
-import { patchOf } from "../../agents/run/Patch.ts";
+import { diffOf, patchOf } from "../../agents/run/Patch.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -75,6 +75,7 @@ class Changed extends Schema.TaggedError<Changed>()("Changed", {
   message: Schema.String,
   commits: Schema.Array(ReviewCommit),
   patch: Schema.String,
+  diff: Schema.optionalKey(Schema.String),
 }) {}
 
 /** What Runs puts in the firing's payload. */
@@ -194,6 +195,13 @@ const recommendAfterFailure = (
     "revise-fresh",
   ].find((id) => choices.some((choice) => choice.id === id));
 
+/** The change without its diff, for a change whose patch is being replaced. */
+const omitDiff = (detail: ReviewDetail): ReviewDetail => {
+  const { diff, ...rest } = detail;
+
+  return diff === undefined ? detail : rest;
+};
+
 /**
  * Holds the review again, with why it didn't go through in its change for the
  * sheet to say, for him to answer once more. `changed` is what the change is
@@ -210,7 +218,15 @@ const rehold = Effect.fnUntraced(function* (
   const { item, detail } = answered;
 
   const choices = item.choices.length > 0 ? item.choices : reviewChoices;
-  const next: ReviewDetail = Object.assign({}, detail, changed, { error: why });
+
+  // The diff is the old patch's when the change is a new one
+  const next: ReviewDetail = Object.assign(
+    {},
+    changed.patch === undefined ? detail : omitDiff(detail),
+    changed,
+    { error: why },
+  );
+
   const recommendation = recommendAfterFailure(next, choices);
 
   // An earlier failure's line on the summary goes, so they don't stack
@@ -302,6 +318,7 @@ const verified = Effect.fnUntraced(function* (detail: ReviewDetail) {
       message: `The change moved since you saw it. The kept worktree now has:\n${describeCommits(commits)}`,
       commits,
       patch,
+      ...(yield* diffOf(git, worktree, worktree.base, commits.at(-1)?.sha)),
     });
 
   return { worktree, head: commits.at(-1)?.sha, patch };
@@ -564,6 +581,7 @@ const approve = Effect.fnUntraced(function* (
       ? yield* rehold(answered, context, `It didn't land: ${error.message}`, {
           commits: error.commits,
           patch: error.patch,
+          ...(error.diff !== undefined && { diff: error.diff }),
         })
       : yield* rehold(answered, context, `It didn't land: ${error.message}`);
   }

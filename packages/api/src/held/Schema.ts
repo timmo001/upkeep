@@ -115,6 +115,13 @@ export const ReviewDetail = Schema.Struct({
   patch: Schema.String,
   /** The patch was cut to the cap, so landing uses the kept worktree. */
   partial: Schema.optionalKey(Schema.Boolean),
+  /**
+   * `git diff base HEAD`: the whole change as one unified diff, saved when the
+   * item is held because the Inbox's door can't reach the worktree's machine.
+   * It's what the Inbox's guided review shows, and absent when the change is
+   * empty or over `maxPatchBytes`.
+   */
+  diff: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   agentSummary: Schema.optionalKey(Schema.String),
   reviewNotes: Schema.optionalKey(Schema.String),
