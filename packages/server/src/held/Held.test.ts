@@ -745,6 +745,44 @@ test("changes delivers every state change in order", async () => {
   ]);
 });
 
+test("inboxPayload: a review's notes, or its clean line, are on the card", async () => {
+  const bodies = await run(() =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      const review = (title: string, reviewNotes?: string): NewHeld => ({
+        kind: "review",
+        coordinator: coordinator("general"),
+        title,
+        summary: `Summary of ${title}`,
+        choices: [{ id: "approve", label: "Approve & push" }],
+        about: {},
+        detail: {
+          repo: repoSlug("acme/thing"),
+          branch: "main",
+          base: "a".repeat(40),
+          commits: [{ sha: "b".repeat(40), subject: "Change" }],
+          patch: "",
+          ...(reviewNotes !== undefined && { reviewNotes }),
+        },
+      });
+
+      const noted = yield* service.hold(review("Noted", "- A point"));
+      const unnoted = yield* service.hold(review("Unreviewed"));
+
+      return {
+        noted: (yield* service.inboxPayload({ held: noted.id })).body,
+        unnoted: (yield* service.inboxPayload({ held: unnoted.id })).body,
+      };
+    }),
+  );
+
+  expect(bodies.noted).toContain(
+    "Summary of Noted\n\nReview:\n- A point\n\n:::question",
+  );
+  expect(bodies.unnoted).not.toContain("Review:");
+});
+
 test("a review's change is kept apart from the item, read back with held.detail, and capped to the patch limit", async () => {
   const bigFile = `diff --git a/big.txt b/big.txt\n@@ -0,0 +1 @@\n+${"x".repeat(maxPatchBytes)}\n`;
 

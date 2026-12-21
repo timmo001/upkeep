@@ -166,7 +166,7 @@ const newestFirst = (a: Held, b: Held) =>
 /** The Inbox's detail separator: a spaced em-dash. */
 const separator = " \u2014 ";
 
-const inboxBody = (held: Held) => {
+const inboxBody = (held: Held, reviewNotes?: string) => {
   const labelOf = (id: string) =>
     held.choices.find((choice) => choice.id === id)?.label ?? id;
 
@@ -182,6 +182,7 @@ const inboxBody = (held: Held) => {
 
   const lines = [
     summary,
+    ...(reviewNotes === undefined ? [] : ["", `Review:\n${reviewNotes}`]),
     "",
     held.choices.length === 0 ? ":::question-text" : ":::question",
     held.title,
@@ -588,10 +589,15 @@ export const layerSql = Layer.effect(
               Effect.catchTag("WorkNotFound", () => Effect.succeed(undefined)),
             );
 
+      const reviewNotes =
+        held.kind === "review"
+          ? (yield* detail(input))?.reviewNotes
+          : undefined;
+
       const payload: Mutable<InboxPayload> = {
         held: held.id,
         subject: held.title,
-        body: inboxBody(held),
+        body: inboxBody(held, reviewNotes),
       };
 
       if (thread !== undefined) payload.thread = thread;
