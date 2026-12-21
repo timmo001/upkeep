@@ -94,9 +94,11 @@ export const catchUpText = (catchUp: CatchUp, now: number) => {
     catchUp.commits === 0
       ? []
       : [
-          catchUp.notLive === 0
-            ? `${plural(catchUp.commits, "commit")}, ${catchUp.live} live`
-            : `${plural(catchUp.commits, "commit")}, ${catchUp.live} live, ${catchUp.notLive} not yet`,
+          catchUp.live + catchUp.notLive === 0
+            ? plural(catchUp.commits, "commit")
+            : catchUp.notLive === 0
+              ? `${plural(catchUp.commits, "commit")}, ${catchUp.live} live`
+              : `${plural(catchUp.commits, "commit")}, ${catchUp.live} live, ${catchUp.notLive} not yet`,
         ];
 
   const work = [

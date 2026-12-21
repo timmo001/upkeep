@@ -138,4 +138,8 @@ test("a quiet catch-up says nothing is new, and a busy one counts what it has", 
   expect(catchUpText(catchUp({ seen: false, commits: 1, live: 1 }), noon)).toBe(
     "Since the last day: 1 commit, 1 live.",
   );
+
+  expect(catchUpText(catchUp({ commits: 39, finished: 1 }), noon)).toMatch(
+    /^Since .+: 39 commits, 1 piece of work done\.$/,
+  );
 });
