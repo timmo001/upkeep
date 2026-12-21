@@ -837,7 +837,7 @@ export class LogPanel extends LitElement {
     if (run === undefined || raw === undefined || raw.run !== run)
       return nothing;
 
-    return html`<section data-row="raw" data-raw=${raw.kind}>
+    return html`<section data-row=${`raw:${raw.run}`} data-raw=${raw.kind}>
       <h3>Raw log</h3>
       ${this.rawBody(raw)}
     </section>`;

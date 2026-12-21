@@ -304,7 +304,10 @@ export default rightTest<never, Act>({
 
     expect(snap.replaced["upkeep-log"] ?? 0, "a-row-lands-in-place").toEqual(0);
 
-    const raw = rowsOf(snap, "upkeep-log").find((row) => row.row === "raw");
+    // Each run's raw log is a row of its own, so opening another run's isn't one replaced
+    const raw = rowsOf(snap, "upkeep-log").find((row) =>
+      row.row.startsWith("raw:"),
+    );
 
     if (raw?.data["raw"] === "shown") {
       const runs = Object.keys(view.raws).filter((run) =>
