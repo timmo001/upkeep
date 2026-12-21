@@ -1,7 +1,7 @@
 /**
  * The GitHub tab, `<upkeep-github>`: the selected coordinator's Attention
  * rows, Core included (or with All every active coordinator's, as Runs and
- * checks and the Log do), as a tab of the full-width Activity sheet: the list on
+ * checks and the Log do), as a tab of the wide Activity sheet: the list on
  * the left with its filter bar (search, kind, repository, and only the ones
  * that ask him), and the picked item's detail on the right (a page of its
  * own on a narrow screen). It loads `github.attention` on open and when the

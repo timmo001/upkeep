@@ -314,10 +314,13 @@ export class App extends LitElement {
       --gw-sheet-width: 32rem;
     }
 
-    /* A sheet that is more than a list (wide in the registry) is as wide as the window, still over it, and its
-       panes run to the sheet's edges: the one place the outer inset is set, so every wide sheet sits the same */
+    /* A sheet that is more than a list (wide in the registry) takes about three quarters of the window up to a cap,
+       still over the page and from its own edge. It is never narrower than the 60rem a list and its detail need side
+       by side (the width the panes turn into pages below), so a window narrower than that gets it whole. The one place
+       the width is set, so every wide sheet sits the same; its panes run to the sheet's edges, and the outer inset is
+       set here too */
     gw-sheet[data-wide] {
-      --gw-sheet-width: 100vw;
+      --gw-sheet-width: clamp(min(100vw, 60rem), 75vw, 100rem);
     }
 
     gw-sheet[data-wide]::part(body) {

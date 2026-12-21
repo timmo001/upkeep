@@ -1,6 +1,6 @@
 /**
- * The wiki sheet, `<upkeep-wiki>`: the pages the wiki knows, as wide as the
- * window and still over it. Every page is a row on the left, grouped by what
+ * The wiki sheet, `<upkeep-wiki>`: the pages the wiki knows, in a wide sheet
+ * (about three quarters of the window up to a cap) still over the page. Every page is a row on the left, grouped by what
  * it is (repositories, sources, coordinators and so on) with a search over
  * titles, summaries and paths, and the one picked is on the right, read with
  * `wiki.page` as its Markdown on Groundwork's `gw-markdown`, with the

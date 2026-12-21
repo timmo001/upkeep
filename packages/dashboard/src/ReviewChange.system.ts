@@ -414,7 +414,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       ).toEqual("filled");
       expect(view.drop, "drop-is-danger").toEqual("danger");
 
-      // The sheet is as wide as the window: the files are a list, and the page beside it has the summary above the diff of every file, each in a fold, and the address names the one picked
+      // The sheet is a wide one (60rem or more): the files are a list, and the page beside it has the summary above the diff of every file, each in a fold, and the address names the one picked
       expect(view.picked !== null, "a-file-is-always-picked").toEqual(true);
       expect(view.folds, "the-diff-has-a-fold-for-each-file").toEqual(files);
       expect(view.addressed, "the-address-names-the-picked-file").toEqual(

@@ -1,7 +1,7 @@
 /**
  * The Decisions sheet, `<upkeep-decisions>`: everything waiting on the user,
- * the same things the Needs-you column lists, as wide as the window and still
- * over it. The list is on the left and the one picked is on the right, as its
+ * the same things the Needs-you column lists, in a wide sheet (about three
+ * quarters of the window up to a cap) still over the page. The list is on the left and the one picked is on the right, as its
  * card with the question, its choices, the recommendation, Answer, Send to
  * Inbox and Open. A narrow screen shows the list alone, and the one picked as
  * a page of its own with a chevron back to it (`Picked` keeps the history

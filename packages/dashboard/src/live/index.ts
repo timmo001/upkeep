@@ -1,6 +1,6 @@
 /**
  * Now, `<upkeep-live>`: every running session, run and check, as a tab of the
- * full-width Activity sheet: the list on the left with its filter bar, and
+ * wide Activity sheet: the list on the left with its filter bar, and
  * the picked row's detail on the right (a page of its own on a narrow screen).
  * It loads `live.snapshot` on first paint (and after a reconnect), then
  * applies `live.changes` one item at a time, so an upsert changes one row and

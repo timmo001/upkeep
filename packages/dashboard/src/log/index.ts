@@ -1,6 +1,6 @@
 /**
  * The Log, `<upkeep-log>`: the one log, filtered to the selected coordinator
- * (or every one), recent first, as a tab of the full-width Activity sheet: the
+ * (or every one), recent first, as a tab of the wide Activity sheet: the
  * rows on the left with their filter bar, and the picked row's detail on the
  * right (a page of its own on a narrow screen), with its raw log when it has
  * one. It opens on `log.read` with notable rows only, a switch shows every

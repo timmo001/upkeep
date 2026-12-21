@@ -1,6 +1,6 @@
 /**
- * The Automations sheet, `<upkeep-automations>`, as wide as the window and
- * still over it: a list on the left and the one picked on the right, and on a
+ * The Automations sheet, `<upkeep-automations>`, a wide sheet (about
+ * three quarters of the window up to a cap) still over the page: a list on the left and the one picked on the right, and on a
  * narrow screen the list alone, with the one picked as a page of its own.
  *
  * The list holds every automation from `automations.list` in a row (its

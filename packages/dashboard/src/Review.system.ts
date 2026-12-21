@@ -408,7 +408,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       ).toEqual(view.detail.queued && stateOf.get(view.detail.id) === "queued");
     }
 
-    // The sheet is as wide as the window here, so a list and a page sit side by side: one is always picked, and the address names it
+    // The sheet is a wide one here (60rem or more), so a list and a page sit side by side: one is always picked, and the address names it
     if (view.present && view.rows.length > 0) {
       expect(
         view.picked !== null,

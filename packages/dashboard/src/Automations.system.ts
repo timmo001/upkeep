@@ -1,6 +1,6 @@
 /**
  * The right column's Automations browser suite, on the sheet opened at
- * `?sheet=automations`, as wide as the window with the list on the left and
+ * `?sheet=automations`, a wide sheet with the list on the left and
  * the picked automation on the right (a page of its own on a phone). The
  * server starts with automations across coordinators (one imported and so
  * off, one that needs a repository, one review like Bugbot that needs a

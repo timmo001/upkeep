@@ -1,6 +1,6 @@
 /**
  * Where the arrow keys take the focus along a list's rows: the pure step the
- * full-width sheets share, with the rows' ids in the order they are drawn.
+ * wide sheets share, with the rows' ids in the order they are drawn.
  */
 export type Key = "ArrowUp" | "ArrowDown" | "Home" | "End";
 

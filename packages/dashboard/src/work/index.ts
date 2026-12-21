@@ -1,5 +1,6 @@
 /**
- * The Work sheet, `<upkeep-work>`, as wide as the window and still over it:
+ * The Work sheet, `<upkeep-work>`, a wide sheet (about three quarters of the
+ * window up to a cap, and the whole window on a narrow one) still over it:
  * the work on the left, the picked piece on the right, and on a narrow screen
  * the list alone with the piece as a page of its own.
  *

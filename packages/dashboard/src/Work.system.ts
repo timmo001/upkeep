@@ -1,8 +1,8 @@
 /**
  * The Work sheet's browser suite, over a store seeded with two projects, three
  * goals and work with different stage sets and states, one of them owned by
- * another coordinator and one holding a branch. The sheet is as wide as the
- * window, with the list or the board on the left and the picked work on the
+ * another coordinator and one holding a branch. The sheet is a wide one
+ * (three quarters of the window up to a cap), with the list or the board on the left and the picked work on the
  * right (a page of its own on a phone). Its actions switch between the list
  * and the board, filter them (search, coordinator, state chips, kind,
  * repository), fold a group, pick work with a press (a row or a card), the

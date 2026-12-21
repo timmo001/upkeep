@@ -1,6 +1,6 @@
 /**
  * The Reports sheet, `<upkeep-report>`: the reports the Log keeps, at
- * `?sheet=report&id=<id>`, as wide as the window and still over it. The
+ * `?sheet=report&id=<id>`, in a wide sheet still over the page. The
  * newest are a list on the left, 20 at a time with how many there are in all,
  * as titles and local times, and the one picked is on the right, drawn as the
  * page `@upkeep/report-page` makes of it, in a frame so the page's own styles

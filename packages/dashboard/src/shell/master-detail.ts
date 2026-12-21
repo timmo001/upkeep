@@ -1,5 +1,5 @@
 /**
- * The layout every full-width sheet shares (`wide` in the registry): a list
+ * The layout every wide sheet shares (`wide` in the registry): a list
  * with its filter bar on the left and the picked row's detail on the right,
  * and on a narrow screen the list alone with the detail as a page of its own,
  * entered by a press and left by the chevron at the start of its title row,

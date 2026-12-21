@@ -22,7 +22,7 @@ export interface Area {
   readonly tag: string;
   /** A sheet the command menu lists first, as its own group. */
   readonly launcher: boolean;
-  /** A sheet that is more than a list: as wide as the window, still over it (`data-wide` on its `gw-sheet`). */
+  /** A sheet that is more than a list: about three quarters of the window up to a cap, still over the page (`data-wide` on its `gw-sheet`; the width is one setting in the shell). */
   readonly wide?: boolean;
   readonly load: () => Promise<object>;
 }

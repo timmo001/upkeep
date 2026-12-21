@@ -1,5 +1,5 @@
 /**
- * The two pure rules every filter bar of a full-width sheet shares: a search
+ * The two pure rules every filter bar of a wide sheet shares: a search
  * is words that must all be in a row's text, in any order and any case, and a
  * facet's counts say how many rows each of its values would show, so a chip
  * never lands on nothing.

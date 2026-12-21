@@ -1,8 +1,8 @@
 /**
  * The Review sheet, `<upkeep-review>`: one held item opened to look at what
- * approving it would do, at `?sheet=review&held=<id>`. It is as wide as the
- * window and still over it, from the side on a desktop and from the bottom on
- * a phone, as the shell's `gw-sheet` does for every sheet.
+ * approving it would do, at `?sheet=review&held=<id>`. It is a wide sheet
+ * (about three quarters of the window up to a cap) still over the page, from
+ * the side on a desktop and from the bottom on a phone, as the shell's `gw-sheet` does for every sheet.
  *
  * What is to be looked at is a list on the left and the one picked on the
  * right (`<upkeep-split>`, with `Picked` keeping the pick in the address as
