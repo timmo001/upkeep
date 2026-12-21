@@ -10,6 +10,7 @@
 import type { Fact } from "@timmo001/groundwork-ui/gw-facts.ts";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Session } from "@upkeep/api/sessions/Schema";
+import { movedText } from "@upkeep/api/sessions/moved";
 import { since } from "../live/support.ts";
 import type { Names } from "./moves.ts";
 import type { Row } from "./tree.ts";
@@ -53,5 +54,8 @@ export const peekFacts = (
           : (names?.get(session.machine) ?? session.machine),
     },
     { label: "Model", value: session?.profile ?? pending },
+    ...(session?.moved === undefined
+      ? []
+      : [{ label: "Moved", value: movedText(session.moved) }]),
   ];
 };

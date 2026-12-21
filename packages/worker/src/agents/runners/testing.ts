@@ -16,6 +16,7 @@ import {
 } from "@upkeep/api/ids";
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import {
+  type Failed,
   type Observed,
   Session,
   SessionNotFound,
@@ -53,6 +54,8 @@ export interface Recording {
   readonly coordinators: Set<string>;
   /** Every wake sent, in order. */
   readonly woken: Array<Wake>;
+  /** Every failed turn reported, in order. */
+  readonly failed: Array<Failed>;
 }
 
 export const newRecording = (): Recording => ({
@@ -61,6 +64,7 @@ export const newRecording = (): Recording => ({
   asked: [],
   coordinators: new Set(),
   woken: [],
+  failed: [],
 });
 
 const decodeSession = Schema.decodeUnknownSync(Session);
@@ -179,6 +183,14 @@ export const sessionsLayer = (recording: Recording) =>
             startedAt: new Date(start).toISOString(),
           }),
         );
+      },
+      failed: (input) => {
+        if (!recording.known.has(input.session))
+          return Effect.fail(new SessionNotFound({ session: input.session }));
+
+        recording.failed.push(input);
+
+        return Effect.void;
       },
       transcript: unused,
       follow: () => Stream.empty,

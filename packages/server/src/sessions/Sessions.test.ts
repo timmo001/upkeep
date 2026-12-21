@@ -681,7 +681,8 @@ test("models come from a session's machine or one named, and a pick reaches the 
 
   expect(result.bySession.map((each) => each.id)).toEqual(["worker", "other"]);
   expect(result.byMachine).toEqual(result.bySession);
-  expect(result.reads).toEqual(["alpha", "alpha"]);
+  // the first start reads the machine's windows for its pre-flight, kept for the rest
+  expect(result.reads).toEqual(["alpha", "alpha", "alpha"]);
   expect(result.elsewhere).toMatchObject({
     _tag: "NoRunner",
     machine: "nowhere",
@@ -3241,4 +3242,281 @@ test("a review-settle run started by hand keeps the builder it settles for", asy
 
   expect(result.whileSettling).toEqual([]);
   expect(result.afterSettling).toEqual(["Builder"]);
+});
+
+const opus = "claude-agent/opus#high";
+const copilot = "github-copilot/claude-opus-5.5#high";
+const gemini = "github-copilot/gemini-4-neon#high";
+
+/** Gives builders this list and the stand-in worker these model windows. */
+const listed = (
+  models: ReadonlyArray<string>,
+  windows: Record<string, number> = {},
+) =>
+  Effect.gen(function* () {
+    const infra = yield* Infra.Service;
+    const fixture = yield* Fixture;
+    const seed = Schema.encodeSync(Profiles)(yield* infra.profiles());
+
+    yield* infra.setProfiles(
+      Schema.decodeUnknownSync(Profiles)({
+        ...seed,
+        roles: { ...seed.roles, builder: models },
+      }),
+    );
+    yield* Ref.set(
+      fixture.modelList,
+      Object.entries(windows).map(([key, context]) => {
+        const [providerID = "", id = ""] = key.split("/");
+
+        return {
+          providerID,
+          providerName: providerID,
+          id,
+          name: id,
+          variants: [],
+          favorite: false,
+          recent: false,
+          preferredVariant: null,
+          limit: { context },
+        };
+      }),
+    );
+  });
+
+const failedWith = (
+  session: SessionId,
+  fields: { type: string; message: string; status?: number; retryAfterMs?: number },
+) => Service.use((sessions) => sessions.failed({ session, ...fields }));
+
+const logged = Effect.gen(function* () {
+  const log = yield* Log.Service;
+
+  return (
+    yield* log.read({ kinds: ["session", "system"], limit: 100 })
+  ).entries.map(
+    (entry) => entry.text,
+  );
+});
+
+test("a limit moves the session down its list now, cools the model down until it resets, and the next start skips it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* listed([opus, copilot]);
+
+      const worker = yield* begin();
+
+      yield* failedWith(worker.id, {
+        type: "provider.quota",
+        message: "You've hit your weekly limit",
+        retryAfterMs: 5 * 3_600_000,
+      });
+
+      const moved = yield* sessions.get({ session: worker.id });
+      const next = yield* begin({ title: "Next" });
+
+      yield* TestClock.adjust("6 hours");
+
+      const later = yield* begin({ title: "Later" });
+
+      return {
+        worker,
+        moved,
+        next,
+        later,
+        switches: yield* fixture.switches,
+        told: (yield* fixture.delivered).map((each) => each.message),
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<string>(result.worker.profile).toBe(opus);
+  expect<string>(result.moved.profile).toBe(copilot);
+  expect(result.moved.position).toBe(1);
+  expect(result.moved.moved).toMatchObject({
+    from: opus,
+    to: copilot,
+    reason: "limit",
+  });
+  expect(result.moved.moved?.backAt).toBeDefined();
+  expect(result.switches).toMatchObject([
+    {
+      session: result.worker.id,
+      model: { providerID: "github-copilot", id: "claude-opus-5.5", variant: "high" },
+    },
+  ]);
+  expect(result.told).toHaveLength(1);
+  expect(result.told[0]).toContain(`You're now on ${copilot}`);
+  expect(
+    result.log.some((text) =>
+      text.startsWith(
+        `Moved Worker from ${opus} to ${copilot}: usage limit, back at `,
+      ),
+    ),
+  ).toBe(true);
+  expect<string>(result.next.profile).toBe(copilot);
+  expect(result.next.position).toBe(1);
+  expect<string>(result.later.profile).toBe(opus);
+  expect(result.later.position).toBe(0);
+});
+
+test("too much context is compacted first, and when it fails again soon the session moves to a bigger window, never a smaller one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* listed([opus, gemini, copilot], {
+        "claude-agent/opus": 200_000,
+        "github-copilot/gemini-4-neon": 100_000,
+        "github-copilot/claude-opus-5.5": 1_000_000,
+      });
+
+      const worker = yield* begin();
+
+      const overflow = {
+        type: "provider.invalid-request",
+        message: "prompt is too long: 250000 tokens > 200000 maximum",
+        status: 400,
+      };
+
+      yield* failedWith(worker.id, overflow);
+
+      const compacted = yield* sessions.get({ session: worker.id });
+      const compacts = (yield* fixture.compacts).length;
+
+      yield* failedWith(worker.id, overflow);
+
+      return {
+        compacted,
+        compacts,
+        after: yield* sessions.get({ session: worker.id }),
+      };
+    }),
+  );
+
+  expect<string>(result.compacted.profile).toBe(opus);
+  expect(result.compacts).toBe(1);
+  expect<string>(result.after.profile).toBe(copilot);
+  expect(result.after.moved).toMatchObject({ reason: "context" });
+  expect(result.after.moved?.backAt).toBeUndefined();
+});
+
+test("a provider error is tried once more on the same model and then moves down the list, and any other error changes nothing", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* listed([opus, copilot]);
+
+      const worker = yield* begin();
+
+      const error = {
+        type: "provider.transport",
+        message: "Connection lost: ECONNRESET",
+        status: 200,
+      };
+
+      yield* failedWith(worker.id, {
+        type: "provider.content-filter",
+        message: "Provider blocked the response",
+      });
+
+      const ignored = yield* sessions.get({ session: worker.id });
+
+      yield* failedWith(worker.id, error);
+
+      const retried = yield* sessions.get({ session: worker.id });
+      const told = (yield* fixture.delivered).length;
+
+      yield* failedWith(worker.id, error);
+
+      return {
+        ignored,
+        retried,
+        told,
+        moved: yield* sessions.get({ session: worker.id }),
+      };
+    }),
+  );
+
+  expect<string>(result.ignored.profile).toBe(opus);
+  expect(result.ignored.moved).toBeUndefined();
+  expect<string>(result.retried.profile).toBe(opus);
+  expect(result.told).toBe(1);
+  expect<string>(result.moved.profile).toBe(copilot);
+  expect(result.moved.moved).toMatchObject({ reason: "provider" });
+});
+
+test("a limit with nothing left in the list leaves the session where it is and says why", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+
+      yield* listed([opus]);
+
+      const worker = yield* begin();
+
+      yield* failedWith(worker.id, {
+        type: "provider.rate-limit",
+        message: "slow down",
+      });
+
+      return {
+        row: yield* sessions.get({ session: worker.id }),
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<string>(result.row.profile).toBe(opus);
+  expect(result.row.moved).toBeUndefined();
+  expect(
+    result.log.some((text) =>
+      text.includes("every model in its list is cooled down or too small"),
+    ),
+  ).toBe(true);
+});
+
+test("a start that OpenCode refuses for a limit goes on to the next entry, and one too big for a window skips it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* listed([opus, copilot, gemini], {
+        "claude-agent/opus": 100,
+        "github-copilot/claude-opus-5.5": 1_000_000,
+        "github-copilot/gemini-4-neon": 1_000_000,
+      });
+
+      const small = yield* begin({ title: "Small", prompt: "go" });
+
+      const big = yield* begin({ title: "Big", prompt: "x".repeat(2000) });
+
+      yield* Ref.set(
+        fixture.refusals,
+        new Map([[copilot, "OpenCode refused (429): rate limit reached"]]),
+      );
+
+      const refused = yield* begin({ title: "Refused", prompt: "x".repeat(2000) });
+
+      return { small, big, refused, log: yield* logged };
+    }),
+  );
+
+  expect<string>(result.small.profile).toBe(opus);
+  expect<string>(result.big.profile).toBe(copilot);
+  expect(result.big.position).toBe(1);
+  expect<string>(result.refused.profile).toBe(gemini);
+  expect(result.refused.position).toBe(2);
+  expect(
+    result.log.some((text) => text.includes("hit a usage limit starting Refused")),
+  ).toBe(true);
 });

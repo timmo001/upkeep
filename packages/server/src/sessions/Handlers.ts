@@ -171,6 +171,17 @@ export const layer = Layer.unwrap(
           return yield* sessions.observe(input);
         }),
       ),
+      ServerRpcs.toLayerHandler("sessions.failed", (input) =>
+        Effect.gen(function* () {
+          yield* requireScope("worker");
+
+          const session = yield* sessions.get({ session: input.session });
+
+          yield* requireMachine(session.machine);
+
+          return yield* sessions.failed(input);
+        }),
+      ),
     );
   }),
 );

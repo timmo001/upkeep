@@ -10,7 +10,8 @@
  * start's key as long as the session it made, `session_says` the keys of
  * his messages (and the dedupe keys of answers and daily checks) for 7 days,
  * and `session_wakes` the wakes waiting on a machine, each with the key its
- * delivery will carry.
+ * delivery will carry. `model_cooldowns` holds each limited model, by
+ * `<provider>/<id>`, until its reset: every start and move skips it till then.
  */
 import type { Column } from "../store/baseline.ts";
 
@@ -63,6 +64,12 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+  `CREATE TABLE IF NOT EXISTS model_cooldowns (
+    model TEXT PRIMARY KEY,
+    until TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
 ];
 
 /** release-17: 3b. What the worker last saw the session on, and its context use. */
@@ -74,4 +81,6 @@ export const columns: ReadonlyArray<Column> = [
   /** The model list the session was started from (JSON) and the place in it it runs on. */
   { table: "sessions", name: "models", type: "TEXT" },
   { table: "sessions", name: "position", type: "INTEGER" },
+  /** The last move a failure made down the list (JSON), for the session view. */
+  { table: "sessions", name: "moved", type: "TEXT" },
 ];

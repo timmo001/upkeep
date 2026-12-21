@@ -73,6 +73,7 @@ export const restricted: Readonly<
   "sessions.setModel": operators,
   "sessions.say": operators,
   "sessions.observe": ["worker"],
+  "sessions.failed": ["worker"],
   "wiki.propose": writers,
   "wiki.saveState": writers,
   "wiki.rely": writers,

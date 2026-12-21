@@ -122,6 +122,8 @@ export class Fixture extends Context.Service<
     readonly drop: Ref.Ref<number>;
     /** `startSession` fails `RunnerFailed` while this is set. */
     readonly runnerFails: Ref.Ref<boolean>;
+    /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
+    readonly refusals: Ref.Ref<ReadonlyMap<string, string>>;
     /** Every `worker.message` call that reached a worker, dropped or not, by key. */
     readonly attempts: Effect.Effect<ReadonlyArray<string>>;
     /** Every `worker.startSession` call, dropped or not, by key. */
@@ -242,6 +244,7 @@ export const standIns = Layer.effectContext(
     const focused = yield* Ref.make<ReadonlySet<string>>(new Set());
     const drop = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
+    const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
     const transcript = yield* Ref.make<ReadonlyArray<TranscriptMessage>>([]);
 
@@ -293,10 +296,15 @@ export const standIns = Layer.effectContext(
         "worker.nudge": unused,
         "worker.cancelRun": unused,
         "worker.followRun": () => Stream.die("not used by Sessions"),
-        "worker.startSession": ({ key, spec, brief }) =>
+        "worker.startSession": ({ key, spec, brief, profile }) =>
           Effect.gen(function* () {
             if (yield* Ref.get(runnerFails))
               return yield* new RunnerFailed({ message: "OpenCode is down" });
+
+            const refusal = (yield* Ref.get(refusals)).get(profile);
+
+            if (refusal !== undefined)
+              return yield* new RunnerFailed({ message: refusal });
 
             const known = (yield* Ref.get(starts)).get(key);
 
@@ -684,6 +692,7 @@ export const standIns = Layer.effectContext(
         }),
       drop,
       runnerFails,
+      refusals,
       attempts: Ref.get(attempts),
       startAttempts: Ref.get(startAttempts),
       delivered: Ref.get(delivered),

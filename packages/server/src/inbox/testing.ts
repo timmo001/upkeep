@@ -118,6 +118,7 @@ export const sessionsLayer = Layer.effect(
       models: unused("models"),
       setModel: unused("setModel"),
       observe: unused("observe"),
+      failed: unused("failed"),
       transcript: unused("transcript"),
       follow: () =>
         Stream.die(new Error("The Sessions stand-in doesn't follow")),

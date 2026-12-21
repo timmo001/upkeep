@@ -60,6 +60,7 @@ const sessionsStandIn = Layer.effect(
       models: () => unused,
       setModel: () => unused,
       observe: () => unused,
+      failed: () => unused,
       transcript: () => unused,
       follow: () => Stream.die("unused"),
       say: () => unused,

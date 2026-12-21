@@ -176,6 +176,40 @@ test("an event on OpenCode's stream brings a pass of its own, events that come t
   await base.dispose();
 });
 
+test("a turn that fails on OpenCode's stream is reported to the server with its error, once, and any other event or a bad payload isn't", async () => {
+  const { base, relay, session, recording } = open(0);
+  const { watch } = await base.runPromise(relay);
+
+  base.runFork(watch);
+
+  await until(() => fake.subscribers() >= 1);
+  await delay(50);
+
+  fake.emit(session.id, "session.idle");
+  fake.emit(session.id, "session.execution.failed", { error: "nonsense" });
+  fake.emit(session.id, "session.execution.failed", {
+    error: {
+      type: "provider.quota",
+      message: "You've hit your weekly limit",
+      retryAfterMs: 5000,
+    },
+  });
+
+  await until(() => recording.failed.length >= 1);
+  await delay(50);
+
+  expect(recording.failed).toEqual([
+    {
+      session: session.id,
+      type: "provider.quota",
+      message: "You've hit your weekly limit",
+      retryAfterMs: 5000,
+    },
+  ]);
+
+  await base.dispose();
+});
+
 test("passes never overlap: a second asked for while one is inside Held waits for it and finds the permission held", async () => {
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));

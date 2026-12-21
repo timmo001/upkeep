@@ -69,6 +69,23 @@ export const ContextPct = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 100 }),
 );
 
+/** Why a session moved to the next model in its list. */
+export const MoveReason = Schema.Literals(["limit", "context", "provider"]);
+
+export type MoveReason = typeof MoveReason.Type;
+
+/** The last time a failure moved a session down its list, for the session view; every move is also a row in the Log. */
+export const Moved = Schema.Struct({
+  from: Profile,
+  to: Profile,
+  reason: MoveReason,
+  at: Instant,
+  /** When the model it left is usable again, for a limit. */
+  backAt: Schema.optionalKey(Instant),
+});
+
+export interface Moved extends Schema.Schema.Type<typeof Moved> {}
+
 export const Session = Schema.Struct({
   id: SessionId,
   title: Schema.String,
@@ -83,6 +100,8 @@ export const Session = Schema.Struct({
   models: Schema.optionalKey(Schema.NonEmptyArray(Profile)),
   /** Where `profile` sits in `models`, from 0; absent when it was switched to a model that isn't in the list. */
   position: Schema.optionalKey(Schema.Int),
+  /** The last move down `models` a failure made; absent when it never moved. */
+  moved: Schema.optionalKey(Moved),
   machine: MachineId,
   runner: Runner,
   directory: Schema.String,
@@ -164,6 +183,13 @@ export const ModelInfo = Schema.Struct({
   recent: Schema.Boolean,
   /** The variant last used with it there, when it still has it. */
   preferredVariant: Schema.NullOr(Schema.String),
+  /** What it can hold, from OpenCode's own model list: the window, and the input cap when it has a smaller one. Absent when OpenCode doesn't say. */
+  limit: Schema.optionalKey(
+    Schema.Struct({
+      context: Schema.Finite,
+      input: Schema.optionalKey(Schema.Finite),
+    }),
+  ),
 });
 
 export interface ModelInfo extends Schema.Schema.Type<typeof ModelInfo> {}
@@ -254,6 +280,8 @@ export interface Link extends Schema.Schema.Type<typeof Link> {}
  * so the coordinator makes the wider config change. `held`: a new failure,
  * permission, unowned-session or asks-you item, with its title, summary and
  * id, so the coordinator says what broke and proposes or makes the fix.
+ * `model`: the session's own model failed and Upkeep moved it or retried, so
+ * it carries on.
  */
 export const Wake = Schema.Struct({
   session: SessionId,
@@ -267,6 +295,7 @@ export const Wake = Schema.Struct({
     "wiki-change",
     "worker",
     "held",
+    "model",
   ]),
   message: Schema.String,
 });
@@ -399,6 +428,24 @@ export const Observed = Schema.Struct({
 });
 
 export interface Observed extends Schema.Schema.Type<typeof Observed> {}
+
+/**
+ * A turn that failed on its model's provider, as OpenCode's
+ * `session.execution.failed` reports it: its error type (`provider.quota`,
+ * `provider.rate-limit`, `provider.transport`, and so on), message, HTTP
+ * status and response body when it has them, and how long to wait when the
+ * provider said. The server sorts it; the worker only carries it.
+ */
+export const Failed = Schema.Struct({
+  session: SessionId,
+  type: Schema.String,
+  message: Schema.String,
+  status: Schema.optionalKey(Schema.Int),
+  body: Schema.optionalKey(Schema.String),
+  retryAfterMs: Schema.optionalKey(Schema.Int),
+});
+
+export interface Failed extends Schema.Schema.Type<typeof Failed> {}
 
 export const Fresh = Schema.Struct({
   session: SessionId,

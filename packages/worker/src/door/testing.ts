@@ -1356,6 +1356,7 @@ export class Server {
         models: unused,
         setModel: unused,
         observe: unused,
+        failed: unused,
         transcript: unused,
         follow: () => Stream.die("not used"),
         say: unused,

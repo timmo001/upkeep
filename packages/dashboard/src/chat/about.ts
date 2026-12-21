@@ -18,6 +18,7 @@ import type { Coordinator, Message } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
 import type { Session } from "@upkeep/api/sessions/Schema";
+import { movedText } from "@upkeep/api/sessions/moved";
 import type { Work } from "@upkeep/api/work/Schema";
 import type { BriefPages } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
@@ -168,6 +169,9 @@ export class About extends Sheet {
           )?.name ?? session.machine,
       },
       { label: "Model", value: session.profile },
+      ...(session.moved === undefined
+        ? []
+        : [{ label: "Moved", value: movedText(session.moved) }]),
       ...(this.work === undefined
         ? []
         : [{ label: "Work", value: this.work.title }]),

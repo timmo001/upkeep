@@ -14,6 +14,7 @@ import type { CoordinatorNotFound } from "../coordinators/Schema.ts";
 import type { SearchQuery } from "../search.ts";
 import type { WorkNotFound } from "../work/Schema.ts";
 import type {
+  Failed,
   Fresh,
   FocusFailed,
   Focus,
@@ -90,6 +91,8 @@ export interface Interface {
   readonly observe: (
     input: Observed,
   ) => Effect.Effect<Session, SessionNotFound>;
+  /** A worker's report of a turn that failed on its model's provider; the server moves the session or retries it. */
+  readonly failed: (input: Failed) => Effect.Effect<void, SessionNotFound>;
   /** The session's transcript, recent first, read from its machine. */
   readonly transcript: (
     input: ReadTranscript,

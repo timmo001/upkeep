@@ -10,6 +10,7 @@ import { call, stream } from "../remote.ts";
 import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
+  Failed,
   Fresh,
   FocusFailed,
   Focus,
@@ -105,6 +106,12 @@ export class Rpcs extends RpcGroup.make(
     success: Session,
     error: SessionNotFound,
   }),
+  /**
+   * A turn failed on its model's provider. The server sorts the error and,
+   * for a limit, too large a context or a provider error, moves the session
+   * down its model list or retries it.
+   */
+  Rpc.make("sessions.failed", { payload: Failed, error: SessionNotFound }),
   Rpc.make("sessions.transcript", {
     payload: ReadTranscript,
     success: Transcript,
@@ -172,6 +179,7 @@ export const layerRemote = Layer.effect(
       rename: (input) => call(client["sessions.rename"](input)),
       focus: (input) => call(client["sessions.focus"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
+      failed: (input) => call(client["sessions.failed"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),
       models: (input) => call(client["sessions.models"](input)),

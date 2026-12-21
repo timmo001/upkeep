@@ -49,6 +49,7 @@ import {
   Stream,
 } from "effect";
 import { markingOfSession } from "./meta.ts";
+import { failureOf } from "./failure.ts";
 import {
   activityOf,
   decide,
@@ -629,6 +630,28 @@ export const make = Effect.gen(function* () {
   );
 
   /**
+   * A turn that failed on its provider, carried to the server as OpenCode
+   * says it; the server sorts it and moves the session or retries it. A
+   * session the server doesn't know is none of its business.
+   */
+  const report = (event: Wire.Event) => {
+    const failure = failureOf(event);
+
+    return failure === undefined
+      ? Effect.void
+      : sessions.failed(failure).pipe(
+          Effect.timeout("30 seconds"),
+          Effect.catchTag("SessionNotFound", () => Effect.void),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't report ${failure.session}'s failed turn`,
+              cause,
+            ),
+          ),
+        );
+  };
+
+  /**
    * A pass soon after each of OpenCode's events in `changes`, from its one
    * stream across sessions, reconnecting as a follower's does; every
    * reconnect is a reason to look too, for what happened while it was down.
@@ -641,6 +664,7 @@ export const make = Effect.gen(function* () {
       ]),
     ),
     Stream.repeat(Schedule.spaced("1 second")),
+    Stream.tap(report),
     Stream.groupedWithin(64, gather),
     Stream.buffer({ capacity: 1, strategy: "sliding" }),
     Stream.runForEach(() => pass.pipe(Effect.catchCause(() => Effect.void))),

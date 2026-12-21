@@ -21,6 +21,14 @@
  * that stopped is held as a `failure`, and a waiting one only wakes it when
  * it asks something. Every minute it also ends a finished run's session that
  * has idled for 15 minutes with nothing waiting on it.
+ *
+ * A turn that fails on its model's provider is sorted (`failover.ts`): a
+ * limit cools the model down until its reset and moves the session to the
+ * next model in its list, too much context is compacted and then moved to a
+ * bigger window, a provider error is retried once and then moved, and
+ * anything else changes nothing. Starts and fresh sessions skip cooled-down
+ * models and those too small for what they carry, and each move is a Log row
+ * and the session's `moved`. `model_cooldowns` is its table too.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
@@ -41,17 +49,21 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import type { Models } from "@upkeep/api/infra/Schema";
 import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
 import {
+  type Failed,
   type Fresh,
   type FollowSession,
   type Link,
   LinkFailed,
   type ModelSource,
+  Moved,
+  type MoveReason,
   NoRunner,
   type Observed,
   type Owner,
@@ -76,6 +88,7 @@ import {
   WorkerOutdated,
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
+import { movedText, whenText } from "@upkeep/api/sessions/moved";
 import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
 import { WorkNotFound } from "@upkeep/api/work/Schema";
@@ -100,6 +113,17 @@ import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { newId } from "../store/ids.ts";
+import {
+  capacityOf,
+  choose,
+  classify,
+  cooldownUntil,
+  estimateTokens,
+  type Limits,
+  modelOf,
+  refOf,
+  refusedOf,
+} from "./failover.ts";
 import {
   chooseOwner,
   general,
@@ -144,6 +168,7 @@ interface Row {
   readonly state_at: string | null;
   readonly models: string | null;
   readonly position: number | null;
+  readonly moved: string | null;
 }
 
 interface WakeRow {
@@ -171,6 +196,8 @@ const decodeSettling = Schema.decodeUnknownOption(
   Schema.Struct({ held: HeldId }),
 );
 
+const encodeMoved = Schema.encodeSync(Schema.fromJsonString(Moved));
+
 const ownerJson = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownSync(ownerJson);
 const encodeJson = Schema.encodeSync(ownerJson);
@@ -192,6 +219,7 @@ const toSession = (row: Row): Session =>
       ["profile", row.profile],
       ["models", row.models === null ? null : decodeJson(row.models)],
       ["position", row.position],
+      ["moved", row.moved === null ? null : decodeJson(row.moved)],
       ["machine", row.machine],
       ["runner", row.runner],
       ["directory", row.directory],
@@ -234,6 +262,18 @@ const leakedAfter = Duration.minutes(15);
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
 const partwaySubject = (session: string) => `partway:${session}`;
 const midConversation = Duration.hours(1);
+
+/** What a failed turn's second sign of the same trouble is measured over: a second provider error within this, on the same model, moves the session instead of retrying it. */
+const retryWindow = Duration.minutes(10);
+
+/** A context failure this soon after a compaction means compacting didn't make it fit. */
+const compactionWindow = Duration.minutes(30);
+
+/** How long a machine's model limits are kept before OpenCode is asked again. */
+const limitsKeptFor = Duration.minutes(5);
+
+/** How long a session that failed over is quiet about going idle while the retry starts. */
+const recoveringFor = Duration.seconds(60);
 
 const wordsOf = (text: string) =>
   text
@@ -283,6 +323,15 @@ export const layerSql = Layer.effectContext(
 
     // Workers' idles in a row that stopped partway, without a report between
     const partway = new Map<string, number>();
+
+    // The last provider error each session was retried on, and when
+    const retried = new Map<string, { model: string; at: number }>();
+
+    // Sessions a failure just moved or retried, until when: their idle is the failed turn's, not news
+    const recovering = new Map<string, number>();
+
+    // Each machine's model limits as OpenCode last gave them, and when
+    const limitCache = new Map<string, { at: number; limits: Limits }>();
 
     const scope = yield* Effect.scope;
 
@@ -555,6 +604,67 @@ export const layerSql = Layer.effectContext(
         coordinator: owner.coordinator,
         repos: fromRun === undefined ? fromWork : [...fromWork, fromRun],
       });
+    });
+
+    // ---- cooldowns and limits -------------------------------------------
+
+    /** The models skipped now, by `<provider>/<id>`: each limited one until its reset. */
+    const cooledNow = Effect.fnUntraced(function* () {
+      const at = yield* nowIso;
+
+      const rows = yield* sql<{
+        readonly model: string;
+      }>`SELECT model FROM model_cooldowns WHERE until > ${at}`.pipe(
+        Effect.orDie,
+      );
+
+      return new Set(rows.map((row) => row.model));
+    });
+
+    /** Skips a limited model until `until`; a longer cooldown already there stays. */
+    const coolDown = Effect.fnUntraced(function* (
+      model: string,
+      until: DateTime.Utc,
+      reason: string,
+    ) {
+      const at = yield* nowIso;
+
+      yield* sql`DELETE FROM model_cooldowns WHERE until <= ${at}`.pipe(
+        Effect.orDie,
+      );
+      yield* sql`INSERT INTO model_cooldowns (model, until, reason, at)
+        VALUES (${model}, ${DateTime.formatIso(until)}, ${reason}, ${at})
+        ON CONFLICT (model) DO UPDATE SET reason = excluded.reason, at = excluded.at,
+          until = CASE WHEN excluded.until > model_cooldowns.until THEN excluded.until ELSE model_cooldowns.until END`.pipe(
+        Effect.orDie,
+      );
+    });
+
+    /** What a machine's OpenCode says its models can hold, kept a few minutes; empty when it can't say, which takes every model to fit. */
+    const limitsOf = Effect.fnUntraced(function* (machine: string) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const kept = limitCache.get(machine);
+
+      if (kept !== undefined && now - kept.at < Duration.toMillis(limitsKeptFor))
+        return kept.limits;
+
+      const read = yield* viaModelWorker(machine, (worker) =>
+        worker["worker.models"](),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(read)) return new Map() as Limits;
+
+      const limits: Limits = new Map(
+        read.success.flatMap((model) =>
+          model.limit === undefined
+            ? []
+            : [[`${model.providerID}/${model.id}`, model.limit] as const],
+        ),
+      );
+
+      limitCache.set(machine, { at: now, limits });
+
+      return limits;
     });
 
     // ---- writing --------------------------------------------------------
@@ -886,11 +996,26 @@ export const layerSql = Layer.effectContext(
         ...(machine !== undefined && { machine }),
       });
 
-    /** Places the session, asks the machine to start it under a key and keeps the key until it has. */
+    /** What a start says when it began below the top of its list. */
+    const skipped = (profile: Profile, position: number) =>
+      position === 0
+        ? ""
+        : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down or too small)`;
+
+    /**
+     * Places the session and asks the machine to start it, on the first model
+     * of its list that isn't cooled down and can hold what it starts with. A
+     * start the provider refuses moves down the list as a running turn does:
+     * a limit cools the model down, a provider error is retried once, too
+     * much context goes to a bigger window; any other refusal is `NoRunner`,
+     * as it always was. Each attempt has a key of its own, kept until the
+     * start has a session.
+     */
     const launch = Effect.fnUntraced(function* (
       spec: StartSpec,
-      profile: Profile,
+      models: Models,
       brief: string | undefined,
+      coordinator: CoordinatorId,
     ) {
       const placed = yield* machines
         .place({
@@ -904,27 +1029,94 @@ export const layerSql = Layer.effectContext(
           ),
         );
 
-      const key = yield* newId("start");
-      const at = yield* nowIso;
+      const need =
+        estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
 
-      yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${key}, NULL, ${at})`.pipe(
-        Effect.orDie,
-      );
+      const limits = yield* limitsOf(placed);
+      let from = 0;
+      let larger: number | undefined;
+      let retry = true;
 
-      const started = yield* viaWorker(placed, (worker) =>
-        worker["worker.startSession"]({
-          key,
-          spec: Object.assign({}, spec, { machine: placed }),
-          profile,
-          ...(brief !== undefined && { brief }),
-        }),
-      ).pipe(Effect.mapError(() => noRunnerFor(spec.runner, placed)));
+      for (;;) {
+        const pick = choose({
+          models,
+          from,
+          cooled: yield* cooledNow(),
+          limits,
+          need,
+          larger,
+        });
 
-      yield* sql`UPDATE session_starts SET session = ${started.id} WHERE key = ${key}`.pipe(
-        Effect.orDie,
-      );
+        if (pick === undefined) {
+          yield* warn(
+            `Couldn't start ${spec.title}: every model in its list is cooled down or too small`,
+            coordinator,
+          );
 
-      return started;
+          return yield* noRunnerFor(spec.runner, placed);
+        }
+
+        const key = yield* newId("start");
+        const at = yield* nowIso;
+
+        yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${key}, NULL, ${at})`.pipe(
+          Effect.orDie,
+        );
+
+        const attempt = yield* viaWorker(placed, (worker) =>
+          worker["worker.startSession"]({
+            key,
+            spec: Object.assign({}, spec, { machine: placed }),
+            profile: pick.profile,
+            ...(brief !== undefined && { brief }),
+          }),
+        ).pipe(Effect.result);
+
+        if (Result.isSuccess(attempt)) {
+          const started = attempt.success;
+
+          yield* sql`UPDATE session_starts SET session = ${started.id} WHERE key = ${key}`.pipe(
+            Effect.orDie,
+          );
+
+          return { started, profile: pick.profile, position: pick.index };
+        }
+
+        const failure = attempt.failure;
+
+        if (!Predicate.isTagged(failure, "RunnerFailed"))
+          return yield* noRunnerFor(spec.runner, placed);
+
+        const said = refusedOf(failure.message);
+        const kind = classify(said);
+
+        if (kind === "other") return yield* noRunnerFor(spec.runner, placed);
+
+        const model = modelOf(pick.profile);
+
+        if (kind === "limit") {
+          const until = cooldownUntil(said, yield* DateTime.now);
+
+          yield* coolDown(model, until, "limit");
+          yield* warn(
+            `${model} hit a usage limit starting ${spec.title}: skipped until ${whenText(until)}`,
+            coordinator,
+          );
+
+          from = pick.index + 1;
+          retry = true;
+        } else if (kind === "provider" && retry) {
+          retry = false;
+        } else {
+          const limit = limits.get(model);
+
+          if (kind === "context" && limit !== undefined)
+            larger = capacityOf(limit);
+
+          from = pick.index + 1;
+          retry = true;
+        }
+      }
     });
 
     const briefFor = Effect.fnUntraced(function* (
@@ -946,9 +1138,14 @@ export const layerSql = Layer.effectContext(
       });
 
       const models = yield* profileFor(spec.role, owner);
-      const profile = models[0];
       const brief = yield* briefFor(spec.role, owner.coordinator);
-      const started = yield* launch(spec, profile, brief);
+
+      const { started, profile, position } = yield* launch(
+        spec,
+        models,
+        brief,
+        owner.coordinator,
+      );
 
       const session: Session = {
         id: started.id,
@@ -958,7 +1155,7 @@ export const layerSql = Layer.effectContext(
         why: spec.why,
         profile,
         models,
-        position: 0,
+        position,
         machine: started.machine,
         runner: started.runner,
         directory: started.directory,
@@ -971,7 +1168,7 @@ export const layerSql = Layer.effectContext(
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
       yield* note(
-        `Started ${spec.role} ${spec.title} for ${owner.coordinator}: ${spec.why}`,
+        `Started ${spec.role} ${spec.title} for ${owner.coordinator}: ${spec.why}${skipped(profile, position)}`,
         row,
         owner.flagged === undefined ? "info" : "warn",
       );
@@ -1066,7 +1263,6 @@ export const layerSql = Layer.effectContext(
       const coordinator = owner.coordinator;
 
       const models = yield* profileFor(session.role, owner);
-      const profile = models[0];
 
       const brief = yield* briefFor(session.role, coordinator).pipe(
         Effect.catchTag("CoordinatorNotFound", Effect.die),
@@ -1086,7 +1282,12 @@ export const layerSql = Layer.effectContext(
         directory: session.directory,
       };
 
-      const started = yield* launch(spec, profile, brief);
+      const { started, profile, position } = yield* launch(
+        spec,
+        models,
+        brief,
+        coordinator,
+      );
 
       const successor: Session = {
         id: started.id,
@@ -1096,7 +1297,7 @@ export const layerSql = Layer.effectContext(
         why: session.why,
         profile,
         models,
-        position: 0,
+        position,
         machine: started.machine,
         runner: started.runner,
         directory: started.directory,
@@ -1125,7 +1326,7 @@ export const layerSql = Layer.effectContext(
       const row = yield* requireRow(successor.id).pipe(Effect.orDie);
 
       yield* note(
-        `Started a fresh ${session.role} session for ${session.title}, replacing ${old.id}`,
+        `Started a fresh ${session.role} session for ${session.title}, replacing ${old.id}${skipped(profile, position)}`,
         row,
       );
 
@@ -1558,6 +1759,196 @@ export const layerSql = Layer.effectContext(
       return toSession(after);
     });
 
+    // ---- failures -------------------------------------------------------
+
+    /** What a failed turn's error says, cut to a line for a message. */
+    const gist = (failure: Failed) => failure.message.trim().slice(0, 200);
+
+    /**
+     * Switches the session to the entry the list gives next and records the
+     * move: the session's `moved`, which its view shows, and a Log row.
+     * False when the switch couldn't be made, leaving the session as it was.
+     */
+    const moveTo = Effect.fnUntraced(function* (
+      row: Row,
+      next: { readonly profile: Profile },
+      reason: MoveReason,
+      backAt: DateTime.Utc | undefined,
+    ) {
+      const from = toSession(row).profile;
+
+      const switched = yield* setModel({
+        session: decodeSessionId(row.id),
+        model: refOf(next.profile),
+      }).pipe(Effect.result);
+
+      if (Result.isFailure(switched)) return false;
+
+      const moved: Moved = {
+        from,
+        to: next.profile,
+        reason,
+        at: yield* DateTime.now,
+        ...(backAt !== undefined && { backAt }),
+      };
+
+      yield* sql`UPDATE sessions SET moved = ${encodeMoved(moved)} WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+      yield* publish(row.id);
+      yield* note(movedText(moved, row.title), yield* requireRow(decodeSessionId(row.id)));
+
+      return true;
+    });
+
+    /** Tells a session that failed over to carry on, and keeps its idle quiet while it starts. */
+    const carryOn = Effect.fnUntraced(function* (row: Row, message: string) {
+      recovering.set(
+        row.id,
+        DateTime.toEpochMillis(yield* DateTime.now) +
+          Duration.toMillis(recoveringFor),
+      );
+
+      yield* wake({
+        session: decodeSessionId(row.id),
+        reason: "model",
+        message,
+      }).pipe(Effect.ignore);
+    });
+
+    /**
+     * A turn that failed on the session's model, answered by its list and
+     * nothing else: a limit cools the model down and moves to the next entry
+     * now; too much context is compacted first, and if it fails again soon
+     * moves to the next entry with a bigger window; a provider error is tried
+     * once more on the same model and then moves. Any other error, a session
+     * Upkeep didn't start, or a list with nothing usable left changes nothing
+     * (the last says why in the Log). True when it moved or retried.
+     */
+    const recover = Effect.fnUntraced(function* (row: Row, failure: Failed) {
+      const kind = classify(failure);
+
+      if (kind === "other") return false;
+
+      const session = toSession(row);
+      const { models } = session;
+
+      if (models === undefined) return false;
+
+      const now = yield* DateTime.now;
+      const nowMs = DateTime.toEpochMillis(now);
+      const current = session.profile;
+      const model = modelOf(current);
+      const limits = yield* limitsOf(row.machine);
+      const own = limits.get(model);
+      const capacity = own === undefined ? undefined : capacityOf(own);
+
+      let backAt: DateTime.Utc | undefined;
+
+      if (kind === "limit") {
+        backAt = cooldownUntil(failure, now);
+
+        yield* coolDown(model, backAt, "limit");
+      }
+
+      if (kind === "provider") {
+        const before = retried.get(row.id);
+
+        if (
+          before === undefined ||
+          before.model !== model ||
+          nowMs - before.at > Duration.toMillis(retryWindow)
+        ) {
+          retried.set(row.id, { model, at: nowMs });
+
+          yield* note(
+            `${row.title} hit a provider error on ${current}, so it's trying again: ${gist(failure)}`,
+            row,
+            "warn",
+          );
+          yield* carryOn(
+            row,
+            `Your last turn failed on ${current}'s provider (${gist(failure)}). Carry on from where you were.`,
+          );
+
+          return true;
+        }
+      }
+
+      if (
+        kind === "context" &&
+        (row.compacted_at === null ||
+          nowMs - Date.parse(row.compacted_at) >
+            Duration.toMillis(compactionWindow))
+      ) {
+        const compacting = yield* compact({
+          session: decodeSessionId(row.id),
+        }).pipe(Effect.result);
+
+        if (Result.isSuccess(compacting)) {
+          yield* note(
+            `${row.title} ran out of room on ${current}, so it's being compacted`,
+            row,
+            "warn",
+          );
+          yield* carryOn(
+            row,
+            `Your context was too large for ${current}, so it has been compacted. Carry on from where you were.`,
+          );
+
+          return true;
+        }
+      }
+
+      const need =
+        row.context_pct === null || capacity === undefined
+          ? undefined
+          : Math.ceil((row.context_pct / 100) * capacity);
+
+      const next = choose({
+        models,
+        from: (session.position ?? -1) + 1,
+        cooled: yield* cooledNow(),
+        limits,
+        need,
+        leaving: model,
+        larger: kind === "context" ? capacity : undefined,
+      });
+
+      if (next === undefined) {
+        yield* note(
+          `Couldn't move ${row.title} off ${current}: every model in its list is cooled down or too small`,
+          row,
+          "warn",
+        );
+
+        return false;
+      }
+
+      if (!(yield* moveTo(row, next, kind, backAt))) return false;
+
+      retried.delete(row.id);
+
+      yield* carryOn(
+        row,
+        `Your last turn failed on ${current} (${gist(failure)}). You're now on ${next.profile}. Carry on from where you were.`,
+      );
+
+      return true;
+    });
+
+    const failed = Effect.fn("Sessions.failed")(function* (input: Failed) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended") return;
+
+      yield* recover(row, input).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(`Recovering ${row.id} from a failed turn failed`, cause),
+        ),
+      );
+    });
+
     // Opens the session in a connected desktop's Herdr window: `on`, else the
     // Herdr home, else the session's own machine, else the first by name
     const focus = Effect.fn("Sessions.focus")(function* (input: Focus) {
@@ -1882,6 +2273,17 @@ export const layerSql = Layer.effectContext(
     const workerSaid = Effect.fnUntraced(function* (row: Row, before: string) {
       if (before === row.state) return undefined;
 
+      // A turn that failed over is being retried: its idle isn't news
+      if (
+        row.state === "idle" &&
+        (recovering.get(row.id) ?? 0) >
+          DateTime.toEpochMillis(yield* DateTime.now)
+      )
+        return {
+          text: `${row.title} (${row.id}) is idle while it carries on after a failed turn.`,
+          wake: false,
+        };
+
       switch (row.state) {
         case "idle":
           return yield* idleSaid(row);
@@ -1979,6 +2381,8 @@ export const layerSql = Layer.effectContext(
 
         if (after.state === "running" || after.state === "waiting")
           yield* sinceOf(after);
+
+        if (after.state === "running") recovering.delete(after.id);
       }
 
       if (input.state === "ended" && before.state !== "ended")
@@ -2865,6 +3269,7 @@ export const layerSql = Layer.effectContext(
         models,
         setModel,
         observe,
+        failed,
         transcript,
         follow,
         say,

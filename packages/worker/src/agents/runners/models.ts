@@ -95,6 +95,7 @@ export const rankModels = (
           last !== undefined && last.trim() !== "" && variants.includes(last)
             ? last
             : null,
+        ...(entry.limit !== undefined && { limit: entry.limit }),
       };
 
       return [
