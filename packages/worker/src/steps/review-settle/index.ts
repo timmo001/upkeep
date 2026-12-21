@@ -35,7 +35,6 @@ import { ReviewCommit } from "@upkeep/api/held/Schema";
 import { filesOf } from "@upkeep/api/held/patch";
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { HeldId } from "@upkeep/api/ids";
-import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import {
   defineStep,
   type Finding,
@@ -182,17 +181,13 @@ const keptWorktree = Effect.fnUntraced(function* (detail: ReviewDetail) {
     : yield* checkouts.open(detail.worktree).pipe(Effect.option);
 });
 
-/** Lets go of what the builder kept: its worktree here, and its session. */
+/** Lets go of what the builder kept here: its worktree. Its session is ended by the server when the review is answered. */
 const releaseBuilder = Effect.fnUntraced(function* (detail: ReviewDetail) {
   const checkouts = yield* Checkouts;
-  const sessions = yield* Sessions;
 
   const kept = yield* keptWorktree(detail);
 
   if (Option.isSome(kept)) yield* checkouts.release(kept.value);
-
-  if (detail.session !== undefined)
-    yield* sessions.end({ session: detail.session }).pipe(Effect.ignore);
 
   return Option.isSome(kept);
 });
@@ -990,5 +985,4 @@ export const step = defineStep<
   | FileSystem.FileSystem
   | Held
   | RunLog
-  | Sessions
 >({ id: "review-settle", check, act });

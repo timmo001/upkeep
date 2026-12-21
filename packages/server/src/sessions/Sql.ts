@@ -2148,6 +2148,31 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
+      // A review with a change is settled by `review-settle`, not by telling
+      // its builder. Its builder ends here, once the answer is final: a resume
+      // is left to the run that resumes it
+      if (item.kind === "review") {
+        const detail = yield* held
+          .detail({ held: item.id })
+          .pipe(Effect.orElseSucceed(() => null));
+
+        if (detail !== null && detail.handler === undefined) {
+          const builder = detail.session ?? session;
+
+          if (
+            builder !== undefined &&
+            (item.answer.choice === "approve" ||
+              item.answer.choice === "drop" ||
+              item.answer.choice === "revise-fresh")
+          )
+            yield* end({ session: builder }).pipe(
+              Effect.catchTag("SessionNotFound", () => Effect.void),
+            );
+
+          return;
+        }
+      }
+
       if (session === undefined) return;
 
       // A session that keeps stopping partway: Nudge it, End it or Leave it
@@ -2170,18 +2195,6 @@ export const layerSql = Layer.effectContext(
 
         return;
       }
-
-      // A review with a change is settled by `review-settle`, not by telling its builder
-      if (
-        item.kind === "review" &&
-        (yield* held.detail({ held: item.id }).pipe(
-          Effect.map(
-            (detail) => detail !== null && detail.handler === undefined,
-          ),
-          Effect.orElseSucceed(() => false),
-        ))
-      )
-        return;
 
       yield* deliverReply(
         session,

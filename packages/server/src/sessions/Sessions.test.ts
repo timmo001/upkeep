@@ -19,6 +19,7 @@ import {
   InboxMessageId,
   InboxThreadId,
   MachineId,
+  RepoSlug,
   RunId,
   SessionId,
   WorkId,
@@ -2736,6 +2737,61 @@ test("a reply of his wakes the session it's about, and an unowned session answer
   );
   expect(result.moved.owner).toEqual({ coordinator: kestrel });
   expect(result.listed).toEqual([]);
+});
+
+const answerBuilderReview = (choice: string) =>
+  run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const sessions = yield* Service;
+      const builder = yield* begin({ title: "Builder" });
+      const repo = RepoSlug.make("timmo001/upkeep");
+
+      const item = yield* held.hold({
+        kind: "review",
+        coordinator: upkeep,
+        title: "A change",
+        summary: "",
+        choices: [
+          { id: "approve", label: "Approve" },
+          { id: "revise-resume", label: "Request changes" },
+          { id: "revise-fresh", label: "Start fresh" },
+          { id: "drop", label: "Drop" },
+        ],
+        about: { repo },
+        detail: {
+          repo,
+          branch: "main",
+          base: "a".repeat(40),
+          commits: [],
+          patch: "",
+          session: builder.id,
+        },
+      });
+
+      yield* held.answer({ held: item.id, choice, from: "dashboard" });
+      yield* settle;
+
+      return {
+        row: yield* sessions.get({ session: builder.id }),
+        delivered: yield* fixture.delivered,
+      };
+    }),
+  );
+
+test("a review with a change ends its builder on Approve, Drop and Start fresh, but not on Request changes, and never tells it", async () => {
+  for (const choice of ["approve", "drop", "revise-fresh"]) {
+    const result = await answerBuilderReview(choice);
+
+    expect(result.row.state, choice).toBe("ended");
+    expect(result.delivered, choice).toEqual([]);
+  }
+
+  const resumed = await answerBuilderReview("revise-resume");
+
+  expect(resumed.row.state).not.toBe("ended");
+  expect(resumed.delivered).toEqual([]);
 });
 
 test("list filters, search finds by title and why for one coordinator, and changes carries every write", async () => {
