@@ -34,6 +34,7 @@ export const toolTags = [
   "work.ownerOf",
   "held.hold",
   "held.answer",
+  "held.withdraw",
   "sessions.start",
   "sessions.list",
   "sessions.link",
@@ -62,10 +63,13 @@ export const toolTags = [
   "inbox.withdraw",
 ] as const;
 
-/** Fields a tool always sends, whatever the agent says: a session answers as `session`. */
+/** Fields a tool always sends, whatever the agent says: a session answers as `session`, and its dismissal is never logged as the user's. */
 export const fixed: Readonly<
   Record<string, Readonly<Record<string, unknown>>>
-> = { "held.answer": { from: "session" } };
+> = {
+  "held.answer": { from: "session" },
+  "held.withdraw": { by: "system" },
+};
 
 export const Tool = Schema.Struct({
   name: Schema.String,
@@ -98,6 +102,8 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
 
 const notes: Readonly<Record<string, string>> = {
   "runs.queue": 'fired.by must be "session" for a session',
+  "held.withdraw":
+    "Dismisses an open item, as the dashboard's Dismiss does; an asks-you item then stays settled until GitHub shows new activity on it",
 };
 
 /** The fields of an input schema, required ones starred, since the contract carries no descriptions. */

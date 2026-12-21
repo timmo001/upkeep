@@ -64,8 +64,10 @@ When you can't go on without them, hold it with `upkeep_held_hold`: a `kind`, th
 id of the choice you recommend. Every decision comes with one. Add a `key`, so
 repeating the call returns the item already held. The first answer stands,
 wherever it came from. `upkeep_held_answer` records an answer as a session; use
-it only for what the user told you, never to answer for them. Don't ask in chat what
-Decisions can hold.
+it only for what the user told you, never to answer for them.
+`upkeep_held_withdraw` dismisses an item with nothing left to answer, such as
+an asks-you item the user has settled; it stays settled until GitHub shows new
+activity on it. Don't ask in chat what Decisions can hold.
 
 ## Propose a wiki change
 

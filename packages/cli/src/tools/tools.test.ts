@@ -59,6 +59,13 @@ test("held.answer says it always answers as the session", () => {
   expect(tool?.description).toContain('from is always "session"');
 });
 
+test("held.withdraw dismisses as the session, never as the user", () => {
+  const tool = tools.find((each) => each.tag === "held.withdraw");
+
+  expect(tool?.fixed).toEqual({ by: "system" });
+  expect(tool?.description).toContain('by is always "system"');
+});
+
 test("upkeep ops --json prints the manifest the plugin reads", async () => {
   const child = Bun.spawn(
     [

@@ -20,7 +20,7 @@ the real contract and a bad call fails with the error's name and fields.
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `coordinators` | `route`, `send`, `reply`, `accept`, `decline`, `markRead`, `messages`, `brief`, `freshSession`                                                |
 | `work`         | `get`, `list`, `create`, `update`, `advance`, `link`, `workOn`, `release`, `ownerOf`                                                          |
-| `held`         | `hold`, `answer`                                                                                                                              |
+| `held`         | `hold`, `answer`, `withdraw`                                                                                                                  |
 | `sessions`     | `start`, `list`, `link`, `ownerOf`, `transcript`, `wake`, `end`                                                                               |
 | `live`         | `snapshot`, `explain`                                                                                                                         |
 | `log`          | `read`                                                                                                                                        |
@@ -32,7 +32,9 @@ the real contract and a bad call fails with the error's name and fields.
 | `inbox`        | `send`, `withdraw`                                                                                                                            |
 
 `upkeep_held_answer` always answers as the session, whatever the agent says. A
-session never answers as you.
+session never answers as you. `upkeep_held_withdraw` dismisses an item the way
+the dashboard's Dismiss does, and the Log says the session withdrew it, never
+that you dismissed it.
 
 A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the
