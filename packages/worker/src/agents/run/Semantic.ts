@@ -3,8 +3,9 @@
  * each changed file sem-jiff reads, on both sides of the change (a rename's
  * old path too), with both whole texts read by `git show` from the worktree.
  * Like `diffOf`, it's the object to spread into the detail, and empty when
- * sem-jiff read none of the files, when the texts are over the review's cap
- * (the sheet then draws the plain line diff), and when git can't read them.
+ * sem-jiff read none of the files, when more than `maxSemanticFiles` of them
+ * are readable, when the texts are over the review's cap (the sheet then
+ * draws the plain line diff), and when git can't read them.
  */
 import {
   maxSemanticBytes,
@@ -59,6 +60,20 @@ export const changedFilesOf = (listed: string): ReadonlyArray<Changed> => {
   return files;
 };
 
+/**
+ * The files of `git diff --name-status -z --find-renames` that sem-jiff reads
+ * and that changed on both sides, or none when there are more than
+ * `maxSemanticFiles`: a change that big has no semantic diffs, as a part of
+ * it would show some files semantically and the rest plainly.
+ */
+export const readableFilesOf = (listed: string): ReadonlyArray<Changed> => {
+  const files = changedFilesOf(listed).filter((file) =>
+    SemanticDiff.reads(file.path),
+  );
+
+  return files.length > maxSemanticFiles ? [] : files;
+};
+
 /** Whether the semantic diffs fit what a review's detail keeps: `maxSemanticBytes` as JSON. */
 export const withinCap = (files: ReadonlyArray<SemanticFile>) =>
   new TextEncoder().encode(JSON.stringify(files)).length <= maxSemanticBytes;
@@ -76,9 +91,7 @@ const read = Effect.fnUntraced(function* (
     { cwd },
   );
 
-  const files = changedFilesOf(listed)
-    .filter((file) => SemanticDiff.reads(file.path))
-    .slice(0, maxSemanticFiles);
+  const files = readableFilesOf(listed);
 
   const found = yield* Effect.forEach(
     files,

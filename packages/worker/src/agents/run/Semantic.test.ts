@@ -7,14 +7,23 @@
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real git and files, outside the code under test */
 import { writeFileSync } from "node:fs";
 import { BunServices } from "@effect/platform-bun";
-import { maxSemanticBytes, type SemanticFile } from "@upkeep/api/held/Schema";
+import {
+  maxSemanticBytes,
+  maxSemanticFiles,
+  type SemanticFile,
+} from "@upkeep/api/held/Schema";
 import { Sha } from "@upkeep/api/ids";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { removeRoot, repoSlug, sh, tempRoot } from "../../checkouts/testing.ts";
-import { changedFilesOf, semanticOf, withinCap } from "./Semantic.ts";
+import {
+  changedFilesOf,
+  readableFilesOf,
+  semanticOf,
+  withinCap,
+} from "./Semantic.ts";
 
 let root = "";
 
@@ -122,6 +131,47 @@ test("a change sem-jiff reads none of has nothing to spread", async () => {
   );
 
   expect(saved).toEqual({});
+});
+
+test("more readable files than the cap has no semantic diffs at all, never the first of them", async () => {
+  const names = Array.from(
+    { length: maxSemanticFiles + 1 },
+    (_, n) => `f${n}.ts`,
+  );
+
+  for (const name of names) write(name, "export const n = 1;\n");
+
+  const base = commit("Base");
+
+  for (const name of names) write(name, "export const n = 2;\n");
+
+  commit("Change");
+
+  const saved = await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.make;
+
+      return yield* semanticOf(git, worktreeAt(base));
+    }).pipe(Effect.provide(BunServices.layer)),
+  );
+
+  expect(saved).toEqual({});
+});
+
+test("a change with exactly the cap's readable files keeps them, one more and none, and a file sem-jiff doesn't read isn't counted", () => {
+  const listed = (count: number) =>
+    [
+      ...Array.from({ length: count }, (_, n) => ["M", `f${n}.ts`]),
+      ["M", "notes.md"],
+    ]
+      .flat()
+      .join("\0");
+
+  expect(readableFilesOf(listed(maxSemanticFiles))).toHaveLength(
+    maxSemanticFiles,
+  );
+
+  expect(readableFilesOf(listed(maxSemanticFiles + 1))).toEqual([]);
 });
 
 test("git's NUL-separated list gives modified and renamed files, never an added, deleted or copied one", () => {
