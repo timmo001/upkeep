@@ -8,7 +8,8 @@
  * merged, deferred or backed off; backoff grows with consecutive failures and
  * never reaches past an hour after the newest; and firings alone queue no
  * more than 12 runs in any hour, except a machine's first-party update, which
- * is never held back for firing often.
+ * is never held back for firing often; and repo coalescing merges deferred
+ * schedule firings when the definition's steps name the repository.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings, steps and decisions as plain data and read replies by tag */
 import { expect, test } from "bun:test";
@@ -509,6 +510,44 @@ test("merging comes before deferring, so a night of events makes one deferred ru
       }),
     ),
   ).toEqual({ _tag: "Merged", into: RunId.make("run_open") });
+});
+
+test("deferred schedule firings of an automation whose steps name one repository merge into one run", () => {
+  const night = DateTime.makeUnsafe("2026-12-14T23:00:00.000Z");
+
+  const open = [runOf({ id: "run_open", state: "deferred", bindings: {} })];
+
+  const named = automationOf({
+    when: "work-time",
+    coalesce: "repo",
+    steps: [{ _tag: "skills", repo, mode: "changes" }],
+  });
+
+  expect(
+    gate(
+      input({
+        automation: named,
+        fired: firings.schedule,
+        now: night,
+        open,
+      }),
+    ),
+  ).toEqual({ _tag: "Merged", into: RunId.make("run_open") });
+
+  expect(
+    gate(
+      input({
+        automation: automationOf({
+          when: "work-time",
+          coalesce: "repo",
+          steps: [{ _tag: "noop" }],
+        }),
+        fired: firings.schedule,
+        now: night,
+        open,
+      }),
+    )._tag,
+  ).toBe("Deferred");
 });
 
 test("a release burst with nothing to merge into waits 30 minutes, or for work time if that is later", () => {

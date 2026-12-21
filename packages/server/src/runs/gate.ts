@@ -18,12 +18,8 @@
  * anything else is queued. By hand and Try it are never merged, deferred or
  * backed off: he's there.
  */
-import type {
-  Automation,
-  Coalesce,
-  Definition,
-} from "@upkeep/api/automations/Schema";
-import type { RunId } from "@upkeep/api/ids";
+import type { Automation, Definition } from "@upkeep/api/automations/Schema";
+import type { RepoSlug, RunId } from "@upkeep/api/ids";
 import { bindingsOf } from "@upkeep/api/runs/bind";
 import {
   GateDecision,
@@ -66,12 +62,27 @@ const queued = GateDecision.cases.Queued.make({});
 const refused = (reason: Refusal) =>
   GateDecision.cases.Refused.make({ reason });
 
-/** What two firings must share to fold into one run, or nothing when this coalescing never merges them. */
+/** The one repository the definition's steps name, when they name exactly one. */
+const staticRepoOf = (definition: Definition): RepoSlug | undefined => {
+  const repos = new Set(
+    definition.steps.flatMap((step) =>
+      "repo" in step && step.repo !== undefined ? [step.repo] : [],
+    ),
+  );
+
+  return repos.size === 1 ? [...repos][0] : undefined;
+};
+
+/**
+ * What two firings must share to fold into one run, or nothing when this
+ * coalescing never merges them. A `repo` key falls back to the repository the
+ * definition's steps name when the firing has none, as a schedule's doesn't.
+ */
 export const coalesceKey = (
-  coalesce: Coalesce,
+  definition: Definition,
   bindings: Bindings,
 ): string | undefined => {
-  switch (coalesce) {
+  switch (definition.coalesce) {
     case "none":
       return undefined;
     case "head-sha":
@@ -79,8 +90,9 @@ export const coalesceKey = (
         ? undefined
         : `${bindings.repo}@${bindings.sha}`;
     case "release-burst":
-    case "repo":
       return bindings.repo;
+    case "repo":
+      return bindings.repo ?? staticRepoOf(definition);
   }
 };
 
@@ -157,13 +169,13 @@ export const gate: Gate = (input) => {
 
   if (wanted) return queued;
 
-  const key = coalesceKey(definition.coalesce, bindingsOf(fired));
+  const key = coalesceKey(definition, bindingsOf(fired));
 
   if (key !== undefined) {
     const mergeable = input.open
       .filter(
         (run) =>
-          coalesceKey(definition.coalesce, run.bindings) === key &&
+          coalesceKey(definition, run.bindings) === key &&
           (definition.coalesce === "head-sha" ||
             run.state === "queued" ||
             run.state === "deferred"),

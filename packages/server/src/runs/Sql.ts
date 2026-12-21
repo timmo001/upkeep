@@ -515,7 +515,7 @@ export const layerSql = Layer.effect(
               until: string | null,
             ) =>
               sql`INSERT INTO runs (id, automation, spec, definition, steps, bindings, coordinator, fired, fired_repo, fired_sha, coalesce_key, merged, state, hold, machine, queued_at, deferred_until, attempt)
-                  VALUES (${id}, ${definition.id}, ${automation.spec}, ${encodeDefinition(definition)}, ${encodeSteps(bound.success)}, ${encodeBindings(bindings)}, ${coordinator}, ${encodeFired(input.fired)}, ${bindings.repo ?? null}, ${bindings.sha ?? null}, ${coalesceKey(definition.coalesce, bindings) ?? null}, 0, ${state}, ${Predicate.isTagged(input.fired, "TryIt") || hold ? 1 : 0}, ${input.machine ?? definition.machine ?? null}, ${nowIso}, ${until}, 0)`;
+                  VALUES (${id}, ${definition.id}, ${automation.spec}, ${encodeDefinition(definition)}, ${encodeSteps(bound.success)}, ${encodeBindings(bindings)}, ${coordinator}, ${encodeFired(input.fired)}, ${bindings.repo ?? null}, ${bindings.sha ?? null}, ${coalesceKey(definition, bindings) ?? null}, 0, ${state}, ${Predicate.isTagged(input.fired, "TryIt") || hold ? 1 : 0}, ${input.machine ?? definition.machine ?? null}, ${nowIso}, ${until}, 0)`;
 
             return yield* Match.value(decision).pipe(
               Match.tagsExhaustive({
