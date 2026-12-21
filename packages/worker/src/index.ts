@@ -16,10 +16,23 @@ export type { StopReason } from "./runtime/Worker.ts";
 
 export { version } from "./runtime/version.ts";
 
-/** Runs the worker until it's interrupted, or it's been drained, and says why. */
+/**
+ * Runs the worker until it's interrupted, or it's been drained, and says why.
+ * A worker started from a session's shell holds that session's plugin token,
+ * which every program it runs would inherit: an `upkeep` called by one would
+ * then call as the plugin (the CLI takes `UPKEEP_PLUGIN_TOKEN` when
+ * `UPKEEP_TOKEN` isn't set) instead of through the machine's worker pairing,
+ * so it is cleared before anything is spawned.
+ */
 export const work = (options: Runtime.Options) =>
-  Effect.flatMap(Worker, (worker) => worker.stopped).pipe(
-    Effect.provide(
-      Runtime.layer(options).pipe(Layer.provide(FetchHttpClient.layer)),
+  Effect.sync(() => {
+    delete process.env["UPKEEP_PLUGIN_TOKEN"];
+  }).pipe(
+    Effect.andThen(
+      Effect.flatMap(Worker, (worker) => worker.stopped).pipe(
+        Effect.provide(
+          Runtime.layer(options).pipe(Layer.provide(FetchHttpClient.layer)),
+        ),
+      ),
     ),
   );

@@ -36,7 +36,10 @@ session never answers as you.
 
 A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the
-environment lacks it; without one, the binary uses the machine's own pairing.
+environment lacks it; without one, the binary uses the machine's own pairing
+and every session sees a notice saying so. The `upkeep` command in a session's
+shell uses `UPKEEP_PLUGIN_TOKEN` too when `UPKEEP_TOKEN` isn't set; the worker
+clears it for the programs it runs, so they never call as the plugin.
 One OpenCode process serves every session on a machine, so the scope is the
 process's, not a session's. `UPKEEP_BIN` names the binary
 (`upkeep` by default) and `UPKEEP_MACHINE` names the machine. A binary that

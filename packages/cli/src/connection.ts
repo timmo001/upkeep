@@ -2,7 +2,8 @@
  * Where this machine keeps the server it's paired with and its token:
  * `upkeep/client.json` under `XDG_CONFIG_HOME` or `~/.config`, written by
  * `upkeep pair` with mode 0600. `UPKEEP_SERVER` and `UPKEEP_TOKEN` override
- * it, so a script or a session needs no file.
+ * it, so a script or a session needs no file; `UPKEEP_PLUGIN_TOKEN` stands in
+ * for the token when `UPKEEP_TOKEN` isn't set.
  */
 import { MachineId } from "@upkeep/api/ids";
 import { TokenScope } from "@upkeep/api/infra/Schema";
@@ -93,17 +94,27 @@ export const saveFile = Effect.fn("connection.saveFile")(function* (
   return where;
 }, Effect.orDie);
 
-/** The server and token to call with: the environment, else the saved pairing. */
+const tokenFrom = (name: string) =>
+  Config.option(Config.Redacted(name)).pipe(
+    Effect.map(Option.filter((value) => Redacted.value(value) !== "")),
+  );
+
+/**
+ * The server and token to call with: the environment (`UPKEEP_TOKEN`, else
+ * the plugin's `UPKEEP_PLUGIN_TOKEN`, which is how a session's shell calls as
+ * the plugin does), else the saved pairing.
+ */
 export const load = Effect.gen(function* () {
   const server = Option.filter(
     yield* Config.option(Config.String("UPKEEP_SERVER")),
     (value) => value !== "",
   );
 
-  const token = Option.filter(
-    yield* Config.option(Config.Redacted("UPKEEP_TOKEN")),
-    (value) => Redacted.value(value) !== "",
-  );
+  const given = yield* tokenFrom("UPKEEP_TOKEN");
+
+  const token = Option.isSome(given)
+    ? given
+    : yield* tokenFrom("UPKEEP_PLUGIN_TOKEN");
 
   // Both given: there's no file to read, and no HOME needed to find it
   if (Option.isSome(server) && Option.isSome(token))

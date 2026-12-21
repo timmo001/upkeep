@@ -1,6 +1,7 @@
 /**
  * Where the CLI finds its server and token: the environment wins outright
- * when it gives both (no file read, no HOME needed), an empty
+ * when it gives both (no file read, no HOME needed; the plugin's token counts
+ * as the token when `UPKEEP_TOKEN` isn't set), an empty
  * `XDG_CONFIG_HOME` counts as unset, and the pairing file is mode 0600 even
  * when an older file was there with a looser one.
  */
@@ -36,6 +37,35 @@ test("the environment's server and token are used with no HOME and no file", asy
 
   expect(connection.server).toBe("https://upkeep.example");
   expect(Redacted.value(connection.token)).toBe("upk_env");
+});
+
+test("UPKEEP_PLUGIN_TOKEN is the token when UPKEEP_TOKEN isn't set, and loses to it", async () => {
+  const server = "https://upkeep.example";
+
+  const alone = await Effect.runPromise(
+    withEnv(
+      {
+        UPKEEP_SERVER: server,
+        UPKEEP_TOKEN: "",
+        UPKEEP_PLUGIN_TOKEN: "upk_plugin",
+      },
+      load,
+    ),
+  );
+
+  const both = await Effect.runPromise(
+    withEnv(
+      {
+        UPKEEP_SERVER: server,
+        UPKEEP_TOKEN: "upk_env",
+        UPKEEP_PLUGIN_TOKEN: "upk_plugin",
+      },
+      load,
+    ),
+  );
+
+  expect(Redacted.value(alone.token)).toBe("upk_plugin");
+  expect(Redacted.value(both.token)).toBe("upk_env");
 });
 
 test("an empty server or token in the environment counts as unset", async () => {
