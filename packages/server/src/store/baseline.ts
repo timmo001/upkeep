@@ -27,6 +27,7 @@ import * as pairing from "../pairing/schema.ts";
 import * as runs from "../runs/schema.ts";
 import * as sessions from "../sessions/schema.ts";
 import * as settings from "../settings/schema.ts";
+import * as sidebar from "../sidebar/schema.ts";
 import * as tokens from "../tokens/schema.ts";
 import * as wiki from "../wiki/schema.ts";
 import * as work from "../work/schema.ts";
@@ -52,6 +53,7 @@ export const order = [
   ["live", live],
   ["wiki", wiki],
   ["inbox", inbox],
+  ["sidebar", sidebar],
 ] as const;
 
 /** Where the generation marker lives. Every other table belongs to a service. */

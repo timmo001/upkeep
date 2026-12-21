@@ -1,0 +1,31 @@
+/**
+ * The right column's server side: a coordinator's recent commits, marked
+ * against the builds that run, and the catch-up since its user last pressed
+ * Caught up. The routes are plain HTTP (`Http.ts`), so none of this is in the
+ * protocol.
+ */
+import type {
+  CoordinatorNotFound,
+  CoordinatorRef,
+} from "@upkeep/api/coordinators/Schema";
+import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
+import type { CatchUp, CommitList } from "@upkeep/api/sidebar";
+import { Context, type Effect } from "effect";
+
+export class Sidebar extends Context.Service<
+  Sidebar,
+  {
+    /** The newest commits on the default branch of the coordinator's repositories, from a cache that a push webhook empties. */
+    readonly commits: (
+      input: CoordinatorRef,
+    ) => Effect.Effect<CommitList, CoordinatorNotFound | GitHubUnavailable>;
+    /** What has changed for the coordinator since the user last caught up. */
+    readonly catchUp: (
+      input: CoordinatorRef,
+    ) => Effect.Effect<CatchUp, CoordinatorNotFound>;
+    /** Moves the point they have caught up to to now, and answers the catch-up from there. */
+    readonly markSeen: (
+      input: CoordinatorRef,
+    ) => Effect.Effect<CatchUp, CoordinatorNotFound>;
+  }
+>()("@upkeep/server/sidebar/Sidebar") {}

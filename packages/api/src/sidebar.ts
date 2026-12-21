@@ -1,0 +1,105 @@
+/**
+ * The right column's two plain HTTP routes beside the RPC group, so nothing in
+ * the protocol changes (as `/api/pull-requests` is). Both take a dashboard or
+ * CLI token; times are epoch milliseconds.
+ *
+ * - `GET commitsPath?coordinator=` answers a `CommitList`: the newest commits
+ *   on the default branch of the coordinator's repositories (its remit and the
+ *   repositories its open work is in, as the brief takes them), read from
+ *   GitHub as the user, kept for a few minutes and read again when a push
+ *   webhook lands. Each says whether it is live. In Upkeep's own repository
+ *   that is judged against the build the server runs and each machine's;
+ *   everywhere else a commit is only `pushed`.
+ * - `GET catchUpPath?coordinator=` answers a `CatchUp`: what has happened for a
+ *   coordinator since the point its user last pressed Caught up, put together
+ *   from facts with no model. `PUT catchUpPath?coordinator=` moves that point
+ *   to now and answers the same.
+ *
+ * A refused request answers `{ error }`: 400 for no coordinator named, 401 for
+ * no token or another scope, 404 for an unknown coordinator, 502 for GitHub
+ * being unreachable.
+ */
+import { Schema } from "effect";
+import { CoordinatorId, MachineId, RepoSlug } from "./ids.ts";
+
+export const commitsPath = "/api/commits";
+export const catchUpPath = "/api/catch-up/seen";
+
+/** Upkeep's own repository, the one whose commits are marked against builds. */
+export const upkeepRepo = RepoSlug.make("timmo001/upkeep");
+
+/** How many commits of a repository are read, and kept, at most. */
+export const commitsPerRepo = 100;
+
+/** How many commits one answer lists, newest first. */
+export const commitsListed = 40;
+
+/**
+ * Whether a commit is in use: `pushed` is only on GitHub's default branch
+ * (every commit outside Upkeep's own repository); `not-live` is in Upkeep's
+ * repository but not in the build the server runs; `live` is in it.
+ */
+export const Standing = Schema.Literals(["pushed", "not-live", "live"]);
+
+export type Standing = typeof Standing.Type;
+
+export const Commit = Schema.Struct({
+  repo: RepoSlug,
+  sha: Schema.NonEmptyString,
+  /** The first line of its message. */
+  subject: Schema.String,
+  author: Schema.String,
+  at: Schema.Number,
+  /** Its page on GitHub. */
+  url: Schema.NonEmptyString,
+  standing: Standing,
+  /** For a live commit: the version the server runs, which contains it. */
+  build: Schema.optionalKey(Schema.String),
+  /** For a live commit: the machines whose build doesn't contain it yet. */
+  behind: Schema.optionalKey(Schema.Array(MachineId)),
+});
+
+export interface Commit extends Schema.Schema.Type<typeof Commit> {}
+
+export const CommitList = Schema.Struct({
+  /** Newest first, at most `commitsListed`. */
+  commits: Schema.Array(Commit),
+  /** How many of the commits read, listed or not, aren't on a machine yet. */
+  notLive: Schema.Int,
+  /** Repositories that couldn't be read, and why. */
+  failed: Schema.Array(
+    Schema.Struct({ repo: RepoSlug, reason: Schema.String }),
+  ),
+  at: Schema.Number,
+});
+
+export interface CommitList extends Schema.Schema.Type<typeof CommitList> {}
+
+/**
+ * What changed for a coordinator since `since`, the time its user last pressed
+ * Caught up (a day ago until they first do, `seen` false): the commits that
+ * landed and how many of them are live or not yet, the work that finished or
+ * moved on, and the decisions answered. `live` and `notLive` only count the
+ * commits judged against a build, so they are 0 for a coordinator whose
+ * repositories aren't Upkeep's.
+ */
+export const CatchUp = Schema.Struct({
+  coordinator: CoordinatorId,
+  since: Schema.Number,
+  seen: Schema.Boolean,
+  commits: Schema.Int,
+  live: Schema.Int,
+  notLive: Schema.Int,
+  finished: Schema.Int,
+  moved: Schema.Int,
+  answered: Schema.Int,
+});
+
+export interface CatchUp extends Schema.Schema.Type<typeof CatchUp> {}
+
+/** A catch-up with nothing in it. */
+export const isQuiet = (catchUp: CatchUp) =>
+  catchUp.commits === 0 &&
+  catchUp.finished === 0 &&
+  catchUp.moved === 0 &&
+  catchUp.answered === 0;

@@ -55,6 +55,7 @@ import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
 import * as Sessions from "../sessions/Sql.ts";
 import { layerSql as infra } from "../settings/Sql.ts";
+import * as Sidebar from "../sidebar/Sql.ts";
 import * as Wiki from "../wiki/Sql.ts";
 import * as Work from "../work/Sql.ts";
 import * as Rpc from "./rpc.ts";
@@ -112,7 +113,9 @@ const base = Layer.mergeAll(
   Layer.provideMerge(Log.layerSql),
 );
 
-/** Built last: the brief's enrichment reads Sessions, the Wiki, Machines and GitHub, all above Coordinators. */
-const services = Enrich.layer.pipe(Layer.provideMerge(base));
+/** Built last: the brief's enrichment reads Sessions, the Wiki, Machines and GitHub, all above Coordinators; the right column's service reads them and GitHub as the user. */
+const services = Layer.mergeAll(Enrich.layer, Sidebar.layerSql).pipe(
+  Layer.provideMerge(base),
+);
 
 export const layer = Rpc.handlers.pipe(Layer.provideMerge(services));
