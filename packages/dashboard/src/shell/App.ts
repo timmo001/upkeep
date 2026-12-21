@@ -1,7 +1,8 @@
 /**
- * The one page, `<upkeep-app>`: the header across the top, the coordinators
- * on the left, the chat in the middle, what needs him on the right,
- * and a sheet over them when one is open. It provides the page's contexts
+ * The one page, `<upkeep-app>`: the header, one row across the whole window,
+ * then the coordinators on the left, the chat in the middle, what needs him
+ * on the right, and a sheet over them when one is open. It provides the
+ * page's contexts
  * (including the open held items, followed once for everyone) and loads each
  * area as it's shown. Nothing here unmounts the chat.
  *
@@ -55,6 +56,7 @@ import {
   SelectLike,
   serverContext,
   serverUrl,
+  sessionBarContext,
   transportOf,
   type Target,
 } from "./contexts.ts";
@@ -188,6 +190,41 @@ export class App extends LitElement {
 
     upkeep-header {
       box-sizing: border-box;
+    }
+
+    /* The open chat's controls, drawn here by the chat so the header is one
+       row: the name for assistive technology only (the jump button shows
+       where you are), then the buttons */
+    [data-session-bar] {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-1, 0.25rem);
+      min-width: 0;
+    }
+
+    [data-session-bar] .name {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      margin: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    [data-session-bar] [data-back] {
+      flex: none;
+    }
+
+    [data-session-bar] .title {
+      flex: 0 1 auto;
+      min-width: 0;
+      max-inline-size: 16rem;
+      margin: 0;
+      overflow: hidden;
+      font-size: var(--gw-font-size-m, 1rem);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     /* The docked columns around the chat; a column that is a sheet at this
@@ -365,7 +402,10 @@ export class App extends LitElement {
   private readonly movingProvider: ContextProvider<typeof movingContext>;
   private readonly movesFeed: MovesFeed;
   private readonly handoverProvider: ContextProvider<typeof handoverContext>;
-  /** The unread handovers, for the count the header and phone bar show. */
+  private readonly sessionBarProvider: ContextProvider<
+    typeof sessionBarContext
+  >;
+  /** The unread handovers, for the count the header shows. */
   private readonly roster = new Roster(this);
 
   private readonly columns = {
@@ -441,6 +481,10 @@ export class App extends LitElement {
     this.handoverProvider = new ContextProvider(this, {
       context: handoverContext,
       initialValue: 0,
+    });
+    this.sessionBarProvider = new ContextProvider(this, {
+      context: sessionBarContext,
+      initialValue: undefined,
     });
 
     const running = new ContextProvider(this, {
@@ -937,6 +981,9 @@ export class App extends LitElement {
 
   private readonly body = createRef<HTMLDivElement>();
 
+  /** The header's slot for the open chat's controls, which the chat draws into. */
+  private readonly sessionBar = createRef<HTMLDivElement>();
+
   private readonly reload = createRef<Reload>();
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
@@ -985,6 +1032,9 @@ export class App extends LitElement {
 
   override firstUpdated() {
     if (this.body.value !== undefined) this.size.observe(this.body.value);
+
+    // The chat draws its controls into the header once there is somewhere to draw them
+    this.sessionBarProvider.setValue(this.sessionBar.value);
   }
 
   /** A column's width, and the range its handle moves in, with the chat kept its room. */
@@ -1112,7 +1162,9 @@ export class App extends LitElement {
     const columns = [track("left"), "minmax(0, 1fr)", track("right")].join(" ");
 
     return html`
-      <upkeep-header></upkeep-header>
+      <upkeep-header>
+        <div slot="session" data-session-bar ${ref(this.sessionBar)}></div>
+      </upkeep-header>
       <div
         class="body"
         ${ref(this.body)}

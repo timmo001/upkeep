@@ -38,7 +38,6 @@ import "./menu.ts";
 import "./model.ts";
 import "./viewer.ts";
 import "../permission/list.ts";
-import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn, getStorage } from "@timmo001/groundwork-ui";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
@@ -83,7 +82,7 @@ import {
   Result,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, render } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -94,6 +93,7 @@ import {
   remoteContext,
   selectedContext,
   serverContext,
+  sessionBarContext,
 } from "../shell/contexts.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
@@ -120,9 +120,12 @@ import {
   phCaretUp,
   phCheck,
   phCopy,
+  phInfo,
   phPencilSimple,
   phX,
 } from "../icons.ts";
+import type { About } from "./about.ts";
+import type { MoreSelected } from "./menu.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import { type Attached, sizeLabel, toWire } from "./attachments.ts";
 import {
@@ -254,8 +257,8 @@ const keptSessions = 8;
 
 const bottomGap = 48;
 
-/** The chat's width, in rem, from which the coordinator header's buttons show their words; below it they show their icons, so the header stays one row. */
-const labelsBelowRem = 34;
+/** The window's width, in rem, from which the chat's controls in the header show as buttons; below it About, Start fresh and Compact are items in its menu, so the header stays one row. */
+const buttonsFromRem = 56;
 
 /** A message longer than this folds to a few lines, with Show more. */
 const longChars = 1800;
@@ -358,6 +361,7 @@ export class Chat extends LitElement {
     stopping: { state: true },
     confirming: { state: true },
     narrow: { state: true },
+    bar: { state: true },
     held: { state: true },
     repositories: { state: true },
     cancelling: { state: true },
@@ -375,60 +379,18 @@ export class Chat extends LitElement {
       font-size: var(--gw-font-size-m, 1rem);
     }
 
-    header.bar {
+    /* The worker's chat says whose it is under the header, one quiet line */
+    .subtitle {
       flex: none;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      column-gap: var(--gw-space-2, 0.5rem);
+      margin: 0;
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
-
-    header.bar h2 {
-      flex: 1 1 auto;
-      min-width: 0;
-    }
-
-    header.bar .subtitle {
-      flex-basis: 100%;
-      margin: 0;
-    }
-
-    header.bar [data-back] {
-      flex: none;
-    }
-
-    /* The coordinator's header is one row: the name gives way, never the buttons */
-    header.bar[data-view="coordinator"] {
-      flex-wrap: nowrap;
-    }
-
-    header.bar[data-view="coordinator"] > :not(h2) {
-      flex: none;
-    }
-
-    header.bar[data-view="coordinator"] h2,
-    header.bar[data-view="worker"] h2 {
-      flex-basis: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    h2 {
-      margin: 0;
-      font-size: var(--gw-font-size-l, 1.125rem);
     }
 
     .subtitle,
     .time {
       color: var(--gw-color-text-secondary, GrayText);
       font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    .subtitle {
-      margin: 0;
     }
 
     .banner {
@@ -776,8 +738,11 @@ export class Chat extends LitElement {
   declare private stopping: SessionId | undefined;
   /** The header action waiting on its confirmation popover. */
   declare private confirming: Asking | undefined;
-  /** Whether the chat is too narrow for the header's buttons to show their words. */
+  /** Whether the window is too narrow for the header's buttons, so About, Start fresh and Compact are in its menu. */
   declare private narrow: boolean;
+  /** Where the page's header holds the chat's controls, once it has drawn it. */
+  declare private bar: HTMLElement | undefined;
+  private readonly aboutRef = createRef<About>();
   /** The open held items, for which agents are waiting on a permission. */
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
@@ -951,7 +916,8 @@ export class Chat extends LitElement {
     this.copied = undefined;
     this.stopping = undefined;
     this.confirming = undefined;
-    this.narrow = false;
+    this.narrow = this.buttons.matches;
+    this.bar = undefined;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     this.cancelling = false;
@@ -971,26 +937,33 @@ export class Chat extends LitElement {
       subscribe: true,
       callback: (remote) => this.watch(remote),
     });
+
+    new ContextConsumer(this, {
+      context: sessionBarContext,
+      subscribe: true,
+      callback: (bar) => {
+        this.bar = bar;
+      },
+    });
   }
 
   private readonly onShare = (event: Event) => {
     if (event instanceof CustomEvent) this.takeShare(event.detail);
   };
 
-  /** The header's words show from this wide, as the chat's own width (not the window's) is what the row has. */
-  private readonly sized = new ResizeObserver(([entry]) => {
-    if (entry === undefined) return;
+  /** The window's width, not the chat's: the header the controls are in runs across all of it. */
+  private readonly buttons = window.matchMedia(
+    `(width < ${buttonsFromRem}rem)`,
+  );
 
-    const rem =
-      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
-      16;
-
-    this.narrow = entry.contentRect.width < labelsBelowRem * rem;
-  });
+  private readonly onButtons = () => {
+    this.narrow = this.buttons.matches;
+  };
 
   override connectedCallback() {
     super.connectedCallback();
-    this.sized.observe(this);
+    this.buttons.addEventListener("change", this.onButtons);
+    this.narrow = this.buttons.matches;
     window.addEventListener("gw-share", this.onShare);
     this.display = readDisplay();
     this.stopDisplay = watchDisplay(() => {
@@ -1024,7 +997,10 @@ export class Chat extends LitElement {
     this.stopDisplay = undefined;
     this.stopStreaming?.();
     this.stopStreaming = undefined;
-    this.sized.disconnect();
+    this.buttons.removeEventListener("change", this.onButtons);
+
+    // The header outlives the chat's controls drawn in it
+    if (this.bar !== undefined) render(nothing, this.bar);
     this.stop();
   }
 
@@ -1653,11 +1629,9 @@ export class Chat extends LitElement {
   };
 
   /** Asks first, in a popover at the button that was pressed; the action runs only when its confirm button closed the popover. */
-  private confirm(event: Event, asking: Asking) {
+  private confirm(anchor: Element | undefined, asking: Asking) {
     this.confirming = asking;
-    this.confirmation?.show(
-      event.currentTarget instanceof Element ? event.currentTarget : undefined,
-    );
+    this.confirmation?.show(anchor);
   }
 
   private readonly answered = () => {
@@ -2146,6 +2120,8 @@ export class Chat extends LitElement {
   }
 
   override updated() {
+    this.drawBar();
+
     void enrich(this.renderRoot);
 
     const composer = this.composer.value;
@@ -2601,43 +2577,34 @@ export class Chat extends LitElement {
 
     const pending = coordinator.checkpoint?.pending !== undefined;
     const fresh = pending ? "Starting fresh…" : "Start fresh";
-    const labels = this.narrow ? "hide" : "show";
 
-    return html`<gw-button
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        labels=${labels}
-        label=${fresh}
-        icon=${phArrowClockwise}
-        data-start-fresh
-        ?loading=${pending}
-        @click=${(event: Event) =>
-          this.confirm(event, {
-            heading: `Start fresh with ${coordinator.name}?`,
-            text: `${coordinator.name} saves its state once its current turn ends, then a new session takes over. Running workers carry on; its idle sessions are archived.`,
-            label: "Start fresh",
-            run: () => this.startFresh(coordinator),
-          })}
-        >${fresh}</gw-button
-      >
-      <gw-button
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        labels=${labels}
-        label="Compact"
-        icon=${phArrowsInLineVertical}
-        data-compact
-        @click=${(event: Event) =>
-          this.confirm(event, {
-            heading: `Compact ${coordinator.name}'s session?`,
-            text: `OpenCode summarises the conversation so far and carries on in the same session. ${coordinator.name} gets its brief again.`,
-            label: "Compact",
-            run: () => this.compact(coordinator),
-          })}
-        >Compact</gw-button
-      >
+    return html`${
+        this.narrow
+          ? nothing
+          : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                label=${fresh}
+                icon=${phArrowClockwise}
+                data-start-fresh
+                ?loading=${pending}
+                @click=${(event: Event) =>
+                  this.askStartFresh(coordinator, event.currentTarget)}
+                >${fresh}</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                label="Compact"
+                icon=${phArrowsInLineVertical}
+                data-compact
+                @click=${(event: Event) =>
+                  this.askCompact(coordinator, event.currentTarget)}
+                >Compact</gw-button
+              >`
+      }
       <gw-popover
         confirm
         heading=${this.confirming?.heading ?? ""}
@@ -2656,31 +2623,95 @@ export class Chat extends LitElement {
       </gw-popover>`;
   }
 
-  private header(coordinator: Coordinator | undefined) {
+  private askStartFresh(coordinator: Coordinator, anchor: EventTarget | null) {
+    this.confirm(anchor instanceof Element ? anchor : undefined, {
+      heading: `Start fresh with ${coordinator.name}?`,
+      text: `${coordinator.name} saves its state once its current turn ends, then a new session takes over. Running workers carry on; its idle sessions are archived.`,
+      label: "Start fresh",
+      run: () => this.startFresh(coordinator),
+    });
+  }
+
+  private askCompact(coordinator: Coordinator, anchor: EventTarget | null) {
+    this.confirm(anchor instanceof Element ? anchor : undefined, {
+      heading: `Compact ${coordinator.name}'s session?`,
+      text: `OpenCode summarises the conversation so far and carries on in the same session. ${coordinator.name} gets its brief again.`,
+      label: "Compact",
+      run: () => this.compact(coordinator),
+    });
+  }
+
+  /** What a narrow window's menu offers in place of the buttons: About, and for a coordinator with a live session Start fresh and Compact. */
+  private moreItems(coordinator: Coordinator, live: boolean) {
+    const pending = coordinator.checkpoint?.pending !== undefined;
+
+    return [
+      { value: "about", label: "About", icon: phInfo },
+      ...(live
+        ? [
+            {
+              value: "start-fresh",
+              label: pending ? "Starting fresh…" : "Start fresh",
+              icon: phArrowClockwise,
+              disabled: pending,
+            },
+            {
+              value: "compact",
+              label: "Compact",
+              icon: phArrowsInLineVertical,
+            },
+          ]
+        : []),
+    ];
+  }
+
+  /** An item of the narrow window's menu: the chat does what its button would. */
+  private readonly onMore = (event: CustomEvent<MoreSelected>) => {
+    const coordinator = this.coordinator;
+    const { value, anchor } = event.detail;
+
+    if (coordinator === undefined) return;
+
+    if (value === "about") this.aboutRef.value?.showAt(anchor);
+    else if (value === "start-fresh")
+      this.askStartFresh(coordinator, anchor ?? null);
+    else if (value === "compact") this.askCompact(coordinator, anchor ?? null);
+  };
+
+  /**
+   * The chat's controls, drawn into the page's header beside the jump button
+   * (so the page has one row): the open coordinator's About, Start fresh,
+   * Compact and menu, or a worker's Back, title, About and menu. The name
+   * the jump button shows is the coordinator's; a coordinator's own is here
+   * for assistive technology only.
+   */
+  private toolbar(coordinator: Coordinator | undefined) {
     const { session, work } = this.view;
     const selected = this.selectedConsumer.value;
-    const worker = selected?.session !== undefined;
 
-    if (coordinator === undefined)
-      return html`<header class="bar"><h2>Chat</h2></header>`;
+    if (coordinator === undefined) return html`<h2 class="name">Chat</h2>`;
 
-    if (!worker)
-      return html`<header class="bar" data-view="coordinator">
-        <h2>${coordinator.name}</h2>
+    const live =
+      coordinator.session !== undefined &&
+      !(session?.id === coordinator.session && session.state === "ended");
+
+    if (selected?.session === undefined)
+      return html`<h2 class="name">${coordinator.name}</h2>
         <upkeep-about
           .coordinator=${coordinator}
           .profile=${session?.profile}
-          ?compact=${this.narrow}
+          .inMenu=${this.narrow}
+          ${ref(this.aboutRef)}
         ></upkeep-about>
         ${this.sessionActions(coordinator)}
         <upkeep-session-menu
           .session=${session}
           .coordinator=${coordinator}
-        ></upkeep-session-menu>
-      </header>`;
+          .more=${this.narrow ? this.moreItems(coordinator, live) : []}
+          @more=${this.onMore}
+        ></upkeep-session-menu>`;
 
-    return html`<header class="bar" data-view="worker">
-      <gw-button
+    return html`<gw-button
         size="small"
         appearance="plain"
         variant="neutral"
@@ -2689,30 +2720,65 @@ export class Chat extends LitElement {
         title=${`Back to ${coordinator.name}`}
         icon=${phCaretLeft}
         data-back
-        @click=${() => selected?.select(coordinator.id)}
+        @click=${() => selected.select(coordinator.id)}
         >Back to ${coordinator.name}</gw-button
       >
-      <h2>${session === undefined ? "Worker" : capitalised(session.title)}</h2>
+      <h2 class="title">
+        ${session === undefined ? "Worker" : capitalised(session.title)}
+      </h2>
       <upkeep-about
         .coordinator=${coordinator}
         .session=${session}
         .work=${work}
+        .inMenu=${this.narrow}
+        ${ref(this.aboutRef)}
       ></upkeep-about>
       <upkeep-session-menu
         .session=${session}
         .coordinator=${coordinator}
-      ></upkeep-session-menu>
-      <p class="subtitle">
-        <gw-chip size="xs">${session?.role ?? "worker"}</gw-chip>
-        <span data-coordinator>${coordinator.name}</span>
-        ${
-          work === undefined
-            ? nothing
-            : html` · <span data-work>${work.title}</span>`
-        }
-        · read only, write to ${coordinator.name} below
-      </p>
-    </header>`;
+        .more=${this.narrow ? this.moreItems(coordinator, false) : []}
+        @more=${this.onMore}
+      ></upkeep-session-menu>`;
+  }
+
+  /** Draws the chat's controls into the page's header, if it has drawn one. */
+  private drawBar() {
+    const { bar } = this;
+
+    if (bar === undefined) return;
+
+    const coordinator = this.coordinator;
+
+    if (coordinator === undefined) delete bar.dataset["view"];
+    else
+      bar.dataset["view"] =
+        this.selectedConsumer.value?.session === undefined
+          ? "coordinator"
+          : "worker";
+
+    render(this.toolbar(coordinator), bar, { host: this });
+  }
+
+  /** Whose a worker's chat is, under the header: its role, its coordinator and its work. */
+  private subtitle(coordinator: Coordinator | undefined) {
+    const { session, work } = this.view;
+
+    if (
+      coordinator === undefined ||
+      this.selectedConsumer.value?.session === undefined
+    )
+      return nothing;
+
+    return html`<p class="subtitle">
+      <gw-chip size="xs">${session?.role ?? "worker"}</gw-chip>
+      <span data-coordinator>${coordinator.name}</span>
+      ${
+        work === undefined
+          ? nothing
+          : html` · <span data-work>${work.title}</span>`
+      }
+      · read only, write to ${coordinator.name} below
+    </p>`;
   }
 
   /**
@@ -2991,7 +3057,7 @@ export class Chat extends LitElement {
       open !== undefined &&
       (open.drawers.includes("right") || open.collapsed.includes("right"));
 
-    return html`${this.header(coordinator)} ${this.banner(coordinator)}
+    return html`${this.subtitle(coordinator)} ${this.banner(coordinator)}
       ${this.list()}
       <upkeep-permissions
         foot
@@ -2999,7 +3065,6 @@ export class Chat extends LitElement {
         .names=${this.names(this.coordinators)}
         .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
       ></upkeep-permissions>
-      <upkeep-phone-bar></upkeep-phone-bar>
       ${this.form(coordinator)}
       <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>`;
   }

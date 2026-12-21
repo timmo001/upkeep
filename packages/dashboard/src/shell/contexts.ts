@@ -62,9 +62,20 @@ export const selectedContext = createContext<Selected>(
 );
 
 /**
- * How many agents are running, for the phone's Agents button. The left
- * column counts them from its own list and says so in an `upkeep-running`
- * event the page turns into this, so no second stream is followed for it.
+ * The header's place for the open chat's own controls (About, Start fresh,
+ * Compact, the session menu): the page's one header holds them between the
+ * jump button and the app's, and the chat draws into this element, so its
+ * state stays in the chat. Absent until the page has drawn the header.
+ */
+export const sessionBarContext = createContext<HTMLElement | undefined>(
+  Symbol("upkeep.session-bar"),
+);
+
+/**
+ * How many agents are running, for the left column's header button. The
+ * left column counts them from its own list and says so in an
+ * `upkeep-running` event the page turns into this, so no second stream is
+ * followed for it.
  */
 export const runningContext = createContext<number>(Symbol("upkeep.running"));
 

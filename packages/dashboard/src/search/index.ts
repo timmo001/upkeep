@@ -100,9 +100,17 @@ export class SearchMenu extends Sheet {
       min-width: 0;
     }
 
-    /* A phone's app bar keeps its room for the page name over the hint */
+    /* A phone's app bar keeps its room for the page name over the hint, and
+       has none for the words: the jump button is its icon, named for assistive
+       tech, and the count moves to the Needs-you button, which opens what it counts */
     @media ${phone} {
-      gw-command-button::part(key) {
+      gw-command-button::part(key),
+      gw-command-button::part(label),
+      gw-command-button::part(chevron) {
+        display: none;
+      }
+
+      [data-held-count] {
         display: none;
       }
     }

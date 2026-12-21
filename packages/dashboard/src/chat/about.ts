@@ -53,7 +53,7 @@ export class About extends Sheet {
     session: { attribute: false },
     work: { attribute: false },
     profile: {},
-    compact: { type: Boolean },
+    inMenu: { type: Boolean },
     messages: { state: true },
     brief: { state: true },
   };
@@ -93,8 +93,8 @@ export class About extends Sheet {
   declare work: Work | undefined;
   /** The model the coordinator's session runs on, once it has one. */
   declare profile: string | undefined;
-  /** Whether the button shows only its icon, with About as its name and tooltip. */
-  declare compact: boolean;
+  /** Whether About is an item of the chat's menu, so its own button isn't drawn. */
+  declare inMenu: boolean;
   declare private messages: ReadonlyArray<Message>;
   declare private brief: BriefPages | undefined;
 
@@ -107,7 +107,7 @@ export class About extends Sheet {
   constructor() {
     super();
     this.messages = [];
-    this.compact = false;
+    this.inMenu = false;
     this.brief = undefined;
   }
 
@@ -136,15 +136,18 @@ export class About extends Sheet {
     );
   }
 
-  private readonly show = (event: Event) => {
-    const anchor =
-      event.currentTarget instanceof Element ? event.currentTarget : undefined;
+  private readonly show = (event: Event) =>
+    this.showAt(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
 
+  /** Opens the popover at an element: the About button, or the chat menu's button where About is one of its items. */
+  showAt(anchor: Element | undefined) {
     this.panel.value?.toggle(anchor);
 
     if (this.session === undefined && this.coordinator !== undefined)
       this.load(this.coordinator.id);
-  };
+  }
 
   private agentFacts(session: Session): ReadonlyArray<Fact> {
     return [
@@ -240,17 +243,20 @@ export class About extends Sheet {
         ? (coordinator?.name ?? "")
         : capitalised(session.title);
 
-    return html`<gw-button
-        size="small"
-        appearance="plain"
-        variant="neutral"
-        labels=${this.compact ? "hide" : "show"}
-        label="About"
-        icon=${phInfo}
-        data-about-button
-        @click=${this.show}
-        >About</gw-button
-      >
+    return html`${
+        this.inMenu
+          ? nothing
+          : html`<gw-button
+              size="small"
+              appearance="plain"
+              variant="neutral"
+              label="About"
+              icon=${phInfo}
+              data-about-button
+              @click=${this.show}
+              >About</gw-button
+            >`
+      }
       <gw-popover heading=${`About ${name}`} live fit ${ref(this.panel)}>
         ${this.body()}
       </gw-popover>`;

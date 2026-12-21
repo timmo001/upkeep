@@ -1,13 +1,17 @@
 /**
- * The page's header, `<upkeep-header>`, on Groundwork's app bar (which keeps
- * clear of a phone's status bar and cutout): the button that collapses the
- * docked coordinators' column, then the brand, then the command menu's jump
- * button, which is the way to every sheet (`<upkeep-search>`), the theme
- * picker (which a phone leaves to the command menu), Sign out, which asks
- * first, and last the button that collapses the docked Needs-you column, or
- * opens it where it's a drawer. Each
- * column button sits above its column and stays put as the column opens and
- * closes; on a phone the columns' buttons are on the phone bar.
+ * The page's one header, `<upkeep-header>`, a single row across the whole
+ * window on Groundwork's app bar (which keeps clear of a phone's status bar
+ * and cutout). From the start: the button that collapses the docked
+ * coordinators' column, a divider, then the open chat's group: the command
+ * menu's jump button, which names where you are and is the way to every sheet
+ * (`<upkeep-search>`), and the chat's own controls, which the chat draws into
+ * the `session` slot (About, Start fresh, Compact and its menu). From the
+ * end: the app's group, the theme button (one button, its picker in a
+ * popover), the note that the server is being reconnected to, and Sign out,
+ * which asks first, then a divider and the button that collapses the docked
+ * Needs-you column, or opens it where it's a drawer. The two column buttons
+ * sit above their columns' sides at every width, so neither moves as its
+ * column opens and closes.
  *
  * The held count and `data-remote` come from the page's one held feed
  * (`heldContext`, `shell/held.ts`): `data-remote` says whether the server
@@ -18,7 +22,9 @@ import { ContextConsumer } from "@lit/context";
 import { sheetQuery } from "@timmo001/groundwork-ui";
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
@@ -26,9 +32,8 @@ import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { clearAppToken } from "../android-app.ts";
 import { phSidebar, phSignOut } from "../icons.ts";
-import logo from "../../favicon.svg";
 import "../search/index.ts";
-import { columnKeys, openContext } from "./contexts.ts";
+import { columnKeys, openContext, runningContext } from "./contexts.ts";
 import { handoverContext, heldContext, needCount } from "./held.ts";
 import { tokenKey } from "./remote.ts";
 import { bindTheme } from "./theme.ts";
@@ -44,10 +49,39 @@ export class Header extends LitElement {
       min-width: 0;
     }
 
-    .start {
+    /* The bar's content runs the whole width (size="full"). The start group
+       takes the room the app's group leaves, and gives up its own first */
+    gw-app-bar::part(brand) {
+      flex: 1 1 0;
+      min-width: 0;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    gw-app-bar::part(actions) {
+      flex: none;
+    }
+
+    .start,
+    .end {
       display: flex;
       align-items: center;
       gap: var(--gw-space-2);
+      min-width: 0;
+    }
+
+    .start {
+      flex: 0 1 auto;
+    }
+
+    /* The jump button gives up room first, so the chat's controls and the
+       app's group keep theirs */
+    upkeep-search {
+      flex: 0 1 auto;
+      min-width: 0;
+    }
+
+    ::slotted([slot="session"]) {
+      flex: none;
     }
 
     /* One sidebar icon for both columns: its filled side is the column the
@@ -56,69 +90,51 @@ export class Header extends LitElement {
       transform: scaleX(-1);
     }
 
-    .brand {
+    .drawer-slot {
+      position: relative;
+      display: inline-flex;
+    }
+
+    /* The count of what needs you, over the right column's button where
+       the jump button has no room for it: a phone only */
+    .badge {
+      display: none;
+      position: absolute;
+      inset-block-start: 2px;
+      inset-inline-end: 0;
+      min-inline-size: 1.1rem;
+      padding-inline: 0.25rem;
+      border-radius: var(--gw-radius-full, 999px);
+      background: var(--gw-color-danger, #d33);
+      color: var(--gw-color-on-danger, #fff);
+      font-size: var(--gw-font-size-xs, 0.7rem);
+      line-height: 1.1rem;
+      text-align: center;
+      pointer-events: none;
+    }
+
+    .reconnecting {
       display: inline-flex;
       align-items: center;
       gap: var(--gw-space-2);
-      color: var(--gw-color-text-strong);
-      font-weight: var(--gw-font-weight-strong);
-      text-decoration: none;
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-s);
       white-space: nowrap;
     }
 
-    .brand img {
-      width: 1.5rem;
-      height: 1.5rem;
-    }
-
-    .brand .muted {
-      font-weight: normal;
-      font-size: var(--gw-font-size-s);
-    }
-
-    /* A phone's app bar has no room for the reconnecting note or the name:
-       the logo stays the link, named for assistive tech, and the jump button
-       keeps the room for its page name */
+    /* A phone's row has no room for the words: the ring stays, named for assistive tech */
     @media ${phone} {
-      .brand .muted {
+      .reconnecting .note {
         display: none;
       }
 
-      .brand {
-        justify-content: center;
-        min-inline-size: var(--gw-target-min, 2.5rem);
-        min-block-size: var(--gw-target-min, 2.5rem);
+      .start,
+      .end {
+        gap: var(--gw-space-1);
       }
 
-      .brand-name {
-        position: absolute;
-        inline-size: 1px;
-        block-size: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
-    }
-
-    /* The jump button sits beside the brand, where the nav was, and the
-       other actions keep to the end. It keeps the width its label needs: the
-       theme picker below gives up room first */
-    upkeep-search {
-      flex: none;
-      margin-inline-end: auto;
-    }
-
-    /* The picker takes the room it would need for every control, so keep
-       what it shows at its end, beside Sign out. On a phone it's left to the
-       command menu, which offers every theme, so the jump button keeps the
-       room for its page name */
-    gw-theme-picker {
-      justify-content: flex-end;
-    }
-
-    @media ${phone} {
-      gw-theme-picker {
-        display: none;
+      .badge {
+        display: block;
       }
     }
   `;
@@ -135,6 +151,11 @@ export class Header extends LitElement {
 
   private readonly handovers = new ContextConsumer(this, {
     context: handoverContext,
+    subscribe: true,
+  });
+
+  private readonly running = new ContextConsumer(this, {
+    context: runningContext,
     subscribe: true,
   });
 
@@ -165,86 +186,97 @@ export class Header extends LitElement {
 
   /**
    * A column's button, which collapses and expands a docked one and opens or
-   * closes one that is a drawer: the left one is the first thing in the bar,
-   * above its column, and the right one the last, above its own, so neither
-   * moves when its column opens or closes. On a phone, where the left is a
-   * drawer too, both buttons are on the phone bar above the composer instead.
+   * closes one that is a drawer: the left one is the first thing in the row,
+   * the right one the last, so neither moves when its column opens or closes.
+   * The left's tooltip says how many agents are running.
    */
-  private drawerButton(side: "left" | "right", label: string) {
+  private drawerButton(side: "left" | "right", label: string, needs = 0) {
     const open = this.openConsumer.value;
 
-    if (open === undefined || open.drawers.includes("left")) return nothing;
+    if (open === undefined) return nothing;
 
     const showing = open.drawers.includes(side)
       ? open.sheet === undefined && open.drawer === side
       : !open.collapsed.includes(side);
 
     const key = columnKeys[side];
+    const running = this.running.value ?? 0;
 
-    return html`<gw-button
-      slot=${side === "right" ? "actions" : nothing}
-      class="drawer"
-      data-drawer=${side}
-      appearance="plain"
-      variant=${showing ? "accent" : "neutral"}
-      labels="hide"
-      label=${label}
-      title=${`${showing ? "Hide" : "Show"} ${label.toLowerCase()} (${key})`}
-      icon=${phSidebar}
-      aria-expanded=${showing}
-      aria-keyshortcuts=${key}
-      @click=${() => open.toggle(side)}
-      >${label}</gw-button
+    const note = side === "left" && running > 0 ? `, ${running} running` : "";
+    const waiting = needs > 0 ? `, ${needs} need you` : "";
+
+    return html`<span class="drawer-slot"
+      ><gw-button
+        class="drawer"
+        data-drawer=${side}
+        appearance="plain"
+        variant=${showing ? "accent" : "neutral"}
+        labels="hide"
+        label=${`${label}${waiting}`}
+        title=${`${showing ? "Hide" : "Show"} ${label.toLowerCase()} (${key})${note}${waiting}`}
+        icon=${phSidebar}
+        aria-expanded=${showing}
+        aria-keyshortcuts=${key}
+        @click=${() => open.toggle(side)}
+        >${label}</gw-button
+      >${
+        needs > 0
+          ? html`<span class="badge" data-needs-badge aria-hidden="true"
+              >${needs}</span
+            >`
+          : nothing
+      }</span
     >`;
   }
 
   override render() {
     const held = this.heldConsumer.value;
+    const needs = needCount(held?.items ?? [], this.handovers.value ?? 0);
 
     return html`
-      <gw-app-bar size="wide">
+      <gw-app-bar size="full">
         <div slot="brand" class="start">
           ${this.drawerButton("left", "Coordinators")}
-          <a class="brand" href="./"
-            ><img src=${logo} alt="" width="24" height="24" /><span
-              class="brand-name"
-              >Upkeep</span
-            >${
-              held?.connection === "unreachable"
-                ? html`<span class="muted" title="Lost the server, trying again"
-                    >reconnecting</span
-                  >`
-                : nothing
-            }</a
-          >
+          <gw-divider orientation="vertical"></gw-divider>
+          <upkeep-search .held=${needs}></upkeep-search>
+          <slot name="session"></slot>
         </div>
-        <upkeep-search
-          slot="actions"
-          .held=${needCount(held?.items ?? [], this.handovers.value ?? 0)}
-        ></upkeep-search>
-        <gw-theme-picker
-          slot="actions"
-          no-import
-          no-reset
-          ${ref(this.bindPicker)}
-        ></gw-theme-picker>
-        <gw-button
-          slot="actions"
-          data-sign-out
-          appearance="plain"
-          variant="neutral"
-          labels="hide"
-          label="Sign out"
-          icon=${phSignOut}
-          @click=${(event: Event) =>
-            this.signOutPopover?.show(
-              event.currentTarget instanceof Element
-                ? event.currentTarget
-                : undefined,
-            )}
-          >Sign out</gw-button
-        >
-        ${this.drawerButton("right", "Needs you")}
+        <div slot="actions" class="end">
+          ${
+            held?.connection === "unreachable"
+              ? html`<span
+                  class="reconnecting"
+                  role="status"
+                  title="Lost the server, trying again"
+                  ><gw-spinner label="Reconnecting to the server"></gw-spinner
+                  ><span class="note">Reconnecting</span></span
+                >`
+              : nothing
+          }
+          <gw-theme-picker
+            layout="popover"
+            no-import
+            no-reset
+            ${ref(this.bindPicker)}
+          ></gw-theme-picker>
+          <gw-button
+            data-sign-out
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Sign out"
+            icon=${phSignOut}
+            @click=${(event: Event) =>
+              this.signOutPopover?.show(
+                event.currentTarget instanceof Element
+                  ? event.currentTarget
+                  : undefined,
+              )}
+            >Sign out</gw-button
+          >
+          <gw-divider orientation="vertical"></gw-divider>
+          ${this.drawerButton("right", "Needs you", needs)}
+        </div>
       </gw-app-bar>
       <gw-popover
         heading="Sign out?"

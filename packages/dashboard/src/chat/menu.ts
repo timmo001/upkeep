@@ -7,6 +7,7 @@
  * that title ticked.
  */
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { ContextConsumer } from "@lit/context";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -33,10 +34,19 @@ import {
 } from "../shell/contexts.ts";
 import { type Moving, movingContext } from "../shell/moves.ts";
 
+/** What an item of the chat's own actions says on picking: its value (without the prefix that keeps it apart from the session's), and the menu button the popover it opens should hang from. */
+export interface MoreSelected {
+  readonly value: string;
+  readonly anchor: Element | undefined;
+}
+
+const moreValue = "more:";
+
 export class SessionMenu extends LitElement {
   static override readonly properties = {
     session: { attribute: false },
     coordinator: { attribute: false },
+    more: { attribute: false },
   };
 
   /** The session the chat shows. */
@@ -44,6 +54,9 @@ export class SessionMenu extends LitElement {
 
   /** The coordinator whose chat is open, which an archived agent's chat goes back to. */
   declare coordinator: Coordinator | undefined;
+
+  /** The chat's own actions, listed first when its header has no room for their buttons; picking one fires `more` and the chat does it. */
+  declare more: ReadonlyArray<MenuItem>;
 
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
@@ -86,16 +99,52 @@ export class SessionMenu extends LitElement {
       }).filter((item) => item.value !== "open"),
   );
 
+  /** The chat's own actions, then the session's under a separator. */
+  private readonly listed = memoised(
+    (
+      more: ReadonlyArray<MenuItem>,
+      items: ReadonlyArray<MenuItem>,
+    ): ReadonlyArray<MenuItem> =>
+      more.length === 0
+        ? items
+        : [
+            ...more.map((item) => ({
+              ...item,
+              value: `${moreValue}${item.value}`,
+            })),
+            ...items.map((item, index) =>
+              index === 0 ? { ...item, separator: true } : item,
+            ),
+          ],
+  );
+
   constructor() {
     super();
     this.session = undefined;
     this.coordinator = undefined;
+    this.more = [];
   }
 
   /** Who is online isn't streamed: the machines are read again as the menu opens. */
   private readonly onOpen = () => this.moving.value?.refresh();
 
   private readonly onSelect = (event: CustomEvent<{ value: string }>) => {
+    if (event.detail.value.startsWith(moreValue)) {
+      this.dispatchEvent(
+        new CustomEvent<MoreSelected>("more", {
+          detail: {
+            value: event.detail.value.slice(moreValue.length),
+            anchor:
+              event.currentTarget instanceof Element
+                ? event.currentTarget
+                : undefined,
+          },
+        }),
+      );
+
+      return;
+    }
+
     const action = rowActionOf(event.detail.value);
     const { session, coordinator } = this;
     const remote = this.remote.value;
@@ -191,25 +240,30 @@ export class SessionMenu extends LitElement {
   };
 
   override render() {
-    const session = this.session;
+    const { session, more } = this;
+    const live = session !== undefined && session.state !== "ended";
 
-    if (session === undefined || session.state === "ended") return nothing;
+    if (!live && more.length === 0) return nothing;
 
-    return html`<gw-menu-button
-        size="small"
-        appearance="plain"
-        labels="hide"
-        icon=${phDotsThreeVertical}
-        heading="Session actions"
-        label="Session actions"
-        .items=${this.items(
+    const own = live
+      ? this.items(
           session.id,
           session.title,
           session.state,
           session.role === "coordinator",
           session.machine,
           this.moving.value,
-        )}
+        )
+      : [];
+
+    return html`<gw-menu-button
+        size="small"
+        appearance="plain"
+        labels="hide"
+        icon=${phDotsThreeVertical}
+        heading=${live ? "Session actions" : "More"}
+        label=${live ? "Session actions" : "More"}
+        .items=${this.listed(more, own)}
         @click=${this.onOpen}
         @select=${this.onSelect}
       ></gw-menu-button>

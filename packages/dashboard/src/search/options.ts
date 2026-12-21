@@ -337,7 +337,12 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           label: found.name,
           icon: phChatCircle,
           description: found.description,
-          keywords: [found.id, "coordinator, chat", ...found.remit.repos],
+          keywords: [
+            found.id,
+            "coordinator, chat",
+            ...(found.id === "general" ? ["home"] : []),
+            ...found.remit.repos,
+          ],
         },
         1.2 * (found.id === data.here.coordinator ? aboutWeight : 1),
       ),

@@ -298,8 +298,8 @@ const CardSchema = Schema.Struct({
 
 const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
-  /** Whether the phone bar's Needs-you button is there, as it is where the column is a drawer. */
-  phoneBar: Schema.Boolean,
+  /** Whether the Needs-you column is a drawer, as it is on a phone: the header's right button opens it over the chat. */
+  rightDrawer: Schema.Boolean,
   /** Whether the Needs-you drawer stayed open after the last press of a row in it; null before one, skipped when it wasn't a drawer. */
   railPress: Schema.NullOr(Schema.Literals(["yes", "no", "skipped"])),
   split: Schema.NullOr(Schema.String),
@@ -639,11 +639,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       return {
         present: root != null,
-        phoneBar:
-          app?.shadowRoot
-            ?.querySelector("upkeep-chat")
-            ?.shadowRoot?.querySelector("upkeep-phone-bar")
-            ?.shadowRoot?.querySelector("gw-button[data-phone=needs]") != null,
+        rightDrawer:
+          app?.shadowRoot?.querySelector("gw-sheet[data-drawer=right]") != null,
         railPress:
           kept === undefined
             ? null
@@ -1122,9 +1119,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           if (!(app instanceof HTMLElement)) return;
 
           const button = app.shadowRoot
-            ?.querySelector("upkeep-chat")
-            ?.shadowRoot?.querySelector("upkeep-phone-bar")
-            ?.shadowRoot?.querySelector("gw-button[data-phone=needs]");
+            ?.querySelector("upkeep-header")
+            ?.shadowRoot?.querySelector("gw-button[data-drawer=right]");
 
           const sheet = app.shadowRoot?.querySelector(
             "gw-sheet[data-drawer=right]",
@@ -1271,7 +1267,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     // Once there's something in the rail, a run's next step presses a row in its drawer, which only a phone has
     if (view.railPress === null && (view.needs.count ?? 0) > 0)
       return [
-        view.phoneBar
+        view.rightDrawer
           ? step(drive<DriveAct, Act>({ kind: "rail-row" }))
           : step({ page: { kind: "resize", to: "phone" } }),
       ];

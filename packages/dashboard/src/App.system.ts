@@ -159,7 +159,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       const push = settings?.querySelector("[data-phone-push]");
 
       return {
-        title: chat?.querySelector("header.bar h2")?.textContent?.trim() ?? "",
+        title:
+          app?.querySelector("[data-session-bar] h2")?.textContent?.trim() ??
+          "",
         skeleton: chat?.querySelector("[data-skeleton]") != null,
         banner:
           chat?.querySelector("[data-banner]")?.getAttribute("data-banner") ??
@@ -252,8 +254,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
             before:
               document
                 .querySelector("upkeep-app")
-                ?.shadowRoot?.querySelector("upkeep-chat")
-                ?.shadowRoot?.querySelector("header.bar h2")
+                ?.shadowRoot?.querySelector("[data-session-bar] h2")
                 ?.textContent?.trim() ?? "",
           });
           globalThis.groundworkShell?.onmessage?.({

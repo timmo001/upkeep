@@ -12,7 +12,9 @@
  * that the manifest lists exactly the four shortcuts, that `/jobs` and
  * `/attention` are a 404, that the menu offers each seeded item and opens it
  * where it lives, that a column's button collapses and expands a docked
- * column or closes and opens a drawer and says which is showing, and that the
+ * column or closes and opens a drawer and says which is showing, that the
+ * header is one row across the window (the column buttons at its ends, no logo,
+ * no header in the chat) whose theme button opens the modes and themes, and that the
  * header's held count is the server's and Decisions'.
  *
  * Loading a shortcut starts a fresh document, which brings the page's streams
@@ -186,9 +188,8 @@ const ViewSchema = Schema.Struct({
   decisionsChip: Schema.NullOr(Schema.String),
   /** The element that carries the jump button's held count: its own Groundwork button beside the jump button. */
   badge: Schema.NullOr(Schema.String),
-  /** The same count where else it shows, when that's drawn: the phone bar's Needs-you button and the Needs-you heading. */
+  /** The same count where else it shows, when that's drawn: the Needs-you heading. */
   counts: Schema.Struct({
-    phone: Schema.NullOr(Schema.Number),
     needs: Schema.NullOr(Schema.Number),
   }),
   /** What pressing the count did, when it was pressed: the sheet it opened, and whether it opened the menu. */
@@ -199,7 +200,7 @@ const ViewSchema = Schema.Struct({
       name: Schema.String,
     }),
   ),
-  /** Whether an Activity button of its own is anywhere: the header or the phone bar. Never. */
+  /** Whether an Activity button of its own is anywhere in the header. Never. */
   activity: Schema.Struct({ button: Schema.Boolean }),
   hit: Schema.NullOr(Schema.String),
   shortcuts: Schema.Array(Schema.String),
@@ -219,6 +220,24 @@ const ViewSchema = Schema.Struct({
       ),
     }),
   ),
+  /** What the theme button's popover held when it was pressed, when it was. */
+  theme: Schema.NullOr(
+    Schema.Struct({
+      opened: Schema.Boolean,
+      mode: Schema.Boolean,
+      themes: Schema.Boolean,
+    }),
+  ),
+  /** The header as one row: across the window, its parts in order and on one line with the column buttons at its ends, no logo, no second header in the chat, and the theme as one button. */
+  layout: Schema.Struct({
+    fullWidth: Schema.Boolean,
+    ordered: Schema.Boolean,
+    oneRow: Schema.Boolean,
+    atEnds: Schema.Boolean,
+    brand: Schema.Boolean,
+    chatHeader: Schema.Boolean,
+    pickerLayout: Schema.NullOr(Schema.String),
+  }),
   /** The Reload prompt once the page has been told the server runs another build; null before. */
   reload: Schema.NullOr(
     Schema.Struct({
@@ -238,6 +257,7 @@ type DriveAct =
   | { readonly kind: "query"; readonly text: string }
   | { readonly kind: "hit"; readonly value: string }
   | { readonly kind: "count" }
+  | { readonly kind: "theme" }
   | { readonly kind: "drawer"; readonly side: "left" | "right" };
 
 const queries = [zebra, "kestrel", "nothing-matches-this"];
@@ -291,25 +311,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const header = app?.querySelector("upkeep-header")?.shadowRoot;
       const sheet = app?.querySelector("gw-sheet[data-name=sheet]");
 
-      // A docked column's header button says whether it's open; a column that is a drawer has its button on the phone bar, pressed while it shows
-      const phoneBar = app
-        ?.querySelector("upkeep-chat")
-        ?.shadowRoot?.querySelector("upkeep-phone-bar")?.shadowRoot;
-
-      const expanded = (side: string) => {
-        const docked = header?.querySelector(`gw-button[data-drawer=${side}]`);
-
-        const bar = phoneBar?.querySelector(
-          `gw-button[data-phone=${side === "left" ? "agents" : "needs"}]`,
-        );
-
-        return (
-          docked?.getAttribute("aria-expanded") ??
-          (bar === null || bar === undefined
-            ? ""
-            : String(bar.hasAttribute("pressed")))
-        );
-      };
+      // A docked column's header button says whether it's open; a column that is a drawer has its button pressed while it shows
+      const expanded = (side: string) =>
+        header
+          ?.querySelector(`gw-button[data-drawer=${side}]`)
+          ?.getAttribute("aria-expanded") ?? "";
 
       const tap = document.documentElement.dataset["tearDrawer"];
       const host = app?.host;
@@ -394,14 +400,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : null,
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         counts: {
-          phone: (() => {
-            const digits = /(\d+) need\s+you/.exec(
-              phoneBar?.querySelector("gw-button[data-phone=needs]")
-                ?.textContent ?? "",
-            );
-
-            return digits === null ? null : Number(digits[1]);
-          })(),
           needs: (() => {
             const heading = app
               ?.querySelector("upkeep-needs")
@@ -417,8 +415,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         })(),
         activity: {
           button:
-            header?.querySelector("gw-button[data-sheet=activity]") != null ||
-            phoneBar?.querySelector("gw-button[data-phone=activity]") != null,
+            header?.querySelector("gw-button[data-sheet=activity]") != null,
         },
         hit: document.documentElement.dataset["tearHit"] ?? null,
         shortcuts,
@@ -434,6 +431,56 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         collapsed: listed("collapsed"),
         expanded: { left: expanded("left"), right: expanded("right") },
         tap: tap === undefined ? null : JSON.parse(tap),
+        theme: (() => {
+          const shown = document.documentElement.dataset["tearTheme"];
+
+          return shown === undefined ? null : JSON.parse(shown);
+        })(),
+        layout: (() => {
+          const picker = header?.querySelector("gw-theme-picker");
+          const session = app?.querySelector("[data-session-bar]");
+
+          const left = header?.querySelector("gw-button[data-drawer=left]");
+          const jump = header?.querySelector("upkeep-search");
+          const out = header?.querySelector("gw-button[data-sign-out]");
+          const right = header?.querySelector("gw-button[data-drawer=right]");
+
+          // Left to right: the left column's button, the jump button, the chat's controls, the app's group, the right column's button
+          const row = [left, jump, session, picker, out, right].flatMap(
+            (element) => {
+              const box = element?.getBoundingClientRect();
+
+              return box === undefined || box.width === 0 ? [] : [box];
+            },
+          );
+
+          const middles = row.map((box) => box.top + box.height / 2);
+
+          return {
+            // The page keeps a scrollbar's room at its side, so the header spans the body, not the window
+            fullWidth:
+              Math.abs(
+                (headerBox?.width ?? 0) -
+                  document.body.getBoundingClientRect().width,
+              ) < 1,
+            ordered: row.every(
+              (box, index) =>
+                index === 0 || box.left >= (row[index - 1]?.right ?? 0) - 1,
+            ),
+            oneRow: Math.max(...middles) - Math.min(...middles) < 4,
+            atEnds:
+              (left?.getBoundingClientRect().left ?? Infinity) < 32 &&
+              (headerBox?.right ?? 0) -
+                (right?.getBoundingClientRect().right ?? 0) <
+                32,
+            brand: header?.querySelector("a.brand, img") != null,
+            chatHeader:
+              app
+                ?.querySelector("upkeep-chat")
+                ?.shadowRoot?.querySelector("header") != null,
+            pickerLayout: picker?.getAttribute("layout") ?? null,
+          };
+        })(),
         reload,
       };
     }),
@@ -568,22 +615,43 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           });
         });
 
+      case "theme":
+        return (
+          page
+            .evaluate(async () => {
+              const picker = document
+                .querySelector("upkeep-app")
+                ?.shadowRoot?.querySelector("upkeep-header")
+                ?.shadowRoot?.querySelector("gw-theme-picker");
+
+              const button = picker?.shadowRoot?.querySelector("[part=button]");
+              const popover = picker?.shadowRoot?.querySelector("gw-popover");
+
+              if (
+                !(button instanceof HTMLElement) ||
+                !(popover instanceof HTMLElement)
+              )
+                return;
+
+              button.click();
+
+              document.documentElement.dataset["tearTheme"] = JSON.stringify({
+                opened: "open" in popover && popover.open === true,
+                mode: popover.querySelector("[part=mode]") != null,
+                themes: popover.querySelector("[part=theme]") != null,
+              });
+            })
+            // Put back as it was, so the rest of the run starts from a shut popover
+            .then(() => page.keyboard.press("Escape"))
+        );
+
       case "drawer":
         return page.evaluate(async (side) => {
           const app = document.querySelector("upkeep-app");
 
-          const docked = app?.shadowRoot
+          const button = app?.shadowRoot
             ?.querySelector("upkeep-header")
             ?.shadowRoot?.querySelector(`gw-button[data-drawer=${side}]`);
-
-          const bar = app?.shadowRoot
-            ?.querySelector("upkeep-chat")
-            ?.shadowRoot?.querySelector("upkeep-phone-bar")
-            ?.shadowRoot?.querySelector(
-              `gw-button[data-phone=${side === "left" ? "agents" : "needs"}]`,
-            );
-
-          const button = docked ?? bar;
 
           if (!(app instanceof HTMLElement) || !(button instanceof HTMLElement))
             return;
@@ -601,9 +669,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 await element.updateComplete;
           };
 
-          const state = () =>
-            button.getAttribute("aria-expanded") ??
-            String(button.hasAttribute("pressed"));
+          const state = () => button.getAttribute("aria-expanded") ?? "";
 
           // Tapped twice, so each tap both closes and opens its column
           const taps: Array<{ was: string; after: string }> = [];
@@ -654,6 +720,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       step(drive<DriveAct, Act>({ kind: "menu" })),
       step(drive<DriveAct, Act>({ kind: "reload" })),
       step(drive<DriveAct, Act>({ kind: "count" })),
+      step(drive<DriveAct, Act>({ kind: "theme" })),
       ...queries.map((text) =>
         step(drive<DriveAct, Act>({ kind: "query", text })),
       ),
@@ -790,6 +857,32 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "a-column-button-closes-its-open-column-and-opens-a-closed-one",
       ).toEqual(view.tap.taps.map((tap) => String(tap.was !== "true")));
 
+    // One header at every width: across the window, its parts in order on one line with a column's button at each end, nothing of the old logo or second header, and the theme as one button over a popover
+    expect(view.layout.fullWidth, "the-header-spans-the-window").toEqual(true);
+    expect(
+      view.layout.ordered,
+      "the-header-runs-column-jump-chat-app-column",
+    ).toEqual(true);
+    expect(view.layout.oneRow, "the-header-is-one-row").toEqual(true);
+    expect(
+      view.layout.atEnds,
+      "the-column-buttons-are-at-the-headers-ends",
+    ).toEqual(true);
+    expect(view.layout.brand, "the-header-has-no-logo").toEqual(false);
+    expect(view.layout.chatHeader, "the-chat-has-no-header-of-its-own").toEqual(
+      false,
+    );
+    expect(
+      view.layout.pickerLayout,
+      "the-theme-is-one-button-over-a-popover",
+    ).toEqual("popover");
+
+    if (view.theme !== null)
+      expect(
+        view.theme,
+        "the-theme-button-opens-the-modes-and-the-themes",
+      ).toEqual({ opened: true, mode: true, themes: true });
+
     // The lists load as one when the menu opens, so the wiki page being there means the rest are
     const loaded = view.options.includes(`wiki:${wikiPath}`);
 
@@ -851,11 +944,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ).toEqual(snap.heldCount === 0 ? null : String(snap.heldCount));
 
     // The count is its own press target: it opens Decisions, never the menu
-    if (view.counts.phone !== null && snap.heldCount !== null)
-      expect(view.counts.phone, "the-phone-bar-shows-the-same-count").toEqual(
-        snap.heldCount,
-      );
-
     if (view.counts.needs !== null && snap.heldCount !== null)
       expect(
         view.counts.needs,

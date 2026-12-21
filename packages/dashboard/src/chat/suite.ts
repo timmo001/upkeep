@@ -924,8 +924,7 @@ const doChat = async (page: Page, action: ChatAction) => {
     await page.evaluate((which) => {
       const button = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-chat")
-        ?.shadowRoot?.querySelector(`header.bar [data-${which}]`);
+        ?.shadowRoot?.querySelector(`[data-session-bar] [data-${which}]`);
 
       if (button instanceof HTMLElement) button.click();
     }, action.which);
@@ -934,8 +933,7 @@ const doChat = async (page: Page, action: ChatAction) => {
     await page.waitForFunction(() => {
       const popover = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-chat")
-        ?.shadowRoot?.querySelector("gw-popover");
+        ?.shadowRoot?.querySelector("[data-session-bar] gw-popover");
 
       return (popover?.getAttribute("heading") ?? "") !== "";
     });
@@ -943,8 +941,7 @@ const doChat = async (page: Page, action: ChatAction) => {
     await page.evaluate(() => {
       const popover = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-chat")
-        ?.shadowRoot?.querySelector("gw-popover");
+        ?.shadowRoot?.querySelector("[data-session-bar] gw-popover");
 
       document.documentElement.dataset["tearAsked"] =
         popover?.getAttribute("heading") ?? "";
@@ -1126,6 +1123,8 @@ const extra = (page: Page) =>
     const column = app?.querySelector("upkeep-sessions");
     const chatRoot = chat?.shadowRoot;
     const columnRoot = column?.shadowRoot;
+    // The chat's controls live in the page's one header, not in the chat
+    const bar = app?.querySelector("[data-session-bar]");
 
     const text = (element: Element | null | undefined) =>
       element?.textContent?.replace(/\s+/g, " ").trim() ?? "";
@@ -1268,24 +1267,21 @@ const extra = (page: Page) =>
         coordinator,
         worker: chat?.getAttribute("data-worker") ?? "",
         status: chat?.getAttribute("data-status") ?? "",
-        view: attr(chatRoot?.querySelector("header.bar"), "data-view") ?? "",
-        title: text(chatRoot?.querySelector("header.bar h2")),
-        workerOf: text(
-          chatRoot?.querySelector("header.bar [data-coordinator]"),
-        ),
-        work: text(chatRoot?.querySelector("header.bar [data-work]")),
+        view: attr(bar, "data-view") ?? "",
+        title: text(bar?.querySelector("h2")),
+        workerOf: text(chatRoot?.querySelector(".subtitle [data-coordinator]")),
+        work: text(chatRoot?.querySelector(".subtitle [data-work]")),
         banner: attr(chatRoot?.querySelector("[data-banner]"), "data-banner"),
         successor: attr(
           chatRoot?.querySelector("[data-successor]"),
           "data-successor",
         ),
-        backs: [...(chatRoot?.querySelectorAll("gw-button") ?? [])].filter(
-          (button) => button.textContent.trim().startsWith("Back to"),
-        ).length,
-        backFirst:
-          chatRoot
-            ?.querySelector("header.bar > :first-child")
-            ?.hasAttribute("data-back") ?? false,
+        backs: [
+          ...(chatRoot?.querySelectorAll("gw-button") ?? []),
+          ...(bar?.querySelectorAll("gw-button") ?? []),
+        ].filter((button) => button.textContent.trim().startsWith("Back to"))
+          .length,
+        backFirst: bar?.firstElementChild?.hasAttribute("data-back") ?? false,
         divider: attr(
           chatRoot?.querySelector("[data-divider]"),
           "data-divider",
@@ -1334,27 +1330,18 @@ const extra = (page: Page) =>
           };
         })(),
         header: {
-          startFresh:
-            chatRoot?.querySelector("header.bar [data-start-fresh]") != null,
-          compact: chatRoot?.querySelector("header.bar [data-compact]") != null,
+          startFresh: bar?.querySelector("[data-start-fresh]") != null,
+          compact: bar?.querySelector("[data-compact]") != null,
           oneRow: (() => {
-            const bar = chatRoot?.querySelector("header.bar");
-
-            if (bar == null) return true;
-
-            const box = bar.getBoundingClientRect();
-
-            return [...bar.children].every((child) => {
+            const middles = [...(bar?.children ?? [])].flatMap((child) => {
               const rect = child.getBoundingClientRect();
 
-              return (
-                rect.width === 0 ||
-                Math.abs(
-                  rect.top + rect.height / 2 - (box.top + box.height / 2),
-                ) <
-                  box.height / 2
-              );
+              return rect.width === 0 ? [] : [rect.top + rect.height / 2];
             });
+
+            return middles.length === 0
+              ? true
+              : Math.max(...middles) - Math.min(...middles) < 4;
           })(),
           asked: document.documentElement.dataset["tearAsked"] ?? null,
         },
