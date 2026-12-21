@@ -22,7 +22,9 @@
  * a read of a thread with no session settles his replies unless it's marked
  * as a peek. A thread archived with `resolve_message` is open again once a
  * message is written after it, and archiving it again changes nothing until it
- * is reopened first, as the live Inbox does. Its refusals are long, as the live ones are.
+ * is reopened first, as the live Inbox does. A message that is only a question
+ * already asked in its thread isn't posted, and its answer says so
+ * (`posted: false`), as the live one's does. Its refusals are long, as the live ones are.
  */
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 /* oxlint-disable timmo-effect/prefer-platform-services -- the registry changes from synchronous fake-Inbox methods, outside the code under test */
@@ -142,7 +144,32 @@ export interface FakeMessage {
   readonly session?: string;
   /** For his verdict on a guided review: the review's message and the verdict, as a full read shows it. */
   verdict?: { readonly of: string; readonly verdict: string };
+  /** The question its block asks, as the Inbox compares two: its prompt and choices, case, punctuation and spacing aside. */
+  readonly asks?: string;
 }
+
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[`*_~"'()[\]{}.,:;!?-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** The question a body's block asks, compared as the live Inbox compares two, or none without one. */
+const asksOf = (body: string) => {
+  const block = /^:::question[^\n]*\n([\s\S]*?)^:::\s*$/m.exec(body)?.[1];
+
+  if (block === undefined) return undefined;
+
+  const [prompt = "", ...rest] = block.split("\n");
+
+  const choices = rest
+    .filter((line) => line.startsWith("- [ ] "))
+    .map((line) => words(line.slice(6).split(" \u2014 ")[0] ?? ""))
+    .toSorted();
+
+  return JSON.stringify([words(prompt), choices]);
+};
 
 /** The files a guide names, in its sections and its unplaced ones. */
 const GuideFiles = Schema.Struct({
@@ -530,6 +557,40 @@ export class FakeInbox {
               "idempotency_conflict: that idempotency_key was used with a different body, reply_to, subject or supersedes; send it with the same parameters, or use a new key",
             );
 
+      const asks = asksOf(body);
+
+      // As the live Inbox: a message that is only a question already asked
+      // in its thread (not replaced) isn't posted, and says so in its answer
+      if (
+        input.supersedes === undefined &&
+        replyTo !== undefined &&
+        asks !== undefined &&
+        body.replace(/^:::question[\s\S]*?^:::\s*$/gm, "").trim().length <= 400
+      ) {
+        const into = this.find(replyTo);
+
+        const earlier = this.threads
+          .get(into ?? "")
+          ?.findLast(
+            (message) =>
+              message.author === "agent" &&
+              message.asks === asks &&
+              message.questions.some(
+                (question) => question.state !== "replaced",
+              ),
+          );
+
+        if (into !== undefined && earlier !== undefined)
+          return ok({
+            thread_id: into,
+            posted: false,
+            asked_before: earlier.questions.map(
+              (question) => `${earlier.id}/${question.key}`,
+            ),
+            kind: "repeat",
+          });
+      }
+
       const replaced: Array<FakeQuestion> = [];
 
       if (input.supersedes !== undefined) {
@@ -635,6 +696,7 @@ export class FakeInbox {
         questions: [],
         key,
         ...(session !== undefined && { session }),
+        ...(asks !== undefined && { asks }),
       };
 
       thread ??= message.id;

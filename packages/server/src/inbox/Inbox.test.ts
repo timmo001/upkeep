@@ -1972,6 +1972,68 @@ test("a permissions thread is reused only while one of its items is open", async
   expect(result.second).not.toBe(result.first);
 });
 
+test("one answer on a card a repeat joined settles every item sharing it, and the card is withdrawn only once none is open", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(decision("One"));
+      const two = yield* held.hold(decision("Two"));
+      const three = yield* held.hold(decision("Three"));
+      const four = yield* held.hold(decision("Four"));
+
+      const first = yield* inbox.sendHeld({ held: one.id });
+      const other = yield* inbox.sendHeld({ held: three.id });
+
+      // The door answered the repeats with the earlier cards' messages
+      yield* held.markSent({
+        held: two.id,
+        thread: first.thread,
+        message: first.message,
+      });
+
+      yield* held.markSent({
+        held: four.id,
+        thread: other.thread,
+        message: other.message,
+      });
+
+      yield* inbox.ingest(
+        incoming("a", first.thread, "r1", {
+          inReplyTo: first.message,
+          answers: { [`${first.message}/q`]: "no" },
+        }),
+      );
+
+      // One shared card is answered in the dashboard, then the other
+      // item sharing it is
+      yield* held.answer({ held: three.id, choice: "yes", from: "dashboard" });
+      yield* settle;
+
+      const beforeLast = door.state.withdrawals.length;
+
+      yield* held.answer({ held: four.id, choice: "yes", from: "dashboard" });
+      yield* settle;
+
+      return {
+        one: (yield* held.get({ held: one.id })).answer,
+        two: (yield* held.get({ held: two.id })).answer,
+        beforeLast,
+        withdrawals: door.state.withdrawals.filter(
+          (entry) => entry.message === other.message,
+        ).length,
+      };
+    }),
+  );
+
+  expect(result.one).toMatchObject({ from: "inbox", choice: "no" });
+  expect(result.two).toMatchObject({ from: "inbox", choice: "no" });
+  expect(result.beforeLast).toBe(0);
+  expect(result.withdrawals).toBe(1);
+});
+
 const review = (title: string): NewHeld => ({
   kind: "review",
   coordinator: homeAssistant,

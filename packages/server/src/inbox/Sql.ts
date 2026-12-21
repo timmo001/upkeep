@@ -30,7 +30,10 @@
  *   a guided review (`<message>/verdict`) answers Approve or the item's way of
  *   sending the change back, with the comments. Words that answer no card and
  *   name no choice of an item that has choices are a comment: the card stays
- *   open and the reply goes on to the next target.
+ *   open and the reply goes on to the next target. A card a repeated send
+ *   joined (the door answers with the earlier card's message) is marked sent
+ *   on each item, so one answer on it settles every open item sharing it, and
+ *   its question is withdrawn only once none of them is open.
  *
  * Log rows (`talk`, none of them notable but `The user replied`): sends, replies,
  * and the door change. Rows are written after the write they describe.
@@ -387,9 +390,11 @@ export const layerSql = Layer.effect(
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            if ("subject" in input)
+            // A new thread, or a send that landed in another one than it
+            // asked for (a repeat asked again after its card was answered)
+            if ("subject" in input || sent.thread !== input.thread)
               yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, coordinator, work, session, door)
-                VALUES (${sent.thread}, ${input.subject}, ${input.coordinator ?? null},
+                VALUES (${sent.thread}, ${"subject" in input ? input.subject : (existing?.subject ?? input.thread)}, ${input.coordinator ?? null},
                   ${input.work ?? null}, ${input.session ?? null}, ${primary.machine})`;
 
             yield* sql`INSERT OR IGNORE INTO inbox_sent (key, thread, message, held, session, coordinator, withdrawn, at)
@@ -419,6 +424,16 @@ export const layerSql = Layer.effect(
         Effect.map((found) => found.state === "open"),
         Effect.catchTag("HeldNotFound", () => Effect.succeed(false)),
       );
+
+    /** The open held items marked sent with this message: a card a repeat joined settles every one of them. */
+    const sharing = (message: string) =>
+      held
+        .list({})
+        .pipe(
+          Effect.map((items) =>
+            items.filter((item) => item.sent?.message === message),
+          ),
+        );
 
     /** The newest of a coordinator's permissions threads that has a held item still open in it. */
     const openPermissionThread = (
@@ -783,12 +798,21 @@ export const layerSql = Layer.effect(
           )
             continue;
 
-          const result = yield* answerHeld(sent.held, reply, sent.message);
+          // A card a repeat joined is shared by every open item marked sent
+          // with its message: one answer settles each of them
+          const ids = new Set([
+            sent.held,
+            ...(yield* sharing(sent.message)).map((each) => each.id),
+          ]);
 
-          results.set(sent.held, result);
+          for (const id of ids) {
+            const result = yield* answerHeld(id, reply, sent.message);
 
-          if ("taken" in result) taken.push(sent.held);
-          else if (!notes.includes(result.note)) notes.push(result.note);
+            results.set(id, result);
+
+            if ("taken" in result) taken.push(id);
+            else if (!notes.includes(result.note)) notes.push(result.note);
+          }
         }
 
         yield* tell(
@@ -1165,6 +1189,10 @@ export const layerSql = Layer.effect(
 
         const message = item.sent.message;
         const thread = item.sent.thread;
+
+        // The card stays while another open item shares it
+        if ((yield* sharing(message)).some((other) => other.id !== item.id))
+          return;
 
         const claimed = yield* sql<{
           readonly thread: string;

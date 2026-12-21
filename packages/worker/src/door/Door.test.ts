@@ -1300,6 +1300,57 @@ test("a thread for a coordinator whose session is on another machine is not file
   await runtime.dispose();
 });
 
+test("a card's repeat joins the earlier card while it's open, and is asked again in a new thread once it was answered", async () => {
+  const question = [
+    "Session asks: bash: git push",
+    "",
+    ":::question",
+    "Session asks: bash: git push",
+    "",
+    "- [ ] Allow once",
+    "- [ ] Deny",
+    "",
+    ":::",
+  ].join("\n");
+
+  const runtime = open();
+
+  const first = await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.send(
+        decodeSend({ key: "a", send: { subject: "Asks", body: question } }),
+      ),
+    ),
+  );
+
+  const thread = String(first.thread);
+
+  const repeat = (key: string) =>
+    Effect.flatMap(Door, (door) =>
+      door.send(decodeSend({ key, send: { thread, body: question } })),
+    );
+
+  const joined = await runtime.runPromise(repeat("b"));
+
+  expect(String(joined.message)).toBe(String(first.message));
+  expect(String(joined.thread)).toBe(thread);
+  expect(inbox.threads.get(thread)).toHaveLength(1);
+
+  // He answers the shared card, so the same question is asked afresh
+  inbox.person(thread, "yes", { [`q-${first.message}`]: "Allow once" });
+
+  const again = await runtime.runPromise(repeat("c"));
+  const retried = await runtime.runPromise(repeat("c"));
+
+  expect(String(again.thread)).not.toBe(thread);
+  expect(String(again.message)).not.toBe(String(first.message));
+  expect(String(retried.message)).toBe(String(again.message));
+  expect(inbox.threads.get(thread)).toHaveLength(2);
+  expect(inbox.threads.get(String(again.thread))?.[0]?.body).toBe(question);
+
+  await runtime.dispose();
+});
+
 const change = [
   "diff --git a/src/a.ts b/src/a.ts",
   "index 1111111..2222222 100644",

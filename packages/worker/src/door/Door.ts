@@ -22,6 +22,12 @@
  * A send for a held review item that has a saved diff goes as a guided
  * review (`submit_guide`, `review: true`) of that diff instead, under the same
  * key and place; the card is sent when the Inbox refuses the guide.
+ *
+ * Since Plannotator 0.29.48 a question already asked in its thread isn't
+ * posted (`posted: false`, kind `repeat`). When that earlier card is still
+ * open the send returns its message, so the held item is marked sent with it
+ * and one answer settles every item sharing it; when it was answered the
+ * question goes again into a new thread. A held-back `look` fails the send.
  */
 import type {
   InboxSent,
@@ -50,6 +56,53 @@ const Sent = Schema.Struct({
   message_id: Schema.String,
   thread_id: Schema.String,
 });
+
+/** A question the Inbox held back as one already asked in its thread (`kind: "repeat"`), or a merge after a look he approved (`"look"`): nothing was posted. */
+const HeldBack = Schema.Struct({
+  posted: Schema.Literal(false),
+  thread_id: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String),
+  asked_before: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const Posted = Schema.Union([Sent, HeldBack]);
+
+/** The cards of a thread with the state of each question, the ones outside the window listed on the thread with the message that asked them. */
+const Cards = Schema.Struct({
+  thread: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        questions: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({ key: Schema.String, state: Schema.String }),
+          ),
+        ),
+      }),
+    ),
+    questions: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          message_id: Schema.optionalKey(Schema.String),
+          key: Schema.String,
+          state: Schema.String,
+        }),
+      ),
+    ),
+  }),
+});
+
+/** A draft he hasn't sent is still open. */
+const openStates = new Set(["open", "picked"]);
+
+const subjectOf = (body: string) => {
+  const line = body
+    .split("\n")
+    .map((each) => each.replace(/^#+\s*/, "").trim())
+    .find((each) => each !== "");
+
+  return (line ?? "Question").slice(0, 100);
+};
 
 const Done = Schema.Json;
 
@@ -207,7 +260,71 @@ export const layer = Layer.effect(
         const guide =
           target.held === undefined ? undefined : yield* guided(target.held);
 
-        const plain = call("send_message", { ...base(input), ...where }, Sent);
+        // The Inbox holds back a question already asked in its thread. A
+        // card still open there is shared: this send's message is that one,
+        // and one answer settles both items. One already answered is asked
+        // again in a thread of its own.
+        const plain = Effect.gen(function* () {
+          const answer = yield* call(
+            "send_message",
+            { ...base(input), ...where },
+            Posted,
+          );
+
+          if ("message_id" in answer) return answer;
+
+          const thread =
+            answer.thread_id ?? ("thread" in target ? target.thread : "");
+
+          const before = answer.asked_before ?? [];
+
+          const refuse = (why: string) =>
+            new PlannotatorFailed({
+              message: `plannotator inbox call send_message held the question back as asked already (${answer.kind ?? "repeat"}): ${why}`,
+              code: "asked_before",
+            });
+
+          if (answer.kind !== "repeat" || thread === "" || before.length === 0)
+            return yield* refuse(before.join(", ") || "no earlier card named");
+
+          const read = yield* call(
+            "read_thread",
+            { thread_id: thread, limit: 100, include_resolved: true },
+            Cards,
+          );
+
+          const states = before.flatMap((id) => {
+            const [message = "", key = ""] = id.split("/");
+
+            const state =
+              read.thread.messages
+                .find((each) => each.id === message)
+                ?.questions?.find((each) => each.key === key)?.state ??
+              read.thread.questions?.find(
+                (each) => each.message_id === message && each.key === key,
+              )?.state;
+
+            return state === undefined ? [] : [{ message, state }];
+          });
+
+          if (states.length === 0)
+            return yield* refuse(`${before.join(", ")} isn't in the thread`);
+
+          const open = states.find((each) => openStates.has(each.state));
+
+          if (open !== undefined)
+            return { message_id: open.message, thread_id: thread };
+
+          return yield* call(
+            "send_message",
+            {
+              body: target.body,
+              idempotency_key: `${input.key}:again`,
+              subject: subjectOf(target.body),
+            },
+            Sent,
+          );
+        });
 
         // A guided review's verdict comes back as the reply that answers the
         // item; the card is the way when the Inbox refuses the guide
