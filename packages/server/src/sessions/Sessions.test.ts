@@ -2780,18 +2780,21 @@ const answerBuilderReview = (choice: string) =>
     }),
   );
 
-test("a review with a change ends its builder on Approve, Drop and Start fresh, but not on Request changes, and never tells it", async () => {
-  for (const choice of ["approve", "drop", "revise-fresh"]) {
+test("a review with a change ends its builder on Drop and Start fresh, but not on Approve or Request changes, and never tells it", async () => {
+  for (const choice of ["drop", "revise-fresh"]) {
     const result = await answerBuilderReview(choice);
 
     expect(result.row.state, choice).toBe("ended");
     expect(result.delivered, choice).toEqual([]);
   }
 
-  const resumed = await answerBuilderReview("revise-resume");
+  // An Approve that fails is held again and may be resumed; the sweep ends the builder once it lands
+  for (const choice of ["approve", "revise-resume"]) {
+    const kept = await answerBuilderReview(choice);
 
-  expect(resumed.row.state).not.toBe("ended");
-  expect(resumed.delivered).toEqual([]);
+    expect(kept.row.state, choice).not.toBe("ended");
+    expect(kept.delivered, choice).toEqual([]);
+  }
 });
 
 test("list filters, search finds by title and why for one coordinator, and changes carries every write", async () => {

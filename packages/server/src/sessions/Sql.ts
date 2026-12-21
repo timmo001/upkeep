@@ -2166,8 +2166,10 @@ export const layerSql = Layer.effectContext(
       }
 
       // A review with a change is settled by `review-settle`, not by telling
-      // its builder. Its builder ends here, once the answer is final: a resume
-      // is left to the run that resumes it
+      // its builder. Dropped or started fresh, its builder ends here, as the
+      // answer is final. An Approve that fails is held again for another
+      // answer, so its builder stays for that, and a resume is left to the run
+      // that resumes it: the sweep ends them once nothing waits on them
       if (item.kind === "review") {
         const detail = yield* held
           .detail({ held: item.id })
@@ -2178,8 +2180,7 @@ export const layerSql = Layer.effectContext(
 
           if (
             builder !== undefined &&
-            (item.answer.choice === "approve" ||
-              item.answer.choice === "drop" ||
+            (item.answer.choice === "drop" ||
               item.answer.choice === "revise-fresh")
           )
             yield* end({ session: builder }).pipe(
