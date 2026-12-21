@@ -1,7 +1,7 @@
 /**
  * The Runs service's RPC group, and `layerRemote`, the service answered by
  * the server over whichever RPC protocol the caller provides. Workers call
- * `claim`, `heartbeat`, `progress` and `finish` over their channel.
+ * `claim`, `heartbeat`, `progress`, `finish` and `release` over their channel.
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
@@ -22,6 +22,7 @@ import {
   RunChange,
   RunFilter,
   RunNotFound,
+  Release,
   RunRef,
   Unpark,
   UpkeepEvent,
@@ -53,6 +54,10 @@ export class Rpcs extends RpcGroup.make(
     payload: Finished,
     error: Schema.Union([RunNotFound, LeaseLost]),
   }),
+  Rpc.make("runs.release", {
+    payload: Release,
+    error: Schema.Union([RunNotFound, LeaseLost]),
+  }),
   Rpc.make("runs.park", { payload: NewPark, success: Park }),
   Rpc.make("runs.unpark", { payload: Unpark }),
   Rpc.make("runs.parks", { success: Schema.Array(Park) }),
@@ -78,6 +83,7 @@ export const layerRemote = Layer.effect(
       heartbeat: (input) => call(client["runs.heartbeat"](input)),
       progress: (input) => call(client["runs.progress"](input)),
       finish: (input) => call(client["runs.finish"](input)),
+      release: (input) => call(client["runs.release"](input)),
       park: (input) => call(client["runs.park"](input)),
       unpark: (input) => call(client["runs.unpark"](input)),
       parks: () => call(client["runs.parks"]()),

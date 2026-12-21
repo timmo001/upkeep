@@ -27,6 +27,7 @@ import {
   type PlaceRequest,
   Placement,
   ProtocolMismatch,
+  Restart,
   type SetName,
   type SetPlacement,
   Welcome,
@@ -73,12 +74,16 @@ interface Row {
   readonly instance: string | null;
   readonly started_at: string | null;
   readonly name: string | null;
+  readonly restart: string | null;
 }
 
 const capabilitiesJson = Schema.fromJsonString(Capabilities);
 const placementJson = Schema.fromJsonString(Placement);
+const restartJson = Schema.fromJsonString(Restart);
 const encodeCapabilities = Schema.encodeSync(capabilitiesJson);
 const encodePlacement = Schema.encodeSync(placementJson);
+const encodeRestart = Schema.encodeSync(restartJson);
+const decodeRestart = Schema.decodeUnknownOption(restartJson);
 const decodeMachine = Schema.decodeUnknownSync(Machine);
 
 const defaultPlacement: Placement = {
@@ -100,6 +105,10 @@ const toMachine = (row: Row, connected: boolean): Machine =>
     lastSeen: row.last_seen,
     // A machine stored before its start was kept is taken to have started long ago, so it cuts nothing off
     startedAt: row.started_at ?? "1970-01-01T00:00:00.000Z",
+    ...(row.restart !== null &&
+      Option.isSome(decodeRestart(row.restart)) && {
+        restart: JSON.parse(row.restart),
+      }),
   });
 
 export const layerService = Layer.effect(
@@ -171,12 +180,33 @@ export const layerService = Layer.effect(
             const existing =
               (yield* sql<Row>`SELECT * FROM machines WHERE id = ${input.machine}`)[0];
 
-            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen, instance, started_at)
-              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now}, ${input.instance}, ${now})
+            // A restart already pending in this process keeps the time it began
+            const began =
+              existing?.instance === input.instance && existing.restart !== null
+                ? Option.map(
+                    decodeRestart(existing.restart),
+                    (each) => each.since,
+                  )
+                : Option.none();
+
+            const restart =
+              input.restart === undefined
+                ? null
+                : encodeRestart({
+                    ...(input.restart.installed !== undefined && {
+                      installed: input.restart.installed,
+                    }),
+                    since: Option.getOrElse(began, () =>
+                      DateTime.makeUnsafe(now),
+                    ),
+                  });
+
+            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen, instance, started_at, restart)
+              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now}, ${input.instance}, ${now}, ${restart})
               ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
                 capabilities = excluded.capabilities, last_seen = excluded.last_seen,
                 started_at = CASE WHEN machines.instance IS excluded.instance THEN machines.started_at ELSE excluded.started_at END,
-                instance = excluded.instance`;
+                instance = excluded.instance, restart = excluded.restart`;
 
             yield* Ref.set(before, existing);
           }),
@@ -192,8 +222,11 @@ export const layerService = Layer.effect(
 
       yield* log.append({
         kind: "system",
-        text: `${input.machine} connected (version ${input.version})`,
-        notable: changed,
+        text:
+          input.restart === undefined
+            ? `${input.machine} connected (version ${input.version})`
+            : `${input.machine} will restart from ${input.version}${input.restart.installed === undefined ? "" : ` to ${input.restart.installed}`}`,
+        notable: changed || input.restart !== undefined,
         level: "info",
       });
 

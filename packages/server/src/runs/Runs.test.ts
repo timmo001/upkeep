@@ -1156,6 +1156,74 @@ test("a lease that lapses requeues the run once, and fails it the second time wi
   ).toBe(true);
 });
 
+test("a run a worker hands back is queued again, not failed, and goes to the machine that carries on with it or to any", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [first] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (first === undefined) throw new Error("nothing claimed");
+
+      yield* runs.progress({
+        key: `${first.id}:1:0:start`,
+        run: first.id,
+        machine: alpha,
+        step: 0,
+      });
+
+      const stranger = yield* Effect.flip(
+        runs.release({ run: first.id, machine: beta, resume: false }),
+      );
+
+      yield* runs.release({ run: first.id, machine: alpha, resume: true });
+
+      const queued = yield* runs.get({ run: first.id });
+      const elsewhere = yield* runs.claim({ machine: beta, lanes: 1 });
+      const [second] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (second === undefined) throw new Error("not claimed again");
+
+      yield* runs.finish(finished("end", second.id, alpha));
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [next] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (next === undefined) throw new Error("the next run wasn't claimed");
+
+      yield* runs.release({ run: next.id, machine: alpha, resume: false });
+
+      const [third] = yield* runs.claim({ machine: beta, lanes: 1 });
+
+      const late = yield* Effect.flip(
+        runs.release({ run: next.id, machine: alpha, resume: false }),
+      );
+
+      return { first, stranger, queued, elsewhere, second, next, third, late };
+    }),
+  );
+
+  expect(result.first.lease?.attempt).toBe(1);
+  expect(result.stranger._tag).toBe("LeaseLost");
+  expect(result.queued.state).toBe("queued");
+  expect(result.queued.lease).toBeUndefined();
+  expect(result.queued.machine).toBe(alpha);
+  expect(result.elsewhere).toEqual([]);
+  expect(result.second.id).toBe(result.first.id);
+  expect(result.second.lease?.attempt).toBe(2);
+  expect(result.third?.id).toBe(result.next.id);
+  expect(result.third?.lease?.attempt).toBe(1);
+  expect(result.late._tag).toBe("LeaseLost");
+});
+
 test("a run a worker finishes interrupted fires no automation.failed, queues no heal and doesn't count towards backoff", async () => {
   const result = await run(
     Effect.gen(function* () {

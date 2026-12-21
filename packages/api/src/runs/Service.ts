@@ -17,6 +17,7 @@ import type {
   Progress,
   Queue,
   Queued,
+  Release,
   Run,
   RunChange,
   RunFilter,
@@ -45,6 +46,10 @@ export interface Interface {
   /** Ends the run: its rows go to the log and it leaves the table. */
   readonly finish: (
     input: Finished,
+  ) => Effect.Effect<void, RunNotFound | LeaseLost>;
+  /** Gives a run back for a restart: queued again, as a new attempt, and pinned to its machine when it left work there. */
+  readonly release: (
+    input: Release,
   ) => Effect.Effect<void, RunNotFound | LeaseLost>;
   readonly park: (input: NewPark) => Effect.Effect<Park>;
   readonly unpark: (input: Unpark) => Effect.Effect<void>;

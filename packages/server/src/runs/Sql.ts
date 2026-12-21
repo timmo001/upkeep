@@ -37,6 +37,7 @@ import {
   type LeaseRef,
   type NewPark,
   type Progress,
+  type Release,
   type Queue,
   type Queued,
   type RunFilter,
@@ -973,6 +974,51 @@ export const layerSql = Layer.effect(
       if (finished !== undefined) yield* announce(finished, closing, now);
     });
 
+    const release = Effect.fn("Runs.release")(function* (input: Release) {
+      const row = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const found = yield* byId(input.run);
+
+            if (found === undefined)
+              return yield* new RunNotFound({ run: input.run });
+
+            if (found.lease_machine !== input.machine)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            // A run that never started took no attempt of its own: its keys
+            // are unused, so the next claim can count it again
+            yield* sql`UPDATE runs SET state = 'queued', lease_machine = NULL, lease_until = NULL, started_at = NULL, step = NULL,
+              attempt = CASE WHEN state = 'leased' THEN MAX(attempt - 1, 0) ELSE attempt END,
+              machine = ${input.resume ? input.machine : found.machine}
+              WHERE id = ${input.run}`;
+
+            return found;
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die));
+
+      const run = toRun(row);
+
+      yield* publishChanged(input.run);
+
+      yield* log.append({
+        kind: "run",
+        text: `${run.definition.title} was handed back by ${input.machine}${input.resume ? ", to carry on there" : ""}`,
+        notable: false,
+        level: "info",
+        run: run.id,
+        automation: run.automation,
+        coordinator: run.coordinator,
+        key: `run-released:${run.id}:${row.attempt}`,
+      });
+
+      yield* nudge();
+    });
+
     const cancel = Effect.fn("Runs.cancel")(function* (input: RunRef) {
       const row = yield* byId(input.run).pipe(Effect.orDie);
 
@@ -1533,6 +1579,7 @@ export const layerSql = Layer.effect(
       heartbeat,
       progress,
       finish,
+      release,
       park,
       unpark,
       parks,

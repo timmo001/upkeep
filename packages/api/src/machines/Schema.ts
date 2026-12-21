@@ -31,6 +31,16 @@ export const Placement = Schema.Struct({
 
 export interface Placement extends Schema.Schema.Type<typeof Placement> {}
 
+/** A worker that's been asked to restart onto a newer install, and is finishing what it has in hand first. */
+export const Restart = Schema.Struct({
+  /** The version installed now, read from the binary the service starts; left out when it couldn't be read. */
+  installed: Schema.optionalKey(Schema.NonEmptyString),
+  /** When it started draining. */
+  since: Instant,
+});
+
+export interface Restart extends Schema.Schema.Type<typeof Restart> {}
+
 export const Machine = Schema.Struct({
   id: MachineId,
   /** What people call it, set from the dashboard or CLI: the id stays the key everywhere. Left out, the id shows. */
@@ -43,6 +53,8 @@ export const Machine = Schema.Struct({
   lastSeen: Instant,
   /** When the worker's current process first said hello: a link that dropped and came back leaves it alone, a restart moves it. */
   startedAt: Instant,
+  /** Set while the worker is draining to restart: `version` is still what it runs, `installed` what it will run when it's back. */
+  restart: Schema.optionalKey(Restart),
 });
 
 export interface Machine extends Schema.Schema.Type<typeof Machine> {}
@@ -59,6 +71,10 @@ export const Hello = Schema.Struct({
   capabilities: Capabilities,
   /** Names this process of the worker, so the server can tell a dropped link that came back from a worker that restarted. */
   instance: Schema.NonEmptyString,
+  /** Said again while the worker drains to restart, so the server can show a restart is pending; left out otherwise, and a new process says none. */
+  restart: Schema.optionalKey(
+    Schema.Struct({ installed: Schema.optionalKey(Schema.NonEmptyString) }),
+  ),
 });
 
 export interface Hello extends Schema.Schema.Type<typeof Hello> {}

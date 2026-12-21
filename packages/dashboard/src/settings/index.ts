@@ -272,6 +272,15 @@ const sectionIn = (url: URL) => {
 /** The keys that move between the sections. */
 const moves: ReadonlyArray<string> = ["ArrowUp", "ArrowDown", "Home", "End"];
 
+/** What a pending restart says: the version it goes to, when the machine knows it, against the one it runs now. */
+const restartText = (
+  restart: NonNullable<Machine["restart"]>,
+  running: string,
+) =>
+  restart.installed === undefined
+    ? `Restart pending, running ${running}`
+    : `Restart pending: installed ${restart.installed}, running ${running}`;
+
 const slide = (from: SectionId | undefined, to: SectionId | undefined) =>
   to === undefined ||
   (from !== undefined && sectionIds.indexOf(to) < sectionIds.indexOf(from))
@@ -1925,6 +1934,13 @@ export class SettingsSheet extends Sheet implements Guard {
                 ${machine.capabilities.runners.join(" and ")},
                 ${machine.placement.lanes} lanes</span
               >
+              ${
+                machine.restart === undefined
+                  ? nothing
+                  : html`<gw-chip size="small" tone="warning" data-restart
+                      >${restartText(machine.restart, machine.version)}</gw-chip
+                    >`
+              }
               <gw-button
                 size="xs"
                 appearance="outlined"

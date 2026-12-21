@@ -95,6 +95,64 @@ test("a hello with the same instance keeps when the process started, and a new i
   expect(result.afterStart).toBeGreaterThan(result.started);
 });
 
+test("a hello that says a restart is pending shows the installed version against the running one, keeps its start across links, and a new process clears it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const first = yield* attach(machineId("box"));
+
+      yield* sayHello(first, { instance: "one" });
+
+      const quiet = yield* machines.get({ machine: machineId("box") });
+
+      yield* sayHello(first, {
+        instance: "one",
+        restart: { installed: "1.1.0" },
+      });
+
+      const pending = yield* machines.get({ machine: machineId("box") });
+      const listed = yield* machines.list();
+
+      yield* first.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+      yield* Effect.sleep("20 millis");
+
+      const again = yield* attach(machineId("box"));
+
+      yield* sayHello(again, {
+        instance: "one",
+        restart: { installed: "1.1.0" },
+      });
+
+      const kept = yield* machines.get({ machine: machineId("box") });
+
+      yield* again.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+      yield* Effect.sleep("20 millis");
+
+      const restarted = yield* attach(machineId("box"));
+
+      yield* sayHello(restarted, { instance: "two", version: "1.1.0" });
+
+      const after = yield* machines.get({ machine: machineId("box") });
+
+      return { quiet, pending, listed, kept, after };
+    }),
+  );
+
+  expect(result.quiet.restart).toBeUndefined();
+  expect(result.pending.version).toBe("1.0.0");
+  expect(result.pending.restart?.installed).toBe("1.1.0");
+  expect(result.listed[0]?.restart?.installed).toBe("1.1.0");
+
+  expect(result.kept.restart?.since.epochMilliseconds).toBe(
+    result.pending.restart?.since.epochMilliseconds,
+  );
+
+  expect(result.after.version).toBe("1.1.0");
+  expect(result.after.restart).toBeUndefined();
+});
+
 test("a hello adds the machine with the default placement, and only a new machine or version is notable", async () => {
   const result = await run(
     Effect.gen(function* () {

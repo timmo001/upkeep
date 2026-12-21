@@ -69,6 +69,9 @@ export const layer = Layer.unwrap(
       ServerRpcs.toLayerHandler("runs.finish", (input) =>
         requireMachine(input.machine).pipe(Effect.andThen(runs.finish(input))),
       ),
+      ServerRpcs.toLayerHandler("runs.release", (input) =>
+        requireMachine(input.machine).pipe(Effect.andThen(runs.release(input))),
+      ),
       ServerRpcs.toLayerHandler("runs.queue", (input) =>
         Effect.gen(function* () {
           const caller = yield* requireScope(...editors, "worker");

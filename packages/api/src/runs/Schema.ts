@@ -175,6 +175,20 @@ export const LeaseRef = Schema.Struct({ run: RunId, machine: MachineId });
 
 export interface LeaseRef extends Schema.Schema.Type<typeof LeaseRef> {}
 
+/**
+ * A worker giving a run back, because it's restarting: the lease goes and the
+ * run is queued again, to be claimed as a new attempt. With `resume` the run
+ * left work on this machine its next attempt picks up (an agent session, its
+ * worktree), so only this machine may claim it.
+ */
+export const Release = Schema.Struct({
+  run: RunId,
+  machine: MachineId,
+  resume: Schema.Boolean,
+});
+
+export interface Release extends Schema.Schema.Type<typeof Release> {}
+
 export const Progress = Schema.Struct({
   /** Repeating a key changes nothing more. */
   key: Schema.NonEmptyString,

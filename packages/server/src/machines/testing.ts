@@ -350,7 +350,12 @@ export const sayHello = (
   overrides: Partial<
     Pick<
       Hello,
-      "machine" | "protocol" | "version" | "capabilities" | "instance"
+      | "machine"
+      | "protocol"
+      | "version"
+      | "capabilities"
+      | "instance"
+      | "restart"
     >
   > = {},
 ) =>
