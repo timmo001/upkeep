@@ -102,6 +102,11 @@ deleted.
 A coordinator ends each worker as soon as its result is in, and closes the
 work's sessions when the work is done.
 
+Upkeep also checks every idle session when it starts and every minute after, so
+sessions left idle before a restart end too: those of an automation run that no
+longer exists, of work that is done, and of a reviewer or researcher whose
+report went out more than ten minutes ago.
+
 ## The brief after a compaction
 
 A coordinator's brief is built by the server (see [Coordinators](/coordinators#the-brief)).

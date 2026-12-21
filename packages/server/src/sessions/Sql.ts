@@ -20,7 +20,8 @@
  * waiting on something it started or stopped partway; a second idle in a row
  * that stopped is held as a `failure`, and a waiting one only wakes it when
  * it asks something. Finished sessions end themselves: a run's when it
- * finishes (and by a sweep for what that missed, after 15 idle minutes), a
+ * finishes (and, at startup and every minute, by a sweep over every idle
+ * session for what that missed), a
  * worker's when its work is done, a reviewer's or researcher's once a turn
  * ends with its report. A worker idle across a restart, on work in progress,
  * is told once to carry on 30 minutes after it, and flagged to its
@@ -262,8 +263,8 @@ const retries = 3;
 const retryEvery = Duration.seconds(1);
 const keptFor = Duration.days(7);
 
-/** How long a finished run's session idles, with nothing waiting on it, before the sweep ends it. */
-const leakedAfter = Duration.minutes(15);
+/** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
+const reportedFor = Duration.minutes(10);
 
 /** The roles that are done once a turn ends with their report. */
 const endsAfterReport: ReadonlyArray<string> = ["reviewer", "researcher"];
@@ -2365,9 +2366,9 @@ export const layerSql = Layer.effectContext(
       );
     });
 
-    /** Ends the worker's session when the work it's on is done, unless something is still running below it. */
+    /** Ends the worker's session when the work it's on is done, unless something is still running below it. Whether it did. */
     const endIfWorkDone = Effect.fnUntraced(function* (row: Row) {
-      if (row.owner_work === null || row.role === "coordinator") return;
+      if (row.owner_work === null || row.role === "coordinator") return false;
 
       const found = yield* works
         .get({ work: decodeWorkId(row.owner_work) })
@@ -2378,9 +2379,11 @@ export const layerSql = Layer.effectContext(
         found.value.state !== "done" ||
         (yield* busyBelow(row.id, false))
       )
-        return;
+        return false;
 
       yield* endFinished(row, "its work is done");
+
+      return true;
     });
 
     /** A work item reached done: its idle sessions end now, and any still busy when they next go idle. */
@@ -3119,13 +3122,23 @@ export const layerSql = Layer.effectContext(
 
     // ---- sessions nothing needs any more --------------------------------
 
+    /** What open held items are about: a session one names is waited on, and stays for the answer. */
+    const waitedOn = Effect.fnUntraced(function* () {
+      return new Set<string>(
+        (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
+          item.about.session === undefined ? [] : [item.about.session],
+        ),
+      );
+    });
+
     /**
      * Ends the sessions of runs that have left the table when nothing needs
-     * them. A run's finish ends its sessions (`endRunSessions`), and this also
-     * runs for what that missed: nothing else ends one when its question is
-     * answered or superseded, when a retried step makes a second builder for a
-     * review that already exists, or when the link drops under the step's own
-     * end. A session stays when:
+     * them. A run's finish ends its sessions (`endRunSessions`), and the sweep
+     * ends the idle ones of every run that is gone, whenever it left: nothing
+     * else ends one when its question is answered or superseded, when a
+     * retried step makes a second builder for a review that already exists,
+     * when the link drops under the step's own end, or when the run was
+     * pruned before this ran. A session stays when:
      *
      * - its run is still there (queued, running or deferred);
      * - an open item is about it, or something below it is busy;
@@ -3141,11 +3154,7 @@ export const layerSql = Layer.effectContext(
 
       const now = yield* DateTime.now;
 
-      const waiting = new Set<string>(
-        (yield* held.list({ states: ["open"], area: "all" })).flatMap((item) =>
-          item.about.session === undefined ? [] : [item.about.session],
-        ),
-      );
+      const waiting = yield* waitedOn();
 
       const gone = yield* Effect.filter(candidates, (row) =>
         row.owner_run === null || waiting.has(row.id)
@@ -3217,23 +3226,77 @@ export const layerSql = Layer.effectContext(
       yield* endGoneRunSessions(own);
     });
 
-    /** The sweep: a run's session that idled for 15 minutes after its run was gone. Its idle clock starts again with each turn. */
-    const sweepLeaked = Effect.gen(function* () {
-      const cutoff = DateTime.formatIso(
-        DateTime.subtractDuration(yield* DateTime.now, leakedAfter),
-      );
+    /** The idle each report-ending role was last read in, when what it said wasn't an end: read once, not every pass. */
+    const readFor = new Map<string, string>();
 
-      yield* endGoneRunSessions(
+    /**
+     * The sweep, at startup and every `checkStuckEvery`, over every idle
+     * session whatever its age or how it got there, since the events that end
+     * one are lost when the server restarts and a restart resets an idle
+     * clock:
+     *
+     * - a run's session whose run is gone;
+     * - a worker's session on work that is done;
+     * - a reviewer's or researcher's whose last turn ended with a report that
+     *   asks nothing and went out `reportedFor` ago (a newer one is the idle
+     *   event's: it tells the coordinator first). A worker that can't be
+     *   reached is tried again on the next pass.
+     */
+    const sweepFinished = Effect.gen(function* () {
+      const idle =
         yield* sql<Row>`SELECT * FROM sessions WHERE state = 'idle' AND role != 'coordinator'
-        AND owner_run IS NOT NULL AND COALESCE(state_at, started_at) <= ${cutoff}
-        ORDER BY started_at, id`.pipe(Effect.orDie),
-      );
+        ORDER BY started_at, id`.pipe(Effect.orDie);
+
+      yield* endGoneRunSessions(idle.filter((row) => row.owner_run !== null));
+
+      const waiting = yield* waitedOn();
+
+      const live = new Set(idle.map((row) => row.id));
+
+      for (const id of readFor.keys()) if (!live.has(id)) readFor.delete(id);
+
+      for (const row of idle) {
+        if (row.owner_run !== null || waiting.has(row.id)) continue;
+
+        if (yield* endIfWorkDone(row)) continue;
+
+        const idleAt = row.state_at ?? row.started_at;
+
+        if (
+          !endsAfterReport.includes(row.role) ||
+          readFor.get(row.id) === idleAt
+        )
+          continue;
+
+        const read = yield* lookAt(row);
+
+        if (read?.message === undefined) continue;
+
+        const message = read.message;
+
+        if (
+          endingOf(message) !== "report" ||
+          asksYou(message.text) ||
+          (yield* busyBelow(row.id, false))
+        ) {
+          readFor.set(row.id, idleAt);
+
+          continue;
+        }
+
+        if (
+          DateTime.toEpochMillis(yield* DateTime.now) - (read.activity ?? 0) <
+          Duration.toMillis(reportedFor)
+        )
+          continue;
+
+        yield* endFinished(row, "its report is in");
+      }
     });
 
-    yield* Effect.sleep(checkStuckEvery).pipe(
-      Effect.andThen(
-        sweepLeaked.pipe(logged("ending the sessions of finished runs")),
-      ),
+    yield* sweepFinished.pipe(
+      logged("ending the sessions nothing needs any more"),
+      Effect.andThen(Effect.sleep(checkStuckEvery)),
       Effect.forever,
       Effect.forkScoped,
     );

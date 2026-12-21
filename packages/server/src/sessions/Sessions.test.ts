@@ -38,7 +38,7 @@ import {
   Duration,
   Effect,
   Fiber,
-  type Layer,
+  Layer,
   Ref,
   Schema,
   Stream,
@@ -47,6 +47,7 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { Fixture, layer, type Options } from "./testing.ts";
+import { layerSql } from "./Sql.ts";
 import { Relocation } from "./Relocation.ts";
 
 type Services = Layer.Success<ReturnType<typeof layer>>;
@@ -3009,7 +3010,7 @@ const reviewOf = (session: SessionId, title: string) =>
     }),
   );
 
-test("a finished run's sessions end when it finishes, and the idle ones the sweep catches after 15 minutes, unless it is held for, being resumed, being settled, or isn't a run's", async () => {
+test("a finished run's sessions end when it finishes, and the idle ones the sweep catches, unless it is held for, being resumed, being settled, or isn't a run's", async () => {
   const result = await run(
     Effect.gen(function* () {
       yield* ready;
@@ -3080,12 +3081,12 @@ test("a finished run's sessions end when it finishes, and the idle ones the swee
 
       yield* later("9 minutes");
 
-      // Started late, so still inside its grace when the run goes
+      // Started after the others, still before the run goes
       const late = yield* forRun("Late");
 
       yield* later("2 minutes");
 
-      // Past the sweep's grace for the oldest, with the run still there
+      // The sweep has been round more than once with the run still there
       yield* later("4 minutes");
 
       const whileRunning = yield* ended;
@@ -3156,7 +3157,7 @@ test("a finished run's sessions end when it finishes, and the idle ones the swee
     }),
   );
 
-  // The run was still there, so even the oldest idle session stayed past the sweep's grace
+  // The run was still there, so even the oldest idle session stayed through the sweeps
   expect(result.whileRunning).toEqual([]);
   // Its finish ended its sessions at once, whatever state they were in; the one being asked about, resumed or settled, the work-owned one and the coordinator's stay
   expect(result.afterFinish).toEqual(["Late", "Plain", "Working"]);
@@ -3559,14 +3560,16 @@ test("a machine that can't say what its models hold still starts a session, on t
   expect(result.position).toBe(0);
 });
 
-/** The session's newest message, as the transcript the stand-in worker reads. */
+/** The session's newest message, as the transcript the stand-in worker reads; `ago` is how many ms before now it was said. */
 const saying = (
   text: string,
   status?: string,
+  ago = 0,
 ): Effect.Effect<void, never, Fixture> =>
   Effect.gen(function* () {
     const fixture = yield* Fixture;
-    const at = yield* DateTime.now;
+    const now = yield* DateTime.now;
+    const at = DateTime.makeUnsafe(DateTime.toEpochMillis(now) - ago);
 
     yield* Ref.set(fixture.transcript, [
       {
@@ -3887,4 +3890,175 @@ test("a worker that went idle after the restart window isn't told to carry on, w
   );
 
   expect(result).toEqual({ worker: 1, late: 0 });
+});
+
+/** Another instance of Sessions over the same store, as a restart builds it: its startup sweep gets a few turns before it closes. */
+const restartedServer = Effect.gen(function* () {
+  const context = yield* Effect.context<Services>();
+
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      yield* Layer.build(Layer.fresh(layerSql)).pipe(
+        Effect.provideContext(context),
+      );
+      yield* settle;
+
+      for (let turn = 0; turn < 300; turn++) yield* Effect.yieldNow;
+    }),
+  );
+});
+
+/** Puts sessions idle with no event, as they stood when a server went down. */
+const idleSince = (ids: ReadonlyArray<SessionId>, run?: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    for (const id of ids)
+      yield* sql`UPDATE sessions SET state = 'idle', state_at = '1969-12-31T00:00:00.000Z',
+        owner_run = COALESCE(${run ?? null}, owner_run) WHERE id = ${id}`;
+  });
+
+test("a restart's sweep ends the idle sessions of pruned runs, of finished work and of reported reviews, spares what's waited on, and the sweep's timer ends the next", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const work = yield* Work.Service;
+      const log = yield* Log.Service;
+      const queued = yield* queuedRun;
+      const finished = yield* newWork(upkeep);
+      const open = yield* newWork(upkeep);
+
+      yield* work.update({ work: open.id, patch: { state: "in-progress" } });
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+
+      const forRun = (title: string) => begin({ run: queued.id, title });
+
+      const orphan = yield* forRun("Orphan");
+      const asked = yield* forRun("Asked");
+      const stillRun = yield* forRun("Run still there");
+      const onDone = yield* begin({ work: finished.id, title: "On done work" });
+
+      const doneAsked = yield* begin({
+        work: finished.id,
+        title: "Done, asked",
+      });
+
+      const builder = yield* begin({ work: open.id, title: "Builder" });
+
+      const reviewer = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Reviewer",
+      });
+
+      const researcher = yield* begin({
+        work: open.id,
+        role: "researcher",
+        title: "Researcher",
+      });
+
+      const question = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Question",
+      });
+
+      const fresh = yield* begin({
+        work: open.id,
+        role: "reviewer",
+        title: "Fresh",
+      });
+
+      const ended = Effect.map(sessions.list({ states: ["ended"] }), (all) =>
+        all.map((session) => session.title).toSorted(),
+      );
+
+      for (const id of [asked.id, doneAsked.id])
+        yield* held.hold({
+          kind: "decision",
+          coordinator: upkeep,
+          title: "Which way?",
+          summary: "Two ways",
+          choices: [{ id: "a", label: "A" }],
+          about: { session: id },
+        });
+
+      // No event: the first two stand idle after a run that was pruned, the rest as the server left them
+      yield* idleSince([orphan.id, asked.id], "run_pruned");
+      yield* idleSince([stillRun.id, onDone.id, doneAsked.id, builder.id]);
+
+      yield* saying(
+        "Reviewed: the change is sound, no points to raise.",
+        undefined,
+        30 * 60_000,
+      );
+      yield* idleSince([reviewer.id, researcher.id, builder.id]);
+
+      yield* restartedServer;
+
+      const afterFirst = yield* ended;
+
+      // Reported a moment ago: its coordinator hears it first, so the sweep leaves it for now
+      yield* saying("Reviewed: the change is sound, no points to raise.");
+      yield* idleSince([fresh.id]);
+      yield* restartedServer;
+
+      const withFresh = yield* ended;
+
+      // A review that asks something is kept, however old
+      yield* saying(
+        "Which of the two branches should I review?",
+        undefined,
+        30 * 60_000,
+      );
+      yield* idleSince([question.id]);
+      yield* restartedServer;
+
+      const withQuestion = yield* ended;
+
+      // Once a pruned run's session goes idle after the sweep started, the next pass ends it
+      const late = yield* forRun("Late orphan");
+
+      yield* idleSince([late.id], "run_pruned");
+      yield* TestClock.adjust("1 minute");
+
+      for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+
+      const entries = (yield* log.read({ kinds: ["session"], limit: 200 }))
+        .entries;
+
+      return {
+        afterFirst,
+        withFresh,
+        withQuestion,
+        afterTimer: yield* ended,
+        reasons: entries
+          .map((entry) => entry.text)
+          .filter((text) => text.startsWith("Ending "))
+          .toSorted(),
+      };
+    }),
+  );
+
+  expect(result.afterFirst).toEqual([
+    "On done work",
+    "Orphan",
+    "Researcher",
+    "Reviewer",
+  ]);
+  expect(result.withFresh).toEqual(result.afterFirst);
+  expect(result.withQuestion).toEqual(result.afterFirst);
+  expect(result.afterTimer).toEqual(
+    [...result.afterFirst, "Late orphan"].toSorted(),
+  );
+  expect(result.reasons).toEqual([
+    "Ending builder Late orphan: its run run_pruned is gone and nothing is waiting on it",
+    "Ending builder On done work: its work is done",
+    "Ending builder Orphan: its run run_pruned is gone and nothing is waiting on it",
+    "Ending researcher Researcher: its report is in",
+    "Ending reviewer Reviewer: its report is in",
+  ]);
 });
