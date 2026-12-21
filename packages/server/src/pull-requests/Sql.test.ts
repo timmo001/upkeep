@@ -17,7 +17,9 @@ import type {
   PullRequestItem,
 } from "@upkeep/api/pull-requests";
 import {
+  Duration,
   Effect,
+  FileSystem,
   Fiber,
   Layer,
   Option,
@@ -26,6 +28,7 @@ import {
   Schema,
   Stream,
 } from "effect";
+import { HttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { layerSql as checksLayer } from "../checks/Sql.ts";
 import { layerTest as configLayer } from "../github/config.ts";
@@ -54,6 +57,8 @@ const pull = (
   changes: {
     readonly updatedAt?: string;
     readonly comment?: Comment;
+    /** Whether the user's review is still asked for; it is until they've reviewed. */
+    readonly asked?: boolean;
   } = {},
 ) => ({
   __typename: "PullRequest",
@@ -97,10 +102,13 @@ const pull = (
       },
     ],
   },
-  reviewRequests: {
-    totalCount: 1,
-    nodes: [{ requestedReviewer: { login: "timmo001" } }],
-  },
+  reviewRequests:
+    changes.asked === false
+      ? { totalCount: 0, nodes: [] }
+      : {
+          totalCount: 1,
+          nodes: [{ requestedReviewer: { login: "timmo001" } }],
+        },
   reviewThreads: { nodes: [] },
   latestReviews: { nodes: [] },
 });
@@ -133,6 +141,12 @@ interface World {
   /** A failed check's job log. */
   log: string;
   diff: string;
+  /** Seconds each GitHub call takes, on the test clock. */
+  latency: number;
+  /** What GitHub says to turning on auto-merge, when it refuses. */
+  autoMergeRefusal: string | null;
+  /** Whether the user has a token. */
+  token: boolean;
 }
 
 const world = (fields: Partial<World> = {}): World => ({
@@ -144,6 +158,9 @@ const world = (fields: Partial<World> = {}): World => ({
   merges: [{ status: 200, body: { status: "merged" } }],
   log: "",
   diff: "",
+  latency: 0,
+  autoMergeRefusal: null,
+  token: true,
   ...fields,
 });
 
@@ -298,12 +315,22 @@ const answer = (state: World, seen: ReadonlyArray<Seen>, call: Seen): Reply => {
       };
 
     if (query.includes("enablePullRequestAutoMerge"))
-      return {
-        status: 200,
-        body: {
-          data: { enablePullRequestAutoMerge: { pullRequest: { number: 7 } } },
-        },
-      };
+      return state.autoMergeRefusal !== null
+        ? {
+            status: 200,
+            body: {
+              data: { enablePullRequestAutoMerge: null },
+              errors: [{ message: state.autoMergeRefusal }],
+            },
+          }
+        : {
+            status: 200,
+            body: {
+              data: {
+                enablePullRequestAutoMerge: { pullRequest: { number: 7 } },
+              },
+            },
+          };
 
     if (query.includes("resource(url"))
       return {
@@ -366,6 +393,31 @@ const answer = (state: World, seen: ReadonlyArray<Seen>, call: Seen): Reply => {
   return { status: 200, body: {} };
 };
 
+/** The recorded GitHub, each call but the login's taking `state.latency` seconds on the test clock when it's set. */
+const github = (state: World, seen: Array<Seen>) => {
+  const recorded = recordedHttp((call) => answer(state, seen, call), seen);
+
+  if (state.latency === 0) return recorded;
+
+  const slow = Layer.effect(
+    HttpClient.HttpClient,
+    Effect.map(HttpClient.HttpClient, (client) =>
+      HttpClient.transform(client, (response, request) =>
+        request.url.endsWith("/user")
+          ? response
+          : Effect.sleep(Duration.seconds(state.latency)).pipe(
+              Effect.andThen(response),
+            ),
+      ),
+    ),
+  ).pipe(Layer.provide(recorded));
+
+  return Layer.merge(
+    slow,
+    Layer.succeed(FileSystem.FileSystem, FileSystem.makeNoop({})),
+  );
+};
+
 const run = <A, E>(
   state: World,
   seen: Array<Seen>,
@@ -382,15 +434,13 @@ const run = <A, E>(
               tokensLayer,
               searchLayer,
               userGitHubLayer.pipe(Layer.provide(userTokenLayer)),
-            ).pipe(
-              Layer.provide(
-                recordedHttp((call) => answer(state, seen, call), seen),
-              ),
-            ),
+            ).pipe(Layer.provide(github(state, seen))),
           ),
           Layer.provideMerge(
             configLayer({
-              userToken: Option.some(Redacted.make("user-token")),
+              userToken: state.token
+                ? Option.some(Redacted.make("user-token"))
+                : Option.none(),
             }),
           ),
           Layer.provideMerge(runsLayer()),
@@ -898,4 +948,187 @@ test("the settings are kept and read back", async () => {
   expect(result.before.staleDays).toBe(14);
   expect(result.after.staleDays).toBe(30);
   expect(result.after.priorityLabels).toEqual(["priority: 1"]);
+});
+
+test("a pull request the user has reviewed is no longer one asking for their review", async () => {
+  const state = world();
+
+  const result = await fresh(state, [], (sheet) =>
+    Effect.gen(function* () {
+      const before = (yield* sheet.list).items[0];
+
+      // Their review took them off the pull request's reviewers
+      state.current = pull({ asked: false });
+
+      const reviewed = yield* sheet.review({
+        url,
+        event: "approve",
+        body: null,
+      });
+
+      return { before, after: reviewed.item };
+    }),
+  );
+
+  expect(result.before?.signals.map((signal) => signal.kind)).toContain(
+    "review-requested",
+  );
+
+  expect(result.before?.section).toBe("needs-you");
+  expect(result.after).not.toBeNull();
+
+  expect(result.after?.signals.map((signal) => signal.kind)).not.toContain(
+    "review-requested",
+  );
+
+  expect(result.after?.section).not.toBe("needs-you");
+});
+
+const feedOf = (sheet: PullRequests["Service"]) =>
+  Effect.gen(function* () {
+    const feed = yield* Ref.make<ReadonlyArray<PullRequestChange>>([]);
+
+    const reading = yield* sheet.changes.pipe(
+      Stream.runForEach((change) =>
+        Ref.update(feed, (all) => [...all, change]),
+      ),
+      Effect.forkChild,
+    );
+
+    yield* Effect.yieldNow;
+
+    return { feed, reading };
+  });
+
+/** Lets the fibers that are ready run, which is all a test clock leaves to wait for. */
+const settle = Effect.forEach(
+  Array.from({ length: 10 }),
+  () => Effect.yieldNow,
+);
+
+test("a client that gives up on a refresh doesn't stop the collection, which finishes and tells the feed", async () => {
+  const state = world({ latency: 1 });
+
+  const result = await run(
+    state,
+    [],
+    Effect.gen(function* () {
+      const sheet = yield* PullRequests;
+      const { feed, reading } = yield* feedOf(sheet);
+
+      const client = yield* Effect.forkChild(sheet.refresh({ force: true }));
+
+      yield* settle;
+
+      const during = yield* sheet.list;
+
+      yield* Fiber.interrupt(client);
+      yield* TestClock.adjust("2 minutes");
+      yield* settle;
+
+      const after = yield* sheet.list;
+
+      yield* Fiber.interrupt(reading);
+
+      return { during, after, feed: yield* Ref.get(feed) };
+    }),
+  );
+
+  expect(result.during.collecting).toBe(true);
+  expect(result.during.items).toEqual([]);
+  expect(result.after.collecting).toBe(false);
+  expect(result.after.refreshedAt).not.toBeNull();
+  expect(result.after.items.map((item) => item.url)).toEqual([url]);
+
+  expect(result.feed.map((change) => change._tag)).toEqual([
+    "Collecting",
+    "Upsert",
+    "Collected",
+  ]);
+});
+
+test("collections never overlap: refreshes join the one running, and changing the settings while it runs collects once more after it", async () => {
+  const state = world({ latency: 1 });
+
+  const result = await run(
+    state,
+    [],
+    Effect.gen(function* () {
+      const sheet = yield* PullRequests;
+      const { feed, reading } = yield* feedOf(sheet);
+
+      const first = yield* Effect.forkChild(sheet.refresh({ force: true }));
+
+      yield* settle;
+
+      const settings = yield* sheet.settings;
+
+      yield* sheet.setSettings({ ...settings, staleDays: 30 });
+
+      const second = yield* Effect.forkChild(sheet.refresh({ force: true }));
+
+      yield* settle;
+      yield* TestClock.adjust("3 minutes");
+      yield* settle;
+
+      const lists = [yield* Fiber.join(first), yield* Fiber.join(second)];
+
+      yield* Fiber.interrupt(reading);
+
+      return { lists, feed: yield* Ref.get(feed) };
+    }),
+  );
+
+  expect(
+    result.feed
+      .map((change) => change._tag)
+      .filter((tag) => tag === "Collecting" || tag === "Collected"),
+  ).toEqual(["Collecting", "Collected", "Collecting", "Collected"]);
+
+  expect(result.lists.map((list) => list.collecting)).toEqual([false, false]);
+  expect(result.lists.map((list) => list.staleDays)).toEqual([30, 30]);
+});
+
+test("without a token nothing is collected and no error is kept", async () => {
+  const seen: Array<Seen> = [];
+
+  const result = await run(
+    world({ token: false }),
+    seen,
+    Effect.gen(function* () {
+      const sheet = yield* PullRequests;
+      const { feed, reading } = yield* feedOf(sheet);
+
+      const settings = yield* sheet.settings;
+
+      yield* sheet.setSettings({ ...settings, staleDays: 30 });
+
+      const refreshed = yield* sheet.refresh({ force: true });
+
+      yield* settle;
+      yield* Fiber.interrupt(reading);
+
+      return { refreshed, feed: yield* Ref.get(feed) };
+    }),
+  );
+
+  expect(result.refreshed.available).toBe(false);
+  expect(result.refreshed.error).toBeNull();
+  expect(result.refreshed.refreshedAt).toBeNull();
+  expect(result.feed).toEqual([]);
+  expect(seen.some((call) => call.path === "/graphql")).toBe(false);
+});
+
+test("GitHub refusing auto-merge in its answer is a refusal with its words, not GitHub being down", async () => {
+  const refusal =
+    "Pull request is not in the correct state to enable auto-merge";
+
+  const result = await fresh(
+    world({ mergeState: "BLOCKED", autoMergeRefusal: refusal }),
+    [],
+    (sheet) => sheet.merge({ url, method: "squash" }).pipe(Effect.flip),
+  );
+
+  expect(result._tag).toBe("ActionRefused");
+  expect(result.message).toBe(refusal);
 });

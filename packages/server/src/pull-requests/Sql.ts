@@ -14,10 +14,12 @@
 import type {
   GitHub as Client,
   GitHubError,
+  GitHubGraphQLError,
   GitHubHttpError,
 } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as GitHub } from "@upkeep/api/github/Service";
+import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import {
   type ActionResult,
   type CommentRequest,
@@ -36,9 +38,12 @@ import {
   type ShepherdState,
 } from "@upkeep/api/pull-requests";
 import {
+  Cause,
   Clock,
+  Deferred,
   Duration,
   Effect,
+  Exit,
   Layer,
   Option,
   Predicate,
@@ -74,6 +79,15 @@ interface HiddenRow {
 }
 
 const sweepEvery = Duration.minutes(10);
+
+/** The collection running now, if one is, and whether another is wanted after it. */
+type Done = Deferred.Deferred<void, GitHubUnavailable>;
+
+interface Flight {
+  readonly done: Option.Option<Done>;
+  readonly again: boolean;
+}
+
 const startAfter = Duration.seconds(15);
 const keptDetails = 100;
 const teamsFor = Duration.hours(1);
@@ -101,13 +115,22 @@ const hidingOf = (row: HiddenRow): Hiding => ({
   fingerprint: row.fingerprint,
 });
 
-/** GitHub refused the request itself, not the token or the network, so the user is told why. */
+/** GitHub refused the request itself, not the token or the network, so the user is told why. A GraphQL mutation it won't run, such as auto-merge on a repository that doesn't allow it, is an error in the answer. */
 const refusal = (
   error: GitHubError | ActionRefused,
-): error is ActionRefused | GitHubHttpError =>
+): error is ActionRefused | GitHubHttpError | GitHubGraphQLError =>
   Predicate.isTagged(error, "ActionRefused") ||
+  Predicate.isTagged(error, "GitHubGraphQLError") ||
   (Predicate.isTagged(error, "GitHubHttpError") &&
     [400, 404, 405, 409, 422].includes(error.status));
+
+/** Why GitHub refused, in its own words. */
+const reasonOf = (
+  error: ActionRefused | GitHubHttpError | GitHubGraphQLError,
+) =>
+  Predicate.isTagged(error, "GitHubGraphQLError")
+    ? error.errors.map((entry) => entry.message).join("; ")
+    : error.message;
 
 export const layerSql = Layer.effect(
   PullRequests,
@@ -121,7 +144,16 @@ export const layerSql = Layer.effect(
 
     const changes = yield* PubSub.unbounded<PullRequestChange>();
     const lock = yield* Semaphore.make(1);
-    const collecting = yield* Ref.make(false);
+
+    const flight = yield* Ref.make<Flight>({
+      done: Option.none(),
+      again: false,
+    });
+
+    const isCollecting = Ref.get(flight).pipe(
+      Effect.map((state) => Option.isSome(state.done)),
+    );
+
     const attempted = yield* Ref.make(0);
     const details = yield* Ref.make(new Map<string, Detail.CachedDetail>());
 
@@ -259,7 +291,7 @@ export const layerSql = Layer.effect(
           onNone: () => null,
           onSome: (at) => Math.max(at + refreshEveryMs, now),
         }),
-        collecting: yield* Ref.get(collecting),
+        collecting: yield* isCollecting,
         workTime: status.workTime,
         staleDays,
         login: yield* loginOrNull,
@@ -396,7 +428,6 @@ export const layerSql = Layer.effect(
     });
 
     const collectWith = Effect.fn("PullRequests.collectWith")(function* () {
-      yield* Ref.set(collecting, true);
       yield* publish(Change.cases.Collecting.make({}));
       yield* Ref.set(attempted, yield* Clock.currentTimeMillis);
 
@@ -406,7 +437,6 @@ export const layerSql = Layer.effect(
             yield* setMeta("error", error.message);
           }),
         ),
-        Effect.ensuring(Ref.set(collecting, false)),
         Effect.ensuring(
           Effect.gen(function* () {
             const refreshed = (yield* getMeta("refreshed")).pipe(
@@ -426,6 +456,72 @@ export const layerSql = Layer.effect(
       );
     });
 
+    /**
+     * Runs one collection, and another straight after it when settings were
+     * changed while it ran, then ends the flight. Whoever started it can be
+     * gone by then: it runs in the service's scope, not in their fiber.
+     */
+    const flightOf = Effect.fn("PullRequests.flight")(function* (
+      done: Deferred.Deferred<void, GitHubUnavailable>,
+    ) {
+      const exit = yield* Effect.exit(
+        Effect.gen(function* () {
+          let more = true;
+
+          while (more) {
+            yield* collectWith();
+
+            more = yield* Ref.modify(flight, (state): [boolean, Flight] =>
+              state.again
+                ? [true, { done: state.done, again: false }]
+                : [false, { done: Option.none(), again: false }],
+            );
+          }
+        }),
+      );
+
+      if (Exit.isFailure(exit)) {
+        yield* Ref.set(flight, { done: Option.none(), again: false });
+
+        yield* Effect.logWarning(
+          `The pull requests collection failed: ${Cause.pretty(exit.cause)}`,
+        );
+      }
+
+      yield* Deferred.done(done, exit);
+    });
+
+    /**
+     * Starts a collection, unless one is running, which is joined instead
+     * (and run again after it when `again`); none without the user's token.
+     * Every caller goes through it, so only one runs at a time.
+     */
+    const start = (options: { readonly again: boolean }) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          if (!(yield* user.available)) return Option.none<Done>();
+
+          const done = yield* Deferred.make<void, GitHubUnavailable>();
+
+          const running = yield* Ref.modify(
+            flight,
+            (state): [Option.Option<Done>, Flight] =>
+              Option.isSome(state.done)
+                ? [
+                    state.done,
+                    { done: state.done, again: state.again || options.again },
+                  ]
+                : [Option.none(), { done: Option.some(done), again: false }],
+          );
+
+          if (Option.isSome(running)) return running;
+
+          yield* Effect.forkIn(restore(flightOf(done)), scope);
+
+          return Option.some(done);
+        }),
+      );
+
     const refresh = Effect.fn("PullRequests.refresh")(function* (input: {
       readonly force: boolean;
     }) {
@@ -437,8 +533,12 @@ export const layerSql = Layer.effect(
         onSome: (at) => now - at < refreshEveryMs,
       });
 
-      if (!(yield* Ref.get(collecting)) && (input.force || !recent))
-        yield* collectWith();
+      if (input.force || !recent) {
+        const done = yield* start({ again: false });
+
+        // A client that gives up stops waiting; the collection goes on, and the feed carries its result
+        if (Option.isSome(done)) yield* Deferred.await(done.value);
+      }
 
       return yield* list;
     });
@@ -446,7 +546,7 @@ export const layerSql = Layer.effect(
     // Sweep: in the background, whatever the hour
 
     const sweep = Effect.gen(function* () {
-      if (!(yield* user.available) || (yield* Ref.get(collecting))) return;
+      if (!(yield* user.available) || (yield* isCollecting)) return;
 
       const now = yield* Clock.currentTimeMillis;
       const refreshed = (yield* getMeta("refreshed")).pipe(Option.map(Number));
@@ -458,11 +558,7 @@ export const layerSql = Layer.effect(
 
       if (now - last < Duration.toMillis(sweepEvery)) return;
 
-      yield* collectWith().pipe(
-        Effect.catchTag("GitHubUnavailable", (error) =>
-          Effect.logWarning(`The pull requests sweep failed: ${error.message}`),
-        ),
-      );
+      yield* start({ again: false });
     });
 
     yield* Effect.sleep(startAfter).pipe(
@@ -563,10 +659,11 @@ export const layerSql = Layer.effect(
               };
       } else if (outcome.node === null) entry = null;
       else {
+        // The node's own review requests and the user's teams say whether it's asked of them now
         const read_ = read(
           outcome.node,
           login,
-          earlier.found.signals.some((s) => s.kind === "review-requested"),
+          false,
           outcome.names,
           config.priorityLabels,
         );
@@ -726,7 +823,7 @@ export const layerSql = Layer.effect(
           run(client).pipe(
             Effect.map((value) => ({ ok: true as const, value })),
             Effect.catchIf(refusal, (error) =>
-              Effect.succeed({ ok: false as const, message: error.message }),
+              Effect.succeed({ ok: false as const, message: reasonOf(error) }),
             ),
           ),
         )
@@ -909,8 +1006,8 @@ export const layerSql = Layer.effect(
     ) {
       yield* setMeta("settings", encodeSettings(input));
 
-      // The sites and labels place what's kept, so it's collected again to place it
-      yield* Effect.forkIn(collectWith().pipe(Effect.ignore), scope);
+      // The sites and labels place what's kept, so it's collected again to place it, after the one running if there is one
+      yield* start({ again: true });
 
       return input;
     });
