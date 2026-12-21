@@ -697,6 +697,7 @@ const revise = Effect.fnUntraced(function* (
 
   const base = {
     key: `${context.run}:revise`,
+    coordinator: item.coordinator,
     role: "builder",
     output: "change",
     title: item.title.replace(/^Review( points)?: /, ""),

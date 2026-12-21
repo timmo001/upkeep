@@ -15,7 +15,7 @@ import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Choice, ReviewDetail } from "@upkeep/api/held/Schema";
 import type { HeldKind } from "@upkeep/api/held/Schema";
-import type { RepoSlug, SessionId } from "@upkeep/api/ids";
+import type { CoordinatorId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { WikiPath } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { isHeal } from "@upkeep/api/runs/heal";
@@ -65,6 +65,8 @@ export interface AgentRequest {
    */
   readonly subject?: string;
   readonly role: Role;
+  /** The coordinator the items this run holds belong to, the run's own when absent: a revised review stays with the one that held it. */
+  readonly coordinator?: CoordinatorId;
   readonly prompt: string;
   readonly output: OutputContract;
   readonly title: string;
@@ -442,7 +444,7 @@ export const make = Effect.gen(function* () {
     const made = yield* held.hold({
       key: `${request.key}:${what}`,
       kind: item.kind,
-      coordinator: current.coordinator,
+      coordinator: request.coordinator ?? current.coordinator,
       title: item.title,
       summary: item.summary,
       choices: item.choices,
