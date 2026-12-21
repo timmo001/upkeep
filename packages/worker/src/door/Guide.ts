@@ -6,6 +6,7 @@
  */
 import { filesOf } from "@upkeep/api/held/patch";
 import type { ReviewDetail } from "@upkeep/api/held/Schema";
+import { describe } from "../agents/run/Rebase.ts";
 
 export type Guide = {
   readonly title: string;
@@ -50,10 +51,15 @@ export const guideOf = (
 
   const summary = detail.agentSummary?.trim() ?? "";
   const notes = detail.reviewNotes?.trim() ?? "";
+  const because = detail.heldBecause?.trim() ?? "";
 
+  // Why it's held comes first, then the review's points, then what the rebase did and what the agent said
   const overview = [
+    ...(because === "" ? [] : [because]),
+    ...(because !== "" && notes !== "" ? [`Review points:\n${notes}`] : []),
+    ...(detail.rebase === undefined ? [] : [describe(detail.rebase)]),
     summary === "" ? title : summary,
-    ...(notes === "" ? [] : [`Review notes:\n${notes}`]),
+    ...(because === "" && notes !== "" ? [`Review notes:\n${notes}`] : []),
   ].join("\n\n");
 
   return {
@@ -63,7 +69,12 @@ export const guideOf = (
       intent: detail.reason?.trim() || summary || title,
       sections: [
         {
-          title: subjects.length === 0 ? title : clip(subjects.join("; ")),
+          title:
+            detail.rebase !== undefined
+              ? clip(`Rebase of ${detail.branch} onto ${detail.rebase.parent}`)
+              : subjects.length === 0
+                ? title
+                : clip(subjects.join("; ")),
           overview,
           diffs: files.map(({ path, added, removed }) => ({
             file: path,

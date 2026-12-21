@@ -34,26 +34,75 @@ const place = (link: Link, follow: (link: Link) => void, text: string) =>
     ><code>${text}</code></gw-button
   >`;
 
-/** A rebase's facts: the parent's commits it picked up, and how many of those it replayed came out as they were. */
+/** A rebase's facts: how many of the parent's commits it caught up with (the newest are named, folded away), what became of the ones it replayed, and the ones it left out. */
 const rebaseFacts = (rebase: ReviewRebase) => {
   const counts = [
     `${rebase.unchanged} replayed unchanged`,
     ...(rebase.changed.length > 0 ? [`${rebase.changed.length} changed`] : []),
     ...(rebase.added.length > 0 ? [`${rebase.added.length} added`] : []),
-    ...(rebase.dropped.length > 0 ? [`${rebase.dropped.length} dropped`] : []),
   ];
 
-  return html`<dt>Picked up</dt>
-    <dd>
-      <ul class="commits" data-commits data-picked>
-        ${rebase.picked.map(
-          (commit) =>
-            html`<li><code>${short(commit.sha)}</code> ${commit.subject}</li>`,
-        )}
-      </ul>
+  const picked = rebase.pickedCount ?? rebase.picked.length;
+  const upstream = rebase.droppedUpstream ?? 0;
+  const regenerate = rebase.droppedRegenerate ?? 0;
+
+  return html`<dt>Caught up</dt>
+    <dd data-caught-up>
+      <details>
+        <summary data-picked-count>
+          Caught up with ${picked} ${picked === 1 ? "commit" : "commits"} from
+          ${rebase.parent}
+        </summary>
+        <ul class="commits" data-commits data-picked>
+          ${rebase.picked.map(
+            (commit) =>
+              html`<li>
+                <code>${short(commit.sha)}</code> ${commit.subject}
+              </li>`,
+          )}
+        </ul>
+        ${
+          picked > rebase.picked.length
+            ? html`<p class="muted">
+                The newest ${rebase.picked.length} are named.
+              </p>`
+            : nothing
+        }
+      </details>
     </dd>
     <dt>Replayed</dt>
-    <dd data-replayed>${counts.join(" · ")}</dd>`;
+    <dd data-replayed>${counts.join(" · ")}</dd>
+    ${
+      upstream + regenerate + rebase.dropped.length === 0
+        ? nothing
+        : html`<dt>Left out</dt>
+            <dd data-dropped>
+              <ul class="commits">
+                ${
+                  upstream === 0
+                    ? nothing
+                    : html`<li data-dropped-upstream>
+                        ${upstream} already upstream with the same patch
+                      </li>`
+                }
+                ${
+                  regenerate === 0
+                    ? nothing
+                    : html`<li data-dropped-regenerate>
+                        ${regenerate} of the bot's regenerate commits, which the
+                        parent rebuilds
+                      </li>`
+                }
+                ${rebase.dropped.map(
+                  (commit) =>
+                    html`<li data-dropped-other>
+                      <code>${short(commit.sha)}</code> ${commit.subject}
+                      (dropped, and nothing says why)
+                    </li>`,
+                )}
+              </ul>
+            </dd>`
+    }`;
 };
 
 /** Who made the change and where it lands, for the facts at the top. */
@@ -194,6 +243,14 @@ export const filesOfChange = (detail: ReviewDetail) => {
   return files;
 };
 
+/** What the reviewer said of the change, when it did. */
+const notes = (detail: ReviewDetail) =>
+  detail.reviewNotes === undefined
+    ? nothing
+    : html`<gw-alert tone="info" data-review-notes
+        ><gw-markdown .content=${detail.reviewNotes}></gw-markdown
+      ></gw-alert>`;
+
 /** What is said about the change above its diff: why it didn't land, the facts, what was said about it, and what was kept. */
 export const changeSummary = (
   item: Held,
@@ -209,15 +266,17 @@ export const changeSummary = (
             ><span class="error-text">${detail.error}</span></gw-alert
           >`
     }
+    ${
+      detail.heldBecause === undefined
+        ? nothing
+        : html`<gw-alert tone="warning" data-held-because
+            >${detail.heldBecause}</gw-alert
+          >`
+    }
+    ${detail.heldBecause === undefined ? nothing : notes(detail)}
     ${facts(item, detail, coordinator, follow, names)}
     <gw-markdown .content=${detail.agentSummary ?? item.summary}></gw-markdown>
-    ${
-      detail.reviewNotes === undefined
-        ? nothing
-        : html`<gw-alert tone="info" data-review-notes
-            ><gw-markdown .content=${detail.reviewNotes}></gw-markdown
-          ></gw-alert>`
-    }
+    ${detail.heldBecause === undefined ? notes(detail) : nothing}
     ${
       detail.partial === true
         ? html`<gw-alert tone="warning" data-partial

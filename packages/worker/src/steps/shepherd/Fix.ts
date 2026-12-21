@@ -42,7 +42,7 @@ import {
 import { AgentRun } from "../../agents/run/AgentRun.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
 import { semanticOf } from "../../agents/run/Semantic.ts";
-import { CheckRunner } from "../../agents/run/Checks.ts";
+import { CheckRunner, miseCheckOf } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
@@ -163,16 +163,7 @@ const checkCommandOf = Effect.fnUntraced(function* (
 
   if (configured !== undefined) return Option.some(configured);
 
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-
-  const mise = yield* fs
-    .readFileString(path.join(directory, "mise.toml"))
-    .pipe(Effect.orElseSucceed(() => ""));
-
-  return /^\s*\[tasks\.("?)check\1\]/m.test(mise)
-    ? Option.some("mise run check")
-    : Option.none();
+  return yield* miseCheckOf(yield* FileSystem.FileSystem, directory);
 });
 
 /** What the agent said on its `Row:`, `Stop:` and `Evidence:` lines. */

@@ -13,7 +13,15 @@ import {
   type Speed,
 } from "@upkeep/api/checks/Schema";
 import type { RepoSlug, Sha } from "@upkeep/api/ids";
-import { Context, Effect, FileSystem, Layer, Path, Random } from "effect";
+import {
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Random,
+} from "effect";
 import { Digest } from "effect/crypto";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -58,6 +66,17 @@ export interface Interface {
 export class CheckRunner extends Context.Service<CheckRunner, Interface>()(
   "@upkeep/worker/agents/run/Checks/CheckRunner",
 ) {}
+
+/** The repository's own check: `mise run check` when its mise config has a `check` task, else none. */
+export const miseCheckOf = (fs: FileSystem.FileSystem, directory: string) =>
+  fs.readFileString(`${directory}/mise.toml`).pipe(
+    Effect.orElseSucceed(() => ""),
+    Effect.map((mise) =>
+      /^\s*\[tasks\.("?)check\1\]/m.test(mise)
+        ? Option.some("mise run check")
+        : Option.none<string>(),
+    ),
+  );
 
 export const lastLines = (text: string) =>
   text

@@ -16,7 +16,7 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import type { Choice, ReviewDetail } from "@upkeep/api/held/Schema";
 import type { HeldKind } from "@upkeep/api/held/Schema";
 import type { CoordinatorId, RepoSlug, SessionId } from "@upkeep/api/ids";
-import { WikiPath } from "@upkeep/api/ids";
+import { Sha, WikiPath } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { isHeal } from "@upkeep/api/runs/heal";
@@ -52,6 +52,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import * as Handoffs from "./Handoff.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
+import { CheckRunner, miseCheckOf } from "./Checks.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
 import { diffOf, patchOf, savedDiff, storedPatch } from "./Patch.ts";
@@ -206,6 +207,62 @@ const toFailed = <A, R>(
     Effect.fail(failed(error.message, error.transient)),
   );
 
+/** What the repository's own check said about a rebase, for the reviewer and for the held card. */
+interface RebaseChecks {
+  /** The command that ran; none when the repository has no check, or git couldn't say which commit. */
+  readonly command?: string;
+  readonly passed: boolean;
+  readonly text: string;
+}
+
+/** What the gated rebase flow learns as it goes: the latest inspection, the checks' result and why the review couldn't run. */
+interface GatedState {
+  inspected: Rebase.Inspection | undefined;
+  checked: RebaseChecks | undefined;
+  failure: string | undefined;
+}
+
+const firstLine = (text: string) => {
+  const line = text.split("\n")[0]?.trim() ?? "";
+
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line;
+};
+
+/** Why a drift rebase the review didn't land is held, in plain words, led by the one that matters most. */
+const heldBecauseOf = (
+  found: ReadonlyArray<Finding>,
+  failure: string | undefined,
+  inspected: Rebase.Inspection | undefined,
+  checked: RebaseChecks | undefined,
+) => {
+  const parts = [
+    ...(failure === undefined
+      ? []
+      : [
+          `The review couldn't run (${firstLine(failure)}), so nothing but the checks vouches for this rebase.`,
+        ]),
+    ...(found.length === 0
+      ? []
+      : [
+          `The review wants a look: ${firstLine(found[0]?.summary ?? "")}${found.length > 1 ? ` (and ${found.length - 1} more)` : ""}.`,
+        ]),
+    ...(inspected === undefined
+      ? ["git couldn't say what the rebase changed."]
+      : inspected.sound
+        ? []
+        : [`git can't vouch for this rebase. ${inspected.reasons[0] ?? ""}`]),
+    ...(checked === undefined
+      ? []
+      : checked.command === undefined
+        ? ["The repository has no check to run on a rebase."]
+        : checked.passed
+          ? []
+          : [`${checked.command} failed on the rebase.`]),
+  ];
+
+  return parts.length === 0 ? (inspected?.reasons[0] ?? "") : parts.join(" ");
+};
+
 const points = (findings: ReadonlyArray<Finding>) =>
   findings.map((finding) => `- ${finding.summary}`).join("\n");
 
@@ -273,6 +330,7 @@ export const make = Effect.gen(function* () {
   const infra = yield* Infra;
   const coordinators = yield* Coordinators;
   const checkouts = yield* Checkouts;
+  const checkRunner = yield* CheckRunner;
   const git = yield* Git.make;
   const fs = yield* FileSystem.FileSystem;
   const log = yield* Log;
@@ -691,24 +749,34 @@ export const make = Effect.gen(function* () {
       : standingNotes(page.value.markdown, request.repo);
   });
 
-  /** The reviewer's points on the worktree's commits, in a session of its own that always ends. */
+  /**
+   * The reviewer's points on the worktree's commits, in a session of its own
+   * that always ends. `promptFor` replaces the usual brief with one the
+   * caller builds from what the builder said (a rebase's range-diff and checks).
+   */
   const review = (
     request: AgentRequest,
     workspace: Workspace,
     worktree: Worktree,
     built: string,
     label: string,
+    promptFor?: (built: string) => Effect.Effect<string, never, CurrentRun>,
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const prompt =
+          promptFor !== undefined
+            ? yield* promptFor(built)
+            : [
+                `Review the change in this checkout: the commits ${worktree.base}..HEAD (see git log and git diff). The builder says: ${built}`,
+                "Look for defects, unmet requirements and breaks in the repository's own conventions. Raise only points that matter.",
+              ].join("\n\n");
+
         const reviewed = yield* converse(
           {
             key: `${request.key}:${label}`,
             role: "reviewer",
-            prompt: [
-              `Review the change in this checkout: the commits ${worktree.base}..HEAD (see git log and git diff). The builder says: ${built}`,
-              "Look for defects, unmet requirements and breaks in the repository's own conventions. Raise only points that matter.",
-            ].join("\n\n"),
+            prompt,
             contract: "review",
             title: `Review: ${request.title}`,
             why: `Reviewing ${request.title}`,
@@ -745,10 +813,18 @@ export const make = Effect.gen(function* () {
     keepOpen: Effect.Effect<void>,
     latest: Latest,
     commits: ReadonlyArray<{ readonly sha: string; readonly subject: string }>,
+    promptFor?: (built: string) => Effect.Effect<string, never, CurrentRun>,
   ) {
     let summary = conversation.parsed.outcome.summary;
 
-    let found = yield* review(request, workspace, worktree, summary, "review");
+    let found = yield* review(
+      request,
+      workspace,
+      worktree,
+      summary,
+      "review",
+      promptFor,
+    );
 
     if (found.length === 0)
       return Result.succeed({
@@ -821,7 +897,14 @@ export const make = Effect.gen(function* () {
 
     if (after.length === 0) return Result.fail(restated(base, "nothing"));
 
-    found = yield* review(request, workspace, worktree, summary, "re-review");
+    found = yield* review(
+      request,
+      workspace,
+      worktree,
+      summary,
+      "re-review",
+      promptFor,
+    );
 
     return Result.succeed({
       found,
@@ -852,14 +935,54 @@ export const make = Effect.gen(function* () {
     return Option.none<Rebase.Inspection>();
   });
 
+  /** The repository's own check on the rebased checkout, run through the same runner Shepherd uses. */
+  const runRebaseChecks = Effect.fnUntraced(function* (worktree: Worktree) {
+    const command = yield* miseCheckOf(fs, worktree.path);
+
+    if (Option.isNone(command))
+      return {
+        passed: false,
+        text: "No check ran: the repository has no mise check task.",
+      } satisfies RebaseChecks;
+
+    const head = yield* git
+      .run(["rev-parse", "HEAD"], { cwd: worktree.path })
+      .pipe(Effect.result);
+
+    if (Result.isFailure(head))
+      return {
+        passed: false,
+        text: `${command.value} didn't run: git couldn't read HEAD.`,
+      } satisfies RebaseChecks;
+
+    const ran = yield* checkRunner.run({
+      worktree,
+      repo: worktree.repo,
+      commit: Schema.decodeSync(Sha)(head.success.trim()),
+      command: command.value,
+      kind: "suite",
+      speed: "fast",
+    });
+
+    return {
+      command: command.value,
+      passed: ran.passed,
+      text: ran.passed
+        ? `${command.value} passed${ran.skipped ? " (it had already passed at this commit)" : ""}.`
+        : `${command.value} failed:\n${ran.summary}`,
+    } satisfies RebaseChecks;
+  });
+
   /**
-   * Pushes a rebase that came out clean over the tip the checkout started
-   * from, which the lease holds the branch to, and says so in the Log: there is
-   * nothing in it to look at.
+   * Pushes a rebase over the tip the checkout started from, which the lease
+   * holds the branch to, and says so in the Log with the old tip, which Undo
+   * puts back. A clean one has nothing in it to look at; any other lands only
+   * after a review with no open points and a check that passed.
    */
-  const landClean = Effect.fnUntraced(function* (
+  const landRebase = Effect.fnUntraced(function* (
     worktree: Worktree,
     inspection: Rebase.Inspection,
+    basis: { readonly check?: string },
   ) {
     const current = yield* CurrentRun;
     const branch = worktree.branch;
@@ -884,19 +1007,19 @@ export const make = Effect.gen(function* () {
 
     const { rebase } = inspection;
 
-    const picked = rebase.picked
-      .slice(0, 5)
-      .map((each) => `${each.sha.slice(0, 8)} ${each.subject}`)
-      .join(", ");
+    const how =
+      basis.check === undefined
+        ? "with nothing to review"
+        : `after a review with no open points and ${basis.check} passing`;
 
     yield* runLog.info(
-      `Pushed the clean rebase of ${pushed.repo} ${branch} at ${pushed.sha}, with no review`,
+      `Pushed the rebase of ${pushed.repo} ${branch} at ${pushed.sha}, ${how}`,
     );
 
     yield* log.append({
       key: `${current.run.id}:${branch}:rebase`,
       kind: "run",
-      text: `${pushed.repo} ${branch} was rebased onto ${rebase.parent} (${rebase.from.slice(0, 8)} to ${rebase.to.slice(0, 8)}) and pushed at ${pushed.sha.slice(0, 8)} with nothing to review. It picked up ${rebase.picked.length} ${rebase.picked.length === 1 ? "commit" : "commits"}: ${picked}${rebase.picked.length > 5 ? `, and ${rebase.picked.length - 5} more` : ""}. ${rebase.replayed} replayed ${rebase.replayed === 1 ? "commit is" : "commits are"} unchanged.`,
+      text: `${pushed.repo} ${branch} was rebased onto ${rebase.parent} and pushed at ${pushed.sha.slice(0, 8)} ${how}. ${Rebase.describe(rebase).replaceAll("\n", " ")}`,
       notable: true,
       level: "info",
       coordinator: current.coordinator,
@@ -908,12 +1031,15 @@ export const make = Effect.gen(function* () {
         parent: rebase.parent,
         from: rebase.from,
         to: rebase.to,
-        picked: rebase.picked.map((each) => ({
+        picked: rebase.picked.slice(-20).map((each) => ({
           sha: each.sha,
           subject: each.subject,
         })),
+        pickedCount: Rebase.pickedOf(rebase),
         replayed: rebase.replayed,
         pushed: pushed.sha,
+        oldTip: worktree.base,
+        reviewed: basis.check !== undefined,
       },
     });
 
@@ -978,7 +1104,7 @@ export const make = Effect.gen(function* () {
       request.reviewFirst !== true &&
       !current.hold
     )
-      return done([yield* landClean(worktree, rebased.value)]);
+      return done([yield* landRebase(worktree, rebased.value, {})]);
 
     // A rebase that didn't come out clean (or that git couldn't read) is never
     // pushed unasked, whatever the repository's push policy says
@@ -1050,26 +1176,109 @@ export const make = Effect.gen(function* () {
       return heldOutcome([pushOutput, heldOutput]);
     }
 
-    // Review-first, or under hold: nothing is pushed before he says
-    const reviewed = yield* reviewAndRework(
-      request,
-      workspace,
-      worktree,
-      conversation,
-      keepOpen,
-      latest,
-      commits,
-    );
+    // Review-first, or under hold: nothing is pushed before the user says. A
+    // drift rebase on the first pass is the exception: a review with no open
+    // points and a passing check stand in for the user, and it lands with the lease.
+    const gated =
+      request.onto !== undefined &&
+      request.reviewFirst !== true &&
+      !current.hold &&
+      Option.isSome(rebased);
+
+    const state: GatedState = {
+      inspected: Option.isSome(rebased) ? rebased.value : undefined,
+      checked: undefined,
+      failure: undefined,
+    };
+
+    const gatedPrompt = (built: string) =>
+      Effect.gen(function* () {
+        const again = yield* rebaseOf(request, worktree);
+
+        if (Option.isSome(again)) state.inspected = again.value;
+
+        const ran = yield* runRebaseChecks(worktree);
+
+        state.checked = ran;
+
+        return state.inspected === undefined
+          ? built
+          : Rebase.brief(state.inspected, built, ran.text);
+      });
+
+    const reviewed = gated
+      ? yield* reviewAndRework(
+          request,
+          workspace,
+          worktree,
+          conversation,
+          keepOpen,
+          latest,
+          commits,
+          gatedPrompt,
+        ).pipe(
+          Effect.catchTag("StepFailed", (error) => {
+            state.failure = error.message;
+
+            const noPoints: ReadonlyArray<Finding> = [];
+
+            return Effect.succeed(
+              Result.succeed({
+                found: noPoints,
+                base: conversation.parsed.outcome,
+                summary,
+                commits,
+                reworked: false,
+              }),
+            );
+          }),
+        )
+      : yield* reviewAndRework(
+          request,
+          workspace,
+          worktree,
+          conversation,
+          keepOpen,
+          latest,
+          commits,
+        );
 
     if (Result.isFailure(reviewed)) return reviewed.failure;
 
     const result = reviewed.success;
 
     const { found, base } = result;
-    const verdict = reviewResult(found, result.reworked);
+
+    const verdict: ReviewResult =
+      state.failure === undefined
+        ? reviewResult(found, result.reworked)
+        : { open: true, notes: `The review didn't run: ${state.failure}` };
 
     const heldReview = (outputs: StepOutcome["outputs"]) =>
       restated(base, "held", outputs);
+
+    if (
+      gated &&
+      state.failure === undefined &&
+      found.length === 0 &&
+      state.inspected?.sound === true &&
+      state.checked?.command !== undefined &&
+      state.checked.passed
+    ) {
+      latest.review = verdict;
+
+      return restated(base, "done", [
+        yield* landRebase(worktree, state.inspected, {
+          check: state.checked.command,
+        }),
+      ]);
+    }
+
+    const heldBecause =
+      request.onto === undefined
+        ? undefined
+        : heldBecauseOf(found, state.failure, state.inspected, state.checked) ||
+          undefined;
 
     /** The change itself, kept with the item so Approve can land it: nothing for a checkout that wasn't of a branch. */
     const changeDetail = Effect.fnUntraced(function* () {
@@ -1115,10 +1324,11 @@ export const make = Effect.gen(function* () {
         machine: current.machine,
         session: conversation.session,
         ...(request.force === true && { rebased: true }),
+        ...(heldBecause !== undefined && { heldBecause }),
       } satisfies ReviewDetail;
     });
 
-    if (found.length > 0) {
+    if (found.length > 0 || state.failure !== undefined) {
       const detail = yield* changeDetail();
 
       const heldOutput = yield* hold(
@@ -1129,7 +1339,16 @@ export const make = Effect.gen(function* () {
         {
           kind: "review",
           title: `Review points: ${request.title}`,
-          summary: `Not pushed. The reviewer still raised:\n${points(found)}`,
+          summary:
+            heldBecause === undefined
+              ? `Not pushed. The reviewer still raised:\n${points(found)}`
+              : [
+                  heldBecause,
+                  ...(state.checked === undefined ? [] : [state.checked.text]),
+                  ...(detail?.rebase === undefined
+                    ? []
+                    : [Rebase.describe(detail.rebase)]),
+                ].join("\n\n"),
           ...(detail === undefined
             ? {
                 choices: [
@@ -1160,11 +1379,21 @@ export const make = Effect.gen(function* () {
       {
         kind: "review",
         title: `Review: ${request.title}`,
-        summary: `${result.summary}\n\nNot pushed. ${
-          detail?.rebase === undefined
-            ? `Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`
-            : Rebase.describe(detail.rebase)
-        }`,
+        summary:
+          heldBecause === undefined
+            ? `${result.summary}\n\nNot pushed. ${
+                detail?.rebase === undefined
+                  ? `Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`
+                  : Rebase.describe(detail.rebase)
+              }`
+            : [
+                heldBecause,
+                ...(state.checked === undefined ? [] : [state.checked.text]),
+                ...(detail?.rebase === undefined
+                  ? []
+                  : [Rebase.describe(detail.rebase)]),
+                `The agent's account:\n${result.summary}`,
+              ].join("\n\n"),
         ...(detail === undefined
           ? {
               choices: [

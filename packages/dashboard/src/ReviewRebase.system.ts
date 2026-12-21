@@ -23,6 +23,9 @@ const picked = [
 
 const label = "a525dacc Own three";
 
+const because =
+  "The review wants a look at how the Own three conflict was resolved.";
+
 const patch = `diff --git a/${label} b/${label}\n--- a/${label}\n+++ b/${label}\n@@ -1,2 +1,3 @@ Own three\n one\n+parent\n two\n`;
 
 const seed = Effect.gen(function* () {
@@ -57,6 +60,7 @@ const seed = Effect.gen(function* () {
         from,
         to,
         picked,
+        pickedCount: 501,
         replayed: 58,
         unchanged: 57,
         changed: [
@@ -73,7 +77,10 @@ const seed = Effect.gen(function* () {
         ],
         added: [],
         dropped: [],
+        droppedUpstream: 2,
+        droppedRegenerate: 1,
       },
+      heldBecause: because,
     },
   });
 });
@@ -92,6 +99,10 @@ const ViewSchema = Schema.Struct({
   /** The commits picked up as the facts list them, and what they say of the replayed ones. */
   picked: Schema.Array(Schema.String),
   replayed: Schema.NullOr(Schema.String),
+  /** The count the picked-up commits are folded into, what is left out, and why it is held, which comes first. */
+  caughtUp: Schema.NullOr(Schema.String),
+  leftOut: Schema.Array(Schema.String),
+  because: Schema.NullOr(Schema.String),
   /** The facts' own list of commits, which a rebase doesn't have. */
   commits: Schema.Number,
   files: Schema.Array(Schema.String),
@@ -123,6 +134,17 @@ export default sheetTest<
         ),
         replayed:
           root?.querySelector("[data-replayed]")?.textContent?.trim() ?? null,
+        caughtUp:
+          root
+            ?.querySelector("[data-picked-count]")
+            ?.textContent?.replace(/\s+/g, " ")
+            .trim() ?? null,
+        leftOut: [...(root?.querySelectorAll("[data-dropped] li") ?? [])].map(
+          (li) => li.textContent?.replace(/\s+/g, " ").trim() ?? "",
+        ),
+        because:
+          root?.querySelector("[data-held-because]")?.textContent?.trim() ??
+          null,
         commits:
           root?.querySelectorAll("[data-commits]:not([data-picked])").length ??
           0,
@@ -146,9 +168,18 @@ export default sheetTest<
   check: (w, _snap, view) => {
     if (!view.present) return;
 
-    expect(view.picked.length, "the-commits-picked-up-are-listed").toEqual(
-      picked.length,
+    expect(
+      view.picked.length,
+      "the-newest-picked-up-commits-are-named",
+    ).toEqual(picked.length);
+    expect(view.caughtUp, "the-picked-up-commits-are-a-count").toEqual(
+      "Caught up with 501 commits from main",
     );
+    expect(view.because, "the-card-says-why-it-is-held-first").toEqual(because);
+    expect(view.leftOut, "the-left-out-commits-are-told-by-kind").toEqual([
+      "2 already upstream with the same patch",
+      "1 of the bot's regenerate commits, which the parent rebuilds",
+    ]);
     expect(view.picked[0], "a-picked-commit-is-its-sha-and-subject").toEqual(
       "22222222 Move the bar",
     );

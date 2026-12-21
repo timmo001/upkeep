@@ -217,7 +217,7 @@ test("a commit the agent added is not clean, and is shown as added", async () =>
   expect(seen.patch).toContain("+extra");
 });
 
-test("a rebase that stopped short of the parent's tip is not clean", async () => {
+test("a rebase that stopped short of the parent's tip says so, and picks up only what it reached", async () => {
   withoutThird();
 
   expect(tryGit(repo, ["rebase", "--quiet", "main~1"])).toBe(0);
@@ -226,15 +226,62 @@ test("a rebase that stopped short of the parent's tip is not clean", async () =>
 
   expect(seen.clean).toBe(false);
   expect(seen.rebase.changed).toEqual([]);
+  expect(seen.reasons).toEqual([
+    "It stops 1 commit short of main's current tip.",
+  ]);
+  expect(seen.rebase.to).toBe(sh(repo, ["rev-parse", "main~1"]));
+  expect(subjects(seen.rebase.picked)).toEqual(["Parent one"]);
 });
 
-test("a rebase left with uncommitted changes is not clean", async () => {
+test("a rebase left with uncommitted changes is not clean, and says why", async () => {
   withoutThird();
 
   expect(rebase()).toBe(0);
   writeFileSync(`${repo}/b.txt`, "b, not committed\n");
 
-  expect((await read()).clean).toBe(false);
+  const seen = await read();
+
+  expect(seen.clean).toBe(false);
+  expect(seen.reasons).toEqual([
+    "Tracked files in the checkout have changes that aren't committed.",
+  ]);
+});
+
+test("dropped commits are told apart: the parent's own, the bot's regenerate commits, and the rest", async () => {
+  withoutThird();
+
+  // The parent gets the same patch as "Own one" by itself, and the branch has a bot commit to regenerate
+  sh(repo, ["checkout", "--quiet", "main"]);
+  commit("a.txt", "a\n", "Same as Own one, made upstream");
+  sh(repo, ["update-ref", "refs/remotes/origin/main", "main"]);
+  sh(repo, ["checkout", "--quiet", "follower"]);
+  commit("page.txt", "page\n", "Regenerate the page");
+  commit("c.txt", "c\n", "Own four");
+  tip = sh(repo, ["rev-parse", "HEAD"]);
+
+  // The rebase keeps "Own two" and "Own four": git drops "Own one" by itself (the parent has its patch), and the agent drops the bot's commit
+  expect(rebase()).toBe(0);
+  expect(
+    tryGit(repo, ["rebase", "--quiet", "--onto", "HEAD~2", "HEAD~1", "HEAD"]),
+  ).toBe(0);
+
+  const seen = await read();
+
+  expect(seen.rebase.droppedUpstream).toBe(1);
+  expect(seen.rebase.droppedRegenerate).toBe(1);
+  expect(seen.rebase.dropped).toEqual([]);
+  expect(seen.rebase.unchanged).toBe(2);
+
+  // Nothing is left to show: both drops are explained
+  expect(seen.patch).toBe("");
+
+  const text = describe(seen.rebase);
+
+  expect(text).toContain(
+    "the parent already has them with the same patch: 1 commit",
+  );
+  expect(text).toContain("regenerate commits the parent rebuilds: 1 commit");
+  expect(text).not.toContain("nothing says why");
 });
 
 test("what a rebase did is said in a few lines", async () => {
@@ -243,7 +290,7 @@ test("what a rebase did is said in a few lines", async () => {
 
   const text = describe((await read()).rebase);
 
-  expect(text).toContain("Picked up 2 commits from main:");
-  expect(text).toContain("Parent one");
+  expect(text).toContain("Caught up with 2 commits from main.");
+  expect(text).not.toContain("Parent one");
   expect(text).toContain("2 of 3 replayed commits unchanged, 1 changed.");
 });

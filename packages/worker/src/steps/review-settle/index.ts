@@ -916,6 +916,9 @@ const revise = Effect.fnUntraced(function* (
     ref: detail.branch,
     edits: true,
     reviewFirst: true,
+    // A drift rebase sent back is still a rebase: it keeps its view, and its push over the tip read
+    ...(detail.rebase !== undefined && { onto: detail.rebase.parent }),
+    ...(detail.rebased === true && { force: true }),
   } as const;
 
   if (resume) {

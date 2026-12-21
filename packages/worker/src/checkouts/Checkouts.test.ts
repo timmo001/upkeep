@@ -436,6 +436,42 @@ test("a head-stamped push puts the run's trailer on the tip alone, in place of a
   ]);
 });
 
+test("a head-stamped push of a branch that only caught up with its parent leaves the parent's tip alone", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  outsidePush(root, repo, "follow", "own.txt", "own\n", "Own");
+  const parent = outsidePush(root, repo, "main", "p.txt", "p\n", "Parent");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* checkouts.worktree({
+        repo,
+        ref: "follow",
+        name: "catch-up",
+        run: two,
+      });
+
+      // The branch has nothing of its own to replay, so it fast-forwards onto the parent
+      sh(made.path, ["reset", "--quiet", "--hard", "origin/main"]);
+
+      return yield* checkouts.push(made, {
+        branch: "follow",
+        run: two,
+        hold: false,
+        force: true,
+        stamp: "head",
+      });
+    }),
+  );
+
+  expect(seen).toMatchObject({ sha: parent });
+  expect(tipOn(root, repo, "follow")).toBe(parent);
+  expect(tipOn(root, repo, "main")).toBe(parent);
+  expect(messagesOn(root, repo, "follow")[0]).toBe("Parent");
+});
+
 test("a held push says what would go and pushes nothing", async () => {
   const repo = seedOrigin(root, "acme/site");
 

@@ -109,6 +109,8 @@ export const ReviewRebase = Schema.Struct({
   to: Schema.NonEmptyString,
   /** The parent's commits picked up, oldest first. */
   picked: Schema.Array(ReviewCommit),
+  /** How many commits `picked` is of, when it keeps only the newest of many. */
+  pickedCount: Schema.optionalKey(Schema.Int),
   /** How many of the branch's own commits were replayed. */
   replayed: Schema.Int,
   /** How many of those came out with the patch they had. */
@@ -119,8 +121,12 @@ export const ReviewRebase = Schema.Struct({
   ),
   /** Commits the rebase added, which the branch didn't have. */
   added: Schema.Array(ReviewCommit),
-  /** Commits the rebase dropped. */
+  /** Commits the rebase dropped that nothing explains (not upstream, not regenerated), which the review shows. */
   dropped: Schema.Array(ReviewCommit),
+  /** How many dropped commits the parent already has with the same patch (by patch-id). */
+  droppedUpstream: Schema.optionalKey(Schema.Int),
+  /** How many dropped commits are the bot's regenerate commits, which are rebuilt. */
+  droppedRegenerate: Schema.optionalKey(Schema.Int),
 });
 
 export interface ReviewRebase extends Schema.Schema.Type<typeof ReviewRebase> {}
@@ -205,6 +211,8 @@ export const ReviewDetail = Schema.Struct({
    * worktree holds, which Approve checks before it pushes.
    */
   rebase: Schema.optionalKey(ReviewRebase),
+  /** Why the change is held for the user, in plain words: the first thing the card says. */
+  heldBecause: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
   agentSummary: Schema.optionalKey(Schema.String),
   reviewNotes: Schema.optionalKey(Schema.String),

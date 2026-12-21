@@ -907,11 +907,18 @@ export const make = (config: CheckoutsConfig) =>
         );
     });
 
-    /** Puts the run's trailer on the head commit alone, in place of any other run's. */
+    /**
+     * Puts the run's trailer on the head commit alone, in place of any other
+     * run's, when the head is the worktree's own: a head the remote already
+     * has (a branch fast-forwarded onto its parent, with no commit of its own)
+     * is somebody else's commit and is left as it is.
+     */
     const stampHead = Effect.fnUntraced(function* (
       target: Worktree,
       run: RunId,
     ) {
+      if ((yield* unpublished(target)).length === 0) return;
+
       const message = yield* git.run(
         ["log", "-1", "--format=%B"],
         options(target.path),

@@ -89,6 +89,7 @@ import { HandBack } from "../../runtime/HandBack.ts";
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { AgentRun, layer as agentRunLayer } from "./AgentRun.ts";
+import { CheckRunner } from "./Checks.ts";
 import {
   OpenCodeAccess,
   type Interface as OpenCodeInterface,
@@ -100,7 +101,7 @@ const gadgets = "acme/gadgets";
 
 type Agent = "valid" | "broken" | "repaired" | "question" | "stuck" | "nothing";
 
-type Reviewer = "pass" | "points" | "points-then-pass";
+type Reviewer = "pass" | "points" | "points-then-pass" | "broken";
 
 type Outage = "none" | "short" | "never";
 
@@ -128,6 +129,11 @@ interface RunAct {
    * with nothing held) or resolves a conflict (`resolved`, which is held).
    */
   readonly rebase?: "clean" | "resolved";
+  /**
+   * What the repository's own check says of a resolved rebase: it passes or
+   * fails; absent, the repository has no check, so nothing vouches for it.
+   */
+  readonly checks?: "pass" | "fail";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
 }
@@ -164,12 +170,18 @@ const Reply = Schema.Struct({
       messages: Schema.Array(Schema.String),
       onParent: Schema.Boolean,
       notable: Schema.Number,
+      /** The notable row says the rebase landed after a review, not with nothing to review. */
+      reviewed: Schema.Boolean,
+      /** What the notable row keeps for Undo: the branch's tip before, and where it was pushed. */
+      oldTip: Schema.NullOr(Schema.String),
+      pushedTip: Schema.NullOr(Schema.String),
       held: Schema.NullOr(
         Schema.Struct({
           picked: Schema.Number,
           unchanged: Schema.Number,
           changed: Schema.Number,
           patchFiles: Schema.Number,
+          heldBecause: Schema.NullOr(Schema.String),
         }),
       ),
     }),
@@ -198,6 +210,7 @@ interface Seen {
   feedback: number;
   cleanRebases: number;
   resolvedRebases: number;
+  vouchedRebases: number;
   handedBack: number;
 }
 
@@ -240,6 +253,7 @@ interface App {
   downProbes: number;
   stalled: boolean;
   rebase: "none" | "clean" | "resolved";
+  checks: "none" | "pass" | "fail";
   /** New builder sessions are parked while this is set. */
   parking: boolean;
 }
@@ -351,6 +365,23 @@ const rebaseIn = (app: App, directory: string) => {
 
 const sessionIdOf = (value: string) => SessionId.make(value);
 
+const Landed = Schema.Struct({
+  oldTip: Schema.optionalKey(Schema.String),
+  pushed: Schema.optionalKey(Schema.String),
+});
+
+const decodeLanded = Schema.decodeUnknownOption(Landed);
+
+/** The tip before and after a landing, as its Log row's data keeps them, or null. */
+const landedOf = (data: typeof Schema.Json.Type | undefined) => {
+  const landed = decodeLanded(data);
+
+  return {
+    oldTip: Option.isSome(landed) ? (landed.value.oldTip ?? null) : null,
+    pushedTip: Option.isSome(landed) ? (landed.value.pushed ?? null) : null,
+  };
+};
+
 const newRuntime = (app: () => App, root: string) => {
   const opencode: OpenCodeInterface = {
     create: () => Effect.die("Sessions stands in for the start"),
@@ -450,10 +481,14 @@ const newRuntime = (app: () => App, root: string) => {
         if (spec.role === "reviewer") {
           state.reviewCount += 1;
 
-          created.text = reviewText(
-            state.reviewer === "pass" ||
-              (state.reviewer === "points-then-pass" && state.reviewCount > 1),
-          );
+          created.text =
+            state.reviewer === "broken"
+              ? "I looked, but I forgot the block."
+              : reviewText(
+                  state.reviewer === "pass" ||
+                    (state.reviewer === "points-then-pass" &&
+                      state.reviewCount > 1),
+                );
         } else if (state.parking) {
           created.parked = true;
           created.text = "Working on it";
@@ -585,6 +620,17 @@ const newRuntime = (app: () => App, root: string) => {
     Layer.succeed(OpenCodeAccess, opencode),
     Layer.succeed(Sessions, sessions),
     Layer.succeed(Wiki, wiki),
+    Layer.succeed(
+      CheckRunner,
+      CheckRunner.of({
+        run: () =>
+          Effect.sync(() => ({
+            passed: app().checks === "pass",
+            skipped: false,
+            summary: "the model's check",
+          })),
+      }),
+    ),
   );
 
   const dependencies = Layer.mergeAll(
@@ -666,6 +712,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       downProbes: 0,
       stalled: false,
       rebase: "none",
+      checks: "none",
       parking: false,
     };
 
@@ -676,6 +723,7 @@ const agentHost = host<App, Act, Reply, Snap>({
   act: async (app, a): Promise<Reply> => {
     app.turn += 1;
     app.rebase = a.rebase ?? "none";
+    app.checks = a.checks ?? "none";
     app.contract = a.contract;
     app.agent = a.agent;
     app.reviewer = a.reviewer;
@@ -699,7 +747,9 @@ const agentHost = host<App, Act, Reply, Snap>({
       const own = (file: string, text: string, message: string) =>
         outsidePush(app.root, a.repo, branch, file, text, message);
 
-      own("own-1.txt", "1\n", "Own one");
+      // A repository with a check has the task in its first commit; the stand-in runner answers for it
+      if (a.checks === undefined) own("own-1.txt", "1\n", "Own one");
+      else own("mise.toml", '[tasks.check]\nrun = "true"\n', "Own one");
       own("own-2.txt", "2\n", "Own two");
 
       if (a.rebase === "resolved") own(shared, "own\n", "Own shared");
@@ -868,6 +918,10 @@ const agentHost = host<App, Act, Reply, Snap>({
                 limit: 20,
               });
 
+              const rows = entries.entries.filter((each) =>
+                each.text.includes("was rebased onto"),
+              );
+
               return {
                 before: followBefore ?? "",
                 after: tipOn(app.root, a.repo, branch) ?? "",
@@ -879,9 +933,11 @@ const agentHost = host<App, Act, Reply, Snap>({
                     "refs/heads/main",
                     `refs/heads/${branch}`,
                   ]) === 0,
-                notable: entries.entries.filter((each) =>
-                  each.text.includes("nothing to review"),
-                ).length,
+                notable: rows.length,
+                reviewed: rows.some((each) =>
+                  each.text.includes("after a review"),
+                ),
+                ...landedOf(rows[0]?.data),
                 held:
                   detail?.rebase === undefined
                     ? null
@@ -891,6 +947,7 @@ const agentHost = host<App, Act, Reply, Snap>({
                         changed: detail.rebase.changed.length,
                         patchFiles: (detail.patch.match(/^diff --git /gm) ?? [])
                           .length,
+                        heldBecause: detail.heldBecause ?? null,
                       },
               };
             }),
@@ -1040,13 +1097,23 @@ const runs: ReadonlyArray<RunAct> = [
     })),
   ),
   // widgets is push-first: a rebase that isn't clean is still held there, never pushed
-  ...([gadgets, widgets] as const).flatMap((repo) =>
-    (["clean", "resolved"] as const).map((rebase): RunAct => ({
+  ...([gadgets, widgets] as const).flatMap((repo) => [
+    ...(["clean", "resolved"] as const).map((rebase): RunAct => ({
       ...plain("change", "valid", false),
       repo,
       rebase,
     })),
-  ),
+    // A resolved rebase lands only when the review has no points and the repository's check passes
+    ...(["pass", "fail"] as const).flatMap((checks) =>
+      (["pass", "points", "broken"] as const).map((reviewer): RunAct => ({
+        ...plain("change", "valid", false),
+        repo,
+        rebase: "resolved",
+        checks,
+        reviewer,
+      })),
+    ),
+  ]),
   ...([false, true] as const).flatMap((hold) => [
     { ...plain("findings", "valid", hold), handBack: true as const },
     ...([widgets, gadgets] as const).map((repo): RunAct => ({
@@ -1070,6 +1137,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     feedback: 0,
     cleanRebases: 0,
     resolvedRebases: 0,
+    vouchedRebases: 0,
     handedBack: 0,
   }),
   choices(): Array<Choice<Act>> {
@@ -1192,6 +1260,41 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         ).toEqual("Own one");
         w.state.pushed += 1;
         w.state.cleanRebases += 1;
+      } else if (a.checks === "pass" && a.reviewer === "pass") {
+        expect(reply.outcome, "a-vouched-rebase-is-done").toEqual("done");
+        expect(reply.outputs, "a-vouched-rebase-is-pushed").toEqual(["Push"]);
+        expect(reply.heldOpened, "a-vouched-rebase-holds-nothing").toEqual(0);
+        expect(followed.notable, "a-vouched-rebase-says-so-in-the-log").toEqual(
+          1,
+        );
+        expect(
+          followed.reviewed,
+          "a-vouched-rebase-says-it-was-reviewed",
+        ).toEqual(true);
+        expect(followed.oldTip, "a-landing-keeps-the-old-tip").toEqual(
+          followed.before,
+        );
+        expect(followed.pushedTip, "a-landing-keeps-the-new-tip").toEqual(
+          followed.after,
+        );
+        assert(
+          followed.after !== followed.before,
+          "a-vouched-rebase-moves-the-branch",
+          followed.after,
+        );
+        expect(
+          followed.onParent,
+          "a-vouched-rebase-sits-on-the-parent",
+        ).toEqual(true);
+        assert(
+          /^Own shared\n\nUpkeep-Run: run_\d+$/.test(
+            followed.messages[0] ?? "",
+          ),
+          "a-vouched-rebase-stamps-its-head",
+          followed.messages[0] ?? "",
+        );
+        w.state.pushed += 1;
+        w.state.vouchedRebases += 1;
       } else {
         expect(reply.outcome, "a-resolved-rebase-is-held").toEqual("held");
         expect(reply.outputs, "a-resolved-rebase-pushes-nothing").toEqual([
@@ -1204,10 +1307,46 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         expect(followed.notable, "a-resolved-rebase-isnt-logged-clean").toEqual(
           0,
         );
-        expect(
-          followed.held,
-          "a-resolved-rebase-shows-only-what-changed",
-        ).toEqual({ picked: 2, unchanged: 2, changed: 1, patchFiles: 1 });
+
+        // The card opens with why it is held
+        const because = followed.held?.heldBecause ?? "";
+
+        if (a.reviewer === "broken")
+          assert(
+            because.startsWith("The review couldn't run"),
+            "a-review-that-cant-run-says-so-first",
+            because,
+          );
+        else if (a.reviewer === "points")
+          assert(
+            because.startsWith("The review wants a look"),
+            "a-review-with-points-says-so-first",
+            because,
+          );
+        else if (a.checks === "fail")
+          assert(
+            because.endsWith("failed on the rebase."),
+            "a-failing-check-says-so-first",
+            because,
+          );
+        else
+          assert(
+            because.startsWith("The repository has no check"),
+            "no-check-says-so-first",
+            because,
+          );
+
+        if (a.reviewer === "pass") {
+          const { heldBecause: _because, ...shown } = followed.held ?? {};
+
+          expect(shown, "a-resolved-rebase-shows-only-what-changed").toEqual({
+            picked: 2,
+            unchanged: 2,
+            changed: 1,
+            patchFiles: 1,
+          });
+        }
+
         w.state.held += 1;
         w.state.resolvedRebases += 1;
       }
@@ -1400,6 +1539,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
     if (w.state.resolvedRebases > 0) w.collect("resolved-rebase");
 
+    if (w.state.vouchedRebases > 0) w.collect("vouched-rebase");
+
     if (w.state.handedBack > 0) w.collect("handed-back");
   },
   cover: {
@@ -1409,6 +1550,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     "outage-waited-out": 1,
     "clean-rebase": 0.3,
     "resolved-rebase": 0.3,
+    "vouched-rebase": 0.3,
     "handed-back": 1,
   },
 });
