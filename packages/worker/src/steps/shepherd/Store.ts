@@ -212,7 +212,6 @@ export const make = (config: ShepherdConfig) =>
       mark,
       events,
       record: records.shepherdRecord,
-      stop: records.shepherdStop,
     };
   });
 

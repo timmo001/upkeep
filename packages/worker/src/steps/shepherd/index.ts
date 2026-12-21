@@ -678,7 +678,12 @@ const sweepAct = Effect.fnUntraced(function* (
           .open(heldFix.worktree)
           .pipe(Effect.flatMap(checkouts.release), Effect.ignore);
 
-      yield* store.stop({ repo: finding.repo, number }).pipe(Effect.ignore);
+      // Stopping by hand (`shepherdStop`) is the person's; the step records
+      // why it let go, as a worker may
+      yield* store.update(tracked, {
+        state: "stopped",
+        stopped: finding.summary,
+      });
       yield* runLog.info(
         `Let go of ${finding.repo}#${number}: ${finding.summary}`,
       );

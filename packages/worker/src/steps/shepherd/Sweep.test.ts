@@ -117,7 +117,7 @@ test("a review from a stranger is noted once for each pull request it's on", asy
   });
 });
 
-test("a pull request let go clears the notifications of its own branch only", async () => {
+test("a pull request let go is stopped with why, and clears the notifications of its own branch only", async () => {
   await withEnv("notifications", async (env) => {
     env.world.notifications.push(
       {
@@ -152,5 +152,12 @@ test("a pull request let go clears the notifications of its own branch only", as
 
     expect(done.failure).toBeUndefined();
     expect([...env.world.done].sort()).toEqual(["t-own", "t-pull"]);
+
+    const letGo = await recordOf(env, 1);
+
+    expect([letGo?.state, letGo?.stopped]).toEqual([
+      "stopped",
+      `${repoName}#1 is merged`,
+    ]);
   });
 });
