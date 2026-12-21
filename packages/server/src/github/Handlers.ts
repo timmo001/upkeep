@@ -128,6 +128,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "github.shepherdRemove",
+    Effect.gen(function* () {
+      const github = yield* Service;
+
+      return (input) =>
+        requireScope(...recorders).pipe(
+          Effect.andThen(() => github.shepherdRemove(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "github.shepherdRecord",
     Effect.gen(function* () {
       const github = yield* Service;

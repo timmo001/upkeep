@@ -8,6 +8,7 @@
  * which repositories are work.
  */
 import {
+  type ShepherdEnded,
   type ShepherdEvent,
   type ShepherdHours,
   type ShepherdPr,
@@ -186,6 +187,18 @@ export const make = (config: ShepherdConfig) =>
       return track(updated, config);
     });
 
+    /** Drops a pull request that has merged or closed from Shepherd's list; the server says so in the Log. */
+    const remove = Effect.fn("ShepherdStore.remove")(function* (
+      tracked: Tracked,
+      ended: ShepherdEnded,
+    ) {
+      yield* records.shepherdRemove({
+        repo: tracked.record.repo,
+        number: tracked.record.number,
+        ended,
+      });
+    });
+
     const events = Effect.fn("ShepherdStore.events")(function* (
       repo: RepoSlug,
       number: number,
@@ -209,6 +222,7 @@ export const make = (config: ShepherdConfig) =>
       list,
       find,
       update,
+      remove,
       mark,
       events,
       record: records.shepherdRecord,

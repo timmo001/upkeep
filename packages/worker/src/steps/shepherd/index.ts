@@ -10,6 +10,7 @@
  */
 import { Api, GitHub, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { ShepherdEnded } from "@upkeep/api/github/Schema";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { RepoSlug } from "@upkeep/api/ids";
@@ -90,6 +91,13 @@ const PlaceData = Schema.Struct({
 });
 
 const decodePlaceData = Schema.decodeUnknownOption(PlaceData);
+
+const LetGoData = Schema.Struct({
+  ...PlaceData.fields,
+  ended: ShepherdEnded,
+});
+
+const decodeLetGoData = Schema.decodeUnknownOption(LetGoData);
 
 /** Events a firing delivers that change what the head's checks say, which the mark already shows. */
 const checkEvents: ReadonlySet<string> = new Set([
@@ -521,23 +529,37 @@ const sweepCheck = Effect.fnUntraced(function* (
   )) {
     const { repo, number, state } = tracked.record;
 
-    if (state === "stopped") continue;
+    const readPull = clientFor(repo).pipe(
+      Effect.flatMap((read) => read(PullRequests.glance(repo, number))),
+    );
 
-    const read = yield* clientFor(repo);
-    const pull = yield* read(PullRequests.glance(repo, number));
+    // A stopped one is read only to see whether it has ended, so a merged or
+    // closed one that was stopped before Shepherd removed them goes too; a
+    // read that fails leaves it for the next sweep
+    const pull =
+      state === "stopped"
+        ? Option.getOrUndefined(yield* Effect.option(readPull))
+        : yield* readPull;
+
+    if (pull === undefined) continue;
+
     const mark = PullRequests.markOf(pull);
 
     if (pull.state !== "OPEN") {
+      const ended = pull.state === "MERGED" ? "merged" : "closed";
+
       findings.push({
         key: `${repo}#${number}:${Kind.letGo}:${pull.state}`,
         kind: Kind.letGo,
-        summary: `${repo}#${number} is ${pull.state.toLowerCase()}`,
+        summary: `${repo}#${number} is ${ended}`,
         repo,
-        data: { number, mark, branch: pull.branch },
+        data: { number, mark, branch: pull.branch, ended },
       });
 
       continue;
     }
+
+    if (state === "stopped") continue;
 
     if (state === "off-hours") {
       if (tracked.hours === "work" && !(yield* runs.workTime()).workTime)
@@ -669,7 +691,9 @@ const sweepAct = Effect.fnUntraced(function* (
     if (tracked === undefined) continue;
 
     if (finding.kind === Kind.letGo) {
-      if (context.hold) continue;
+      const gone = decodeLetGoData(finding.data);
+
+      if (context.hold || Option.isNone(gone)) continue;
 
       const heldFix = tracked.seen.held;
 
@@ -678,12 +702,9 @@ const sweepAct = Effect.fnUntraced(function* (
           .open(heldFix.worktree)
           .pipe(Effect.flatMap(checkouts.release), Effect.ignore);
 
-      // Stopping by hand (`shepherdStop`) is the person's; the step records
-      // why it let go, as a worker may
-      yield* store.update(tracked, {
-        state: "stopped",
-        stopped: finding.summary,
-      });
+      // The server drops the record and says so in the Log; stopping by hand
+      // (`shepherdStop`) is the person's and keeps it listed
+      yield* store.remove(tracked, gone.value.ended);
       yield* runLog.info(
         `Let go of ${finding.repo}#${number}: ${finding.summary}`,
       );

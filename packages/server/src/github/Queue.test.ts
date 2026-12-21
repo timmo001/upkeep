@@ -59,6 +59,7 @@ const run = (messages: ReadonlyArray<unknown>) => {
       shepherdAdd: unused,
       shepherdUpdate: unused,
       shepherdStop: unused,
+      shepherdRemove: unused,
       shepherdRecord: unused,
       shepherdEvents: unused,
     }),

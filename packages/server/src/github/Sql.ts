@@ -30,6 +30,7 @@ import {
   type Ingested,
   type NewShepherdEvent,
   NotShepherded,
+  type RemoveShepherd,
   ShepherdEvent,
   type ShepherdEventsOf,
   type ShepherdFilter,
@@ -994,6 +995,27 @@ export const layerSql = Layer.effect(
       return toPr(row);
     });
 
+    const shepherdRemove = Effect.fn("GitHub.shepherdRemove")(function* (
+      input: RemoveShepherd,
+    ) {
+      const removed = yield* sql`DELETE FROM shepherd_prs
+        WHERE repo = ${input.repo} AND number = ${input.number}
+        RETURNING number`.pipe(Effect.orDie);
+
+      if (removed.length === 0) return;
+
+      const coordinator = (yield* coordinators.route({ repo: input.repo }))
+        .coordinator;
+
+      yield* note({
+        kind: "work",
+        text: `Shepherd stopped looking after ${input.repo}#${input.number} because it ${input.ended}`,
+        notable: true,
+        level: "info",
+        coordinator,
+      });
+    });
+
     const shepherdEvents = Effect.fn("GitHub.shepherdEvents")(function* (
       input: ShepherdEventsOf,
     ) {
@@ -1116,6 +1138,7 @@ export const layerSql = Layer.effect(
       shepherdAdd,
       shepherdUpdate,
       shepherdStop,
+      shepherdRemove,
       shepherdRecord,
       shepherdEvents,
     });

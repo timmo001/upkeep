@@ -21,8 +21,8 @@
  * under `hold` nothing is said on GitHub or recorded either; that the branch
  * only moves forward and nothing anyone else pushed is lost; that no event is
  * fixed twice; that nothing is read or fixed out of work time for a work
- * repository, and the sweep resumes it; and that a merged pull request is let
- * go.
+ * repository, and the sweep resumes it; and that a merged pull request is
+ * removed from the list.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the code under test */
 import {
@@ -452,8 +452,8 @@ export default test<
 
     if (raw.op === "sweep" && raw.merged === true && raw.hold !== true)
       assert(
-        raw.state === "stopped",
-        "a-merged-pull-request-is-let-go",
+        raw.state === undefined,
+        "a-merged-pull-request-is-removed-from-the-list",
         `${raw.state}`,
       );
 

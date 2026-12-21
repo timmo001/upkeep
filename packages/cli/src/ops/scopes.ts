@@ -90,6 +90,7 @@ export const restricted: Readonly<
   "github.shepherdAdd": people,
   "github.shepherdUpdate": recorders,
   "github.shepherdStop": people,
+  "github.shepherdRemove": recorders,
   "github.shepherdRecord": recorders,
   "notifier.notify": people,
   "notifier.subscribe": ["dashboard"],

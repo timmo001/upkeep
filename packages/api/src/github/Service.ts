@@ -20,6 +20,7 @@ import type {
   NewShepherdEvent,
   NoInstallation,
   NotShepherded,
+  RemoveShepherd,
   ShepherdEvent,
   ShepherdEventsOf,
   ShepherdFilter,
@@ -59,6 +60,12 @@ export interface Interface {
   readonly shepherdStop: (
     input: ShepherdRef,
   ) => Effect.Effect<ShepherdPr, NotShepherded>;
+  /**
+   * Drops the pull request from Shepherd's list once it has merged or closed,
+   * and says so in the Log; its events stay for the timeline. Removing one
+   * that isn't there does nothing.
+   */
+  readonly shepherdRemove: (input: RemoveShepherd) => Effect.Effect<void>;
   readonly shepherdRecord: (
     input: NewShepherdEvent,
   ) => Effect.Effect<ShepherdEvent, NotShepherded>;

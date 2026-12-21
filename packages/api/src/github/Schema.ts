@@ -180,6 +180,20 @@ export const ShepherdRef = Schema.Struct({
 
 export interface ShepherdRef extends Schema.Schema.Type<typeof ShepherdRef> {}
 
+/** How a pull request ended, which is why Shepherd stops looking after it. */
+export const ShepherdEnded = Schema.Literals(["merged", "closed"]);
+
+export type ShepherdEnded = typeof ShepherdEnded.Type;
+
+export const RemoveShepherd = Schema.Struct({
+  ...ShepherdRef.fields,
+  ended: ShepherdEnded,
+});
+
+export interface RemoveShepherd extends Schema.Schema.Type<
+  typeof RemoveShepherd
+> {}
+
 export const ShepherdFilter = Schema.Struct({
   repo: Schema.optionalKey(RepoSlug),
   states: Schema.optionalKey(Schema.Array(ShepherdPr.fields.state)),

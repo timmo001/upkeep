@@ -19,6 +19,7 @@ import {
   NewShepherdEvent,
   NoInstallation,
   NotShepherded,
+  RemoveShepherd,
   ShepherdEvent,
   ShepherdEventsOf,
   ShepherdFilter,
@@ -70,6 +71,10 @@ export class Rpcs extends RpcGroup.make(
     success: ShepherdPr,
     error: NotShepherded,
   }),
+  Rpc.make("github.shepherdRemove", {
+    payload: RemoveShepherd,
+    success: Schema.Void,
+  }),
   Rpc.make("github.shepherdRecord", {
     payload: NewShepherdEvent,
     success: ShepherdEvent,
@@ -99,6 +104,7 @@ export const layerRemote = Layer.effect(
       shepherdAdd: (input) => call(client["github.shepherdAdd"](input)),
       shepherdUpdate: (input) => call(client["github.shepherdUpdate"](input)),
       shepherdStop: (input) => call(client["github.shepherdStop"](input)),
+      shepherdRemove: (input) => call(client["github.shepherdRemove"](input)),
       shepherdRecord: (input) => call(client["github.shepherdRecord"](input)),
       shepherdEvents: (input) => call(client["github.shepherdEvents"](input)),
     });

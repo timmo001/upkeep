@@ -16,6 +16,7 @@ import {
   close,
   decodeRepo,
   open,
+  pass,
   repoName,
   upper,
   type Env,
@@ -117,7 +118,7 @@ test("a review from a stranger is noted once for each pull request it's on", asy
   });
 });
 
-test("a pull request let go is stopped with why, and clears the notifications of its own branch only", async () => {
+test("a pull request let go leaves the list and clears the notifications of its own branch only", async () => {
   await withEnv("notifications", async (env) => {
     env.world.notifications.push(
       {
@@ -146,18 +147,75 @@ test("a pull request let go is stopped with why, and clears the notifications of
         kind: "let-go",
         summary: `${repoName}#1 is merged`,
         repo: decodeRepo(repoName),
-        data: { number: 1, mark: "m", branch },
+        data: { number: 1, mark: "m", branch, ended: "merged" },
       },
     ]);
 
     expect(done.failure).toBeUndefined();
     expect([...env.world.done].sort()).toEqual(["t-own", "t-pull"]);
+    expect(await recordOf(env, 1)).toBeUndefined();
+    expect(await recordOf(env, 2)).toBeDefined();
+  });
+});
 
-    const letGo = await recordOf(env, 1);
+const logged = (env: Env) =>
+  env.runtime.runPromise(
+    Effect.gen(function* () {
+      const log = yield* Log;
 
-    expect([letGo?.state, letGo?.stopped]).toEqual([
+      return (yield* log.read({ limit: 50 })).entries
+        .map((each) => each.text)
+        .filter(
+          (text) =>
+            text.includes("stopped looking after") &&
+            text.endsWith("it merged"),
+        );
+    }),
+  );
+
+test("a sweep removes the merged pull requests, stopped or not, and says so in the Log", async () => {
+  await withEnv("merged", async (env) => {
+    await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const records = yield* GitHubRecords;
+
+        yield* records.shepherdStop({ repo: decodeRepo(repoName), number: 2 });
+      }),
+    );
+
+    env.world.state = "MERGED";
+
+    const done = await pass(env, "sweep");
+
+    expect(done.failure).toBeUndefined();
+    expect(await recordOf(env, 1)).toBeUndefined();
+    expect(await recordOf(env, 2)).toBeUndefined();
+    expect((await logged(env)).toSorted()).toEqual([
+      `Shepherd stopped looking after ${repoName}#1 because it merged`,
+      `Shepherd stopped looking after ${repoName}#2 because it merged`,
+    ]);
+  });
+});
+
+test("a pull request stopped by hand stays listed with its reason while it's open", async () => {
+  await withEnv("stopped", async (env) => {
+    await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const records = yield* GitHubRecords;
+
+        yield* records.shepherdStop({ repo: decodeRepo(repoName), number: 1 });
+      }),
+    );
+
+    const done = await pass(env, "sweep");
+
+    expect(done.failure).toBeUndefined();
+
+    const kept = await recordOf(env, 1);
+
+    expect([kept?.state, kept?.stopped]).toEqual([
       "stopped",
-      `${repoName}#1 is merged`,
+      "Taken away from Shepherd",
     ]);
   });
 });
