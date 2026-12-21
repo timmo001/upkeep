@@ -21,9 +21,11 @@
  * its own chat when pressed.
  *
  * What he writes goes through the outbox: the composer hands each message
- * over, it shows as a pending bubble at the end of the transcript, goes out
+ * over, it shows as a pending bubble at the end of the transcript (a worker's
+ * shown beside the coordinator's chat too, while it hasn't gone), goes out
  * one at a time in order, and stays until the transcript shows it, or, when it
- * didn't go, until he retries it or takes it back into the box.
+ * didn't go, until he retries it or takes it back into the box. One that
+ * didn't go never holds the ones behind it.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -135,6 +137,7 @@ import { readStreaming, watchStreaming } from "./streaming.ts";
 import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
+  abandoned,
   decode,
   encode,
   enqueue,
@@ -144,6 +147,7 @@ import {
   pending as pendingOf,
   remove,
   retried,
+  sendTimeout,
   sentGrace,
   settle,
 } from "./outbox.ts";
@@ -746,6 +750,7 @@ export class Chat extends LitElement {
         replaces: unknown;
         pending: unknown;
         scope: unknown;
+        own: unknown;
         agents: string;
       }
     | undefined;
@@ -1008,6 +1013,19 @@ export class Chat extends LitElement {
 
   private watch(remote: Remote | undefined) {
     this.stop();
+
+    // What was on its way through the runtime that is gone will never be answered, and would hold the queue behind it
+    if (
+      remote !== this.remote &&
+      this.outbox.some((each) => each.status === "sending")
+    )
+      this.setOutbox(
+        abandoned(
+          this.outbox,
+          "The connection was replaced before the server confirmed it.",
+        ),
+      );
+
     this.remote = remote;
     this.following = undefined;
 
@@ -1039,6 +1057,10 @@ export class Chat extends LitElement {
     const loaded = (list: ReadonlyArray<Coordinator>) => {
       this.coordinators = new Map(list.map((each) => [each.id, each]));
       this.connection = "connected";
+
+      // Messages that were waiting on a connection carry on now that there is one
+      for (const scope of new Set(this.outbox.map((each) => each.scope)))
+        this.pump(scope);
 
       // With no session to follow, there is nothing left to wait for
       if (this.following === undefined && this.view.status === "loading")
@@ -1777,11 +1799,26 @@ export class Chat extends LitElement {
             }),
           );
     }).pipe(
+      Effect.timeoutOption(sendTimeout),
       Effect.matchCause({
         onSuccess: (how) => {
+          if (Option.isNone(how)) {
+            this.setOutbox(
+              mark(
+                this.outbox,
+                key,
+                "failed",
+                `${coordinator.name} didn't answer in time.`,
+              ),
+            );
+            this.say(`The message to ${coordinator.name} did not send`);
+
+            return;
+          }
+
           // A started session shows the message as its first; nothing to wait for
           this.setOutbox(
-            how === "started"
+            how.value === "started"
               ? remove(this.outbox, key)
               : mark(this.outbox, key, "sent"),
           );
@@ -1896,11 +1933,9 @@ export class Chat extends LitElement {
     });
   }
 
-  /** The coordinator whose own chat is open, which is the one pending messages show in. */
+  /** The coordinator whose messages show as pending bubbles: the selected one, in its own chat and in a worker's shown beside it. */
   private get bubbles(): CoordinatorId | undefined {
-    const selected = this.selectedConsumer.value;
-
-    return selected?.session === undefined ? selected?.coordinator : undefined;
+    return this.selectedConsumer.value?.coordinator;
   }
 
   /** The coordinator's own session as the one that adopts its un-parented workers: only in its own chat. */
@@ -1915,14 +1950,14 @@ export class Chat extends LitElement {
     const replaces = session?.replaces;
     const scope = this.bubbles;
 
+    const own =
+      scope !== undefined &&
+      session?.id === this.coordinators.get(scope)?.session
+        ? scope
+        : undefined;
+
     // Messages the transcript now shows no longer need a bubble of their own
     if (this.outbox.some((each) => each.status === "sent")) {
-      const own =
-        scope !== undefined &&
-        session?.id === this.coordinators.get(scope)?.session
-          ? scope
-          : undefined;
-
       const settled = settle(
         this.outbox,
         own ?? "",
@@ -1959,6 +1994,7 @@ export class Chat extends LitElement {
       this.itemsOf.replaces !== replaces ||
       this.itemsOf.pending !== this.outbox ||
       this.itemsOf.scope !== scope ||
+      this.itemsOf.own !== own ||
       this.itemsOf.agents !== agents
     ) {
       this.itemsOf = {
@@ -1966,6 +2002,7 @@ export class Chat extends LitElement {
         replaces,
         pending: this.outbox,
         scope,
+        own,
         agents,
       };
 
@@ -2007,9 +2044,13 @@ export class Chat extends LitElement {
             : { key: entry.message.id, message: entry.message },
           ...agentsAt(index),
         ]),
-        ...(scope === undefined ? [] : pendingOf(this.outbox, scope)).map(
-          (entry) => ({ key: `pending:${entry.key}`, pending: entry }),
-        ),
+        // Beside a worker's chat only what hasn't gone is shown: what was sent lands in the coordinator's own transcript
+        ...(scope === undefined
+          ? []
+          : pendingOf(this.outbox, scope).filter(
+              (entry) => own !== undefined || entry.status !== "sent",
+            )
+        ).map((entry) => ({ key: `pending:${entry.key}`, pending: entry })),
       ];
 
       this.items = items;
@@ -2288,6 +2329,10 @@ export class Chat extends LitElement {
 
   /** A message he sent that the transcript doesn't show yet, with where it is on its way. */
   private pendingBubble(entry: Entry) {
+    const to = this.coordinators
+      .values()
+      .find((each) => each.id === entry.scope);
+
     const status = Match.value(entry.status).pipe(
       Match.when("queued", () => "Waiting to send"),
       Match.when("sending", () => "Sending"),
@@ -2355,7 +2400,13 @@ export class Chat extends LitElement {
       data-pending
     >
       <header>
-        <span>You</span>
+        <span
+          >${
+            this.view.session?.id === to?.session
+              ? "You"
+              : `You to ${to?.name ?? "the coordinator"}`
+          }</span
+        >
         <span class="status" data-status-text>${status}</span>
       </header>
       <p class="text">${entry.text}</p>

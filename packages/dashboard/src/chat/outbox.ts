@@ -4,9 +4,10 @@
  * Each shows as a pending bubble from the moment he presses Send, goes out
  * one at a time per coordinator in the order he wrote them, and stays until
  * the transcript shows it, so a quick second Enter is never dropped and never
- * runs into the first. A send that fails stays too, with its error, and holds
- * the ones behind it (nothing is sent out of order) until it is retried or
- * taken back into the box. A message that steers goes ahead of the ones
+ * runs into the first. A send that fails stays too, with its error and a
+ * Retry, but never holds the ones behind it: they go on without it. A send
+ * the server hasn't answered by `sendTimeout`, or whose connection was
+ * replaced, counts as failed. A message that steers goes ahead of the ones
  * waiting rather than behind them. Files that go with a message are held by
  * the page, in memory, for as long as the entry is, so a retry sends them
  * again. What is still here when the page closes comes back
@@ -50,6 +51,9 @@ const Entries = Schema.Array(Entry);
 
 /** How long a sent message may wait to show in the transcript before its bubble goes. */
 export const sentGrace = 120_000;
+
+/** How long a send may go unanswered before it counts as failed, far past any real one, so a lost answer can't hold the messages behind it. */
+export const sendTimeout = 120_000;
 
 /** What the transcript holds of what he wrote: the user messages' texts, trimmed. */
 const count = (users: ReadonlyArray<string>, text: string) =>
@@ -105,14 +109,11 @@ export const enqueue = (
     : [...entries.slice(0, before), entry, ...entries.slice(before)];
 };
 
-/** The next entry to send for a coordinator: the oldest one not yet sent, if it is queued; none while it is on its way or failed. */
-export const next = (entries: ReadonlyArray<Entry>, scope: string) => {
-  const waiting = entries.find(
-    (each) => each.scope === scope && each.status !== "sent",
-  );
-
-  return waiting?.status === "queued" ? waiting : undefined;
-};
+/** The next entry to send for a coordinator: the oldest queued one, unless one is on its way. A failed one is passed over, keeping its Retry. */
+export const next = (entries: ReadonlyArray<Entry>, scope: string) =>
+  entries.some((each) => each.scope === scope && each.status === "sending")
+    ? undefined
+    : entries.find((each) => each.scope === scope && each.status === "queued");
 
 const withStatus = (each: Entry, status: Status, error?: string): Entry => ({
   key: each.key,
@@ -152,6 +153,15 @@ export const mark = (
 
 export const remove = (entries: ReadonlyArray<Entry>, key: string) =>
   entries.filter((each) => each.key !== key);
+
+/** Settles the entries a closed connection left on their way: none of them will be confirmed. */
+export const abandoned = (
+  entries: ReadonlyArray<Entry>,
+  error: string,
+): ReadonlyArray<Entry> =>
+  entries.map((each) =>
+    each.status === "sending" ? withStatus(each, "failed", error) : each,
+  );
 
 /**
  * Sent messages the transcript now shows, or has not shown for too long, are

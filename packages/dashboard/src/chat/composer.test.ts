@@ -21,6 +21,7 @@ import {
 } from "./history.ts";
 import { busySince, clock, keyboardInset, laneOf } from "./lane.ts";
 import {
+  abandoned,
   decode,
   encode,
   enqueue,
@@ -139,6 +140,7 @@ type Op =
   | { readonly op: "retry" }
   | { readonly op: "edit" }
   | { readonly op: "cancel" }
+  | { readonly op: "abandon" }
   | { readonly op: "land"; readonly scope: "a" | "b"; readonly text: string };
 
 const scopes = gen.constantFrom("a" as const, "b" as const);
@@ -156,6 +158,7 @@ const ops = gen.array(
     gen.record({ op: gen.constantFrom("retry" as const) }),
     gen.record({ op: gen.constantFrom("edit" as const) }),
     gen.record({ op: gen.constantFrom("cancel" as const) }),
+    gen.record({ op: gen.constantFrom("abandon" as const) }),
     gen.record({
       op: gen.constantFrom("land" as const),
       scope: scopes,
@@ -166,6 +169,14 @@ const ops = gen.array(
 );
 
 const both = ["a", "b"] as const;
+
+/** What goes next for a coordinator, as the outbox says it: the oldest queued message, when none is on its way. */
+const due = (entries: ReadonlyArray<Entry>, scope: string) =>
+  entries.some((entry) => entry.scope === scope && entry.status === "sending")
+    ? undefined
+    : entries.find(
+        (entry) => entry.scope === scope && entry.status === "queued",
+      );
 
 /** Runs the operations the way the chat does, checking the outbox's rules after each. */
 const run = (all: ReadonlyArray<Op>) => {
@@ -187,9 +198,11 @@ const run = (all: ReadonlyArray<Op>) => {
       });
     } else if (each.op === "send") {
       for (const scope of both) {
-        const due = next(entries, scope);
+        const ready = next(entries, scope);
 
-        if (due !== undefined) entries = mark(entries, due.key, "sending");
+        expect(ready).toEqual(due(entries, scope));
+
+        if (ready !== undefined) entries = mark(entries, ready.key, "sending");
       }
     } else if (each.op === "ok" || each.op === "fail") {
       const sending = entries.find(
@@ -216,15 +229,23 @@ const run = (all: ReadonlyArray<Op>) => {
 
       if (waiting !== undefined) entries = remove(entries, waiting.key);
 
-      // Whichever message went, the queue still moves: the oldest waiting one is next if it is queued
+      // Whichever message went, the queue still moves: the oldest queued one is next, failed ones passed over, unless one is on its way
+      for (const scope of both)
+        expect(next(entries, scope)).toEqual(due(entries, scope));
+    } else if (each.op === "abandon") {
+      entries = abandoned(entries, "gone");
+
+      // What was on its way is settled as failed, and what was queued carries on
+      expect(entries.some((entry) => entry.status === "sending")).toEqual(
+        false,
+      );
+
       for (const scope of both) {
-        const waiting = entries.find(
-          (entry) => entry.scope === scope && entry.status !== "sent",
+        const waiting = before.some(
+          (entry) => entry.scope === scope && entry.status === "queued",
         );
 
-        expect(next(entries, scope)).toEqual(
-          waiting?.status === "queued" ? waiting : undefined,
-        );
+        expect(next(entries, scope) !== undefined).toEqual(waiting);
       }
     } else {
       transcript[each.scope].push(each.text);
@@ -258,16 +279,12 @@ const run = (all: ReadonlyArray<Op>) => {
         mine.filter((entry) => entry.status === "sending").length,
       ).toBeLessThanOrEqual(1);
 
-      // Nothing is on its way, or has gone, behind a message that hasn't
-      const firstWaiting = mine.findIndex(
-        (entry) => entry.status === "queued" || entry.status === "failed",
-      );
-
-      if (firstWaiting !== -1)
-        for (const behind of mine.slice(firstWaiting))
-          expect(
-            behind.status === "queued" || behind.status === "failed",
-          ).toEqual(true);
+      // A failed message never holds the ones behind it: with none on its way, the queue always has a next
+      if (
+        mine.some((entry) => entry.status === "queued") &&
+        !mine.some((entry) => entry.status === "sending")
+      )
+        expect(next(entries, scope)?.status).toEqual("queued");
     }
   }
 
@@ -279,6 +296,45 @@ propTest(
   property(ops, (all) => {
     run(all);
   }),
+);
+
+propTest(
+  "a message restored as failed after a reload never holds back one written after it",
+  property(
+    gen.tuple(gen.int(1, 4), gen.constantFrom("a" as const, "b" as const)),
+    ([restored, scope]) => {
+      const stored = Array.from({ length: restored }, (_, index) => ({
+        key: `old${index}`,
+        scope,
+        text: "x",
+        at: index,
+        seen: 0,
+        status: "failed",
+      }));
+
+      const back = decode(JSON.parse(JSON.stringify(stored)));
+
+      const entries = enqueue(back, {
+        key: "new",
+        scope,
+        text: "y",
+        at: 99,
+        users: [],
+      });
+
+      expect(next(entries, scope)?.key).toEqual("new");
+
+      const sending = mark(entries, "new", "sending");
+
+      // One on its way still goes alone; once it is settled, the failed ones keep their Retry
+      expect(next(sending, scope)).toBeUndefined();
+      expect(next(abandoned(sending, "gone"), scope)).toBeUndefined();
+      expect(
+        abandoned(sending, "gone").filter((each) => each.status === "failed")
+          .length,
+      ).toEqual(restored + 1);
+    },
+  ),
 );
 
 propTest(
