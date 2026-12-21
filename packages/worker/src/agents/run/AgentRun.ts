@@ -980,8 +980,10 @@ export const make = Effect.gen(function* () {
     )
       return done([yield* landClean(worktree, rebased.value)]);
 
+    // A rebase that didn't come out clean (or that git couldn't read) is never
+    // pushed unasked, whatever the repository's push policy says
     const policy =
-      request.reviewFirst === true
+      request.reviewFirst === true || request.onto !== undefined
         ? "review-first"
         : pushPolicy({
             repo: request.repo ?? worktree.repo,

@@ -1039,11 +1039,14 @@ const runs: ReadonlyArray<RunAct> = [
       end,
     })),
   ),
-  ...(["clean", "resolved"] as const).map((rebase): RunAct => ({
-    ...plain("change", "valid", false),
-    repo: gadgets,
-    rebase,
-  })),
+  // widgets is push-first: a rebase that isn't clean is still held there, never pushed
+  ...([gadgets, widgets] as const).flatMap((repo) =>
+    (["clean", "resolved"] as const).map((rebase): RunAct => ({
+      ...plain("change", "valid", false),
+      repo,
+      rebase,
+    })),
+  ),
   ...([false, true] as const).flatMap((hold) => [
     { ...plain("findings", "valid", hold), handBack: true as const },
     ...([widgets, gadgets] as const).map((repo): RunAct => ({
