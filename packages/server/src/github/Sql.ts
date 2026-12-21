@@ -233,6 +233,9 @@ const refreshEvery = Duration.hours(1);
 const retryEvery = Duration.minutes(5);
 const keepEvents = Duration.days(30);
 
+/** How far GitHub's clock and seconds may trail a settled item's time, and its activity still count as new. */
+const clockSkewMillis = Duration.toMillis(Duration.seconds(60));
+
 const homeAssistantPath = (labels: ReadonlyArray<string>) => {
   for (const label of labels) {
     const found = /^integration:\s*(\S+)$/.exec(label);
@@ -658,9 +661,15 @@ export const layerSql = Layer.effect(
 
       const open = asked.filter((item) => item.state === "open");
 
+      // Owners and repositories can change case on GitHub, so a slug matches
+      // whatever its case
+      const sameRepo = (repo: string, other: string | undefined) =>
+        other !== undefined && repo.toLowerCase() === other.toLowerCase();
+
       const heldFor = (repo: string, number: number | undefined) =>
         open.find(
-          (item) => item.about.repo === repo && item.about.number === number,
+          (item) =>
+            sameRepo(repo, item.about.repo) && item.about.number === number,
         );
 
       // Items settled before `settledAt` was kept count from when they were answered or held
@@ -669,7 +678,7 @@ export const layerSql = Layer.effect(
           .filter(
             (item) =>
               item.state !== "open" &&
-              item.about.repo === repo &&
+              sameRepo(repo, item.about.repo) &&
               item.about.number === number,
           )
           .map((item) =>
@@ -681,11 +690,17 @@ export const layerSql = Layer.effect(
         return times.length === 0 ? undefined : Math.max(...times);
       };
 
+      // GitHub's updated_at is whole seconds on GitHub's clock, and settledAt
+      // is this machine's milliseconds, so activity from just before settling
+      // counts as new: coming back once by mistake beats staying buried. This
+      // covers an item this refresh withdraws below too, as it's settled the
+      // same way
       const asksAgain = (repo: string, number: number, updatedAt: Instant) => {
         const settled = settledAt(repo, number);
 
         return (
-          settled === undefined || DateTime.toEpochMillis(updatedAt) > settled
+          settled === undefined ||
+          DateTime.toEpochMillis(updatedAt) >= settled - clockSkewMillis
         );
       };
 
@@ -714,7 +729,7 @@ export const layerSql = Layer.effect(
         const still = kept.some(
           (item) =>
             item.asksYou &&
-            item.repo === old.repo &&
+            sameRepo(item.repo, old.repo) &&
             item.number === old.number,
         );
 

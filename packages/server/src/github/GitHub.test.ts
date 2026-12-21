@@ -569,6 +569,77 @@ test("a dismissed or answered asks-you item isn't held again until GitHub shows 
   expect(result.again).toEqual([1]);
 });
 
+test("activity in the same second as a settle, or a little before it by GitHub's clock, brings an item back, and a repository's case never does", async () => {
+  const updated = new Map<number, string>();
+  let owner = "home-assistant";
+
+  const reply = (call: Seen): Reply =>
+    call.path === "/user"
+      ? { status: 200, body: { login: "timmo001" } }
+      : call.query.includes("review-requested")
+        ? { status: 200, body: { items: [] } }
+        : {
+            status: 200,
+            body: {
+              items: [1, 2, 3, 4].map((number) => ({
+                ...searchItem({
+                  repo: `${owner}/core`,
+                  number,
+                  labels: ["integration: hue"],
+                }),
+                ...(updated.has(number) && { updated_at: updated.get(number) }),
+              })),
+            },
+          };
+
+  const result = await run(
+    { reply, config: { userToken: Option.some(Redacted.make("ghp_test")) } },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const held = yield* Held;
+      const coordinator = CoordinatorId.make("home-assistant");
+
+      const open = () =>
+        held.list({ kinds: ["asks-you"], coordinator }).pipe(
+          Effect.map((items) =>
+            items.map((item) => ({
+              repo: item.about.repo,
+              number: item.about.number,
+            })),
+          ),
+        );
+
+      yield* github.refreshAttention({ coordinator });
+
+      const first = yield* held.list({ kinds: ["asks-you"], coordinator });
+
+      // The user dismisses 1 to 3 at 09:00:00.000; 4 stays open
+      for (const item of first)
+        if (item.about.number !== 4)
+          yield* held.withdraw({ held: item.id, by: "him" });
+
+      // 1 has activity in the same second, 2 thirty seconds before it by
+      // GitHub's clock, and 3 has nothing new but GitHub now spells the owner
+      // another way, as it does 4's
+      updated.set(1, "2026-12-18T09:00:00Z");
+      updated.set(2, "2026-12-18T08:59:30Z");
+      owner = "Home-Assistant";
+
+      yield* github.refreshAttention({ coordinator });
+
+      const after = yield* open();
+
+      return {
+        after: after.map((item) => item.number ?? 0).toSorted((a, b) => a - b),
+        fourHeldOnce: after.filter((item) => item.number === 4).length,
+      };
+    }),
+  );
+
+  expect(result.after).toEqual([1, 2, 4]);
+  expect(result.fourHeldOnce).toBe(1);
+});
+
 test("a pull request in an archived repository is never held", async () => {
   // GitHub's search leaves out archived repositories only when asked to
   const reply = (call: Seen): Reply =>
