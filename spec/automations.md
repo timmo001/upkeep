@@ -497,7 +497,6 @@ triggers:
   - by-hand: {}
 steps:
   - skills:
-      repo: timmo001/skills
       mode: consumers
 ---
 
