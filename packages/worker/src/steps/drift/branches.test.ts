@@ -18,7 +18,7 @@ import {
   stuck,
   type BranchFile,
 } from "./branches.ts";
-import { subjectOf } from "../agent/index.ts";
+import { groupFindings, subjectOf } from "../agent/index.ts";
 import { RepoSlug } from "@upkeep/api/ids";
 
 test("a branch file says own, or rebase with a parent, and nothing else", () => {
@@ -67,17 +67,29 @@ test("a branch stuck in Held is quiet for a day, and only then", () => {
 test("only a change held for a branch makes that branch quiet, not one for another branch of the repository", () => {
   const repo = RepoSlug.make("timmo001/dotfiles");
 
-  const itemFor = (branch: string, where = repo) => ({
-    about: {
-      repo: where,
-      subject: subjectOf("drift-branches", 1, {
+  // The subject the agent step really holds a drift branch's review under: no kinds split
+  const itemFor = (branch: string, where = repo) => {
+    const [group] = groupFindings(
+      [
+        {
+          key: `drift:${where}:branch:${branch}`,
+          kind: "branch",
+          summary: `${branch} is behind`,
+          repo: where,
+          data: { ref: branch, rewrite: true },
+        },
+      ],
+      where,
+      false,
+    );
+
+    return {
+      about: {
         repo: where,
-        ref: branch,
-        kind: "branch",
-        findings: [],
-      }),
-    },
-  });
+        subject: subjectOf("drift-branches", 1, group ?? { findings: [] }),
+      },
+    };
+  };
 
   const open = [itemFor("distro/arch-station")];
 

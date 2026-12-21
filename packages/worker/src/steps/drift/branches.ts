@@ -154,8 +154,9 @@ export interface Inputs {
 
 /**
  * Whether a held item is the change for this branch of the repository: the
- * agent step's subject for a branch finding ends `@<branch>:branch`, so a
- * review stuck for one branch doesn't quiet the repository's others.
+ * agent step's subject for a branch finding ends `@<branch>:` (drift groups
+ * its findings without splitting kinds) or `@<branch>:branch`, so a review
+ * stuck for one branch doesn't quiet the repository's others.
  */
 export const heldFor = (
   item: {
@@ -165,7 +166,8 @@ export const heldFor = (
   branch: string,
 ) =>
   item.about.repo === repo &&
-  item.about.subject?.endsWith(`@${branch}:branch`) === true;
+  (item.about.subject?.endsWith(`@${branch}:`) === true ||
+    item.about.subject?.endsWith(`@${branch}:branch`) === true);
 
 /**
  * Where each branch stands, parents first. One whose parent isn't in step,
