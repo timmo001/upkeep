@@ -41,16 +41,23 @@ import {
   Exit,
   Layer,
   Option,
+  Predicate,
   Result,
   Schema,
   type Scope,
 } from "effect";
-import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import {
+  Checkouts,
+  type Pushed,
+  type Worktree,
+} from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { HandBack } from "../../runtime/HandBack.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { branchMoved } from "../../steps/drift/Problem.ts";
 import * as Handoffs from "./Handoff.ts";
+import * as Moved from "./Moved.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { CheckRunner, miseCheckOf } from "./Checks.ts";
 import { Outages } from "./Outages.ts";
@@ -328,13 +335,22 @@ export const reviewChoices = [
   { id: "drop", label: "Drop" },
 ] as const satisfies ReadonlyArray<Choice>;
 
+/** A rebase's push and what the Log says of it: where it started, and whether it was redone on the branch's new tip. */
+interface Landing {
+  readonly pushed: Pushed;
+  readonly rebase: Rebase.Inspection["rebase"];
+  readonly oldTip: Worktree["base"];
+  readonly again: boolean;
+}
+
 const restated = (
   base: StepOutcome,
   outcome: StepOutcome["outcome"],
   outputs: StepOutcome["outputs"] = base.outputs,
+  summary = base.summary,
 ): StepOutcome => ({
   outcome,
-  summary: base.summary,
+  summary,
   findings: base.findings,
   outputs,
   agent: base.agent,
@@ -994,7 +1010,10 @@ export const make = Effect.gen(function* () {
    * Pushes a rebase over the tip the checkout started from, which the lease
    * holds the branch to, and says so in the Log with the old tip, which Undo
    * puts back. A clean one has nothing in it to look at; any other lands only
-   * after a review with no open points and a check that passed.
+   * after a review with no open points and a check that passed. When the lease
+   * refuses because the branch moved, it isn't a failure: `Moved.settle` looks
+   * at the branch again, and what comes of that is a quiet note in the Log
+   * rather than a push (`settled`), or the rebase pushed from the new tip.
    */
   const landRebase = Effect.fnUntraced(function* (
     worktree: Worktree,
@@ -1009,7 +1028,7 @@ export const make = Effect.gen(function* () {
         `No branch to push: the checkout was made from ${worktree.ref}`,
       );
 
-    const pushed = yield* checkouts
+    const first = yield* checkouts
       .push(worktree, {
         branch,
         run: current.run.id,
@@ -1017,17 +1036,71 @@ export const make = Effect.gen(function* () {
         force: true,
         stamp: "head",
       })
-      .pipe(Effect.mapError(checkoutFailed));
+      .pipe(Effect.result);
 
-    if (!("sha" in pushed))
-      return yield* failed("The push was held when it should have gone");
+    let landed: Landing;
 
-    const { rebase } = inspection;
+    if (Result.isSuccess(first)) {
+      if (!("sha" in first.success))
+        return yield* failed("The push was held when it should have gone");
 
-    const how =
+      landed = {
+        pushed: first.success,
+        rebase: inspection.rebase,
+        oldTip: worktree.base,
+        again: false,
+      };
+    } else {
+      const refused = first.failure;
+
+      if (!(
+        Predicate.isTagged(refused, "PushRejected") && branchMoved(refused)
+      ))
+        return yield* checkoutFailed(refused);
+
+      const settled = yield* Moved.settle(
+        { checkouts, git, fs },
+        {
+          worktree,
+          branch,
+          parent: inspection.rebase.parent,
+          wanted: inspection.rebase.to,
+          run: current.run.id,
+        },
+      ).pipe(Effect.mapError((error) => failed(error.message, true)));
+
+      if (settled.kind !== "landed") {
+        const note =
+          settled.kind === "current"
+            ? `${worktree.repo} ${branch} moved while its rebase onto ${inspection.rebase.parent} was being pushed, and now has what the rebase wanted, so nothing is left to push`
+            : `${worktree.repo} ${branch} moved while its rebase onto ${inspection.rebase.parent} was being pushed, and ${settled.why}, so it is left for the next firing`;
+
+        yield* runLog.info(note);
+
+        yield* log.append({
+          key: `${current.run.id}:${branch}:moved`,
+          kind: "run",
+          text: note,
+          notable: false,
+          level: "info",
+          coordinator: current.coordinator,
+          run: current.run.id,
+          automation: current.automation,
+        });
+
+        return { settled: note } as const;
+      }
+
+      landed = { ...settled, again: true };
+    }
+
+    const { pushed, rebase } = landed;
+
+    const how = `${
       basis.check === undefined
         ? "with nothing to review"
-        : `after a review with no open points and ${basis.check} passing`;
+        : `after a review with no open points and ${basis.check} passing`
+    }${landed.again ? `, redone on the branch's new tip after it moved` : ""}`;
 
     yield* runLog.info(
       `Pushed the rebase of ${pushed.repo} ${branch} at ${pushed.sha}, ${how}`,
@@ -1055,13 +1128,24 @@ export const make = Effect.gen(function* () {
         pickedCount: Rebase.pickedOf(rebase),
         replayed: rebase.replayed,
         pushed: pushed.sha,
-        oldTip: worktree.base,
+        oldTip: landed.oldTip,
         reviewed: basis.check !== undefined,
       },
     });
 
-    return Output.cases.Push.make(pushed);
+    return { landed: Output.cases.Push.make(pushed) } as const;
   });
+
+  /** A landed rebase as the run's outcome, or the quiet finish when the branch moved and needed nothing more. */
+  const landedOutcome = (
+    base: StepOutcome,
+    result:
+      | { readonly landed: StepOutcome["outputs"][number] }
+      | { readonly settled: string },
+  ) =>
+    "settled" in result
+      ? restated(base, "nothing", [], result.settled)
+      : restated(base, "done", [result.landed]);
 
   const change = Effect.fnUntraced(function* (
     request: AgentRequest,
@@ -1120,8 +1204,11 @@ export const make = Effect.gen(function* () {
       rebased.value.clean &&
       request.reviewFirst !== true &&
       !current.hold
-    )
-      return done([yield* landRebase(worktree, rebased.value, {})]);
+    ) {
+      const landed = yield* landRebase(worktree, rebased.value, {});
+
+      return landedOutcome(conversation.parsed.outcome, landed);
+    }
 
     // A rebase that didn't come out clean (or that git couldn't read) is never
     // pushed unasked, whatever the repository's push policy says
@@ -1284,11 +1371,12 @@ export const make = Effect.gen(function* () {
     ) {
       latest.review = verdict;
 
-      return restated(base, "done", [
+      return landedOutcome(
+        base,
         yield* landRebase(worktree, state.inspected, {
           check: state.checked.command,
         }),
-      ]);
+      );
     }
 
     const heldBecause =

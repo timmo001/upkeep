@@ -135,6 +135,28 @@ export const isFirstParty = (definition: Definition) =>
       step.stage === "first-party",
   );
 
+/**
+ * Whether a definition rebases the branches that follow another: two of its
+ * runs working on one repository race to push the same branch, so a run
+ * waits in the queue until the one before it has ended (`Sql.claim`), where
+ * coalescing, which only merges into a run still waiting, lets it queue
+ * beside a running one.
+ */
+export const isSerial = (definition: Definition) =>
+  definition.steps.some(
+    (step) =>
+      Predicate.isTagged(step, "drift") && step.parts.includes("branches"),
+  );
+
+/**
+ * Whether a serial run with this coalescing key overlaps one of those already
+ * working: the same key, or no key, which is a sweep of every repository.
+ */
+export const overlaps = (
+  key: string | null,
+  working: ReadonlyArray<string | null>,
+) => working.some((other) => key === null || other === null || other === key);
+
 const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
 
 export const gate: Gate = (input) => {

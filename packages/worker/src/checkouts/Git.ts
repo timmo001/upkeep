@@ -146,3 +146,16 @@ export const make = Effect.gen(function* () {
 
   return { exec, attempt, run } satisfies Git;
 });
+
+/** The committer environment for a rebase or `git am` when the machine has no git identity of its own. */
+export const identityEnv = Effect.fnUntraced(function* (git: Git, cwd: string) {
+  const name = yield* git.attempt(["config", "user.name"], { cwd });
+  const email = yield* git.attempt(["config", "user.email"], { cwd });
+
+  return name.exitCode === 0 && email.exitCode === 0
+    ? {}
+    : {
+        GIT_COMMITTER_NAME: "Upkeep",
+        GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
+      };
+});

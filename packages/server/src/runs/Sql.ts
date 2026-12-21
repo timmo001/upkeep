@@ -72,7 +72,14 @@ import { AutomationHooks } from "../automations/Hooks.ts";
 import { Channel } from "../machines/Channel.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
-import { coalesceKey, gate, isFirstParty, supersedes } from "./gate.ts";
+import {
+  coalesceKey,
+  gate,
+  isFirstParty,
+  isSerial,
+  overlaps,
+  supersedes,
+} from "./gate.ts";
 import { due } from "./schedule.ts";
 import { cutByRestart } from "./restart.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
@@ -758,6 +765,9 @@ export const layerSql = Layer.effect(
         }),
       );
 
+      // The run that was waiting on this one can start now
+      if (isSerial(run.definition)) yield* nudge();
+
       if (failed && !isHeal(run.fired)) {
         // A run that didn't fail ends a rate limit's streak; an interrupted
         // or cancelled one says nothing about the automation
@@ -838,7 +848,26 @@ export const layerSql = Layer.effect(
             for (const row of queued) {
               if (ids.length >= input.lanes) break;
 
-              if (!canRun(toRun(row), machine.capabilities)) continue;
+              const candidate = toRun(row);
+
+              if (!canRun(candidate, machine.capabilities)) continue;
+
+              // A run of an automation that rebases branches waits for the one
+              // working on the same repository, here or on another machine
+              if (isSerial(candidate.definition)) {
+                const working = yield* sql<{
+                  readonly coalesce_key: string | null;
+                }>`SELECT coalesce_key FROM runs
+                  WHERE automation = ${row.automation} AND state IN ('leased', 'running') AND id != ${row.id}`;
+
+                if (
+                  overlaps(
+                    row.coalesce_key,
+                    working.map((each) => each.coalesce_key),
+                  )
+                )
+                  continue;
+              }
 
               const leasedNow = yield* sql<{
                 readonly id: string;

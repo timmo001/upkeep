@@ -5,7 +5,9 @@
  * `RepoProblem`, which parks that repository and lets the rest carry on. A
  * failure that will pass (a rate limit, a lost connection, a push that lost
  * a race) is a transient `StepFailed`, which the executor retries; nothing is
- * parked for it.
+ * parked for it. A push refused only because the branch moved (`branchMoved`)
+ * isn't a failure of the push: the agent step looks at the branch again before
+ * it decides anything.
  */
 import { StepFailed } from "@upkeep/api/steps";
 import { Predicate, Schema } from "effect";
@@ -37,6 +39,19 @@ export const ofGit = (error: GitFailed) =>
   missing.test(error.message)
     ? new RepoProblem({ message: error.message })
     : failure(error.message, true);
+
+/**
+ * A push the remote refused because the branch moved since it was read: its
+ * lease (`stale info`), a non-fast-forward, or a branch that now exists. The
+ * branch and the push aren't wrong, the run's view of the branch is stale
+ * (another run pushed it, or someone did by hand), so the run looks again and
+ * decides (`agents/run/Moved.ts`) rather than failing. Any other refusal stays
+ * what `ofCheckouts` makes of it.
+ */
+export const branchMoved = (
+  error: PushRejected,
+): error is PushRejected & { readonly reason: "moved" } =>
+  error.reason === "moved";
 
 /** What Checkouts can fail with, as the repository's problem or the step's. */
 export const ofCheckouts = (

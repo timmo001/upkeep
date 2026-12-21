@@ -26,7 +26,13 @@ import {
   runOf,
   shaOf,
 } from "./fixtures.ts";
-import { gate, type GateInput, supersedes } from "./gate.ts";
+import {
+  gate,
+  type GateInput,
+  isSerial,
+  overlaps,
+  supersedes,
+} from "./gate.ts";
 import { workTime } from "./schedule.ts";
 
 const utc = DateTime.zoneMakeOffset(0);
@@ -574,6 +580,24 @@ test("a release burst with nothing to merge into waits 30 minutes, or for work t
     _tag: "Deferred",
     until: DateTime.makeUnsafe("2026-12-15T07:00:00.000Z"),
   });
+});
+
+test("only an automation that rebases followed branches is serial, and a serial run overlaps one with its key or with none", () => {
+  const rebasing = automationOf({
+    steps: [{ _tag: "drift", parts: ["branches"] }],
+  });
+
+  const pins = automationOf({ steps: [{ _tag: "drift", parts: ["pins"] }] });
+
+  expect(isSerial(rebasing.definition)).toBe(true);
+  expect(isSerial(pins.definition)).toBe(false);
+  expect(isSerial(automationOf().definition)).toBe(false);
+
+  expect(overlaps("a/b", ["a/b"])).toBe(true);
+  expect(overlaps("a/b", ["c/d"])).toBe(false);
+  expect(overlaps("a/b", ["c/d", null])).toBe(true);
+  expect(overlaps(null, ["c/d"])).toBe(true);
+  expect(overlaps(null, [])).toBe(false);
 });
 
 test("twelve runs queued in the last hour defer the next to an hour after the oldest", () => {

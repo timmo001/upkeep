@@ -276,19 +276,6 @@ const rehold = Effect.fnUntraced(function* (
   ]);
 });
 
-/** The commit's shell environment for `git am` when the machine has no git identity. */
-const identity = Effect.fnUntraced(function* (git: Git.Git, cwd: string) {
-  const name = yield* git.attempt(["config", "user.name"], { cwd });
-  const email = yield* git.attempt(["config", "user.email"], { cwd });
-
-  return name.exitCode === 0 && email.exitCode === 0
-    ? {}
-    : {
-        GIT_COMMITTER_NAME: "Upkeep",
-        GIT_COMMITTER_EMAIL: "upkeep@users.noreply.github.com",
-      };
-});
-
 const lastLines = (text: string) =>
   text
     .split("\n")
@@ -601,7 +588,7 @@ const attempt = Effect.fnUntraced(function* (
           ),
         );
 
-      const author = yield* identity(git, tree.path);
+      const author = yield* Git.identityEnv(git, tree.path);
 
       if (yield* publishedAlready(detail, tree))
         return yield* new Rewritten({
@@ -874,8 +861,11 @@ const startFresh = Effect.fnUntraced(function* (
 
       const applied =
         Option.isSome(patch) &&
-        (yield* applyPatch(tree, patch.value, yield* identity(git, tree.path)))
-          .exitCode === 0;
+        (yield* applyPatch(
+          tree,
+          patch.value,
+          yield* Git.identityEnv(git, tree.path),
+        )).exitCode === 0;
 
       yield* log.info(
         applied

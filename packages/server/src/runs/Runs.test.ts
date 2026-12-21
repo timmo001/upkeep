@@ -338,6 +338,67 @@ test("a run waits for the machine placed to take it, and for one with the steps 
   expect(result.none).toEqual([]);
 });
 
+test("two firings for one repository's branches don't run at once: the second waits in the queue until the first ends, and another repository's isn't held back", async () => {
+  const drift = AutomationId.make("drift-branches");
+
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "drift-branches",
+          coalesce: "repo",
+          triggers: [{ _tag: "GitHub", event: "push" }],
+          steps: [{ _tag: "drift", parts: ["branches"] }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({
+        automation: drift,
+        fired: github({ repo: "timmo001/dotfiles", delivery: "one" }),
+      });
+
+      const first = yield* runs.claim({ machine: alpha, lanes: 2 });
+
+      // Coalescing only merges into a run still waiting, so this queues beside the running one
+      const second = yield* runs.queue({
+        automation: drift,
+        fired: github({ repo: "timmo001/dotfiles", delivery: "two" }),
+      });
+
+      yield* runs.queue({
+        automation: drift,
+        fired: github({ repo: "timmo001/upkeep", delivery: "three" }),
+      });
+
+      const meanwhile = yield* runs.claim({ machine: beta, lanes: 2 });
+      const [started] = first;
+
+      if (started === undefined) throw new Error("nothing claimed");
+
+      yield* runs.finish(finished("end", started.id, alpha));
+
+      const after = yield* runs.claim({ machine: alpha, lanes: 2 });
+
+      return { first, second, meanwhile, after };
+    }),
+  );
+
+  expect(result.first).toHaveLength(1);
+  expect(result.second.decision._tag).toBe("Queued");
+  expect(result.meanwhile.map((claimed) => claimed.bindings.repo)).toEqual([
+    RepoSlug.make("timmo001/upkeep"),
+  ]);
+  expect(result.after.map((claimed) => claimed.bindings.repo)).toEqual([
+    RepoSlug.make("timmo001/dotfiles"),
+  ]);
+});
+
 test("a firing the gate defers waits until its time, then is queued and nudged", async () => {
   const result = await run(
     Effect.gen(function* () {
