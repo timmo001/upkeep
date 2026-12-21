@@ -45,7 +45,6 @@ import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
-import { Fired } from "@upkeep/api/runs/Schema";
 import {
   type Fresh,
   type FollowSession,
@@ -2643,9 +2642,7 @@ export const layerSql = Layer.effectContext(
       for (const pending of yield* runs.list({
         automation: AutomationId.make("review-settle"),
       })) {
-        const named = Fired.guards.Upkeep(pending.fired)
-          ? decodeSettling(pending.fired.payload)
-          : Option.none();
+        const named = decodeSettling(pending.bindings.payload);
 
         if (Option.isSome(named)) settling.add(named.value.held);
       }

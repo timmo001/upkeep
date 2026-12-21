@@ -3058,3 +3058,72 @@ test("a finished run's idle session is ended after 15 minutes, unless it is held
   expect(result.workOwned).toBe("idle");
   expect(result.working).toBe("running");
 });
+
+test("a review-settle run started by hand keeps the builder it settles for", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const runs = yield* Runs.Service;
+      const queued = yield* queuedRun;
+
+      const builder = yield* begin({ run: queued.id, title: "Builder" });
+      const review = yield* reviewOf(builder.id, "Builder review");
+
+      const later = (after: Duration.Input) =>
+        TestClock.adjust(after).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+            }),
+          ),
+        );
+
+      const ended = Effect.map(sessions.list({ states: ["ended"] }), (all) =>
+        all.map((session) => session.title),
+      );
+
+      yield* sessions.observe({ session: builder.id, state: "idle" });
+
+      // No review-settle automation yet, so the answer queues nothing
+      yield* held.answer({
+        held: review.id,
+        choice: "revise-resume",
+        from: "dashboard",
+      });
+
+      yield* sessions.observe({ session: builder.id, state: "running" });
+      yield* sessions.observe({ session: builder.id, state: "idle" });
+
+      yield* RunsFixture.use((fixture) =>
+        fixture.put(definitionOf({ id: "review-settle" })),
+      );
+
+      const settling = yield* runs.queue({
+        automation: AutomationId.make("review-settle"),
+        fired: Fired.cases.ByHand.make({
+          by: "cli",
+          bindings: { payload: { held: review.id } },
+        }),
+      });
+
+      yield* runs.cancel({ run: queued.id });
+      yield* later("16 minutes");
+
+      const whileSettling = yield* ended;
+
+      if (settling.run === undefined)
+        return yield* Effect.die("the settle run wasn't queued");
+
+      yield* runs.cancel({ run: settling.run.id });
+      yield* later("1 minute");
+
+      return { whileSettling, afterSettling: yield* ended };
+    }),
+  );
+
+  expect(result.whileSettling).toEqual([]);
+  expect(result.afterSettling).toEqual(["Builder"]);
+});
