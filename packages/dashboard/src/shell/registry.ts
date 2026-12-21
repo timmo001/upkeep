@@ -61,14 +61,6 @@ export const areas = [
     load: () => import("../live/index.ts"),
   },
   {
-    id: "github",
-    title: "GitHub",
-    place: "activity",
-    tag: "upkeep-github",
-    launcher: false,
-    load: () => import("../github/index.ts"),
-  },
-  {
     id: "log",
     title: "Log",
     place: "activity",
@@ -93,6 +85,15 @@ export const areas = [
     launcher: true,
     wide: true,
     load: () => import("../decisions/index.ts"),
+  },
+  {
+    id: "pull-requests",
+    title: "Pull requests",
+    place: "sheet",
+    tag: "upkeep-pull-requests",
+    launcher: true,
+    wide: true,
+    load: () => import("../pull-requests/index.ts"),
   },
   {
     id: "work",

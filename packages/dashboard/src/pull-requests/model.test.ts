@@ -1,0 +1,293 @@
+/**
+ * The Pull requests sheet's list logic, as property tests: any run of changes
+ * applied one at a time is the last write of each address not removed since;
+ * the groups put every shown item in exactly one place, with an item hidden
+ * for good shown whatever the scope and crossover set aside only under Work;
+ * stepping between neighbours visits a group in order; a label's colours are
+ * always readable; the trail keeps one line for each item, newest first; and
+ * only a web address becomes a link.
+ */
+import { expect } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { Predicate } from "effect";
+import { RepoSlug } from "@upkeep/api/ids";
+import {
+  PullRequestChange,
+  type PullRequestItem,
+  type Scope,
+  sections,
+} from "@upkeep/api/pull-requests";
+import {
+  applyChange,
+  type Done,
+  forget,
+  groupsOf,
+  labelStyle,
+  linkOf,
+  neighboursOf,
+  remember,
+  startingApproval,
+} from "./model.ts";
+
+const itemOf = (
+  n: number,
+  fields: Partial<PullRequestItem> = {},
+): PullRequestItem => ({
+  url: `https://github.com/acme/thing/pull/${n}`,
+  kind: "pull",
+  repo: RepoSlug.make("acme/thing"),
+  number: n,
+  title: `Item ${n}`,
+  author: "someone",
+  yours: false,
+  work: true,
+  crossover: false,
+  priority: null,
+  github: null,
+  youActedLast: false,
+  involved: true,
+  activityAt: n * 1000,
+  updatedAt: n * 1000,
+  signals: [],
+  labels: [],
+  notification: null,
+  fingerprint: `f${n}`,
+  section: "watching",
+  firstSeen: 0,
+  changedAt: 0,
+  hidden: false,
+  hiddenForever: false,
+  shepherd: null,
+  ...fields,
+});
+
+const itemGen = gen
+  .tuple(
+    gen.int({ min: 0, max: 5 }),
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    gen.int({ min: 0, max: sections.length - 1 }),
+  )
+  .map(([n, work, crossover, hidden, forever, section]) =>
+    itemOf(n, {
+      work,
+      crossover: crossover && !work,
+      hidden: hidden && !forever,
+      hiddenForever: forever,
+      section: sections[section] ?? "watching",
+      title: `Item ${n} v${section}`,
+    }),
+  );
+
+const changeGen = gen
+  .tuple(gen.bool(), itemGen)
+  .map(([removes, item]): PullRequestChange =>
+    removes
+      ? PullRequestChange.cases.Remove.make({ url: item.url })
+      : PullRequestChange.cases.Upsert.make({ item }),
+  );
+
+const scopes: ReadonlyArray<Scope> = ["work", "personal", "all"];
+
+const noFilters = {
+  query: "",
+  repo: undefined,
+  label: undefined,
+  kind: undefined,
+} as const;
+
+propTest(
+  "changes applied one by one are the last write of each address not removed since",
+  property(gen.array(changeGen, { maxLength: 24 }), (changes) => {
+    const expected = new Map<string, PullRequestItem>();
+
+    for (const change of changes)
+      if (Predicate.isTagged(change, "Upsert"))
+        expected.set(change.item.url, change.item);
+      else if (Predicate.isTagged(change, "Remove"))
+        expected.delete(change.url);
+
+    const applied = changes.reduce<ReadonlyArray<PullRequestItem>>(
+      applyChange,
+      [],
+    );
+
+    expect(applied.map((item) => item.url).toSorted()).toEqual(
+      [...expected.keys()].toSorted(),
+    );
+
+    for (const item of applied) expect(expected.get(item.url)).toEqual(item);
+  }),
+);
+
+propTest(
+  "removing an address the list doesn't have hands back the same list",
+  property(gen.array(changeGen, { maxLength: 12 }), (changes) => {
+    const list = changes.reduce<ReadonlyArray<PullRequestItem>>(
+      applyChange,
+      [],
+    );
+
+    expect(
+      applyChange(
+        list,
+        PullRequestChange.cases.Remove.make({ url: "https://nowhere" }),
+      ),
+    ).toBe(list);
+  }),
+);
+
+propTest(
+  "every item the filters let through is in exactly one group",
+  property(
+    gen.array(itemGen, { maxLength: 12 }),
+    gen.int({ min: 0, max: 2 }),
+    (all, pick) => {
+      const items = [...new Map(all.map((item) => [item.url, item])).values()];
+      const scope = scopes[pick] ?? "all";
+      const groups = groupsOf(items, { ...noFilters, scope });
+      const listed = groups.flatMap((group) => group.items.map((i) => i.url));
+
+      const expected = items.filter(
+        (item) =>
+          item.hiddenForever ||
+          scope === "all" ||
+          (scope === "work" ? item.work || item.crossover : !item.work),
+      );
+
+      expect(listed.toSorted()).toEqual(expected.map((i) => i.url).toSorted());
+      expect(new Set(listed).size).toEqual(listed.length);
+
+      for (const group of groups) {
+        for (const item of group.items) {
+          if (item.hiddenForever) expect(group.id).toEqual("hidden-forever");
+          else if (item.hidden) expect(group.id).toEqual("hidden");
+          else if (scope === "work" && item.crossover && !item.work)
+            expect(group.id).toEqual("crossover");
+          else expect(group.id).toEqual(item.section);
+        }
+      }
+    },
+  ),
+);
+
+propTest(
+  "a query keeps only the items that say every word of it",
+  property(gen.array(itemGen, { maxLength: 12 }), (all) => {
+    const items = [...new Map(all.map((item) => [item.url, item])).values()];
+
+    const groups = groupsOf(items, {
+      ...noFilters,
+      scope: "all",
+      query: "item 3",
+    });
+
+    for (const group of groups)
+      for (const item of group.items)
+        expect(item.title.toLowerCase()).toMatch(/item.*3|3.*item/);
+
+    const kept = new Set(groups.flatMap((g) => g.items.map((i) => i.url)));
+
+    for (const item of items)
+      expect(kept.has(item.url)).toEqual(/3/.test(item.title));
+  }),
+);
+
+propTest(
+  "stepping from the first item through next visits its group in order",
+  property(gen.array(itemGen, { maxLength: 12 }), (all) => {
+    const items = [...new Map(all.map((item) => [item.url, item])).values()];
+    const groups = groupsOf(items, { ...noFilters, scope: "all" });
+
+    for (const group of groups) {
+      const visited: Array<string> = [];
+      let at = group.items[0];
+
+      while (at !== undefined && visited.length <= group.items.length) {
+        visited.push(at.url);
+
+        const place = neighboursOf(groups, at.url);
+
+        expect(place?.group).toEqual(group.id);
+        expect(place?.at).toEqual(visited.length);
+        expect(place?.total).toEqual(group.items.length);
+        at = place?.next;
+      }
+
+      expect(visited).toEqual(group.items.map((item) => item.url));
+    }
+  }),
+);
+
+propTest(
+  "a label's colours are always a six-digit fill with readable ink",
+  property(gen.string(), (color) => {
+    const style = labelStyle(color);
+
+    expect(style).toMatch(
+      /^--label: #[0-9a-f]{6}; --label-ink: #(1f2328|ffffff)$/i,
+    );
+  }),
+);
+
+propTest(
+  "the trail keeps one line for each item, the newest first",
+  property(
+    gen.array(gen.tuple(gen.int({ min: 0, max: 3 }), gen.bool()), {
+      maxLength: 16,
+    }),
+    (steps) => {
+      let trail: ReadonlyArray<Done> = [];
+
+      for (const [n, forgets] of steps) {
+        const url = `https://github.com/acme/thing/pull/${n}`;
+
+        trail = forgets
+          ? forget(trail, url)
+          : remember(trail, { url, title: `Item ${n}`, did: "Approved" });
+      }
+
+      const urls = trail.map((entry) => entry.url);
+
+      expect(new Set(urls).size).toEqual(urls.length);
+
+      const last = steps.at(-1);
+
+      if (last !== undefined && !last[1])
+        expect(urls[0]).toEqual(
+          `https://github.com/acme/thing/pull/${last[0]}`,
+        );
+    },
+  ),
+);
+
+propTest(
+  "only a web address becomes a link",
+  property(gen.string(), (text) => {
+    const link = linkOf(text);
+
+    if (link !== undefined) expect(/^https?:\/\//i.test(link)).toEqual(true);
+    else expect(/^https?:\/\//i.test(text)).toEqual(false);
+
+    expect(linkOf("javascript:alert(1)")).toEqual(undefined);
+    expect(linkOf("https://github.com/a/b")).toEqual("https://github.com/a/b");
+  }),
+);
+
+propTest(
+  "an approval starts plain for a maintainer and thanks anyone else",
+  property(
+    gen.constantFrom("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "NONE"),
+    gen.string({ minLength: 1, maxLength: 8 }),
+    (association, author) => {
+      const text = startingApproval({ author }, association);
+
+      if (["OWNER", "MEMBER", "COLLABORATOR"].includes(association))
+        expect(text).toEqual("");
+      else expect(text).toEqual(`Thanks @${author}!`);
+    },
+  ),
+);

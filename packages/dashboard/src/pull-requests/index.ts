@@ -1,0 +1,3195 @@
+/**
+ * `<upkeep-pull-requests>`: the Pull requests sheet. Every open pull request
+ * and issue that involves the user, in the sections the server placed them in,
+ * as a list on the left and the picked item's detail on the right (a page of
+ * its own on a narrow screen). It replaces Activity's GitHub tab and does
+ * what the old Attention, Attention item and Shepherd pages did.
+ *
+ * The list and its changes come from plain HTTP under `/api/pull-requests`
+ * (`client.ts`): the list is loaded once, then the change feed applies one
+ * item at a time, so nothing refetches. The detail (checks with log tails,
+ * threads, conversation, the diff in the shared `<upkeep-diff>`) is read when
+ * an item is picked and again when its fingerprint moves, and the next item
+ * in the group is read ahead. Approve waits five seconds for an Undo, per
+ * item, so you can step on while it counts down. Shepherd's pull requests are
+ * a section and a tab of this sheet, with their setting, state and what they
+ * need; a held fix shows as a chip in the list and a banner in the detail,
+ * and is reviewed in the Review sheet, not here.
+ */
+import { ContextConsumer } from "@lit/context";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-card.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-markdown.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-section.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
+import * as Automations from "@upkeep/api/automations/Service";
+import type { Automation } from "@upkeep/api/automations/Schema";
+import * as GitHub from "@upkeep/api/github/Service";
+import type {
+  ShepherdEvent,
+  ShepherdHours,
+  ShepherdPr,
+  ShepherdSetting,
+} from "@upkeep/api/github/Schema";
+import type { Held } from "@upkeep/api/held/Schema";
+import type { Repository } from "@upkeep/api/repositories";
+import {
+  defaultScope,
+  type MergeMethod,
+  PullRequestChange,
+  type PullRequestDetailState,
+  type PullRequestItem,
+  type PullRequestList,
+  type Scope,
+  signalLabel,
+} from "@upkeep/api/pull-requests";
+import * as SessionsService from "@upkeep/api/sessions/Service";
+import type { StartSpec } from "@upkeep/api/sessions/Schema";
+import { Effect, Match, Option, Predicate, Schema } from "effect";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { ref } from "lit/directives/ref.js";
+import { repeat } from "lit/directives/repeat.js";
+import { announce } from "../decisions/toast.ts";
+import {
+  phArrowLeft,
+  phArrowRight,
+  phArrowSquareOut,
+  phCaretDown,
+  phChatCircle,
+  phCheck,
+  phCheckCircle,
+  phDotsThreeVertical,
+  phEnvelopeOpen,
+  phEye,
+  phEyeClosed,
+  phEyeSlash,
+  phGitMerge,
+  phGithubLogo,
+  phNotePencil,
+  phPause,
+  phPlay,
+  phRobot,
+  phStop,
+  phWarningCircle,
+  phX,
+  phArrowClockwise,
+} from "../icons.ts";
+import { Clock, since } from "../live/support.ts";
+import { fetchRepositories } from "../sessions/repositories.ts";
+import { valueOf } from "../search/sheet.ts";
+import {
+  openContext,
+  remoteContext,
+  serverContext,
+} from "../shell/contexts.ts";
+import { heldContext, emptyHeld } from "../shell/held.ts";
+import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { storedToken, tokenKey } from "../shell/remote.ts";
+import "../diff/index.ts";
+import { briefOf, defaultAsk } from "./brief.ts";
+import {
+  commentOn,
+  fetchDetail,
+  fetchList,
+  followChanges,
+  hideItem,
+  markRead,
+  mergeItem,
+  Refused,
+  refreshList,
+  reviewItem,
+  type Server,
+} from "./client.ts";
+import {
+  aside,
+  applyChange,
+  approvalTemplates,
+  checksTone,
+  type Done,
+  facetsOf,
+  fillTemplate,
+  forget,
+  foldedGroups,
+  type Group,
+  groupHeading,
+  groupHelp,
+  groupsOf,
+  labelStyle,
+  linkOf,
+  mergeBlock,
+  type Neighbours,
+  neighboursOf,
+  plainLabel,
+  refOf,
+  remember,
+  reviewWords,
+  scopeCounts,
+  signalColors,
+  startingApproval,
+  typing,
+  undoMs,
+  waysFor,
+  mergeWays,
+} from "./model.ts";
+import {
+  checksIcons,
+  octBell,
+  octComment,
+  octicon,
+  octIssueOpened,
+  octPullRequest,
+  octPullRequestDraft,
+} from "./octicons.ts";
+import { detailStyles, rowStyles, shepherdStyles } from "./styles.ts";
+import {
+  heldFixOf,
+  hoursWords,
+  settingHelp,
+  settingWords,
+  stateTones,
+  stateWords,
+  urlOf,
+  watchedOf,
+} from "./watched.ts";
+
+type Load = "loading" | "ready" | "unreachable" | "refused";
+
+type DetailEntry =
+  | { readonly kind: "loading" }
+  | {
+      readonly kind: "ready";
+      readonly state: PullRequestDetailState;
+      readonly refreshing: boolean;
+    }
+  | { readonly kind: "failed"; readonly message: string };
+
+/** How the latest thing done to an item is going. */
+interface Outcome {
+  readonly kind: "working" | "done" | "failed";
+  readonly text: string;
+}
+
+/** An approval waiting out its Undo. */
+interface Approving {
+  readonly merging: boolean;
+  readonly deadline: number;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
+interface Meta {
+  readonly refreshedAt: number | null;
+  readonly refreshAt: number | null;
+  readonly collecting: boolean;
+  readonly workTime: boolean;
+  readonly staleDays: number;
+  readonly login: string | null;
+  readonly available: boolean;
+  readonly error: string | null;
+}
+
+const emptyMeta: Meta = {
+  refreshedAt: null,
+  refreshAt: null,
+  collecting: false,
+  workTime: false,
+  staleDays: 14,
+  login: null,
+  available: true,
+  error: null,
+};
+
+const metaOf = (list: PullRequestList): Meta => ({
+  refreshedAt: list.refreshedAt,
+  refreshAt: list.refreshAt,
+  collecting: list.collecting,
+  workTime: list.workTime,
+  staleDays: list.staleDays,
+  login: list.login,
+  available: list.available,
+  error: list.error,
+});
+
+const Chosen = Schema.Struct({ value: Schema.String });
+
+/** The value an item or action of a Groundwork menu was chosen with. */
+const chosen = (event: Event) =>
+  event instanceof CustomEvent
+    ? Option.getOrUndefined(
+        Option.map(
+          Schema.decodeUnknownOption(Chosen)(event.detail),
+          (found) => found.value,
+        ),
+      )
+    : undefined;
+
+/** The keys that step between items, and which way each goes. */
+const stepKeys = new Map<string, "next" | "previous">([
+  ["j", "next"],
+  ["k", "previous"],
+]);
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+
+/** The most labels a row draws before `+N`. */
+const rowLabels = 3;
+
+export class UpkeepPullRequests extends LitElement {
+  static override readonly properties = {
+    items: { state: true },
+    meta: { state: true },
+    load: { state: true },
+    refreshing: { state: true },
+    query: { state: true },
+    scopeChoice: { state: true },
+    repo: { state: true },
+    label: { state: true },
+    kind: { state: true },
+    view: { state: true },
+    revision: { state: true },
+    trail: { state: true },
+    prs: { state: true },
+    watchEvents: { state: true },
+    shepherdAutomations: { state: true },
+    shepherdLoad: { state: true },
+  };
+
+  static override readonly styles = [
+    masterDetailStyles,
+    rowStyles,
+    detailStyles,
+    shepherdStyles,
+    css`
+      :host {
+        --gw-section-gap: 0;
+      }
+
+      .group > gw-section::part(header) {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 1;
+        background: var(--gw-color-surface-overlay);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .banner-row {
+        margin: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .detail-empty {
+        padding-block: var(--gw-space-8);
+      }
+
+      gw-popover gw-input,
+      gw-popover gw-select {
+        inline-size: 100%;
+      }
+
+      gw-popover .fields {
+        display: grid;
+        gap: var(--gw-space-3);
+      }
+    `,
+  ];
+
+  declare private items: ReadonlyArray<PullRequestItem>;
+  declare private meta: Meta;
+  declare private load: Load;
+  declare private refreshing: boolean;
+  declare private query: string;
+  declare private scopeChoice: Scope | undefined;
+  declare private repo: string | undefined;
+  declare private label: string | undefined;
+  declare private kind: PullRequestItem["kind"] | undefined;
+  declare private view: "list" | "shepherd";
+  /** Bumped when something kept in a map changes, so the element draws again. */
+  declare private revision: number;
+  declare private trail: ReadonlyArray<Done>;
+  declare private prs: ReadonlyArray<ShepherdPr>;
+  declare private watchEvents: ReadonlyMap<
+    string,
+    ReadonlyArray<ShepherdEvent>
+  >;
+  declare private shepherdAutomations: ReadonlyArray<Automation>;
+  declare private shepherdLoad: "idle" | "loading" | "ready" | "failed";
+
+  private readonly details = new Map<string, DetailEntry>();
+  private readonly outcomes = new Map<string, Outcome>();
+  private readonly approving = new Map<string, Approving>();
+  private readonly expanded = new Set<string>();
+  private readonly busy = new Set<string>();
+  private repositories: ReadonlyArray<Repository> = [];
+  private ticker: ReturnType<typeof setInterval> | undefined;
+  private connection: AbortController | undefined;
+  private reading: AbortController | undefined;
+  private connected: { readonly server: Server } | undefined;
+  /** Where the picked item stood when it last was in the list, to step on from after it leaves. */
+  private lastPlace: (Neighbours & { readonly url: string }) | undefined;
+  private lastAutoRead: string | undefined;
+  private shepherdTimer: ReturnType<typeof setInterval> | undefined;
+
+  private readonly md = new MasterDetail<string>(this, {
+    sheet: "pull-requests",
+    param: "item",
+    widthKey: "upkeep.pull-requests.list.width",
+    transition: false,
+    decode: (raw) => (raw === null || raw === "" ? undefined : raw),
+  });
+
+  private readonly server = new ContextConsumer(this, {
+    context: serverContext,
+    subscribe: true,
+    callback: () => this.connect(),
+  });
+
+  private readonly remote = new ContextConsumer(this, {
+    context: remoteContext,
+    subscribe: true,
+    callback: () => this.loadShepherd(),
+  });
+
+  private readonly open = new ContextConsumer(this, {
+    context: openContext,
+    subscribe: true,
+  });
+
+  private readonly held = new ContextConsumer(this, {
+    context: heldContext,
+    subscribe: true,
+  });
+
+  constructor() {
+    super();
+    new Clock(this);
+    this.items = [];
+    this.meta = emptyMeta;
+    this.load = "loading";
+    this.refreshing = false;
+    this.query = "";
+    this.scopeChoice = undefined;
+    this.repo = undefined;
+    this.label = undefined;
+    this.kind = undefined;
+    this.view = "list";
+    this.revision = 0;
+    this.trail = [];
+    this.prs = [];
+    this.watchEvents = new Map();
+    this.shepherdAutomations = [];
+    this.shepherdLoad = "idle";
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("keydown", this.onKeys);
+    this.connect();
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("keydown", this.onKeys);
+    this.connection?.abort();
+    this.reading?.abort();
+    this.connection = undefined;
+    this.connected = undefined;
+
+    for (const waiting of this.approving.values()) clearTimeout(waiting.timer);
+
+    this.approving.clear();
+    clearInterval(this.ticker);
+    clearInterval(this.shepherdTimer);
+    this.ticker = undefined;
+    this.shepherdTimer = undefined;
+  }
+
+  private touch() {
+    this.revision = this.revision + 1;
+  }
+
+  private get scope(): Scope {
+    return this.scopeChoice ?? defaultScope(this.meta.workTime);
+  }
+
+  private serverOf(): Server | undefined {
+    const base = this.server.value;
+    const token = storedToken(localStorage.getItem(tokenKey));
+
+    return base === undefined || token === undefined
+      ? undefined
+      : { base, token };
+  }
+
+  // The list and its change feed
+
+  private connect() {
+    const server = this.serverOf();
+
+    if (server === undefined || !this.isConnected) return;
+
+    if (
+      this.connected?.server.base === server.base &&
+      this.connected.server.token === server.token
+    )
+      return;
+
+    this.connection?.abort();
+
+    const controller = new AbortController();
+
+    this.connection = controller;
+    this.connected = { server };
+    this.load = "loading";
+    void this.follow(server, controller.signal);
+  }
+
+  /** Follows the feed and loads the list, and again after a drop, until the sheet leaves or the token is refused. */
+  private async follow(server: Server, signal: AbortSignal) {
+    while (!signal.aborted) {
+      // Changes that land before the list does are applied over it
+      const early: Array<PullRequestChange> = [];
+      let listed = false;
+
+      const feed = followChanges(
+        server,
+        (change) => {
+          if (listed) this.take(change);
+          else early.push(change);
+        },
+        signal,
+      );
+
+      try {
+        const list = await fetchList(server);
+
+        if (signal.aborted) return;
+
+        this.items = list.items;
+        this.meta = metaOf(list);
+        this.load = "ready";
+
+        for (const change of early) this.take(change);
+
+        listed = true;
+        await feed;
+      } catch (error) {
+        if (signal.aborted) return;
+
+        if (error instanceof Refused && error.status === 401) {
+          this.load = "refused";
+
+          return;
+        }
+
+        this.load = "unreachable";
+      }
+
+      listed = true;
+      await sleep(5000, signal);
+    }
+  }
+
+  private take(change: PullRequestChange) {
+    Match.value(change).pipe(
+      Match.tags({
+        Collecting: () => {
+          this.meta = { ...this.meta, collecting: true };
+        },
+        Collected: ({ at, error }) => {
+          this.meta = {
+            ...this.meta,
+            collecting: false,
+            refreshedAt: at,
+            error,
+          };
+        },
+        Upsert: () => {
+          this.items = applyChange(this.items, change);
+        },
+        Remove: () => {
+          this.items = applyChange(this.items, change);
+        },
+      }),
+      Match.exhaustive,
+    );
+  }
+
+  /** Writes an item the server answered with over the list, or takes it out when it has left. */
+  private settle(url: string, item: PullRequestItem | null) {
+    this.take(
+      item === null
+        ? PullRequestChange.cases.Remove.make({ url })
+        : PullRequestChange.cases.Upsert.make({ item }),
+    );
+  }
+
+  private async refresh() {
+    const server = this.serverOf();
+
+    if (server === undefined || this.refreshing) return;
+
+    this.refreshing = true;
+
+    try {
+      const list = await refreshList(server, false);
+
+      this.items = list.items;
+      this.meta = metaOf(list);
+      this.load = "ready";
+    } catch (error) {
+      announce(
+        error instanceof Refused ? error.message : "Couldn't collect.",
+        "warning",
+      );
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  // The detail, and reading ahead
+
+  private selectedItem() {
+    const url = this.md.selected;
+
+    return url === undefined
+      ? undefined
+      : this.items.find((item) => item.url === url);
+  }
+
+  private wantsDetail(item: PullRequestItem) {
+    return item.kind !== "notification";
+  }
+
+  /** Reads an item's detail unless the one held is of its present state; `fresh` reads it again. */
+  private ensureDetail(item: PullRequestItem, fresh: boolean, show: boolean) {
+    const server = this.serverOf();
+
+    if (server === undefined || !this.wantsDetail(item)) return;
+
+    const held = this.details.get(item.url);
+
+    if (
+      !fresh &&
+      held?.kind === "ready" &&
+      held.state.detail.fingerprint === item.fingerprint
+    )
+      return;
+
+    if (held?.kind === "loading") return;
+
+    // A read that failed is tried again only by asking (`fresh`), never by drawing again
+    if (held?.kind === "failed" && !fresh) return;
+
+    this.details.set(
+      item.url,
+      held?.kind === "ready"
+        ? { ...held, refreshing: true }
+        : { kind: "loading" },
+    );
+
+    if (show) this.touch();
+
+    void fetchDetail(server, item.url, fresh)
+      .then((state) => {
+        this.details.set(item.url, {
+          kind: "ready",
+          state,
+          refreshing: false,
+        });
+      })
+      .catch((error: Error) => {
+        this.details.set(item.url, {
+          kind: "failed",
+          message:
+            error instanceof Refused
+              ? error.message
+              : "The server didn't answer for it.",
+        });
+      })
+      .finally(() => this.touch());
+  }
+
+  // Keys
+
+  private readonly onKeys = (event: KeyboardEvent) => {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      typing(event)
+    )
+      return;
+
+    const step = stepKeys.get(event.key);
+
+    if (step === undefined) return;
+
+    const place = this.placeOf();
+    const to = step === "next" ? place?.next : place?.previous;
+
+    if (to === undefined || this.md.selected === undefined) return;
+
+    event.preventDefault();
+    this.md.pick(to.url);
+  };
+
+  // Where the picked item stands
+
+  private groups(): ReadonlyArray<Group> {
+    return groupsOf(this.items, {
+      scope: this.scope,
+      query: this.query,
+      repo: this.repo,
+      label: this.label,
+      kind: this.kind,
+    });
+  }
+
+  private placeOf(): Neighbours | undefined {
+    const url = this.md.selected;
+
+    if (url === undefined) return undefined;
+
+    const found = neighboursOf(this.groups(), url);
+
+    if (found !== undefined) {
+      this.lastPlace = { ...found, url };
+
+      return found;
+    }
+
+    // An item that left (merged, closed) still lets you step on from where it was
+    const last = this.lastPlace;
+
+    if (
+      last === undefined ||
+      last.url !== url ||
+      this.items.some((each) => each.url === url)
+    )
+      return undefined;
+
+    const alive = (item: PullRequestItem | undefined) =>
+      item !== undefined && this.items.some((each) => each.url === item.url)
+        ? item
+        : undefined;
+
+    return {
+      ...last,
+      previous: alive(last.previous),
+      next: alive(last.next),
+    };
+  }
+
+  // Actions
+
+  private itemOf(url: string) {
+    return this.items.find((item) => item.url === url);
+  }
+
+  private say(url: string, outcome: Outcome | undefined) {
+    if (outcome === undefined) this.outcomes.delete(url);
+    else this.outcomes.set(url, outcome);
+
+    this.touch();
+  }
+
+  private note(item: PullRequestItem, did: string) {
+    this.trail = remember(this.trail, {
+      url: item.url,
+      title: item.title,
+      did,
+    });
+  }
+
+  /** Runs one of the server's actions on an item, saying how it went and settling the item it answers with. */
+  private act(
+    item: PullRequestItem,
+    working: string,
+    run: (server: Server) => Promise<{
+      readonly message: string;
+      readonly merged?: string;
+      readonly notMerged?: string;
+      readonly item: PullRequestItem | null;
+    }>,
+  ) {
+    const server = this.serverOf();
+
+    if (server === undefined) return;
+
+    this.say(item.url, { kind: "working", text: working });
+
+    void run(server)
+      .then((result) => {
+        this.settle(item.url, result.item);
+
+        const extra =
+          result.notMerged === undefined ? "" : ` ${result.notMerged}`;
+
+        this.say(item.url, {
+          kind: "done",
+          text: `${result.message}${extra}`,
+        });
+        announce(result.message, "success");
+        this.ensureDetail(item, true, false);
+      })
+      .catch((error: Error) => {
+        const text =
+          error instanceof Refused
+            ? error.message
+            : "The server didn't answer.";
+
+        this.say(item.url, { kind: "failed", text: `Couldn't: ${text}` });
+        announce(text, "danger");
+      });
+  }
+
+  private startTicker() {
+    if (this.ticker !== undefined) return;
+
+    this.ticker = setInterval(() => {
+      if (this.approving.size === 0) {
+        clearInterval(this.ticker);
+        this.ticker = undefined;
+      }
+
+      this.touch();
+    }, 1000);
+  }
+
+  /** Approve after a few seconds, which Undo calls off; each item waits on its own, so you can go on to the next. */
+  private approve(
+    item: PullRequestItem,
+    body: string,
+    method: MergeMethod | undefined,
+  ) {
+    const timer = setTimeout(() => {
+      this.approving.delete(item.url);
+      this.act(
+        item,
+        method === undefined ? "Approving…" : "Approving and merging…",
+        (server) => {
+          const base = {
+            url: item.url,
+            event: "approve",
+            body: body === "" ? null : body,
+          } as const;
+
+          return reviewItem(
+            server,
+            method === undefined ? base : { ...base, merge: method },
+          );
+        },
+      );
+    }, undoMs);
+
+    this.approving.set(item.url, {
+      merging: method !== undefined,
+      deadline: Date.now() + undoMs,
+      timer,
+    });
+    this.note(item, method === undefined ? "Approved" : "Approved and merging");
+    this.startTicker();
+    this.touch();
+  }
+
+  private undoApprove(url: string) {
+    const waiting = this.approving.get(url);
+
+    if (waiting !== undefined) clearTimeout(waiting.timer);
+
+    this.approving.delete(url);
+    this.trail = forget(this.trail, url);
+    this.touch();
+  }
+
+  private hide(
+    item: PullRequestItem,
+    how: "shown" | "until-changed" | "forever",
+  ) {
+    const server = this.serverOf();
+
+    if (server === undefined) return;
+
+    if (how === "until-changed") this.note(item, "Hid");
+
+    if (how === "forever") this.note(item, "Hid forever");
+
+    if (how === "shown") this.trail = forget(this.trail, item.url);
+
+    void hideItem(server, { url: item.url, hide: how })
+      .then((updated) => this.settle(item.url, updated))
+      .catch((error: Error) =>
+        announce(
+          error instanceof Refused ? error.message : "Couldn't hide it.",
+          "danger",
+        ),
+      );
+  }
+
+  private readNotification(item: PullRequestItem) {
+    this.act(item, "Marking read…", (server) =>
+      markRead(server, { url: item.url }),
+    );
+  }
+
+  private addToShepherd(item: PullRequestItem) {
+    const remote = this.remote.value;
+
+    if (remote === undefined || item.number === null) return;
+
+    const { number } = item;
+
+    this.note(item, "Gave to Shepherd");
+    remote.runFork(
+      Effect.flatMap(GitHub.Service, (service) =>
+        service.shepherdAdd({ repo: item.repo, number }),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            announce(`Shepherd is on ${refOf(item)}`, "success");
+            this.loadShepherd();
+          }),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() =>
+            announce("Couldn't hand it to Shepherd.", "danger"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  private openInGitHub(item: PullRequestItem) {
+    const link = linkOf(item.url);
+
+    if (link !== undefined) window.open(link, "_blank", "noopener,noreferrer");
+  }
+
+  // Popovers
+
+  private approvalPrompt: GwPopover | undefined;
+  private approvalInput: GwInput | undefined;
+  private approvalFor:
+    | {
+        readonly item: PullRequestItem;
+        readonly method: MergeMethod | undefined;
+      }
+    | undefined;
+
+  private askApproval(
+    event: Event,
+    item: PullRequestItem,
+    method: MergeMethod | undefined,
+  ) {
+    const prompt = this.approvalPrompt;
+    const input = this.approvalInput;
+
+    if (prompt === undefined || input === undefined) return;
+
+    const entry = this.details.get(item.url);
+
+    const association =
+      entry?.kind === "ready" ? entry.state.detail.authorAssociation : null;
+
+    this.approvalFor = { item, method };
+    prompt.heading =
+      method === undefined
+        ? `Approve #${item.number ?? ""}`
+        : `Approve and merge #${item.number ?? ""}`;
+    input.value = startingApproval(item, association);
+    this.requestUpdate();
+    prompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private approvalAnswered() {
+    const asked = this.approvalFor;
+
+    if (this.approvalPrompt?.returnValue === "approve" && asked !== undefined)
+      this.approve(
+        asked.item,
+        this.approvalInput?.value.trim() ?? "",
+        asked.method,
+      );
+
+    this.approvalFor = undefined;
+  }
+
+  private textPrompt: GwPopover | undefined;
+  private textInput: GwInput | undefined;
+  private onText: ((text: string) => void) | undefined;
+  private textOptional = false;
+
+  /** Asks for some text beside the control pressed, such as a comment. */
+  private askText(
+    event: Event,
+    heading: string,
+    label: string,
+    optional: boolean,
+    save: (text: string) => void,
+  ) {
+    const prompt = this.textPrompt;
+    const input = this.textInput;
+
+    if (prompt === undefined || input === undefined) return;
+
+    prompt.heading = heading;
+    input.label = label;
+    input.value = "";
+    this.onText = save;
+    this.textOptional = optional;
+    prompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private textAnswered() {
+    const text = this.textInput?.value.trim() ?? "";
+
+    if (
+      this.textPrompt?.returnValue === "save" &&
+      (text !== "" || this.textOptional)
+    )
+      this.onText?.(text);
+
+    this.onText = undefined;
+  }
+
+  private mergePrompt: GwPopover | undefined;
+  private mergeFor:
+    | {
+        readonly item: PullRequestItem;
+        readonly way: (typeof mergeWays)[number];
+      }
+    | undefined;
+
+  private askMerge(
+    event: Event,
+    item: PullRequestItem,
+    way: (typeof mergeWays)[number],
+  ) {
+    if (this.mergePrompt === undefined) return;
+
+    this.mergeFor = { item, way };
+    this.mergePrompt.heading = `${way.label} #${item.number ?? ""}?`;
+    this.requestUpdate();
+    this.mergePrompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private mergeAnswered() {
+    const asked = this.mergeFor;
+
+    if (this.mergePrompt?.returnValue === "merge" && asked !== undefined) {
+      this.note(asked.item, "Merged");
+      this.act(asked.item, "Merging…", (server) =>
+        mergeItem(server, { url: asked.item.url, method: asked.way.value }),
+      );
+    }
+
+    this.mergeFor = undefined;
+  }
+
+  private agentPrompt: GwPopover | undefined;
+  private agentInput: GwInput | undefined;
+  private agentWhere: GwSelect | undefined;
+  private agentFor: PullRequestItem | undefined;
+
+  private askAgent(event: Event, item: PullRequestItem) {
+    const prompt = this.agentPrompt;
+
+    if (prompt === undefined) return;
+
+    this.agentFor = item;
+    prompt.heading = `Start an agent on ${refOf(item)}`;
+
+    if (this.agentInput !== undefined) this.agentInput.value = "";
+
+    if (this.repositories.length === 0) {
+      const server = this.serverOf();
+
+      if (server !== undefined)
+        void fetchRepositories(server.base, server.token).then((listed) => {
+          if (listed !== undefined) this.repositories = listed;
+
+          this.requestUpdate();
+        });
+    }
+
+    this.requestUpdate();
+    prompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  private agentAnswered() {
+    const item = this.agentFor;
+
+    if (
+      this.agentPrompt?.returnValue === "start" &&
+      item !== undefined &&
+      this.agentWhere !== undefined
+    )
+      this.startAgent(
+        item,
+        this.agentWhere.value === "" ? item.repo : this.agentWhere.value,
+        this.agentInput?.value.trim() ?? "",
+      );
+
+    this.agentFor = undefined;
+  }
+
+  private startAgent(item: PullRequestItem, repo: string, ask: string) {
+    const remote = this.remote.value;
+
+    if (remote === undefined) return;
+
+    const checkout = this.repositories.find(
+      (each) => each.slug?.toLowerCase() === repo.toLowerCase(),
+    );
+
+    const entry = this.details.get(item.url);
+
+    const brief = briefOf(
+      item,
+      entry?.kind === "ready" ? entry.state.detail : null,
+      ask === "" ? null : ask,
+      repo,
+    );
+
+    const base = {
+      title: item.title,
+      role: "builder",
+      why: `Started from the Pull requests sheet on ${refOf(item)}`,
+      prompt: brief,
+    } as const;
+
+    const spec: StartSpec =
+      checkout === undefined ? base : { ...base, directory: checkout.path };
+
+    this.note(item, "Started an agent on");
+    this.say(item.url, { kind: "working", text: "Starting an agent…" });
+    remote.runFork(
+      SessionsService.Service.use((service) => service.start(spec)).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            this.say(item.url, {
+              kind: "done",
+              text: `Started an agent in ${repo}.`,
+            });
+            announce("Started an agent", "success");
+          }),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() => {
+            this.say(item.url, {
+              kind: "failed",
+              text: "Couldn't start an agent.",
+            });
+            announce("Couldn't start an agent.", "danger");
+          }),
+        ),
+      ),
+    );
+  }
+
+  // Shepherd
+
+  private loadShepherd() {
+    const remote = this.remote.value;
+
+    if (remote === undefined || !this.isConnected) return;
+
+    if (this.shepherdLoad === "idle") this.shepherdLoad = "loading";
+
+    remote.runFork(
+      Effect.gen(function* () {
+        const github = yield* GitHub.Service;
+        const prs = yield* github.shepherdList({});
+
+        const events = yield* Effect.forEach(
+          prs,
+          (pr) =>
+            github
+              .shepherdEvents({ repo: pr.repo, number: pr.number, limit: 40 })
+              .pipe(Effect.map((found) => [urlOf(pr), found] as const)),
+          { concurrency: 4 },
+        );
+
+        const automations = yield* Effect.flatMap(
+          Automations.Service,
+          (service) => service.list({}),
+        );
+
+        return { prs, events, automations };
+      }).pipe(
+        Effect.tap(({ prs, events, automations }) =>
+          Effect.sync(() => {
+            this.prs = prs;
+            this.watchEvents = new Map(events);
+            this.shepherdAutomations = automations.filter((found) =>
+              found.definition.steps.some(Predicate.isTagged("shepherd")),
+            );
+            this.shepherdLoad = "ready";
+          }),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() => {
+            this.shepherdLoad = "failed";
+          }),
+        ),
+      ),
+    );
+
+    if (this.shepherdTimer === undefined)
+      this.shepherdTimer = setInterval(() => {
+        if (this.view === "shepherd") this.loadShepherd();
+      }, 60_000);
+  }
+
+  private shepherdCall(
+    key: string,
+    done: string,
+    run: (service: GitHub.Interface) => Effect.Effect<unknown, unknown>,
+  ) {
+    const remote = this.remote.value;
+
+    if (remote === undefined) return;
+
+    this.busy.add(key);
+    this.touch();
+    remote.runFork(
+      Effect.flatMap(GitHub.Service, run).pipe(
+        Effect.tap(() => Effect.sync(() => announce(done, "success"))),
+        Effect.catchCause(() =>
+          Effect.sync(() => announce("Shepherd couldn't do that.", "danger")),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.busy.delete(key);
+            this.touch();
+            this.loadShepherd();
+          }),
+        ),
+      ),
+    );
+  }
+
+  private setSetting(pr: ShepherdPr, setting: ShepherdSetting) {
+    this.shepherdCall(
+      `${urlOf(pr)}:setting`,
+      `${settingWords[setting]} on ${pr.repo}#${pr.number}`,
+      (service) =>
+        service.shepherdUpdate({ repo: pr.repo, number: pr.number, setting }),
+    );
+  }
+
+  private setHours(pr: ShepherdPr, hours: ShepherdHours) {
+    this.shepherdCall(
+      `${urlOf(pr)}:hours`,
+      `${hoursWords[hours]} for ${pr.repo}#${pr.number}`,
+      (service) =>
+        service.shepherdUpdate({ repo: pr.repo, number: pr.number, hours }),
+    );
+  }
+
+  private stopShepherd(pr: ShepherdPr) {
+    this.shepherdCall(
+      `${urlOf(pr)}:stop`,
+      `Took ${pr.repo}#${pr.number} away from Shepherd`,
+      (service) => service.shepherdStop({ repo: pr.repo, number: pr.number }),
+    );
+  }
+
+  private get paused() {
+    return (
+      this.shepherdAutomations.length > 0 &&
+      this.shepherdAutomations.every((found) => !found.enabled)
+    );
+  }
+
+  private pauseShepherd(paused: boolean) {
+    const remote = this.remote.value;
+
+    if (remote === undefined) return;
+
+    this.busy.add("pause");
+    this.touch();
+    remote.runFork(
+      Effect.flatMap(Automations.Service, (service) =>
+        Effect.forEach(
+          this.shepherdAutomations,
+          (found) =>
+            service.setEnabled({
+              automation: found.definition.id,
+              enabled: !paused,
+            }),
+          { discard: true },
+        ),
+      ).pipe(
+        Effect.tap(() =>
+          Effect.sync(() =>
+            announce(paused ? "Shepherd is paused" : "Shepherd carries on"),
+          ),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() => announce("Couldn't change Shepherd.", "danger")),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.busy.delete("pause");
+            this.touch();
+            this.loadShepherd();
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** The held fix of a PR Shepherd looks after, from the page's held items. */
+  private heldOf(item: PullRequestItem): Held | undefined {
+    return heldFixOf((this.held.value ?? emptyHeld).items, item);
+  }
+
+  private reviewFix(held: Held) {
+    this.open.value?.open(
+      held.kind === "review"
+        ? { area: "review", params: { held: held.id } }
+        : { area: "decisions", params: { held: held.id } },
+    );
+  }
+
+  private inDecisions(held: Held) {
+    this.open.value?.open({ area: "decisions", params: { held: held.id } });
+  }
+
+  // Drawing: the list
+
+  private stateIcon(item: PullRequestItem) {
+    if (item.kind === "issue")
+      return html`<span class="state issue" title="Issue"
+        >${octicon(octIssueOpened)}</span
+      >`;
+
+    if (item.kind === "notification")
+      return html`<span class="state notification" title="Notification"
+        >${octicon(octBell)}</span
+      >`;
+
+    const draft = item.signals.some((signal) => signal.kind === "draft");
+
+    return html`<span
+      class="state ${draft ? "draft" : "open"}"
+      title=${draft ? "Draft pull request" : "Open pull request"}
+      >${octicon(draft ? octPullRequestDraft : octPullRequest)}</span
+    >`;
+  }
+
+  private pills(item: PullRequestItem) {
+    const colors = item.github?.labelColors ?? {};
+
+    const all = [
+      ...item.signals.map((signal) => ({
+        key: `signal:${signal.kind}`,
+        text: `${signalLabel[signal.kind]}${signal.detail === null ? "" : ` (${signal.detail})`}`,
+        color: signalColors[signal.kind],
+      })),
+      ...item.labels.map((label) => ({
+        key: `label:${label}`,
+        text: label,
+        color: colors[label] ?? plainLabel,
+      })),
+    ];
+
+    return all;
+  }
+
+  private tagsOf(item: PullRequestItem, limit: number | undefined) {
+    const all = this.pills(item);
+    const shown = limit === undefined ? all : all.slice(0, limit);
+    const rest = all.length - shown.length;
+
+    return html`${shown.map(
+      (pill) =>
+        html`<span class="label" style=${labelStyle(pill.color)}
+          >${pill.text}</span
+        >`,
+    )}
+    ${
+      rest > 0
+        ? html`<button
+            type="button"
+            class="more-labels"
+            title=${all
+              .slice(shown.length)
+              .map((pill) => pill.text)
+              .join(", ")}
+            aria-label=${`${rest} more labels`}
+            @click=${(event: Event) => {
+              event.stopPropagation();
+              this.expanded.add(item.url);
+              this.touch();
+            }}
+          >
+            +${rest}
+          </button>`
+        : nothing
+    }`;
+  }
+
+  private rowActions(item: PullRequestItem) {
+    const pull = item.kind === "pull";
+
+    const items = [
+      ...(item.notification?.unread === true
+        ? [
+            {
+              value: "read",
+              label: "Mark read",
+              description: "Clear its GitHub notification",
+              icon: phEnvelopeOpen,
+            },
+          ]
+        : []),
+      ...(item.hidden || item.hiddenForever
+        ? [
+            {
+              value: "show",
+              label: "Show",
+              description: "Put it back in its section",
+              icon: phEye,
+            },
+          ]
+        : [
+            {
+              value: "hide",
+              label: "Hide",
+              description: "Hide it until anything about it changes",
+              icon: phEyeSlash,
+            },
+            {
+              value: "hide-forever",
+              label: "Hide forever",
+              description: "Never show it again, whatever changes",
+              icon: phEyeClosed,
+            },
+          ]),
+      ...(item.kind === "notification"
+        ? []
+        : [
+            {
+              value: "agent",
+              label: "Start agent",
+              description: "Open a coding agent on it with where it stands",
+              icon: phRobot,
+            },
+          ]),
+      ...(pull && item.shepherd === null && item.number !== null
+        ? [
+            {
+              value: "shepherd",
+              label: "Add to Shepherd",
+              description: "Let Shepherd look after it",
+              icon: phGitMerge,
+            },
+          ]
+        : []),
+    ];
+
+    return html`<div class="row-actions">
+      <gw-button
+        size="xs"
+        appearance="plain"
+        variant="neutral"
+        labels="hide"
+        icon=${phGithubLogo}
+        label="Open on GitHub"
+        title="Open on GitHub"
+        data-action="github"
+        @click=${(event: Event) => {
+          event.stopPropagation();
+          this.openInGitHub(item);
+        }}
+        >Open on GitHub</gw-button
+      >
+      <gw-menu-button
+        size="xs"
+        appearance="plain"
+        labels="hide"
+        icon=${phDotsThreeVertical}
+        label="More actions"
+        title="More actions"
+        data-action="more"
+        .items=${items}
+        @click=${(event: Event) => event.stopPropagation()}
+        @select=${(event: Event) => {
+          switch (chosen(event)) {
+            case "read":
+              this.readNotification(item);
+              break;
+            case "show":
+              this.hide(item, "shown");
+              break;
+            case "hide":
+              this.hide(item, "until-changed");
+              break;
+            case "hide-forever":
+              this.hide(item, "forever");
+              break;
+            case "agent":
+              this.askAgent(event, item);
+              break;
+            case "shepherd":
+              this.addToShepherd(item);
+              break;
+            default:
+              break;
+          }
+        }}
+      ></gw-menu-button>
+    </div>`;
+  }
+
+  private row(item: PullRequestItem, now: number, tabbable: boolean) {
+    const picked = this.md.selected === item.url;
+    const github = item.github;
+    const held = this.heldOf(item);
+    const waiting = this.approving.get(item.url);
+    const limit = this.expanded.has(item.url) ? undefined : rowLabels;
+
+    const checks = github?.checks ?? null;
+    const tone = checks === null ? undefined : checksTone(checks.state);
+
+    return html`<li
+      class="item"
+      data-row=${item.url}
+      data-section=${item.section}
+      data-kind=${item.kind}
+      data-title=${item.title}
+      data-read=${item.notification?.unread === true ? "false" : "true"}
+      aria-current=${picked ? "true" : nothing}
+      @click=${(event: Event) => {
+        if (
+          event
+            .composedPath()
+            .some(
+              (each) =>
+                each instanceof HTMLElement &&
+                each.classList.contains("row-actions"),
+            )
+        )
+          return;
+
+        this.md.pick(item.url);
+      }}
+    >
+      <button
+        type="button"
+        class="open"
+        data-open=${item.url}
+        tabindex=${tabbable ? 0 : -1}
+      >
+        ${this.stateIcon(item)}
+        <span class="title">${item.title}</span>
+        ${
+          held === undefined
+            ? nothing
+            : html`<gw-chip class="fix-chip" size="xs" tone="important"
+                >${held.kind === "review" ? "Fix held" : "Follow-up held"}</gw-chip
+              >`
+        }
+        ${
+          waiting === undefined
+            ? nothing
+            : html`<gw-chip class="fix-chip" size="xs" tone="success"
+                >Approving</gw-chip
+              >`
+        }
+      </button>
+      <div class="counts">
+        ${
+          tone === undefined || checks === null
+            ? nothing
+            : html`<span
+                class=${tone}
+                title=${`Checks: ${checks.passed} of ${checks.total} passed`}
+                >${octicon(checksIcons[tone])}${
+                  tone === "pass" ? "" : `${checks.passed}/${checks.total}`
+                }</span
+              >`
+        }
+        ${
+          (github?.comments ?? 0) > 0
+            ? html`<span title=${`${github?.comments ?? 0} comments`}
+                >${octicon(octComment)}${github?.comments ?? 0}</span
+              >`
+            : nothing
+        }
+      </div>
+      <div class="meta">
+        <span>${refOf(item)}</span>
+        ${
+          item.author === null
+            ? nothing
+            : html`<span class="by"
+                >${
+                  github?.avatar === null || github?.avatar === undefined
+                    ? nothing
+                    : html`<img
+                        class="avatar"
+                        src=${github.avatar}
+                        alt=""
+                        width="16"
+                        height="16"
+                        loading="lazy"
+                      />`
+                }${item.author}</span
+              >`
+        }
+        <span title=${new Date(item.activityAt).toLocaleString()}
+          >${since(item.activityAt, now)}</span
+        >
+      </div>
+      ${
+        this.pills(item).length === 0
+          ? nothing
+          : html`<div class="tags">${this.tagsOf(item, limit)}</div>`
+      }
+      ${this.rowActions(item)}
+    </li>`;
+  }
+
+  private groupView(group: Group, now: number, tabbable: string | undefined) {
+    const first = group.items[0];
+    const folded = foldedGroups.has(group.id);
+
+    return html`<div class="group" data-group=${group.id}>
+      <gw-section
+        heading=${groupHeading[group.id]}
+        count=${group.items.length}
+        storage-key=${`upkeep.pull-requests.section.${group.id}`}
+        ?collapsed=${folded}
+        title=${groupHelp[group.id]}
+      >
+        <span slot="actions" class="count-actions">
+          ${
+            first === undefined || group.id === "hidden-forever"
+              ? nothing
+              : html`<gw-button
+                  size="xs"
+                  appearance="plain"
+                  variant="neutral"
+                  icon=${phArrowRight}
+                  data-action="go-through"
+                  title=${`Go through ${groupHeading[group.id]}, one after another (j and k step)`}
+                  @click=${() => {
+                    const section = this.renderRoot.querySelector(
+                      `[data-group="${group.id}"] gw-section`,
+                    );
+
+                    if (section instanceof HTMLElement)
+                      section.removeAttribute("collapsed");
+
+                    this.md.pick(first.url);
+                  }}
+                  >Go through</gw-button
+                >`
+          }
+        </span>
+        <ul>
+          ${repeat(
+            group.items,
+            (each) => each.url,
+            (each) => this.row(each, now, each.url === tabbable),
+          )}
+        </ul>
+      </gw-section>
+    </div>`;
+  }
+
+  private bar(items: ReadonlyArray<PullRequestItem>) {
+    const counts = scopeCounts(items);
+    const facets = facetsOf(items, this.scope);
+
+    const stamp =
+      this.meta.collecting || this.refreshing
+        ? "Collecting…"
+        : this.meta.refreshedAt === null
+          ? ""
+          : `Collected ${since(this.meta.refreshedAt, Date.now())} ago`;
+
+    const tooSoon =
+      this.meta.refreshAt !== null && this.meta.refreshAt > Date.now();
+
+    return html`<div class="bar" role="group" aria-label="Pull request filters">
+      <gw-segmented
+        size="small"
+        label="Show"
+        data-view
+        .value=${this.view}
+        .options=${[
+          { value: "list", label: "Pull requests" },
+          {
+            value: "shepherd",
+            label: `Shepherd${this.prs.length === 0 ? "" : ` ${this.prs.filter((each) => each.state !== "stopped").length}`}`,
+          },
+        ]}
+        @change=${(event: Event) => {
+          this.view = valueOf(event) === "shepherd" ? "shepherd" : "list";
+
+          if (this.view === "shepherd") this.loadShepherd();
+        }}
+      ></gw-segmented>
+      <gw-input
+        type="search"
+        size="small"
+        label="Search"
+        label-hidden
+        placeholder="Search"
+        data-filter="query"
+        .value=${this.query}
+        @input=${(event: Event) => {
+          this.query = valueOf(event);
+        }}
+      ></gw-input>
+      <div class="scope-bar">
+        <gw-segmented
+          size="small"
+          label="Scope"
+          data-scope
+          .value=${this.scope}
+          .options=${[
+            { value: "work", label: `Work ${counts.work}` },
+            { value: "personal", label: `Personal ${counts.personal}` },
+            { value: "all", label: `All ${counts.all}` },
+          ]}
+          @change=${(event: Event) => {
+            const value = valueOf(event);
+
+            this.scopeChoice =
+              value === "work" || value === "personal" || value === "all"
+                ? value
+                : undefined;
+          }}
+        ></gw-segmented>
+        <gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phArrowClockwise}
+          data-action="refresh"
+          ?loading=${this.refreshing || this.meta.collecting}
+          ?disabled=${tooSoon}
+          title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
+          @click=${() => void this.refresh()}
+          >Refresh</gw-button
+        >
+        <span class="stamp">${stamp}</span>
+      </div>
+      <gw-select
+        size="small"
+        label="Repository"
+        label-hidden
+        data-filter="repo"
+        search="always"
+        .value=${this.repo ?? ""}
+        .options=${[
+          { value: "", label: "Any repository" },
+          ...facets.repos.map((found) => ({
+            value: found.value,
+            label: found.value,
+            description: `${found.count} items`,
+          })),
+        ]}
+        @change=${(event: Event) => {
+          this.repo = valueOf(event) || undefined;
+        }}
+      ></gw-select>
+      <gw-select
+        size="small"
+        label="Label"
+        label-hidden
+        data-filter="label"
+        search="always"
+        .value=${this.label ?? ""}
+        .options=${[
+          { value: "", label: "Any label" },
+          ...facets.labels.map((found) => ({
+            value: found.value,
+            label: found.value,
+            description: `${found.count} items`,
+          })),
+        ]}
+        @change=${(event: Event) => {
+          this.label = valueOf(event) || undefined;
+        }}
+      ></gw-select>
+      <gw-select
+        size="small"
+        label="Kind"
+        label-hidden
+        data-filter="kind"
+        .value=${this.kind ?? ""}
+        .options=${[
+          { value: "", label: "Any kind" },
+          { value: "pull", label: "Pull requests" },
+          { value: "issue", label: "Issues" },
+          { value: "notification", label: "Notifications" },
+        ]}
+        @change=${(event: Event) => {
+          const value = valueOf(event);
+
+          this.kind =
+            value === "pull" || value === "issue" || value === "notification"
+              ? value
+              : undefined;
+        }}
+      ></gw-select>
+    </div>`;
+  }
+
+  private banners() {
+    return html`${
+      !this.meta.available && this.load === "ready"
+        ? html`<gw-alert class="banner-row" tone="warning" data-unavailable
+            >Upkeep has no GitHub token for you, so there's nothing to show. Set
+            <code>UPKEEP_GITHUB_USER_TOKEN</code> or sign in with
+            <code>gh auth login</code> on the server's machine.</gw-alert
+          >`
+        : nothing
+    }
+    ${
+      this.meta.error === null || !this.meta.available
+        ? nothing
+        : html`<gw-alert class="banner-row" tone="warning" data-unavailable
+            >GitHub isn't available: ${this.meta.error}. The list is what was
+            last collected.</gw-alert
+          >`
+    }
+    ${
+      this.load === "unreachable"
+        ? html`<gw-alert class="banner-row" tone="warning" urgent
+            >The server didn't answer. Trying again.</gw-alert
+          >`
+        : nothing
+    }
+    ${
+      this.load === "refused"
+        ? html`<gw-alert class="banner-row" tone="danger" urgent
+            >The server refused this page's token. Pair the page
+            again.</gw-alert
+          >`
+        : nothing
+    }`;
+  }
+
+  private listView(now: number) {
+    const groups = this.groups();
+
+    const stops = groups.flatMap((group) =>
+      group.items.map((each) => each.url),
+    );
+
+    this.md.stops = stops;
+
+    const tabbable = this.md.tabbable();
+
+    if (this.view === "shepherd") return this.shepherdList(now);
+
+    return html`${this.bar(this.items)} ${this.banners()}
+      <div class="scroll">
+        ${
+          groups.length === 0
+            ? this.load === "loading"
+              ? html`<gw-skeleton-lines
+                  lines="4"
+                  data-empty
+                  aria-busy="true"
+                ></gw-skeleton-lines>`
+              : html`<gw-empty-state
+                  class="empty"
+                  data-empty
+                  heading=${
+                    this.items.length === 0
+                      ? "Nothing needs a look"
+                      : "Nothing matches"
+                  }
+                  >${
+                    this.items.length === 0
+                      ? "Pull requests and issues that involve you show here."
+                      : "Change the search or the filters."
+                  }</gw-empty-state
+                >`
+            : groups.map((group) => this.groupView(group, now, tabbable))
+        }
+      </div>`;
+  }
+
+  // Drawing: the Shepherd tab
+
+  private shepherdList(now: number) {
+    const watched = watchedOf(this.prs, this.items, this.watchEvents).filter(
+      (found) =>
+        this.query === "" ||
+        `${found.pr.repo}#${found.pr.number} ${found.item?.title ?? ""}`
+          .toLowerCase()
+          .includes(this.query.toLowerCase()),
+    );
+
+    this.md.stops = watched.map((found) => found.url);
+
+    const tabbable = this.md.tabbable();
+    const live = this.prs.filter((each) => each.state !== "stopped").length;
+
+    return html`${this.bar(this.items)}
+      <div class="pause">
+        ${
+          this.shepherdAutomations.length === 0
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant=${this.paused ? "success" : "neutral"}
+                icon=${this.paused ? phPlay : phPause}
+                data-action="pause"
+                ?loading=${this.busy.has("pause")}
+                title=${
+                  this.paused
+                    ? "Turn Shepherd's automations on again"
+                    : "Turn Shepherd's automations off: nothing is read or fixed until you carry on"
+                }
+                @click=${() => this.pauseShepherd(!this.paused)}
+                >${this.paused ? "Carry on" : "Pause Shepherd"}</gw-button
+              >`
+        }
+        <span class="description"
+          >Looking after ${live} pull request${live === 1 ? "" : "s"}</span
+        >
+      </div>
+      ${
+        this.paused
+          ? html`<gw-alert class="banner-row" tone="warning" data-paused
+              >Shepherd is paused: nothing is read or fixed until you carry
+              on.</gw-alert
+            >`
+          : nothing
+      }
+      <div class="scroll">
+        ${
+          this.shepherdLoad === "loading"
+            ? html`<gw-skeleton-lines
+                lines="3"
+                data-empty
+                aria-busy="true"
+              ></gw-skeleton-lines>`
+            : this.shepherdLoad === "failed"
+              ? html`<gw-alert class="banner-row" tone="warning"
+                  >Couldn't read Shepherd's pull requests.</gw-alert
+                >`
+              : watched.length === 0
+                ? html`<gw-empty-state
+                    class="empty"
+                    data-empty
+                    heading="Shepherd has nothing yet"
+                    >Add a pull request from its menu and Shepherd looks after
+                    it.</gw-empty-state
+                  >`
+                : html`<ul>
+                    ${repeat(
+                      watched,
+                      (found) => found.url,
+                      (found) => {
+                        const held = found.item && this.heldOf(found.item);
+
+                        return html`<li
+                          class="item watched"
+                          data-row=${found.url}
+                          data-state=${found.pr.state}
+                          aria-current=${this.md.selected === found.url ? "true" : nothing}
+                          @click=${() => this.md.pick(found.url)}
+                        >
+                          <button
+                            type="button"
+                            class="open"
+                            data-open=${found.url}
+                            tabindex=${found.url === tabbable ? 0 : -1}
+                          >
+                            ${found.item === undefined ? nothing : this.stateIcon(found.item)}
+                            <span class="title"
+                              >${found.item?.title ?? `${found.pr.repo}#${found.pr.number}`}</span
+                            >
+                            ${
+                              held === undefined || held === null
+                                ? nothing
+                                : html`<gw-chip
+                                    class="fix-chip"
+                                    size="xs"
+                                    tone="important"
+                                    >${held.kind === "review" ? "Fix held" : "Follow-up held"}</gw-chip
+                                  >`
+                            }
+                          </button>
+                          <gw-chip
+                            class="state-chip"
+                            size="xs"
+                            tone=${stateTones[found.pr.state]}
+                            >${stateWords[found.pr.state]}</gw-chip
+                          >
+                          <div class="watched-meta">
+                            <span
+                              >${
+                                found.pr.setting === undefined
+                                  ? "Its repository's setting"
+                                  : `${settingWords[found.pr.setting]}, its own`
+                              }</span
+                            >
+                            <span title="Where it sits in a stack"
+                              >Stack: none read</span
+                            >
+                            <span
+                              >${
+                                found.last === undefined
+                                  ? "Nothing noticed yet"
+                                  : `${found.last.text} ${since(found.last.at.epochMilliseconds, now)} ago`
+                              }</span
+                            >
+                            ${
+                              found.toFix > 0
+                                ? html`<span
+                                    >${found.toFix}
+                                    thing${found.toFix === 1 ? "" : "s"} to
+                                    fix</span
+                                  >`
+                                : nothing
+                            }
+                          </div>
+                        </li>`;
+                      },
+                    )}
+                  </ul>`
+        }
+      </div>`;
+  }
+
+  private shepherdPanel(url: string, item: PullRequestItem | undefined) {
+    const pr = this.prs.find((each) =>
+      item === undefined
+        ? urlOf(each) === url
+        : each.number === item.number &&
+          each.repo.toLowerCase() === item.repo.toLowerCase(),
+    );
+
+    if (pr === undefined) return nothing;
+
+    const events = this.watchEvents.get(urlOf(pr)) ?? [];
+    const stopped = pr.state === "stopped";
+
+    return html`<div class="shepherd-panel" data-shepherd=${pr.state}>
+      <div class="bar-actions">
+        <gw-chip size="small" tone=${stateTones[pr.state]}
+          >${stateWords[pr.state]}</gw-chip
+        >
+        <gw-menu-button
+          size="small"
+          appearance="outlined"
+          label=${`Setting: ${pr.setting === undefined ? "its repository's" : settingWords[pr.setting]}`}
+          heading="How much Shepherd does without asking"
+          data-action="shepherd-setting"
+          .items=${(["hands-off", "light", "standard", "strict"] as const).map(
+            (setting) => ({
+              value: setting,
+              label: settingWords[setting],
+              description: settingHelp[setting],
+              checked: pr.setting === setting,
+            }),
+          )}
+          @select=${(event: Event) => {
+            const value = chosen(event);
+
+            if (
+              value === "hands-off" ||
+              value === "light" ||
+              value === "standard" ||
+              value === "strict"
+            )
+              this.setSetting(pr, value);
+          }}
+        ></gw-menu-button>
+        <gw-menu-button
+          size="small"
+          appearance="outlined"
+          label=${`Hours: ${pr.hours === undefined ? "its repository's" : hoursWords[pr.hours]}`}
+          heading="When Shepherd reads and fixes it"
+          data-action="shepherd-hours"
+          .items=${(["work", "any"] as const).map((hours) => ({
+            value: hours,
+            label: hoursWords[hours],
+            checked: pr.hours === hours,
+          }))}
+          @select=${(event: Event) => {
+            const value = chosen(event);
+
+            if (value === "work" || value === "any") this.setHours(pr, value);
+          }}
+        ></gw-menu-button>
+        ${
+          stopped
+            ? html`<span class="description">${pr.stopped ?? "Stopped"}</span>`
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="danger"
+                icon=${phStop}
+                data-action="shepherd-stop"
+                ?loading=${this.busy.has(`${urlOf(pr)}:stop`)}
+                title="Take it away from Shepherd"
+                @click=${() => this.stopShepherd(pr)}
+                >Stop</gw-button
+              >`
+        }
+      </div>
+      ${
+        events.length === 0
+          ? nothing
+          : html`<details>
+              <summary>
+                What Shepherd noticed and did (${events.length})
+              </summary>
+              <ul>
+                ${events
+                  .slice(0, 12)
+                  .map(
+                    (event) =>
+                      html`<li class="description">
+                        <strong>${event.kind}</strong> ${event.text}
+                        ${since(event.at.epochMilliseconds, Date.now())} ago
+                      </li>`,
+                  )}
+              </ul>
+            </details>`
+      }
+    </div>`;
+  }
+
+  // Drawing: the detail
+
+  private status(url: string, about?: string) {
+    const lead =
+      about === undefined ? nothing : html`<strong>${about}:</strong> `;
+
+    const waiting = this.approving.get(url);
+
+    if (waiting !== undefined) {
+      const left = Math.max(
+        0,
+        Math.ceil((waiting.deadline - Date.now()) / 1000),
+      );
+
+      return html`<p class="status" data-approving=${url}>
+        <span
+          >${lead}${waiting.merging ? "Approving and merging" : "Approving"} in
+          ${left} second${left === 1 ? "" : "s"}.</span
+        >
+        <gw-button
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phX}
+          data-action="undo"
+          title="Don't approve it"
+          @click=${() => this.undoApprove(url)}
+          >Undo</gw-button
+        >
+      </p>`;
+    }
+
+    const outcome = this.outcomes.get(url);
+
+    if (outcome === undefined) return nothing;
+
+    if (outcome.kind === "working")
+      return html`<p class="status">
+        <gw-spinner size="small" label="Working"></gw-spinner>
+        <span>${lead}${outcome.text}</span>
+      </p>`;
+
+    return html`<p class="status ${outcome.kind}" data-outcome=${outcome.kind}>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d=${outcome.kind === "done" ? phCheckCircle : phWarningCircle}
+        ></path>
+      </svg>
+      <span>${lead}${outcome.text}</span>
+    </p>`;
+  }
+
+  /** What was done on the other items this visit, with Show for the hidden ones. */
+  private trailLines(item: PullRequestItem | undefined) {
+    return this.trail
+      .filter((each) => each.url !== item?.url)
+      .map((each) =>
+        each.did === "Hid" || each.did === "Hid forever"
+          ? html`<p class="status" data-trail=${each.url}>
+              <span
+                ><strong>Hid “${each.title}”</strong>
+                ${each.did === "Hid" ? "until it changes" : "for good"}.</span
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phEye}
+                title="Put it back in its section"
+                @click=${() => {
+                  const target = this.itemOf(each.url);
+
+                  if (target !== undefined) this.hide(target, "shown");
+                  else this.trail = forget(this.trail, each.url);
+                }}
+                >Show</gw-button
+              >
+            </p>`
+          : html`<div data-trail=${each.url}>
+              ${this.status(each.url, `${each.did} “${each.title}”`)}
+              ${
+                this.approving.has(each.url) || this.outcomes.has(each.url)
+                  ? nothing
+                  : html`<p class="status">
+                      <span><strong>${each.did}</strong> “${each.title}”.</span>
+                    </p>`
+              }
+            </div>`,
+      );
+  }
+
+  private stepBar(place: Neighbours | undefined) {
+    const button = (
+      to: PullRequestItem | undefined,
+      label: string,
+      key: string,
+      icon: string,
+      kind: "previous" | "next",
+    ) => {
+      const entry = to === undefined ? undefined : this.details.get(to.url);
+
+      return html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${icon}
+        data-step=${kind}
+        ?disabled=${to === undefined}
+        title=${
+          to === undefined
+            ? label
+            : `${label}: ${to.title} (${key})${kind === "next" && entry?.kind === "ready" ? ", read ahead" : ""}`
+        }
+        @click=${() => {
+          if (to !== undefined) this.md.pick(to.url);
+        }}
+        >${label}</gw-button
+      >`;
+    };
+
+    return html`<div class="step-bar">
+      <div class="where">
+        ${this.md.backButton("Back to the list")}
+        ${
+          place === undefined
+            ? nothing
+            : html`<span data-place
+                >${groupHeading[place.group]} · ${place.at} of
+                ${place.total}</span
+              >`
+        }
+      </div>
+      <div class="nav">
+        ${button(place?.previous, "Previous", "k", phArrowLeft, "previous")}
+        ${button(place?.next, "Next", "j", phArrowRight, "next")}
+      </div>
+    </div>`;
+  }
+
+  private header(item: PullRequestItem, entry: DetailEntry | undefined) {
+    const detail = entry?.kind === "ready" ? entry.state.detail : undefined;
+    const github = item.github;
+
+    const review =
+      github?.review === null || github?.review === undefined
+        ? undefined
+        : reviewWords.get(github.review);
+
+    return html`<div class="head">
+      <h2>
+        ${this.stateIcon(item)}
+        <span
+          >${item.title}
+          ${
+            item.number === null
+              ? nothing
+              : html`<span class="number">#${item.number}</span>`
+          }</span
+        >
+      </h2>
+      <div class="facts">
+        <span title=${item.repo}>${item.repo}</span>
+        ${
+          item.author === null
+            ? nothing
+            : html`<span
+                >${
+                  github?.avatar === null || github?.avatar === undefined
+                    ? nothing
+                    : html`<img
+                        class="avatar"
+                        src=${github.avatar}
+                        alt=""
+                        width="20"
+                        height="20"
+                      />`
+                }
+                ${item.author} opened
+                ${since(github?.createdAt ?? item.activityAt, Date.now())}
+                ago</span
+              >`
+        }
+        ${
+          detail?.head === null || detail?.head === undefined
+            ? nothing
+            : html`<span
+                ><code>${detail.head}</code> into
+                <code>${detail.base ?? ""}</code></span
+              >`
+        }
+        ${
+          detail?.additions === null ||
+          detail?.additions === undefined ||
+          detail.deletions === null
+            ? nothing
+            : html`<span
+                ><span class="added">+${detail.additions}</span>
+                <span class="removed">−${detail.deletions}</span> in
+                ${detail.changedFiles ?? 0}
+                file${detail.changedFiles === 1 ? "" : "s"}</span
+              >`
+        }
+        ${review === undefined ? nothing : html`<span>${review}</span>`}
+        ${
+          entry?.kind === "loading" ||
+          (entry?.kind === "ready" && entry.refreshing)
+            ? html`<span
+                ><gw-spinner size="small" label="Reading"></gw-spinner>
+                ${entry.kind === "loading" ? "Reading it from GitHub" : "Refreshing"}</span
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        this.pills(item).length === 0
+          ? nothing
+          : html`<div class="tags">${this.tagsOf(item, undefined)}</div>`
+      }
+      ${this.actions(item, detail)} ${this.status(item.url)}
+    </div>`;
+  }
+
+  private secondary(item: PullRequestItem) {
+    return [
+      {
+        value: "github",
+        label: "Open on GitHub",
+        description: "Open it on GitHub, in a new tab",
+        icon: phGithubLogo,
+        run: () => this.openInGitHub(item),
+      },
+      ...(item.notification?.unread === true
+        ? [
+            {
+              value: "read",
+              label: "Mark read",
+              description: "Clear its GitHub notification",
+              icon: phEnvelopeOpen,
+              run: () => this.readNotification(item),
+            },
+          ]
+        : []),
+      ...(item.hidden || item.hiddenForever
+        ? [
+            {
+              value: "show",
+              label: "Show",
+              description: "Put it back in its section",
+              icon: phEye,
+              run: () => this.hide(item, "shown"),
+            },
+          ]
+        : [
+            {
+              value: "hide",
+              label: "Hide",
+              description: "Hide it until anything about it changes",
+              icon: phEyeSlash,
+              run: () => this.hide(item, "until-changed"),
+            },
+            {
+              value: "hide-forever",
+              label: "Hide forever",
+              description: "Never show it again, whatever changes",
+              icon: phEyeClosed,
+              run: () => this.hide(item, "forever"),
+            },
+          ]),
+      ...(item.kind === "pull" && item.shepherd === null && item.number !== null
+        ? [
+            {
+              value: "shepherd",
+              label: "Add to Shepherd",
+              description: "Let Shepherd look after it",
+              icon: phGitMerge,
+              run: () => this.addToShepherd(item),
+            },
+          ]
+        : []),
+    ];
+  }
+
+  private actions(
+    item: PullRequestItem,
+    detail: PullRequestDetailState["detail"] | undefined,
+  ) {
+    const pull = item.kind === "pull";
+    const approving = this.approving.has(item.url);
+    const ways = waysFor(detail ?? null);
+    const [way, ...others] = ways;
+    const reviewable = pull && !item.yours;
+    const blocked = mergeBlock(item, detail ?? null);
+    const secondary = this.secondary(item);
+
+    return html`<div class="bar-actions">
+      ${
+        reviewable
+          ? html`<gw-button
+                size="small"
+                variant="success"
+                icon=${phCheck}
+                data-action="approve"
+                ?disabled=${approving}
+                title="Approve it as you, on GitHub, with a comment if you like. You get 5 seconds to undo"
+                @click=${(event: Event) =>
+                  this.askApproval(event, item, undefined)}
+                >Approve</gw-button
+              >
+              ${
+                way === undefined
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      appearance="outlined"
+                      variant="success"
+                      icon=${phGitMerge}
+                      data-action="approve-merge"
+                      ?disabled=${approving || blocked !== null}
+                      title=${blocked ?? `Approve it as you, then ${way.label.toLowerCase()} if GitHub lets it now. It never turns on auto-merge. You get 5 seconds to undo`}
+                      @click=${(event: Event) =>
+                        this.askApproval(event, item, way.value)}
+                      >Approve and merge</gw-button
+                    >`
+              }
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="warning"
+                icon=${phNotePencil}
+                data-action="request-changes"
+                title="Ask for changes as you, on GitHub, saying what to change"
+                @click=${(event: Event) =>
+                  this.askText(
+                    event,
+                    "Request changes",
+                    "What to change",
+                    false,
+                    (body) => {
+                      this.note(item, "Asked for changes on");
+                      this.act(item, "Asking for changes…", (server) =>
+                        reviewItem(server, {
+                          url: item.url,
+                          event: "request-changes",
+                          body,
+                        }),
+                      );
+                    },
+                  )}
+                >Request changes</gw-button
+              >`
+          : nothing
+      }
+      ${
+        pull && way !== undefined
+          ? html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phGitMerge}
+                data-action="merge"
+                ?disabled=${blocked !== null}
+                title=${blocked ?? `${way.label} as you: ${way.description}`}
+                @click=${(event: Event) => this.askMerge(event, item, way)}
+                >${way.label}</gw-button
+              >${
+                others.length === 0 || blocked !== null
+                  ? nothing
+                  : html`<gw-menu-button
+                      size="small"
+                      appearance="outlined"
+                      labels="hide"
+                      icon=${phCaretDown}
+                      label="Other ways to merge"
+                      heading="Merge, as you"
+                      .items=${others.map((each) => ({
+                        value: each.value,
+                        label: each.label,
+                        description: each.description,
+                      }))}
+                      @select=${(event: Event) => {
+                        const other = others.find(
+                          (each) => each.value === chosen(event),
+                        );
+
+                        if (other !== undefined)
+                          this.askMerge(event, item, other);
+                      }}
+                    ></gw-menu-button>`
+              }`
+          : nothing
+      }
+      ${
+        item.kind === "notification"
+          ? nothing
+          : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phChatCircle}
+                data-action="comment"
+                title="Comment on it as you, on GitHub"
+                @click=${(event: Event) =>
+                  this.askText(
+                    event,
+                    "Comment",
+                    "Your comment",
+                    false,
+                    (body) => {
+                      this.note(item, "Commented on");
+                      this.act(item, "Commenting…", (server) =>
+                        commentOn(server, { url: item.url, body }),
+                      );
+                    },
+                  )}
+                >Comment</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phRobot}
+                data-action="agent"
+                title="Open a coding agent on it with where it stands, in the repository you pick"
+                @click=${(event: Event) => this.askAgent(event, item)}
+                >Start agent</gw-button
+              >`
+      }
+      ${secondary.map(
+        (action) =>
+          html`<gw-button
+            class="secondary"
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            icon=${action.icon}
+            data-action=${action.value}
+            title=${action.description}
+            @click=${() => action.run()}
+            >${action.label}</gw-button
+          >`,
+      )}
+      <gw-menu-button
+        class="more"
+        size="small"
+        appearance="outlined"
+        labels="hide"
+        icon=${phDotsThreeVertical}
+        label="More actions"
+        title="Open on GitHub, mark read, hide or hand to Shepherd"
+        .items=${secondary.map((action) => ({
+          value: action.value,
+          label: action.label,
+          description: action.description,
+          icon: action.icon,
+        }))}
+        @select=${(event: Event) =>
+          secondary.find((action) => action.value === chosen(event))?.run()}
+      ></gw-menu-button>
+    </div>`;
+  }
+
+  private heldBanner(item: PullRequestItem) {
+    const held = this.heldOf(item);
+
+    if (held === undefined) return nothing;
+
+    return html`<gw-alert tone="info" data-held=${held.id} class="banner">
+      <strong>${held.title}</strong>
+      <span class="description"
+        >${held.summary} Held
+        ${since(held.createdAt.epochMilliseconds, Date.now())} ago.</span
+      >
+      <span class="buttons">
+        <gw-button
+          size="small"
+          variant="accent"
+          icon=${phArrowSquareOut}
+          data-action="review-fix"
+          @click=${() => this.reviewFix(held)}
+          >${held.kind === "review" ? "Review fix" : "Open in Decisions"}</gw-button
+        >
+        ${
+          held.kind === "review"
+            ? html`<gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                data-action="in-decisions"
+                @click=${() => this.inDecisions(held)}
+                >In Decisions</gw-button
+              >`
+            : nothing
+        }
+      </span>
+    </gw-alert>`;
+  }
+
+  private who(said: {
+    readonly author: string | null;
+    readonly avatar: string | null;
+    readonly at: number;
+    readonly review?: string | undefined;
+  }) {
+    return html`<div class="who">
+      ${
+        said.avatar === null
+          ? nothing
+          : html`<img
+              class="avatar"
+              src=${said.avatar}
+              alt=""
+              width="20"
+              height="20"
+              loading="lazy"
+            />`
+      }
+      <strong>${said.author ?? "Someone"}</strong>
+      ${said.review === undefined ? nothing : html`<span>${said.review}</span>`}
+      <span title=${new Date(said.at).toLocaleString()}
+        >${since(said.at, Date.now())} ago</span
+      >
+    </div>`;
+  }
+
+  private markdown(text: string) {
+    return html`<gw-markdown .content=${text}></gw-markdown>`;
+  }
+
+  private checks(detail: PullRequestDetailState["detail"]) {
+    if (detail.checks.length === 0) return nothing;
+
+    const tones = {
+      passed: "pass",
+      failed: "fail",
+      pending: "pending",
+      skipped: "pending",
+    } as const;
+
+    const failed = detail.checks.filter((check) => check.state === "failed");
+    const rest = detail.checks.filter((check) => check.state !== "failed");
+
+    const line = (check: (typeof detail.checks)[number]) => {
+      const tone = tones[check.state];
+
+      return html`<span class="check ${tone}"
+        >${octicon(checksIcons[tone])}
+        ${
+          check.url === null || linkOf(check.url) === undefined
+            ? check.name
+            : html`<a
+                href=${linkOf(check.url) ?? ""}
+                target="_blank"
+                rel="noopener noreferrer"
+                >${check.name}</a
+              >`
+        }
+        ${check.state === "skipped" ? html`<span class="description">skipped</span>` : nothing}</span
+      >`;
+    };
+
+    return html`<gw-section
+      heading="Checks"
+      count=${detail.checks.length}
+      storage-key="upkeep.pull-requests.checks"
+      data-part="checks"
+    >
+      <ul>
+        ${failed.map(
+          (check) =>
+            html`<li>
+              ${line(check)}
+              ${check.log === null ? nothing : html`<pre>${check.log}</pre>`}
+            </li>`,
+        )}
+        ${
+          rest.length === 0
+            ? nothing
+            : html`<li>
+                <details ?open=${failed.length === 0 && rest.length <= 8}>
+                  <summary>
+                    ${rest.filter((check) => check.state === "passed").length}
+                    passed${
+                      rest.some((check) => check.state === "pending")
+                        ? `, ${rest.filter((check) => check.state === "pending").length} still running`
+                        : ""
+                    }
+                  </summary>
+                  <ul>
+                    ${rest.map((check) => html`<li>${line(check)}</li>`)}
+                  </ul>
+                </details>
+              </li>`
+        }
+      </ul>
+    </gw-section>`;
+  }
+
+  private threads(detail: PullRequestDetailState["detail"]) {
+    if (detail.threads.length === 0) return nothing;
+
+    return html`<gw-section
+      heading="Open review threads"
+      count=${detail.threads.length}
+      storage-key="upkeep.pull-requests.threads"
+      data-part="threads"
+    >
+      <div class="details">
+        ${detail.threads.map(
+          (thread) =>
+            html`<gw-card>
+              <div class="details">
+                <div class="file">
+                  <span
+                    >${thread.path}${thread.line === null ? "" : `:${thread.line}`}${
+                      thread.outdated ? " (outdated)" : ""
+                    }</span
+                  >
+                </div>
+                ${thread.hunk === null ? nothing : html`<pre>${thread.hunk}</pre>`}
+                ${thread.comments.map(
+                  (comment) =>
+                    html`<div class="said">
+                      ${this.who(comment)} ${this.markdown(comment.body)}
+                    </div>`,
+                )}
+              </div>
+            </gw-card>`,
+        )}
+      </div>
+    </gw-section>`;
+  }
+
+  private conversation(detail: PullRequestDetailState["detail"]) {
+    const reviewStates = new Map([
+      ["APPROVED", "approved"],
+      ["CHANGES_REQUESTED", "asked for changes"],
+      ["COMMENTED", "reviewed"],
+      ["DISMISSED", "had a review dismissed"],
+    ]);
+
+    const said = [
+      ...detail.comments.map((comment) => ({ ...comment, review: undefined })),
+      ...detail.reviews.flatMap((review) =>
+        review.body === "" && review.state === "COMMENTED"
+          ? []
+          : [{ ...review, review: reviewStates.get(review.state) ?? "" }],
+      ),
+    ].toSorted((a, b) => a.at - b.at);
+
+    if (said.length === 0) return nothing;
+
+    return html`<gw-section
+      heading="Conversation"
+      count=${said.length}
+      storage-key="upkeep.pull-requests.conversation"
+      data-part="conversation"
+    >
+      <gw-card>
+        <div class="details">
+          ${said.map(
+            (each) =>
+              html`<div class="said">
+                ${this.who(each)}
+                ${
+                  each.body === ""
+                    ? nothing
+                    : each.bot
+                      ? html`<details>
+                          <summary>What it said</summary>
+                          ${this.markdown(each.body)}
+                        </details>`
+                      : this.markdown(each.body)
+                }
+              </div>`,
+          )}
+        </div>
+      </gw-card>
+    </gw-section>`;
+  }
+
+  private files(
+    item: PullRequestItem,
+    detail: PullRequestDetailState["detail"],
+  ) {
+    if (detail.files.length === 0) return nothing;
+
+    const changed = (detail.additions ?? 0) + (detail.deletions ?? 0);
+
+    return html`<gw-section
+      heading="Files changed"
+      count=${detail.changedFiles ?? detail.files.length}
+      storage-key="upkeep.pull-requests.files"
+      data-part="files"
+    >
+      ${
+        detail.diff === null
+          ? html`<p class="description">
+                ${
+                  changed > 400
+                    ? `${changed} changed lines, over the 400 shown here, so each file links to its diff on GitHub.`
+                    : "Each file links to its diff on GitHub."
+                }
+              </p>
+              <ul>
+                ${detail.files.map(
+                  (file) =>
+                    html`<li class="file">
+                      <a
+                        href=${linkOf(`${item.url}/files`) ?? ""}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >${file.path}</a
+                      >
+                      <span class="added">+${file.additions}</span>
+                      <span class="removed">−${file.deletions}</span>
+                    </li>`,
+                )}
+              </ul>`
+          : html`<upkeep-diff
+              .patch=${detail.diff}
+              .semantic=${detail.semantic}
+              .name=${item.title}
+              controls
+              copy
+            ></upkeep-diff>`
+      }
+    </gw-section>`;
+  }
+
+  private body(item: PullRequestItem, entry: DetailEntry | undefined) {
+    if (entry === undefined || entry.kind === "loading")
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+        data-detail-loading
+      ></gw-skeleton-lines>`;
+
+    if (entry.kind === "failed")
+      return html`<gw-alert tone="warning" data-detail-failed
+        >${entry.message}
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          @click=${() => this.ensureDetail(item, true, true)}
+          >Try again</gw-button
+        ></gw-alert
+      >`;
+
+    const detail = entry.state.detail;
+
+    return html`${
+      detail.body === ""
+        ? html`<p class="description">No description.</p>`
+        : html`<gw-card data-part="body"
+            >${this.markdown(detail.body)}</gw-card
+          >`
+    }
+    ${
+      detail.closes.length === 0
+        ? nothing
+        : html`<p class="description">
+            Closes
+            ${detail.closes.map(
+              (issue, index) =>
+                html`${index === 0 ? "" : ", "}<a
+                    href=${linkOf(issue.url) ?? ""}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >${issue.title}</a
+                  >`,
+            )}
+          </p>`
+    }
+    ${this.checks(detail)} ${this.threads(detail)} ${this.conversation(detail)}
+    ${this.files(item, detail)}`;
+  }
+
+  private detailView() {
+    const url = this.md.selected;
+
+    if (url === undefined)
+      return html`<gw-empty-state
+        class="empty"
+        heading="Pick a pull request"
+        data-empty="detail"
+        >Its checks, conversation and changes show here.</gw-empty-state
+      >`;
+
+    const item = this.selectedItem();
+    const place = this.placeOf();
+
+    if (item === undefined) {
+      if (this.load !== "ready" && this.load !== "refused")
+        return html`<gw-skeleton-lines
+          lines="4"
+          aria-busy="true"
+        ></gw-skeleton-lines>`;
+
+      return html`<div class="details">
+        ${this.stepBar(place)} ${this.trailLines(undefined)} ${this.status(url)}
+        <gw-empty-state
+          class="empty"
+          heading="That one isn't on the sheet"
+          data-empty="missing"
+          >It closed, was merged, or no longer involves you.
+          <a href=${linkOf(url) ?? ""} target="_blank" rel="noopener noreferrer"
+            >Open it on GitHub</a
+          ></gw-empty-state
+        >
+        ${this.view === "shepherd" || this.prs.length > 0 ? this.shepherdPanel(url, undefined) : nothing}
+      </div>`;
+    }
+
+    const entry = this.details.get(item.url);
+
+    return html`<div
+      class="details"
+      data-detail=${item.url}
+      data-row=${`detail:${item.url}`}
+    >
+      ${this.stepBar(place)} ${this.trailLines(item)}
+      ${this.header(item, entry)} ${this.heldBanner(item)}
+      ${this.shepherdPanel(item.url, item)} ${this.body(item, entry)}
+    </div>`;
+  }
+
+  private popovers() {
+    const approval = this.approvalFor;
+    const places = this.agentPlaces();
+
+    return html`<gw-popover
+        ${ref((element) => {
+          this.approvalPrompt =
+            element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.approvalAnswered()}
+      >
+        <div class="templates">
+          ${approvalTemplates.map(
+            (template) =>
+              html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                title=${
+                  template.text === ""
+                    ? "Approve with nothing said"
+                    : approval === undefined
+                      ? template.text
+                      : fillTemplate(template.text, approval.item.author)
+                }
+                @click=${() => {
+                  if (
+                    this.approvalInput === undefined ||
+                    approval === undefined
+                  )
+                    return;
+
+                  this.approvalInput.value = fillTemplate(
+                    template.text,
+                    approval.item.author,
+                  );
+                  this.approvalInput.focus();
+                }}
+                >${template.label}</gw-button
+              >`,
+          )}
+        </div>
+        <gw-input
+          multiline
+          rows="3"
+          label="What it says, if anything"
+          ${ref((element) => {
+            this.approvalInput =
+              element instanceof GwInput ? element : undefined;
+          })}
+        ></gw-input>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="success"
+          value="approve"
+          icon=${approval?.method === undefined ? phCheck : phGitMerge}
+          >${approval?.method === undefined ? "Approve" : "Approve and merge"}</gw-button
+        >
+      </gw-popover>
+      <gw-popover
+        ${ref((element) => {
+          this.textPrompt = element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.textAnswered()}
+      >
+        <gw-input
+          multiline
+          rows="4"
+          ${ref((element) => {
+            this.textInput = element instanceof GwInput ? element : undefined;
+          })}
+        ></gw-input>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button slot="actions" size="small" value="save" icon=${phCheck}
+          >Send</gw-button
+        >
+      </gw-popover>
+      <gw-popover
+        confirm
+        ${ref((element) => {
+          this.mergePrompt = element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.mergeAnswered()}
+      >
+        <p>${this.mergeFor?.way.description ?? ""}</p>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="success"
+          value="merge"
+          icon=${phGitMerge}
+          >Merge</gw-button
+        >
+      </gw-popover>
+      <gw-popover
+        ${ref((element) => {
+          this.agentPrompt = element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.agentAnswered()}
+      >
+        <div class="fields">
+          <gw-select
+            label="In"
+            search="always"
+            search-label="Search repositories"
+            .value=${this.agentFor?.repo ?? ""}
+            .options=${places}
+            ${ref((element) => {
+              this.agentWhere =
+                element instanceof GwSelect ? element : undefined;
+            })}
+          ></gw-select>
+          <gw-input
+            multiline
+            rows="3"
+            label="What to ask it, or leave empty for where it stands"
+            placeholder=${defaultAsk}
+            ${ref((element) => {
+              this.agentInput =
+                element instanceof GwInput ? element : undefined;
+            })}
+          ></gw-input>
+        </div>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button slot="actions" size="small" value="start" icon=${phRobot}
+          >Start</gw-button
+        >
+      </gw-popover>`;
+  }
+
+  /** Where an agent can start on an item: its own repository first, then the repositories the server knows. */
+  private agentPlaces() {
+    const own = this.agentFor?.repo;
+
+    const known = this.repositories.flatMap((each) =>
+      each.slug === null ? [] : [{ slug: each.slug, name: each.name }],
+    );
+
+    return [
+      ...(own === undefined
+        ? []
+        : [
+            {
+              value: own,
+              label: own,
+              description: "Suggested",
+              group: "Suggested",
+            },
+          ]),
+      ...known
+        .filter((each) => each.slug.toLowerCase() !== own?.toLowerCase())
+        .toSorted((a, b) => a.name.localeCompare(b.name))
+        .map((each) => ({
+          value: each.slug,
+          label: each.name,
+          description: each.slug,
+          group: "Repositories",
+        })),
+    ];
+  }
+
+  protected override willUpdate(changed: PropertyValues) {
+    // A sheet opened to a pull request that isn't in the scope shown still finds it: widen to all
+    const url = this.md.selected;
+
+    if (
+      url !== undefined &&
+      this.scopeChoice === undefined &&
+      this.load === "ready" &&
+      !changed.has("view")
+    ) {
+      const found = this.itemOf(url);
+
+      if (
+        found !== undefined &&
+        !found.hiddenForever &&
+        (aside(found, this.scope) ||
+          (this.scope === "work"
+            ? !(found.work || found.crossover)
+            : found.work && this.scope === "personal"))
+      )
+        this.scopeChoice = "all";
+    }
+  }
+
+  override render() {
+    const now = Date.now();
+
+    const list = this.listView(now);
+    const detail = this.detailView();
+
+    return html`${this.md.render(list, detail)} ${this.popovers()}`;
+  }
+
+  override updated() {
+    this.dataset["load"] = this.load;
+    this.dataset["view"] = this.view;
+    this.dataset["scope"] = this.scope;
+    this.dataset["count"] = String(this.items.length);
+    this.dataset["query"] = this.query;
+    this.dataset["approving"] = [...this.approving.keys()].join(" ");
+
+    const item = this.selectedItem();
+
+    if (item !== undefined) {
+      this.ensureDetail(item, false, true);
+
+      // Read ahead, so stepping on shows the next at once
+      const next = this.placeOf()?.next;
+
+      if (
+        next !== undefined &&
+        this.lastAutoRead !== `${item.url}>${next.url}`
+      ) {
+        this.lastAutoRead = `${item.url}>${next.url}`;
+        this.ensureDetail(next, false, false);
+      }
+    }
+
+    if (
+      this.view === "shepherd" &&
+      this.shepherdLoad === "idle" &&
+      this.remote.value !== undefined
+    )
+      this.loadShepherd();
+  }
+}
+
+if (customElements.get("upkeep-pull-requests") === undefined)
+  customElements.define("upkeep-pull-requests", UpkeepPullRequests);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-pull-requests": UpkeepPullRequests;
+  }
+}

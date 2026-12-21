@@ -21,6 +21,7 @@ import {
   phClockCounterClockwise,
   phFileText,
   phGearSix,
+  phGitPullRequest,
   phPalette,
   phPlay,
   phRobot,
@@ -90,6 +91,7 @@ export const linkGroup = "This link";
 
 const sheetIcon = new Map([
   ["decisions", phTray],
+  ["pull-requests", phGitPullRequest],
   ["work", phBriefcase],
   ["automations", phGearSix],
   ["settings", phGearSix],

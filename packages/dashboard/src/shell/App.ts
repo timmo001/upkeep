@@ -559,7 +559,7 @@ export class App extends LitElement {
       this.setSheet(target.area, "from-sheet");
       void found.load();
     } else if (found.place === "activity") {
-      // Runs and checks, GitHub and the Log are tabs of the Activity sheet
+      // Runs and checks and the Log are tabs of the Activity sheet
       this.setSheet("activity", "from-sheet");
       void sheet("activity")?.load();
     } else {

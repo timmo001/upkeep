@@ -1,7 +1,7 @@
 /**
  * The Activity sheet's content, `<upkeep-activity>`: what's happening
  * beyond what needs him, one panel at a time under Groundwork's segmented
- * tabs: Runs and checks, GitHub and the Log. Each tab is a list with its
+ * tabs: Runs and checks and the Log. Each tab is a list with its
  * filter bar and the picked row's detail beside it (see the shared layout in
  * `shell/master-detail.ts`), drawn only while it's the one showing, so a
  * closed tab follows no stream. A jump to one of them (`open("log")`,
@@ -44,7 +44,6 @@ export class Activity extends LitElement {
 
     /* Each tab fills the sheet; its list and its detail scroll inside it, not the sheet */
     upkeep-live,
-    upkeep-github,
     upkeep-log {
       flex: 1 1 auto;
       min-height: 0;
@@ -52,7 +51,6 @@ export class Activity extends LitElement {
 
     /* A bottom sheet has no height of its own to fill: the tab scrolls in what is left under the tabs */
     upkeep-live[data-bottom],
-    upkeep-github[data-bottom],
     upkeep-log[data-bottom] {
       flex: none;
       block-size: calc(var(--gw-sheet-height, 85vh) - 7.5rem);
