@@ -30,6 +30,7 @@ import type {
   NewHeld,
   WithdrawHeld,
 } from "@upkeep/api/held/Schema";
+import { workCoordinator } from "@upkeep/api/coordinators/Schema";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { heldOrder } from "@upkeep/api/held/order";
 import { capPatch } from "@upkeep/api/held/patch";
@@ -278,9 +279,7 @@ export const layerSql = Layer.effect(
 
                 const area =
                   input.area ??
-                  (input.coordinator === "home-assistant"
-                    ? "work"
-                    : "personal");
+                  (input.coordinator === workCoordinator ? "work" : "personal");
 
                 yield* sql`INSERT INTO held (
                   id, key, kind, coordinator, title, summary, recommendation,

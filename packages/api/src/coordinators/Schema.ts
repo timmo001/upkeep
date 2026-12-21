@@ -21,6 +21,9 @@ import {
 import { Role, SessionState } from "../sessions/Schema.ts";
 import { Stage, State as WorkState } from "../work/Schema.ts";
 
+/** The coordinator whose repositories are work: what it holds is the user's work area, and every other coordinator's is personal. */
+export const workCoordinator = CoordinatorId.make("home-assistant");
+
 /**
  * What a coordinator owns. Repositories and owner globs (`home-assistant/*`)
  * are the usual entries; a path entry owns one folder of a repository, as

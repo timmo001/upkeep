@@ -18,6 +18,8 @@ import type {
   GitHubHttpError,
 } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { workCoordinator } from "@upkeep/api/coordinators/Schema";
+import { RepoSlug } from "@upkeep/api/ids";
 import { Service as GitHub } from "@upkeep/api/github/Service";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import {
@@ -305,6 +307,24 @@ export const layerSql = Layer.effect(
 
     // Collecting
 
+    /** Of these repositories, the ones the work coordinator holds. */
+    const workReposOf = (repos: Iterable<string>) =>
+      Effect.gen(function* () {
+        const found = new Set<string>();
+
+        for (const repo of new Set(repos)) {
+          const slug = Schema.decodeUnknownOption(RepoSlug)(repo);
+
+          if (Option.isNone(slug)) continue;
+
+          const routed = yield* coordinators.route({ repo: slug.value });
+
+          if (routed.coordinator === workCoordinator) found.add(repo);
+        }
+
+        return found;
+      });
+
     const scopeRepos = Effect.gen(function* () {
       const repos = new Set<string>();
 
@@ -354,6 +374,10 @@ export const layerSql = Layer.effect(
 
       yield* Ref.set(teams, undefined);
 
+      const work = yield* workReposOf(
+        [...collected.entries.values()].map((entry) => entry.item.repo),
+      );
+
       return yield* lock.withPermit(
         Effect.gen(function* () {
           const before = new Map(
@@ -363,7 +387,7 @@ export const layerSql = Layer.effect(
           const kept = new Map<string, Stored>();
 
           for (const entry of collected.entries.values()) {
-            const found = finish(entry.item, config, collected.owned);
+            const found = finish(entry.item, config, collected.owned, work);
 
             if (found === null) continue;
 
@@ -699,7 +723,14 @@ export const layerSql = Layer.effect(
       }
 
       const found =
-        entry === null ? null : finish(entry.item, config, ownedNow);
+        entry === null
+          ? null
+          : finish(
+              entry.item,
+              config,
+              ownedNow,
+              yield* workReposOf([entry.item.repo]),
+            );
 
       return yield* lock.withPermit(
         Effect.gen(function* () {

@@ -84,6 +84,8 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
       ownerGlobs: [
         "home-assistant/*",
         "OpenHomeFoundation/*",
+        "OHF-Voice/*",
+        "esphome/*",
         "timmo001/ha-*",
         "timmo001/home-assistant-*",
       ],

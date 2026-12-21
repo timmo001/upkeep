@@ -26,12 +26,16 @@ export const matches = (
  * work, crossover or personal. Personal work that touches work, by its site
  * or an integration the user maintains (`owned`, as `integration: <name>`
  * labels in lower case), is personal first, even on a work site. The
- * fingerprint is made again, since both are part of it.
+ * fingerprint is made again, since both are part of it. An item is work when
+ * its site is one of the settings' or its repository is one the work
+ * coordinator holds (`workRepos`), which is how a held decision's area is
+ * told too.
  */
 export const finish = (
   item: PullRequestFound,
   settings: PullRequestSettings,
   owned: ReadonlySet<string>,
+  workRepos: ReadonlySet<string> = new Set(),
 ): PullRequestFound | null => {
   if (matches(item, settings.exclude)) return null;
 
@@ -42,7 +46,8 @@ export const finish = (
   const placed: PullRequestFound = {
     ...item,
     crossover,
-    work: !crossover && matches(item, settings.work),
+    work:
+      !crossover && (workRepos.has(item.repo) || matches(item, settings.work)),
   };
 
   return { ...placed, fingerprint: fingerprintOf(placed) };

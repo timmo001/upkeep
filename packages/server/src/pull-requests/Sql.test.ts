@@ -927,6 +927,33 @@ test("marking read marks the item's notification and reads it afresh, and an ite
   expect(patched(quiet)).toEqual([]);
 });
 
+test("an item from a repository the work coordinator holds is work, and any other is personal", async () => {
+  const mine = pull();
+
+  const theirs = {
+    ...pull(),
+    url: "https://github.com/home-assistant/frontend/pull/9",
+    number: 9,
+    repository: {
+      nameWithOwner: "home-assistant/frontend",
+      viewerPermission: "READ",
+    },
+  };
+
+  const result = await fresh(world({ nodes: [mine, theirs] }), [], (sheet) =>
+    Effect.gen(function* () {
+      const items = (yield* sheet.list).items;
+
+      return Object.fromEntries(items.map((item) => [item.repo, item.work]));
+    }),
+  );
+
+  expect(result).toEqual({
+    "home-assistant/frontend": true,
+    "acme/thing": false,
+  });
+});
+
 test("the settings are kept and read back", async () => {
   const result = await run(
     world(),
