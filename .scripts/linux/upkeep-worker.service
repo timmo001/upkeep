@@ -12,17 +12,21 @@ Type=simple
 EnvironmentFile=%h/.config/upkeep/worker.env
 ExecStart=/usr/bin/upkeep worker
 # A reload is a drain, so a tool that reloads stale units, such as
-# `dot up first-party`, lets the runs in hand finish instead of cutting them
-# off with a restart.
+# `dot up first-party`, restarts the worker without waiting on its agent runs
+# (they're handed back) or cutting the others off.
 ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=30
-# After an upgrade the worker drains, finishing its runs, then exits with 75
-# to start again on the new binary. A worker from before draining dies of the
+# After an upgrade the worker drains, handing its agent runs back (their
+# sessions carry on without it) and giving the other runs up to two minutes to
+# finish, then exits with 75 to start again on the new binary; a second SIGHUP
+# in the drain restarts it now. A worker from before draining dies of the
 # SIGHUP instead, which systemd counts as clean, so it's restarted too. A stop
-# interrupts the worker, which Effect reports as exit 130.
+# hands every run back and exits well inside the stop timeout, which Effect
+# reports as exit 130.
 SuccessExitStatus=75 130
 RestartForceExitStatus=75 SIGHUP
+TimeoutStopSec=10
 
 [Install]
 WantedBy=default.target

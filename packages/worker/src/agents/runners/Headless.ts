@@ -28,7 +28,7 @@ export const promptText = (input: RunSession) =>
     ? input.spec.prompt
     : `${input.brief}\n\n---\n\n${input.spec.prompt}`;
 
-const sha16 = (text: string) =>
+export const sha16 = (text: string) =>
   Effect.promise(() =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
   ).pipe(

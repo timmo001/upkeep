@@ -3,14 +3,18 @@
  * order (check, then act for what the check found), `runs.progress` around
  * every step, the retry of a transient failure, and `runs.finish` at the end.
  *
- * The run ends one of three ways, raced: its steps end (finish with their
- * result), it's stopped (`worker.cancelRun` finishes it `cancelled`; a drain
- * that runs out of time finishes it `interrupted`, both with the outcomes so
- * far), or the server says the lease is gone (nothing more is said to the
- * server, since another machine may hold the run now). A worker told to stop
- * while a run is going (SIGTERM) finishes it `interrupted` too, before its
- * link closes, so the server doesn't fail it or heal it: the next run catches
- * up.
+ * The run ends one of four ways, raced: its steps end (finish with their
+ * result), it's stopped (`worker.cancelRun` finishes it `cancelled`), it's
+ * handed back, or the server says the lease is gone (nothing more is said to
+ * the server, since another machine may hold the run now). A worker that's
+ * restarting hands its runs back, a drain's, a SIGTERM's: the run's steps are
+ * stopped and `runs.release` queues it again, so its next attempt starts from
+ * the first step, on this machine when a step left work here (an agent run's
+ * session and worktree, which the attempt picks up) and on any when none did.
+ * A worker that's draining hands an agent step back as soon as it's in one,
+ * and starts none. When the server can't take the release the run is
+ * finished `interrupted` instead, so it isn't left to lapse, fail and be
+ * healed: the next run catches up.
  */
 import { NotRunningHere } from "@upkeep/api/channel";
 import type { RunId } from "@upkeep/api/ids";
@@ -23,6 +27,7 @@ import type {
 import type { Unauthorized } from "@upkeep/api/infra/Schema";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import {
+  agentSteps,
   type Finding,
   isBound,
   type StepContext,
@@ -47,14 +52,31 @@ import {
   Schedule,
 } from "effect";
 import { finishRetry, heartbeatDelay, transientDelay } from "./backoff.ts";
+import { HandBack } from "./HandBack.ts";
 import { Identity } from "./Hello.ts";
 import { agentOf, resultOf, type Stopped, summaryOf } from "./outcome.ts";
 import { RunLog } from "./RunLog.ts";
 import { ServerClient } from "./Server.ts";
 import { type Current, StepRegistry } from "./Steps.ts";
 
+/** How long a stopping worker waits for its runs to be handed back, inside the unit's stop timeout. */
+export const handBackWithin = Duration.seconds(6);
+
+/** How long one `runs.release` may take before the run is finished interrupted instead. */
+const releaseWithin = Duration.seconds(3);
+
+type Stopping = Stopped | "handback";
+
 interface Entry {
-  readonly stop: Deferred.Deferred<Stopped>;
+  readonly stop: Deferred.Deferred<Stopping>;
+  /** The step the run is in, while it's in one. */
+  readonly step: Ref.Ref<StepId | undefined>;
+  /** Whether the run is being handed back, which steps read. */
+  readonly requested: Ref.Ref<boolean>;
+  /** Whether a step left work here that the run's next attempt picks up. */
+  readonly left: Ref.Ref<boolean>;
+  /** Hands the run back: its steps are told, then stopped. */
+  readonly handBack: Effect.Effect<void>;
 }
 
 interface Done {
@@ -70,8 +92,10 @@ export class Executor extends Context.Service<
     readonly running: Effect.Effect<ReadonlyArray<RunId>>;
     /** Ends the run with `cancelled`, once its fiber has stopped. */
     readonly cancel: (run: RunId) => Effect.Effect<void, NotRunningHere>;
-    /** Ends every run here with `interrupted`, for a drain that has waited long enough. */
-    readonly interruptAll: Effect.Effect<void>;
+    /** From now on a run that gets to an agent step is handed back there instead of starting it. */
+    readonly beginDrain: Effect.Effect<void>;
+    /** Hands back the runs in an agent step, or every run here, for a restart. Returns once they've been asked, not once they're gone. */
+    readonly handBack: (which: "agents" | "all") => Effect.Effect<void>;
     /** Completes once no run is running here. */
     readonly idle: Effect.Effect<void>;
     /** Wakes whenever a run has ended, so the claim loop can fill the lane. */
@@ -125,8 +149,8 @@ export const layer = Layer.effect(
     const log = yield* RunLog;
     const registry = yield* StepRegistry;
     const { machine } = yield* Identity;
-    const scope = yield* Effect.scope;
     const entries = yield* Ref.make<ReadonlyMap<RunId, Entry>>(new Map());
+    const draining = yield* Ref.make(false);
     const ended = yield* PubSub.unbounded<RunId>();
 
     const retrying = <A>(
@@ -161,10 +185,8 @@ export const layer = Layer.effect(
       return attempt(0);
     };
 
-    const execute = Effect.fnUntraced(function* (
-      run: Run,
-      stop: Deferred.Deferred<Stopped>,
-    ) {
+    const execute = Effect.fnUntraced(function* (run: Run, entry: Entry) {
+      const { stop } = entry;
       const done: Array<Done> = [];
       const lost = yield* Deferred.make<void>();
       const attemptNumber = run.lease?.attempt ?? 1;
@@ -264,6 +286,16 @@ export const layer = Layer.effect(
 
         const id = call._tag;
 
+        yield* Ref.set(entry.step, id);
+
+        // A draining worker starts no agent: the run goes back to the queue
+        // before the step begins, to start again once the worker is back
+        if ((yield* Ref.get(draining)) && agentSteps.includes(id)) {
+          yield* entry.handBack;
+
+          return yield* Effect.never;
+        }
+
         yield* progress("start", index, undefined);
         yield* log.write(run.id, "info", `Step ${index + 1}: ${id}`);
 
@@ -308,6 +340,11 @@ export const layer = Layer.effect(
 
         const step = registered.value;
 
+        const handBackState = {
+          requested: Ref.get(entry.requested),
+          leftWork: Ref.set(entry.left, true),
+        };
+
         const outcome = yield* Effect.gen(function* () {
           const findings = yield* retrying(
             run.id,
@@ -324,7 +361,10 @@ export const layer = Layer.effect(
             "act",
             step.act(findings, call, context, current),
           );
-        }).pipe(Effect.catchTag("StepFailed", (error) => fail(error.message)));
+        }).pipe(
+          Effect.provideService(HandBack, handBackState),
+          Effect.catchTag("StepFailed", (error) => fail(error.message)),
+        );
 
         yield* log.write(
           run.id,
@@ -341,7 +381,10 @@ export const layer = Layer.effect(
         let previous: ReadonlyArray<Finding> = [];
 
         for (let index = 0; index < run.steps.length; index++) {
-          const outcome = yield* runStep(index, previous);
+          const outcome = yield* runStep(index, previous).pipe(
+            Effect.ensuring(Ref.set(entry.step, undefined)),
+          );
+
           const call = run.steps[index];
 
           if (call !== undefined) done.push({ id: call._tag, outcome });
@@ -416,6 +459,49 @@ export const layer = Layer.effect(
         yield* log.close(run.id);
       });
 
+      /** Gives the run back to the queue; finishes it interrupted when the server can't take it. */
+      const handBack = Effect.fnUntraced(function* () {
+        const resume = yield* Ref.get(entry.left);
+
+        yield* log.write(
+          run.id,
+          "warn",
+          resume
+            ? "The worker is restarting, so this run goes back to the queue, to carry on here"
+            : "The worker is restarting, so this run goes back to the queue",
+        );
+
+        const outcome = yield* client["runs.release"]({
+          run: run.id,
+          machine,
+          resume,
+        }).pipe(
+          Effect.as("released" as const),
+          Effect.catchTags({
+            RunNotFound: () => Effect.succeed("gone" as const),
+            LeaseLost: () => Effect.succeed("gone" as const),
+          }),
+          Effect.catchCause(() => Effect.succeed("refused" as const)),
+          Effect.timeoutOption(releaseWithin),
+          Effect.map(Option.getOrElse(() => "refused" as const)),
+        );
+
+        if (outcome === "refused") {
+          yield* log.write(
+            run.id,
+            "warn",
+            "The server didn't take the run back, so it is finished interrupted",
+          );
+
+          return yield* report("interrupted", false).pipe(
+            Effect.timeoutOption(releaseWithin),
+            Effect.ignore,
+          );
+        }
+
+        yield* log.close(run.id);
+      });
+
       const how = yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(beat(first));
@@ -426,27 +512,6 @@ export const layer = Layer.effect(
             Deferred.await(stop),
           ]);
         }),
-      ).pipe(
-        // A worker told to stop with this run in hand (SIGTERM) says so while
-        // its link is still up, so the run is closed `interrupted` and isn't
-        // left to lapse, fail and be healed
-        Effect.onInterrupt(() =>
-          Deferred.isDone(lost).pipe(
-            Effect.flatMap((gone) =>
-              gone
-                ? Effect.void
-                : log
-                    .write(
-                      run.id,
-                      "warn",
-                      "The worker is stopping, so this run was interrupted",
-                    )
-                    .pipe(Effect.andThen(report("interrupted", false))),
-            ),
-            Effect.timeoutOption("10 seconds"),
-            Effect.ignore,
-          ),
-        ),
       );
 
       if (how === "lost" || (yield* Deferred.isDone(lost))) {
@@ -459,21 +524,37 @@ export const layer = Layer.effect(
         return yield* log.close(run.id);
       }
 
+      if (how === "handback") return yield* handBack();
+
       yield* report(how === "ended" ? undefined : how);
     });
 
     const start = Effect.fnUntraced(function* (run: Run) {
-      const stop = yield* Deferred.make<Stopped>();
+      const stop = yield* Deferred.make<Stopping>();
+      const requested = yield* Ref.make(false);
+
+      const entry: Entry = {
+        stop,
+        step: yield* Ref.make<StepId | undefined>(undefined),
+        requested,
+        left: yield* Ref.make(false),
+        handBack: Ref.set(requested, true).pipe(
+          Effect.andThen(Deferred.succeed(stop, "handback")),
+          Effect.asVoid,
+        ),
+      };
 
       const added = yield* Ref.modify(entries, (all) =>
         all.has(run.id)
           ? ([false, all] as const)
-          : ([true, new Map(all).set(run.id, { stop })] as const),
+          : ([true, new Map(all).set(run.id, entry)] as const),
       );
 
       if (!added) return false;
 
-      yield* execute(run, stop).pipe(
+      // Not in the layer's scope: a stopping worker hands its runs back
+      // (below) rather than having their fibers cut off mid-step
+      yield* execute(run, entry).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.void
@@ -488,7 +569,7 @@ export const layer = Layer.effect(
             return rest;
           }).pipe(Effect.andThen(PubSub.publish(ended, run.id))),
         ),
-        Effect.forkIn(scope),
+        Effect.forkDetach,
       );
 
       return true;
@@ -504,9 +585,18 @@ export const layer = Layer.effect(
       yield* Deferred.succeed(entry.stop, "cancelled");
     });
 
-    const interruptAll = Effect.gen(function* () {
-      for (const entry of (yield* Ref.get(entries)).values())
-        yield* Deferred.succeed(entry.stop, "interrupted");
+    const beginDrain = Ref.set(draining, true);
+
+    const handBackRuns = Effect.fnUntraced(function* (which: "agents" | "all") {
+      for (const entry of (yield* Ref.get(entries)).values()) {
+        const step = yield* Ref.get(entry.step);
+
+        if (
+          which === "all" ||
+          (step !== undefined && agentSteps.includes(step))
+        )
+          yield* entry.handBack;
+      }
     });
 
     const idle = Effect.scoped(
@@ -517,6 +607,24 @@ export const layer = Layer.effect(
       }),
     );
 
-    return Executor.of({ start, running, cancel, interruptAll, idle, ended });
+    // A worker told to stop (SIGTERM) hands every run back while its link is
+    // still up, within the unit's stop timeout, so none is left to lapse
+    yield* Effect.addFinalizer(() =>
+      handBackRuns("all").pipe(
+        Effect.andThen(idle),
+        Effect.timeoutOption(handBackWithin),
+        Effect.ignore,
+      ),
+    );
+
+    return Executor.of({
+      start,
+      running,
+      cancel,
+      beginDrain,
+      handBack: handBackRuns,
+      idle,
+      ended,
+    });
   }),
 );

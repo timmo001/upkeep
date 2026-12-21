@@ -12,6 +12,7 @@ import { InboxMessageId, InboxThreadId, type RunId } from "@upkeep/api/ids";
 import { expect, test } from "bun:test";
 import {
   Deferred,
+  Duration,
   Effect,
   Fiber,
   Layer,
@@ -20,13 +21,14 @@ import {
   Schedule,
   Schema,
   Stream,
+  SubscriptionRef,
 } from "effect";
 import { RpcTest } from "effect/rpc";
 import { layerOf } from "./Config.ts";
 import { Executor } from "./Executor.ts";
 import { machineId, runId } from "./fixtures.ts";
 import { layer as handlers } from "./Handlers.ts";
-import { Identity } from "./Hello.ts";
+import { Hello, Identity, State } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { layerWith as runLogLayer, RunLog } from "./RunLog.ts";
@@ -44,12 +46,33 @@ const idle = Layer.effect(
       start: () => Effect.succeed(false),
       running: Effect.succeed([]),
       cancel: () => Effect.void,
-      interruptAll: Effect.void,
+      beginDrain: Effect.void,
+      handBack: () => Effect.void,
       idle: Effect.void,
       ended,
     });
   }),
 );
+
+/** A hello that records each restart it was told of after `pause`, and has no link to say it on. */
+const helloRecording = (
+  told: Ref.Ref<ReadonlyArray<string | undefined>>,
+  pause: Duration.Input = 0,
+) =>
+  Layer.effect(
+    Hello,
+    Effect.gen(function* () {
+      return Hello.of({
+        state: yield* SubscriptionRef.make<State>(State.Down()),
+        steps: [],
+        setPlacement: () => Effect.void,
+        restarting: (installed) =>
+          Effect.sleep(pause).pipe(
+            Effect.andThen(Ref.update(told, (all) => [...all, installed])),
+          ),
+      });
+    }),
+  );
 
 const lanes = Layer.succeed(
   Lanes,
@@ -84,6 +107,10 @@ const served = (
   update: boolean,
   executor: Layer.Layer<Executor> = idle,
   lanesLayer: Layer.Layer<Lanes> = lanes,
+  told: Ref.Ref<ReadonlyArray<string | undefined>> = Ref.makeUnsafe<
+    ReadonlyArray<string | undefined>
+  >([]),
+  pause: Duration.Input = 0,
 ) =>
   handlers.pipe(
     Layer.provideMerge(
@@ -92,6 +119,7 @@ const served = (
           Identity,
           Identity.of({ machine: machineId("worker-a"), version: "1.0.0" }),
         ),
+        helloRecording(told, pause),
         executor,
         lanesLayer,
         runLogLayer(),
@@ -128,10 +156,16 @@ test("a self-update runs its command, drains, and completes Worker.stopped", asy
 
 interface Counts {
   readonly drained: number;
-  readonly cut: number;
+  /** The runs handed back asked for, in order: the ones in an agent step, then every one. */
+  readonly handedBack: ReadonlyArray<"agents" | "all">;
+  readonly begun: number;
 }
 
-/** An executor with one run going until `gate` opens, that records a cancel made before then, and lanes that record being drained. */
+/**
+ * An executor with one run going until `gate` opens, or until every run is
+ * handed back, that records being told to drain and to hand runs back, and
+ * lanes that record being drained.
+ */
 const midRun = (gate: Deferred.Deferred<void>, counts: Ref.Ref<Counts>) => {
   const executor = Layer.effect(
     Executor,
@@ -142,13 +176,20 @@ const midRun = (gate: Deferred.Deferred<void>, counts: Ref.Ref<Counts>) => {
         start: () => Effect.succeed(false),
         running: Effect.succeed([run]),
         cancel: () => Effect.void,
-        interruptAll: Deferred.isDone(gate).pipe(
-          Effect.flatMap((finished) =>
-            finished
-              ? Effect.void
-              : Ref.update(counts, (all) => ({ ...all, cut: all.cut + 1 })),
+        beginDrain: Ref.update(counts, (all) => ({
+          ...all,
+          begun: all.begun + 1,
+        })),
+        handBack: (which) =>
+          Ref.update(counts, (all) => ({
+            ...all,
+            handedBack: [...all.handedBack, which],
+          })).pipe(
+            Effect.andThen(
+              which === "all" ? Deferred.succeed(gate, undefined) : Effect.void,
+            ),
+            Effect.asVoid,
           ),
-        ),
         idle: Deferred.await(gate),
         ended,
       });
@@ -172,11 +213,24 @@ const midRun = (gate: Deferred.Deferred<void>, counts: Ref.Ref<Counts>) => {
   return { executor, draining };
 };
 
-test("a SIGHUP lets the run in hand finish before the worker stops to restart, and a second one changes nothing", async () => {
+const waitFor = (counts: Ref.Ref<Counts>, until: (all: Counts) => boolean) =>
+  Ref.get(counts).pipe(
+    Effect.repeat({ schedule: Schedule.spaced("10 millis"), until }),
+    Effect.timeout("10 seconds"),
+  );
+
+test("a SIGHUP hands back the runs in an agent step at once and lets the rest finish before the worker stops to restart", async () => {
   const seen = await Effect.runPromise(
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();
-      const counts = yield* Ref.make<Counts>({ drained: 0, cut: 0 });
+      const told = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+
+      const counts = yield* Ref.make<Counts>({
+        drained: 0,
+        handedBack: [],
+        begun: 0,
+      });
+
       const { executor, draining } = midRun(gate, counts);
 
       return yield* Effect.scoped(
@@ -185,37 +239,108 @@ test("a SIGHUP lets the run in hand finish before the worker stops to restart, a
 
           process.emit("SIGHUP");
 
-          yield* Ref.get(counts).pipe(
-            Effect.repeat({
-              schedule: Schedule.spaced("10 millis"),
-              until: (all) => all.drained > 0,
-            }),
-            Effect.timeout("10 seconds"),
-          );
+          yield* waitFor(counts, (all) => all.drained > 0);
 
           const early = yield* worker.stopped.pipe(
             Effect.timeoutOption("200 millis"),
           );
 
-          process.emit("SIGHUP");
+          const mid = yield* Ref.get(counts);
+
           yield* Deferred.succeed(gate, undefined);
 
           const reason = yield* worker.stopped.pipe(
             Effect.timeout("10 seconds"),
           );
 
-          return { early: early._tag, reason, ...(yield* Ref.get(counts)) };
+          return {
+            early: early._tag,
+            reason,
+            midHandedBack: mid.handedBack,
+            told: (yield* Ref.get(told)).length,
+            ...(yield* Ref.get(counts)),
+          };
         }),
-      ).pipe(Effect.provide(served(noSends(), false, executor, draining)));
+      ).pipe(
+        Effect.provide(served(noSends(), false, executor, draining, told)),
+      );
     }),
   );
 
   expect(seen).toEqual({
     early: "None",
     reason: "hangup",
+    midHandedBack: ["agents"],
+    told: 1,
     drained: 1,
-    cut: 0,
+    handedBack: ["agents", "all"],
+    begun: 1,
   });
+});
+
+test("a SIGHUP with nothing in hand still tells the server of the restart before the worker stops", async () => {
+  const seen = await Effect.runPromise(
+    Effect.gen(function* () {
+      const told = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const worker = yield* Worker;
+
+          process.emit("SIGHUP");
+
+          const reason = yield* worker.stopped.pipe(
+            Effect.timeout("10 seconds"),
+          );
+
+          return { reason, told: (yield* Ref.get(told)).length };
+        }),
+      ).pipe(
+        Effect.provide(
+          served(noSends(), false, idle, lanes, told, "300 millis"),
+        ),
+      );
+    }),
+  );
+
+  expect(seen).toEqual({ reason: "hangup", told: 1 });
+});
+
+test("a second SIGHUP in a drain hands back every run and restarts now", async () => {
+  const seen = await Effect.runPromise(
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+
+      const counts = yield* Ref.make<Counts>({
+        drained: 0,
+        handedBack: [],
+        begun: 0,
+      });
+
+      const { executor, draining } = midRun(gate, counts);
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const worker = yield* Worker;
+
+          process.emit("SIGHUP");
+
+          yield* waitFor(counts, (all) => all.drained > 0);
+
+          process.emit("SIGHUP");
+
+          const reason = yield* worker.stopped.pipe(
+            Effect.timeout("10 seconds"),
+          );
+
+          return { reason, ...(yield* Ref.get(counts)) };
+        }),
+      ).pipe(Effect.provide(served(noSends(), false, executor, draining)));
+    }),
+  );
+
+  expect(seen.reason).toBe("hangup");
+  expect(seen.handedBack).toEqual(["agents", "all"]);
 });
 
 test("a self-update with no command set fails and doesn't stop the worker", async () => {

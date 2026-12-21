@@ -2,8 +2,8 @@
  * The executor against the stand-in server: a step the run carries unbound,
  * or one this worker has no registration for, still reports `progress` end
  * after its start, so the server's step list doesn't show it forever running,
- * and the run finishes failed. A worker stopped with a run in hand finishes
- * it interrupted.
+ * and the run finishes failed. A worker stopped with a run in hand hands it
+ * back to the queue.
  */
 import { defineStep, StepCall } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
@@ -55,7 +55,7 @@ const hanging = registerSteps([
   }),
 ]);
 
-test("a worker told to stop mid-run finishes it interrupted, not failed, before its link closes", async () => {
+test("a worker told to stop mid-run hands the run back, finishing nothing, before its link closes", async () => {
   const harness = await startHarness(hanging);
 
   try {
@@ -64,7 +64,7 @@ test("a worker told to stop mid-run finishes it interrupted, not failed, before 
     await harness.settle();
     await harness.tick(2);
 
-    const before = harness.sim.finishes.map((entry) => entry.result);
+    const before = harness.sim.finishes.length;
 
     await harness.stopWorker();
     await harness.settle();
@@ -72,7 +72,14 @@ test("a worker told to stop mid-run finishes it interrupted, not failed, before 
     expect({
       before,
       finishes: harness.sim.finishes.map((entry) => entry.result),
-    }).toEqual({ before: [], finishes: ["interrupted"] });
+      releases: harness.sim.releases,
+      state: harness.sim.runs.map((entry) => entry.state),
+    }).toEqual({
+      before: 0,
+      finishes: [],
+      releases: [{ run: "run_1", resume: false }],
+      state: ["queued"],
+    });
   } finally {
     await harness.close();
   }

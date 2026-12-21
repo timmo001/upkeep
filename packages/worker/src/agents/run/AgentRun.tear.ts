@@ -23,7 +23,10 @@
  * passed through to a Push output; that a held outcome leaves its workspace
  * and session and every other outcome removes the workspace and ends every
  * session; that a session stays open only while Held has something open; and
- * that waiting out an outage is transient when it never ends.
+ * that waiting out an outage is transient when it never ends, and that a run
+ * handed back (cut off while its builder works, its session and workspace left)
+ * is picked up by the attempt after it on that session and workspace, with no
+ * second builder.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the service under test */
 import { existsSync, writeFileSync } from "node:fs";
@@ -59,6 +62,7 @@ import {
   DateTime,
   Effect,
   Exit,
+  Fiber,
   Layer,
   ManagedRuntime,
   Option,
@@ -81,6 +85,7 @@ import {
   tryGit,
 } from "../../checkouts/testing.ts";
 import * as Fixtures from "../../runtime/fixtures.ts";
+import { HandBack } from "../../runtime/HandBack.ts";
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { AgentRun, layer as agentRunLayer } from "./AgentRun.ts";
@@ -123,6 +128,8 @@ interface RunAct {
    * with nothing held) or resolves a conflict (`resolved`, which is held).
    */
   readonly rebase?: "clean" | "resolved";
+  /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
+  readonly handBack?: true;
 }
 
 type Act = RunAct;
@@ -167,6 +174,15 @@ const Reply = Schema.Struct({
       ),
     }),
   ),
+  /** What stood between a hand-back and the attempt after it. */
+  handedBack: Schema.NullOr(
+    Schema.Struct({
+      left: Schema.Number,
+      workspaceKept: Schema.Boolean,
+      sessionOpen: Schema.Boolean,
+      attempts: Schema.Number,
+    }),
+  ),
 });
 
 const decodeReply = Schema.decodeUnknownSync(Reply);
@@ -182,6 +198,7 @@ interface Seen {
   feedback: number;
   cleanRebases: number;
   resolvedRebases: number;
+  handedBack: number;
 }
 
 interface Snap {
@@ -195,6 +212,8 @@ interface FakeSession {
   readonly directory: string;
   text: string;
   stuck: boolean;
+  /** Working with no end until the model lets it finish: nothing waits on the clock. */
+  parked: boolean;
   interrupted: boolean;
   ended: boolean;
 }
@@ -221,6 +240,8 @@ interface App {
   downProbes: number;
   stalled: boolean;
   rebase: "none" | "clean" | "resolved";
+  /** New builder sessions are parked while this is set. */
+  parking: boolean;
 }
 
 const block = (value: typeof Schema.Json.Type) =>
@@ -368,6 +389,8 @@ const newRuntime = (app: () => App, root: string) => {
       Effect.suspend(() => {
         const found = app().sessions.find((each) => each.id === id);
 
+        if (found?.parked === true) return Effect.never;
+
         if (found?.stuck !== true) return Effect.void;
 
         app().stalled = true;
@@ -419,6 +442,7 @@ const newRuntime = (app: () => App, root: string) => {
           directory: spec.directory ?? "/tmp",
           text: "",
           stuck: false,
+          parked: false,
           interrupted: false,
           ended: false,
         };
@@ -430,6 +454,9 @@ const newRuntime = (app: () => App, root: string) => {
             state.reviewer === "pass" ||
               (state.reviewer === "points-then-pass" && state.reviewCount > 1),
           );
+        } else if (state.parking) {
+          created.parked = true;
+          created.text = "Working on it";
         } else if (state.agent === "stuck") {
           created.stuck = true;
           created.text = "Working on it";
@@ -639,6 +666,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       downProbes: 0,
       stalled: false,
       rebase: "none",
+      parking: false,
     };
 
     current = app;
@@ -660,6 +688,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.recoverAfter = a.outage === "short" ? 2 : null;
     app.downProbes = 0;
     app.stalled = false;
+    app.parking = false;
 
     const run = `run_${app.turn}`;
     const branch = `follow-${app.turn}`;
@@ -696,7 +725,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     }
 
     const followBefore = tipOn(app.root, a.repo, branch);
-    const first = app.sessions.length;
+    const firstSession = app.sessions.length;
     const proposals = app.proposals.length;
     const tipBefore = tipOn(app.root, a.repo, "main");
     const change = a.contract === "change";
@@ -723,38 +752,89 @@ const agentHost = host<App, Act, Reply, Snap>({
       "agent",
     );
 
-    const exit = await drive(
-      app,
-      Effect.gen(function* () {
-        const agentRun = yield* AgentRun;
+    const execution = Effect.gen(function* () {
+      const agentRun = yield* AgentRun;
 
-        return yield* Effect.scoped(
-          agentRun.run({
-            key: `${run}:0:${change ? a.repo : ""}@`,
-            subject: `model:${run}`,
-            role: change ? "builder" : "researcher",
-            prompt: "Do the work",
-            output: a.contract,
-            title: `Work ${app.turn}`,
-            why: "The model",
-            ...(change && { repo: repoSlug(a.repo) }),
-            findings: [],
-            workspace: change ? "checkout" : "scratch",
-            edits: change,
-            ...(a.rebase !== undefined && {
-              ref: branch,
-              onto: "main",
-              force: true,
-            }),
+      return yield* Effect.scoped(
+        agentRun.run({
+          key: `${run}:0:${change ? a.repo : ""}@`,
+          subject: `model:${run}`,
+          role: change ? "builder" : "researcher",
+          prompt: "Do the work",
+          output: a.contract,
+          title: `Work ${app.turn}`,
+          why: "The model",
+          ...(change && { repo: repoSlug(a.repo) }),
+          findings: [],
+          workspace: change ? "checkout" : "scratch",
+          edits: change,
+          ...(a.rebase !== undefined && {
+            ref: branch,
+            onto: "main",
+            force: true,
           }),
-        );
-      }).pipe(
-        Effect.provideService(CurrentRun, current),
-        Random.withSeed(`${app.seed}:${app.calls.n++}`),
-      ),
+        }),
+      );
+    }).pipe(
+      Effect.provideService(CurrentRun, current),
+      Random.withSeed(`${app.seed}:${app.calls.n++}`),
     );
 
-    const mine = app.sessions.slice(first);
+    let handedBack: Reply["handedBack"] = null;
+
+    if (a.handBack === true) {
+      // The first attempt is cut off for a hand-back while its builder works,
+      // as a draining worker does it; nothing here ends the builder's session
+      let left = 0;
+      let requested = false;
+
+      app.parking = true;
+
+      const first = app.runtime.runFork(
+        execution.pipe(
+          Effect.provideService(HandBack, {
+            requested: Effect.sync(() => requested),
+            leftWork: Effect.sync(() => {
+              left += 1;
+            }),
+          }),
+        ),
+      );
+
+      while (!app.sessions.slice(firstSession).some((each) => each.parked))
+        await Bun.sleep(1);
+
+      requested = true;
+      await app.runtime.runPromise(Fiber.interrupt(first));
+
+      const parked = app.sessions
+        .slice(firstSession)
+        .find((each) => each.parked);
+
+      handedBack = {
+        left,
+        workspaceKept: parked !== undefined && existsSync(parked.directory),
+        sessionOpen: parked !== undefined && !parked.ended,
+        attempts: 1,
+      };
+
+      // The agent finishes while the worker is away
+      app.parking = false;
+
+      if (parked !== undefined) {
+        parked.parked = false;
+
+        if (needsCommit(app)) commitIn(app, parked.directory);
+
+        parked.text = agentText(app.contract, app.agent);
+      }
+    }
+
+    const exit = await drive(app, execution);
+
+    if (handedBack !== null) handedBack = { ...handedBack, attempts: 2 };
+
+    const mine = app.sessions.slice(firstSession);
     const builders = mine.filter((each) => each.role !== "reviewer");
     const reviewers = mine.filter((each) => each.role === "reviewer");
     const directory = builders[0]?.directory;
@@ -836,6 +916,7 @@ const agentHost = host<App, Act, Reply, Snap>({
           each.about.subject === `model:${run}`,
       ).length,
       feedback: app.feedback,
+      handedBack,
     };
 
     if (Exit.isSuccess(exit))
@@ -963,6 +1044,14 @@ const runs: ReadonlyArray<RunAct> = [
     repo: gadgets,
     rebase,
   })),
+  ...([false, true] as const).flatMap((hold) => [
+    { ...plain("findings", "valid", hold), handBack: true as const },
+    ...([widgets, gadgets] as const).map((repo): RunAct => ({
+      ...plain("change", "valid", hold),
+      repo,
+      handBack: true,
+    })),
+  ]),
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -978,6 +1067,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     feedback: 0,
     cleanRebases: 0,
     resolvedRebases: 0,
+    handedBack: 0,
   }),
   choices(): Array<Choice<Act>> {
     return runs.map((each) => choice<Act>(each));
@@ -998,6 +1088,25 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       "one-session-per-step-key",
       String(reply.builders),
     );
+
+    if (a.handBack === true) {
+      const between = reply.handedBack;
+
+      assert(between !== null, "a-hand-back-is-seen", "no record");
+
+      expect(between.left, "a-hand-back-says-work-was-left-here").toEqual(1);
+      expect(between.workspaceKept, "a-hand-back-keeps-its-workspace").toEqual(
+        true,
+      );
+      expect(between.sessionOpen, "a-hand-back-keeps-its-session").toEqual(
+        true,
+      );
+      expect(reply.builders, "the-next-attempt-picks-up-the-session").toEqual(
+        1,
+      );
+      expect(reply.failure, "a-handed-back-run-carries-on").toEqual(null);
+      w.state.handedBack += 1;
+    }
 
     if (a.outage === "never") {
       assert(reply.failure !== null, "a-lasting-outage-fails", reply.outcome);
@@ -1287,6 +1396,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     if (w.state.cleanRebases > 0) w.collect("clean-rebase");
 
     if (w.state.resolvedRebases > 0) w.collect("resolved-rebase");
+
+    if (w.state.handedBack > 0) w.collect("handed-back");
   },
   cover: {
     held: 1,
@@ -1295,5 +1406,6 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     "outage-waited-out": 1,
     "clean-rebase": 0.3,
     "resolved-rebase": 0.3,
+    "handed-back": 1,
   },
 });

@@ -31,12 +31,14 @@ import {
 } from "@upkeep/api/steps";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import {
+  Cause,
   Clock,
   Context,
   DateTime,
   Duration,
   Effect,
   FileSystem,
+  Exit,
   Layer,
   Option,
   Result,
@@ -45,8 +47,10 @@ import {
 } from "effect";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
+import { HandBack } from "../../runtime/HandBack.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import * as Handoffs from "./Handoff.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
@@ -158,6 +162,22 @@ export class AgentRun extends Context.Service<AgentRun, Interface>()(
   "@upkeep/worker/agents/run/AgentRun",
 ) {}
 
+/**
+ * The record a request that can be picked up again keeps for its next
+ * attempt, in the request's own context: set for the one thing, a request with
+ * no worktree or session of the caller's, and never otherwise.
+ */
+const Tracking = Context.Reference<Handoffs.Ledger | undefined>(
+  "@upkeep/worker/agents/run/AgentRun/Tracking",
+  { defaultValue: () => undefined },
+);
+
+/** Whether the worker is handing the run back and this stop is the step being cut off for it. */
+const handedBack = (cause: Cause.Cause<unknown>) =>
+  Cause.hasInterrupts(cause)
+    ? Effect.flatMap(HandBack, (state) => state.requested)
+    : Effect.succeed(false);
+
 /** The session didn't answer, which Outages decides is an outage or not. */
 class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {
   message: Schema.String,
@@ -260,6 +280,7 @@ export const make = Effect.gen(function* () {
   const opencode = yield* OpenCodeAccess;
   const outages = yield* Outages;
   const workspaces = yield* Workspaces.make;
+  const handoffs = yield* Handoffs.make;
 
   /**
    * Ends the session on the server; if the link or lease is gone, stops and
@@ -279,6 +300,39 @@ export const make = Effect.gen(function* () {
             ),
         ),
       );
+
+  /**
+   * Ends a conversation's session when its request is done with it. When the
+   * worker is handing the run back and the request keeps a record, the
+   * session is left running instead, for the run's next attempt to pick up.
+   */
+  const endConversation = Effect.fnUntraced(function* (
+    key: string,
+    session: SessionId,
+    cause?: Cause.Cause<unknown>,
+  ) {
+    const ledger = yield* Tracking;
+
+    if (ledger !== undefined) {
+      if (cause !== undefined && (yield* handedBack(cause))) return;
+
+      yield* ledger.forget(key);
+    }
+
+    yield* end(session);
+  });
+
+  /** `endConversation` for a finalizer, which is given how its scope closed. */
+  const endConversationOn = (
+    key: string,
+    session: SessionId,
+    exit: Exit.Exit<unknown, unknown>,
+  ) =>
+    endConversation(
+      key,
+      session,
+      Exit.isFailure(exit) ? exit.cause : undefined,
+    );
 
   /** Waits for the session to be idle; at the time-box it gets one warning turn and two more minutes, then is interrupted. */
   const awaitIdle = Effect.fnUntraced(function* (
@@ -393,46 +447,104 @@ export const make = Effect.gen(function* () {
       });
 
       const attempt = Effect.gen(function* () {
+        const ledger = yield* Tracking;
+
+        /** The session an earlier attempt left running for this conversation, carried on where it was. */
+        const pickedUp = Effect.gen(function* () {
+          const left = ledger?.earlier(spec.key);
+
+          if (left === undefined || Option.isNone(left)) return Option.none();
+
+          const now = yield* Clock.currentTimeMillis;
+          const spent = Math.floor((now - left.value.at) / 60_000);
+          const session = left.value.session;
+
+          yield* runLog.info(
+            `Picking up session ${session} where the restart left it`,
+          );
+
+          const read = yield* awaitIdle(
+            session,
+            Math.max(1, spec.minutes - spent),
+          ).pipe(
+            Effect.andThen(readConversation(session, spec.contract)),
+            Effect.onError((cause) =>
+              endConversation(spec.key, session, cause),
+            ),
+          );
+
+          return Option.some({
+            session,
+            ...read,
+          } satisfies Conversation);
+        }).pipe(
+          // A session OpenCode no longer has is no loss to carry on from: the conversation starts again
+          Effect.catchTag("StepFailed", (error) =>
+            error.message.startsWith(sessionVanished)
+              ? runLog
+                  .warn(`${error.message}, so the conversation starts again`)
+                  .pipe(
+                    Effect.andThen(ledger?.forget(spec.key) ?? Effect.void),
+                    Effect.as(Option.none<Conversation>()),
+                  )
+              : Effect.fail(error),
+          ),
+        );
+
+        const earlier = yield* pickedUp;
+
+        if (Option.isSome(earlier)) return earlier.value;
+
         yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
 
-        const session = yield* sessions
-          .start({
-            title: spec.title,
-            role: spec.role,
-            why: spec.why,
-            prompt,
-            run: current.run.id,
-            machine: current.machine,
-            runner: "headless",
-            directory: workspace.path,
-          })
-          .pipe(
-            Effect.catchTags({
-              NoRunner: () =>
-                Effect.fail(
-                  new Unavailable({
-                    message: "No machine can run the agent",
-                    transient: true,
-                  }),
-                ),
-              LinkFailed: (error) =>
-                Effect.fail(
-                  failed(`Couldn't place the session: ${error.message}`),
-                ),
-              WorkNotFound: (error) =>
-                Effect.fail(failed(`Work ${error.work} isn't there`)),
-              CoordinatorNotFound: (error) =>
-                Effect.fail(
-                  failed(`Coordinator ${error.coordinator} isn't there`),
-                ),
-            }),
-          );
+        // Not cut off between the session's start and the record of it, or a
+        // hand-back there would leave a session no later attempt knows of
+        const session = yield* Effect.uninterruptible(
+          sessions
+            .start({
+              title: spec.title,
+              role: spec.role,
+              why: spec.why,
+              prompt,
+              run: current.run.id,
+              machine: current.machine,
+              runner: "headless",
+              directory: workspace.path,
+            })
+            .pipe(
+              Effect.tap(
+                (started) =>
+                  ledger?.remember(spec.key, started.id) ?? Effect.void,
+              ),
+              Effect.catchTags({
+                NoRunner: () =>
+                  Effect.fail(
+                    new Unavailable({
+                      message: "No machine can run the agent",
+                      transient: true,
+                    }),
+                  ),
+                LinkFailed: (error) =>
+                  Effect.fail(
+                    failed(`Couldn't place the session: ${error.message}`),
+                  ),
+                WorkNotFound: (error) =>
+                  Effect.fail(failed(`Work ${error.work} isn't there`)),
+                CoordinatorNotFound: (error) =>
+                  Effect.fail(
+                    failed(`Coordinator ${error.coordinator} isn't there`),
+                  ),
+              }),
+            ),
+        );
 
         yield* runLog.info(`Waiting on session ${session.id}`);
 
         const read = yield* awaitIdle(session.id, spec.minutes).pipe(
           Effect.andThen(readConversation(session.id, spec.contract)),
-          Effect.onError(() => end(session.id)),
+          Effect.onError((cause) =>
+            endConversation(spec.key, session.id, cause),
+          ),
         );
 
         return { session: session.id, ...read } satisfies Conversation;
@@ -607,7 +719,9 @@ export const make = Effect.gen(function* () {
           workspace,
         );
 
-        yield* Effect.addFinalizer(() => end(reviewed.session));
+        yield* Effect.addFinalizer((exit) =>
+          endConversationOn(`${request.key}:${label}`, reviewed.session, exit),
+        );
 
         if (reviewed.parsed.question !== undefined)
           yield* runLog.warn(
@@ -1192,19 +1306,56 @@ export const make = Effect.gen(function* () {
   const run = Effect.fn("AgentRun.run")(function* (request: AgentRequest) {
     const current = yield* CurrentRun;
 
+    // A request on a worktree or session of its caller's can't be picked up
+    // again by this one: it ends its sessions as it's cut off, as it always has
+    const pickable = request.resume === undefined && request.on === undefined;
+
     const execute = Effect.gen(function* () {
+      const earlier = pickable
+        ? yield* handoffs.load(request.key)
+        : Option.none<Handoffs.Stored>();
+
+      const adopted = Option.isSome(earlier)
+        ? yield* workspaces.adopt(earlier.value.workspace).pipe(Effect.option)
+        : Option.none<Workspace>();
+
+      // What an earlier attempt left is no use without its workspace: its
+      // sessions are ended and the request starts over
+      if (Option.isSome(earlier) && Option.isNone(adopted)) {
+        yield* runLog.warn(
+          "The workspace an earlier attempt left isn't there any more, so this one starts over",
+        );
+
+        yield* Effect.forEach(
+          Object.values(earlier.value.sessions),
+          (each) => end(each.session),
+          { discard: true },
+        );
+        yield* handoffs.drop(request.key);
+      }
+
       const workspace =
         request.resume !== undefined
           ? yield* workspaces.reopen(request.resume.worktree)
           : request.on !== undefined
             ? workspaces.of(request.on)
-            : yield* workspaces.open({
-                kind: request.workspace,
-                ...(request.repo !== undefined && { repo: request.repo }),
-                ...(request.ref !== undefined && { ref: request.ref }),
-                name: request.key,
-                run: current.run.id,
-              });
+            : Option.isSome(adopted)
+              ? adopted.value
+              : yield* workspaces.open({
+                  kind: request.workspace,
+                  ...(request.repo !== undefined && { repo: request.repo }),
+                  ...(request.ref !== undefined && { ref: request.ref }),
+                  name: request.key,
+                  run: current.run.id,
+                });
+
+      const ledger = pickable
+        ? yield* handoffs.ledger(
+            request.key,
+            { kind: workspace.kind, path: workspace.path },
+            Option.isSome(adopted) ? earlier : Option.none(),
+          )
+        : undefined;
 
       return yield* Effect.scoped(
         Effect.gen(function* () {
@@ -1215,6 +1366,23 @@ export const make = Effect.gen(function* () {
 
             return workspace.keep;
           });
+
+          // Cut off for a hand-back, the workspace stays for the next attempt
+          // and the run is pinned here to pick it up; any other way out drops
+          // the record
+          if (ledger !== undefined)
+            yield* Effect.addFinalizer((exit) =>
+              Effect.gen(function* () {
+                if (Exit.isFailure(exit) && (yield* handedBack(exit.cause))) {
+                  yield* workspace.keep;
+                  yield* Effect.flatMap(HandBack, (state) => state.leftWork);
+
+                  return;
+                }
+
+                yield* handoffs.drop(request.key);
+              }).pipe(Effect.ignore),
+            );
 
           const standing = yield* standingFor(request);
 
@@ -1237,9 +1405,11 @@ export const make = Effect.gen(function* () {
                 )
               : yield* resumed(request, request.resume.session);
 
-          yield* Effect.addFinalizer(() =>
+          yield* Effect.addFinalizer((exit) =>
             Effect.suspend(() =>
-              leaveOpen ? Effect.void : end(conversation.session),
+              leaveOpen
+                ? Effect.void
+                : endConversationOn(request.key, conversation.session, exit),
             ),
           );
 
@@ -1264,7 +1434,7 @@ export const make = Effect.gen(function* () {
             }),
             ...(latest.review !== undefined && { review: latest.review }),
           } satisfies AgentResult;
-        }),
+        }).pipe(Effect.provideService(Tracking, ledger)),
       );
     });
 

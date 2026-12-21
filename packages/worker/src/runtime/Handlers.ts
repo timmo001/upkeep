@@ -9,11 +9,21 @@
 import { type InboxSent, UpdateFailed, WorkerRpcs } from "@upkeep/api/channel";
 import { protocol } from "@upkeep/api/protocol";
 import type { Notification } from "@upkeep/api/notifier/Schema";
-import { Duration, Effect, Option, Ref, Stream } from "effect";
+import {
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Queue,
+  Ref,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { WorkerConfig } from "./Config.ts";
-import { Executor } from "./Executor.ts";
-import { Identity } from "./Hello.ts";
+import { Executor, handBackWithin } from "./Executor.ts";
+import { Hello, Identity } from "./Hello.ts";
+import { installed } from "./Installed.ts";
 import { Lanes } from "./Lanes.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
@@ -23,8 +33,12 @@ import { type StopReason, Worker } from "./Worker.ts";
 /** The most `worker.inboxSend` keys remembered. */
 export const sentKeys = 1_000;
 
-/** How long a self-update waits for running runs before interrupting the rest. */
-export const drainFor = Duration.minutes(30);
+/**
+ * A worker that's draining to restart lets the runs not in an agent step
+ * finish for this long, then hands them back too: an agent run is handed back
+ * at once, since its session carries on without the worker.
+ */
+export const drainFor = Duration.minutes(2);
 
 /** The text inside an AppleScript string literal. */
 export const appleScriptEscape = (text: string) =>
@@ -68,6 +82,7 @@ export const layer = WorkerRpcs.toLayer(
     const { machine, version } = yield* Identity;
     const executor = yield* Executor;
     const lanes = yield* Lanes;
+    const hello = yield* Hello;
     const log = yield* RunLog;
     const runner = yield* SessionRunner;
     const door = yield* Door;
@@ -78,6 +93,18 @@ export const layer = WorkerRpcs.toLayer(
     const scan = yield* Scan.make;
     const scope = yield* Effect.scope;
     const sent = yield* Ref.make<ReadonlyMap<string, InboxSent>>(new Map());
+    const draining = yield* Ref.make(false);
+    const escalated = yield* Deferred.make<void>();
+
+    /** Tells the server a restart is pending, and onto what version when the installed binary says. */
+    const announce = installed.pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.flatMap((version) =>
+        hello.restarting(Option.getOrUndefined(version)),
+      ),
+      Effect.timeoutOption("3 seconds"),
+      Effect.ignore,
+    );
 
     const describe = Effect.gen(function* () {
       return {
@@ -130,25 +157,53 @@ export const layer = WorkerRpcs.toLayer(
 
     const drain = (reason: StopReason) =>
       Effect.gen(function* () {
-        yield* lanes.drain.pipe(Effect.timeoutOption("1 minute"));
-        yield* executor.idle.pipe(Effect.timeoutOption(drainFor));
-        yield* executor.interruptAll;
-        yield* executor.idle.pipe(Effect.timeoutOption("1 minute"));
+        yield* executor.beginDrain;
+        yield* executor.handBack("agents");
+        const announced = yield* Effect.forkIn(announce, scope);
+
+        // The runs left finish, up to the cap, or until another SIGHUP says
+        // to restart now; a claim in flight is waited for too
+        yield* Effect.all(
+          [lanes.drain.pipe(Effect.timeoutOption("1 minute")), executor.idle],
+          { concurrency: 2, discard: true },
+        ).pipe(
+          Effect.timeoutOption(drainFor),
+          Effect.raceFirst(Deferred.await(escalated)),
+        );
+
+        yield* executor.handBack("all");
+        yield* executor.idle.pipe(Effect.timeoutOption(handBackWithin));
+
+        // A drain with nothing in hand is over in a moment: the server
+        // still hears the restart before the link goes
+        yield* Fiber.join(announced);
         yield* worker.stop(reason);
       });
 
-    // The first SIGHUP drains: the runs in hand finish, this one among them
-    // when it's what sent the signal, then the worker ends to restart on the
-    // new binary
-    yield* worker.hungUp.pipe(
-      Effect.andThen(
-        Effect.logInfo(
-          "Asked to drain: finishing the runs in hand, then restarting",
-        ),
-      ),
-      Effect.andThen(drain("hangup")),
-      Effect.forkIn(scope),
-    );
+    const begin = (reason: StopReason) =>
+      Ref.getAndSet(draining, true).pipe(
+        Effect.flatMap((already) => (already ? Effect.void : drain(reason))),
+      );
+
+    // The first SIGHUP drains and each later one cuts the wait short, so a
+    // restart never waits behind anything: the worker comes back on whatever
+    // is installed by then
+    yield* Effect.gen(function* () {
+      yield* Queue.take(worker.hangups);
+      yield* Effect.logInfo(
+        "Asked to drain: handing back the runs in an agent step and finishing the rest for up to 2 minutes, then restarting",
+      );
+      yield* Effect.forkIn(begin("hangup"), scope);
+
+      while (true) {
+        yield* Queue.take(worker.hangups);
+        yield* Effect.logInfo(
+          "Asked to drain again: handing back every run and restarting now",
+        );
+        yield* Deferred.succeed(escalated, undefined);
+        yield* Effect.forkIn(announce, scope);
+      }
+    }).pipe(Effect.forkIn(scope));
 
     const update = Effect.fnUntraced(function* (newVersion: string) {
       const command = config.selfUpdate;
@@ -191,7 +246,7 @@ export const layer = WorkerRpcs.toLayer(
           message: lastLine(stderr) ?? `The update exited with code ${code}`,
         });
 
-      yield* Effect.forkIn(drain("update"), scope);
+      yield* Effect.forkIn(begin("update"), scope);
     });
 
     return WorkerRpcs.of({

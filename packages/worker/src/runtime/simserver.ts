@@ -116,6 +116,10 @@ export interface Sim {
   hold: Deferred.Deferred<void> | undefined;
   /** The runs the latest claim leased. */
   lastClaim: ReadonlyArray<string>;
+  /** The runs the worker handed back, in order. */
+  readonly releases: Array<{ readonly run: string; readonly resume: boolean }>;
+  /** What the worker's latest hello said of a pending restart. */
+  restart: { readonly installed?: string | undefined } | undefined;
 }
 
 export const newSim = (placement: Placement): Sim => ({
@@ -133,6 +137,8 @@ export const newSim = (placement: Placement): Sim => ({
   touched: new Map(),
   hold: undefined,
   lastClaim: [],
+  releases: [],
+  restart: undefined,
 });
 
 const leased = (
@@ -272,7 +278,23 @@ export const handlers = (
         found.result = result;
       }),
 
-    "machines.hello": ({ machine, protocol: spoken, capabilities }) =>
+    "runs.release": ({ run, machine, resume }) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        reap(now);
+
+        const found = find(run);
+
+        if (found === undefined) return yield* new RunNotFound({ run });
+
+        if (found.state !== "leased") return yield* lose(run, machine);
+
+        found.state = "queued";
+        sim.releases.push({ run, resume });
+      }),
+
+    "machines.hello": ({ machine, protocol: spoken, capabilities, restart }) =>
       Effect.gen(function* () {
         if (spoken !== protocol || sim.refuse === "protocol")
           return yield* new ProtocolMismatch({
@@ -287,6 +309,7 @@ export const handlers = (
           });
 
         sim.caps = capabilities;
+        sim.restart = restart;
         sim.given = sim.placement;
 
         return {

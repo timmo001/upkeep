@@ -784,6 +784,12 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
         "a-run-leased-while-draining-is-never-started",
         `${id} was leased by a claim in flight at the SIGHUP, and started`,
       );
+
+      assert(
+        view(id)?.state === "queued",
+        "a-run-leased-while-draining-goes-back-to-the-queue",
+        `${id} is ${view(id)?.state}`,
+      );
     }
 
     for (const found of snap.runs.filter((candidate) => candidate.refused)) {

@@ -137,11 +137,26 @@ drains: it stops taking runs and exits, so its service manager restarts it on
 the new binary. A worker with no `selfUpdate` command fails with that said.
 
 A SIGHUP drains it the same way, which is what the `upkeep-git` package's
-upgrade and `systemctl reload upkeep-worker.service` send: the runs in hand
-finish and report, then the worker exits 75 and its service restarts it on the
-new binary. So a run that upgrades the package its own worker runs from, such
-as the `first-party` stage, ends `succeeded` rather than losing its lease. A
-SIGTERM still stops the worker at once.
+upgrade and `systemctl reload upkeep-worker.service` send, so a new build is
+live within minutes whatever the worker is doing:
+
+- It takes no new runs.
+- A run in an agent step is handed back to the queue at once: its agent
+  session carries on in OpenCode and its workspace is kept, and once the worker
+  is back it picks the run up again on that session, with no second session and
+  nothing lost.
+- A run in another step gets up to two minutes to finish and report, so a run
+  that upgrades the package its own worker runs from, such as the `first-party`
+  stage, ends `succeeded`. After that it's handed back too, to start again.
+- Then the worker exits 75 and its service restarts it on the new binary. A
+  second SIGHUP while it drains hands everything back and restarts it now.
+
+While a worker drains, `upkeep machines list` shows its restart: the version
+installed on the machine against the one it still runs, and so does the
+dashboard's machines page.
+
+A SIGTERM hands every run back and exits within the service's stop timeout of
+10 seconds, so nothing is killed with a run in hand.
 
 ### Swapping a tested build in
 

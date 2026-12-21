@@ -6,7 +6,8 @@
  * that arrives during one (a nudge, a run ending, a new link) claims once
  * more after it. Nothing is stopped when the lanes shrink below the runs
  * running; nothing new is claimed until they've caught up. A drain waits for
- * the claim in flight, which starts nothing once the drain has begun.
+ * the claim in flight, which starts nothing once the drain has begun: what it
+ * leased goes back to the queue.
  */
 import {
   Context,
@@ -84,14 +85,31 @@ export const layer = Layer.effect(
       );
 
       // A drain that began while the claim was in flight is waiting on this
-      // one: the runs it leased aren't started. They stay leased to this
-      // machine, which claims them again when it's back, or the sweep
-      // requeues them if it isn't.
+      // one: the runs it leased aren't started, and go back to the queue at
+      // once, for another machine or for this one when it's back
       if (yield* Ref.get(draining)) {
-        if (runs.length > 0)
+        if (runs.length > 0) {
           yield* Effect.logInfo(
-            `Draining, so ${runs.map((run) => run.id).join(", ")} wasn't started`,
+            `Draining, so ${runs.map((run) => run.id).join(", ")} go back to the queue`,
           );
+
+          yield* Effect.forEach(
+            runs,
+            (run) =>
+              client["runs.release"]({
+                run: run.id,
+                machine,
+                resume: false,
+              }).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    `Couldn't give ${run.id} back: ${error._tag}; its lease will lapse`,
+                  ),
+                ),
+              ),
+            { discard: true },
+          );
+        }
 
         return;
       }

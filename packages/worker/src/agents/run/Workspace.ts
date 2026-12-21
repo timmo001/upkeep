@@ -109,6 +109,65 @@ export const make = Effect.gen(function* () {
     return of(worktree);
   });
 
+  /**
+   * The workspace an earlier attempt of the request kept for a hand-back,
+   * taken up again: removed when the scope closes, unless it's kept once
+   * more. Fails when it isn't there, which the caller takes as no workspace
+   * to take up.
+   */
+  const adopt = Effect.fnUntraced(function* (found: {
+    readonly kind: "checkout" | "scratch";
+    readonly path: string;
+  }) {
+    const kept = yield* Ref.make(false);
+
+    if (found.kind === "scratch") {
+      if (
+        !(yield* fs.exists(found.path).pipe(Effect.orElseSucceed(() => false)))
+      )
+        return yield* failed(`The folder ${found.path} isn't there`, false);
+
+      yield* Effect.addFinalizer(() =>
+        Effect.gen(function* () {
+          if (yield* Ref.get(kept)) return;
+
+          yield* fs.remove(found.path, { recursive: true, force: true });
+        }).pipe(Effect.ignore),
+      );
+
+      return {
+        kind: "scratch",
+        path: found.path,
+        keep: Ref.set(kept, true),
+      } satisfies Workspace;
+    }
+
+    const worktree = yield* checkouts
+      .open(found.path)
+      .pipe(
+        Effect.mapError(() =>
+          failed(`The worktree ${found.path} isn't kept any more`, false),
+        ),
+      );
+
+    yield* Effect.addFinalizer(() =>
+      Effect.suspend(() =>
+        Ref.get(kept).pipe(
+          Effect.flatMap((again) =>
+            again ? Effect.void : checkouts.release(worktree),
+          ),
+        ),
+      ).pipe(Effect.ignore),
+    );
+
+    const workspace = of(worktree);
+
+    return {
+      ...workspace,
+      keep: workspace.keep.pipe(Effect.andThen(Ref.set(kept, true))),
+    } satisfies Workspace;
+  });
+
   const scratch = Effect.fnUntraced(function* (input: OpenInput) {
     const kept = yield* Ref.make(false);
 
@@ -155,5 +214,5 @@ export const make = Effect.gen(function* () {
   ): Effect.Effect<Workspace, StepFailed, Scope.Scope> =>
     input.kind === "checkout" ? checkout(input) : scratch(input);
 
-  return { open, reopen, of };
+  return { open, reopen, of, adopt };
 });

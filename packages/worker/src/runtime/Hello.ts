@@ -25,6 +25,7 @@ import {
   Path,
   Predicate,
   Random,
+  Ref,
   Schedule,
   Schema,
   Stream,
@@ -64,6 +65,8 @@ export class Hello extends Context.Service<
     readonly steps: ReadonlyArray<StepId>;
     /** The placement the server last gave, refreshed on a nudge. */
     readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
+    /** Says the worker is draining to restart, and what's installed to restart onto, now and in each hello after: the server shows it. */
+    readonly restarting: (installed: string | undefined) => Effect.Effect<void>;
   }
 >()("@upkeep/worker/runtime/Hello/Hello") {}
 
@@ -157,6 +160,11 @@ export const layer = Layer.effect(
 
     const state = yield* SubscriptionRef.make<State>(State.Down());
 
+    // Some once the worker drains to restart: what's installed to restart onto, when it could be read
+    const restart = yield* Ref.make<Option.Option<string | undefined>>(
+      Option.none(),
+    );
+
     // Names this process: a link that drops and comes back says the same one, a restarted worker a new one
     const instance = [
       yield* Clock.currentTimeMillis,
@@ -178,12 +186,19 @@ export const layer = Layer.effect(
 
     /** The hello on one link, through to the server's answer. */
     const say = Effect.fnUntraced(function* () {
+      const pending = yield* Ref.get(restart);
+
       const welcome = yield* client["machines.hello"]({
         machine: identity.machine,
         protocol,
         version: identity.version,
         capabilities: yield* capabilities(),
         instance,
+        ...(Option.isSome(pending) && {
+          restart: {
+            ...(pending.value !== undefined && { installed: pending.value }),
+          },
+        }),
       }).pipe(
         Effect.retry({
           while: Predicate.isTagged("RpcClientError"),
@@ -239,6 +254,24 @@ export const layer = Layer.effect(
       setPlacement: (placement) =>
         SubscriptionRef.update(state, (now): State =>
           State.$is("Connected")(now) ? State.Connected({ placement }) : now,
+        ),
+      // On the link that's up, so a failed or refused hello changes nothing
+      // there; the next link says it again
+      restarting: (installed) =>
+        Ref.set(restart, Option.some(installed)).pipe(
+          Effect.andThen(SubscriptionRef.get(state)),
+          Effect.flatMap((now) =>
+            State.$is("Connected")(now)
+              ? say().pipe(
+                  Effect.asVoid,
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      `Couldn't tell the server a restart is pending: ${error._tag}`,
+                    ),
+                  ),
+                )
+              : Effect.void,
+          ),
         ),
     });
   }),
