@@ -4,11 +4,11 @@
  * has none; a tile reads as stale only once it is older than its ttl; and the
  * grid keeps the server's tiles, which win a label a coordinator also set.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { DateTime } from "effect";
-import type { NewTile, Tile } from "./Schema.ts";
+import { DateTime, Option, Schema } from "effect";
+import { NewTile as NewTileSchema, type NewTile, type Tile } from "./Schema.ts";
 import { defaultTtl, gridOf, isStale, keptOf } from "./tiles.ts";
 
 const now = DateTime.makeUnsafe("2026-12-18T14:00:00.000Z");
@@ -107,3 +107,19 @@ propTest(
     },
   ),
 );
+
+test("a tile's link is a web address and nothing else", () => {
+  const decode = (link: string) =>
+    Schema.decodeUnknownOption(NewTileSchema)({
+      label: "a",
+      value: "b",
+      state: "ok",
+      link,
+    });
+
+  expect(Option.isSome(decode("https://example.com/x"))).toBe(true);
+  expect(Option.isSome(decode("http://localhost:3000"))).toBe(true);
+  expect(Option.isNone(decode("javascript:alert(1)"))).toBe(true);
+  expect(Option.isNone(decode("data:text/html,x"))).toBe(true);
+  expect(Option.isNone(decode("example.com"))).toBe(true);
+});

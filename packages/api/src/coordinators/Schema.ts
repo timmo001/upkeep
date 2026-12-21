@@ -180,6 +180,11 @@ export type TileState = typeof TileState.Type;
 /** The most tiles a coordinator keeps: a status grid is a few facts, not a log. */
 export const mostTiles = 12;
 
+/** A link a tile may carry: a web address, since the dashboard opens it. */
+const TileLink = Schema.NonEmptyString.check(
+  Schema.isPattern(/^https?:\/\/\S+$/i),
+);
+
 /**
  * A status tile as a coordinator sets it: one fact about its area, in the grid
  * beside its chat. `ttl` is how many seconds it stays current; past that it
@@ -194,7 +199,7 @@ export const NewTile = Schema.Struct({
     Schema.check(Schema.isNonEmpty(), Schema.isMaxLength(80)),
   ),
   state: TileState,
-  link: Schema.optionalKey(Schema.NonEmptyString),
+  link: Schema.optionalKey(TileLink),
   ttl: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 

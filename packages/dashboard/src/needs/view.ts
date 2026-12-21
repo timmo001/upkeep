@@ -58,6 +58,21 @@ export const commitsShown = (commits: ReadonlyArray<Commit>) => [
     .slice(0, recentLive),
 ];
 
+/** A tile's link as an address to open: only a web address, so a stored `javascript:` link is never bound to an anchor. */
+export const webLink = (link: string | undefined) => {
+  if (link === undefined) return undefined;
+
+  try {
+    const url = new URL(link);
+
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.href
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 export const shortSha = (commit: Pick<Commit, "sha">) => commit.sha.slice(0, 7);
 
 const plural = (count: number, one: string, many = `${one}s`) =>

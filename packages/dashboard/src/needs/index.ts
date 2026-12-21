@@ -55,6 +55,7 @@ import {
   scopes,
   shortSha,
   tileTone,
+  webLink,
 } from "./view.ts";
 
 /** The coordinator a column with no selection reads as. */
@@ -603,6 +604,7 @@ export class Needs extends Sheet {
   private tile(tile: Tile, now: DateTime.Utc) {
     const stale = isStale(tile, now);
     const age = since(DateTime.toEpochMillis(tile.setAt), Date.now());
+    const link = webLink(tile.link);
 
     const body = html`<span class="value">
       <gw-dot
@@ -616,20 +618,16 @@ export class Needs extends Sheet {
     return html`<gw-card
       class="tile"
       level="3"
-      heading=${tile.link === undefined ? tile.label : ""}
+      heading=${link === undefined ? tile.label : ""}
       title=${stale ? `Stale: set ${age} ago` : ""}
       data-tile=${tile.label}
       data-state=${tile.state}
       ?data-stale=${stale}
     >
       ${
-        tile.link === undefined
+        link === undefined
           ? nothing
-          : html`<a
-              slot="heading"
-              href=${tile.link}
-              target="_blank"
-              rel="noopener"
+          : html`<a slot="heading" href=${link} target="_blank" rel="noopener"
               >${tile.label}</a
             >`
       }

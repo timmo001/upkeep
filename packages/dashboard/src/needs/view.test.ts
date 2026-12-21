@@ -18,6 +18,7 @@ import {
   lineOf,
   recentLive,
   tileTone,
+  webLink,
 } from "./view.ts";
 
 const coordinators = ["upkeep", "kestrel", "dotfiles"].map((id) =>
@@ -142,4 +143,15 @@ test("a quiet catch-up says nothing is new, and a busy one counts what it has", 
   expect(catchUpText(catchUp({ commits: 39, finished: 1 }), noon)).toMatch(
     /^Since .+: 39 commits, 1 piece of work done\.$/,
   );
+});
+
+test("only a web address is a link a tile can open", () => {
+  expect(webLink("https://example.com/a?b=1")).toBe(
+    "https://example.com/a?b=1",
+  );
+  expect(webLink("http://localhost:3000")).toBe("http://localhost:3000/");
+  expect(webLink("javascript:alert(1)")).toBeUndefined();
+  expect(webLink("data:text/html,x")).toBeUndefined();
+  expect(webLink("not a link")).toBeUndefined();
+  expect(webLink(undefined)).toBeUndefined();
 });
