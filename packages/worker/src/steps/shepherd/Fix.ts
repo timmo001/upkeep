@@ -48,6 +48,7 @@ import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import * as PullRequests from "./PullRequests.ts";
+import * as Rebuild from "./Rebuild.ts";
 import * as Restack from "./Restack.ts";
 import * as Rows from "./rows.ts";
 import { fixingSkill } from "./skill.ts";
@@ -527,13 +528,37 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           ? Option.none()
           : yield* checkouts.open(heldFix.worktree).pipe(Effect.option);
 
-      if (heldFix !== undefined && Option.isNone(reopened)) {
-        yield* record("failed", "The held fix's worktree is gone", "gone");
-        yield* finish({ keys: heldFix.events });
+      // The worktree is on the machine that held the fix, which may not be this one: rebuilt from its patch here, or left for that machine
+      const rebuilt =
+        heldFix !== undefined && Option.isNone(reopened)
+          ? yield* Rebuild.rebuild({
+              heldFix,
+              repo,
+              number,
+              machine: context.machine,
+              run,
+            }).pipe(Effect.mapError(failure))
+          : undefined;
+
+      if (rebuilt !== undefined && !Predicate.isTagged(rebuilt, "Built")) {
+        if (Predicate.isTagged(rebuilt, "Waiting"))
+          return nothing(
+            `Waiting on ${rebuilt.machine} for the held fix on ${repo}#${number}`,
+          );
+
+        // Another machine may still push from its own worktree; a fix that should be here can't be settled by anyone else
+        if (!rebuilt.elsewhere) {
+          yield* record(
+            "failed",
+            `The held fix can't be rebuilt: ${rebuilt.why}`,
+            "failed",
+          );
+          yield* finish({ keys: heldFix?.events ?? [] });
+        }
 
         return {
           outcome: "failed",
-          summary: `The worktree of the held fix on ${repo}#${number} is gone`,
+          summary: `The held fix on ${repo}#${number} can't be rebuilt here: ${rebuilt.why}`,
           outputs: [],
           agent: false,
         } satisfies Fixed;
@@ -541,14 +566,16 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const base = Option.isSome(reopened)
         ? reopened.value
-        : yield* checkouts
-            .worktree({
-              repo,
-              ref: branch,
-              name: `shepherd-${number}`,
-              run,
-            })
-            .pipe(Effect.mapError(failure));
+        : rebuilt !== undefined
+          ? rebuilt.worktree
+          : yield* checkouts
+              .worktree({
+                repo,
+                ref: branch,
+                name: `shepherd-${number}`,
+                run,
+              })
+              .pipe(Effect.mapError(failure));
 
       const ctx: Restack.Ctx = {
         git,
@@ -577,7 +604,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         const reapplied = yield* Restack.reapply(
           ctx,
           onto,
-          heldFix.commit,
+          rebuilt?.commit ?? heldFix.commit,
           heldFix.from,
           [`refs/remotes/origin/${pull.base}`],
         ).pipe(

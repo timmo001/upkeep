@@ -5,7 +5,7 @@
  * what the defect got wrong.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real git and files, outside the code under test */
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
@@ -13,6 +13,7 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
+import { SqlClient } from "effect/sql";
 import * as Git from "../../checkouts/Git.ts";
 import { outsidePush, sh, tipOn, tryGit } from "../../checkouts/testing.ts";
 import { sizeSince } from "./Fix.ts";
@@ -479,5 +480,127 @@ test("a trial run out of work time leaves the pull request as it was", async () 
     await pass(env, "watch");
 
     expect((await record(env))?.state).toBe("off-hours");
+  });
+});
+
+/** Holds a fix for the user and takes its worktree away, as if it were on a machine that's off. */
+const holdAndLose = async (env: Env) => {
+  comment(env);
+  await pass(env, "watch");
+
+  env.probe.row = "ask";
+
+  const held = await pass(env, "fix");
+
+  expect(held.failure).toBeUndefined();
+  expect(held.out?.outcome).toBe("held");
+
+  const kept = env.probe.prompts.at(-1)?.worktree ?? "";
+
+  expect(existsSync(kept)).toBe(true);
+  rmSync(kept, { recursive: true, force: true });
+};
+
+/** What the held fix's stored patch says, for a fix with none or a broken one. */
+const setPatch = (env: Env, patch: string) =>
+  env.runtime.runPromise(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`UPDATE held_details SET detail = json_set(detail, '$.patch', ${patch})`;
+    }),
+  );
+
+const heldFixOf = async (env: Env) => {
+  const found = await record(env);
+
+  return found === undefined ? undefined : seenOf(found).held;
+};
+
+test("a held fix whose worktree is on another machine is rebuilt from its patch, and pushed once approved", async () => {
+  await withEnv("approve-elsewhere", async (env) => {
+    await holdAndLose(env);
+
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix", { machine: "worker-b" });
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(fileOnBranch(env, "fix-1.txt")).toBe(true);
+    expect(await heldFixOf(env)).toBeUndefined();
+  });
+});
+
+test("an approved held fix with no patch waits for the machine that has it, and is never called gone", async () => {
+  await withEnv("approve-waiting", async (env) => {
+    await holdAndLose(env);
+    await setPatch(env, "");
+
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const before = tipOn(env.world.root, repoName, branch);
+    const waiting = await pass(env, "fix", { machine: "worker-b" });
+
+    expect(waiting.failure).toBeUndefined();
+    expect(waiting.out?.outcome).toBe("nothing");
+    expect(waiting.out?.summary).toContain("Waiting on worker-a");
+    expect(await heldFixOf(env)).toBeDefined();
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+
+    const gone = await pass(env, "fix", { machine: "worker-a" });
+
+    expect(gone.out?.outcome).toBe("failed");
+    expect(gone.out?.summary).toContain("is gone");
+    expect(await heldFixOf(env)).toBeUndefined();
+  });
+});
+
+test("an approved held fix whose patch doesn't apply fails with why, not as gone, and is left for its own machine", async () => {
+  await withEnv("approve-broken", async (env) => {
+    await holdAndLose(env);
+    await setPatch(env, "this is not a patch\n");
+
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const elsewhere = await pass(env, "fix", { machine: "worker-b" });
+
+    expect(elsewhere.out?.outcome).toBe("failed");
+    expect(elsewhere.out?.summary).toContain("can't be rebuilt here");
+    expect(elsewhere.out?.summary).not.toContain("is gone");
+    expect(await heldFixOf(env)).toBeDefined();
+
+    const here = await pass(env, "fix", { machine: "worker-a" });
+
+    expect(here.out?.outcome).toBe("failed");
+    expect(here.out?.summary).toContain("can't be rebuilt here");
+    expect(await heldFixOf(env)).toBeUndefined();
+  });
+});
+
+test("a fix sent back from another machine starts again from its rebuilt commits", async () => {
+  await withEnv("sent-back-elsewhere", async (env) => {
+    await holdAndLose(env);
+
+    expect(await answer(env, "send-back", "try again")).toBe("send-back");
+
+    const again = await pass(env, "fix", { machine: "worker-b" });
+
+    expect(again.failure).toBeUndefined();
+    expect(again.out?.outcome).toBe("held");
+
+    const patch = await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const held = yield* Held;
+        const [item] = yield* openHeld;
+
+        return item === undefined
+          ? undefined
+          : (yield* held.detail({ held: item.id }))?.patch;
+      }),
+    );
+
+    expect(patch).toContain("fix-1.txt");
+    expect(patch).toContain("fix-2.txt");
   });
 });

@@ -616,6 +616,7 @@ export const currentFor = (
   run: string,
   mode: Mode,
   hold: boolean,
+  machine = "worker-a",
 ): CurrentRun["Service"] => {
   const claimed = claimedRun({
     id: run,
@@ -630,7 +631,7 @@ export const currentFor = (
     index: 0,
     automation: claimed.automation,
     coordinator: claimed.coordinator,
-    machine: decodeMachine("worker-a"),
+    machine: decodeMachine(machine),
     fired: claimed.fired,
     bindings: claimed.bindings,
     hold,
@@ -780,12 +781,13 @@ export interface Passed {
 export const pass = async (
   env: Env,
   mode: Mode,
-  options: { readonly hold?: boolean } = {},
+  options: { readonly hold?: boolean; readonly machine?: string } = {},
 ): Promise<Passed> => {
   env.runs.n += 1;
 
   const hold = options.hold ?? false;
-  const current = currentFor(`run_${env.runs.n}`, mode, hold);
+
+  const current = currentFor(`run_${env.runs.n}`, mode, hold, options.machine);
 
   const exit = await on(
     env,
