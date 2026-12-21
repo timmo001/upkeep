@@ -73,15 +73,16 @@ export class Header extends LitElement {
       flex: 0 1 auto;
     }
 
-    /* The jump button gives up room first, so the chat's controls and the
-       app's group keep theirs */
+    /* The jump button keeps its room and the chat's controls give way first:
+       a worker's title is cut short with an ellipsis before anything else
+       moves */
     upkeep-search {
-      flex: 0 1 auto;
-      min-width: 0;
+      flex: none;
     }
 
     ::slotted([slot="session"]) {
-      flex: none;
+      flex: 0 1 auto;
+      min-width: 0;
     }
 
     /* One sidebar icon for both columns: its filled side is the column the
@@ -95,20 +96,23 @@ export class Header extends LitElement {
       display: inline-flex;
     }
 
-    /* The count of what needs you, over the right column's button where
-       the jump button has no room for it: a phone only */
+    /* The count of what needs you, on the right column's button where the
+       jump button has no room for it: a phone only. It sits on the button's
+       corner, clear of the icon at its middle */
     .badge {
       display: none;
       position: absolute;
-      inset-block-start: 2px;
-      inset-inline-end: 0;
-      min-inline-size: 1.1rem;
-      padding-inline: 0.25rem;
+      inset-block-start: -0.25rem;
+      inset-inline-end: -0.25rem;
+      box-sizing: border-box;
+      min-inline-size: 1rem;
+      block-size: 1rem;
+      padding-inline: 0.2rem;
       border-radius: var(--gw-radius-full, 999px);
       background: var(--gw-color-danger, #d33);
       color: var(--gw-color-on-danger, #fff);
-      font-size: var(--gw-font-size-xs, 0.7rem);
-      line-height: 1.1rem;
+      font-size: 0.65rem;
+      line-height: 1rem;
       text-align: center;
       pointer-events: none;
     }

@@ -22,6 +22,7 @@ import {
   phFileText,
   phGearSix,
   phGitPullRequest,
+  phHouse,
   phPalette,
   phPlay,
   phRobot,
@@ -114,6 +115,7 @@ export const needsChip = (id: string, needs: number) =>
 /** What a picked option asks for. */
 export type CommandKind =
   | "sheet"
+  | "home"
   | "coordinator"
   | "session"
   | "held"
@@ -134,6 +136,7 @@ export interface Command {
 
 const commandKinds: ReadonlySet<string> = new Set<CommandKind>([
   "sheet",
+  "home",
   "coordinator",
   "session",
   "held",
@@ -329,6 +332,21 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
       ),
     ),
 
+    ...(data.coordinators.some((found) => found.id === "general")
+      ? [
+          optionOf(
+            { kind: "home", id: "general" },
+            "coordinators",
+            {
+              label: "Home",
+              icon: phHouse,
+              description: "General, where Upkeep starts",
+            },
+            1.25,
+          ),
+        ]
+      : []),
+
     ...data.coordinators.map((found) =>
       optionOf(
         { kind: "coordinator", id: found.id },
@@ -337,12 +355,7 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           label: found.name,
           icon: phChatCircle,
           description: found.description,
-          keywords: [
-            found.id,
-            "coordinator, chat",
-            ...(found.id === "general" ? ["home"] : []),
-            ...found.remit.repos,
-          ],
+          keywords: [found.id, "coordinator, chat", ...found.remit.repos],
         },
         1.2 * (found.id === data.here.coordinator ? aboutWeight : 1),
       ),

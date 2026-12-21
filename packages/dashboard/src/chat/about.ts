@@ -53,7 +53,7 @@ export class About extends Sheet {
     session: { attribute: false },
     work: { attribute: false },
     profile: {},
-    inMenu: { type: Boolean },
+    inMenu: { type: Boolean, reflect: true },
     messages: { state: true },
     brief: { state: true },
   };

@@ -100,32 +100,25 @@ export class SearchMenu extends Sheet {
       min-width: 0;
     }
 
-    /* A phone's app bar keeps its room for the page name over the hint, and
-       has none for the words: the jump button is its icon, named for assistive
-       tech, and the count moves to the Needs-you button, which opens what it counts */
+    /* A phone's app bar has no room for the words or the shortcut: the jump
+       button is a square icon button of its own, named for assistive tech, and
+       the count moves to the Needs-you button, which opens what it counts */
+    .narrow {
+      display: none;
+    }
+
     @media ${phone} {
-      gw-command-button::part(key),
-      gw-command-button::part(label),
-      gw-command-button::part(chevron) {
+      .jump {
         display: none;
       }
 
-      [data-held-count] {
-        display: none;
+      .narrow {
+        display: inline-flex;
       }
     }
 
     /* The jump button and its count are one control: the count opens
-       Decisions, the rest opens the menu. The button still gives up room first */
-    .jump {
-      min-width: 0;
-    }
-
-    .jump > gw-command-button {
-      flex: 0 1 auto;
-      min-width: 0;
-    }
-
+       Decisions, the rest opens the menu */
     [data-held-count][hidden] {
       display: none;
     }
@@ -328,6 +321,7 @@ export class SearchMenu extends Sheet {
 
         return;
 
+      case "home":
       case "coordinator": {
         const id = idOf(CoordinatorId, command.id);
 
@@ -492,16 +486,16 @@ export class SearchMenu extends Sheet {
       themes: themeList(),
     };
 
+    const name =
+      here?.title ??
+      this.loaded.coordinators.find((found) => found.id === selected)?.name ??
+      "Upkeep";
+
     return html`<gw-control-group class="jump" label="Jump to">
         <gw-command-button
           menu="search"
           appearance="plain"
-          label=${
-            here?.title ??
-            this.loaded.coordinators.find((found) => found.id === selected)
-              ?.name ??
-            "Upkeep"
-          }
+          label=${name}
           icon=${hereIcon(open?.sheet)}
         ></gw-command-button>
         <gw-button
@@ -515,6 +509,19 @@ export class SearchMenu extends Sheet {
           >${this.held}</gw-button
         >
       </gw-control-group>
+      <gw-button
+        class="narrow"
+        data-jump
+        appearance="plain"
+        variant="neutral"
+        labels="hide"
+        label=${name}
+        title=${name}
+        icon=${hereIcon(open?.sheet)}
+        aria-haspopup="dialog"
+        @click=${() => this.renderRoot.querySelector("gw-command-menu")?.show()}
+        >${name}</gw-button
+      >
       <gw-command-menu
         id="search"
         label="Go to"

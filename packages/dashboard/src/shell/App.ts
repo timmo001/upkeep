@@ -212,6 +212,16 @@ export class App extends LitElement {
       white-space: nowrap;
     }
 
+    [data-session-bar] > * {
+      flex: none;
+    }
+
+    /* About is an item of the menu on a phone, with nothing of its own to draw
+       but its popover: out of the flow, so it adds no gap to the row */
+    [data-session-bar] upkeep-about[inmenu] {
+      position: absolute;
+    }
+
     [data-session-bar] [data-back] {
       flex: none;
     }
