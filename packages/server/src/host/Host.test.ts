@@ -1340,6 +1340,16 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
+        // Past the scope check it searches with the user's token, which the
+        // host test has none of, so being turned away there is allowed
+        githubRefreshAttentionAsWorker: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.refreshAttention({
+              coordinator: CoordinatorId.make("upkeep"),
+            }),
+          ).pipe(Effect.catchTag("GitHubUnavailable", () => Effect.void)),
+          scoped.worker,
+        ),
         githubShepherdAdd: yield* outcome(
           Effect.flatMap(GitHubService, (github) =>
             github.shepherdAdd(shepherd),
@@ -1361,6 +1371,24 @@ test("each service's handlers refuse the scopes that may not call them", async (
         githubShepherdRecordAsWorker: yield* outcome(
           Effect.flatMap(GitHubService, (github) =>
             github.shepherdRecord(shepherdNote),
+          ),
+          scoped.worker,
+        ),
+        // The sweep lets go of a merged pull request by updating it, as the
+        // stop by hand is the person's
+        githubShepherdStopAsWorker: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdStop(shepherd),
+          ),
+          scoped.worker,
+        ),
+        githubShepherdUpdateAsWorker: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdUpdate({
+              ...shepherd,
+              state: "stopped",
+              stopped: "Merged",
+            }),
           ),
           scoped.worker,
         ),
@@ -1532,10 +1560,13 @@ test("each service's handlers refuse the scopes that may not call them", async (
     githubIngestAsCli: "ok",
     githubToken: "Unauthorized: A plugin token can't do this",
     githubAttention: "ok",
+    githubRefreshAttentionAsWorker: "ok",
     githubShepherdAdd: "Unauthorized: A worker token can't do this",
     githubShepherdAddAsPlugin: "ok",
     githubShepherdRecord: "Unauthorized: A plugin token can't do this",
     githubShepherdRecordAsWorker: "ok",
+    githubShepherdStopAsWorker: "Unauthorized: A worker token can't do this",
+    githubShepherdUpdateAsWorker: "ok",
     notifierNotify: "Unauthorized: A worker token can't do this",
     notifierSubscribe: "Unauthorized: A cli token can't do this",
     notifierSubscribeAsDashboard: "ok",

@@ -5,8 +5,8 @@
  * its cursor (the last 48 hours the first time), his own events and the review
  * requests and assignments made to him, skipping commits Upkeep's own runs
  * pushed (`Upkeep-Run`), which they already logged. `act` appends one log row
- * per item, asks the server to refresh each touched coordinator's Attention,
- * and moves the cursors, which `check` hands it on the first finding.
+ * per item, moves the cursors, which `check` hands it on the first finding,
+ * and asks the server to refresh each touched coordinator's Attention.
  */
 import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -602,6 +602,11 @@ export const act = Effect.fn("activity.act")(function* (
     touched.add(data.coordinator);
   }
 
+  // The cursors move once the items are logged, so a refresh that fails
+  // can't make the next run log them again
+  for (const move of items[0]?.data.moves ?? [])
+    yield* state.set(move.key, Schema.Json, move.value);
+
   for (const coordinator of touched)
     yield* github.refreshAttention({ coordinator }).pipe(
       Effect.catchTag("GitHubUnavailable", (error) =>
@@ -611,9 +616,6 @@ export const act = Effect.fn("activity.act")(function* (
       ),
       Effect.asVoid,
     );
-
-  for (const move of items[0]?.data.moves ?? [])
-    yield* state.set(move.key, Schema.Json, move.value);
 
   yield* runLog.info(`Logged ${items.length} activity items`);
 

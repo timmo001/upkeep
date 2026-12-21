@@ -83,7 +83,6 @@ export const restricted: Readonly<
   "runs.emit": writers,
   "github.ingest": ["cli"],
   "github.token": ["worker", "cli"],
-  "github.refreshAttention": people,
   "github.shepherdAdd": people,
   "github.shepherdUpdate": recorders,
   "github.shepherdStop": people,

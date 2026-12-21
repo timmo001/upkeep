@@ -1,9 +1,11 @@
 /**
  * The GitHub tags' handlers on the server's one RPC group: each checks the
- * caller's scope, then calls the service. Reading is open to every scope;
- * replaying events is the CLI's (the trial kit); tokens are for workers and
- * the CLI; Shepherd's records are written by workers (its step), the
- * dashboard and the CLI, and handed over or taken away by whoever asks.
+ * caller's scope, then calls the service. Reading is open to every scope, and
+ * so is refreshing Attention, which the `activity` step does for the
+ * coordinators it logged for; replaying events is the CLI's (the trial kit);
+ * tokens are for workers and the CLI; Shepherd's records are written by
+ * workers (its step), the dashboard and the CLI, and handed over or taken
+ * away by whoever asks.
  */
 import { Service } from "@upkeep/api/github/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -63,7 +65,7 @@ export const layer = Layer.mergeAll(
       const github = yield* Service;
 
       return (input) =>
-        requireScope(...askers).pipe(
+        requireScope(...anyScope).pipe(
           Effect.andThen(() => github.refreshAttention(input)),
         );
     }),

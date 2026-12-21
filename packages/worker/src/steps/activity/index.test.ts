@@ -1,14 +1,17 @@
 /**
  * What the `activity` step reads and keeps, over a scripted GitHub: its
  * commit and notification reads are conditional once it has a cursor, a Try it
- * run (`hold`) moves no cursor, and the page a review request opens is the
- * one on github.com, not the API's.
+ * run (`hold`) moves no cursor, the page a review request opens is the
+ * one on github.com, not the API's, and a failed Attention refresh doesn't
+ * keep the cursors back.
  */
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { Service as GitHubService } from "@upkeep/api/github/Service";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { StepCall, isBound, type StepInput } from "@upkeep/api/steps";
 import { start } from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
-import { Effect, Option, Predicate, Schema } from "effect";
+import { Effect, Exit, Option, Predicate, Schema, Stream } from "effect";
 import { StepState } from "../../runtime/StepState.ts";
 import {
   execute,
@@ -17,7 +20,7 @@ import {
   type Asked,
 } from "../releases/scripted.ts";
 import { context } from "../releases/testing.ts";
-import { check } from "./index.ts";
+import { act, check } from "./index.ts";
 
 const input = (): StepInput<"activity"> => {
   const call = StepCall.cases.activity.make({});
@@ -83,6 +86,24 @@ const cursors = Effect.gen(function* () {
     commits: yield* state.get("commits-cached:acme/widgets", Json),
     signals: yield* state.get("signals-cached:me", Json),
   };
+});
+
+const unused = () => Effect.die("unused");
+
+/** The server's GitHub service, refusing the refresh as a remote refusal arrives: a defect. */
+const refused = GitHubService.of({
+  ingest: unused,
+  events: unused,
+  token: unused,
+  attention: unused,
+  refreshAttention: () => Effect.die(new Unauthorized({ message: "Refused" })),
+  attentionChanges: () => Stream.empty,
+  shepherdList: unused,
+  shepherdAdd: unused,
+  shepherdUpdate: unused,
+  shepherdStop: unused,
+  shepherdRecord: unused,
+  shepherdEvents: unused,
 });
 
 test("a Try it run reads without keeping a cursor or validators, and a real one keeps them", async () => {
@@ -175,4 +196,47 @@ test("a review request opens the pull request on github.com", async () => {
   expect(found[0]?.data).toMatchObject({
     url: "https://github.com/acme/widgets/pull/7",
   });
+});
+
+test("a refresh of Attention that fails still moves the cursors, so the next run doesn't log the same items again", async () => {
+  const { fake } = scripted((asked) =>
+    asked.path === "/notifications"
+      ? {
+          body: [
+            {
+              id: "1",
+              reason: "review_requested",
+              updated_at: new Date(start - hour).toISOString(),
+              subject: {
+                title: "Add a thing",
+                url: "https://api.github.com/repos/acme/widgets/pulls/7",
+                type: "PullRequest",
+              },
+              repository: { full_name: "acme/widgets" },
+            },
+          ],
+        }
+      : quiet(asked),
+  );
+
+  const result = await execute(
+    fake,
+    "activity",
+    Effect.gen(function* () {
+      const found = yield* check(input(), context(false));
+
+      const acted = yield* act(found, input(), context(false)).pipe(
+        Effect.provideService(GitHubService, refused),
+        Effect.exit,
+      );
+
+      return {
+        found: found.length,
+        acted: Exit.isFailure(acted),
+        again: (yield* check(input(), context(false))).length,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ found: 1, acted: true, again: 0 });
 });
