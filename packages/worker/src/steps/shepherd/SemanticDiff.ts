@@ -2,7 +2,9 @@
  * Semantic diffs with sem-jiff, the engine behind Plannotator's Sem view: it
  * reads both versions of a file with tree-sitter and labels what really
  * happened (moved, renamed, reformatted, extracted, inlined), so `judge` can
- * tell a rebase that only reshuffled code from one that changed it. Its
+ * tell a rebase that only reshuffled code from one that changed it, and a
+ * review's sheet draw a change with what moved, was renamed or reformatted
+ * labelled. Its
  * grammars are WebAssembly files embedded in the binary, so a compiled
  * worker has them without the package installed. A file it can't read, or a
  * failure, gives no semantic diff, never an error: the plain diff is still
@@ -56,8 +58,13 @@ const maxChars = 600_000;
 /** Whether sem-jiff reads a file, by its path. */
 export const reads = (path: string) => languageForPath(path) !== null;
 
-/** How many operations in one file change what the code does, and how many can be skimmed. */
+/** One file's semantic diff, as a review's sheet draws it. */
 export interface SemanticFile {
+  /** The patch its operations sit on. */
+  readonly patch: string;
+  readonly operations: ReadonlyArray<unknown>;
+  readonly folds: ReadonlyArray<unknown>;
+  /** How many operations change what the code does, and how many can be skimmed. */
   readonly read: number;
   readonly skim: number;
 }
@@ -79,7 +86,13 @@ export const semanticOf = (path: string, oldText: string, newText: string) => {
     Effect.map((diff): SemanticFile => {
       const summary = reviewSummary(diff.semanticOperations);
 
-      return { read: summary.read.length, skim: summary.skim.length };
+      return {
+        patch: diff.patch,
+        operations: diff.semanticOperations,
+        folds: diff.semanticFolds,
+        read: summary.read.length,
+        skim: summary.skim.length,
+      };
     }),
     Effect.orElseSucceed(() => undefined),
   );

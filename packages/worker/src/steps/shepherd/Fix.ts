@@ -41,6 +41,7 @@ import {
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
+import { semanticOf } from "../../agents/run/Semantic.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -1020,6 +1021,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         const diff = yield* diffOf(git, landing, pull.head);
 
+        const semantic = yield* semanticOf(git, landing, pull.head);
+
         const listed = yield* git
           .run(
             ["log", "--reverse", "--format=%H%x09%s", `${pull.head}..HEAD`],
@@ -1041,6 +1044,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             }),
           ...storedPatch(patch),
           ...diff,
+          ...semantic,
           reason: decided.row,
           agentSummary: ran?.outcome.summary ?? text,
           ...(ran?.review !== undefined && { reviewNotes: ran.review.notes }),

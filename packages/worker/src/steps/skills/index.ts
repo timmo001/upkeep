@@ -38,6 +38,7 @@ import {
 import type { ChildProcessSpawner } from "effect/process";
 import { keepFor } from "../../agents/run/Workspace.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
+import { semanticOf } from "../../agents/run/Semantic.ts";
 import { Checkouts, type Pushed } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
@@ -482,6 +483,8 @@ const land = Effect.fn("skills.land")(function* (
 
     const diff = yield* diffOf(git, built.worktree);
 
+    const semantic = yield* semanticOf(git, built.worktree);
+
     yield* checkouts.keep(
       built.worktree,
       DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
@@ -496,6 +499,7 @@ const land = Effect.fn("skills.land")(function* (
         commits: [{ sha: made.value, subject }],
         ...storedPatch(patch),
         ...diff,
+        ...semantic,
         reason: "The shared skills' upstream sources moved",
         agentSummary: subject,
         worktree: built.worktree.path,

@@ -31,7 +31,7 @@
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
-import { ReviewCommit } from "@upkeep/api/held/Schema";
+import { ReviewCommit, SemanticFile } from "@upkeep/api/held/Schema";
 import { filesOf } from "@upkeep/api/held/patch";
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { HeldId } from "@upkeep/api/ids";
@@ -53,6 +53,7 @@ import {
   sessionVanished,
 } from "../../agents/run/AgentRun.ts";
 import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
+import { semanticOf } from "../../agents/run/Semantic.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -82,6 +83,7 @@ class Changed extends Schema.TaggedError<Changed>()("Changed", {
   patch: Schema.String,
   partial: Schema.optionalKey(Schema.Boolean),
   diff: Schema.optionalKey(Schema.String),
+  semantic: Schema.optionalKey(Schema.Array(SemanticFile)),
 }) {}
 
 /**
@@ -206,11 +208,11 @@ const recommendAfterFailure = (
     "revise-fresh",
   ].find((id) => choices.some((choice) => choice.id === id));
 
-/** The change without its diff, for a change whose patch is being replaced. */
+/** The change without its diff or semantic diffs, for a change whose patch is being replaced. */
 const omitDiff = (detail: ReviewDetail): ReviewDetail => {
-  const { diff, ...rest } = detail;
+  const { diff, semantic, ...rest } = detail;
 
-  return diff === undefined ? detail : rest;
+  return diff === undefined && semantic === undefined ? detail : rest;
 };
 
 /**
@@ -347,6 +349,7 @@ const verified = Effect.fnUntraced(function* (detail: ReviewDetail) {
       patch: stored.patch,
       ...(stored.partial !== undefined && { partial: stored.partial }),
       ...(yield* diffOf(git, worktree, worktree.base, commits.at(-1)?.sha)),
+      ...(yield* semanticOf(git, worktree, worktree.base, commits.at(-1)?.sha)),
     });
   }
 
@@ -750,6 +753,7 @@ const approve = Effect.fnUntraced(function* (
             patch: error.patch,
             ...(error.partial !== undefined && { partial: error.partial }),
             ...(error.diff !== undefined && { diff: error.diff }),
+            ...(error.semantic !== undefined && { semantic: error.semantic }),
           },
           rebase,
         )

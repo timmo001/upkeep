@@ -49,6 +49,7 @@ import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
 import { diffOf, patchOf, storedPatch } from "./Patch.ts";
+import { semanticOf } from "./Semantic.ts";
 import { compose } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
 import { standingNotes } from "./Standing.ts";
@@ -839,6 +840,8 @@ export const make = Effect.gen(function* () {
 
       const diff = yield* diffOf(git, worktree);
 
+      const semantic = yield* semanticOf(git, worktree);
+
       return {
         repo: worktree.repo,
         branch,
@@ -849,6 +852,7 @@ export const make = Effect.gen(function* () {
         })),
         ...storedPatch(patch),
         ...diff,
+        ...semantic,
         reason: request.why,
         agentSummary: result.summary,
         reviewNotes: verdict.notes,
