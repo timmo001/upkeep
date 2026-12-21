@@ -5,9 +5,10 @@
  * `moves.changes` of their own. As with the held feed, it subscribes first,
  * then loads `moves.list` and `machines.list` and applies any change that
  * landed in between over them; after that it applies one move at a time. There
- * is no stream of who is online, so the machines are loaded again on every
- * move change and when a session menu opens (`refresh`). A dropped stream
- * reconnects and loads the lists again.
+ * is no stream of who is online, so the machines are loaded again after a move
+ * change and when a session menu opens (`refresh`, which loads the moves and
+ * targets again too); loads never overlap, one waits behind the one running. A
+ * dropped stream reconnects and loads the lists again.
  */
 import { createContext } from "@lit/context";
 import type { MachineId } from "@upkeep/api/ids";
@@ -46,6 +47,9 @@ export class MovesFeed {
   private watching: Fiber.Fiber<void> | undefined;
   private remote: Remote | undefined;
   private state: Moving;
+  private loading = false;
+  private queued: "machines" | "all" | undefined;
+  private generation = 0;
 
   constructor(private readonly emit: (state: Moving) => void) {
     this.state = { ...emptyMoving, refresh: () => this.refresh() };
@@ -63,35 +67,80 @@ export class MovesFeed {
     this.watching = undefined;
   }
 
-  /** Loads the machines and the targets again, once the feed has listed them. */
-  private refresh() {
+  /** Loads the machines, and with `all` the moves and targets too, once the feed has listed them. */
+  private load(scope: "machines" | "all") {
     const { remote } = this;
 
     if (remote === undefined || this.state.connection !== "connected") return;
 
+    // One load in flight and at most one waiting behind it, which asks for
+    // whatever the loads it stands in for asked for
+    if (this.loading) {
+      this.queued =
+        this.queued === "all" || scope === "all" ? "all" : "machines";
+
+      return;
+    }
+
+    this.loading = true;
+
+    const generation = this.generation;
+
     void remote.runFork(
       Effect.gen({ self: this }, function* () {
-        const moves = yield* MovesService.Service;
         const machines = yield* MachinesService.Service;
+
+        if (scope === "machines") {
+          const all = yield* machines.list();
+
+          if (generation === this.generation)
+            this.set({ ...this.state, machines: all });
+
+          return;
+        }
+
+        const moves = yield* MovesService.Service;
 
         const [listed, all] = yield* Effect.all(
           [moves.list(), machines.list()],
           { concurrency: 2 },
         );
 
-        this.set({
-          ...this.state,
-          targets: listed.targets,
-          machines: all,
-          moves: listed.moves.reduce(applyMove, this.state.moves),
-        });
-      }).pipe(Effect.ignore),
+        if (generation === this.generation)
+          this.set({
+            ...this.state,
+            targets: listed.targets,
+            machines: all,
+            moves: listed.moves.reduce(applyMove, this.state.moves),
+          });
+      }).pipe(
+        Effect.ignore,
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (generation !== this.generation) return;
+
+            const next = this.queued;
+
+            this.loading = false;
+            this.queued = undefined;
+
+            if (next !== undefined) this.load(next);
+          }),
+        ),
+      ),
     );
+  }
+
+  private refresh() {
+    this.load("all");
   }
 
   start(remote: Remote | undefined) {
     this.stop();
     this.remote = remote;
+    this.generation += 1;
+    this.loading = false;
+    this.queued = undefined;
 
     if (remote === undefined) {
       this.set({ ...emptyMoving, refresh: this.state.refresh });
@@ -101,12 +150,17 @@ export class MovesFeed {
 
     this.set({ ...this.state, connection: "connecting" });
 
-    const take = (move: Move) => {
+    const apply = (move: Move) => {
       const moves = applyMove(this.state.moves, move);
 
       if (moves !== this.state.moves) this.set({ ...this.state, moves });
+    };
 
-      this.refresh();
+    // A move changes who is busy, which the machines say, not what the move
+    // list or the targets say
+    const take = (move: Move) => {
+      apply(move);
+      this.load("machines");
     };
 
     const failed = (cause: Cause.Cause<unknown>) => {
@@ -144,7 +198,9 @@ export class MovesFeed {
         connection: "connected",
       });
 
-      for (const move of early) take(move);
+      for (const move of early) apply(move);
+
+      if (early.length > 0) this.load("machines");
 
       listed = true;
 
