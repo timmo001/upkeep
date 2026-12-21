@@ -1802,6 +1802,8 @@ export class Chat extends LitElement {
       Effect.timeoutOption(sendTimeout),
       Effect.matchCause({
         onSuccess: (how) => {
+          if (this.remote !== remote) return;
+
           if (Option.isNone(how)) {
             this.setOutbox(
               mark(
@@ -1827,6 +1829,8 @@ export class Chat extends LitElement {
           window.setTimeout(() => this.requestUpdate(), sentGrace + 100);
         },
         onFailure: (cause) => {
+          if (this.remote !== remote) return;
+
           this.setOutbox(
             mark(
               this.outbox,
@@ -1841,7 +1845,13 @@ export class Chat extends LitElement {
           this.say(`The message to ${coordinator.name} did not send`);
         },
       }),
-      Effect.ensuring(Effect.sync(() => this.pump(scope))),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (this.remote !== remote) return;
+
+          this.pump(scope);
+        }),
+      ),
     );
 
     void remote.runFork(sent);
