@@ -273,14 +273,21 @@ export const diffCounts = (patch: string) => {
 };
 
 /** A diff drawn from what an edit replaced, for one that carries no patch of its own. */
-const replaced = (path: string, before: string, after: string) =>
-  [
+const replaced = (path: string, before: string, after: string) => {
+  const removed = before === "" ? [] : before.split("\n");
+  const added = after === "" ? [] : after.split("\n");
+
+  const span = (lines: ReadonlyArray<string>) =>
+    lines.length === 0 ? "0,0" : `1,${lines.length}`;
+
+  return [
     `--- ${path}`,
     `+++ ${path}`,
-    "@@",
-    ...before.split("\n").map((line) => `-${line}`),
-    ...after.split("\n").map((line) => `+${line}`),
+    `@@ -${span(removed)} +${span(added)} @@`,
+    ...removed.map((line) => `-${line}`),
+    ...added.map((line) => `+${line}`),
   ].join("\n");
+};
 
 /** The unified diff an edit made, from the patch OpenCode kept or from what it replaced. */
 const patchOf = (name: string, input: Inputs, meta: Meta) => {

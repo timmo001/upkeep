@@ -1,10 +1,10 @@
 /**
  * `<upkeep-code-block>`: one labelled piece of a tool row, its Input, Output,
- * Error or Changes, in Groundwork's code view (`gw-code`, which tints a
- * diff). Long text is clamped to a few lines with Show more, so one tool
- * call never pushes the conversation off the screen. The code view loads the
- * first time a block is drawn, so the editor behind it isn't part of the
- * page's first load.
+ * Error or Changes. Input, Output and Error are in Groundwork's code view
+ * (`gw-code`); Changes is the dashboard's one diff (`<upkeep-diff>`). Long
+ * text is clamped to a few lines with Show more, so one tool
+ * call never pushes the conversation off the screen. Each view loads the
+ * first time a block needs it, so neither is part of the page's first load.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, LitElement, nothing } from "lit";
@@ -47,6 +47,15 @@ export class CodeBlock extends LitElement {
       --gw-code-max-height: 32rem;
     }
 
+    .diff {
+      max-height: 10rem;
+      overflow: auto;
+    }
+
+    :host([more]) .diff {
+      max-height: 32rem;
+    }
+
     gw-button {
       margin-block-start: var(--gw-space-1, 0.25rem);
     }
@@ -67,9 +76,9 @@ export class CodeBlock extends LitElement {
     this.more = false;
   }
 
-  override connectedCallback() {
-    super.connectedCallback();
-    void import("@timmo001/groundwork-ui/define/gw-code.ts");
+  override willUpdate() {
+    if (this.diff) void import("../diff/index.ts");
+    else void import("@timmo001/groundwork-ui/define/gw-code.ts");
   }
 
   private get long() {
@@ -81,13 +90,18 @@ export class CodeBlock extends LitElement {
 
   override render() {
     return html`<p class="label">${this.label}</p>
-      <gw-code
-        wrap
-        label=${this.label}
-        .content=${this.content}
-        ?diff=${this.diff}
-        tools=${this.long ? "wrap copy" : "copy"}
-      ></gw-code>
+      ${
+        this.diff
+          ? html`<div class="diff">
+              <upkeep-diff copy .patch=${this.content}></upkeep-diff>
+            </div>`
+          : html`<gw-code
+              wrap
+              label=${this.label}
+              .content=${this.content}
+              tools=${this.long ? "wrap copy" : "copy"}
+            ></gw-code>`
+      }
       ${
         this.long
           ? html`<gw-button

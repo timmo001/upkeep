@@ -184,11 +184,8 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
                 queued: detail.querySelector("[data-queued]") != null,
               },
         headings: root?.querySelectorAll(".group h4").length ?? 0,
-        uncapped: [...(root?.querySelectorAll("gw-code") ?? [])].every(
-          (code) =>
-            getComputedStyle(code)
-              .getPropertyValue("--gw-code-max-height")
-              .trim() === "none",
+        uncapped: [...(root?.querySelectorAll("upkeep-diff") ?? [])].every(
+          (diff) => getComputedStyle(diff).maxHeight === "none",
         ),
         footer: [
           ...(root?.querySelectorAll("[data-footer] [data-answer]") ?? []),
@@ -302,7 +299,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       });
     }, action),
   choices: (_w, _snap, view) => {
-    // No resize: a viewport change with a gw-code diff drawn never settles under Tear
+    // No resize: a viewport change with a diff drawn never settles under Tear
     const out = [step(drive<DriveAct, never>({ kind: "key", key: "j" }))];
 
     if (!view.present || view.rows.length === 0) return out;

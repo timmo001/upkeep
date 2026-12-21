@@ -6,7 +6,8 @@
  *
  * It checks that the sheet draws the change, a list of its files (a quoted
  * name among them, as git writes one for a non-ASCII byte or a quote) with the
- * picked one's diff beside it and the facts above that, and that the answers
+ * diff of every file beside it, each in a fold, a press of a file taking the
+ * diff to its fold, and the facts above that, and that the answers
  * at the top are the item's four
  * answers as three controls: Approve & push (the accent one), Request changes
  * (one button that opens a note field with Resume and Start fresh) and Drop
@@ -143,18 +144,20 @@ const ViewSchema = Schema.Struct({
   ),
   /** The session and the run in the facts are buttons that open them. */
   opens: Schema.Array(Schema.String),
-  /** The file picked as the list marks it, as the address names it, and the one whose diff the page draws. */
+  /** The file picked as the list marks it, as the address names it. */
   picked: Schema.NullOr(Schema.String),
   addressed: Schema.NullOr(Schema.String),
-  diff: Schema.NullOr(Schema.String),
+  /** The files the diff has a fold for, in order, and the one it was last taken to. */
+  folds: Schema.Array(Schema.String),
+  revealed: Schema.NullOr(Schema.String),
   /** Whether the summary (the facts) is drawn above the diff, in the page beside the list. */
   summaryAbove: Schema.Boolean,
-  /** What the last press of a file found: the file, and the one picked after; null before one. */
+  /** What the last press of a file found: the file, the one picked after, and the one the diff was taken to; null before one. */
   pickPress: Schema.NullOr(
     Schema.Struct({
       path: Schema.String,
       picked: Schema.NullOr(Schema.String),
-      diff: Schema.NullOr(Schema.String),
+      revealed: Schema.NullOr(Schema.String),
     }),
   ),
 });
@@ -257,8 +260,14 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
             ?.querySelector("[data-files] > li[aria-current=true]")
             ?.getAttribute("data-file") ?? null,
         addressed: new URL(location.href).searchParams.get("change"),
-        diff:
-          root?.querySelector("[data-diff]")?.getAttribute("data-diff") ?? null,
+        folds: [
+          ...(root
+            ?.querySelector("upkeep-diff")
+            ?.shadowRoot?.querySelectorAll("details[data-name]") ?? []),
+        ].map((each) => each.getAttribute("data-name") ?? ""),
+        revealed:
+          root?.querySelector("upkeep-diff")?.getAttribute("data-revealed") ??
+          null,
         summaryAbove:
           ((root
             ?.querySelector("[data-summary]")
@@ -276,10 +285,10 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
                   root
                     ?.querySelector("[data-files] > li[aria-current=true]")
                     ?.getAttribute("data-file") ?? null,
-                diff:
+                revealed:
                   root
-                    ?.querySelector("[data-diff]")
-                    ?.getAttribute("data-diff") ?? null,
+                    ?.querySelector("upkeep-diff")
+                    ?.getAttribute("data-revealed") ?? null,
               },
       };
     }),
@@ -405,11 +414,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       ).toEqual("filled");
       expect(view.drop, "drop-is-danger").toEqual("danger");
 
-      // The sheet is as wide as the window: the files are a list and the one picked has its diff beside it, with the summary above, and the address names it
+      // The sheet is as wide as the window: the files are a list, and the page beside it has the summary above the diff of every file, each in a fold, and the address names the one picked
       expect(view.picked !== null, "a-file-is-always-picked").toEqual(true);
-      expect(view.diff, "the-page-draws-the-picked-files-diff").toEqual(
-        view.picked,
-      );
+      expect(view.folds, "the-diff-has-a-fold-for-each-file").toEqual(files);
       expect(view.addressed, "the-address-names-the-picked-file").toEqual(
         view.picked,
       );
@@ -419,9 +426,10 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         expect(view.pickPress.picked, "a-pressed-file-is-picked").toEqual(
           view.pickPress.path,
         );
-        expect(view.pickPress.diff, "a-pressed-files-diff-draws").toEqual(
-          view.pickPress.path,
-        );
+        expect(
+          view.pickPress.revealed,
+          "a-pressed-file-takes-the-diff-to-its-fold",
+        ).toEqual(view.pickPress.path);
       }
 
       // Why it didn't land is the first thing in the change, the agent's summary stays under it

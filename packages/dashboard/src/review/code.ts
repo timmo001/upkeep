@@ -2,7 +2,8 @@
  * What a code or skill review's sheet draws from the change `held.detail`
  * keeps: why it didn't land when it was held again, the facts about it, the
  * builder's summary and the reviewer's notes (the summary, above the diff),
- * the files as the rows of its list, and the diff of the one picked. The
+ * the files as the rows of its list, and the diff of all of them, which the
+ * list takes you to a file of. The
  * sheet owns where these go and which file is picked; this is what goes there.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -13,6 +14,7 @@ import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import type { Held, ReviewDetail } from "@upkeep/api/held/Schema";
 import { type FileChange, filesOf } from "@upkeep/api/held/patch";
 import { html, nothing } from "lit";
+import "../diff/index.ts";
 import type { Link } from "../decisions/view.ts";
 import type { Names } from "../sessions/moves.ts";
 
@@ -108,34 +110,14 @@ const facts = (
     }
   </gw-facts>`;
 
-/** The diff of one file, or why there is none: drawn only for the one picked. */
-export const fileDiff = (file: FileChange) => {
-  void import("@timmo001/groundwork-ui/define/gw-code.ts");
-
-  return html`<div class="file" data-diff=${file.path}>
-    ${
-      file.warning === undefined
-        ? nothing
-        : html`<gw-alert tone="warning" data-unreadable
-            >${file.warning}</gw-alert
-          >`
-    }
-    ${
-      file.note === undefined
-        ? html`<gw-code
-            diff
-            wrap
-            storage-key="upkeep.review.wrap"
-            label=${`The change to ${file.path}`}
-            .content=${file.patch}
-          ></gw-code>`
-        : html`<p class="muted" data-kept-none>
-            Upkeep kept none of this file: ${file.note}. It lands from the kept
-            worktree.
-          </p>`
-    }
-  </div>`;
-};
+/** The change's diff, every file in a fold of its own, with the Semantic / Plain switch above. */
+export const changeDiff = (detail: ReviewDetail) =>
+  html`<upkeep-diff
+    data-diff
+    controls
+    copy
+    .patch=${detail.patch}
+  ></upkeep-diff>`;
 
 /** The row of one file in the list: its path and what it changes. */
 export const fileCounts = (file: FileChange) =>

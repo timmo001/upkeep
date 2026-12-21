@@ -1,6 +1,6 @@
 /**
  * Turns the `pre[data-rich]` blocks `markdown.ts` leaves into a Mermaid
- * drawing or a `@pierre/diffs` diff, loading each library the first time a
+ * drawing or the dashboard's one diff (`<upkeep-diff>`), loading each library the first time a
  * message on screen needs it. A block that can't be drawn stays as the source
  * text it was. Each block is handled once, marked by `data-enriched`.
  */
@@ -24,23 +24,12 @@ const drawMermaid = async (block: HTMLElement, source: string) => {
 };
 
 const drawDiff = async (block: HTMLElement, source: string) => {
-  const { FileDiff, parsePatchFiles } = await import("@pierre/diffs");
+  await import("../diff/index.ts");
 
-  const files = parsePatchFiles(source).flatMap((patch) => patch.files);
+  const diff = document.createElement("upkeep-diff");
 
-  if (files.length === 0) throw new Error("No files in the diff");
-
-  block.replaceChildren();
-
-  for (const fileDiff of files) {
-    const wrapper = document.createElement("div");
-
-    block.append(wrapper);
-    new FileDiff({ diffStyle: "unified", overflow: "wrap" }).render({
-      fileDiff,
-      containerWrapper: wrapper,
-    });
-  }
+  diff.patch = source;
+  block.replaceChildren(diff);
 };
 
 /** Draws every undrawn rich block under `root`; resolves when each has been tried. */

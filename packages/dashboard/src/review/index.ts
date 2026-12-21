@@ -27,8 +27,11 @@
  * closes with one toast.
  *
  * A code or skill review shows the change the server keeps for it
- * (`held.detail`): its files are the list, and the one picked is the facts,
- * the builder's summary and the reviewer's notes above its diff. Its answers
+ * (`held.detail`): its files are the list, and the page beside it is the facts,
+ * the builder's summary and the reviewer's notes above the diff of every file,
+ * each in a fold of its own (`<upkeep-diff>`, which draws a file once it's
+ * open), where pressing a file in the list opens its fold and scrolls to it.
+ * Its answers
  * are the item's own; the ones that take a note (Request changes, Send back)
  * open a field for it first. Any other held item has no list to look at, so
  * it is the one column it reads best as: its title, the whole summary as
@@ -61,6 +64,7 @@ import { HeldAnswers, type AnswerHost } from "../decisions/answers.ts";
 import { announce } from "../decisions/toast.ts";
 import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
 import { phCaretLeft } from "../icons.ts";
+import "../diff/index.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
 import { Picked, within } from "../shell/picked.ts";
@@ -69,7 +73,12 @@ import "../shell/split.ts";
 import { memoised } from "../live/support.ts";
 import { namesOf } from "../sessions/moves.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
-import { changeSummary, fileCounts, fileDiff, filesOfChange } from "./code.ts";
+import {
+  changeDiff,
+  changeSummary,
+  fileCounts,
+  filesOfChange,
+} from "./code.ts";
 import { followLink } from "../decisions/links.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 import { type Noted, type NoteOption } from "./note.ts";
@@ -100,10 +109,7 @@ const noMachines: ReadonlyArray<Machine> = [];
 
 /** Fields and controls that own their keys: j and k leave them alone. */
 const owns =
-  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, gw-code, [contenteditable]";
-
-/** A diff's find panel, which closes on Escape before the sheet does. */
-const panel = ".cm-panels, .cm-search";
+  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
 
 /** What the item is called on its line: a skill change says so, whatever kind it was held as. */
 const labelOf = (item: Held) =>
@@ -357,11 +363,6 @@ export class Review extends Sheet implements AnswerHost {
         margin: 0;
       }
 
-      /* The pane scrolls, not a box inside it */
-      gw-code {
-        --gw-code-max-height: none;
-      }
-
       .actions {
         display: flex;
         flex-wrap: wrap;
@@ -515,6 +516,8 @@ export class Review extends Sheet implements AnswerHost {
   private lastOrder: ReadonlyArray<string> = [];
   /** The row the keys last reached, which a Tab into the list lands on. */
   private reached: string | undefined;
+  /** The file the diff was last taken to, so one picked by the address is taken there once the diff is drawn. */
+  private revealed: string | undefined;
   private readonly chains = new Map<WikiPath, Chain>();
   private readonly diffs = new Map<
     string,
@@ -568,6 +571,7 @@ export class Review extends Sheet implements AnswerHost {
   protected override opened(remote: Remote) {
     this.loadedFor = undefined;
     this.codeFor = undefined;
+    this.revealed = undefined;
     this.chains.clear();
     this.diffs.clear();
     this.pages = new Map();
@@ -795,6 +799,7 @@ export class Review extends Sheet implements AnswerHost {
       return;
 
     this.codeFor = item.id;
+    this.revealed = undefined;
     this.code = { kind: "loading" };
 
     this.calls.run(
@@ -928,7 +933,6 @@ export class Review extends Sheet implements AnswerHost {
   /** The diff, or what stands in for it while the page is read and when there's nothing to change. */
   private patchView(
     value: { readonly patch: string } | undefined,
-    label: string,
     unchanged: string,
   ) {
     if (value === undefined)
@@ -941,13 +945,7 @@ export class Review extends Sheet implements AnswerHost {
     if (value.patch === "")
       return html`<p class="recommended" data-unchanged>${unchanged}</p>`;
 
-    return html`<gw-code
-      diff
-      wrap
-      storage-key="upkeep.review.wrap"
-      label=${label}
-      .content=${value.patch}
-    ></gw-code>`;
+    return html`<upkeep-diff copy .patch=${value.patch}></upkeep-diff>`;
   }
 
   private detail(proposal: Proposal) {
@@ -1007,7 +1005,6 @@ export class Review extends Sheet implements AnswerHost {
       ${this.note(read)}
       ${this.patchView(
         value,
-        `The change to ${proposal.heading ?? proposal.path}`,
         "The page already says this: approving it changes nothing.",
       )}
     </div>`;
@@ -1027,7 +1024,6 @@ export class Review extends Sheet implements AnswerHost {
       ${this.note(read)}
       ${this.patchView(
         value,
-        `What approving ${cluster.key === "" ? "the page's changes" : cluster.key} writes`,
         "The page already says this: approving them changes nothing.",
       )}
     </div>`;
@@ -1244,9 +1240,20 @@ export class Review extends Sheet implements AnswerHost {
     this.place();
   };
 
-  /** A row is picked, as the pointer or Enter does. */
+  /** A row is picked, as the pointer or Enter does; a file's pick also takes the diff to that file's fold. */
   private openRow(id: string) {
     this.picked.pick(id);
+
+    if (this.item()?.kind === "review") this.revealFile(id);
+  }
+
+  /** Opens a file's fold in the diff and scrolls to it, once the page has shown it. */
+  private revealFile(path: string) {
+    this.revealed = path;
+
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector("upkeep-diff")?.reveal(path),
+    );
   }
 
   private readonly onKey = (event: KeyboardEvent) => {
@@ -1256,16 +1263,6 @@ export class Review extends Sheet implements AnswerHost {
     const path = event
       .composedPath()
       .filter((target) => target instanceof Element);
-
-    // Escape in a diff's find panel closes the panel (gw-code's own key handling does that); it must not also close the sheet
-    if (
-      event.key === "Escape" &&
-      path.some((target) => target.matches(panel))
-    ) {
-      event.stopPropagation();
-
-      return;
-    }
 
     // Escape closes the page on a narrow screen before it closes the sheet, unless a field or a menu has it
     if (
@@ -1397,9 +1394,29 @@ export class Review extends Sheet implements AnswerHost {
   override updated() {
     this.toggleAttribute("data-narrow", this.picked.narrow);
 
+    this.takeToPicked();
+
     if (this.opening) return;
 
     this.place();
+  }
+
+  /** A file the address names is where the diff starts, unless it's the first: the diff opens at the top, under the summary. */
+  private takeToPicked() {
+    const chosen = this.picked.selected;
+
+    if (
+      this.revealed !== undefined ||
+      this.code.kind !== "ready" ||
+      chosen === undefined ||
+      this.renderRoot.querySelector("upkeep-diff") === null
+    )
+      return;
+
+    const first = filesOfChange(this.code.detail)[0]?.path;
+
+    if (chosen === first) this.revealed = chosen;
+    else this.revealFile(chosen);
   }
 
   /** The answers that take a note, as the one button that opens its field. */
@@ -1727,7 +1744,6 @@ export class Review extends Sheet implements AnswerHost {
   private codeSplit(item: Held, detail: ReviewDetail) {
     const files = filesOfChange(detail);
     const chosen = this.picked.selected;
-    const file = files.find((each) => each.path === chosen);
 
     const summary = html`<div class="summary" data-summary>
       ${changeSummary(
@@ -1779,8 +1795,7 @@ export class Review extends Sheet implements AnswerHost {
       </div>
       <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
         ${this.back("Back to the files")}
-        ${this.picked.narrow ? nothing : summary}
-        ${file === undefined ? nothing : fileDiff(file)}
+        ${this.picked.narrow ? nothing : summary} ${changeDiff(detail)}
       </div>
     </upkeep-split>`;
   }
