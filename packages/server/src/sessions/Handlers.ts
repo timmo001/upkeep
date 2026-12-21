@@ -140,6 +140,12 @@ export const layer = Layer.unwrap(
           Effect.andThen(sessions.interrupt(input)),
         ),
       ),
+      ServerRpcs.toLayerHandler("sessions.rename", (input) =>
+        requireScope(...editors).pipe(Effect.andThen(sessions.rename(input))),
+      ),
+      ServerRpcs.toLayerHandler("sessions.focus", (input) =>
+        requireScope(...editors).pipe(Effect.andThen(sessions.focus(input))),
+      ),
       ServerRpcs.toLayerHandler("sessions.say", (input) =>
         requireScope("dashboard", "cli").pipe(
           Effect.andThen(sessions.say(input)),

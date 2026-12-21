@@ -48,6 +48,9 @@ import {
   type ReadTranscript,
   type Role,
   Runner,
+  type Rename,
+  type Focus,
+  FocusFailed,
   type Say,
   Session,
   SessionEnded,
@@ -1348,6 +1351,122 @@ export const layerSql = Layer.effectContext(
       yield* note(`Stopped the turn on ${row.title}`, row, "info", false);
     });
 
+    // Renames through the worker first, so OpenCode and the marking the relay
+    // puts titles back from change together; the store follows in one step
+    const rename = Effect.fn("Sessions.rename")(function* (input: Rename) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const done = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.renameSession"]({
+          session: input.session,
+          title: input.title,
+        }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        return yield* noRunner(row);
+      }
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE sessions SET title = ${input.title} WHERE id = ${row.id}`;
+            yield* sql`DELETE FROM sessions_search WHERE id = ${row.id}`;
+            yield* sql`INSERT INTO sessions_search (title, why, id) VALUES (${input.title}, ${row.why}, ${row.id})`;
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      const after = yield* requireRow(input.session);
+
+      yield* publish(after.id);
+      yield* note(`Renamed ${row.title} to ${input.title}`, row, "info", false);
+
+      return toSession(after);
+    });
+
+    // Opens the session in a connected desktop's Herdr window: `on`, else the
+    // Herdr home, else the session's own machine, else the first by name
+    const focus = Effect.fn("Sessions.focus")(function* (input: Focus) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const all = yield* machines.list();
+
+      const viewers = all
+        .filter(
+          (each) =>
+            each.connected &&
+            each.capabilities.tools.includes("herdr-app") &&
+            each.capabilities.tools.includes("hc"),
+        )
+        .toSorted((left, right) => left.id.localeCompare(right.id));
+
+      const viewer =
+        input.on === undefined
+          ? (viewers.find((each) => each.placement.herdrHome) ??
+            viewers.find((each) => each.id === row.machine) ??
+            viewers[0])
+          : viewers.find((each) => each.id === input.on);
+
+      if (viewer === undefined)
+        return yield* new NoRunner({
+          runner: "herdr",
+          ...(input.on !== undefined && { machine: input.on }),
+        });
+
+      if (
+        viewer.id !== row.machine &&
+        !all.some((each) => each.connected && each.id === row.machine)
+      )
+        return yield* noRunner(row);
+
+      const done = yield* viaWorker(viewer.id, (worker) =>
+        worker["worker.focusSession"]({
+          session: input.session,
+          machine: MachineId.make(row.machine),
+          runner: decodeRunner(row.runner),
+          directory: row.directory,
+          title: row.title,
+        }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        const failure = done.failure;
+
+        // Only the session's own machine can say it's gone: another viewer's
+        // worker is saying what it couldn't find, not that the session ended
+        if (Predicate.isTagged(failure, "NotRunningHere")) {
+          if (viewer.id !== row.machine)
+            return yield* new FocusFailed({
+              message: `${viewer.id} couldn't find ${row.title} to bring to the front`,
+            });
+
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        if (Predicate.isTagged(failure, "RunnerFailed"))
+          return yield* new FocusFailed({ message: failure.message });
+
+        return yield* new NoRunner({ runner: "herdr", machine: viewer.id });
+      }
+
+      return { machine: viewer.id, opened: done.success.opened };
+    });
+
     // ---- observing ------------------------------------------------------
 
     // ---- checkpoints ----------------------------------------------------
@@ -2452,6 +2571,8 @@ export const layerSql = Layer.effectContext(
         fresh,
         end,
         interrupt,
+        rename,
+        focus,
         observe,
         transcript,
         follow,

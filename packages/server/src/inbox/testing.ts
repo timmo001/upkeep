@@ -113,6 +113,8 @@ export const sessionsLayer = Layer.effect(
       fresh: unused("fresh"),
       end: unused("end"),
       interrupt: unused("interrupt"),
+      rename: unused("rename"),
+      focus: unused("focus"),
       observe: unused("observe"),
       transcript: unused("transcript"),
       follow: () =>
@@ -176,6 +178,8 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.compact",
   "worker.stopSession",
   "worker.interruptSession",
+  "worker.renameSession",
+  "worker.focusSession",
   "worker.checkMove",
   "worker.packSession",
   "worker.unpackSession",

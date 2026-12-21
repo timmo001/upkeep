@@ -523,7 +523,11 @@ export const layerSql = Layer.effect(
 
       const open = yield* openRows;
 
-      const clash = open.find((each) => each.session === input.session);
+      const clash = open.find(
+        (each) =>
+          each.session === input.session ||
+          decodeIds(each.sessions).includes(input.session),
+      );
 
       const title = row?.title ?? input.session;
 

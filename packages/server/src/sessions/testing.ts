@@ -7,7 +7,12 @@
  * connected, and makes the next calls fail as a dropped link would. The test
  * clock is set before any service builds, by Runs' base layer.
  */
-import { NotRunningHere, RunnerFailed, WorkerRpcs } from "@upkeep/api/channel";
+import {
+  type FocusSession,
+  NotRunningHere,
+  RunnerFailed,
+  WorkerRpcs,
+} from "@upkeep/api/channel";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import { MachineNotFound, type Machine } from "@upkeep/api/machines/Schema";
 import { NoMachine } from "@upkeep/api/machines/Schema";
@@ -57,6 +62,19 @@ export interface ConnectOptions {
   readonly takesSessions?: boolean;
   /** The tools the machine says it has, such as `opencode` for a machine a session can move to. */
   readonly tools?: ReadonlyArray<string>;
+  /** Whether it's the machine Herdr sessions go to. */
+  readonly herdrHome?: boolean;
+}
+
+export interface Renamed {
+  readonly machine: string;
+  readonly session: string;
+  readonly title: string;
+}
+
+export interface FocusCall extends FocusSession {
+  /** The machine whose Herdr window the call was for; `machine` is where the session runs. */
+  readonly on: string;
 }
 
 export interface Delivery {
@@ -110,6 +128,14 @@ export class Fixture extends Context.Service<
     readonly stops: Effect.Effect<ReadonlyArray<string>>;
     /** The sessions whose turn a worker was asked to stop, leaving them open. */
     readonly interrupts: Effect.Effect<ReadonlyArray<string>>;
+    /** Every `worker.renameSession` call that reached a worker. */
+    readonly renames: Effect.Effect<ReadonlyArray<Renamed>>;
+    /** Every `worker.focusSession` call, by the machine whose window it was for. */
+    readonly focuses: Effect.Effect<ReadonlyArray<FocusCall>>;
+    /** `focusSession` fails `RunnerFailed` with this message while it's set. */
+    readonly focusFails: Ref.Ref<string | undefined>;
+    /** `focusSession` fails `NotRunningHere` while this is set, as a worker does that can't find the session. */
+    readonly focusGone: Ref.Ref<boolean>;
     /** A session the worker runs, though the server didn't start it, as for a linked session. */
     readonly adopt: (machine: string, session: string) => Effect.Effect<void>;
     /** The worker no longer runs this session: calls for it fail `NotRunningHere`. */
@@ -166,6 +192,12 @@ export const standIns = Layer.effectContext(
     const compacts = yield* Ref.make<ReadonlyArray<string>>([]);
     const stops = yield* Ref.make<ReadonlyArray<string>>([]);
     const interrupts = yield* Ref.make<ReadonlyArray<string>>([]);
+
+    const renames = yield* Ref.make<ReadonlyArray<Renamed>>([]);
+    const focuses = yield* Ref.make<ReadonlyArray<FocusCall>>([]);
+    const focusFails = yield* Ref.make<string | undefined>(undefined);
+    const focusGone = yield* Ref.make(false);
+    const focused = yield* Ref.make<ReadonlySet<string>>(new Set());
     const drop = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
 
@@ -311,6 +343,42 @@ export const standIns = Layer.effectContext(
           hereOrGone(machine, session).pipe(
             Effect.andThen(Ref.update(interrupts, (all) => [...all, session])),
           ),
+        "worker.renameSession": ({ session, title }) =>
+          hereOrGone(machine, session).pipe(
+            Effect.andThen(
+              Ref.update(renames, (all) => [
+                ...all,
+                { machine, session, title },
+              ]),
+            ),
+          ),
+        "worker.focusSession": (input) =>
+          Effect.gen(function* () {
+            yield* Ref.update(focuses, (all) => [
+              ...all,
+              { ...input, on: machine },
+            ]);
+
+            const failure = yield* Ref.get(focusFails);
+
+            if (failure !== undefined)
+              return yield* new RunnerFailed({ message: failure });
+
+            if (yield* Ref.get(focusGone))
+              return yield* new NotRunningHere({
+                session: SessionId.make(input.session),
+              });
+
+            const opened = !(yield* Ref.get(focused)).has(
+              `${machine}:${input.session}`,
+            );
+
+            yield* Ref.update(focused, (all) =>
+              new Set(all).add(`${machine}:${input.session}`),
+            );
+
+            return { opened };
+          }),
         "worker.notify": unused,
         "worker.inboxSend": unused,
         "worker.inboxWithdraw": unused,
@@ -519,7 +587,7 @@ export const standIns = Layer.effectContext(
               lanes: options.lanes ?? 2,
               takesRuns: true,
               takesSessions: options.takesSessions ?? true,
-              herdrHome: false,
+              herdrHome: options.herdrHome ?? false,
             },
             connected: true,
             lastSeen: now,
@@ -567,6 +635,10 @@ export const standIns = Layer.effectContext(
       compacts: Ref.get(compacts),
       stops: Ref.get(stops),
       interrupts: Ref.get(interrupts),
+      renames: Ref.get(renames),
+      focuses: Ref.get(focuses),
+      focusFails,
+      focusGone,
       adopt: (machine, session) =>
         Ref.update(running, (all) => new Map(all).set(session, machine)),
       forget: (session) =>

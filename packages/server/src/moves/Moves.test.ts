@@ -145,6 +145,28 @@ test("a start is refused with its reason: the same machine, a machine nothing mo
   expect(result.offline).toContain("Alpha is offline");
 });
 
+test("a session that's a member of an open move is refused too, not only the one the move was started on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* connected;
+      const moves = yield* Service;
+      const root = yield* worker();
+      const child = yield* worker(root.id);
+
+      yield* fixture.disconnect("beta");
+      yield* moves.start({ session: root.id, to: beta });
+      yield* settle;
+
+      return yield* moves.start({ session: child.id, to: beta }).pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+    }),
+  );
+
+  expect(result).toBe("Worker is already moving to Beta");
+});
+
 test("a move to a machine that's away waits with the session held, and lands when it's back", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -53,6 +53,8 @@ const run = <A, E>(body: Effect.Effect<A, E, Services>, options?: Options) =>
 
 const alpha = MachineId.make("alpha");
 const beta = MachineId.make("beta");
+const gamma = MachineId.make("gamma");
+const delta = MachineId.make("delta");
 const upkeep = CoordinatorId.make("upkeep");
 const kestrel = CoordinatorId.make("kestrel");
 const general = CoordinatorId.make("general");
@@ -551,6 +553,197 @@ test("say passes attachments and steer to the worker, and an interrupt stops a r
   expect(result.stops).not.toContain(result.interrupts[0]);
   expect(result.ended).toMatchObject({ _tag: "SessionEnded" });
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a rename changes the title in the row, the search and the feed once the worker has it, and refuses an ended, lost or unreachable session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ title: "Wobbly tests" });
+
+      const changes = yield* Effect.forkChild(
+        Stream.runCollect(Stream.take(sessions.changes(), 1)),
+      );
+
+      yield* settle;
+
+      const renamed = yield* sessions.rename({
+        session: worker.id,
+        title: "Stable tests",
+      });
+
+      const lost = yield* begin({ title: "Lost" });
+      const ended = yield* begin({ title: "Done" });
+      const away = yield* begin({ title: "Away" });
+
+      yield* sessions.end({ session: ended.id });
+      yield* fixture.forget(lost.id);
+
+      const lostResult = yield* Effect.flip(
+        sessions.rename({ session: lost.id, title: "Found" }),
+      );
+
+      yield* fixture.disconnect("alpha");
+
+      return {
+        renamed,
+        row: yield* sessions.get({ session: worker.id }),
+        changed: yield* Fiber.join(changes),
+        old: yield* sessions.search({ text: "wobbly", limit: 10 }),
+        now: yield* sessions.search({ text: "stable", limit: 10 }),
+        calls: yield* fixture.renames,
+        ended: yield* Effect.flip(
+          sessions.rename({ session: ended.id, title: "Again" }),
+        ),
+        lostResult,
+        lostAfter: yield* sessions.get({ session: lost.id }),
+        away: yield* Effect.flip(
+          sessions.rename({ session: away.id, title: "Back" }),
+        ),
+        missing: yield* Effect.flip(
+          sessions.rename({
+            session: SessionId.make("ses_nope"),
+            title: "Nope",
+          }),
+        ),
+        awayRow: yield* sessions.get({ session: away.id }),
+      };
+    }),
+  );
+
+  expect(result.renamed.title).toBe("Stable tests");
+  expect(result.row.title).toBe("Stable tests");
+  expect(result.changed).toMatchObject([{ title: "Stable tests" }]);
+  expect(result.old).toEqual([]);
+  expect(result.now.map((each) => each.id)).toEqual([result.row.id]);
+  expect(result.calls).toMatchObject([
+    { machine: "alpha", title: "Stable tests" },
+  ]);
+  expect(result.ended).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.lostResult).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.lostAfter.state).toBe("ended");
+  expect(result.away).toMatchObject({ _tag: "NoRunner", machine: "alpha" });
+  expect(result.awayRow.title).toBe("Away");
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+const desktop = { tools: ["hc", "herdr-app"] } as const;
+
+test("bring to front picks the Herdr home, then the session's own machine, then the first by name, or the one asked for, and says what Herdr refused", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ title: "Flaky tests" });
+
+      const none = yield* Effect.flip(sessions.focus({ session: worker.id }));
+
+      yield* fixture.connect("beta", desktop);
+      yield* fixture.connect("delta", desktop);
+
+      const first = yield* sessions.focus({ session: worker.id });
+      const again = yield* sessions.focus({ session: worker.id });
+
+      const own = yield* begin({ title: "On delta", machine: delta });
+      const ownResult = yield* sessions.focus({ session: own.id });
+
+      yield* fixture.connect("gamma", { ...desktop, herdrHome: true });
+
+      const home = yield* sessions.focus({ session: worker.id });
+
+      const asked = yield* sessions.focus({ session: worker.id, on: beta });
+
+      const noDesktop = yield* Effect.flip(
+        sessions.focus({ session: worker.id, on: alpha }),
+      );
+
+      yield* Ref.set(fixture.focusFails, "No Herdr window is open");
+
+      const refused = yield* Effect.flip(
+        sessions.focus({ session: worker.id }),
+      );
+
+      yield* Ref.set(fixture.focusFails, undefined);
+
+      // Another viewer's worker not finding it doesn't end the session; its own machine's does
+      yield* Ref.set(fixture.focusGone, true);
+
+      const goneRemote = yield* Effect.flip(
+        sessions.focus({ session: worker.id }),
+      );
+
+      const goneRemoteRow = yield* sessions.get({ session: worker.id });
+      const onBeta = yield* begin({ title: "On beta", machine: beta });
+
+      const goneOwn = yield* Effect.flip(
+        sessions.focus({ session: onBeta.id, on: beta }),
+      );
+
+      const goneOwnRow = yield* sessions.get({ session: onBeta.id });
+
+      yield* Ref.set(fixture.focusGone, false);
+      yield* fixture.disconnect("alpha");
+
+      const away = yield* Effect.flip(sessions.focus({ session: worker.id }));
+
+      const ended = yield* begin({ title: "Done", machine: beta });
+
+      yield* sessions.end({ session: ended.id });
+
+      return {
+        none,
+        first,
+        again,
+        home,
+        asked,
+        noDesktop,
+        ownResult,
+        refused,
+        goneRemote,
+        goneRemoteRow,
+        goneOwn,
+        goneOwnRow,
+        away,
+        ended: yield* Effect.flip(sessions.focus({ session: ended.id })),
+        missing: yield* Effect.flip(
+          sessions.focus({ session: SessionId.make("ses_nope") }),
+        ),
+        calls: yield* fixture.focuses,
+      };
+    }),
+  );
+
+  expect(result.none).toMatchObject({ _tag: "NoRunner", runner: "herdr" });
+  // Nothing is the Herdr home or holds the session, so the first by name
+  expect(result.first).toEqual({ machine: beta, opened: true });
+  expect(result.again).toEqual({ machine: beta, opened: false });
+  expect(result.home).toEqual({ machine: gamma, opened: true });
+  expect(result.asked).toEqual({ machine: beta, opened: false });
+  expect(result.noDesktop).toMatchObject({
+    _tag: "NoRunner",
+    machine: "alpha",
+  });
+  expect(result.ownResult).toEqual({ machine: delta, opened: true });
+  expect(result.refused).toMatchObject({
+    _tag: "FocusFailed",
+    message: "No Herdr window is open",
+  });
+  expect(result.goneRemote).toMatchObject({ _tag: "FocusFailed" });
+  expect(result.goneRemoteRow.state).not.toBe("ended");
+  expect(result.goneOwn).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.goneOwnRow.state).toBe("ended");
+  expect(result.away).toMatchObject({ _tag: "NoRunner", machine: "alpha" });
+  expect(result.ended).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+
+  expect(result.calls[0]).toMatchObject({
+    on: "beta",
+    machine: "alpha",
+    runner: "headless",
+    directory: "/work",
+    title: "Flaky tests",
+  });
 });
 
 test("a wake is delivered once, retried under one key when the link drops, and stored for a machine that's away until it's back", async () => {
