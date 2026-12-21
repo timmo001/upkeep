@@ -80,6 +80,18 @@ test("places raise what is unserved, gone, contradicting or split", () => {
   ]);
 });
 
+test("a model already in any of a role's lists is in use, not a candidate", () => {
+  const lists = {
+    ...profiles,
+    builder: ["anthropic/claude-sonnet-5", "openai/gpt-7"],
+  };
+
+  const served = new Set([...everyProfile, "openai/gpt-7"]);
+  const found = candidates({ served, profiles: lists, known: {}, now: 5_000 });
+
+  expect(found.fresh).toEqual([]);
+});
+
 test("a first run remembers what's served, and finds nothing new", () => {
   const found = candidates({
     served: new Set([...everyProfile, "anthropic/claude-opus-6"]),

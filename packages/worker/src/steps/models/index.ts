@@ -430,7 +430,7 @@ export const check = Effect.fn("model-check.check")(function* (
 
   const found = candidates({
     served,
-    profiles: roles,
+    profiles: listsOf(profiles),
     known: Option.getOrUndefined(known),
     now,
   });

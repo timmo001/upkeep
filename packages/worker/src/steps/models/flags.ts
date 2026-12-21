@@ -155,15 +155,15 @@ export interface Candidates {
 /**
  * New served models in a role's family. With nothing known yet, what's
  * served is remembered as already known and nothing is new. A model in a
- * profile is in use, not a candidate.
+ * profile or in any of a role's lists is in use, not a candidate.
  */
 export const candidates = (input: {
   readonly served: ReadonlySet<string>;
-  readonly profiles: Profiles;
+  readonly profiles: Readonly<Record<string, string | ReadonlyArray<string>>>;
   readonly known: Known | undefined;
   readonly now: number;
 }): Candidates => {
-  const used = new Set(Object.values(input.profiles).map(modelOf));
+  const used = new Set(Object.values(input.profiles).flat().map(modelOf));
   const families = new Set([...used].map(familyOf));
 
   const members = [...input.served]

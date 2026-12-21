@@ -150,7 +150,12 @@ export const livebenchBoards = (
 
     for (const line of lines) {
       const name = line[0];
-      const values = indexes.map((index) => Number(line[index]));
+      const cells = indexes.map((index) => line[index]?.trim() ?? "");
+
+      // An empty cell is no score, not a score of 0
+      const values = cells.map((cell) =>
+        cell === "" ? Number.NaN : Number(cell),
+      );
 
       if (
         name !== undefined &&

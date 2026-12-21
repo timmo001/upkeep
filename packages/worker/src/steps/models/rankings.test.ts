@@ -96,6 +96,25 @@ test("a category of several columns scores a model by their mean", () => {
   expect(coding?.rows[0]?.value).toBe(70);
 });
 
+test("a model with an empty cell in a category has no score on it, not a score of 0", () => {
+  const found = livebenchBoards(
+    "model,x,y,r,s,t\na,60,80,1,1,1\nb,,90,1,1,1\nc,50,,1,1,1\n",
+    {
+      Coding: ["x", "y"],
+      "Long Agentic": ["r"],
+      Research: ["s"],
+      Reasoning: ["t"],
+    },
+  );
+
+  const coding = Result.isSuccess(found)
+    ? found.success.find((board) => board.task === "coding")
+    : undefined;
+
+  expect(coding?.rows.map((row) => row.name)).toEqual(["a"]);
+  expect(coding?.of).toBe(1);
+});
+
 test("a table or categories that aren't the shape they should be are refused, saying what's wrong", () => {
   const refusal = (csv: string, categories: Json) => {
     const found = livebenchBoards(csv, categories);
