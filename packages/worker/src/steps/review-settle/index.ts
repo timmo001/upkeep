@@ -208,11 +208,14 @@ const recommendAfterFailure = (
     "revise-fresh",
   ].find((id) => choices.some((choice) => choice.id === id));
 
-/** The change without its diff, semantic diffs or the mark that its patch was cut, for a change whose patch is being replaced. */
+/** The change without its diff, semantic diffs, rebase or the mark that its patch was cut, for a change whose patch is being replaced. */
 const omitDiff = (detail: ReviewDetail): ReviewDetail => {
-  const { diff, semantic, partial, ...rest } = detail;
+  const { diff, semantic, partial, rebase, ...rest } = detail;
 
-  return diff === undefined && semantic === undefined && partial === undefined
+  return diff === undefined &&
+    semantic === undefined &&
+    partial === undefined &&
+    rebase === undefined
     ? detail
     : rest;
 };
@@ -519,7 +522,7 @@ const forcePush = Effect.fnUntraced(function* (
       run: context.run,
       hold: context.hold,
       force: true,
-      asIs: true,
+      stamp: "none",
     })
     .pipe(
       Effect.catchTag("PushRejected", (error) =>

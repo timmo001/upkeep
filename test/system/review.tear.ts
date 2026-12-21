@@ -898,7 +898,25 @@ const rebasedBranch = async (app: Suite, repo: string) => {
   const item = await hold(
     app,
     repo,
-    await keptDetail(repo, tree, { branch: "follow" }),
+    await keptDetail(repo, tree, {
+      branch: "follow",
+      rebase: {
+        parent: "main",
+        from: await git(origin, ["rev-parse", "main~1"]),
+        to: await git(origin, ["rev-parse", "main"]),
+        picked: [
+          {
+            sha: await git(origin, ["rev-parse", "main"]),
+            subject: "Parent moves",
+          },
+        ],
+        replayed: 1,
+        unchanged: 1,
+        changed: [],
+        added: [],
+        dropped: [],
+      },
+    }),
   );
 
   return { origin, tree, item };

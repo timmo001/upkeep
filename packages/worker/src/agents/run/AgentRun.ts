@@ -18,6 +18,7 @@ import type { HeldKind } from "@upkeep/api/held/Schema";
 import type { CoordinatorId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { WikiPath } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
+import { Service as Log } from "@upkeep/api/log/Service";
 import { isHeal } from "@upkeep/api/runs/heal";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import type { Role } from "@upkeep/api/sessions/Schema";
@@ -35,6 +36,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  FileSystem,
   Layer,
   Option,
   Result,
@@ -48,7 +50,8 @@ import { CurrentRun } from "../../runtime/Steps.ts";
 import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
-import { diffOf, patchOf, storedPatch } from "./Patch.ts";
+import { diffOf, patchOf, savedDiff, storedPatch } from "./Patch.ts";
+import * as Rebase from "./Rebase.ts";
 import { semanticOf } from "./Semantic.ts";
 import { compose } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
@@ -88,6 +91,13 @@ export interface AgentRequest {
   readonly push?: "policy" | "caller";
   /** Push a rebase over the branch's tip as read when the checkout was made. */
   readonly force?: boolean;
+  /**
+   * The branch the change rebases the checkout's onto. A rebase that comes out
+   * clean (every commit replayed with the patch it had, none added or dropped)
+   * is pushed over the tip read with nothing held, and any other is held with
+   * only what changed in it.
+   */
+  readonly onto?: string;
   /** A `report`'s stable id, instead of `<automation>:<title slug>:<date>`. */
   readonly reportId?: string;
   /** Start from the coordinator's standing notes for `repo`, as a heal's investigator always does. */
@@ -244,6 +254,8 @@ export const make = Effect.gen(function* () {
   const coordinators = yield* Coordinators;
   const checkouts = yield* Checkouts;
   const git = yield* Git.make;
+  const fs = yield* FileSystem.FileSystem;
+  const log = yield* Log;
   const runLog = yield* RunLog;
   const opencode = yield* OpenCodeAccess;
   const outages = yield* Outages;
@@ -706,6 +718,94 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  /** What the agent's rebase did, for a request that is one and when git can say; nothing otherwise. */
+  const rebaseOf = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    worktree: Worktree,
+  ) {
+    if (request.onto === undefined) return Option.none<Rebase.Inspection>();
+
+    const read = yield* Rebase.inspect(git, fs, worktree, request.onto).pipe(
+      Effect.result,
+    );
+
+    if (Result.isSuccess(read)) return Option.some(read.success);
+
+    yield* runLog.warn(
+      `Couldn't tell what the rebase changed, so it's treated as not clean: ${read.failure.message}`,
+    );
+
+    return Option.none<Rebase.Inspection>();
+  });
+
+  /**
+   * Pushes a rebase that came out clean over the tip the checkout started
+   * from, which the lease holds the branch to, and says so in the Log: there is
+   * nothing in it to look at.
+   */
+  const landClean = Effect.fnUntraced(function* (
+    worktree: Worktree,
+    inspection: Rebase.Inspection,
+  ) {
+    const current = yield* CurrentRun;
+    const branch = worktree.branch;
+
+    if (branch === undefined)
+      return yield* failed(
+        `No branch to push: the checkout was made from ${worktree.ref}`,
+      );
+
+    const pushed = yield* checkouts
+      .push(worktree, {
+        branch,
+        run: current.run.id,
+        hold: false,
+        force: true,
+        stamp: "head",
+      })
+      .pipe(Effect.mapError(checkoutFailed));
+
+    if (!("sha" in pushed))
+      return yield* failed("The push was held when it should have gone");
+
+    const { rebase } = inspection;
+
+    const picked = rebase.picked
+      .slice(0, 5)
+      .map((each) => `${each.sha.slice(0, 8)} ${each.subject}`)
+      .join(", ");
+
+    yield* runLog.info(
+      `Pushed the clean rebase of ${pushed.repo} ${branch} at ${pushed.sha}, with no review`,
+    );
+
+    yield* log.append({
+      key: `${current.run.id}:${branch}:rebase`,
+      kind: "run",
+      text: `${pushed.repo} ${branch} was rebased onto ${rebase.parent} (${rebase.from.slice(0, 8)} to ${rebase.to.slice(0, 8)}) and pushed at ${pushed.sha.slice(0, 8)} with nothing to review. It picked up ${rebase.picked.length} ${rebase.picked.length === 1 ? "commit" : "commits"}: ${picked}${rebase.picked.length > 5 ? `, and ${rebase.picked.length - 5} more` : ""}. ${rebase.replayed} replayed ${rebase.replayed === 1 ? "commit is" : "commits are"} unchanged.`,
+      notable: true,
+      level: "info",
+      coordinator: current.coordinator,
+      run: current.run.id,
+      automation: current.automation,
+      data: {
+        repo: pushed.repo,
+        branch,
+        parent: rebase.parent,
+        from: rebase.from,
+        to: rebase.to,
+        picked: rebase.picked.map((each) => ({
+          sha: each.sha,
+          subject: each.subject,
+        })),
+        replayed: rebase.replayed,
+        pushed: pushed.sha,
+      },
+    });
+
+    return Output.cases.Push.make(pushed);
+  });
+
   const change = Effect.fnUntraced(function* (
     request: AgentRequest,
     workspace: Workspace,
@@ -754,6 +854,17 @@ export const make = Effect.gen(function* () {
     }
 
     const settings = yield* infra.settings();
+
+    // A clean rebase has nothing in it to look at, so it isn't held
+    const rebased = yield* rebaseOf(request, worktree);
+
+    if (
+      Option.isSome(rebased) &&
+      rebased.value.clean &&
+      request.reviewFirst !== true &&
+      !current.hold
+    )
+      return done([yield* landClean(worktree, rebased.value)]);
 
     const policy =
       request.reviewFirst === true
@@ -850,13 +961,27 @@ export const make = Effect.gen(function* () {
 
       if (branch === undefined) return undefined;
 
-      const patch = yield* patchOf(git, worktree).pipe(
-        Effect.mapError(checkoutFailed),
-      );
+      // A rebase is shown as only what it changed, not as the branch's whole change
+      const rebase = yield* rebaseOf(request, worktree);
 
-      const diff = yield* diffOf(git, worktree);
-
-      const semantic = yield* semanticOf(git, worktree);
+      const body: Pick<ReviewDetail, "patch"> &
+        Partial<
+          Pick<ReviewDetail, "partial" | "diff" | "semantic" | "rebase">
+        > = Option.isSome(rebase)
+        ? {
+            ...storedPatch(rebase.value.patch),
+            ...savedDiff(rebase.value.patch),
+            rebase: rebase.value.rebase,
+          }
+        : {
+            ...storedPatch(
+              yield* patchOf(git, worktree).pipe(
+                Effect.mapError(checkoutFailed),
+              ),
+            ),
+            ...(yield* diffOf(git, worktree)),
+            ...(yield* semanticOf(git, worktree)),
+          };
 
       return {
         repo: worktree.repo,
@@ -866,9 +991,7 @@ export const make = Effect.gen(function* () {
           sha: each.sha,
           subject: each.subject,
         })),
-        ...storedPatch(patch),
-        ...diff,
-        ...semantic,
+        ...body,
         reason: request.why,
         agentSummary: result.summary,
         reviewNotes: verdict.notes,
@@ -921,7 +1044,11 @@ export const make = Effect.gen(function* () {
       {
         kind: "review",
         title: `Review: ${request.title}`,
-        summary: `${result.summary}\n\nNot pushed. Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`,
+        summary: `${result.summary}\n\nNot pushed. ${
+          detail?.rebase === undefined
+            ? `Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`
+            : Rebase.describe(detail.rebase)
+        }`,
         ...(detail === undefined
           ? {
               choices: [

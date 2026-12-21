@@ -37,8 +37,9 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { Service as Held } from "@upkeep/api/held/Service";
-import { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, RunId, SessionId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
+import { Service as Log } from "@upkeep/api/log/Service";
 import {
   NoRunner,
   Profile,
@@ -68,12 +69,16 @@ import {
 import { TestClock } from "effect/testing";
 import {
   layer as checkoutsLayer,
+  messagesOn,
+  originOf,
+  outsidePush,
   removeRoot,
   repoSlug,
   seedOrigin,
   sh,
   tempRoot,
   tipOn,
+  tryGit,
 } from "../../checkouts/testing.ts";
 import * as Fixtures from "../../runtime/fixtures.ts";
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
@@ -112,6 +117,12 @@ interface RunAct {
   readonly repo: typeof widgets | typeof gadgets;
   readonly hold: boolean;
   readonly outage: Outage;
+  /**
+   * A drift rebase of a branch over a parent that moved, in place of a change:
+   * the agent's rebase replays every commit as it was (`clean`, which lands
+   * with nothing held) or resolves a conflict (`resolved`, which is held).
+   */
+  readonly rebase?: "clean" | "resolved";
 }
 
 type Act = RunAct;
@@ -137,6 +148,25 @@ const Reply = Schema.Struct({
   feedback: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
   reworkedText: Schema.Boolean,
+  /** What a rebase left on its branch and in the Log and the held review, null for any other run. */
+  followed: Schema.NullOr(
+    Schema.Struct({
+      before: Schema.String,
+      after: Schema.String,
+      /** The branch's commit messages, newest first, down to where it left the parent. */
+      messages: Schema.Array(Schema.String),
+      onParent: Schema.Boolean,
+      notable: Schema.Number,
+      held: Schema.NullOr(
+        Schema.Struct({
+          picked: Schema.Number,
+          unchanged: Schema.Number,
+          changed: Schema.Number,
+          patchFiles: Schema.Number,
+        }),
+      ),
+    }),
+  ),
 });
 
 const decodeReply = Schema.decodeUnknownSync(Reply);
@@ -150,6 +180,8 @@ interface Seen {
   timedOut: number;
   outageBack: number;
   feedback: number;
+  cleanRebases: number;
+  resolvedRebases: number;
 }
 
 interface Snap {
@@ -188,6 +220,7 @@ interface App {
   recoverAfter: number | null;
   downProbes: number;
   stalled: boolean;
+  rebase: "none" | "clean" | "resolved";
 }
 
 const block = (value: typeof Schema.Json.Type) =>
@@ -276,6 +309,24 @@ const commitIn = (app: App, directory: string) => {
 const needsCommit = (app: App) =>
   app.contract === "change" &&
   (app.agent === "valid" || app.agent === "repaired");
+
+/** The conflicting file a rebase act's branch and its parent both add, named for the act. */
+const sharedOf = (turn: number) => `shared-${turn}.txt`;
+
+/** The agent's rebase onto the parent's moved tip, and the resolution of its conflict when there is one. */
+const rebaseIn = (app: App, directory: string) => {
+  const stopped = tryGit(directory, [
+    "rebase",
+    "--quiet",
+    "refs/remotes/origin/main",
+  ]);
+
+  if (stopped === 0) return;
+
+  writeFileSync(`${directory}/${sharedOf(app.turn)}`, "parent\nown\n");
+  sh(directory, ["add", "-A"]);
+  sh(directory, ["-c", "core.editor=true", "rebase", "--continue"]);
+};
 
 const sessionIdOf = (value: string) => SessionId.make(value);
 
@@ -385,7 +436,8 @@ const newRuntime = (app: () => App, root: string) => {
         } else if (state.agent === "broken" || state.agent === "repaired") {
           created.text = "I did the work, but I forgot the block.";
         } else {
-          if (needsCommit(state)) commitIn(state, created.directory);
+          if (state.rebase !== "none") rebaseIn(state, created.directory);
+          else if (needsCommit(state)) commitIn(state, created.directory);
 
           created.text = agentText(state.contract, state.agent);
         }
@@ -586,6 +638,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       recoverAfter: null,
       downProbes: 0,
       stalled: false,
+      rebase: "none",
     };
 
     current = app;
@@ -594,6 +647,7 @@ const agentHost = host<App, Act, Reply, Snap>({
   },
   act: async (app, a): Promise<Reply> => {
     app.turn += 1;
+    app.rebase = a.rebase ?? "none";
     app.contract = a.contract;
     app.agent = a.agent;
     app.reviewer = a.reviewer;
@@ -608,6 +662,40 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.stalled = false;
 
     const run = `run_${app.turn}`;
+    const branch = `follow-${app.turn}`;
+    const shared = sharedOf(app.turn);
+
+    // A branch of two own commits (and, to conflict, one that adds what its parent then adds), over a parent that moves on by two
+    if (a.rebase !== undefined) {
+      const own = (file: string, text: string, message: string) =>
+        outsidePush(app.root, a.repo, branch, file, text, message);
+
+      own("own-1.txt", "1\n", "Own one");
+      own("own-2.txt", "2\n", "Own two");
+
+      if (a.rebase === "resolved") own(shared, "own\n", "Own shared");
+
+      outsidePush(
+        app.root,
+        a.repo,
+        "main",
+        `parent-${app.turn}.txt`,
+        "p\n",
+        "Parent one",
+        "main",
+      );
+      outsidePush(
+        app.root,
+        a.repo,
+        "main",
+        a.rebase === "resolved" ? shared : `parent-${app.turn}-2.txt`,
+        a.rebase === "resolved" ? "parent\n" : "p2\n",
+        "Parent two",
+        "main",
+      );
+    }
+
+    const followBefore = tipOn(app.root, a.repo, branch);
     const first = app.sessions.length;
     const proposals = app.proposals.length;
     const tipBefore = tipOn(app.root, a.repo, "main");
@@ -653,6 +741,11 @@ const agentHost = host<App, Act, Reply, Snap>({
             findings: [],
             workspace: change ? "checkout" : "scratch",
             edits: change,
+            ...(a.rebase !== undefined && {
+              ref: branch,
+              onto: "main",
+              force: true,
+            }),
           }),
         );
       }).pipe(
@@ -672,8 +765,60 @@ const agentHost = host<App, Act, Reply, Snap>({
       ),
     );
 
+    const fresh = heldAfter.filter(
+      (each) => !heldBefore.some((old) => old.id === each.id),
+    );
+
+    const followed =
+      a.rebase === undefined
+        ? null
+        : await app.runtime.runPromise(
+            Effect.gen(function* () {
+              const held = yield* Held;
+              const log = yield* Log;
+
+              const detail =
+                fresh[0] === undefined
+                  ? null
+                  : yield* held.detail({ held: fresh[0].id });
+
+              const entries = yield* log.read({
+                run: RunId.make(run),
+                notableOnly: true,
+                limit: 20,
+              });
+
+              return {
+                before: followBefore ?? "",
+                after: tipOn(app.root, a.repo, branch) ?? "",
+                messages: messagesOn(app.root, a.repo, branch),
+                onParent:
+                  tryGit(originOf(app.root, a.repo), [
+                    "merge-base",
+                    "--is-ancestor",
+                    "refs/heads/main",
+                    `refs/heads/${branch}`,
+                  ]) === 0,
+                notable: entries.entries.filter((each) =>
+                  each.text.includes("nothing to review"),
+                ).length,
+                held:
+                  detail?.rebase === undefined
+                    ? null
+                    : {
+                        picked: detail.rebase.picked.length,
+                        unchanged: detail.rebase.unchanged,
+                        changed: detail.rebase.changed.length,
+                        patchFiles: (detail.patch.match(/^diff --git /gm) ?? [])
+                          .length,
+                      },
+              };
+            }),
+          );
+
     const base = {
       op: "run" as const,
+      followed,
       builders: builders.length,
       reviewers: reviewers.length,
       builderEnded: builders.filter((each) => each.ended).length,
@@ -813,6 +958,11 @@ const runs: ReadonlyArray<RunAct> = [
       end,
     })),
   ),
+  ...(["clean", "resolved"] as const).map((rebase): RunAct => ({
+    ...plain("change", "valid", false),
+    repo: gadgets,
+    rebase,
+  })),
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -826,6 +976,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     timedOut: 0,
     outageBack: 0,
     feedback: 0,
+    cleanRebases: 0,
+    resolvedRebases: 0,
   }),
   choices(): Array<Choice<Act>> {
     return runs.map((each) => choice<Act>(each));
@@ -898,6 +1050,58 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         a.agent === "question")
     )
       expect(reply.failure, "a-good-run-succeeds").toEqual(null);
+
+    if (a.rebase !== undefined && reply.followed !== null) {
+      const { followed } = reply;
+
+      if (a.rebase === "clean") {
+        expect(reply.outcome, "a-clean-rebase-is-done").toEqual("done");
+        expect(reply.outputs, "a-clean-rebase-is-pushed").toEqual(["Push"]);
+        expect(reply.heldOpened, "a-clean-rebase-holds-nothing").toEqual(0);
+        expect(followed.notable, "a-clean-rebase-says-so-in-the-log").toEqual(
+          1,
+        );
+        assert(
+          followed.after !== followed.before,
+          "a-clean-rebase-moves-the-branch",
+          followed.after,
+        );
+        expect(followed.onParent, "a-clean-rebase-sits-on-the-parent").toEqual(
+          true,
+        );
+        assert(
+          /^Own two\n\nUpkeep-Run: run_\d+$/.test(followed.messages[0] ?? ""),
+          "a-clean-rebase-stamps-its-head",
+          followed.messages[0] ?? "",
+        );
+        expect(
+          followed.messages[1],
+          "a-clean-rebase-leaves-the-replayed-commits-as-they-were",
+        ).toEqual("Own one");
+        w.state.pushed += 1;
+        w.state.cleanRebases += 1;
+      } else {
+        expect(reply.outcome, "a-resolved-rebase-is-held").toEqual("held");
+        expect(reply.outputs, "a-resolved-rebase-pushes-nothing").toEqual([
+          "Held",
+        ]);
+        expect(
+          followed.after,
+          "a-resolved-rebase-leaves-the-branch-alone",
+        ).toEqual(followed.before);
+        expect(followed.notable, "a-resolved-rebase-isnt-logged-clean").toEqual(
+          0,
+        );
+        expect(
+          followed.held,
+          "a-resolved-rebase-shows-only-what-changed",
+        ).toEqual({ picked: 2, unchanged: 2, changed: 1, patchFiles: 1 });
+        w.state.held += 1;
+        w.state.resolvedRebases += 1;
+      }
+
+      return;
+    }
 
     if (a.agent === "repaired" && a.outage === "none") w.state.repaired += 1;
 
@@ -1079,6 +1283,17 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     if (w.state.outageBack > 0) w.collect("outage-waited-out");
 
     if (w.state.feedback > 0) w.collect("points-sent-back");
+
+    if (w.state.cleanRebases > 0) w.collect("clean-rebase");
+
+    if (w.state.resolvedRebases > 0) w.collect("resolved-rebase");
   },
-  cover: { held: 1, pushed: 1, "timed-out": 1, "outage-waited-out": 1 },
+  cover: {
+    held: 1,
+    pushed: 1,
+    "timed-out": 1,
+    "outage-waited-out": 1,
+    "clean-rebase": 0.3,
+    "resolved-rebase": 0.3,
+  },
 });

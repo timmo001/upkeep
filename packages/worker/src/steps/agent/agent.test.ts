@@ -249,6 +249,37 @@ propTest(
   ),
 );
 
+test("a rebase's request names the branch it goes onto, and nothing else does", async () => {
+  const make = (key: string, data: NonNullable<Finding["data"]>): Finding => ({
+    key,
+    summary: key,
+    repo: repo("acme/a"),
+    data,
+  });
+
+  const rebase = await run(
+    [make("f-1", { ref: "follower", rewrite: true, parent: "main" })],
+    input("change"),
+    ok,
+  );
+
+  expect(rebase.requests.map((each) => each.onto)).toEqual(["main"]);
+
+  const others = await run(
+    [
+      make("f-2", { ref: "follower", parent: "main" }),
+      make("f-3", { ref: "other", rewrite: true }),
+    ],
+    input("change"),
+    ok,
+  );
+
+  expect(others.requests.map((each) => each.onto)).toEqual([
+    undefined,
+    undefined,
+  ]);
+});
+
 propTest(
   "the outcome is failed if any group failed, else held, else done, else nothing",
   property(

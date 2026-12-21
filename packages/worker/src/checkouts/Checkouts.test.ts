@@ -395,7 +395,7 @@ test("an as-is push lands another run's commit untouched, over the tip it read",
           branch: "x",
           run: two,
           hold: false,
-          asIs: true,
+          stamp: "none",
         }),
       };
     }),
@@ -404,6 +404,36 @@ test("an as-is push lands another run's commit untouched, over the tip it read",
   expect(seen.pushed).toMatchObject({ sha: seen.head });
   expect(tipOn(root, repo, "x")).toBe(seen.head);
   expect(messagesOn(root, repo, "x")[0]).toBe("First\n\nUpkeep-Run: run-one");
+});
+
+test("a head-stamped push puts the run's trailer on the tip alone, in place of another run's", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "agent", run: two });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "First", run: one });
+      write(made, "b.txt", "b");
+      yield* checkouts.commit(made, { message: "Second", run: one });
+
+      return yield* checkouts.push(made, {
+        branch: "x",
+        run: two,
+        hold: false,
+        stamp: "head",
+      });
+    }),
+  );
+
+  expect(seen).toMatchObject({ sha: tipOn(root, repo, "x") });
+  expect(messagesOn(root, repo, "x").slice(0, 3)).toEqual([
+    "Second\n\nUpkeep-Run: run-two",
+    "First\n\nUpkeep-Run: run-one",
+    "Seed",
+  ]);
 });
 
 test("a held push says what would go and pushes nothing", async () => {

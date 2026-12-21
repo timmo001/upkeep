@@ -126,11 +126,13 @@ export interface PushInput {
    */
   readonly force?: boolean;
   /**
-   * Push the commits as they are, without stamping the run's trailer on them:
-   * for a change already shown for approval, whose tip was checked, so what
-   * lands is the very commit he saw.
+   * Which commits get the run's trailer before the push: all the worktree's
+   * unpublished ones (the default), only the head, which is the one the
+   * server reads to tell its own push from anyone else's, or none, for a
+   * change already shown for approval, whose tip was checked, so what lands
+   * is the very commit he saw.
    */
-  readonly asIs?: boolean;
+  readonly stamp?: "all" | "head" | "none";
 }
 
 export interface PushMove {
@@ -905,6 +907,31 @@ export const make = (config: CheckoutsConfig) =>
         );
     });
 
+    /** Puts the run's trailer on the head commit alone, in place of any other run's. */
+    const stampHead = Effect.fnUntraced(function* (
+      target: Worktree,
+      run: RunId,
+    ) {
+      const message = yield* git.run(
+        ["log", "-1", "--format=%B"],
+        options(target.path),
+      );
+
+      if (Trailer.runOf(message) === run) return;
+
+      yield* git.run(
+        [
+          "commit",
+          "--quiet",
+          "--amend",
+          "--no-verify",
+          "-m",
+          Trailer.with(message, run),
+        ],
+        options(target.path, undefined, authorEnv),
+      );
+    });
+
     const headOf = (target: Worktree) =>
       git
         .run(["rev-parse", "HEAD"], options(target.path))
@@ -1042,7 +1069,8 @@ export const make = (config: CheckoutsConfig) =>
         Effect.gen(function* () {
           yield* ensure(target.repo);
 
-          if (input.asIs !== true) yield* stampAll(target, input.run);
+          if (input.stamp === "head") yield* stampHead(target, input.run);
+          else if (input.stamp !== "none") yield* stampAll(target, input.run);
 
           const expected = expectedOf(target, input.branch);
 

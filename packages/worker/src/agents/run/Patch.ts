@@ -42,6 +42,12 @@ export interface SavedDiff {
 
 const none: SavedDiff = {};
 
+/** A diff as the item keeps it: empty when it has nothing or is over the cap, which a cut diff wouldn't match. */
+export const savedDiff = (diff: string): SavedDiff =>
+  diff.trim() === "" || new TextEncoder().encode(diff).length > maxPatchBytes
+    ? none
+    : { diff };
+
 /**
  * The same change as one unified diff (`git diff from to`), for a review
  * item's `diff`: the Inbox's guided review wants one diff whose files are
@@ -74,11 +80,6 @@ export const diffOf = (
       { cwd: worktree.path },
     )
     .pipe(
-      Effect.map((diff) =>
-        diff.trim() === "" ||
-        new TextEncoder().encode(diff).length > maxPatchBytes
-          ? none
-          : ({ diff } satisfies SavedDiff),
-      ),
+      Effect.map(savedDiff),
       Effect.orElseSucceed(() => none),
     );

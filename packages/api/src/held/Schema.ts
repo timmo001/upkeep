@@ -96,6 +96,36 @@ export const ReviewCommit = Schema.Struct({
 export interface ReviewCommit extends Schema.Schema.Type<typeof ReviewCommit> {}
 
 /**
+ * What a rebase of a followed branch changed, for a review that shows only
+ * that: the parent's commits it picked up, and how the replayed commits
+ * compare with the ones they replace (`git range-diff`). A replayed commit
+ * whose patch is as it was is only counted.
+ */
+export const ReviewRebase = Schema.Struct({
+  /** The branch it follows. */
+  parent: Schema.NonEmptyString,
+  /** The parent's tip the branch sat on before the rebase, and the one it sits on now. */
+  from: Schema.NonEmptyString,
+  to: Schema.NonEmptyString,
+  /** The parent's commits picked up, oldest first. */
+  picked: Schema.Array(ReviewCommit),
+  /** How many of the branch's own commits were replayed. */
+  replayed: Schema.Int,
+  /** How many of those came out with the patch they had. */
+  unchanged: Schema.Int,
+  /** Replayed commits whose patch (or message) changed: the commit as it was and as it is. */
+  changed: Schema.Array(
+    Schema.Struct({ was: ReviewCommit, now: ReviewCommit }),
+  ),
+  /** Commits the rebase added, which the branch didn't have. */
+  added: Schema.Array(ReviewCommit),
+  /** Commits the rebase dropped. */
+  dropped: Schema.Array(ReviewCommit),
+});
+
+export interface ReviewRebase extends Schema.Schema.Type<typeof ReviewRebase> {}
+
+/**
  * sem-jiff's semantic diff of one changed file it reads, for the review
  * sheet's Semantic view: both whole texts, the patch its operations sit on,
  * the operations and folds as the diff viewer draws them, and how many
@@ -167,6 +197,14 @@ export const ReviewDetail = Schema.Struct({
    * that held it doesn't make it: the sheet then draws the plain line diff.
    */
   semantic: Schema.optionalKey(Schema.Array(SemanticFile)),
+  /**
+   * Set when the change is a rebase of a followed branch that isn't clean:
+   * `patch` and `diff` then hold only the range-diff of each commit it
+   * changed, added or dropped (one file each, named by the commit), never the
+   * branch's whole change, and `commits` is still every commit the kept
+   * worktree holds, which Approve checks before it pushes.
+   */
+  rebase: Schema.optionalKey(ReviewRebase),
   reason: Schema.optionalKey(Schema.String),
   agentSummary: Schema.optionalKey(Schema.String),
   reviewNotes: Schema.optionalKey(Schema.String),

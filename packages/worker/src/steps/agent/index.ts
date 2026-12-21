@@ -36,6 +36,8 @@ const Hints = Schema.Struct({
   ref: Schema.optionalKey(Schema.NonEmptyString),
   /** The fix is a rebase, so its push is forced over the tip read. */
   rewrite: Schema.optionalKey(Schema.Boolean),
+  /** The branch a rebase puts the finding's branch on. */
+  parent: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 const decodeHints = Schema.decodeUnknownOption(Hints);
@@ -53,6 +55,12 @@ export const refOf = (finding: Finding): string | undefined =>
   hintsOf(finding).ref;
 
 export const rewrites = (finding: Finding) => hintsOf(finding).rewrite === true;
+
+/** The branch a group's rebase goes onto: its first rewriting finding that names one. */
+export const ontoOf = (findings: ReadonlyArray<Finding>): string | undefined =>
+  findings
+    .filter(rewrites)
+    .flatMap((finding) => hintsOf(finding).parent ?? [])[0];
 
 export interface Group {
   readonly repo?: RepoSlug;
@@ -197,6 +205,8 @@ export const act = Effect.fn("agent.act")(function* (
       continue;
     }
 
+    const onto = ontoOf(group.findings);
+
     const outcome = yield* Effect.scoped(
       agentRun.run({
         key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
@@ -216,6 +226,7 @@ export const act = Effect.fn("agent.act")(function* (
         edits: input.output === "change",
         ...(input.timeBox !== undefined && { minutes: input.timeBox }),
         force: group.findings.some(rewrites),
+        ...(onto !== undefined && { onto }),
       }),
     ).pipe(
       Effect.map((result) => result.outcome),
