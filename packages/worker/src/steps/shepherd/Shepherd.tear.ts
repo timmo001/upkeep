@@ -452,7 +452,7 @@ export default test<
 
     if (raw.op === "sweep" && raw.merged === true && raw.hold !== true)
       assert(
-        raw.state === undefined,
+        raw.state === undefined || raw.state === "stopped",
         "a-merged-pull-request-is-removed-from-the-list",
         `${raw.state}`,
       );

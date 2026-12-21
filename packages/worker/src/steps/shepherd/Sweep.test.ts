@@ -217,5 +217,11 @@ test("a pull request stopped by hand stays listed with its reason while it's ope
       "stopped",
       "Taken away from Shepherd",
     ]);
+
+    // It isn't read again within a day, so a merge in between waits for the next check
+    env.world.state = "MERGED";
+
+    expect((await pass(env, "sweep")).failure).toBeUndefined();
+    expect((await recordOf(env, 1))?.state).toBe("stopped");
   });
 });

@@ -77,6 +77,9 @@ const Kind = {
   fix: "fix",
 } as const;
 
+/** How often a stopped pull request is read to see whether it has ended. */
+const stoppedRecheck = 24 * 60 * 60 * 1000;
+
 const FixData = Schema.Struct({
   number: Schema.Int,
   waiting: Schema.Array(Schema.String),
@@ -533,16 +536,26 @@ const sweepCheck = Effect.fnUntraced(function* (
       Effect.flatMap((read) => read(PullRequests.glance(repo, number))),
     );
 
-    // A stopped one is read only to see whether it has ended, so a merged or
-    // closed one that was stopped before Shepherd removed them goes too; a
-    // read that fails leaves it for the next sweep
-    const pull =
-      state === "stopped"
-        ? Option.getOrUndefined(yield* Effect.option(readPull))
-        : yield* readPull;
+    let pull: PullRequests.Glance | undefined;
 
-    if (pull === undefined) continue;
+    if (state === "stopped") {
+      // A stopped one is read only to see whether it has ended, so a merged
+      // or closed one that was stopped before Shepherd removed them goes
+      // too, and at most once a day: a failed read counts as checked
+      const now = yield* Clock.currentTimeMillis;
+      const checked = tracked.seen.checked;
 
+      if (checked !== undefined && now - checked < stoppedRecheck) continue;
+
+      pull = Option.getOrUndefined(yield* Effect.option(readPull));
+
+      if (!context.hold)
+        yield* store.update(tracked, {
+          seen: Object.assign({}, tracked.seen, { checked: now }),
+        });
+
+      if (pull === undefined) continue;
+    } else pull = yield* readPull;
     const mark = PullRequests.markOf(pull);
 
     if (pull.state !== "OPEN") {

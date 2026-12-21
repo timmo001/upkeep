@@ -1759,8 +1759,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
-        // The sweep lets go of a merged pull request by updating it, as the
-        // stop by hand is the person's
+        // The sweep lets go of a merged pull request with `shepherdRemove`,
+        // which a worker may call; the stop by hand is the person's
         githubShepherdStopAsWorker: yield* outcome(
           Effect.flatMap(GitHubService, (github) =>
             github.shepherdStop(shepherd),

@@ -92,6 +92,8 @@ export const Seen = Schema.Struct({
   held: Schema.optionalKey(HeldFix),
   /** When it was last read or fixed, in epoch milliseconds, for releasing idle worktrees. */
   at: Schema.optionalKey(Schema.Number),
+  /** When a stopped pull request was last read to see whether it has ended, in epoch milliseconds; a failed read counts. */
+  checked: Schema.optionalKey(Schema.Number),
 });
 
 export interface Seen extends Schema.Schema.Type<typeof Seen> {}
