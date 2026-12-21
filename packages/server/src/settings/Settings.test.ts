@@ -141,7 +141,7 @@ test("profiles start as the approved table and a change replaces the map and wri
     "github-copilot/gpt-6.3-astra#medium",
   ]);
   expect<ReadonlyArray<string>>(seed.roles.builder).toEqual([
-    "github-copilot/claude-sonnet-5.5#high",
+    "github-copilot/claude-sonnet-5.6#high",
     "github-copilot/claude-opus-5.5#high",
   ]);
   expect<ReadonlyArray<string>>(stored.roles.builder).toEqual([

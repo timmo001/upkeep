@@ -24,7 +24,7 @@ export const defaultProfiles: Profiles = {
       profile("claude-agent/opus#high"),
     ],
     builder: [
-      profile("github-copilot/claude-sonnet-5.5#high"),
+      profile("github-copilot/claude-sonnet-5.6#high"),
       profile("github-copilot/claude-opus-5.5#high"),
     ],
     reviewer: [
@@ -32,7 +32,7 @@ export const defaultProfiles: Profiles = {
       profile("github-copilot/gpt-6.3-astra#medium"),
     ],
     quick: [
-      profile("github-copilot/claude-sonnet-5.5#high"),
+      profile("github-copilot/claude-sonnet-5.6#high"),
       profile("github-copilot/claude-haiku-5.5"),
     ],
   },
