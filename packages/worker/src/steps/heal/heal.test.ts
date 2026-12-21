@@ -12,7 +12,7 @@ import { FailedRun } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { Trigger } from "@upkeep/api/automations/Schema";
 import { Fired } from "@upkeep/api/runs/Schema";
-import { StepCall, type StepContext } from "@upkeep/api/steps";
+import { StepCall, type Finding, type StepContext } from "@upkeep/api/steps";
 import { layer as heldLayer } from "@upkeep/server/held/testing";
 import {
   Fixture,
@@ -67,6 +67,10 @@ interface Round {
   readonly repo?: RepoSlug | null;
   /** The investigator holds a failure for what it was sent. */
   readonly investigates?: boolean;
+  /** The user dismissed every open failure before this run. */
+  readonly dismisses?: boolean;
+  /** Claimed with the run before it, so its check runs before that run acts. */
+  readonly together?: boolean;
   /** When the heal run was queued, which is when its failure happened. */
   readonly failedAt?: number;
 }
@@ -108,7 +112,9 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
       readonly held: number;
     }> = [];
 
-    for (const [index, round] of rounds.entries()) {
+    const summaries: Array<string> = [];
+
+    const prepare = (round: Round, index: number) => {
       const hold = round.hold === true;
 
       const made = claimedRun({
@@ -139,31 +145,83 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
         hold,
       };
 
+      return { round, claimed, current, context };
+    };
+
+    const prepared = rounds.map(prepare);
+
+    for (let index = 0; index < prepared.length;) {
+      // A round that is claimed together with the one before it checks before that one acts
+      let end = index + 1;
+
+      while (rounds[end]?.together === true) end++;
+
+      const group = prepared.slice(index, end);
+
       results.push(
-        await runtime.runPromise(
+        ...(await runtime.runPromise(
           Effect.gen(function* () {
-            const found = yield* step.check(input, context);
-            const acted = yield* step.act(found, input, context);
+            const checked: Array<ReadonlyArray<Finding>> = [];
 
-            if (round.investigates === true && acted.findings.length > 0)
-              yield* (yield* Held).hold({
-                kind: "failure",
-                coordinator: claimed.coordinator,
-                title: "Investigated",
-                summary: "What the investigator found.",
-                choices: [],
-                about: { run: claimed.id },
+            for (const { round, current, context } of group) {
+              if (round.dismisses === true) {
+                const held = yield* Held;
+
+                for (const item of yield* held.list({
+                  kinds: ["failure"],
+                  states: ["open"],
+                }))
+                  yield* held.withdraw({ held: item.id });
+              }
+
+              checked.push(
+                yield* step
+                  .check(input, context)
+                  .pipe(Effect.provideService(CurrentRun, current)),
+              );
+            }
+
+            const done: Array<{
+              readonly found: ReadonlyArray<string>;
+              readonly outcome: string;
+              readonly passed: number;
+              readonly held: number;
+            }> = [];
+
+            for (const [position, member] of group.entries()) {
+              const { round, claimed, current, context } = member;
+              const found = checked[position] ?? [];
+
+              const acted = yield* step
+                .act(found, input, context)
+                .pipe(Effect.provideService(CurrentRun, current));
+
+              summaries.push(acted.summary);
+
+              if (round.investigates === true && acted.findings.length > 0)
+                yield* (yield* Held).hold({
+                  kind: "failure",
+                  coordinator: claimed.coordinator,
+                  title: "Investigated",
+                  summary: "What the investigator found.",
+                  choices: [],
+                  about: { run: claimed.id },
+                });
+
+              done.push({
+                found: found.map((each) => String(each.kind)),
+                outcome: acted.outcome,
+                passed: acted.findings.length,
+                held: acted.outputs.length,
               });
+            }
 
-            return {
-              found: found.map((each) => String(each.kind)),
-              outcome: acted.outcome,
-              passed: acted.findings.length,
-              held: acted.outputs.length,
-            };
-          }).pipe(Effect.provideService(CurrentRun, current)),
-        ),
+            return done;
+          }),
+        )),
       );
+
+      index = end;
     }
 
     const after = await runtime.runPromise(
@@ -181,7 +239,7 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
       }),
     );
 
-    return { results, after };
+    return { results, summaries, after };
   } finally {
     await runtime.dispose();
   }
@@ -371,6 +429,62 @@ test("a failure with no repository is held for the coordinator, never sent to an
 
   expect(after.failures).toHaveLength(1);
   expect(after.failures[0]?.title).toContain("no repository");
+  expect(after.failures[0]?.summary).toContain("run_failed_2");
+});
+
+test("a no-repository failure that was held and then dismissed puts older runs in hand, worded as held, not as sent to an investigator", async () => {
+  const timedOut = "Timed out after 30 minutes";
+
+  const { results, summaries } = await heals([
+    { payload: failure(timedOut, schedule), repo: null },
+    {
+      payload: failure(timedOut, schedule, "run_failed_2"),
+      repo: null,
+      dismisses: true,
+      failedAt: start - 30_000,
+    },
+  ]);
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["investigate"],
+    ["in-hand"],
+  ]);
+
+  expect(summaries[1]).toContain("held for you with no repository");
+  expect(summaries[1]).not.toContain("an investigator already has it");
+});
+
+test("runs claimed together for one failure send one investigator: the one that acts second finds it taken", async () => {
+  const timedOut = "Timed out after 30 minutes";
+
+  const { results, summaries } = await heals([
+    { payload: failure(timedOut, schedule) },
+    { payload: failure(timedOut, schedule, "run_failed_2"), together: true },
+  ]);
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["investigate"],
+    ["investigate"],
+  ]);
+
+  expect(results.map((each) => each.passed)).toEqual([1, 0]);
+  expect(summaries[1]).toContain("an investigator already has it");
+});
+
+test("a no-repository failure claimed twice together is held once and the other attaches", async () => {
+  const timedOut = "Timed out after 30 minutes";
+
+  const { results, after } = await heals([
+    { payload: failure(timedOut, schedule), repo: null },
+    {
+      payload: failure(timedOut, schedule, "run_failed_2"),
+      repo: null,
+      together: true,
+    },
+  ]);
+
+  expect(results.map((each) => each.held)).toEqual([1, 0]);
+  expect(after.failures).toHaveLength(1);
   expect(after.failures[0]?.summary).toContain("run_failed_2");
 });
 

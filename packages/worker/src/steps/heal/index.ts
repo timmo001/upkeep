@@ -59,8 +59,10 @@ const Retried = Schema.Struct({ at: Schema.Finite });
 /** The heal run that last took a subject, whose held failures say whether it's still open. */
 const Seen = Schema.Struct({ run: RunId });
 
-/** When a subject was last sent to an investigator, so a failure from before then is already in its hands. */
-const Investigated = Schema.Struct({ at: Schema.Finite });
+/** That a subject was sent to an investigator, or held with no repository to send it to; when the server wrote it says which failures it already had. */
+const Investigated = Schema.Struct({
+  held: Schema.optionalKey(Schema.Boolean),
+});
 
 /** What a finding carries from the check to the act and the investigator. */
 const Data = Schema.Struct({
@@ -71,6 +73,8 @@ const Data = Schema.Struct({
   sameError: Schema.NonEmptyString,
   /** A failure for this subject is still open. */
   open: Schema.Boolean,
+  /** What took the failure already was held with no repository, not sent to an investigator. */
+  heldNoRepo: Schema.Boolean,
   failed: FailedRun,
 });
 
@@ -117,25 +121,33 @@ const openFailure = Effect.fnUntraced(function* (
 /**
  * Whether an investigator was sent one of these subjects after this heal run
  * was queued, which is when its failure happened: it had that failure in
- * front of it already, whether it's still running or has finished.
+ * front of it already, whether it's still running or has finished. Both times
+ * are the server's, so the workers' clocks don't matter. It says whether the
+ * failure was held with no repository instead.
  */
 const investigatedSince = Effect.fnUntraced(function* (
   subjects: ReadonlyArray<string>,
 ) {
   const state = yield* StepState;
   const current = yield* CurrentRun;
-  const failedAt = DateTime.toEpochMillis(current.run.queuedAt);
 
   for (const subject of subjects) {
-    const sent = yield* state.get(
+    const sent = yield* state.find(
       `${investigatedPrefix}${subject}`,
       Investigated,
     );
 
-    if (Option.isSome(sent) && sent.value.at >= failedAt) return true;
+    if (
+      Option.isSome(sent) &&
+      DateTime.isGreaterThanOrEqualTo(
+        sent.value.updatedAt,
+        current.run.queuedAt,
+      )
+    )
+      return Option.some({ held: sent.value.value.held === true });
   }
 
-  return false;
+  return Option.none<{ readonly held: boolean }>();
 });
 
 export const check = Effect.fn("heal.check")(function* (
@@ -174,7 +186,8 @@ export const check = Effect.fn("heal.check")(function* (
   // The same automation and cause, or the same error from any of the
   // coordinator's automations or repositories, is one decision
   const open = (yield* openFailure([subject, sameError])) !== undefined;
-  const inHand = yield* investigatedSince([subject, sameError]);
+  const handed = yield* investigatedSince([subject, sameError]);
+  const inHand = Option.isSome(handed);
 
   const plan = decide({ cause, fired, retried, open, inHand });
 
@@ -200,6 +213,7 @@ export const check = Effect.fn("heal.check")(function* (
         subject,
         sameError,
         open,
+        heldNoRepo: Option.isSome(handed) && handed.value.held,
         failed: failed.value,
       }),
     } satisfies Finding,
@@ -237,7 +251,23 @@ export const act = Effect.fn("heal.act")(function* (
 
     if (Option.isNone(data)) continue;
 
-    const { plan, cause, subject, sameError, open, failed } = data.value;
+    const {
+      plan: decided,
+      cause,
+      subject,
+      sameError,
+      open,
+      heldNoRepo: wasHeld,
+      failed,
+    } = data.value;
+
+    // The check ran before any run of the same failure wrote anything, so
+    // `act` looks again just before it sends or holds: another run that
+    // wrote since this one was queued has the failure already. That narrows
+    // the window for two runs claimed together but doesn't close it
+    let plan = decided;
+    let heldNoRepo = wasHeld;
+
     const repo = finding.repo;
     const what = `${failed.title}${where(repo)}`;
 
@@ -265,6 +295,19 @@ export const act = Effect.fn("heal.act")(function* (
     }
 
     const now = yield* Clock.currentTimeMillis;
+
+    if (plan === "investigate") {
+      const taken = yield* investigatedSince([subject, sameError]);
+
+      if (Option.isSome(taken)) {
+        heldNoRepo = taken.value.held;
+
+        plan =
+          (yield* openFailure([subject, sameError])) !== undefined
+            ? "attach"
+            : "in-hand";
+      }
+    }
 
     if (plan === "retry") {
       yield* state.set(
@@ -395,7 +438,11 @@ export const act = Effect.fn("heal.act")(function* (
       yield* runLog.info(said);
       outcomes.push(outcome("nothing", said));
     } else if (plan === "in-hand") {
-      const said = `${what} failed again with ${cause}, and an investigator already has it`;
+      const said = `${what} failed again with ${cause}, and ${
+        heldNoRepo
+          ? "it was held for you with no repository to fix it in"
+          : "an investigator already has it"
+      }`;
 
       yield* note(said, false);
       yield* runLog.info(said);
@@ -404,7 +451,9 @@ export const act = Effect.fn("heal.act")(function* (
       yield* markSeen;
 
       yield* Effect.forEach([subject, sameError], (each) =>
-        state.set(`${investigatedPrefix}${each}`, Investigated, { at: now }),
+        state.set(`${investigatedPrefix}${each}`, Investigated, {
+          held: repo === undefined,
+        }),
       );
 
       // An investigator's change needs a checkout, and it's told to change

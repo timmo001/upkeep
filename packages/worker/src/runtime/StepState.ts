@@ -8,7 +8,7 @@
  */
 import { Service as Automations } from "@upkeep/api/automations/Service";
 import { Json } from "@upkeep/api/ids";
-import { Context, Effect, Layer, Option, Ref, Schema } from "effect";
+import { Context, DateTime, Effect, Layer, Option, Ref, Schema } from "effect";
 import { RunLog } from "./RunLog.ts";
 import { CurrentRun } from "./Steps.ts";
 
@@ -16,6 +16,8 @@ export interface Entry<A> {
   /** The key as the step wrote it, without the step's prefix. */
   readonly key: string;
   readonly value: A;
+  /** When the server last wrote it, on the server's clock like a run's `queuedAt`. */
+  readonly updatedAt: DateTime.Utc;
 }
 
 export class StepState extends Context.Service<
@@ -26,6 +28,15 @@ export class StepState extends Context.Service<
       schema: S,
     ) => Effect.Effect<
       Option.Option<S["Type"]>,
+      never,
+      CurrentRun | S["DecodingServices"]
+    >;
+    /** One key with when the server wrote it, for a step that compares it with a time the server stamped. */
+    readonly find: <S extends Schema.Constraint>(
+      key: string,
+      schema: S,
+    ) => Effect.Effect<
+      Option.Option<Entry<S["Type"]>>,
       never,
       CurrentRun | S["DecodingServices"]
     >;
@@ -78,7 +89,7 @@ export const layer = Layer.effect(
       return decoded;
     });
 
-    const get = Effect.fnUntraced(function* <S extends Schema.Constraint>(
+    const find = Effect.fnUntraced(function* <S extends Schema.Constraint>(
       key: string,
       schema: S,
     ) {
@@ -89,9 +100,22 @@ export const layer = Layer.effect(
         .state({ automation: current.automation, key: full })
         .pipe(Effect.option);
 
-      if (Option.isNone(found)) return Option.none<S["Type"]>();
+      if (Option.isNone(found)) return Option.none<Entry<S["Type"]>>();
 
-      return yield* decode(full, schema, found.value.value);
+      const value = yield* decode(full, schema, found.value.value);
+
+      return Option.map(value, (decoded): Entry<S["Type"]> => ({
+        key,
+        value: decoded,
+        updatedAt: found.value.updatedAt,
+      }));
+    });
+
+    const get = Effect.fnUntraced(function* <S extends Schema.Constraint>(
+      key: string,
+      schema: S,
+    ) {
+      return Option.map(yield* find(key, schema), (entry) => entry.value);
     });
 
     const set = Effect.fnUntraced(function* <S extends Schema.Constraint>(
@@ -145,12 +169,13 @@ export const layer = Layer.effect(
           entries.push({
             key: state.key.slice(base.length),
             value: value.value,
+            updatedAt: state.updatedAt,
           });
       }
 
       return entries;
     });
 
-    return StepState.of({ get, set, remove, list });
+    return StepState.of({ get, find, set, remove, list });
   }),
 );

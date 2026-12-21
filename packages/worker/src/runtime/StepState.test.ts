@@ -131,7 +131,9 @@ propTest(
 
           const listed = yield* here(state.list(key, Cursor));
 
-          expect(listed).toEqual([{ key: `${key}/fine`, value }]);
+          expect(
+            listed.map((entry) => ({ key: entry.key, value: entry.value })),
+          ).toEqual([{ key: `${key}/fine`, value }]);
         }),
       );
     },
