@@ -301,7 +301,24 @@ interface Conversation {
   readonly parsed: Parsed;
 }
 
-const reviewFindings = (parsed: Parsed) => parsed.outcome.findings;
+/**
+ * A review's open points. A question the reviewer asks instead of judging is
+ * one: it never counts as a pass, so nothing lands on a review that didn't
+ * say the change was fine.
+ */
+const reviewFindings = (parsed: Parsed): ReadonlyArray<Finding> => {
+  const asked = parsed.question;
+
+  return asked === undefined
+    ? parsed.outcome.findings
+    : [
+        ...parsed.outcome.findings,
+        {
+          key: "reviewer-question",
+          summary: `The reviewer asked instead of judging: ${asked.title}${asked.summary.trim() === "" ? "" : `. ${asked.summary.trim()}`}`,
+        },
+      ];
+};
 
 /** What a review item with a change offers: land it, send it back either way, or drop it. */
 export const reviewChoices = [
@@ -793,7 +810,7 @@ export const make = Effect.gen(function* () {
 
         if (reviewed.parsed.question !== undefined)
           yield* runLog.warn(
-            "The reviewer asked a question; it counts as no points",
+            "The reviewer asked a question; it counts as an open point",
           );
 
         return reviewFindings(reviewed.parsed);
@@ -1195,7 +1212,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const again = yield* rebaseOf(request, worktree);
 
-        if (Option.isSome(again)) state.inspected = again.value;
+        state.inspected = Option.getOrUndefined(again);
 
         const ran = yield* runRebaseChecks(worktree);
 

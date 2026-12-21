@@ -101,7 +101,7 @@ const gadgets = "acme/gadgets";
 
 type Agent = "valid" | "broken" | "repaired" | "question" | "stuck" | "nothing";
 
-type Reviewer = "pass" | "points" | "points-then-pass" | "broken";
+type Reviewer = "pass" | "points" | "points-then-pass" | "broken" | "asks";
 
 type Outage = "none" | "short" | "never";
 
@@ -324,6 +324,18 @@ const reviewText = (passes: boolean) =>
 
 const reworkedSummary = "Reworked it";
 
+/** What the reviewer's reply is on its `count`th review: a "pass" with a question is the case that must never land. */
+const reviewerSays = (reviewer: Reviewer, count: number) => {
+  if (reviewer === "broken") return "I looked, but I forgot the block.";
+
+  if (reviewer === "asks")
+    return block({ summary: "Fine", verdict: "pass", findings: [], question });
+
+  return reviewText(
+    reviewer === "pass" || (reviewer === "points-then-pass" && count > 1),
+  );
+};
+
 const reworkedText = (rework: Rework) =>
   block({
     summary: reworkedSummary,
@@ -481,14 +493,7 @@ const newRuntime = (app: () => App, root: string) => {
         if (spec.role === "reviewer") {
           state.reviewCount += 1;
 
-          created.text =
-            state.reviewer === "broken"
-              ? "I looked, but I forgot the block."
-              : reviewText(
-                  state.reviewer === "pass" ||
-                    (state.reviewer === "points-then-pass" &&
-                      state.reviewCount > 1),
-                );
+          created.text = reviewerSays(state.reviewer, state.reviewCount);
         } else if (state.parking) {
           created.parked = true;
           created.text = "Working on it";
@@ -1033,6 +1038,7 @@ const reviewers: ReadonlyArray<Reviewer> = [
   "pass",
   "points",
   "points-then-pass",
+  "asks",
 ];
 
 const reworks: ReadonlyArray<Rework> = ["fix", "revert", "ask"];
@@ -1105,13 +1111,15 @@ const runs: ReadonlyArray<RunAct> = [
     })),
     // A resolved rebase lands only when the review has no points and the repository's check passes
     ...(["pass", "fail"] as const).flatMap((checks) =>
-      (["pass", "points", "broken"] as const).map((reviewer): RunAct => ({
-        ...plain("change", "valid", false),
-        repo,
-        rebase: "resolved",
-        checks,
-        reviewer,
-      })),
+      (["pass", "points", "broken", "asks"] as const).map(
+        (reviewer): RunAct => ({
+          ...plain("change", "valid", false),
+          repo,
+          rebase: "resolved",
+          checks,
+          reviewer,
+        }),
+      ),
     ),
   ]),
   ...([false, true] as const).flatMap((hold) => [
@@ -1317,7 +1325,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
             "a-review-that-cant-run-says-so-first",
             because,
           );
-        else if (a.reviewer === "points")
+        else if (a.reviewer === "points" || a.reviewer === "asks")
           assert(
             because.startsWith("The review wants a look"),
             "a-review-with-points-says-so-first",
