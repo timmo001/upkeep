@@ -16,8 +16,9 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
 ];
 
-/** The worker process that last said hello, and when its first hello came; stores from before have neither. */
+/** The worker process that last said hello, and when its first hello came; stores from before have neither. A machine's name is set from the dashboard or CLI, and stores from before have none. */
 export const columns: ReadonlyArray<Column> = [
   { table: "machines", name: "instance", type: "TEXT" },
   { table: "machines", name: "started_at", type: "TEXT" },
+  { table: "machines", name: "name", type: "TEXT" },
 ];

@@ -33,6 +33,8 @@ export interface Placement extends Schema.Schema.Type<typeof Placement> {}
 
 export const Machine = Schema.Struct({
   id: MachineId,
+  /** What people call it, set from the dashboard or CLI: the id stays the key everywhere. Left out, the id shows. */
+  name: Schema.optionalKey(Schema.NonEmptyString),
   version: Schema.String,
   protocol: Schema.Int,
   capabilities: Capabilities,
@@ -79,6 +81,14 @@ export const SetPlacement = Schema.Struct({
 });
 
 export interface SetPlacement extends Schema.Schema.Type<typeof SetPlacement> {}
+
+/** Names a machine; the name is trimmed, and left out (or blank) it clears the name. */
+export const SetName = Schema.Struct({
+  machine: MachineId,
+  name: Schema.optionalKey(Schema.String),
+});
+
+export interface SetName extends Schema.Schema.Type<typeof SetName> {}
 
 /** What has to be placed: a step of a run, or a session. */
 export const PlaceRequest = Schema.Struct({

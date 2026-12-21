@@ -14,6 +14,7 @@ import type {
   NoMachine,
   PlaceRequest,
   ProtocolMismatch,
+  SetName,
   SetPlacement,
   Welcome,
   WrongMachine,
@@ -29,6 +30,8 @@ export interface Interface {
   readonly setPlacement: (
     input: SetPlacement,
   ) => Effect.Effect<Machine, MachineNotFound>;
+  /** Sets or clears the name people see for a machine. */
+  readonly setName: (input: SetName) => Effect.Effect<Machine, MachineNotFound>;
   /** Picks a connected machine for a run's step or a session. */
   readonly place: (input: PlaceRequest) => Effect.Effect<MachineId, NoMachine>;
   /** Forgets a machine that has gone for good. */

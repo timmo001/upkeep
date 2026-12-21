@@ -67,6 +67,7 @@ export const restricted: Readonly<
   "checks.finish": writers,
   "machines.hello": ["worker"],
   "machines.setPlacement": operators,
+  "machines.setName": operators,
   "machines.place": people,
   "machines.forget": operators,
   "moves.start": people,

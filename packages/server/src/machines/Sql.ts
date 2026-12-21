@@ -27,6 +27,7 @@ import {
   type PlaceRequest,
   Placement,
   ProtocolMismatch,
+  type SetName,
   type SetPlacement,
   Welcome,
   WrongMachine,
@@ -71,6 +72,7 @@ interface Row {
   readonly last_seen: string;
   readonly instance: string | null;
   readonly started_at: string | null;
+  readonly name: string | null;
 }
 
 const capabilitiesJson = Schema.fromJsonString(Capabilities);
@@ -89,6 +91,7 @@ const defaultPlacement: Placement = {
 const toMachine = (row: Row, connected: boolean): Machine =>
   decodeMachine({
     id: row.id,
+    ...(row.name !== null && { name: row.name }),
     version: row.version,
     protocol: row.protocol,
     capabilities: JSON.parse(row.capabilities),
@@ -238,6 +241,30 @@ export const layerService = Layer.effect(
       return yield* get({ machine: input.machine });
     });
 
+    const setName = Effect.fn("Machines.setName")(function* (input: SetName) {
+      const name = input.name?.trim() ?? "";
+
+      const changed = yield* sql<{
+        id: string;
+      }>`UPDATE machines SET name = ${name === "" ? null : name}
+        WHERE id = ${input.machine} RETURNING id`.pipe(Effect.orDie);
+
+      if (changed.length === 0)
+        return yield* new MachineNotFound({ machine: input.machine });
+
+      yield* log.append({
+        kind: "system",
+        text:
+          name === ""
+            ? `${input.machine} is shown by its id again`
+            : `${input.machine} is now called ${name}`,
+        notable: true,
+        level: "info",
+      });
+
+      return yield* get({ machine: input.machine });
+    });
+
     const placeOn = Effect.fn("Machines.place")(function* (
       request: PlaceRequest,
     ) {
@@ -274,6 +301,7 @@ export const layerService = Layer.effect(
       get,
       hello,
       setPlacement,
+      setName,
       place: placeOn,
       forget,
     });

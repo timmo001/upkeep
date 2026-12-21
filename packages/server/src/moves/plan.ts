@@ -64,20 +64,25 @@ export interface StartFacts {
   readonly connected: ReadonlyArray<MachineId>;
   /** The move of this session that hasn't ended, if there is one. */
   readonly clash: Pick<Move, "to"> | undefined;
+  /** The names machines are called by, for those that have one: the id, capitalised, says it for the rest. */
+  readonly names?: ReadonlyMap<string, string>;
 }
 
 /** Why a start can't go ahead, or nothing when it can. The first reason found. */
 export const startRefusal = (facts: StartFacts): string | undefined => {
-  if (facts.from === facts.to) return `It's already on ${capitalise(facts.to)}`;
+  const label = (machine: string) =>
+    facts.names?.get(machine) ?? capitalise(machine);
+
+  if (facts.from === facts.to) return `It's already on ${label(facts.to)}`;
 
   if (!facts.targets.includes(facts.to))
-    return `${capitalise(facts.to)} isn't a machine sessions move to`;
+    return `${label(facts.to)} isn't a machine sessions move to`;
 
   if (facts.clash !== undefined)
-    return `${facts.title} is already moving to ${capitalise(facts.clash.to)}`;
+    return `${facts.title} is already moving to ${label(facts.clash.to)}`;
 
   if (!facts.connected.includes(facts.from))
-    return `${capitalise(facts.from)} is offline, so its sessions can't move until it's back`;
+    return `${label(facts.from)} is offline, so its sessions can't move until it's back`;
 
   return undefined;
 };

@@ -681,6 +681,7 @@ export const standIns = Layer.effectContext(
         ),
       hello: unused,
       setPlacement: unused,
+      setName: unused,
       place: (request) =>
         Ref.get(connections).pipe(
           Effect.map((all) =>

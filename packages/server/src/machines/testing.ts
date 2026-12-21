@@ -64,6 +64,7 @@ export class TestRpcs extends RpcGroup.make(
       "machines.list",
       "machines.get",
       "machines.setPlacement",
+      "machines.setName",
       "machines.place",
       "machines.forget",
     ),

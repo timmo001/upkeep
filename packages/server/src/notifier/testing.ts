@@ -192,6 +192,7 @@ export const desktops = (
         get: unused,
         hello: unused,
         setPlacement: unused,
+        setName: unused,
         place: unused,
         forget: unused,
       });

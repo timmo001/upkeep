@@ -179,7 +179,7 @@ test("a second hello on the same connection leaves it connected, announcing noth
   expect(result).toEqual({ seen: ["box:up"], open: true, connected: ["box"] });
 });
 
-test("an unknown machine is MachineNotFound for get, setPlacement and forget", async () => {
+test("an unknown machine is MachineNotFound for get, setPlacement, setName and forget", async () => {
   const result = await run(
     Effect.gen(function* () {
       const machines = yield* Machines;
@@ -190,6 +190,7 @@ test("an unknown machine is MachineNotFound for get, setPlacement and forget", a
         yield* Effect.flip(
           machines.setPlacement({ machine: missing, placement }),
         ),
+        yield* Effect.flip(machines.setName({ machine: missing, name: "X" })),
         yield* Effect.flip(machines.forget({ machine: missing })),
       ].map((error) => error._tag);
     }),
@@ -199,7 +200,60 @@ test("an unknown machine is MachineNotFound for get, setPlacement and forget", a
     "MachineNotFound",
     "MachineNotFound",
     "MachineNotFound",
+    "MachineNotFound",
   ]);
+});
+
+test("a machine's name is trimmed, kept over a later hello, cleared by a blank one, and each change is a notable row", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const worker = yield* attach(machineId("box"));
+      const id = machineId("box");
+
+      yield* sayHello(worker);
+
+      const unnamed = yield* machines.get({ machine: id });
+
+      const named = yield* machines.setName({
+        machine: id,
+        name: "  Desktop ",
+      });
+
+      yield* sayHello(worker);
+
+      const afterHello = yield* machines.get({ machine: id });
+
+      const cleared = yield* machines.setName({ machine: id, name: "   " });
+
+      const rows = yield* log.read({
+        limit: 10,
+        kinds: ["system"],
+        notableOnly: true,
+      });
+
+      return {
+        unnamed: unnamed.name,
+        named: named.name,
+        afterHello: afterHello.name,
+        cleared: "name" in cleared,
+        rows: rows.entries.toReversed().map((entry) => entry.text),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    unnamed: undefined,
+    named: "Desktop",
+    afterHello: "Desktop",
+    cleared: false,
+    rows: [
+      "box connected (version 1.0.0)",
+      "box is now called Desktop",
+      "box is shown by its id again",
+    ],
+  });
 });
 
 test("setting herdrHome clears it on the other machines, and writes a notable row", async () => {

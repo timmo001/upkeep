@@ -47,6 +47,7 @@ export const SimRpcs = RunRpcs.omit(
   MachineRpcs.omit(
     "machines.list",
     "machines.setPlacement",
+    "machines.setName",
     "machines.place",
     "machines.forget",
   ),

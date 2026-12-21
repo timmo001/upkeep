@@ -15,6 +15,7 @@ import {
   NoMachine,
   PlaceRequest,
   ProtocolMismatch,
+  SetName,
   SetPlacement,
   Welcome,
   WrongMachine,
@@ -38,6 +39,11 @@ export class Rpcs extends RpcGroup.make(
     success: Machine,
     error: MachineNotFound,
   }),
+  Rpc.make("machines.setName", {
+    payload: SetName,
+    success: Machine,
+    error: MachineNotFound,
+  }),
   Rpc.make("machines.place", {
     payload: PlaceRequest,
     success: MachineId,
@@ -56,6 +62,7 @@ export const layerRemote = Layer.effect(
       get: (input) => call(client["machines.get"](input)),
       hello: (input) => call(client["machines.hello"](input)),
       setPlacement: (input) => call(client["machines.setPlacement"](input)),
+      setName: (input) => call(client["machines.setName"](input)),
       place: (input) => call(client["machines.place"](input)),
       forget: (input) => call(client["machines.forget"](input)),
     });

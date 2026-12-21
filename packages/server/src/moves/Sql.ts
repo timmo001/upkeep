@@ -248,6 +248,13 @@ export const layerSql = Layer.effect(
 
     const connected = channel.connected;
 
+    /** What a machine is called in a message: its name when it has one, else its id with the first letter capitalised. */
+    const label = (machine: string) =>
+      machines.get({ machine: decodeMachine(machine) }).pipe(
+        Effect.map((found) => found.name ?? capitalise(machine)),
+        Effect.orElseSucceed(() => capitalise(machine)),
+      );
+
     const isConnected = (machine: string) =>
       Effect.map(connected, (all) => all.some((each) => each === machine));
 
@@ -268,7 +275,7 @@ export const layerSql = Layer.effect(
 
         if (Option.isNone(client))
           return yield* new Unreachable({
-            message: `${capitalise(machine)} is offline`,
+            message: `${yield* label(machine)} is offline`,
           });
 
         return yield* call(client.value);
@@ -278,27 +285,30 @@ export const layerSql = Layer.effect(
           times: 3,
           while: isTransport,
         }),
+        Effect.catchTag("RpcClientError", () =>
+          Effect.flatMap(label(machine), (name) =>
+            Effect.fail(
+              new Unreachable({ message: `The link to ${name} dropped` }),
+            ),
+          ),
+        ),
         Effect.mapError((error) =>
-          Predicate.isTagged(error, "RpcClientError")
-            ? new Unreachable({
-                message: `The link to ${capitalise(machine)} dropped`,
-              })
-            : error instanceof MoveStepFailed || error instanceof Unreachable
-              ? error
-              : new MoveStepFailed({
-                  message:
-                    Predicate.hasProperty(error, "message") &&
-                    Predicate.isString(error.message)
-                      ? error.message
-                      : error._tag,
-                }),
+          error instanceof MoveStepFailed || error instanceof Unreachable
+            ? error
+            : new MoveStepFailed({
+                message:
+                  Predicate.hasProperty(error, "message") &&
+                  Predicate.isString(error.message)
+                    ? error.message
+                    : error._tag,
+              }),
         ),
       );
 
     const fail = Effect.fnUntraced(function* (row: Row, message: string) {
       yield* update(row.id, { state: "failed", message });
       yield* note(
-        `Moving ${row.title} to ${capitalise(row.to_machine)} failed: ${message}`,
+        `Moving ${row.title} to ${yield* label(row.to_machine)} failed: ${message}`,
         decodeSession(row.session),
         "warn",
       );
@@ -378,7 +388,7 @@ export const layerSql = Layer.effect(
         if (!(yield* isConnected(to))) {
           yield* update(id, {
             state: "waiting",
-            message: `Waiting for ${capitalise(to)} to come back`,
+            message: `Waiting for ${yield* label(to)} to come back`,
           });
 
           return;
@@ -389,7 +399,7 @@ export const layerSql = Layer.effect(
 
         yield* update(id, {
           state: "moving",
-          message: `Landing on ${capitalise(to)}`,
+          message: `Landing on ${yield* label(to)}`,
           progress,
         });
 
@@ -409,7 +419,7 @@ export const layerSql = Layer.effect(
           if (landed.failure instanceof Unreachable) {
             yield* update(id, {
               state: "waiting",
-              message: `Waiting for ${capitalise(to)} to come back`,
+              message: `Waiting for ${yield* label(to)} to come back`,
             });
 
             return;
@@ -417,7 +427,7 @@ export const layerSql = Layer.effect(
 
           return yield* fail(
             row,
-            `Couldn't land on ${capitalise(to)}: ${landed.failure.message}`,
+            `Couldn't land on ${yield* label(to)}: ${landed.failure.message}`,
           );
         }
 
@@ -440,9 +450,11 @@ export const layerSql = Layer.effect(
         yield* update(id, { progress });
       }
 
+      const toName = yield* label(to);
+
       yield* update(id, {
         state: "landed",
-        message: `Landed on ${capitalise(to)}; archiving the originals on ${capitalise(from)}`,
+        message: `Landed on ${toName}; archiving the originals on ${yield* label(from)}`,
       });
 
       if (!(yield* isConnected(from))) return;
@@ -453,11 +465,11 @@ export const layerSql = Layer.effect(
 
       yield* update(id, {
         state: "done",
-        message: `Moved to ${capitalise(to)}${leftBehindNote(progress.left)}`,
+        message: `Moved to ${toName}${leftBehindNote(progress.left)}`,
       });
 
       yield* note(
-        `Moved ${row.title} from ${capitalise(from)} to ${capitalise(to)}${leftBehindNote(progress.left)}`,
+        `Moved ${row.title} from ${yield* label(from)} to ${toName}${leftBehindNote(progress.left)}`,
         session,
       );
     });
@@ -518,7 +530,7 @@ export const layerSql = Layer.effect(
 
       if (row !== undefined && row.machine !== from)
         return yield* refused(
-          `${row.title} isn't on ${capitalise(from)}, it's on ${capitalise(row.machine)}`,
+          `${row.title} isn't on ${yield* label(from)}, it's on ${yield* label(row.machine)}`,
         );
 
       const open = yield* openRows;
@@ -538,6 +550,11 @@ export const layerSql = Layer.effect(
         targets: yield* targets,
         connected: yield* connected,
         clash: clash === undefined ? undefined : toMove(clash),
+        names: new Map(
+          (yield* machines.list()).flatMap((machine) =>
+            machine.name === undefined ? [] : [[machine.id, machine.name]],
+          ),
+        ),
       });
 
       if (reason !== undefined) return yield* refused(reason);
@@ -583,7 +600,7 @@ export const layerSql = Layer.effect(
 
       yield* PubSub.publish(pubsub, move);
       yield* note(
-        `Moving ${title} from ${capitalise(from)} to ${capitalise(input.to)}`,
+        `Moving ${title} from ${yield* label(from)} to ${yield* label(input.to)}`,
         input.session,
       );
       yield* background(id);
@@ -631,11 +648,11 @@ export const layerSql = Layer.effect(
 
           yield* update(input.move, {
             state: "cancelled",
-            message: `Cancelled; ${row.title} is still on ${capitalise(row.from_machine)}`,
+            message: `Cancelled; ${row.title} is still on ${yield* label(row.from_machine)}`,
           });
 
           yield* note(
-            `Cancelled moving ${row.title} to ${capitalise(row.to_machine)}`,
+            `Cancelled moving ${row.title} to ${yield* label(row.to_machine)}`,
             decodeSession(row.session),
           );
 
