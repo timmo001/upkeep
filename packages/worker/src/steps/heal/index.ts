@@ -8,7 +8,9 @@
  * repository and run the same error stopped; a failure already open for the
  * same cause, or the same error from any of the coordinator's automations or
  * repositories, gets a line in the Log and is added to that item, not a
- * second item; anything else goes to the `agent` step after it as a finding.
+ * second item; one an investigator was already sent since it happened is in
+ * hand; one with no repository is held, since an investigator's change needs
+ * a checkout; anything else goes to the `agent` step after it as a finding.
  * Under `hold` (Try it) nothing is retried, parked or held.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
@@ -50,11 +52,15 @@ const retriedFor = 7 * 24 * 60 * 60 * 1000;
 
 const retriedPrefix = "retried/";
 const seenPrefix = "seen/";
+const investigatedPrefix = "investigated/";
 
 const Retried = Schema.Struct({ at: Schema.Finite });
 
 /** The heal run that last took a subject, whose held failures say whether it's still open. */
 const Seen = Schema.Struct({ run: RunId });
+
+/** When a subject was last sent to an investigator, so a failure from before then is already in its hands. */
+const Investigated = Schema.Struct({ at: Schema.Finite });
 
 /** What a finding carries from the check to the act and the investigator. */
 const Data = Schema.Struct({
@@ -108,6 +114,30 @@ const openFailure = Effect.fnUntraced(function* (
   return undefined;
 });
 
+/**
+ * Whether an investigator was sent one of these subjects after this heal run
+ * was queued, which is when its failure happened: it had that failure in
+ * front of it already, whether it's still running or has finished.
+ */
+const investigatedSince = Effect.fnUntraced(function* (
+  subjects: ReadonlyArray<string>,
+) {
+  const state = yield* StepState;
+  const current = yield* CurrentRun;
+  const failedAt = DateTime.toEpochMillis(current.run.queuedAt);
+
+  for (const subject of subjects) {
+    const sent = yield* state.get(
+      `${investigatedPrefix}${subject}`,
+      Investigated,
+    );
+
+    if (Option.isSome(sent) && sent.value.at >= failedAt) return true;
+  }
+
+  return false;
+});
+
 export const check = Effect.fn("heal.check")(function* (
   _input: StepInput<"heal">,
   context: StepContext,
@@ -144,8 +174,9 @@ export const check = Effect.fn("heal.check")(function* (
   // The same automation and cause, or the same error from any of the
   // coordinator's automations or repositories, is one decision
   const open = (yield* openFailure([subject, sameError])) !== undefined;
+  const inHand = yield* investigatedSince([subject, sameError]);
 
-  const plan = decide({ cause, fired, retried, open });
+  const plan = decide({ cause, fired, retried, open, inHand });
 
   if (plan === "nothing") {
     yield* runLog.info(
@@ -363,13 +394,52 @@ export const act = Effect.fn("heal.act")(function* (
       yield* note(said, false);
       yield* runLog.info(said);
       outcomes.push(outcome("nothing", said));
+    } else if (plan === "in-hand") {
+      const said = `${what} failed again with ${cause}, and an investigator already has it`;
+
+      yield* note(said, false);
+      yield* runLog.info(said);
+      outcomes.push(outcome("nothing", said));
     } else if (plan === "investigate") {
       yield* markSeen;
-      outcomes.push(
-        outcome("done", `Sending ${what} to an investigator`, {
-          findings: [finding],
-        }),
+
+      yield* Effect.forEach([subject, sameError], (each) =>
+        state.set(`${investigatedPrefix}${each}`, Investigated, { at: now }),
       );
+
+      // An investigator's change needs a checkout, and it's told to change
+      // nothing without a repository, so the failure is held as it is
+      if (repo === undefined) {
+        const title = `${failed.title} failed, with no repository to fix it in`;
+
+        const summary = [
+          `${failed.title} failed: ${failed.summary}`,
+          `It has no repository, so an investigator has nothing to change. The run is ${failed.run}; its log says more.`,
+        ].join("\n\n");
+
+        const item = yield* held.hold({
+          key: `heal:${failed.run}`,
+          kind: "failure",
+          coordinator: context.coordinator,
+          title,
+          summary,
+          choices: [],
+          about: { run: context.run, subject: sameError },
+        });
+
+        outcomes.push(
+          outcome("held", `Held: ${title}`, {
+            outputs: [
+              Output.cases.Held.make({ held: item.id, title, summary }),
+            ],
+          }),
+        );
+      } else
+        outcomes.push(
+          outcome("done", `Sending ${what} to an investigator`, {
+            findings: [finding],
+          }),
+        );
     }
   }
 

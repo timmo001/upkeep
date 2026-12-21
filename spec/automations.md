@@ -909,7 +909,9 @@ The consumer of `automation.failed`, which Runs emits when a run fails, with the
 1. A lost lease or a rate limit is retried once: the firing is replayed through the gate, and the firing is marked so a second failure isn't retried. A by-hand run has no firing to replay.
 2. A missing token, permission or tool parks the repository for the failed automation for 24 hours (nothing is parked for a run with no repository) and holds a `failure` on the coordinator naming what's missing. If a failure for the same automation, repository and cause is still open, the Log notes it again and nothing new is held.
 3. Any other failure for the same automation, repository and cause that is already open gets a Log note and no investigator.
-4. Anything else goes to the `agent` step as a finding.
+4. One an investigator was already sent since it happened, whether it's still running or has finished, gets a Log note as in hand and no second investigator.
+5. One with no repository is held as a `failure` on the coordinator with its cause: an investigator could only end with `needs-you`, as its prompt says, and its change step needs a checkout.
+6. Anything else goes to the `agent` step as a finding.
 
 A heal never triggers a heal: Runs doesn't emit `automation.failed` for a run fired by it, and `heal` itself leaves such a firing and a trial's alone. A question the investigator asks is held as a `failure`, not a decision.
 

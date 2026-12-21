@@ -6,6 +6,7 @@
  * parks the repository and holds a failure; a failure already open for the
  * same automation, repository and cause, or the same error from any of the
  * coordinator's automations or repositories, is attached to, not held again;
+ * one an investigator was already sent since it happened is in hand;
  * anything else goes to an investigator. A heal never triggers a heal.
  */
 import { Predicate, Schema } from "effect";
@@ -92,6 +93,7 @@ export const Plan = Schema.Literals([
   "retry",
   "park",
   "attach",
+  "in-hand",
   "investigate",
 ]);
 
@@ -104,13 +106,16 @@ export interface Facts {
   readonly retried: boolean;
   /** A failure for the same automation, repository and cause is open. */
   readonly open: boolean;
+  /** An investigator was sent the same failure after this one happened, so it has it already. */
+  readonly inHand: boolean;
 }
 
 /**
  * What to do with a failed run. A heal, or a trial, gets nothing, so no heal
  * can trigger another. A retry happens once per firing. A park always parks
  * (the park may have lapsed) and the step holds a failure only when none is
- * open.
+ * open. One failure gets one investigator: a repeat while one is open is
+ * attached to it, and one an investigator already took since is in hand.
  */
 export const decide = (facts: Facts): Plan => {
   if (isHeal(facts.fired) || Predicate.isTagged(facts.fired, "TryIt"))
@@ -121,7 +126,9 @@ export const decide = (facts: Facts): Plan => {
 
   if (parkable(facts.cause)) return "park";
 
-  return facts.open ? "attach" : "investigate";
+  if (facts.open) return "attach";
+
+  return facts.inHand ? "in-hand" : "investigate";
 };
 
 /** The failure a held item and an open check are about, so the same one is never held twice. */

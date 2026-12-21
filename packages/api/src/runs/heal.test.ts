@@ -101,21 +101,35 @@ const firings = gen.constantFrom(
 
 propTest(
   "a heal's own firing and a trial's get nothing, whatever the failure was",
-  property(causes, gen.bool(), gen.bool(), (cause, retried, open) => {
-    expect(decide({ cause, fired: fired.heal, retried, open })).toBe("nothing");
-    expect(decide({ cause, fired: fired.tryIt, retried, open })).toBe(
-      "nothing",
-    );
-  }),
+  property(
+    causes,
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    (cause, retried, open, inHand) => {
+      expect(decide({ cause, fired: fired.heal, retried, open, inHand })).toBe(
+        "nothing",
+      );
+      expect(decide({ cause, fired: fired.tryIt, retried, open, inHand })).toBe(
+        "nothing",
+      );
+    },
+  ),
 );
 
 propTest(
   "a heal never retries a firing it retried before, so a retry happens once",
-  property(causes, firings, gen.bool(), (cause, firing, open) => {
-    expect(decide({ cause, fired: firing, retried: true, open })).not.toBe(
-      "retry",
-    );
-  }),
+  property(
+    causes,
+    firings,
+    gen.bool(),
+    gen.bool(),
+    (cause, firing, open, inHand) => {
+      expect(
+        decide({ cause, fired: firing, retried: true, open, inHand }),
+      ).not.toBe("retry");
+    },
+  ),
 );
 
 propTest(
@@ -125,8 +139,15 @@ propTest(
     firings,
     gen.bool(),
     gen.bool(),
-    (cause, firing, retried, open) => {
-      const plan: Plan = decide({ cause, fired: firing, retried, open });
+    gen.bool(),
+    (cause, firing, retried, open, inHand) => {
+      const plan: Plan = decide({
+        cause,
+        fired: firing,
+        retried,
+        open,
+        inHand,
+      });
 
       if (plan === "retry") {
         expect(cause === "lost-lease" || cause === "rate-limit").toBe(true);
@@ -138,19 +159,27 @@ propTest(
 );
 
 propTest(
-  "a missing token, permission or tool parks, and an open failure is attached to, never held again",
+  "a missing token, permission or tool parks, an open failure is attached to, and one an investigator already has is never investigated again",
   property(
     causes,
     firings,
     gen.bool(),
     gen.bool(),
-    (cause, firing, retried, open) => {
-      const plan: Plan = decide({ cause, fired: firing, retried, open });
+    gen.bool(),
+    (cause, firing, retried, open, inHand) => {
+      const plan: Plan = decide({
+        cause,
+        fired: firing,
+        retried,
+        open,
+        inHand,
+      });
 
       if (plan === "nothing" || plan === "retry") return;
 
       if (cause.startsWith("missing-")) expect(plan).toBe("park");
-      else expect(plan).toBe(open ? "attach" : "investigate");
+      else
+        expect(plan).toBe(open ? "attach" : inHand ? "in-hand" : "investigate");
     },
   ),
 );

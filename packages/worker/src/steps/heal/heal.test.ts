@@ -22,7 +22,7 @@ import {
 } from "@upkeep/server/runs/testing";
 import { Effect, DateTime, Layer, ManagedRuntime, Schema } from "effect";
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a plain fixture that builds the run a step sees, not a service constructor
-import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
+import { at, claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { layer as stepStateLayer } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
@@ -63,9 +63,12 @@ const noToken =
 interface Round {
   readonly payload: ReturnType<typeof failure>;
   readonly hold?: boolean;
-  readonly repo?: RepoSlug;
+  /** Null for a failure with no repository. */
+  readonly repo?: RepoSlug | null;
   /** The investigator holds a failure for what it was sent. */
   readonly investigates?: boolean;
+  /** When the heal run was queued, which is when its failure happened. */
+  readonly failedAt?: number;
 }
 
 /** Runs the step once for each failure in turn, in one heal run each, and says what each did and what's left. The investigator is played by holding a failure for each finding sent to it. */
@@ -108,7 +111,7 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
     for (const [index, round] of rounds.entries()) {
       const hold = round.hold === true;
 
-      const claimed = claimedRun({
+      const made = claimedRun({
         id: `run_heal_${index}`,
         automation: "heal",
         steps: [input],
@@ -116,14 +119,23 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
         hold,
       });
 
+      const claimed =
+        round.failedAt === undefined
+          ? made
+          : Object.assign({}, made, { queuedAt: at(round.failedAt) });
+
       const current = makeCurrent(claimed, "heal");
+      const bound = round.repo === undefined ? repo : round.repo;
 
       const context: StepContext = {
         run: claimed.id,
         automation: claimed.automation,
         coordinator: claimed.coordinator,
         machine: current.machine,
-        bindings: { repo: round.repo ?? repo, payload: round.payload },
+        bindings: {
+          ...(bound !== null && { repo: bound }),
+          payload: round.payload,
+        },
         hold,
       };
 
@@ -318,6 +330,48 @@ test("a failure the rules can't settle goes to the investigator, and nothing is 
 
   expect(after.failures).toEqual([]);
   expect(after.queued).toEqual([]);
+});
+
+test("a failure an investigator was already sent since it happened is in hand, and only one from after that is investigated again", async () => {
+  const timedOut = "Timed out after 30 minutes";
+
+  const { results, after } = await heals([
+    { payload: failure(timedOut, schedule), failedAt: start - 60_000 },
+    {
+      payload: failure(timedOut, schedule, "run_failed_2"),
+      failedAt: start - 30_000,
+    },
+    {
+      payload: failure(timedOut, schedule, "run_failed_3"),
+      failedAt: start + 1_000,
+    },
+  ]);
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["investigate"],
+    ["in-hand"],
+    ["investigate"],
+  ]);
+  expect(results.map((each) => each.passed)).toEqual([1, 0, 1]);
+  expect(after.failures).toEqual([]);
+});
+
+test("a failure with no repository is held for the coordinator, never sent to an investigator, and a repeat is added to it", async () => {
+  const timedOut = "Timed out after 30 minutes";
+
+  const { results, after } = await heals([
+    { payload: failure(timedOut, schedule), repo: null },
+    { payload: failure(timedOut, schedule, "run_failed_2"), repo: null },
+  ]);
+
+  expect(results).toEqual([
+    { found: ["investigate"], outcome: "held", passed: 0, held: 1 },
+    { found: ["attach"], outcome: "nothing", passed: 0, held: 0 },
+  ]);
+
+  expect(after.failures).toHaveLength(1);
+  expect(after.failures[0]?.title).toContain("no repository");
+  expect(after.failures[0]?.summary).toContain("run_failed_2");
 });
 
 test("a heal's own firing finds nothing to heal, so a heal never triggers a heal", async () => {
