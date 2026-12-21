@@ -6,9 +6,11 @@
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { MachineId } from "@upkeep/api/ids";
 import type { ModelInfo } from "@upkeep/api/sessions/Schema";
 import { expect } from "bun:test";
 import {
+  askOrder,
   keyOf,
   labelOf,
   optionsOf,
@@ -113,5 +115,38 @@ propTest(
   "every model is one row, by provider and model, in the order given",
   property(gen.array(model, { maxLength: 6 }), (list) => {
     expect(optionsOf(list).map((row) => row.value)).toEqual(list.map(keyOf));
+  }),
+);
+
+const machine = gen
+  .tuple(
+    gen.constantFrom("alpha", "arch-station", "nas", "omarchy-xps", "zed"),
+    gen.constantFrom(true, false),
+    gen.constantFrom(true, false),
+  )
+  .map(([id, connected, herdrHome]) => ({
+    id: MachineId.make(id),
+    connected,
+    placement: { herdrHome },
+  }));
+
+propTest(
+  "the machines asked are the connected ones, Station first, then one with a Herdr home",
+  property(gen.array(machine, { maxLength: 6 }), (list) => {
+    const asked = askOrder(list);
+
+    expect(asked.every((each) => each.connected)).toBe(true);
+    expect(asked).toHaveLength(list.filter((each) => each.connected).length);
+
+    const first = asked[0];
+
+    if (first !== undefined && asked.some((each) => /station/.test(each.id)))
+      expect(first.id).toContain("station");
+
+    if (
+      asked.every((each) => !/station/.test(each.id)) &&
+      asked.some((each) => each.placement.herdrHome)
+    )
+      expect(first?.placement.herdrHome).toBe(true);
   }),
 );

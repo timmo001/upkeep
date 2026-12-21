@@ -194,6 +194,7 @@ export class ModelPicker extends LitElement {
   declare disabled: boolean;
 
   private readonly panel = createRef<GwPopover>();
+  private readonly button = createRef<HTMLButtonElement>();
   private readonly list = createRef<GwOptionList>();
   private shown = false;
 
@@ -208,6 +209,11 @@ export class ModelPicker extends LitElement {
     this.empty = "Model";
     this.appearance = "toolbar";
     this.disabled = false;
+  }
+
+  /** A search jump or a form's focus lands on the button. */
+  override focus(options?: FocusOptions) {
+    this.button.value?.focus(options);
   }
 
   /** Puts the active row in view once the popover has settled. */
@@ -326,7 +332,15 @@ export class ModelPicker extends LitElement {
           ? ""
           : keyOf(current);
 
-    return html`<div class="list">
+    return html`${
+        unlisted(this.value, models)
+          ? html`<p class="note" data-unlisted>
+              ${this.value} isn't one of the models listed here. It stays as it
+              is until you pick another.
+            </p>`
+          : nothing
+      }
+      <div class="list">
         <gw-option-list
           search
           label=${this.label}
@@ -338,13 +352,6 @@ export class ModelPicker extends LitElement {
           @pick=${this.onPickRow}
         ></gw-option-list>
       </div>
-      ${
-        unlisted(this.value, models)
-          ? html`<p class="note" data-unlisted>
-              ${this.value} isn't one of this machine's models.
-            </p>`
-          : nothing
-      }
       ${
         found !== undefined && variants.length > 0
           ? html`<div class="variants">
@@ -376,6 +383,7 @@ export class ModelPicker extends LitElement {
     return html`<button
         type="button"
         data-model-button
+        ${ref(this.button)}
         aria-haspopup="dialog"
         aria-label=${`${this.label}: ${text}`}
         title=${`${this.label}: ${text}`}

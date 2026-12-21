@@ -2,8 +2,10 @@
  * Reads the models a machine's OpenCode offers, through the server, for the
  * model picker: the list, or in its place why there isn't one, in words the
  * picker can say. A machine whose worker is too old to list models says so as
- * the server does, in its own message.
+ * the server does, in its own message. `loadFirst` is for Settings, which has
+ * no session: it asks machines in turn until one lists some.
  */
+import type { MachineId } from "@upkeep/api/ids";
 import { unauthorized } from "@upkeep/api/remote";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { ModelInfo, ModelSource } from "@upkeep/api/sessions/Schema";
@@ -42,3 +44,28 @@ export const loadModels = (
       ),
     ),
   );
+
+/** The models of the first of these machines that can list some, and which it was, or why none could. */
+export const loadFirst = async (
+  remote: Remote,
+  machines: ReadonlyArray<MachineId>,
+): Promise<
+  | { readonly machine: MachineId; readonly models: ReadonlyArray<ModelInfo> }
+  | { readonly problem: string }
+> => {
+  let problem = "No machine is connected to list models.";
+
+  for (const machine of machines) {
+    const loaded = await loadModels(remote, { machine });
+
+    if ("models" in loaded && loaded.models.length > 0)
+      return { machine, models: loaded.models };
+
+    problem =
+      "problem" in loaded
+        ? loaded.problem
+        : `${machine} has no models to choose from.`;
+  }
+
+  return { problem };
+};

@@ -54,6 +54,7 @@ import {
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Effect, Option, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
+import { connect } from "./chat/standin.ts";
 import { initScript, serverView } from "./system-harness.ts";
 
 const slug = Schema.decodeUnknownOption(RepoSlug);
@@ -85,6 +86,9 @@ const seed = Effect.gen(function* () {
     label: "Suite laptop",
     categories: ["permissions", "live"],
   });
+
+  // A machine that lists models, so the pickers are shown rather than text
+  yield* connect([]);
 }).pipe(Effect.orDie);
 
 type Act = never;
@@ -472,9 +476,13 @@ const settingEdits: ReadonlyArray<Edit> = [
 ];
 
 const modelEdits: ReadonlyArray<Edit> = [
-  ["role-coordinator", [profile, "github-copilot/model-two#high"]],
-  ["role-quick", [profile, "github-copilot/model-three"]],
+  [
+    "role-coordinator",
+    [profile, "github-copilot/model-two#high", "stand-in/starred#low"],
+  ],
+  ["role-quick", [profile, "github-copilot/model-three", "stand-in/plain"]],
   ["role-builder", ["not a model"]],
+  ["override-general", ["stand-in/starred#high", ""]],
 ];
 
 const remitEdits: ReadonlyArray<
@@ -962,6 +970,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           if (element.hasAttribute("toggle")) {
             if (element.hasAttribute("pressed") !== (value === "true"))
               element.click();
+          } else if (element.localName === "upkeep-model-picker") {
+            element.dispatchEvent(
+              new CustomEvent("model-pick", {
+                detail: { value },
+                bubbles: true,
+                composed: true,
+              }),
+            );
           } else if ("checked" in element) {
             Object.assign(element, { checked: value === "true" });
             element.dispatchEvent(new Event("change", { bubbles: true }));

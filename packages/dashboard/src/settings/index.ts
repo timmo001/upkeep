@@ -50,6 +50,7 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
+import type { ModelInfo } from "@upkeep/api/sessions/Schema";
 import {
   DateTime,
   Effect,
@@ -110,6 +111,10 @@ import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
+import { loadFirst } from "../models/load.ts";
+import { askOrder, nameOf } from "../models/pick.ts";
+import "../models/picker.ts";
+import type { ModelPick } from "../models/picker.ts";
 import {
   candidate,
   type ProfilesForm,
@@ -143,6 +148,14 @@ import {
 interface Note {
   readonly tone: "ok" | "bad";
   readonly text: string;
+}
+
+/** The models Settings offers, and the machine they came from, or why none could be listed. */
+interface ModelList {
+  readonly machine: string | undefined;
+  readonly models: ReadonlyArray<ModelInfo> | undefined;
+  readonly problem: string | undefined;
+  readonly loading: boolean;
 }
 
 interface CoordForm {
@@ -271,6 +284,7 @@ export class SettingsSheet extends Sheet implements Guard {
     saved: { state: true },
     form: { state: true },
     profilesForm: { state: true },
+    modelList: { state: true },
     coordinators: { state: true },
     coordForms: { state: true },
     previews: { state: true },
@@ -506,6 +520,23 @@ export class SettingsSheet extends Sheet implements Guard {
         align-items: start;
       }
 
+      .pick {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+      }
+
+      .pick-label {
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .pick-hint {
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-xs);
+      }
+
       /* Where Save is: in the detail's header row, in view as the form scrolls */
       .save {
         display: flex;
@@ -577,6 +608,7 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private saved: Settings | undefined;
   declare private form: SettingsForm | undefined;
   declare private profilesForm: ProfilesForm | undefined;
+  declare private modelList: ModelList;
   declare private coordinators: ReadonlyArray<Coordinator>;
   declare private coordForms: ReadonlyMap<CoordinatorId, CoordForm>;
   declare private previews: ReadonlyMap<CoordinatorId, Preview>;
@@ -608,6 +640,7 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private narrow: boolean;
 
   private profiles: Profiles | undefined;
+  private reads = 0;
   private confirmation: GwPopover | undefined;
   private readonly renamer = createRef<RenameDialog>();
 
@@ -673,6 +706,12 @@ export class SettingsSheet extends Sheet implements Guard {
     this.saved = undefined;
     this.form = undefined;
     this.profilesForm = undefined;
+    this.modelList = {
+      machine: undefined,
+      models: undefined,
+      problem: undefined,
+      loading: true,
+    };
     this.coordinators = [];
     this.coordForms = new Map();
     this.previews = new Map();
@@ -794,6 +833,7 @@ export class SettingsSheet extends Sheet implements Guard {
             Effect.flatMap(Machines.Service, (service) => service.list()),
             (machines) => {
               this.machines = machines;
+              this.readModels(remote);
             },
           ),
           part(
@@ -1120,14 +1160,101 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  /** Reads the models of the first connected machine that can list some, newest read wins. */
+  private readModels(remote: Remote | undefined = this.remote.value) {
+    if (remote === undefined) return;
+
+    const mine = ++this.reads;
+
+    this.modelList = { ...this.modelList, loading: true };
+
+    void loadFirst(
+      remote,
+      askOrder(this.machines).map((machine) => machine.id),
+    ).then((loaded) => {
+      if (mine !== this.reads) return;
+
+      this.modelList =
+        "models" in loaded
+          ? {
+              machine: loaded.machine,
+              models: loaded.models,
+              problem: undefined,
+              loading: false,
+            }
+          : {
+              machine: undefined,
+              models: undefined,
+              problem: loaded.problem,
+              loading: false,
+            };
+    });
+  }
+
+  /** A model of a role or coordinator: a picker of the machine's models, or the text it is written as when none could be listed. */
+  private modelField(
+    id: string,
+    value: string,
+    set: (value: string) => void,
+    none?: string,
+  ) {
+    const list = this.modelList;
+
+    if (list.models === undefined && !list.loading)
+      return this.field(id, value, set);
+
+    const { label, help } = this.about(id);
+
+    return html`<div class="pick">
+      <span class="pick-label">${label}</span>
+      <upkeep-model-picker
+        appearance="field"
+        data-field=${id}
+        data-find=${id}
+        label=${label}
+        empty=${none ?? "Choose a model"}
+        .none=${none}
+        .value=${value}
+        .models=${list.models}
+        ?loading=${list.loading}
+        .problem=${list.problem}
+        @model-open=${() => this.readModels()}
+        @model-pick=${(event: CustomEvent<ModelPick>) => {
+          event.stopPropagation();
+          set(event.detail.value);
+        }}
+      ></upkeep-model-picker>
+      ${help === "" ? nothing : html`<span class="pick-hint">${help}</span>`}
+    </div>`;
+  }
+
   private modelsSection(form: ProfilesForm) {
+    const { machine, models } = this.modelList;
+
+    const from = this.machines.find((each) => each.id === machine);
+
     return html`<section data-section="models">
       <p class="muted">One model per role. Nothing here picks one for you.</p>
+      ${
+        models === undefined || from === undefined
+          ? nothing
+          : html`<p class="muted" data-models-from>
+              Models from ${nameOf(from)}, where coordinators run by default.
+            </p>`
+      }
+      ${
+        models === undefined && !this.modelList.loading
+          ? html`<p class="muted" data-models-problem>
+              ${this.modelList.problem ?? "No model list."} Write a model as
+              provider/model, with #variant if it has one.
+            </p>`
+          : nothing
+      }
       <div class="group">
         <h3>Roles</h3>
         <div class="fields">
           ${roles.map((role) =>
-            this.field(`role-${role}`, form.roles[role] ?? "", (value) =>
+            this.modelField(`role-${role}`, form.roles[role] ?? "", (value) =>
               this.editModels({ roles: { ...form.roles, [role]: value } }),
             ),
           )}
@@ -1137,13 +1264,14 @@ export class SettingsSheet extends Sheet implements Guard {
         <h3>Coordinator overrides</h3>
         <div class="fields">
           ${this.coordinators.map((found) =>
-            this.field(
+            this.modelField(
               `override-${found.id}`,
               form.overrides[found.id] ?? "",
               (value) =>
                 this.editModels({
                   overrides: { ...form.overrides, [found.id]: value },
                 }),
+              "None (use the role's model)",
             ),
           )}
         </div>

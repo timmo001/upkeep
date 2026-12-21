@@ -9,6 +9,7 @@
  * doesn't list it.
  */
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import {
   type ModelInfo,
   type ModelRef,
@@ -135,3 +136,32 @@ export const unlisted = (
   value !== "" &&
   models !== undefined &&
   find(models, parseProfile(value)) === undefined;
+
+/** A machine's name, as it is shown. */
+export const nameOf = (machine: Pick<Machine, "id" | "name">) =>
+  machine.name ?? machine.id;
+
+const station = (machine: Pick<Machine, "id" | "name">) =>
+  /station/i.test(`${machine.id} ${machine.name ?? ""}`);
+
+/**
+ * The machines to ask for the models a role may use, best first: only those
+ * connected, Station, where coordinators run by default, then one with a
+ * Herdr home, then the rest by id, so the first that can answer is the one
+ * the server runs them on when it can.
+ */
+export const askOrder = <
+  M extends Pick<Machine, "id" | "name" | "connected"> & {
+    readonly placement: Pick<Machine["placement"], "herdrHome">;
+  },
+>(
+  machines: ReadonlyArray<M>,
+): ReadonlyArray<M> =>
+  machines
+    .filter((machine) => machine.connected)
+    .toSorted(
+      (a, b) =>
+        Number(station(b)) - Number(station(a)) ||
+        Number(b.placement.herdrHome) - Number(a.placement.herdrHome) ||
+        a.id.localeCompare(b.id),
+    );
