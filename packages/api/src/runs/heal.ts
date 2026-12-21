@@ -3,8 +3,8 @@
  * with what `FailedRun` carries, and the `heal` automation's script check
  * classifies the failure text (`classify`) and decides (`decide`): a lost
  * lease or a rate limit is retried once; a rate limit after that waits for
- * the next firing until it persists across several firings over more than
- * GitHub's hourly window; a missing token, permission or tool,
+ * the next firing until it has stopped several firings in a row, with no
+ * clean run between them, over at least an hour and a quarter; a missing token, permission or tool,
  * or the App's token asking for less than the App grants, parks the
  * repository and holds a failure; a failure already open for the
  * same automation, repository and cause, or the same error from any of the
@@ -13,7 +13,7 @@
  * anything else goes to an investigator. A heal never triggers a heal.
  */
 import { Predicate, Schema } from "effect";
-import { AutomationId, CoordinatorId, RunId } from "../ids.ts";
+import { AutomationId, CoordinatorId, Instant, RunId } from "../ids.ts";
 import { Fired } from "./Schema.ts";
 
 /** What `automation.failed` carries in its payload: the failed run, enough to retry it, and why it failed. */
@@ -25,6 +25,8 @@ export const FailedRun = Schema.Struct({
   /** The failure text, cut short. */
   summary: Schema.String,
   fired: Fired,
+  /** When the automation last ran without failing, on any repository, while Upkeep still keeps the run. */
+  cleanAt: Schema.optionalKey(Instant),
 });
 
 export interface FailedRun extends Schema.Schema.Type<typeof FailedRun> {}
@@ -98,27 +100,45 @@ export interface Limited {
   readonly at: number;
 }
 
-/** How long a rate-limited firing counts towards a rate limit that persists. */
-const limitedFor = 3 * 60 * 60 * 1000;
+/** How long Upkeep keeps a finished run: with no clean run that recent, an older firing may have had one after it, so it no longer counts. */
+const limitedFor = 7 * 24 * 60 * 60 * 1000;
 
 /** How many firings a rate limit stops before it's held, not waited out. */
 const limitedFirings = 3;
 
-/** How long those firings must span: longer than GitHub's hourly window, so the limit outlasted a reset. */
+/** How long those firings must span: at least GitHub's hourly window and a quarter, so the limit outlasted a reset. */
 const limitedOver = 75 * 60 * 1000;
 
-/** The rate-limited firings kept with this one: each firing once, as its latest failure, and none older than `limitedFor`. */
+/** How many firings of one streak are kept: its first, for the span, and the latest. */
+const limitedKept = 20;
+
+/**
+ * The rate-limited firings in a row with this one: each firing once, as its
+ * latest failure, and none from before the automation's last clean run
+ * (`cleanAt`), which ends a streak. With no clean run Upkeep still keeps,
+ * only those from the last `limitedFor` count. A slow schedule's firings
+ * stay in the streak however far apart they are.
+ */
 export const limitedWith = (
   kept: ReadonlyArray<Limited>,
   next: Limited,
-): ReadonlyArray<Limited> => [
-  ...kept.filter(
-    (each) => each.firing !== next.firing && next.at - each.at < limitedFor,
-  ),
-  next,
-];
+  cleanAt?: number,
+): ReadonlyArray<Limited> => {
+  const since = cleanAt ?? next.at - limitedFor;
 
-/** Whether a rate limit has stopped several firings over longer than one of GitHub's windows, so it's no longer waited out. */
+  const streak = [
+    ...kept.filter((each) => each.firing !== next.firing && each.at > since),
+    next,
+  ].toSorted((one, other) => one.at - other.at);
+
+  const [first] = streak;
+
+  return streak.length <= limitedKept || first === undefined
+    ? streak
+    : [first, ...streak.slice(-(limitedKept - 1))];
+};
+
+/** Whether a rate limit has stopped several firings in a row over at least an hour and a quarter, so it outlasted a reset and is no longer waited out. */
 export const persists = (limited: ReadonlyArray<Limited>) => {
   if (limited.length < limitedFirings) return false;
 
@@ -158,7 +178,7 @@ export interface Facts {
   readonly fired: Fired;
   /** This firing has been retried before. */
   readonly retried: boolean;
-  /** A rate limit has stopped several firings over longer than GitHub's window (`persists`). */
+  /** A rate limit has stopped several firings in a row over at least an hour and a quarter (`persists`). */
   readonly limitPersists: boolean;
   /** A failure for the same automation, repository and cause is open. */
   readonly open: boolean;
@@ -170,7 +190,7 @@ export interface Facts {
  * What to do with a failed run. A heal, or a trial, gets nothing, so no heal
  * can trigger another. A retry happens once per firing. A rate limit after
  * its retry waits for the next firing, which comes after GitHub's reset,
- * until it persists across several firings. A park always parks (the park
+ * until it persists across several firings in a row. A park always parks (the park
  * may have lapsed) and the step holds a failure only when none is open. One
  * failure gets one investigator: a repeat while one is open is attached to
  * it, and one an investigator already took since is in hand.
@@ -370,6 +390,8 @@ const hash = (text: string) => {
 
 const encodeFired = Schema.encodeSync(Fired);
 
-/** Which firing a run came from, so a retry is only ever made once per firing. */
-export const firingKey = (automation: string, fired: Fired) =>
-  `${automation}:${hash(JSON.stringify(encodeFired(fired)))}`;
+/** Which firing a run came from, so a retry is only ever made once per firing. A by-hand run carries nothing that tells two apart, so each is its own firing, by its run. */
+export const firingKey = (automation: string, fired: Fired, run: string) =>
+  Predicate.isTagged(fired, "ByHand")
+    ? `${automation}:by-hand:${run}`
+    : `${automation}:${hash(JSON.stringify(encodeFired(fired)))}`;

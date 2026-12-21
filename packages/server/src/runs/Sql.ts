@@ -758,7 +758,17 @@ export const layerSql = Layer.effect(
         }),
       );
 
-      if (failed && !isHeal(run.fired))
+      if (failed && !isHeal(run.fired)) {
+        // A run that didn't fail ends a rate limit's streak; an interrupted
+        // or cancelled one says nothing about the automation
+        const clean = yield* sql<{
+          readonly at: string | null;
+        }>`SELECT MAX(at) AS at FROM run_recent
+          WHERE automation = ${run.automation}
+            AND result IN ('nothing', 'done', 'held')`.pipe(Effect.orDie);
+
+        const cleanAt = clean[0]?.at;
+
         yield* emit({
           event: "automation.failed",
           ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
@@ -769,8 +779,13 @@ export const layerSql = Layer.effect(
             coordinator: run.coordinator,
             summary: closing.summary.slice(0, failureSummaryLimit),
             fired: run.fired,
+            ...(cleanAt !== null &&
+              cleanAt !== undefined && {
+                cleanAt: DateTime.makeUnsafe(cleanAt),
+              }),
           }),
         });
+      }
     });
 
     /** Takes a run out of the table with `closing`, for the paths that aren't a worker's `finish`. */

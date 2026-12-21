@@ -538,6 +538,127 @@ test("a rate limit after its retry waits for the next firing, holding nothing, a
   expect(after.failures).toHaveLength(1);
 });
 
+const rateLimited =
+  "shepherd: GitHub: API rate limit already exceeded for user ID 28114703.";
+
+const minute = 60_000;
+const hour = 60 * minute;
+
+/** One scheduled firing every `every`, each failing on a rate limit and again on its retry six minutes later; a clean run of the automation at `cleanAt` minutes, before the failures after it. */
+const limitedEvery = (every: number, cleanAt?: number) =>
+  [0, 1, 2].flatMap((firing) => {
+    const due = start + (firing - 2) * every;
+
+    const fired = Fired.cases.Schedule.make({
+      cron: "5 * * * *",
+      due: DateTime.makeUnsafe(due),
+    });
+
+    return [0, 6 * minute].map((after, attempt) => {
+      const failedAt = due + after;
+
+      return {
+        payload: encodeFailed({
+          run: RunId.make(`run_failed_${firing}_${attempt}`),
+          automation: AutomationId.make("releases"),
+          title: "Releases",
+          coordinator: CoordinatorId.make("upkeep"),
+          summary: rateLimited,
+          fired,
+          ...(cleanAt !== undefined &&
+            start + cleanAt < failedAt && {
+              cleanAt: DateTime.makeUnsafe(start + cleanAt),
+            }),
+        }),
+        repo: null,
+        failedAt,
+      } satisfies Round;
+    });
+  });
+
+for (const [cadence, every] of [
+  ["every 2 hours", 2 * hour],
+  ["daily", 24 * hour],
+] as const)
+  test(`a rate limit on an automation firing ${cadence} is held once it has stopped three firings in a row`, async () => {
+    const { results, after } = await heals(limitedEvery(every));
+
+    expect(results.map((each) => each.found)).toEqual([
+      ["retry"],
+      ["wait"],
+      ["retry"],
+      ["wait"],
+      ["retry"],
+      ["investigate"],
+    ]);
+
+    expect(after.failures).toHaveLength(1);
+  });
+
+test("a clean run between a slow schedule's rate-limited firings ends the streak, so it keeps waiting", async () => {
+  // Clean between the second and third firings, a day apart
+  const { results, summaries, after } = await heals(
+    limitedEvery(24 * hour, -12 * 60),
+  );
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["retry"],
+    ["wait"],
+    ["retry"],
+    ["wait"],
+    ["retry"],
+    ["wait"],
+  ]);
+
+  expect(summaries[5]).toContain("(1 rate-limited firing in a row)");
+  expect(after.failures).toEqual([]);
+});
+
+const byHand = (index: number, minutes: number, together = false): Round => ({
+  payload: failure(
+    rateLimited,
+    Fired.cases.ByHand.make({ by: "dashboard" }),
+    `run_by_hand_${index}`,
+  ),
+  repo: null,
+  failedAt: start + minutes * minute,
+  together,
+});
+
+test("repeated by-hand runs on a rate limit are each a firing, so they're held once they outlast GitHub's window", async () => {
+  const { results, after } = await heals([
+    byHand(0, -80),
+    byHand(1, -40),
+    byHand(2, 0),
+  ]);
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["wait"],
+    ["wait"],
+    ["investigate"],
+  ]);
+
+  expect(after.failures).toHaveLength(1);
+});
+
+test("two rate-limited firings claimed together both count: the one that acts second merges the other's and finds the limit persists", async () => {
+  const { results, after } = await heals([
+    byHand(0, -80),
+    byHand(1, -40),
+    byHand(2, 0, true),
+  ]);
+
+  // Each checked against the first firing alone, so both say wait
+  expect(results.map((each) => each.found)).toEqual([
+    ["wait"],
+    ["wait"],
+    ["wait"],
+  ]);
+
+  expect(results.map((each) => each.held)).toEqual([0, 0, 1]);
+  expect(after.failures).toHaveLength(1);
+});
+
 test("a heal's own firing finds nothing to heal, so a heal never triggers a heal", async () => {
   const { results, after } = await heals([
     { payload: failure(lost, healFired) },

@@ -232,7 +232,7 @@ propTest(
 
 const minute = 60_000;
 
-test("a rate limit persists only once it has stopped three firings over more than an hour and a quarter", () => {
+test("a rate limit persists only once it has stopped three firings in a row over an hour and a quarter or more", () => {
   const at = (firing: string, minutes: number) => ({
     firing,
     at: Date.parse("2026-12-21T13:05:00.000Z") + minutes * minute,
@@ -241,38 +241,105 @@ test("a rate limit persists only once it has stopped three firings over more tha
   // Today's sweep: the 13:05 and 14:05 firings, each retried, inside one window each
   const today = [at("a", 0), at("a", 6), at("b", 60), at("b", 62)].reduce<
     ReadonlyArray<Limited>
-  >(limitedWith, []);
+  >((all, next) => limitedWith(all, next), []);
 
   expect(today.map((each) => each.firing)).toEqual(["a", "b"]);
   expect(persists(today)).toBe(false);
 
   // Three firings inside one window haven't outlasted a reset
   expect(
-    persists([at("a", 0), at("b", 20), at("c", 40)].reduce(limitedWith, [])),
+    persists(
+      [at("a", 0), at("b", 20), at("c", 40)].reduce<ReadonlyArray<Limited>>(
+        (all, next) => limitedWith(all, next),
+        [],
+      ),
+    ),
   ).toBe(false);
 
-  // The next hour's firing still limited has
+  // The next hour's firing still limited has, and exactly 75 minutes is enough
   expect(persists(limitedWith(today, at("c", 120)))).toBe(true);
-
-  // A firing from more than three hours before is forgotten
-  expect(
-    limitedWith([at("a", 0), at("b", 60)], at("c", 200)).map(
-      (each) => each.firing,
-    ),
-  ).toEqual(["b", "c"]);
+  expect(persists([at("a", 0), at("b", 30), at("c", 75)])).toBe(true);
+  expect(persists([at("a", 0), at("b", 30), at("c", 74)])).toBe(false);
 });
 
+const hour = 60 * minute;
+
+const streakOf = (
+  every: number,
+  firings: number,
+  cleanAt?: number,
+): ReadonlyArray<Limited> =>
+  Array.from({ length: firings }, (_, index) => ({
+    firing: `f${index}`,
+    at: Date.parse("2026-12-21T13:05:00.000Z") + index * every,
+  })).reduce<ReadonlyArray<Limited>>(
+    (all, next) => limitedWith(all, next, cleanAt),
+    [],
+  );
+
+test("a slow schedule's rate limit persists after three firings in a row, however far apart", () => {
+  expect(persists(streakOf(2 * hour, 2))).toBe(false);
+  expect(persists(streakOf(2 * hour, 3))).toBe(true);
+
+  expect(persists(streakOf(24 * hour, 2))).toBe(false);
+  expect(persists(streakOf(24 * hour, 3))).toBe(true);
+});
+
+test("a clean run ends the streak: only firings after it count", () => {
+  const start = Date.parse("2026-12-21T13:05:00.000Z");
+  const daily = streakOf(24 * hour, 3);
+
+  // A clean run between the second and third firing leaves only the third
+  const after = streakOf(24 * hour, 3, start + 36 * hour);
+
+  expect(persists(daily)).toBe(true);
+  expect(after.map((each) => each.firing)).toEqual(["f2"]);
+  expect(persists(after)).toBe(false);
+
+  // A clean run before them all clears nothing
+  expect(streakOf(24 * hour, 3, start - hour)).toEqual(daily);
+});
+
+test("with no clean run Upkeep still keeps, a firing from over a week before no longer counts", () => {
+  expect(streakOf(4 * 24 * hour, 3).map((each) => each.firing)).toEqual([
+    "f1",
+    "f2",
+  ]);
+});
+
+propTest(
+  "a long streak keeps its first firing, so its span survives the cap",
+  property(gen.int({ min: 1, max: 60 }), (firings) => {
+    const streak = streakOf(10 * minute, firings);
+
+    expect(streak.length).toBeLessThanOrEqual(20);
+    expect(streak[0]?.firing).toBe("f0");
+    expect(streak.at(-1)?.firing).toBe(`f${firings - 1}`);
+    expect(persists(streak)).toBe(firings >= 9);
+  }),
+);
+
 test("a firing's key is stable, and differs between firings and automations", () => {
-  expect(firingKey("releases", fired.github)).toBe(
-    firingKey("releases", fired.github),
+  expect(firingKey("releases", fired.github, "run_1")).toBe(
+    firingKey("releases", fired.github, "run_2"),
   );
 
-  expect(firingKey("releases", fired.github)).not.toBe(
-    firingKey("releases", fired.schedule),
+  expect(firingKey("releases", fired.github, "run_1")).not.toBe(
+    firingKey("releases", fired.schedule, "run_1"),
   );
 
-  expect(firingKey("releases", fired.github)).not.toBe(
-    firingKey("deps", fired.github),
+  expect(firingKey("releases", fired.github, "run_1")).not.toBe(
+    firingKey("deps", fired.github, "run_1"),
+  );
+});
+
+test("each by-hand run is a firing of its own", () => {
+  expect(firingKey("releases", fired.byHand, "run_1")).not.toBe(
+    firingKey("releases", fired.byHand, "run_2"),
+  );
+
+  expect(firingKey("releases", fired.byHand, "run_1")).toBe(
+    firingKey("releases", fired.byHand, "run_1"),
   );
 });
 

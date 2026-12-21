@@ -2155,7 +2155,53 @@ test("a failed run fires automation.failed with its coordinator, failure text an
     summary: "x".repeat(500),
   });
 
+  // It never ran clean, so nothing ends a rate limit's streak
+  expect(result.open?.bindings.payload).not.toHaveProperty("cleanAt");
+
   expect(result.stray[0]?.run?.coordinator).toBe(CoordinatorId.make("general"));
+});
+
+test("automation.failed says when the automation last ran clean, so a heal can end a rate limit's streak", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({}));
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      const end = Effect.fnUntraced(function* (
+        key: string,
+        result: "done" | "failed",
+      ) {
+        yield* runs.queue({ automation: noop, fired: byHand });
+
+        const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+        if (claim === undefined) throw new Error("nothing claimed");
+
+        yield* runs.finish(finished(key, claim.id, alpha, { result }));
+      });
+
+      yield* end("clean", "done");
+      yield* end("failed", "failed");
+
+      return yield* runs.list({});
+    }),
+  );
+
+  const [heal] = result;
+
+  expect(heal?.automation).toBe(AutomationId.make("healer"));
+  expect(heal?.bindings.payload).toHaveProperty("cleanAt");
 });
 
 test("the machine a run is queued for overrides the one its definition names", async () => {

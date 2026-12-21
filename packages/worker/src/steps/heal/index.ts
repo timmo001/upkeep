@@ -4,8 +4,8 @@
  * event the run was fired by and decides with `@upkeep/api/runs/heal`: a lost
  * lease or a rate limit is retried once by replaying the firing; a rate
  * limit after that waits for the next firing, and is handled like any other
- * failure only once it has stopped several firings over more than GitHub's
- * hourly window; a missing
+ * failure only once it has stopped several firings in a row, with no clean
+ * run of the automation between them, over at least an hour and a quarter; a missing
  * token, permission or tool parks the repository for that automation for 24
  * hours and holds one failure naming what's missing, which covers every
  * repository and run the same error stopped; a failure already open for the
@@ -96,6 +96,9 @@ const encodeData = Schema.encodeSync(Data);
 const decodeData = Schema.decodeUnknownOption(Data);
 const decodeFailed = Schema.decodeUnknownOption(FailedRun);
 
+const cleanMillis = (cleanAt: DateTime.Utc | undefined) =>
+  cleanAt === undefined ? undefined : DateTime.toEpochMillis(cleanAt);
+
 const where = (repo: string | undefined) =>
   repo === undefined ? "" : ` on ${repo}`;
 
@@ -181,9 +184,10 @@ export const check = Effect.fn("heal.check")(function* (
   }
 
   const { repo } = context.bindings;
-  const { automation, fired, run, summary, title } = failed.value;
+  const { automation, cleanAt, fired, run, summary, title } = failed.value;
   const cause = classify(summary);
   const subject = subjectOf({ automation, repo, cause });
+  const firing = firingKey(automation, fired, run);
 
   const sameError = signatureSubject({
     coordinator: failed.value.coordinator,
@@ -192,10 +196,7 @@ export const check = Effect.fn("heal.check")(function* (
   });
 
   const retried = Option.isSome(
-    yield* state.get(
-      `${retriedPrefix}${firingKey(automation, fired)}`,
-      Retried,
-    ),
+    yield* state.get(`${retriedPrefix}${firing}`, Retried),
   );
 
   // The same automation and cause, or the same error from any of the
@@ -204,8 +205,8 @@ export const check = Effect.fn("heal.check")(function* (
   const handed = yield* investigatedSince([subject, sameError]);
   const inHand = Option.isSome(handed);
 
-  // A rate limit counts the firings it stopped, so one that clears at
-  // GitHub's reset is waited out and only one that outlasts it is held
+  // A rate limit counts the firings it stopped in a row, so one that clears
+  // at GitHub's reset is waited out and only one that outlasts it is held
   const limited =
     cause === "rate-limit"
       ? limitedWith(
@@ -213,10 +214,8 @@ export const check = Effect.fn("heal.check")(function* (
             yield* state.get(`${limitedPrefix}${subject}`, Limited),
             () => [],
           ),
-          {
-            firing: firingKey(automation, fired),
-            at: DateTime.toEpochMillis(current.run.queuedAt),
-          },
+          { firing, at: DateTime.toEpochMillis(current.run.queuedAt) },
+          cleanMillis(cleanAt),
         )
       : [];
 
@@ -336,8 +335,32 @@ export const act = Effect.fn("heal.act")(function* (
 
     const now = yield* Clock.currentTimeMillis;
 
-    if (limited.length > 0)
-      yield* state.set(`${limitedPrefix}${subject}`, Limited, limited);
+    // Another heal of the same subject may have written its firing since
+    // this check read the streak, so act merges with what's there now, and a
+    // streak that persists once merged isn't waited out
+    let streak = limited;
+
+    if (limited.length > 0) {
+      streak = limited.reduce(
+        (all, each) => limitedWith(all, each, cleanMillis(failed.cleanAt)),
+        Option.getOrElse(
+          yield* state.get(`${limitedPrefix}${subject}`, Limited),
+          () => [],
+        ),
+      );
+
+      yield* state.set(`${limitedPrefix}${subject}`, Limited, streak);
+
+      if (plan === "wait" && persists(streak))
+        plan = decide({
+          cause,
+          fired: failed.fired,
+          retried: true,
+          limitPersists: true,
+          open,
+          inHand: false,
+        });
+    }
 
     if (plan === "investigate") {
       const taken = yield* investigatedSince([subject, sameError]);
@@ -354,7 +377,7 @@ export const act = Effect.fn("heal.act")(function* (
 
     if (plan === "retry") {
       yield* state.set(
-        `${retriedPrefix}${firingKey(failed.automation, failed.fired)}`,
+        `${retriedPrefix}${firingKey(failed.automation, failed.fired, failed.run)}`,
         Retried,
         { at: now },
       );
@@ -377,7 +400,7 @@ export const act = Effect.fn("heal.act")(function* (
       yield* runLog.info(said);
       outcomes.push(outcome("done", said));
     } else if (plan === "wait") {
-      const said = `${what} hit GitHub's rate limit, so it waits for its next firing, after the limit resets (${limited.length} rate-limited ${limited.length === 1 ? "firing" : "firings"} in the last 3 hours)`;
+      const said = `${what} hit GitHub's rate limit, so it waits for its next firing, after the limit resets (${streak.length} rate-limited ${streak.length === 1 ? "firing" : "firings"} in a row)`;
 
       yield* note(said, false);
       yield* runLog.info(said);
