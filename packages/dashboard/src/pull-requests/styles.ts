@@ -194,9 +194,17 @@ export const rowStyles = css`
   }
 
   @media (hover: none) {
+    .item {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        "title counts actions"
+        "meta meta meta"
+        "tags tags tags";
+    }
+
     .item > .row-actions {
       position: static;
-      grid-area: counts;
+      grid-area: actions;
       background: none;
     }
   }
@@ -489,11 +497,6 @@ export const detailStyles = css`
 
   a {
     color: var(--gw-color-text-link, var(--gw-color-accent));
-  }
-
-  .head .icon,
-  .check .icon {
-    fill: currentColor;
   }
 `;
 

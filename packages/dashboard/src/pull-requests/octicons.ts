@@ -44,6 +44,11 @@ export const checksIcons = {
 
 /** One of GitHub's Octicons, on its own 16 pixel grid. */
 export const octicon = (paths: ReadonlyArray<string>) =>
-  html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+  html`<svg
+    class="icon"
+    viewBox="0 0 16 16"
+    fill="currentColor"
+    aria-hidden="true"
+  >
     ${paths.map((path) => svg`<path d=${path}></path>`)}
   </svg>`;
