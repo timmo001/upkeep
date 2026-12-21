@@ -1,0 +1,129 @@
+/**
+ * Properties of why a worker is stopping: a reboot or shutdown in the system
+ * manager's jobs beats whatever the unit's own job says, a reboot beats a
+ * shutdown, and the unit's job is only read for this worker's own unit; a
+ * worker that can't tell says nothing, so it reads as a restart.
+ */
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { expect, test } from "bun:test";
+import { jobsOf, stoppingFor, unitOf } from "./Stopping.ts";
+
+const job = (unit: string, type: string, state = "running") =>
+  `${(unit.length + type.length) * 7} ${unit} ${type} ${state}`;
+
+const own = "upkeep-worker.service";
+
+test("a stop or restart job on the worker's own unit says stopped or restarting, and no other unit's job does", () => {
+  const stopped = { unit: own, userJobs: job(own, "stop") };
+
+  expect(stoppingFor(stopped)).toBe("stopped");
+
+  expect(stoppingFor({ unit: own, userJobs: job(own, "restart") })).toBe(
+    "restarting",
+  );
+
+  expect(stoppingFor({ unit: own, userJobs: job(own, "try-restart") })).toBe(
+    "restarting",
+  );
+
+  expect(
+    stoppingFor({
+      unit: own,
+      userJobs: `${job("upkeep-server.service", "stop")}\n${job(own, "restart")}`,
+    }),
+  ).toBe("restarting");
+
+  expect(
+    stoppingFor({ unit: own, userJobs: job("upkeep-server.service", "stop") }),
+  ).toBeUndefined();
+
+  expect(
+    stoppingFor({ unit: own, userJobs: job(own, "start") }),
+  ).toBeUndefined();
+  expect(stoppingFor({ userJobs: job(own, "stop") })).toBeUndefined();
+  expect(stoppingFor({ unit: own })).toBeUndefined();
+  expect(stoppingFor({})).toBeUndefined();
+});
+
+test("a start job on a reboot target says rebooting, on a poweroff or halt target shutting down, and so does a system that says it is stopping", () => {
+  expect(
+    stoppingFor({ systemJobs: job("reboot.target", "start", "waiting") }),
+  ).toBe("rebooting");
+
+  expect(
+    stoppingFor({ systemJobs: job("kexec.target", "start", "waiting") }),
+  ).toBe("rebooting");
+
+  expect(
+    stoppingFor({ systemJobs: job("poweroff.target", "start", "waiting") }),
+  ).toBe("shutting-down");
+
+  expect(
+    stoppingFor({ systemJobs: job("halt.target", "start", "waiting") }),
+  ).toBe("shutting-down");
+
+  expect(stoppingFor({ systemState: "stopping\n" })).toBe("shutting-down");
+  expect(stoppingFor({ systemState: "running\n" })).toBeUndefined();
+
+  // A target only being stopped isn't a reboot starting
+  expect(
+    stoppingFor({ systemJobs: job("reboot.target", "stop") }),
+  ).toBeUndefined();
+});
+
+propTest(
+  "a reboot beats a shutdown, a shutdown beats the unit's own job, and the unit's job is read from the user manager alone",
+  property(
+    gen.string({ maxLength: 12 }),
+    gen.constantFrom("stop", "restart", "start"),
+    (noise, type) => {
+      const userJobs = `${noise}\n${job(own, type)}`;
+      const reboot = job("reboot.target", "start", "waiting");
+      const off = job("poweroff.target", "start", "waiting");
+
+      expect(
+        stoppingFor({ systemJobs: `${off}\n${reboot}`, userJobs, unit: own }),
+      ).toBe("rebooting");
+
+      expect(stoppingFor({ systemJobs: off, userJobs, unit: own })).toBe(
+        "shutting-down",
+      );
+
+      expect(
+        stoppingFor({ systemJobs: job(own, type), unit: own }),
+      ).toBeUndefined();
+    },
+  ),
+);
+
+test("a job list's lines are read by their job id, unit and type, and anything else is skipped", () => {
+  expect(
+    jobsOf(
+      "  6426 away-probe.service restart running\n\nno jobs here\n 12 a.target start waiting\n",
+    ),
+  ).toEqual([
+    { unit: "away-probe.service", type: "restart" },
+    { unit: "a.target", type: "start" },
+  ]);
+
+  expect(jobsOf(undefined)).toEqual([]);
+});
+
+test("a worker's own unit is the service at the end of its control group, and none when it runs from a terminal", () => {
+  expect(
+    unitOf(
+      "0::/user.slice/user-1000.slice/user@1000.service/app.slice/upkeep-worker.service\n",
+    ),
+  ).toBe("upkeep-worker.service");
+
+  expect(
+    unitOf("0::/user.slice/user-1000.slice/user@1000.service/init.scope\n"),
+  ).toBeUndefined();
+
+  expect(
+    unitOf("0::/user.slice/user-1000.slice/session-3.scope\n"),
+  ).toBeUndefined();
+
+  expect(unitOf("")).toBeUndefined();
+});

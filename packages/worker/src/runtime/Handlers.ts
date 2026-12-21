@@ -8,12 +8,14 @@
  */
 import { type InboxSent, UpdateFailed, WorkerRpcs } from "@upkeep/api/channel";
 import { protocol } from "@upkeep/api/protocol";
+import type { Stopping } from "@upkeep/api/machines/Schema";
 import type { Notification } from "@upkeep/api/notifier/Schema";
 import {
   Deferred,
   Duration,
   Effect,
   Fiber,
+  FileSystem,
   Option,
   Queue,
   Ref,
@@ -28,6 +30,7 @@ import { Lanes } from "./Lanes.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
 import * as Scan from "./Scan.ts";
+import { stopping } from "./Stopping.ts";
 import { type StopReason, Worker } from "./Worker.ts";
 
 /** The most `worker.inboxSend` keys remembered. */
@@ -90,21 +93,36 @@ export const layer = WorkerRpcs.toLayer(
     const config = yield* WorkerConfig;
     const worker = yield* Worker;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const files = yield* FileSystem.FileSystem;
     const scan = yield* Scan.make;
     const scope = yield* Effect.scope;
     const sent = yield* Ref.make<ReadonlyMap<string, InboxSent>>(new Map());
     const draining = yield* Ref.make(false);
     const escalated = yield* Deferred.make<void>();
 
-    /** Tells the server a restart is pending, and onto what version when the installed binary says. */
-    const announce = installed.pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.flatMap((version) =>
-        hello.restarting(Option.getOrUndefined(version)),
-      ),
-      Effect.timeoutOption("3 seconds"),
-      Effect.ignore,
-    );
+    /** Tells the server the worker is stopping: onto what version it restarts when the installed binary says, and why when `why` can tell. */
+    const tell = (
+      why: Effect.Effect<
+        Stopping | undefined,
+        never,
+        FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
+      >,
+    ) =>
+      Effect.all([installed, why], { concurrency: "unbounded" }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(FileSystem.FileSystem, files),
+        Effect.flatMap(([version, reason]) =>
+          hello.restarting(Option.getOrUndefined(version), reason),
+        ),
+        Effect.timeoutOption("3 seconds"),
+        Effect.ignore,
+      );
+
+    // A drain is a restart
+    const announce = tell(Effect.undefined);
+
+    // A SIGTERM is whatever systemd says it is, a restart when it can't tell
+    const announceStop = tell(stopping);
 
     const describe = Effect.gen(function* () {
       return {
@@ -190,7 +208,7 @@ export const layer = WorkerRpcs.toLayer(
     // unless a drain already has
     yield* Effect.addFinalizer(() =>
       Ref.getAndSet(draining, true).pipe(
-        Effect.flatMap((already) => (already ? Effect.void : announce)),
+        Effect.flatMap((already) => (already ? Effect.void : announceStop)),
       ),
     );
 

@@ -16,7 +16,11 @@
  * its runs already leased, until the model lets it answer.
  */
 import type { MachineId } from "@upkeep/api/ids";
-import type { Placement, Capabilities } from "@upkeep/api/machines/Schema";
+import type {
+  Placement,
+  Capabilities,
+  Stopping,
+} from "@upkeep/api/machines/Schema";
 import {
   MachineNotFound,
   ProtocolMismatch,
@@ -119,7 +123,12 @@ export interface Sim {
   /** The runs the worker handed back, in order. */
   readonly releases: Array<{ readonly run: string; readonly resume: boolean }>;
   /** What the worker's latest hello said of a pending restart. */
-  restart: { readonly installed?: string | undefined } | undefined;
+  restart:
+    | {
+        readonly installed?: string | undefined;
+        readonly reason?: Stopping | undefined;
+      }
+    | undefined;
 }
 
 export const newSim = (placement: Placement): Sim => ({

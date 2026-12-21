@@ -11,7 +11,7 @@
 import type { MachineId } from "@upkeep/api/ids";
 import type { StepId } from "@upkeep/api/steps";
 import { Capabilities } from "@upkeep/api/machines/Schema";
-import type { Placement } from "@upkeep/api/machines/Schema";
+import type { Placement, Stopping } from "@upkeep/api/machines/Schema";
 import { protocol } from "@upkeep/api/protocol";
 import {
   Clock,
@@ -65,8 +65,11 @@ export class Hello extends Context.Service<
     readonly steps: ReadonlyArray<StepId>;
     /** The placement the server last gave, refreshed on a nudge. */
     readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
-    /** Says the worker is draining to restart, and what's installed to restart onto, now and in each hello after: the server shows it. */
-    readonly restarting: (installed: string | undefined) => Effect.Effect<void>;
+    /** Says the worker is draining to restart or stopping, what's installed to restart onto, and why it's stopping when it could tell (left out, a restart), now and in each hello after: the server shows it. */
+    readonly restarting: (
+      installed: string | undefined,
+      reason?: Stopping,
+    ) => Effect.Effect<void>;
   }
 >()("@upkeep/worker/runtime/Hello/Hello") {}
 
@@ -160,10 +163,13 @@ export const layer = Layer.effect(
 
     const state = yield* SubscriptionRef.make<State>(State.Down());
 
-    // Some once the worker drains to restart: what's installed to restart onto, when it could be read
-    const restart = yield* Ref.make<Option.Option<string | undefined>>(
-      Option.none(),
-    );
+    // Some once the worker drains to restart or stops: what's installed to restart onto, when it could be read, and why it's stopping, when it could tell
+    const restart = yield* Ref.make<
+      Option.Option<{
+        readonly installed: string | undefined;
+        readonly reason: Stopping | undefined;
+      }>
+    >(Option.none());
 
     // Names this process: a link that drops and comes back says the same one, a restarted worker a new one
     const instance = [
@@ -196,7 +202,12 @@ export const layer = Layer.effect(
         instance,
         ...(Option.isSome(pending) && {
           restart: {
-            ...(pending.value !== undefined && { installed: pending.value }),
+            ...(pending.value.installed !== undefined && {
+              installed: pending.value.installed,
+            }),
+            ...(pending.value.reason !== undefined && {
+              reason: pending.value.reason,
+            }),
           },
         }),
       }).pipe(
@@ -257,8 +268,8 @@ export const layer = Layer.effect(
         ),
       // On the link that's up, so a failed or refused hello changes nothing
       // there; the next link says it again
-      restarting: (installed) =>
-        Ref.set(restart, Option.some(installed)).pipe(
+      restarting: (installed, reason) =>
+        Ref.set(restart, Option.some({ installed, reason })).pipe(
           Effect.andThen(SubscriptionRef.get(state)),
           Effect.flatMap((now) =>
             State.$is("Connected")(now)
