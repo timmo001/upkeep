@@ -269,6 +269,22 @@ export const Wake = Schema.Struct({
 
 export interface Wake extends Schema.Schema.Type<typeof Wake> {}
 
+/**
+ * An image a user message carried, as one of its `parts`: the bytes in base64,
+ * and where its `[Image N]` stands in the message's text (a span of it).
+ */
+export const ImagePart = Schema.Struct({
+  type: Schema.Literal("image"),
+  mime: Schema.String,
+  name: Schema.String,
+  data: Schema.String,
+  mention: Schema.optionalKey(
+    Schema.Struct({ start: Schema.Finite, end: Schema.Finite }),
+  ),
+});
+
+export interface ImagePart extends Schema.Schema.Type<typeof ImagePart> {}
+
 /** One message in a session's transcript, as OpenCode keeps it. */
 export const TranscriptMessage = Schema.Struct({
   id: Schema.NonEmptyString,

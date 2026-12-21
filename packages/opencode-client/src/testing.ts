@@ -64,6 +64,8 @@ export interface FakeMessage {
   completed: number | undefined;
   readonly text?: string;
   readonly content?: ReadonlyArray<Schema.Json>;
+  /** A user message's files, as the service returns them: inline ones carry their bytes as `data`. */
+  readonly files?: ReadonlyArray<Schema.Json>;
 }
 
 export interface FakeSession {
@@ -347,7 +349,10 @@ export class FakeOpenCode {
     session: string,
     type: FakeMessage["type"],
     text: string,
-    options: { readonly open?: boolean } = {},
+    options: {
+      readonly open?: boolean;
+      readonly files?: ReadonlyArray<Schema.Json>;
+    } = {},
   ) {
     const found = this.sessions.get(session);
 
@@ -364,6 +369,7 @@ export class FakeOpenCode {
       ...(type === "assistant"
         ? { content: [{ type: "text", text }] }
         : { text }),
+      ...(options.files !== undefined && { files: options.files }),
     });
 
     // Token deltas arrive for every assistant message; only a turn's end
@@ -499,7 +505,24 @@ export class FakeOpenCode {
       },
       ...(message.text !== undefined && { text: message.text }),
       ...(message.content !== undefined && { content: message.content }),
+      ...(message.files !== undefined && { files: message.files }),
     };
+  }
+
+  /** What the service keeps of a prompt's files: a data URI becomes an inline file with its bytes, any other address stays a reference. */
+  private filesOf(files: ReadonlyArray<{ uri: string; name: string }>) {
+    return files.map((file) => {
+      const inline = /^data:([^;,]+);base64,(.*)$/s.exec(file.uri);
+
+      return inline?.[1] === undefined
+        ? { name: file.name, source: { type: "uri", uri: file.uri } }
+        : {
+            name: file.name,
+            mime: inline[1],
+            data: inline[2] ?? "",
+            source: { type: "inline" },
+          };
+    });
   }
 
   /** A session as another OpenCode imported it, from what `export` handed over. */
@@ -787,7 +810,11 @@ export class FakeOpenCode {
           files: input.value.files ?? [],
         });
         this.trail.push(`prompt ${session.id}`);
-        this.write(session.id, "user", input.value.text);
+        this.write(session.id, "user", input.value.text, {
+          ...(input.value.files !== undefined && {
+            files: this.filesOf(input.value.files),
+          }),
+        });
         session.busy = true;
 
         return this.json(request, 200, { data: {} });
