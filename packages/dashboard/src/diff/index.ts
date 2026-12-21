@@ -51,6 +51,10 @@ const views = [
 
 type View = (typeof views)[number]["value"];
 
+/** Why Semantic can't be picked for a change sem-jiff has not read. */
+const noSemantic =
+  "Semantic needs sem-jiff's read of the change, which isn't there";
+
 /** sem-jiff's semantic diff of one file it read: both whole texts, the patch its operations sit on, and what it found. */
 export interface SemanticFile {
   readonly path: string;
@@ -379,9 +383,18 @@ export class UpkeepDiff extends LitElement {
     this.#drawn.clear();
   }
 
+  /**
+   * The view that draws: the one chosen, or the plain one when there is no
+   * semantic data to draw from, which leaves the choice kept for a change
+   * that has some.
+   */
+  get #shown(): View {
+    return this.semantic.length === 0 ? "plain" : this.view;
+  }
+
   /** A file's semantic diff, when sem-jiff read it and the view wants it. */
   #semanticOf(part: Part) {
-    return this.view === "semantic"
+    return this.#shown === "semantic"
       ? this.semantic.find((each) => each.path === part.name)
       : undefined;
   }
@@ -480,16 +493,22 @@ export class UpkeepDiff extends LitElement {
     >`;
   }
 
-  /** Semantic or plain, said plainly when sem-jiff read none of the files. */
+  /** Semantic or plain, with Semantic greyed out and its reason given when there is no sem-jiff data. */
   #switch() {
+    const unavailable = this.semantic.length === 0;
+
     return html`<gw-segmented
         size="small"
         label="Diff"
-        .value=${this.view}
+        .value=${this.#shown}
         .options=${views.map((view) => ({
           value: view.value,
           label: view.label,
-          description: view.description,
+          description:
+            unavailable && view.value === "semantic"
+              ? noSemantic
+              : view.description,
+          disabled: unavailable && view.value === "semantic",
         }))}
         @change=${(event: Event) => {
           const value =
@@ -507,10 +526,7 @@ export class UpkeepDiff extends LitElement {
       ></gw-segmented>
       ${
         this.semantic.length === 0
-          ? html`<span class="description"
-              >sem-jiff reads none of these files, so both show the line
-              diff</span
-            >`
+          ? html`<span class="description">${noSemantic}</span>`
           : nothing
       }`;
   }
