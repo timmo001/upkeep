@@ -243,7 +243,7 @@ export const layerService = Layer.effect(
                 version: input.version,
                 restart: input.restart,
               }),
-        notable: changed || input.restart !== undefined,
+        notable: changed || input.restart !== undefined || away !== undefined,
         level: "info",
       });
 

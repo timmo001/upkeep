@@ -56,7 +56,7 @@ export const announced = (machine: string, state: Announced) => {
     case "rebooting":
       return `${machine} is rebooting`;
     default:
-      return `${machine} will restart from ${state.version}${installed === undefined ? "" : ` to ${installed}`}`;
+      return `${machine} will restart from ${state.version}${installed === undefined || installed === state.version ? "" : ` to ${installed}`}`;
   }
 };
 

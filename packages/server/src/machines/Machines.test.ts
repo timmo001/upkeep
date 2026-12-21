@@ -279,6 +279,52 @@ test("a worker that announced a restart is away for that restart, one that didn'
   ]);
 });
 
+test("a same-version reconnect after being away is notable and says how long, and a restart onto the version it runs doesn't say 'to' it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const id = machineId("box");
+
+      const first = yield* attach(id);
+
+      yield* sayHello(first, { restart: { installed: "1.0.0" } });
+      yield* first.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+      yield* Effect.sleep("1100 millis");
+
+      const again = yield* attach(id);
+
+      yield* sayHello(again);
+
+      const rows = yield* log.read({ limit: 10, kinds: ["system"] });
+
+      return rows.entries
+        .filter(({ text }) => text.includes("restart") || text.includes("away"))
+        .map(({ text, notable }) => ({ text, notable }));
+    }),
+  );
+
+  expect(result).toHaveLength(3);
+  expect(result).toContainEqual({
+    text: "box will restart from 1.0.0",
+    notable: true,
+  });
+  expect(result).toContainEqual({
+    text: "box went away: restarting",
+    notable: true,
+  });
+
+  expect(
+    result.find(({ text }) => text.startsWith("box connected")),
+  ).toMatchObject({
+    text: expect.stringMatching(
+      /^box connected \(version 1\.0\.0\), away \d+s$/,
+    ),
+    notable: true,
+  });
+});
+
 test("a worker that says why it's stopping has that in its state and the Log", async () => {
   const reasons = [
     "stopped",
