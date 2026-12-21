@@ -96,6 +96,8 @@ type Outage = "none" | "short" | "never";
 
 type Rework = "fix" | "revert" | "ask";
 
+type End = "works" | "refused" | "drops";
+
 type Contract = Exclude<OutputContract, "review">;
 
 interface RunAct {
@@ -105,8 +107,8 @@ interface RunAct {
   readonly reviewer: Reviewer;
   /** What the builder does with the reviewer's points: commit a fix, undo its commits, or ask a question. */
   readonly rework: Rework;
-  /** Sessions can't be ended through the server, so the worker stops and archives them itself. */
-  readonly endFails: boolean;
+  /** Sessions can't be ended through the server (refused, or the link drops as a defect), so the worker stops and archives them itself. */
+  readonly end: End;
   readonly repo: typeof widgets | typeof gadgets;
   readonly hold: boolean;
   readonly outage: Outage;
@@ -179,7 +181,7 @@ interface App {
   agent: Agent;
   reviewer: Reviewer;
   rework: Rework;
-  endFails: boolean;
+  end: End;
   reviewCount: number;
   feedback: number;
   up: boolean;
@@ -406,8 +408,11 @@ const newRuntime = (app: () => App, root: string) => {
       }),
     end: ({ session }) =>
       Effect.suspend(() => {
-        if (app().endFails)
+        if (app().end === "refused")
           return Effect.fail(new SessionNotFound({ session }));
+
+        if (app().end === "drops")
+          return Effect.die(new Error("The server couldn't be reached"));
 
         const found = app().sessions.find((each) => each.id === session);
 
@@ -574,7 +579,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       agent: "valid",
       reviewer: "pass",
       rework: "fix",
-      endFails: false,
+      end: "works",
       reviewCount: 0,
       feedback: 0,
       up: true,
@@ -593,7 +598,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.agent = a.agent;
     app.reviewer = a.reviewer;
     app.rework = a.rework;
-    app.endFails = a.endFails;
+    app.end = a.end;
     app.builderCommits = 0;
     app.reviewCount = 0;
     app.feedback = 0;
@@ -755,7 +760,7 @@ const plain = (contract: Contract, agent: Agent, hold: boolean): RunAct => ({
   agent,
   reviewer: "pass",
   rework: "fix",
-  endFails: false,
+  end: "works",
   repo: widgets,
   hold,
   outage: "none",
@@ -779,7 +784,7 @@ const runs: ReadonlyArray<RunAct> = [
             agent,
             reviewer,
             rework,
-            endFails: false,
+            end: "works",
             repo,
             hold,
             outage: "none",
@@ -795,15 +800,19 @@ const runs: ReadonlyArray<RunAct> = [
     })),
   ),
   ...(["findings", "answer", "report"] as const).flatMap((contract) =>
-    (["valid", "broken", "stuck"] as const).map((agent): RunAct => ({
-      ...plain(contract, agent, false),
-      endFails: true,
+    (["valid", "broken", "stuck"] as const).flatMap((agent) =>
+      (["refused", "drops"] as const).map((end): RunAct => ({
+        ...plain(contract, agent, false),
+        end,
+      })),
+    ),
+  ),
+  ...(["valid", "broken"] as const).flatMap((agent) =>
+    (["refused", "drops"] as const).map((end): RunAct => ({
+      ...plain("change", agent, false),
+      end,
     })),
   ),
-  ...(["valid", "broken"] as const).map((agent): RunAct => ({
-    ...plain("change", agent, false),
-    endFails: true,
-  })),
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({

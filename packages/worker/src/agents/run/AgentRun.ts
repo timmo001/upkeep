@@ -249,12 +249,16 @@ export const make = Effect.gen(function* () {
   const outages = yield* Outages;
   const workspaces = yield* Workspaces.make;
 
-  /** Ends the session on the server; if the link or lease is gone, stops and archives it here instead. */
+  /**
+   * Ends the session on the server; if the link or lease is gone, stops and
+   * archives it here instead. A dropped link or a refusal comes back as a
+   * defect, so the fallback takes the whole cause.
+   */
   const end = (session: SessionId) =>
     sessions
       .end({ session })
       .pipe(
-        Effect.catch(() =>
+        Effect.catchCause(() =>
           opencode
             .interrupt(session)
             .pipe(
