@@ -1504,18 +1504,14 @@ test("held.withdraw: an agent's pull-back of an item already answered or closed 
         HttpServer.addressFormattedWith((server) =>
           Effect.flatMap(HeldService, (held) => held.withdraw(input)).pipe(
             Effect.provide(remote(server, token)),
-            Effect.match({
-              onSuccess: (item) => `ok: ${item.state}`,
-              onFailure: (error) => {
-                switch (error._tag) {
-                  case "AlreadyAnswered":
-                    return `AlreadyAnswered: ${error.answer.choice} from ${error.answer.from}`;
-                  case "HeldClosed":
-                    return `HeldClosed: ${error.state}`;
-                  default:
-                    return error._tag;
-                }
-              },
+            Effect.map((item) => `ok: ${item.state}`),
+            Effect.catchTags({
+              AlreadyAnswered: (error) =>
+                Effect.succeed(
+                  `AlreadyAnswered: ${error.answer.choice} from ${error.answer.from}`,
+                ),
+              HeldClosed: (error) =>
+                Effect.succeed(`HeldClosed: ${error.state}`),
             }),
           ),
         );
