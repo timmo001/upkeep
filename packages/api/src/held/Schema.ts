@@ -118,8 +118,9 @@ export const SemanticFile = Schema.Struct({
 export interface SemanticFile extends Schema.Schema.Type<typeof SemanticFile> {}
 
 /**
- * The most semantic diffs one review gets: sem-jiff's of up to this many of
- * its changed files.
+ * The most files sem-jiff reads that a review can have semantic diffs for. A
+ * change with more has none, so a sheet never draws some files semantically
+ * and the rest plainly.
  */
 export const maxSemanticFiles = 40;
 

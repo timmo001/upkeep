@@ -87,6 +87,8 @@ export const capPatch = (
 /** One file's panel: its path, the diff text for `gw-code`, and its counted lines. */
 export interface FileChange {
   readonly path: string;
+  /** Where the file is after the change, when its name could be read: `path` is `old → new` for a rename. */
+  readonly to?: string;
   readonly patch: string;
   readonly added: number;
   readonly removed: number;
@@ -250,6 +252,7 @@ export const filesOf = (patch: string): ReadonlyArray<FileChange> => {
       text: Array<string>;
       added: number;
       removed: number;
+      to: string | undefined;
       warning: string | undefined;
     }
   >();
@@ -275,6 +278,7 @@ export const filesOf = (patch: string): ReadonlyArray<FileChange> => {
         text: [text],
         added,
         removed,
+        to: paths?.to,
         warning: paths === undefined ? unreadable : undefined,
       });
     } else {
@@ -293,6 +297,7 @@ export const filesOf = (patch: string): ReadonlyArray<FileChange> => {
       patch: joined,
       added: file.added,
       removed: file.removed,
+      ...(file.to !== undefined && { to: file.to }),
       ...(note !== undefined && { note }),
       ...(file.warning !== undefined && { warning: file.warning }),
     };

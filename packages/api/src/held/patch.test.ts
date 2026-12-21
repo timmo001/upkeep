@@ -320,6 +320,7 @@ test("a file the cap left out has its note and no lines", () => {
 
   expect(file).toEqual({
     path: "logo.png",
+    to: "logo.png",
     patch: expect.stringContaining("diff --git a/logo.png b/logo.png"),
     added: 0,
     removed: 0,
@@ -333,6 +334,7 @@ test("a rename names both paths, and an empty patch has no files", () => {
   );
 
   expect(file?.path).toBe("old.ts \u2192 new.ts");
+  expect(file?.to).toBe("new.ts");
   expect(filesOf("")).toEqual([]);
 });
 
@@ -357,5 +359,11 @@ test("a file whose header can't be read is a panel of its own, never dropped", (
     true,
     true,
     false,
+  ]);
+  expect(files.map(({ to }) => to)).toEqual([
+    "fine.ts",
+    undefined,
+    undefined,
+    "café.txt",
   ]);
 });
