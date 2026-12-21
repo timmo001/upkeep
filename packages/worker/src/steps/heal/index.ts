@@ -2,7 +2,10 @@
  * The `heal` step: what a failed run needs, the script check in front of the
  * investigator in the `heal` automation. It reads the `automation.failed`
  * event the run was fired by and decides with `@upkeep/api/runs/heal`: a lost
- * lease or a rate limit is retried once by replaying the firing; a missing
+ * lease or a rate limit is retried once by replaying the firing; a rate
+ * limit after that waits for the next firing, and is handled like any other
+ * failure only once it has stopped several firings over more than GitHub's
+ * hourly window; a missing
  * token, permission or tool parks the repository for that automation for 24
  * hours and holds one failure naming what's missing, which covers every
  * repository and run the same error stopped; a failure already open for the
@@ -25,10 +28,12 @@ import {
   decide,
   FailedRun,
   firingKey,
+  limitedWith,
   missing,
   nextStep,
   parkReason,
   parkSubject,
+  persists,
   Plan,
   signatureOf,
   signatureSubject,
@@ -54,8 +59,14 @@ const retriedFor = 7 * 24 * 60 * 60 * 1000;
 const retriedPrefix = "retried/";
 const seenPrefix = "seen/";
 const investigatedPrefix = "investigated/";
+const limitedPrefix = "limited/";
 
 const Retried = Schema.Struct({ at: Schema.Finite });
+
+/** The rate-limited firings of one subject, as `limitedWith` keeps them. */
+const Limited = Schema.Array(
+  Schema.Struct({ firing: Schema.String, at: Schema.Finite }),
+);
 
 /** The heal run that last took a subject, whose held failures say whether it's still open. */
 const Seen = Schema.Struct({ run: RunId });
@@ -76,6 +87,8 @@ const Data = Schema.Struct({
   open: Schema.Boolean,
   /** What took the failure already was held with no repository, not sent to an investigator. */
   heldNoRepo: Schema.Boolean,
+  /** The subject's rate-limited firings with this one, for a rate limit; none otherwise. */
+  limited: Limited,
   failed: FailedRun,
 });
 
@@ -157,6 +170,7 @@ export const check = Effect.fn("heal.check")(function* (
 ) {
   const runLog = yield* RunLog;
   const state = yield* StepState;
+  const current = yield* CurrentRun;
 
   const failed = decodeFailed(context.bindings.payload);
 
@@ -190,7 +204,30 @@ export const check = Effect.fn("heal.check")(function* (
   const handed = yield* investigatedSince([subject, sameError]);
   const inHand = Option.isSome(handed);
 
-  const plan = decide({ cause, fired, retried, open, inHand });
+  // A rate limit counts the firings it stopped, so one that clears at
+  // GitHub's reset is waited out and only one that outlasts it is held
+  const limited =
+    cause === "rate-limit"
+      ? limitedWith(
+          Option.getOrElse(
+            yield* state.get(`${limitedPrefix}${subject}`, Limited),
+            () => [],
+          ),
+          {
+            firing: firingKey(automation, fired),
+            at: DateTime.toEpochMillis(current.run.queuedAt),
+          },
+        )
+      : [];
+
+  const plan = decide({
+    cause,
+    fired,
+    retried,
+    limitPersists: persists(limited),
+    open,
+    inHand,
+  });
 
   if (plan === "nothing") {
     yield* runLog.info(
@@ -215,6 +252,7 @@ export const check = Effect.fn("heal.check")(function* (
         sameError,
         open,
         heldNoRepo: Option.isSome(handed) && handed.value.held,
+        limited,
         failed: failed.value,
       }),
     } satisfies Finding,
@@ -259,6 +297,7 @@ export const act = Effect.fn("heal.act")(function* (
       sameError,
       open,
       heldNoRepo: wasHeld,
+      limited,
       failed,
     } = data.value;
 
@@ -297,6 +336,9 @@ export const act = Effect.fn("heal.act")(function* (
 
     const now = yield* Clock.currentTimeMillis;
 
+    if (limited.length > 0)
+      yield* state.set(`${limitedPrefix}${subject}`, Limited, limited);
+
     if (plan === "investigate") {
       const taken = yield* investigatedSince([subject, sameError]);
 
@@ -334,6 +376,12 @@ export const act = Effect.fn("heal.act")(function* (
       yield* note(said, true);
       yield* runLog.info(said);
       outcomes.push(outcome("done", said));
+    } else if (plan === "wait") {
+      const said = `${what} hit GitHub's rate limit, so it waits for its next firing, after the limit resets (${limited.length} rate-limited ${limited.length === 1 ? "firing" : "firings"} in the last 3 hours)`;
+
+      yield* note(said, false);
+      yield* runLog.info(said);
+      outcomes.push(outcome("nothing", said));
     } else if (plan === "park") {
       if (repo !== undefined) {
         yield* runs.park({

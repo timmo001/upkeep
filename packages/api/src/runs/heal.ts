@@ -2,7 +2,9 @@
  * The heal's rules, a pure module. A failed run emits `automation.failed`
  * with what `FailedRun` carries, and the `heal` automation's script check
  * classifies the failure text (`classify`) and decides (`decide`): a lost
- * lease or a rate limit is retried once; a missing token, permission or tool,
+ * lease or a rate limit is retried once; a rate limit after that waits for
+ * the next firing until it persists across several firings over more than
+ * GitHub's hourly window; a missing token, permission or tool,
  * or the App's token asking for less than the App grants, parks the
  * repository and holds a failure; a failure already open for the
  * same automation, repository and cause, or the same error from any of the
@@ -90,6 +92,41 @@ export const nextStep = (cause: Cause, then: string) =>
 const retryable = (cause: Cause) =>
   cause === "lost-lease" || cause === "rate-limit";
 
+/** A rate-limited firing a heal kept, by its firing's key and when it failed. */
+export interface Limited {
+  readonly firing: string;
+  readonly at: number;
+}
+
+/** How long a rate-limited firing counts towards a rate limit that persists. */
+const limitedFor = 3 * 60 * 60 * 1000;
+
+/** How many firings a rate limit stops before it's held, not waited out. */
+const limitedFirings = 3;
+
+/** How long those firings must span: longer than GitHub's hourly window, so the limit outlasted a reset. */
+const limitedOver = 75 * 60 * 1000;
+
+/** The rate-limited firings kept with this one: each firing once, as its latest failure, and none older than `limitedFor`. */
+export const limitedWith = (
+  kept: ReadonlyArray<Limited>,
+  next: Limited,
+): ReadonlyArray<Limited> => [
+  ...kept.filter(
+    (each) => each.firing !== next.firing && next.at - each.at < limitedFor,
+  ),
+  next,
+];
+
+/** Whether a rate limit has stopped several firings over longer than one of GitHub's windows, so it's no longer waited out. */
+export const persists = (limited: ReadonlyArray<Limited>) => {
+  if (limited.length < limitedFirings) return false;
+
+  const times = limited.map((each) => each.at);
+
+  return Math.max(...times) - Math.min(...times) >= limitedOver;
+};
+
 const parkable = (cause: Cause) =>
   cause === "missing-token" ||
   cause === "missing-permission" ||
@@ -107,6 +144,7 @@ export const replayable = (fired: Fired) =>
 export const Plan = Schema.Literals([
   "nothing",
   "retry",
+  "wait",
   "park",
   "attach",
   "in-hand",
@@ -120,6 +158,8 @@ export interface Facts {
   readonly fired: Fired;
   /** This firing has been retried before. */
   readonly retried: boolean;
+  /** A rate limit has stopped several firings over longer than GitHub's window (`persists`). */
+  readonly limitPersists: boolean;
   /** A failure for the same automation, repository and cause is open. */
   readonly open: boolean;
   /** An investigator was sent the same failure after this one happened, so it has it already. */
@@ -128,10 +168,12 @@ export interface Facts {
 
 /**
  * What to do with a failed run. A heal, or a trial, gets nothing, so no heal
- * can trigger another. A retry happens once per firing. A park always parks
- * (the park may have lapsed) and the step holds a failure only when none is
- * open. One failure gets one investigator: a repeat while one is open is
- * attached to it, and one an investigator already took since is in hand.
+ * can trigger another. A retry happens once per firing. A rate limit after
+ * its retry waits for the next firing, which comes after GitHub's reset,
+ * until it persists across several firings. A park always parks (the park
+ * may have lapsed) and the step holds a failure only when none is open. One
+ * failure gets one investigator: a repeat while one is open is attached to
+ * it, and one an investigator already took since is in hand.
  */
 export const decide = (facts: Facts): Plan => {
   if (isHeal(facts.fired) || Predicate.isTagged(facts.fired, "TryIt"))
@@ -139,6 +181,8 @@ export const decide = (facts: Facts): Plan => {
 
   if (retryable(facts.cause) && replayable(facts.fired) && !facts.retried)
     return "retry";
+
+  if (facts.cause === "rate-limit" && !facts.limitPersists) return "wait";
 
   if (parkable(facts.cause)) return "park";
 

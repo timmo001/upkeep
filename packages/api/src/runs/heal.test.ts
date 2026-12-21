@@ -2,9 +2,10 @@
  * The heal's rules on failure texts from the live Log (a lost lease, a GitHub
  * App key that couldn't sign) and the ones steps and GitHub produce, and
  * properties of the plan: a heal and a trial get nothing, so no heal triggers
- * another; a firing is retried at most once; a missing token, permission or
- * tool, or the App's token asking for too little, always parks; a failure
- * already open is attached to, never held again.
+ * another; a firing is retried at most once; a rate limit after its retry is
+ * waited out until it persists; a missing token, permission or tool, or the
+ * App's token asking for too little, always parks; a failure already open is
+ * attached to, never held again.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the tests spell firings as plain data and decode them through the real schema */
 import { expect, test } from "bun:test";
@@ -20,11 +21,14 @@ import {
   coveredTitle,
   decide,
   firingKey,
+  type Limited,
+  limitedWith,
   nextStep,
   parkedCause,
   parkReason,
   parkSubject,
   parkSubjectCause,
+  persists,
   type Plan,
   replayable,
   signatureOf,
@@ -110,13 +114,12 @@ propTest(
     gen.bool(),
     gen.bool(),
     gen.bool(),
-    (cause, retried, open, inHand) => {
-      expect(decide({ cause, fired: fired.heal, retried, open, inHand })).toBe(
-        "nothing",
-      );
-      expect(decide({ cause, fired: fired.tryIt, retried, open, inHand })).toBe(
-        "nothing",
-      );
+    gen.bool(),
+    (cause, retried, limitPersists, open, inHand) => {
+      const facts = { cause, retried, limitPersists, open, inHand };
+
+      expect(decide({ ...facts, fired: fired.heal })).toBe("nothing");
+      expect(decide({ ...facts, fired: fired.tryIt })).toBe("nothing");
     },
   ),
 );
@@ -128,9 +131,17 @@ propTest(
     firings,
     gen.bool(),
     gen.bool(),
-    (cause, firing, open, inHand) => {
+    gen.bool(),
+    (cause, firing, limitPersists, open, inHand) => {
       expect(
-        decide({ cause, fired: firing, retried: true, open, inHand }),
+        decide({
+          cause,
+          fired: firing,
+          retried: true,
+          limitPersists,
+          open,
+          inHand,
+        }),
       ).not.toBe("retry");
     },
   ),
@@ -144,11 +155,13 @@ propTest(
     gen.bool(),
     gen.bool(),
     gen.bool(),
-    (cause, firing, retried, open, inHand) => {
+    gen.bool(),
+    (cause, firing, retried, limitPersists, open, inHand) => {
       const plan: Plan = decide({
         cause,
         fired: firing,
         retried,
+        limitPersists,
         open,
         inHand,
       });
@@ -163,6 +176,32 @@ propTest(
 );
 
 propTest(
+  "a rate limit after its retry is waited out, never investigated or held, until it persists; nothing else waits",
+  property(
+    causes,
+    firings,
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    gen.bool(),
+    (cause, firing, retried, limitPersists, open, inHand) => {
+      const plan: Plan = decide({
+        cause,
+        fired: firing,
+        retried,
+        limitPersists,
+        open,
+        inHand,
+      });
+
+      if (plan === "nothing" || plan === "retry") return;
+
+      expect(plan === "wait").toBe(cause === "rate-limit" && !limitPersists);
+    },
+  ),
+);
+
+propTest(
   "a missing token, permission or tool parks, an open failure is attached to, and one an investigator already has is never investigated again",
   property(
     causes,
@@ -170,16 +209,18 @@ propTest(
     gen.bool(),
     gen.bool(),
     gen.bool(),
-    (cause, firing, retried, open, inHand) => {
+    gen.bool(),
+    (cause, firing, retried, limitPersists, open, inHand) => {
       const plan: Plan = decide({
         cause,
         fired: firing,
         retried,
+        limitPersists,
         open,
         inHand,
       });
 
-      if (plan === "nothing" || plan === "retry") return;
+      if (plan === "nothing" || plan === "retry" || plan === "wait") return;
 
       if (cause.startsWith("missing-") || cause === "narrow-token")
         expect(plan).toBe("park");
@@ -188,6 +229,38 @@ propTest(
     },
   ),
 );
+
+const minute = 60_000;
+
+test("a rate limit persists only once it has stopped three firings over more than an hour and a quarter", () => {
+  const at = (firing: string, minutes: number) => ({
+    firing,
+    at: Date.parse("2026-12-21T13:05:00.000Z") + minutes * minute,
+  });
+
+  // Today's sweep: the 13:05 and 14:05 firings, each retried, inside one window each
+  const today = [at("a", 0), at("a", 6), at("b", 60), at("b", 62)].reduce<
+    ReadonlyArray<Limited>
+  >(limitedWith, []);
+
+  expect(today.map((each) => each.firing)).toEqual(["a", "b"]);
+  expect(persists(today)).toBe(false);
+
+  // Three firings inside one window haven't outlasted a reset
+  expect(
+    persists([at("a", 0), at("b", 20), at("c", 40)].reduce(limitedWith, [])),
+  ).toBe(false);
+
+  // The next hour's firing still limited has
+  expect(persists(limitedWith(today, at("c", 120)))).toBe(true);
+
+  // A firing from more than three hours before is forgotten
+  expect(
+    limitedWith([at("a", 0), at("b", 60)], at("c", 200)).map(
+      (each) => each.firing,
+    ),
+  ).toEqual(["b", "c"]);
+});
 
 test("a firing's key is stable, and differs between firings and automations", () => {
   expect(firingKey("releases", fired.github)).toBe(

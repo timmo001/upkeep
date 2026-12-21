@@ -1,6 +1,7 @@
 /**
  * The `heal` step over the real Runs, Held, Log and StepState: a lost lease is
- * retried once and only once; a missing token parks the repository and holds
+ * retried once and only once; a rate limit after its retry waits for the
+ * next firing until it outlasts GitHub's window; a missing token parks the repository and holds
  * one failure however often it comes back; a failure the rules can't settle
  * goes to the investigator; and a heal's own firing, or a trial, does
  * nothing, so a heal never triggers a heal.
@@ -486,6 +487,55 @@ test("a no-repository failure claimed twice together is held once and the other 
   expect(results.map((each) => each.held)).toEqual([1, 0]);
   expect(after.failures).toHaveLength(1);
   expect(after.failures[0]?.summary).toContain("run_failed_2");
+});
+
+test("a rate limit after its retry waits for the next firing, holding nothing, and is held only once it outlasts GitHub's window", async () => {
+  const limited =
+    "shepherd: GitHub: API rate limit already exceeded for user ID 28114703.";
+
+  const firing = (due: string) =>
+    Fired.cases.Schedule.make({
+      cron: "5 * * * *",
+      due: DateTime.makeUnsafe(due),
+    });
+
+  const [one, two, three] = [
+    firing("2026-12-21T13:05:00.000Z"),
+    firing("2026-12-21T14:05:00.000Z"),
+    firing("2026-12-21T15:05:00.000Z"),
+  ] as const;
+
+  const minute = 60_000;
+
+  const { results, summaries, after } = await heals(
+    (
+      [
+        [one, -125],
+        [one, -119],
+        [two, -65],
+        [two, -63],
+        [three, -5],
+        [three, 0],
+      ] as const
+    ).map(([fired, minutes], index) => ({
+      payload: failure(limited, fired, `run_failed_${index}`),
+      repo: null,
+      failedAt: start + minutes * minute,
+    })),
+  );
+
+  expect(results.map((each) => each.found)).toEqual([
+    ["retry"],
+    ["wait"],
+    ["retry"],
+    ["wait"],
+    ["retry"],
+    ["investigate"],
+  ]);
+
+  expect(results.map((each) => each.held)).toEqual([0, 0, 0, 0, 0, 1]);
+  expect(summaries[3]).toContain("waits for its next firing");
+  expect(after.failures).toHaveLength(1);
 });
 
 test("a heal's own firing finds nothing to heal, so a heal never triggers a heal", async () => {
