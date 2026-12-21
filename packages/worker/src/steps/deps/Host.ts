@@ -23,7 +23,7 @@ export interface Interface {
   /** A client authenticated for `use` on `repo`. */
   readonly github: (input: {
     readonly repo: RepoSlug;
-    readonly use: "read" | "push" | "comment";
+    readonly use: "read" | "ci" | "push" | "comment";
   }) => Effect.Effect<GitHub["Service"]>;
   /** The machine's own login, which code search needs. */
   readonly user: Effect.Effect<GitHub["Service"]>;

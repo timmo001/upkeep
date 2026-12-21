@@ -3,7 +3,8 @@
  * Renovate or Dependabot, whose checks all finished and some failed. `check`
  * searches each repository's open ones, leaves drafts, forks, conflicting and
  * still-running ones with why in the run log, and gives one finding for each
- * the rest. `act` squashes each onto a worktree of the default branch,
+ * the rest. It reads the pull request with a `read` token and its workflow
+ * runs with a `ci` one; a token GitHub refuses fails the step, for a heal. `act` squashes each onto a worktree of the default branch,
  * installs against its lockfile, checks it and commits it with the pull
  * request's title, one after another, pushes once, then comments on and
  * closes each that landed, linking the commit. One whose checks fail here too
@@ -53,6 +54,9 @@ import {
 const id = "stalled-updates";
 
 const keyOf = (repo: string, number: number) => `stalled:${repo}:${number}`;
+
+/** A refused or missing token as `githubFailure` words it: 401 and 403 say the same for every pull request. */
+const refusedToken = /\(HTTP 40[13]\)/;
 
 interface Query {
   readonly author: string;
@@ -132,25 +136,27 @@ export const check = Effect.fn("stalled.check")(function* (
     if (target === undefined) continue;
 
     const client = yield* host.github({ repo: target.repo, use: "read" });
+    const runClient = yield* host.github({ repo: target.repo, use: "ci" });
 
     const looked = yield* Effect.gen(function* () {
       const pr = yield* Api.json(
         { endpoint: `repos/${repo}/pulls/${number}`, method: "GET" },
         PullRequest,
-      );
+      ).pipe(Effect.provideService(GitHub, client));
 
       const runs = yield* Workflow.list({
         repo,
         commit: pr.head.sha,
         limit: 50,
-      });
+      }).pipe(Effect.provideService(GitHub, runClient));
 
       return { pr, checks: checksOf(runs) };
     }).pipe(
-      Effect.provideService(GitHub, client),
       Effect.mapError((error) => host.failure(id, error)),
       Effect.catch((error) =>
-        error.transient
+        // A token GitHub refuses is the same for every pull request, so it
+        // fails the step for a heal to see, not one warning for each
+        error.transient || refusedToken.test(error.message)
           ? Effect.fail(error)
           : host.log
               .warn(`${repo}#${number}: couldn't be read: ${error.message}`)
