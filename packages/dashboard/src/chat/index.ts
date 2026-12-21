@@ -36,6 +36,7 @@ import "./about.ts";
 import "./composer.ts";
 import "./menu.ts";
 import "./model.ts";
+import "./viewer.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
@@ -60,6 +61,7 @@ import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type {
+  ImagePart,
   LinkFailed,
   NoRunner,
   Session,
@@ -138,6 +140,8 @@ import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
 import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
+import type { ImageViewer } from "./viewer.ts";
 import {
   abandoned,
   decode,
@@ -584,6 +588,34 @@ export class Chat extends LitElement {
       margin-block-start: var(--gw-space-1, 0.25rem);
     }
 
+    .images {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-2, 0.5rem);
+      padding: 0;
+      margin: var(--gw-space-2, 0.5rem) 0 0;
+      list-style: none;
+    }
+
+    .images .thumb {
+      display: block;
+      padding: 0;
+      border: 1px solid var(--gw-color-border-quiet, GrayText);
+      border-radius: var(--gw-radius-control, 0.375rem);
+      background: none;
+      cursor: zoom-in;
+      overflow: hidden;
+    }
+
+    .images .thumb img {
+      display: block;
+      min-width: 3rem;
+      min-height: 3rem;
+      max-width: min(12rem, 40vw);
+      max-height: 8rem;
+      object-fit: cover;
+    }
+
     .body {
       overflow-wrap: anywhere;
     }
@@ -774,6 +806,7 @@ export class Chat extends LitElement {
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
+  private readonly viewer = createRef<ImageViewer>();
 
   /** The agents the session has had, so one that turns up later is told apart and fades in. */
   private knownAgents: Set<SessionId> | undefined;
@@ -2141,7 +2174,7 @@ export class Chat extends LitElement {
 
     const next: Rendered = {
       print,
-      html: renderMarkdown(message.text),
+      html: renderMarkdown(withLinks(message.text, imagesOf(message))),
       renders: (known?.renders ?? 0) + 1,
     };
 
@@ -2181,6 +2214,33 @@ export class Chat extends LitElement {
     >`;
   }
 
+  /** A press on an `[Image N]` link in a message's text opens its picture. */
+  private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
+    const link = event
+      .composedPath()
+      .find((target) => target instanceof HTMLAnchorElement);
+
+    const index =
+      link instanceof HTMLAnchorElement
+        ? indexOf(link.getAttribute("href") ?? "")
+        : undefined;
+
+    if (index === undefined) return;
+
+    event.preventDefault();
+    this.openImage(images, index);
+  }
+
+  private openImage(images: ReadonlyArray<ImagePart>, index: number) {
+    const image = images[index];
+
+    if (image !== undefined)
+      void this.viewer.value?.show({
+        src: sourceOf(image),
+        name: image.name,
+      });
+  }
+
   /** What was said in one message: its Markdown, folded when it's long, and a link to Decisions when it asked him something. */
   private said(message: TranscriptMessage) {
     const { html: body, renders } = this.markup(message);
@@ -2188,11 +2248,37 @@ export class Chat extends LitElement {
     const open = this.openConsumer.value;
     const long = isLong(message.text);
     const folded = long && !this.unfolded.has(message.id);
+    const images = imagesOf(message);
 
     return html`<div class="said" ?data-clamped=${folded}>
-      <div class="body" data-message=${message.id} data-renders=${renders}>
+      <div
+        class="body"
+        data-message=${message.id}
+        data-renders=${renders}
+        @click=${(event: Event) => this.openLinked(event, images)}
+      >
         ${unsafeHTML(body)}
       </div>
+      ${
+        images.length === 0
+          ? nothing
+          : html`<ul class="images" data-images>
+              ${images.map(
+                (image, index) =>
+                  html`<li>
+                    <button
+                      type="button"
+                      class="thumb"
+                      data-image=${index}
+                      aria-label=${`Open ${image.name} full size`}
+                      @click=${() => this.openImage(images, index)}
+                    >
+                      <img src=${sourceOf(image)} alt=${image.name} />
+                    </button>
+                  </li>`,
+              )}
+            </ul>`
+      }
       ${
         long
           ? html`<gw-button
@@ -2882,7 +2968,8 @@ export class Chat extends LitElement {
         .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
       ></upkeep-permissions>
       <upkeep-phone-bar></upkeep-phone-bar>
-      ${this.form(coordinator)}`;
+      ${this.form(coordinator)}
+      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>`;
   }
 }
 

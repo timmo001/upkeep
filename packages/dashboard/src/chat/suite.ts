@@ -197,6 +197,14 @@ const ChatView = Schema.Struct({
   clientHeight: Schema.Number,
   messages: Schema.Array(MessageRow),
   heldLinks: Schema.Array(Schema.String),
+  /** The pictures a person's messages carry: for each message that has any, how many thumbnails it draws and the labels of the `[Image N]` links in its text. */
+  pictures: Schema.Array(
+    Schema.Struct({
+      message: Schema.String,
+      thumbs: Schema.Number,
+      links: Schema.Array(Schema.String),
+    }),
+  ),
   /** The agent cards drawn, one entry per place they were started. */
   agents: Schema.Array(AgentsRow),
   /** The permission band at the foot: whether it shows every prompt (`pinned`) rather than this chat's, and the prompts in it. */
@@ -1350,6 +1358,26 @@ const extra = (page: Page) =>
         details: chatRoot?.querySelectorAll("details").length ?? 0,
         heldLinks: [...(chatRoot?.querySelectorAll("[data-held]") ?? [])].map(
           (link) => link.getAttribute("data-held") ?? "",
+        ),
+        pictures: [...(chatRoot?.querySelectorAll(".said") ?? [])].flatMap(
+          (said) => {
+            const thumbs = said.querySelectorAll("[data-images] [data-image]");
+
+            return thumbs.length === 0
+              ? []
+              : [
+                  {
+                    message:
+                      said
+                        .querySelector(".body")
+                        ?.getAttribute("data-message") ?? "",
+                    thumbs: thumbs.length,
+                    links: [
+                      ...said.querySelectorAll(".body a[href^='#image-']"),
+                    ].map((link) => text(link)),
+                  },
+                ];
+          },
         ),
         agents: [...(chatRoot?.querySelectorAll("[data-agents]") ?? [])].map(
           (row) => ({

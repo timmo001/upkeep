@@ -237,6 +237,20 @@ export const seed = Effect.gen(function* () {
       [
         { id: "w1", role: "user", text: "Build the chat v0" },
         {
+          id: "w1b",
+          role: "user",
+          text: "[Image 1] check this",
+          parts: [
+            {
+              type: "image",
+              mime: "image/png",
+              name: "clipboard",
+              data: "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4//8/w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggg==",
+              mention: { start: 0, end: 9 },
+            },
+          ],
+        },
+        {
           id: "w2",
           role: "assistant",
           text: "**Started** on `chat/index.ts` v0",
@@ -1049,6 +1063,13 @@ export default areaTest<Server>({
           chat.heldLinks,
           "a-message-that-asked-him-links-to-decisions",
         ).toEqual([view.asked]);
+
+        // A message that carried a picture draws it as a thumbnail, and its [Image 1] as a link to it
+        if (drawn.includes("w1b"))
+          expect(
+            chat.pictures,
+            "a-message-with-a-picture-draws-its-thumbnail-and-links-its-mention",
+          ).toEqual([{ message: "w1b", thumbs: 1, links: ["Image 1"] }]);
 
         // Its tool-only step is a row in its turn, not a bubble of its own
         // (until a rewrite gives it words, which then splits its work around them)
