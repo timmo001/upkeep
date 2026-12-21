@@ -16,6 +16,7 @@ import {
   type RunSession,
   RunnerFailed,
   type SessionMessage,
+  type SessionModel,
   type WorkerSessionRef,
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
@@ -31,6 +32,7 @@ import {
 } from "@upkeep/api/moves/Schema";
 import type {
   FollowSession,
+  ModelInfo,
   ReadTranscript,
   Runner,
   Session,
@@ -74,6 +76,15 @@ export class SessionRunner extends Context.Service<
     readonly focus: (
       input: FocusSession,
     ) => Effect.Effect<FocusOutcome, NotRunningHere | RunnerFailed>;
+    /** The models this machine's OpenCode offers, ordered for the picker. */
+    readonly models: () => Effect.Effect<
+      ReadonlyArray<ModelInfo>,
+      RunnerFailed
+    >;
+    /** Switches the session's model in OpenCode, from its next model call on. */
+    readonly setModel: (
+      input: SessionModel,
+    ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
   }
 >()("@upkeep/worker/runtime/Ports/SessionRunner") {
   /** No runner: it starts nothing, and knows no session. */
@@ -94,6 +105,11 @@ export class SessionRunner extends Context.Service<
       interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       rename: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       focus: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      models: () =>
+        Effect.fail(
+          new RunnerFailed({ message: "No session runner on this worker" }),
+        ),
+      setModel: ({ session }) => Effect.fail(new NotRunningHere({ session })),
     }),
   );
 }

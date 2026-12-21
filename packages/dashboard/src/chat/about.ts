@@ -2,7 +2,7 @@
  * The chat header's About, `<upkeep-about>`: a button that opens a Groundwork
  * popover with what used to fill the right column's coordinator panel and the
  * left column's descriptions. For a coordinator: its description, its remit
- * as facts, its unread messages and its knowledge pages (each opens in the
+ * as facts, the model its session runs on, its unread messages and its knowledge pages (each opens in the
  * wiki sheet). For an agent that's selected: its state and what it's doing,
  * role, machine, model, work and who owns it. The messages and the knowledge
  * are read when the popover opens, so a closed one asks the server nothing.
@@ -52,6 +52,7 @@ export class About extends Sheet {
     coordinator: { attribute: false },
     session: { attribute: false },
     work: { attribute: false },
+    profile: {},
     compact: { type: Boolean },
     messages: { state: true },
     brief: { state: true },
@@ -90,6 +91,8 @@ export class About extends Sheet {
   declare coordinator: Coordinator | undefined;
   declare session: Session | undefined;
   declare work: Work | undefined;
+  /** The model the coordinator's session runs on, once it has one. */
+  declare profile: string | undefined;
   /** Whether the button shows only its icon, with About as its name and tooltip. */
   declare compact: boolean;
   declare private messages: ReadonlyArray<Message>;
@@ -189,6 +192,9 @@ export class About extends Sheet {
       <gw-facts
         .items=${[
           ...facts,
+          ...(this.profile === undefined
+            ? []
+            : [{ label: "Model", value: this.profile }]),
           {
             label: "Messages",
             value:

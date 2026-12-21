@@ -130,12 +130,28 @@ export const Usage = Schema.Struct({
   }),
 });
 
-export const Models = Schema.Struct({
+/** One model the service serves, with what a picker shows of it. */
+export const ModelEntry = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  status: Schema.optionalKey(Schema.String),
+  variants: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String })),
+  ),
+});
+
+export interface ModelEntry extends Schema.Schema.Type<typeof ModelEntry> {}
+
+export const Models = Schema.Struct({ data: Schema.Array(ModelEntry) });
+
+/** The providers the service knows, for their names. */
+export const Providers = Schema.Struct({
   data: Schema.Array(
     Schema.Struct({
-      providerID: Schema.String,
-      modelID: Schema.String,
-      enabled: Schema.optionalKey(Schema.Boolean),
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
     }),
   ),
 });

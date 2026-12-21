@@ -21,6 +21,8 @@ import type {
   FollowSession,
   Link,
   LinkFailed,
+  ModelInfo,
+  ModelSource,
   NoRunner,
   Observed,
   Owner,
@@ -32,10 +34,12 @@ import type {
   SessionFilter,
   SessionNotFound,
   SessionRef,
+  SetModel,
   StartSpec,
   Transcript,
   TranscriptMessage,
   Wake,
+  WorkerOutdated,
 } from "./Schema.ts";
 
 export interface Interface {
@@ -98,6 +102,20 @@ export interface Interface {
   readonly say: (
     input: Say,
   ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  /** The models a machine's OpenCode offers, favourites first, then recents, then by provider; from a session's machine or one named. */
+  readonly models: (
+    input: ModelSource,
+  ) => Effect.Effect<
+    ReadonlyArray<ModelInfo>,
+    SessionNotFound | SessionEnded | NoRunner | WorkerOutdated
+  >;
+  /** Switches a live session to a model from its next message on, and answers with it, its profile now the pick. */
+  readonly setModel: (
+    input: SetModel,
+  ) => Effect.Effect<
+    Session,
+    SessionNotFound | SessionEnded | NoRunner | WorkerOutdated
+  >;
   /** Sessions whose title or why matches, newest first. */
   readonly search: (
     input: SearchQuery,

@@ -23,6 +23,8 @@ import {
   type UnpackRequest,
 } from "@upkeep/api/moves/Schema";
 import {
+  type ModelInfo,
+  type ModelRef,
   Profile,
   type Runner,
   type Session,
@@ -64,12 +66,20 @@ export interface ConnectOptions {
   readonly tools?: ReadonlyArray<string>;
   /** Whether it's the machine Herdr sessions go to. */
   readonly herdrHome?: boolean;
+  /** A worker built before the model methods: calling them dies as an unknown RPC tag does. */
+  readonly outdated?: boolean;
 }
 
 export interface Renamed {
   readonly machine: string;
   readonly session: string;
   readonly title: string;
+}
+
+export interface Switched {
+  readonly machine: string;
+  readonly session: string;
+  readonly model: ModelRef;
 }
 
 export interface FocusCall extends FocusSession {
@@ -130,6 +140,12 @@ export class Fixture extends Context.Service<
     readonly interrupts: Effect.Effect<ReadonlyArray<string>>;
     /** Every `worker.renameSession` call that reached a worker. */
     readonly renames: Effect.Effect<ReadonlyArray<Renamed>>;
+    /** The models every stand-in worker lists. */
+    readonly modelList: Ref.Ref<ReadonlyArray<ModelInfo>>;
+    /** The machines `worker.models` reached, in order. */
+    readonly modelReads: Effect.Effect<ReadonlyArray<string>>;
+    /** Every `worker.setSessionModel` call that reached a worker. */
+    readonly switches: Effect.Effect<ReadonlyArray<Switched>>;
     /** Every `worker.focusSession` call, by the machine whose window it was for. */
     readonly focuses: Effect.Effect<ReadonlyArray<FocusCall>>;
     /** `focusSession` fails `RunnerFailed` with this message while it's set. */
@@ -194,6 +210,32 @@ export const standIns = Layer.effectContext(
     const interrupts = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const renames = yield* Ref.make<ReadonlyArray<Renamed>>([]);
+    const switches = yield* Ref.make<ReadonlyArray<Switched>>([]);
+    const modelReads = yield* Ref.make<ReadonlyArray<string>>([]);
+
+    const modelList = yield* Ref.make<ReadonlyArray<ModelInfo>>([
+      {
+        providerID: "stand-in",
+        providerName: "Stand-in",
+        id: "worker",
+        name: "Worker",
+        variants: ["low", "high"],
+        favorite: true,
+        recent: false,
+        preferredVariant: "high",
+      },
+      {
+        providerID: "stand-in",
+        providerName: "Stand-in",
+        id: "other",
+        name: "Other",
+        variants: [],
+        favorite: false,
+        recent: false,
+        preferredVariant: null,
+      },
+    ]);
+
     const focuses = yield* Ref.make<ReadonlyArray<FocusCall>>([]);
     const focusFails = yield* Ref.make<string | undefined>(undefined);
     const focusGone = yield* Ref.make(false);
@@ -349,6 +391,19 @@ export const standIns = Layer.effectContext(
               Ref.update(renames, (all) => [
                 ...all,
                 { machine, session, title },
+              ]),
+            ),
+          ),
+        "worker.models": () =>
+          Ref.update(modelReads, (all) => [...all, machine]).pipe(
+            Effect.andThen(Ref.get(modelList)),
+          ),
+        "worker.setSessionModel": ({ session, model }) =>
+          hereOrGone(machine, session).pipe(
+            Effect.andThen(
+              Ref.update(switches, (all) => [
+                ...all,
+                { machine, session, model },
               ]),
             ),
           ),
@@ -510,7 +565,7 @@ export const standIns = Layer.effectContext(
       } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
 
     /** The client, but its next calls to start or message a session fail as a dropped link does while `drop` is above 0. */
-    const flaky = (client: WorkerClient): WorkerClient => {
+    const flaky = (client: WorkerClient, outdated: boolean): WorkerClient => {
       const dropped = Effect.gen(function* () {
         const left = yield* Ref.get(drop);
 
@@ -523,6 +578,12 @@ export const standIns = Layer.effectContext(
 
       return {
         ...client,
+        ...(outdated && {
+          "worker.models": () =>
+            Effect.die("Unknown request tag: worker.models"),
+          "worker.setSessionModel": () =>
+            Effect.die("Unknown request tag: worker.setSessionModel"),
+        }),
         "worker.startSession": (input, options) =>
           Ref.update(startAttempts, (all) => [...all, input.key]).pipe(
             Effect.andThen(dropped),
@@ -597,7 +658,7 @@ export const standIns = Layer.effectContext(
           yield* Ref.update(connections, (all) =>
             new Map(all).set(machine, {
               machine: record,
-              client: flaky(client),
+              client: flaky(client, options.outdated === true),
             }),
           );
           yield* PubSub.publish(changes, { machine: id, connected: true });
@@ -636,6 +697,9 @@ export const standIns = Layer.effectContext(
       stops: Ref.get(stops),
       interrupts: Ref.get(interrupts),
       renames: Ref.get(renames),
+      modelList,
+      modelReads: Ref.get(modelReads),
+      switches: Ref.get(switches),
       focuses: Ref.get(focuses),
       focusFails,
       focusGone,

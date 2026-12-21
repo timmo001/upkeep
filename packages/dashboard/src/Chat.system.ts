@@ -45,6 +45,7 @@ import {
   read,
   spoken,
   stopped,
+  switches,
   write,
 } from "./chat/standin.ts";
 import { areaTest, type ChatAction } from "./chat/suite.ts";
@@ -389,6 +390,18 @@ const View = Schema.Struct({
     }),
   ),
   interrupts: Schema.Array(Schema.String),
+  /** Every model the page switched a session to, with the profile each session holds on the server. */
+  switches: Schema.Array(
+    Schema.Struct({
+      session: Schema.String,
+      model: Schema.Struct({
+        providerID: Schema.String,
+        id: Schema.String,
+        variant: Schema.optionalKey(Schema.String),
+      }),
+    }),
+  ),
+  profiles: Schema.Record(Schema.String, Schema.String),
   /** Every follow the page opened, with whether it asked for replies as they are written. */
   follows: Schema.Array(
     Schema.Struct({ session: Schema.String, live: Schema.Boolean }),
@@ -459,6 +472,10 @@ const observe = Effect.gen(function* () {
     ),
     said: yield* spoken,
     interrupts: yield* stopped,
+    switches: yield* switches,
+    profiles: Object.fromEntries(
+      sessions.map((each) => [each.id, each.profile]),
+    ),
     follows: yield* follows,
   };
 });
@@ -643,6 +660,14 @@ export default areaTest<Server>({
                 ]
               : []),
           ]
+        : []),
+      // The composer's model button switches the coordinator's session to the starred model with a variant, or the plain one
+      ...(chat.model.shown
+        ? (["starred", "plain"] as const).map((pick) =>
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "model", pick },
+            }),
+          )
         : []),
       ...(chat.header.startFresh
         ? [
@@ -852,6 +877,30 @@ export default areaTest<Server>({
         "stop-leaves-the-session-open",
       ).toEqual(false);
     }
+
+    // The model button is the coordinator's session's, never an agent's: it says something whenever it's there,
+    // and a pick reaches the worker for a coordinator's session, which then holds it as its profile
+    if (chat.model.shown)
+      expect(
+        chat.model.label !== "",
+        "the-model-button-says-the-model",
+      ).toEqual(true);
+
+    for (const each of view.switches)
+      expect(
+        ["ses_w1", "ses_wk", "ses_sub1", "ses_sub2"].includes(each.session),
+        "a-model-pick-never-switches-an-agent",
+      ).toEqual(false);
+
+    const lastSwitch = view.switches.at(-1);
+
+    if (lastSwitch !== undefined && chat.last !== "model")
+      expect(
+        view.profiles[lastSwitch.session],
+        "a-model-pick-is-the-sessions-profile",
+      ).toEqual(
+        `${lastSwitch.model.providerID}/${lastSwitch.model.id}${lastSwitch.model.variant === undefined ? "" : `#${lastSwitch.model.variant}`}`,
+      );
 
     // Start fresh and Compact are the coordinator header's, together, and each asks first
     expect(

@@ -101,6 +101,8 @@ export const restricted: Readonly<
   "sessions.interrupt": people,
   "sessions.rename": people,
   "sessions.focus": people,
+  "sessions.models": operators,
+  "sessions.setModel": operators,
   "sessions.say": operators,
   "sessions.observe": ["worker"],
   "wiki.propose": writers,

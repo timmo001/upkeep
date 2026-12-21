@@ -628,6 +628,113 @@ test("a rename changes the title in the row, the search and the feed once the wo
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
 });
 
+test("models come from a session's machine or one named, and a pick reaches the worker before the profile changes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ title: "Model tests" });
+      const ended = yield* begin({ title: "Done" });
+
+      yield* sessions.end({ session: ended.id });
+
+      const bySession = yield* sessions.models({ session: worker.id });
+
+      const byMachine = yield* sessions.models({
+        machine: MachineId.make("alpha"),
+      });
+
+      const elsewhere = yield* Effect.flip(
+        sessions.models({ machine: MachineId.make("nowhere") }),
+      );
+
+      const switched = yield* sessions.setModel({
+        session: worker.id,
+        model: { providerID: "stand-in", id: "worker", variant: "high" },
+      });
+
+      return {
+        bySession,
+        byMachine,
+        elsewhere,
+        switched,
+        reads: yield* fixture.modelReads,
+        calls: yield* fixture.switches,
+        row: yield* sessions.get({ session: worker.id }),
+        endedList: yield* Effect.flip(sessions.models({ session: ended.id })),
+        endedPick: yield* Effect.flip(
+          sessions.setModel({
+            session: ended.id,
+            model: { providerID: "stand-in", id: "other" },
+          }),
+        ),
+        missing: yield* Effect.flip(
+          sessions.models({ session: SessionId.make("ses_nope") }),
+        ),
+      };
+    }),
+  );
+
+  expect(result.bySession.map((each) => each.id)).toEqual(["worker", "other"]);
+  expect(result.byMachine).toEqual(result.bySession);
+  expect(result.reads).toEqual(["alpha", "alpha"]);
+  expect(result.elsewhere).toMatchObject({
+    _tag: "NoRunner",
+    machine: "nowhere",
+  });
+  expect(result.calls).toMatchObject([
+    {
+      machine: "alpha",
+      model: { providerID: "stand-in", id: "worker", variant: "high" },
+    },
+  ]);
+  expect(String(result.switched.profile)).toBe("stand-in/worker#high");
+  expect(String(result.row.profile)).toBe("stand-in/worker#high");
+  expect(result.endedList).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.endedPick).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a worker built before the model methods is WorkerOutdated, and a pick on it leaves the profile alone", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("alpha", { outdated: true });
+
+      const before = yield* begin({ title: "On the old worker" });
+
+      const oldList = yield* Effect.flip(
+        sessions.models({ machine: MachineId.make("alpha") }),
+      );
+
+      const oldPick = yield* Effect.flip(
+        sessions.setModel({
+          session: before.id,
+          model: { providerID: "stand-in", id: "other" },
+        }),
+      );
+
+      return {
+        oldList,
+        oldPick,
+        row: yield* sessions.get({ session: before.id }),
+      };
+    }),
+  );
+
+  expect(result.oldList).toMatchObject({
+    _tag: "WorkerOutdated",
+    machine: "alpha",
+  });
+  expect(result.oldList).toMatchObject({
+    message: expect.stringContaining("needs updating"),
+  });
+  expect(result.oldPick._tag).toBe("WorkerOutdated");
+  expect(result.row.profile).not.toBe("stand-in/other");
+});
+
 const desktop = { tools: ["hc", "herdr-app"] } as const;
 
 test("bring to front picks the Herdr home, then the session's own machine, then the first by name, or the one asked for, and says what Herdr refused", async () => {

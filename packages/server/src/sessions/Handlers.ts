@@ -7,7 +7,7 @@
  * run's coordinator, and ends only a session of a run it still holds the lease
  * on); waking is theirs and a worker's (it
  * wakes the coordinator of a session it saw cut off); `say` is his own
- * message, so the dashboard and CLI only; and a worker reports only on its own
+ * message, so the dashboard and CLI only, and so are listing a machine's models and switching a session's, which agents never do; and a worker reports only on its own
  * machine's sessions.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
@@ -145,6 +145,16 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("sessions.focus", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.focus(input))),
+      ),
+      ServerRpcs.toLayerHandler("sessions.models", (input) =>
+        requireScope("dashboard", "cli").pipe(
+          Effect.andThen(sessions.models(input)),
+        ),
+      ),
+      ServerRpcs.toLayerHandler("sessions.setModel", (input) =>
+        requireScope("dashboard", "cli").pipe(
+          Effect.andThen(sessions.setModel(input)),
+        ),
       ),
       ServerRpcs.toLayerHandler("sessions.say", (input) =>
         requireScope("dashboard", "cli").pipe(

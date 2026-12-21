@@ -113,6 +113,8 @@ const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
     "worker.interruptSession": unused,
     "worker.renameSession": unused,
     "worker.focusSession": unused,
+    "worker.models": unused,
+    "worker.setSessionModel": unused,
     "worker.checkMove": unused,
     "worker.packSession": unused,
     "worker.unpackSession": unused,

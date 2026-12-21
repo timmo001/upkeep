@@ -17,6 +17,8 @@ import {
   FollowSession,
   Link,
   LinkFailed,
+  ModelInfo,
+  ModelSource,
   NoRunner,
   Observed,
   Owner,
@@ -28,10 +30,12 @@ import {
   SessionFilter,
   SessionNotFound,
   SessionRef,
+  SetModel,
   StartSpec,
   Transcript,
   TranscriptMessage,
   Wake,
+  WorkerOutdated,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -112,6 +116,32 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([SessionNotFound, NoRunner]),
     stream: true,
   }),
+  /**
+   * The models a machine's OpenCode offers, ordered as its picker orders them,
+   * from a session's machine or one named. A worker too old to answer is
+   * `WorkerOutdated`.
+   */
+  Rpc.make("sessions.models", {
+    payload: ModelSource,
+    success: Schema.Array(ModelInfo),
+    error: Schema.Union([
+      SessionNotFound,
+      SessionEnded,
+      NoRunner,
+      WorkerOutdated,
+    ]),
+  }),
+  /** Switches the session to a model from its next message on, and records it as the session's profile. */
+  Rpc.make("sessions.setModel", {
+    payload: SetModel,
+    success: Session,
+    error: Schema.Union([
+      SessionNotFound,
+      SessionEnded,
+      NoRunner,
+      WorkerOutdated,
+    ]),
+  }),
   Rpc.make("sessions.say", {
     payload: Say,
     error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
@@ -144,6 +174,8 @@ export const layerRemote = Layer.effect(
       observe: (input) => call(client["sessions.observe"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),
+      models: (input) => call(client["sessions.models"](input)),
+      setModel: (input) => call(client["sessions.setModel"](input)),
       say: (input) => call(client["sessions.say"](input)),
       search: (input) => call(client["sessions.search"](input)),
       changes: () => stream(client["sessions.changes"]()),

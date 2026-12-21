@@ -19,6 +19,7 @@ import {
 import type { SessionId } from "@upkeep/api/ids";
 import type { Runner, Session } from "@upkeep/api/sessions/Schema";
 import { OpenCode } from "@upkeep/opencode-client/Client";
+import * as ModelState from "@upkeep/opencode-client/ModelState";
 import {
   Effect,
   Exit,
@@ -38,6 +39,7 @@ import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
+import { rankModels } from "./models.ts";
 import * as Transcript from "./Transcript.ts";
 
 /** The most message keys remembered. */
@@ -282,6 +284,33 @@ export const layer = Layer.effect(
               ),
             );
         }),
+      models: () =>
+        Effect.gen(function* () {
+          const [entries, providers, state] = yield* Effect.all(
+            [
+              oc.catalog(),
+              // Names only: the list still stands without them
+              oc.providers().pipe(Effect.orElseSucceed(() => [])),
+              ModelState.read.pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+              ),
+            ],
+            { concurrency: 3 },
+          );
+
+          return rankModels(
+            entries,
+            new Map(
+              providers.flatMap((each) =>
+                each.name === undefined ? [] : [[each.id, each.name] as const],
+              ),
+            ),
+            state,
+          );
+        }).pipe(onService),
+      setModel: ({ session, model }) =>
+        oc.setModel(session, model).pipe(onSession(session)),
     });
   }),
 );

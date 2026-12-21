@@ -419,6 +419,8 @@ const newRuntime = (app: () => App, root: string) => {
     interrupt: nope,
     rename: nope,
     focus: nope,
+    models: nope,
+    setModel: nope,
     get: nope,
     list: nope,
     ownerOf: nope,

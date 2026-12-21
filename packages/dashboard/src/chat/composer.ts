@@ -17,9 +17,10 @@
  * toolbar under it. The toolbar has Attach at its start (files also arrive by
  * paste and by drop on the card, under the contract's caps), says who it goes
  * to, with the session's state and clock (and why, when it's waiting) and how
- * many messages are queued behind each other, and has Send at its end. While
- * the session works Stop sits beside Send (Escape in an empty box does the
- * same), and Send has a menu, opened by right-click, a long press or its
+ * many messages are queued behind each other, and has Send at its end. A
+ * `model` slot between them holds the chat's model button, which the chat owns.
+ * While the session works Stop sits beside Send (Escape in an empty box does
+ * the same), and Send has a menu, opened by right-click, a long press or its
  * chevron: Queue, which is Send, and Steer, which interrupts the turn and
  * sends at once. It never wraps: the name gives way first, then the state
  * from its end, and nothing on the card appears or goes away with the state
@@ -334,6 +335,20 @@ export class Composer extends LitElement {
     .who gw-chip[data-why] .state {
       flex-shrink: 100;
       min-inline-size: 9ch;
+    }
+
+    /* The model button gives way after the name, and keeps its own room on a phone */
+    slot[name="model"] {
+      display: block;
+      flex: 0 1 auto;
+      min-inline-size: 0;
+      max-inline-size: 14rem;
+    }
+
+    @media (max-width: 40rem) {
+      slot[name="model"] {
+        max-inline-size: 8rem;
+      }
     }
 
     /* Stop and Send, at the toolbar's end */
@@ -1148,6 +1163,7 @@ export class Composer extends LitElement {
               : nothing
           }
         </div>
+        <slot name="model"></slot>
         <div class="act">
           ${
             this.working

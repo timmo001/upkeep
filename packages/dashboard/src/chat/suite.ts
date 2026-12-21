@@ -52,6 +52,7 @@ export type ChatAction =
   | { kind: "attach"; name: string; content: string; image: boolean }
   | { kind: "paste"; name: string }
   | { kind: "stop"; via: "button" | "escape" }
+  | { kind: "model"; pick: "starred" | "plain" }
   | { kind: "steer" }
   | { kind: "header-button"; which: "start-fresh" | "compact" }
   | { kind: "stream"; on: boolean }
@@ -170,6 +171,8 @@ const ChatView = Schema.Struct({
   problem: Schema.NullOr(Schema.String),
   /** Stop and the Send menu's chevron, which a session at work has. */
   stop: Schema.Boolean,
+  /** The composer's model button: whether it's there, and what it says. */
+  model: Schema.Struct({ shown: Schema.Boolean, label: Schema.String }),
   /** The coordinator header's Start fresh and Compact buttons, and the heading of the confirmation the last press opened (null before one). */
   header: Schema.Struct({
     startFresh: Schema.Boolean,
@@ -301,6 +304,7 @@ const extraKinds: ReadonlyArray<string> = [
   "attach",
   "paste",
   "stop",
+  "model",
   "steer",
   "header-button",
   "stream",
@@ -543,6 +547,27 @@ const doChat = async (page: Page, action: ChatAction) => {
     // The read is asynchronous; the chip is drawn once it's done
     return undefined;
   }
+
+  if (action.kind === "model")
+    return page.evaluate((pick) => {
+      const picker = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("upkeep-composer upkeep-session-model")
+        ?.shadowRoot?.querySelector("upkeep-model-picker");
+
+      // As the picker's rows say it: the starred model with a variant, or the plain one
+      const value =
+        pick === "starred" ? "stand-in/starred#low" : "stand-in/plain";
+
+      picker?.dispatchEvent(
+        new CustomEvent("model-pick", {
+          detail: { value },
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    }, action.pick);
 
   if (action.kind === "stream")
     return page.evaluate((on) => {
@@ -1254,6 +1279,18 @@ const extra = (page: Page) =>
             ? null
             : text(composerRoot.querySelector("[data-problem]")),
         stop: composerRoot?.querySelector("[data-stop]") != null,
+        model: (() => {
+          const picker = composerRoot?.host
+            .querySelector("upkeep-session-model")
+            ?.shadowRoot?.querySelector("upkeep-model-picker");
+
+          return {
+            shown: picker != null,
+            label: text(
+              picker?.shadowRoot?.querySelector("[data-model-label]"),
+            ),
+          };
+        })(),
         header: {
           startFresh:
             chatRoot?.querySelector("header.bar [data-start-fresh]") != null,

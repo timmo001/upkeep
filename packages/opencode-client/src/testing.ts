@@ -71,7 +71,7 @@ export interface FakeSession {
   title: string;
   readonly directory: string;
   metadata: Schema.Json;
-  readonly model: Schema.Json;
+  model: Schema.Json;
   readonly parentID?: string;
   archived: boolean;
   busy: boolean;
@@ -132,6 +132,16 @@ const Replied = Schema.Struct({ decision: Schema.String });
 
 const decodeReplied = Schema.decodeUnknownOption(Replied);
 
+const Switched = Schema.Struct({
+  model: Schema.Struct({
+    id: Schema.String,
+    providerID: Schema.String,
+    variant: Schema.optionalKey(Schema.String),
+  }),
+});
+
+const decodeSwitched = Schema.decodeUnknownOption(Switched);
+
 const Imported = Schema.Struct({
   info: Schema.Struct({
     id: Schema.String,
@@ -182,6 +192,26 @@ export class FakeOpenCode {
     session: string;
     text: string;
     resume: boolean;
+  }> = [];
+  /** The models it serves, and the providers' names. */
+  models: ReadonlyArray<{
+    readonly providerID: string;
+    readonly modelID: string;
+    readonly name?: string;
+    readonly enabled?: boolean;
+    readonly status?: string;
+    readonly variants?: ReadonlyArray<string>;
+  }> = [
+    { providerID: "p", modelID: "m", name: "Model M", enabled: true },
+    { providerID: "p", modelID: "off", enabled: false },
+  ];
+  providers: ReadonlyArray<{ readonly id: string; readonly name: string }> = [
+    { id: "p", name: "Provider P" },
+  ];
+  /** Every model switch received, in order. */
+  readonly switches: Array<{
+    session: string;
+    model: { id: string; providerID: string; variant?: string };
   }> = [];
   /** The event types each stream was opened for, in the order they opened; empty for one opened for them all. */
   readonly watched: Array<ReadonlyArray<string>> = [];
@@ -547,11 +577,19 @@ export class FakeOpenCode {
 
     if (root === "model" && request.method === "GET")
       return this.json(request, 200, {
-        data: [
-          { providerID: "p", modelID: "m", enabled: true },
-          { providerID: "p", modelID: "off", enabled: false },
-        ],
+        data: this.models.map((model) => ({
+          providerID: model.providerID,
+          id: model.modelID,
+          modelID: model.modelID,
+          ...(model.name !== undefined && { name: model.name }),
+          ...(model.enabled !== undefined && { enabled: model.enabled }),
+          ...(model.status !== undefined && { status: model.status }),
+          variants: (model.variants ?? []).map((variant) => ({ id: variant })),
+        })),
       });
+
+    if (root === "provider" && request.method === "GET")
+      return this.json(request, 200, { data: this.providers });
 
     if (root === "event") {
       this.watched.push(url.searchParams.getAll("types"));
@@ -843,6 +881,19 @@ export class FakeOpenCode {
       this.trail.push(`interrupt ${session.id}`);
 
       return this.json(request, 200);
+    }
+
+    if (sub === "model" && request.method === "POST") {
+      const input = decodeSwitched(bodyOf(request));
+
+      if (input._tag === "None")
+        return this.json(request, 400, { message: "bad body" });
+
+      session.model = input.value.model;
+      this.switches.push({ session: session.id, model: input.value.model });
+      this.trail.push(`model ${session.id}`);
+
+      return this.json(request, 204);
     }
 
     if (sub === "compact") return this.json(request, 200);

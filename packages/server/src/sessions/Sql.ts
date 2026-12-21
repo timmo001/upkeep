@@ -41,10 +41,12 @@ import {
   type FollowSession,
   type Link,
   LinkFailed,
+  type ModelSource,
   NoRunner,
   type Observed,
   type Owner,
   Profile,
+  profileOf,
   type ReadTranscript,
   type Role,
   Runner,
@@ -57,9 +59,11 @@ import {
   type SessionFilter,
   SessionNotFound,
   type SessionRef,
+  type SetModel,
   type StartSpec,
   type TranscriptMessage,
   type Wake,
+  WorkerOutdated,
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import type { SearchQuery } from "@upkeep/api/search";
@@ -94,6 +98,7 @@ import {
   type Refusal,
 } from "./owner.ts";
 import { type Placement, Relocation } from "./Relocation.ts";
+import { lacksMethod } from "./outdated.ts";
 import {
   activityOf,
   checkStuckEvery,
@@ -1394,6 +1399,113 @@ export const layerSql = Layer.effectContext(
       return toSession(after);
     });
 
+    // ---- models ---------------------------------------------------------
+
+    /**
+     * Calls a worker's model method: a worker that predates it is
+     * `WorkerOutdated`, anything else fails as `viaWorker` does.
+     */
+    const viaModelWorker = <A, E extends { readonly _tag: string }>(
+      machine: string,
+      call: (
+        client: WorkerClient,
+      ) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
+    ): Effect.Effect<
+      A,
+      E | RpcClientError.RpcClientError | MachineGone | WorkerOutdated
+    > =>
+      viaWorker(machine, call).pipe(
+        Effect.catchCause(
+          (
+            cause,
+          ): Effect.Effect<
+            never,
+            E | RpcClientError.RpcClientError | MachineGone | WorkerOutdated
+          > =>
+            lacksMethod(cause)
+              ? Effect.fail(
+                  new WorkerOutdated({
+                    machine: MachineId.make(machine),
+                    message: `${machine}'s worker needs updating before it can list or switch models`,
+                  }),
+                )
+              : Effect.failCause(cause),
+        ),
+      );
+
+    // Reads from a session's machine, or one named; what the worker can't
+    // answer is the machine not being reachable, as a rename's is
+    const models = Effect.fn("Sessions.models")(function* (input: ModelSource) {
+      const { row, machine } =
+        "session" in input
+          ? yield* requireRow(input.session).pipe(
+              Effect.map((found) => ({ row: found, machine: found.machine })),
+            )
+          : { row: undefined, machine: input.machine };
+
+      if (row?.state === "ended")
+        return yield* new SessionEnded({ session: decodeSessionId(row.id) });
+
+      const done = yield* viaModelWorker(machine, (worker) =>
+        worker["worker.models"](),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "WorkerOutdated"))
+          return yield* done.failure;
+
+        return yield* row === undefined
+          ? new NoRunner({ machine: MachineId.make(machine) })
+          : noRunner(row);
+      }
+
+      return done.success;
+    });
+
+    // Switches the model through the worker first, so OpenCode has it for the
+    // next message; the store's profile follows, so About and the peek show it
+    const setModel = Effect.fn("Sessions.setModel")(function* (
+      input: SetModel,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const done = yield* viaModelWorker(row.machine, (worker) =>
+        worker["worker.setSessionModel"]({
+          session: input.session,
+          model: input.model,
+        }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "WorkerOutdated"))
+          return yield* done.failure;
+
+        if (Predicate.isTagged(done.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        return yield* noRunner(row);
+      }
+
+      const profile = profileOf(input.model);
+
+      yield* sql`UPDATE sessions SET profile = ${profile} WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+
+      const after = yield* requireRow(input.session);
+
+      yield* publish(after.id);
+      yield* note(`Switched ${row.title} to ${profile}`, row, "info", false);
+
+      return toSession(after);
+    });
+
     // Opens the session in a connected desktop's Herdr window: `on`, else the
     // Herdr home, else the session's own machine, else the first by name
     const focus = Effect.fn("Sessions.focus")(function* (input: Focus) {
@@ -2573,6 +2685,8 @@ export const layerSql = Layer.effectContext(
         interrupt,
         rename,
         focus,
+        models,
+        setModel,
         observe,
         transcript,
         follow,

@@ -158,6 +158,28 @@ export class OpenCode extends Context.Service<
     readonly remove: (session: string) => Effect.Effect<void, SessionError>;
     /** The chat models the service serves, as `provider/model`. */
     readonly models: () => Effect.Effect<ReadonlyArray<string>, CallError>;
+    /** The models the service serves with their names and variants, the disabled ones left out. */
+    readonly catalog: () => Effect.Effect<
+      ReadonlyArray<Wire.ModelEntry>,
+      CallError
+    >;
+    /** The providers the service knows, by id with their names. */
+    readonly providers: () => Effect.Effect<
+      ReadonlyArray<{
+        readonly id: string;
+        readonly name?: string | undefined;
+      }>,
+      CallError
+    >;
+    /** Changes the model the session uses, from its next model call on. */
+    readonly setModel: (
+      session: string,
+      model: {
+        readonly providerID: string;
+        readonly id: string;
+        readonly variant?: string | undefined;
+      },
+    ) => Effect.Effect<void, SessionError>;
     /**
      * The service's event stream for one session, or for every session when
      * `session` is undefined, limited to the event `types` given when there
@@ -563,6 +585,12 @@ export class OpenCode extends Context.Service<
               body: {},
             }),
           ),
+        catalog: () =>
+          plain(decoded(Wire.Models, "GET", "/api/model")).pipe(
+            Effect.map((found) =>
+              found.data.filter((model) => model.enabled !== false),
+            ),
+          ),
         models: () =>
           plain(decoded(Wire.Models, "GET", "/api/model")).pipe(
             Effect.map((found) =>
@@ -570,6 +598,25 @@ export class OpenCode extends Context.Service<
                 .filter((model) => model.enabled !== false)
                 .map((model) => `${model.providerID}/${model.modelID}`),
             ),
+          ),
+        providers: () =>
+          plain(decoded(Wire.Providers, "GET", "/api/provider")).pipe(
+            Effect.map((found) => found.data),
+          ),
+        setModel: (session, model) =>
+          done(
+            send("POST", sessionPath(session, "model"), {
+              session,
+              body: {
+                model: {
+                  providerID: model.providerID,
+                  id: model.id,
+                  ...(model.variant !== undefined && {
+                    variant: model.variant,
+                  }),
+                },
+              },
+            }),
           ),
         children: (session) =>
           plain(
@@ -644,6 +691,9 @@ export class OpenCode extends Context.Service<
       handoff: () => none,
       remove: () => none,
       models: () => none,
+      catalog: () => none,
+      providers: () => none,
+      setModel: () => none,
       events: () => Stream.fromEffect(none),
     });
   });

@@ -43,6 +43,8 @@ import { Notification } from "./notifier/Schema.ts";
 import {
   Attachments,
   FollowSession,
+  ModelInfo,
+  ModelRef,
   Profile,
   ReadTranscript,
   Runner,
@@ -104,6 +106,13 @@ export const RenameSession = Schema.Struct({
 export interface RenameSession extends Schema.Schema.Type<
   typeof RenameSession
 > {}
+
+export const SessionModel = Schema.Struct({
+  session: SessionId,
+  model: ModelRef,
+});
+
+export interface SessionModel extends Schema.Schema.Type<typeof SessionModel> {}
 
 /** A session to bring to the front: where it runs, and what Herdr needs to open it. */
 export const FocusSession = Schema.Struct({
@@ -273,6 +282,21 @@ export class WorkerRpcs extends RpcGroup.make(
    */
   Rpc.make("worker.renameSession", {
     payload: RenameSession,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /**
+   * The models this machine's OpenCode offers, with its favourites, recents
+   * and preferred variants read from its own saved picker state, ordered for
+   * the picker. A worker that predates it answers an unknown-tag defect,
+   * which the server reads as `WorkerOutdated`.
+   */
+  Rpc.make("worker.models", {
+    success: Schema.Array(ModelInfo),
+    error: RunnerFailed,
+  }),
+  /** Switches the session's model in OpenCode, from its next model call on. */
+  Rpc.make("worker.setSessionModel", {
+    payload: SessionModel,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   /**

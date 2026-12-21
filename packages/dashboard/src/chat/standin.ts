@@ -20,7 +20,11 @@
  */
 import { NotRunningHere, WorkerRpcs } from "@upkeep/api/channel";
 import { MachineId, type SessionId } from "@upkeep/api/ids";
-import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import type {
+  ModelInfo,
+  ModelRef,
+  TranscriptMessage,
+} from "@upkeep/api/sessions/Schema";
 import { Connections, type WorkerClient } from "@upkeep/system-test/harness";
 import { DateTime, Effect, Option, PubSub, Ref, Scope, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
@@ -50,6 +54,37 @@ export interface Said {
 
 const said = Ref.makeUnsafe<ReadonlyArray<Said>>([]);
 const interrupted = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+
+const switched = Ref.makeUnsafe<
+  ReadonlyArray<{ readonly session: string; readonly model: ModelRef }>
+>([]);
+
+/** The models the stand-in machine's OpenCode offers, as its worker ranks them: one starred, with variants, one plain. */
+export const standInModels: ReadonlyArray<ModelInfo> = [
+  {
+    providerID: "stand-in",
+    providerName: "Stand-in",
+    id: "starred",
+    name: "Starred model",
+    variants: ["low", "high"],
+    favorite: true,
+    recent: false,
+    preferredVariant: "high",
+  },
+  {
+    providerID: "stand-in",
+    providerName: "Stand-in",
+    id: "plain",
+    name: "Plain model",
+    variants: [],
+    favorite: false,
+    recent: false,
+    preferredVariant: null,
+  },
+];
+
+/** Every model the page switched a session to, oldest first. */
+export const switches = Ref.get(switched);
 
 const followed = Ref.makeUnsafe<
   ReadonlyArray<{ readonly session: string; readonly live: boolean }>
@@ -90,6 +125,7 @@ export const connect = Effect.fnUntraced(function* (
 
   yield* Ref.set(said, []);
   yield* Ref.set(interrupted, []);
+  yield* Ref.set(switched, []);
   yield* Ref.set(followed, []);
   const now = DateTime.toEpochMillis(yield* DateTime.now);
 
@@ -230,6 +266,13 @@ export const connect = Effect.fnUntraced(function* (
       ),
     "worker.renameSession": unused,
     "worker.focusSession": unused,
+    "worker.models": () => Effect.succeed(standInModels),
+    "worker.setSessionModel": ({ session, model }) =>
+      known(session).pipe(
+        Effect.andThen(
+          Ref.update(switched, (all) => [...all, { session, model }]),
+        ),
+      ),
     "worker.checkMove": unused,
     "worker.packSession": unused,
     "worker.unpackSession": unused,

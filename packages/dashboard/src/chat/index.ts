@@ -35,6 +35,7 @@ import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./about.ts";
 import "./composer.ts";
 import "./menu.ts";
+import "./model.ts";
 import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
@@ -2553,6 +2554,7 @@ export class Chat extends LitElement {
         <h2>${coordinator.name}</h2>
         <upkeep-about
           .coordinator=${coordinator}
+          .profile=${session?.profile}
           ?compact=${this.narrow}
         ></upkeep-about>
         ${this.sessionActions(coordinator)}
@@ -2822,6 +2824,12 @@ export class Chat extends LitElement {
       coordinator.session === undefined ||
       (session?.id === coordinator.session && status === "ended");
 
+    const model =
+      starts || coordinator.session === undefined
+        ? undefined
+        : (this.view.family?.get(coordinator.session) ??
+          (session?.id === coordinator.session ? session : undefined));
+
     return html`<upkeep-composer
       .name=${coordinator.name}
       .scope=${coordinator.id}
@@ -2846,7 +2854,12 @@ export class Chat extends LitElement {
       @composer-send=${this.onSend}
       @composer-stop=${this.onStop}
       ${ref(this.composer)}
-    ></upkeep-composer>`;
+    >
+      <upkeep-session-model
+        slot="model"
+        .session=${model}
+      ></upkeep-session-model>
+    </upkeep-composer>`;
   }
 
   override render() {

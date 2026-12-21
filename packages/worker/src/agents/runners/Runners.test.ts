@@ -384,6 +384,76 @@ test("a rename of a session Upkeep didn't start changes only its title, and one 
   await runtime.dispose();
 });
 
+test("the models are what OpenCode serves, ordered from this machine's saved picker state, and a switch reaches OpenCode for the session", async () => {
+  const runtime = open();
+
+  fake.models = [
+    { providerID: "a", modelID: "plain", name: "Plain", enabled: true },
+    {
+      providerID: "a",
+      modelID: "starred",
+      name: "Starred",
+      enabled: true,
+      variants: ["low", "high"],
+    },
+    { providerID: "a", modelID: "off", enabled: false },
+  ];
+
+  fake.providers = [{ id: "a", name: "Provider A" }];
+
+  mkdirSync(`${root}/state/opencode`, { recursive: true });
+
+  writeFileSync(
+    `${root}/state/opencode/model.json`,
+    JSON.stringify({
+      favorite: [{ providerID: "a", modelID: "starred" }],
+      variant: { "a/starred": "high" },
+    }),
+  );
+
+  const listed = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.models()),
+  );
+
+  expect(listed.map((each) => each.id)).toEqual(["starred", "plain"]);
+  expect(listed[0]).toMatchObject({
+    favorite: true,
+    preferredVariant: "high",
+    providerName: "Provider A",
+  });
+
+  const own = fake.seed({ title: "Mine", directory: root, metadata: {} });
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.setModel({
+        session: decodeSession(own.id),
+        model: { providerID: "a", id: "starred", variant: "high" },
+      }),
+    ),
+  );
+
+  expect(fake.switches).toEqual([
+    {
+      session: own.id,
+      model: { providerID: "a", id: "starred", variant: "high" },
+    },
+  ]);
+
+  const lost = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.setModel({
+        session: decodeSession("ses_gone"),
+        model: { providerID: "a", id: "plain" },
+      }),
+    ).pipe(Effect.flip),
+  );
+
+  expect(lost._tag).toBe("NotRunningHere");
+
+  await runtime.dispose();
+});
+
 /** Follows a session, live or not, and returns what arrived. */
 const followed = async (live: boolean) => {
   const runtime = open();

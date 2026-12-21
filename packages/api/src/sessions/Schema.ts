@@ -127,6 +127,60 @@ export const Rename = Schema.Struct({
 export interface Rename extends Schema.Schema.Type<typeof Rename> {}
 
 /**
+ * A model OpenCode runs, as a session switches to it: the provider, the model
+ * and the optional variant (its reasoning effort). The parts are what a
+ * `Profile` can hold, so a ref always joins into one.
+ */
+export const ModelRef = Schema.Struct({
+  providerID: Schema.String.check(Schema.isPattern(/^[^/#\s]+$/)),
+  id: Schema.String.check(Schema.isPattern(/^[^#\s]+$/)),
+  variant: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[^#\s]+$/)),
+  ),
+});
+
+export interface ModelRef extends Schema.Schema.Type<typeof ModelRef> {}
+
+/** The profile a model ref makes: `<provider>/<id>#<variant>`. */
+export const profileOf = (model: ModelRef): Profile =>
+  Profile.make(
+    `${model.providerID}/${model.id}${model.variant === undefined ? "" : `#${model.variant}`}`,
+  );
+
+/** A model a machine's OpenCode offers, with what the picker orders and labels it by. */
+export const ModelInfo = Schema.Struct({
+  providerID: Schema.String,
+  providerName: Schema.String,
+  id: Schema.String,
+  name: Schema.String,
+  variants: Schema.Array(Schema.String),
+  /** Starred in OpenCode on that machine. */
+  favorite: Schema.Boolean,
+  /** Used lately there, and not a favourite. */
+  recent: Schema.Boolean,
+  /** The variant last used with it there, when it still has it. */
+  preferredVariant: Schema.NullOr(Schema.String),
+});
+
+export interface ModelInfo extends Schema.Schema.Type<typeof ModelInfo> {}
+
+/** Where a list of models comes from: a session's machine, or a machine by name. */
+export const ModelSource = Schema.Union([
+  Schema.Struct({ session: SessionId }),
+  Schema.Struct({ machine: MachineId }),
+]);
+
+export type ModelSource = typeof ModelSource.Type;
+
+/** Switches a session to a model, from its next message on. */
+export const SetModel = Schema.Struct({
+  session: SessionId,
+  model: ModelRef,
+});
+
+export interface SetModel extends Schema.Schema.Type<typeof SetModel> {}
+
+/**
  * Brings a session to the front in a Herdr window. `on` is the machine whose
  * window it opens in; left out, the server picks one.
  */
@@ -361,6 +415,15 @@ export class NoRunner extends Schema.TaggedError<NoRunner>()("NoRunner", {
 export class FocusFailed extends Schema.TaggedError<FocusFailed>()(
   "FocusFailed",
   { message: Schema.String },
+) {}
+
+/**
+ * The session's machine runs a worker too old to list or switch models; it
+ * needs updating first. Nothing was changed.
+ */
+export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
+  "WorkerOutdated",
+  { machine: MachineId, message: Schema.String },
 ) {}
 
 export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
