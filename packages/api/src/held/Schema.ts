@@ -50,15 +50,31 @@ export const PermissionScope = Schema.Literals([
 
 export type PermissionScope = typeof PermissionScope.Type;
 
+/** The session that recorded an answer he gave in chat, and the name it's shown by: its title, else its coordinator. */
+export const Recorder = Schema.Struct({
+  session: SessionId,
+  name: Schema.NonEmptyString,
+});
+
+export interface Recorder extends Schema.Schema.Type<typeof Recorder> {}
+
 export const Answer = Schema.Struct({
   choice: Schema.optionalKey(Schema.NonEmptyString),
   text: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(PermissionScope),
   from: Schema.Literals(["dashboard", "inbox", "session", "cli"]),
   at: Instant,
+  /** Set on a `session` answer: never shown as his own, always as recorded by this session. */
+  recordedBy: Schema.optionalKey(Recorder),
 });
 
 export interface Answer extends Schema.Schema.Type<typeof Answer> {}
+
+/** The words every surface shows for an answer a session recorded, or nothing for any other answer. */
+export const recordedLine = (answer: Answer | undefined) =>
+  answer?.from === "session"
+    ? `Answered in chat, recorded by ${answer.recordedBy?.name ?? "an agent"}`
+    : undefined;
 
 export const HeldState = Schema.Literals([
   "open",
@@ -257,6 +273,27 @@ export const reviewChoiceIds = [
 
 export type ReviewChoiceId = (typeof reviewChoiceIds)[number];
 
+/**
+ * Who pulled an item back and why: a session of the item's coordinator, which
+ * may only take it back, never answer it. Decisions, the Log and the Inbox say
+ * "Pulled back by <coordinator>: <reason>".
+ */
+export const PulledBack = Schema.Struct({
+  reason: Schema.NonEmptyString,
+  session: SessionId,
+});
+
+export interface PulledBack extends Schema.Schema.Type<typeof PulledBack> {}
+
+/** The words every surface shows for a pulled-back item. */
+export const pulledBackLine = (item: {
+  readonly coordinator: string;
+  readonly pulledBack?: PulledBack;
+}) =>
+  item.pulledBack === undefined
+    ? undefined
+    : `Pulled back by ${item.coordinator}: ${item.pulledBack.reason}`;
+
 export const Held = Schema.Struct({
   id: HeldId,
   kind: HeldKind,
@@ -281,6 +318,8 @@ export const Held = Schema.Struct({
   createdAt: Instant,
   /** When it stopped being open: answered, superseded or withdrawn. */
   settledAt: Schema.optionalKey(Instant),
+  /** An agent pulled it back, saying why, from this session; never his answer. */
+  pulledBack: Schema.optionalKey(PulledBack),
 });
 
 export interface Held extends Schema.Schema.Type<typeof Held> {}
@@ -315,11 +354,15 @@ export interface HeldRef extends Schema.Schema.Type<typeof HeldRef> {}
 /**
  * Takes an open item back. `him` is the dashboard's Dismiss, which the Log
  * words as his; `system` (the default) is a step or service withdrawing what
- * no longer applies (release-17: 3g).
+ * no longer applies (release-17: 3g). The server sets `by` from the caller's
+ * token, whatever it says. An agent pulls an item back only with a `reason`
+ * and the `session` it calls from, which the plugin and the CLI stamp.
  */
 export const WithdrawHeld = Schema.Struct({
   held: HeldId,
   by: Schema.optionalKey(Schema.Literals(["him", "system"])),
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+  session: Schema.optionalKey(SessionId),
 });
 
 export interface WithdrawHeld extends Schema.Schema.Type<typeof WithdrawHeld> {}
@@ -339,6 +382,10 @@ export const AnswerHeld = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(PermissionScope),
   from: Answer.fields.from,
+  /** The session a `session` answer comes from, which the plugin and the CLI stamp. */
+  session: Schema.optionalKey(SessionId),
+  /** Set by the server from `session`, whatever the caller says. */
+  recordedBy: Schema.optionalKey(Recorder),
 });
 
 export interface AnswerHeld extends Schema.Schema.Type<typeof AnswerHeld> {}

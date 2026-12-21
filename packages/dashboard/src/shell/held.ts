@@ -6,13 +6,20 @@
  * and applies any change that landed in between over it, so nothing held
  * between the two is missed; after that it applies one item at a time. A
  * dropped stream reconnects and loads the list again. `connection` says
- * whether the server answers the page's token.
+ * whether the server answers the page's token. An open item an agent pulls
+ * back, or that a session records his answer to, is announced in a toast
+ * with who and why as it leaves.
  */
 import { createContext } from "@lit/context";
-import type { Held } from "@upkeep/api/held/Schema";
+import {
+  type Held,
+  pulledBackLine,
+  recordedLine,
+} from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import { type Cause, Effect, Fiber, Option, Schedule, Stream } from "effect";
+import { announce } from "../decisions/toast.ts";
 import { applyHeld } from "../decisions/view.ts";
 import type { Remote } from "./remote.ts";
 
@@ -76,7 +83,18 @@ export class HeldFeed {
     const take = (item: Held) => {
       const items = applyHeld(this.state.items, item);
 
-      if (items !== this.state.items) this.set({ ...this.state, items });
+      if (items === this.state.items) return;
+
+      const pulled = pulledBackLine(item);
+      const recorded = recordedLine(item.answer);
+
+      // An agent's pull-back, or an answer a session recorded for him, is
+      // said out loud, never a silent disappearance nor his own answer
+      if (pulled !== undefined) announce(`${item.title}: ${pulled}`, "warning");
+      else if (recorded !== undefined)
+        announce(`${item.title}: ${recorded}`, "neutral");
+
+      this.set({ ...this.state, items });
     };
 
     const failed = (cause: Cause.Cause<unknown>) => {

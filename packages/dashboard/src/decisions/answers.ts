@@ -10,11 +10,12 @@
  * answer is being typed, and which items are mid-call (their buttons show
  * `loading`), as state of the element that made it.
  */
-import type {
-  Answer,
-  Held,
-  InboxPayload,
-  PermissionScope,
+import {
+  type Answer,
+  type Held,
+  type InboxPayload,
+  type PermissionScope,
+  recordedLine,
 } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
@@ -147,8 +148,15 @@ export class HeldAnswers {
             Match.value(error).pipe(
               Match.tagsExhaustive({
                 AlreadyAnswered: (standing) => {
+                  const chosen =
+                    labelOf(item, standing.answer.choice) ??
+                    standing.answer.text ??
+                    "an answer";
+
+                  const recorded = recordedLine(standing.answer);
+
                   said(
-                    `already answered from ${sources[standing.answer.from]}: ${labelOf(item, standing.answer.choice) ?? standing.answer.text ?? "an answer"}`,
+                    `already ${recorded === undefined ? `answered from ${sources[standing.answer.from]}` : `${recorded.charAt(0).toLowerCase()}${recorded.slice(1)}`}: ${chosen}`,
                     "warning",
                   );
 

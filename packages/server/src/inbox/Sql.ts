@@ -50,6 +50,7 @@ import {
 import type { KeyedInboxSend } from "@upkeep/api/channel";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { AnswerHeld, Held } from "@upkeep/api/held/Schema";
+import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import {
   type Door,
@@ -1297,6 +1298,14 @@ export const layerSql = Layer.effect(
             ? withdrawQuestion(item, `Done: ${label ?? "answered"}`)
             : Effect.void;
 
+        const recorded = recordedLine(item.answer);
+
+        if (recorded !== undefined)
+          return withdrawQuestion(
+            item,
+            label === undefined ? recorded : `${recorded}: ${label}`,
+          );
+
         return withdrawQuestion(
           item,
           label === undefined
@@ -1305,7 +1314,7 @@ export const layerSql = Layer.effect(
         );
       }
 
-      return withdrawQuestion(item, "No longer needed");
+      return withdrawQuestion(item, pulledBackLine(item) ?? "No longer needed");
     };
 
     const safely = (item: Held) =>

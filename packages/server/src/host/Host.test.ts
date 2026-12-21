@@ -33,6 +33,7 @@ import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import {
   AutomationId,
   CoordinatorId,
+  type HeldId,
   MachineId,
   RepoSlug,
   RunId,
@@ -1154,6 +1155,390 @@ test("held.answer credits only the token's own surface, and only writers hold an
     dashboardSends: "Unauthorized: A dashboard token can't do this",
     cliAsCli: "ok",
   });
+});
+
+test("held.withdraw: his Dismiss only without choices, an agent pulls back only with a reason from a live session of the item's coordinator, only a coordinator takes back an item with choices, the worker takes back its own machine's permissions, and by comes from the token", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+      const box = MachineId.make("box");
+      const lead = SessionId.make("ses_upkeep_lead");
+      const builder = SessionId.make("ses_upkeep_builder");
+
+      yield* link;
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: lead,
+          coordinator: upkeep,
+          role: "coordinator",
+          machine: box,
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: builder,
+          parent: lead,
+          role: "builder",
+          machine: box,
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      const hold = (
+        kind: "permission" | "decision" | "asks-you",
+        title: string,
+        about: { session?: SessionId } = {},
+        coordinator = upkeep,
+      ) =>
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            kind,
+            coordinator,
+            title,
+            summary: "",
+            ...(kind === "decision" && { recommendation: "yes" }),
+            choices:
+              kind === "decision"
+                ? [
+                    { id: "yes", label: "Yes" },
+                    { id: "no", label: "No" },
+                  ]
+                : [],
+            about,
+          }),
+        );
+
+      const permission = yield* hold("permission", "Run rm", {
+        session: builder,
+      });
+
+      const decision = yield* hold("decision", "Ship it?");
+      const asks = yield* hold("asks-you", "Review requested");
+      const forged = yield* hold("decision", "Forge test");
+      const prompt = yield* hold("permission", "Run ls", { session: builder });
+
+      const elsewhere = yield* hold(
+        "permission",
+        "Run cat",
+        { session: linked },
+        CoordinatorId.make("general"),
+      );
+
+      const withdraw = (
+        input: {
+          held: HeldId;
+          by?: "him" | "system";
+          reason?: string;
+          session?: SessionId;
+        },
+        token: string,
+      ) =>
+        outcome(
+          Effect.flatMap(HeldService, (held) => held.withdraw(input)),
+          token,
+        );
+
+      const because = "The user said it's handled";
+
+      const outcomes = {
+        dashboardOnPermission: yield* withdraw(
+          { held: permission.id },
+          scoped.dashboard,
+        ),
+        noReason: yield* withdraw(
+          { held: asks.id, session: builder },
+          scoped.plugin,
+        ),
+        noSession: yield* withdraw(
+          { held: asks.id, reason: because },
+          scoped.plugin,
+        ),
+        unknownSession: yield* withdraw(
+          { held: asks.id, reason: because, session: SessionId.make("ses_x") },
+          scoped.plugin,
+        ),
+        otherCoordinator: yield* withdraw(
+          { held: permission.id, reason: because, session: linked },
+          scoped.plugin,
+        ),
+        workerOnPermission: yield* withdraw(
+          { held: permission.id, reason: because, session: builder },
+          scoped.plugin,
+        ),
+        workerOnDecision: yield* withdraw(
+          { held: decision.id, reason: because, session: builder },
+          scoped.cli,
+        ),
+        workerTokenOnPermission: yield* withdraw(
+          { held: permission.id, reason: because, session: builder },
+          scoped.worker,
+        ),
+        watcherElsewhere: yield* withdraw(
+          { held: elsewhere.id },
+          scoped.worker,
+        ),
+        workerOnAsks: yield* withdraw(
+          { held: asks.id, reason: because, session: builder },
+          scoped.plugin,
+        ),
+        coordinatorOnPermission: yield* withdraw(
+          { held: permission.id, reason: because, session: lead },
+          scoped.plugin,
+        ),
+        forgedBy: yield* withdraw(
+          { held: forged.id, by: "him", reason: because, session: lead },
+          scoped.plugin,
+        ),
+        watcher: yield* withdraw({ held: prompt.id }, scoped.worker),
+      };
+
+      const states = yield* Effect.forEach(
+        [permission, decision, asks, forged, prompt, elsewhere],
+        (item) =>
+          Effect.flatMap(HeldService, (held) =>
+            held.get({ held: item.id }),
+          ).pipe(
+            Effect.map((found) => ({
+              title: found.title,
+              state: found.state,
+              answer: found.answer,
+              pulledBack:
+                found.pulledBack === undefined
+                  ? undefined
+                  : {
+                      reason: found.pulledBack.reason,
+                      session: String(found.pulledBack.session),
+                    },
+            })),
+          ),
+      );
+
+      const log = yield* Effect.flatMap(LogService, (entries) =>
+        entries.read({ limit: 50 }),
+      );
+
+      return {
+        outcomes,
+        states,
+        lines: log.entries
+          .filter(
+            (entry) =>
+              /pulled back|dismissed|Withdrew/i.test(entry.text) &&
+              entry.text !== "",
+          )
+          .map((entry) => ({ text: entry.text, notable: entry.notable }))
+          .toReversed(),
+      };
+    }),
+  );
+
+  expect(result.outcomes).toEqual({
+    dashboardOnPermission:
+      "Unauthorized: An item with choices is answered, not dismissed",
+    noReason: "Unauthorized: Say why it's pulled back: give a reason",
+    noSession: "Unauthorized: A pull-back names the session it comes from",
+    unknownSession: "Unauthorized: No session ses_x is known",
+    otherCoordinator:
+      "Unauthorized: Session ses_host_test belongs to general, and this item to upkeep",
+    workerOnPermission:
+      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+    workerOnDecision:
+      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+    workerTokenOnPermission:
+      "Unauthorized: Only a coordinator pulls back an item with choices; ask it to",
+    watcherElsewhere:
+      "Unauthorized: Session ses_host_test isn't on this worker's machine",
+    workerOnAsks: "ok",
+    coordinatorOnPermission: "ok",
+    forgedBy: "ok",
+    watcher: "ok",
+  });
+
+  const pulled = { reason: "The user said it's handled" };
+
+  expect(result.states).toEqual([
+    {
+      title: "Run rm",
+      state: "withdrawn",
+      answer: undefined,
+      pulledBack: { ...pulled, session: "ses_upkeep_lead" },
+    },
+    {
+      title: "Ship it?",
+      state: "open",
+      answer: undefined,
+      pulledBack: undefined,
+    },
+    {
+      title: "Review requested",
+      state: "withdrawn",
+      answer: undefined,
+      pulledBack: { ...pulled, session: "ses_upkeep_builder" },
+    },
+    {
+      title: "Forge test",
+      state: "withdrawn",
+      answer: undefined,
+      pulledBack: { ...pulled, session: "ses_upkeep_lead" },
+    },
+    {
+      title: "Run ls",
+      state: "withdrawn",
+      answer: undefined,
+      pulledBack: undefined,
+    },
+    {
+      title: "Run cat",
+      state: "open",
+      answer: undefined,
+      pulledBack: undefined,
+    },
+  ]);
+
+  expect(result.lines).toEqual([
+    {
+      text: "Review requested: Pulled back by upkeep: The user said it's handled",
+      notable: true,
+    },
+    {
+      text: "Run rm: Pulled back by upkeep: The user said it's handled",
+      notable: true,
+    },
+    {
+      text: "Forge test: Pulled back by upkeep: The user said it's handled",
+      notable: true,
+    },
+    { text: "Withdrew Run ls", notable: false },
+  ]);
+});
+
+test("a session never answers a permission, Allow always included, and an answer it records is shown as recorded by it, never as his", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+      const lead = SessionId.make("ses_upkeep_lead");
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: lead,
+          coordinator: upkeep,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+          title: "Upkeep lead",
+        }),
+      );
+
+      const hold = (kind: "permission" | "decision", title: string) =>
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            kind,
+            coordinator: upkeep,
+            title,
+            summary: "",
+            ...(kind === "decision" && { recommendation: "yes" }),
+            choices:
+              kind === "decision"
+                ? [
+                    { id: "yes", label: "Yes" },
+                    { id: "no", label: "No" },
+                  ]
+                : [],
+            about: {},
+          }),
+        );
+
+      const permission = yield* hold("permission", "Run rm");
+      const decision = yield* hold("decision", "Ship it?");
+
+      const answer = (input: {
+        held: HeldId;
+        choice: string;
+        session?: SessionId;
+        recordedBy?: { session: SessionId; name: string };
+      }) =>
+        outcome(
+          Effect.flatMap(HeldService, (held) =>
+            held.answer({ ...input, from: "session" }),
+          ),
+          scoped.plugin,
+        );
+
+      const outcomes = {
+        allowAlways: yield* answer({
+          held: permission.id,
+          choice: "allow-always",
+          session: lead,
+        }),
+        unknownSession: yield* answer({
+          held: decision.id,
+          choice: "yes",
+          session: SessionId.make("ses_x"),
+        }),
+        recorded: yield* answer({
+          held: decision.id,
+          choice: "yes",
+          session: lead,
+          recordedBy: { session: SessionId.make("ses_forged"), name: "You" },
+        }),
+      };
+
+      const read = (id: HeldId) =>
+        Effect.flatMap(HeldService, (held) => held.get({ held: id }));
+
+      const log = yield* Effect.flatMap(LogService, (entries) =>
+        entries.read({ limit: 50 }),
+      );
+
+      const answered = (yield* read(decision.id)).answer;
+
+      return {
+        outcomes,
+        permission: (yield* read(permission.id)).state,
+        recordedBy:
+          answered?.recordedBy === undefined
+            ? undefined
+            : {
+                session: String(answered.recordedBy.session),
+                name: answered.recordedBy.name,
+              },
+        line: log.entries
+          .filter((entry) => entry.text.startsWith("Ship it?"))
+          .map((entry) => ({
+            text: entry.text,
+            notable: entry.notable,
+            data: entry.data,
+          })),
+      };
+    }),
+  );
+
+  expect(result.outcomes).toEqual({
+    allowAlways:
+      "Unauthorized: A permission is the user's to answer; a session can't",
+    unknownSession: "Unauthorized: No session ses_x is known",
+    recorded: "ok",
+  });
+  expect(result.permission).toBe("open");
+  expect(result.recordedBy).toEqual({
+    session: "ses_upkeep_lead",
+    name: "Upkeep lead",
+  });
+  expect(result.line).toEqual([
+    {
+      text: "Ship it?: Answered in chat, recorded by Upkeep lead: Yes",
+      notable: true,
+      data: { held: expect.any(String), session: "ses_upkeep_lead" },
+    },
+  ]);
 });
 
 test("each service's handlers refuse the scopes that may not call them", async () => {

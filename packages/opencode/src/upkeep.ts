@@ -76,7 +76,14 @@ const decodeJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Unknown),
 );
 
-/** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator the session it was called from, whatever the agent said, as that is what lets the server check the message speaks for the session's own coordinator. */
+/** The tools that carry the session they were called from. */
+const stamped: ReadonlySet<string> = new Set([
+  "coordinators.send",
+  "held.answer",
+  "held.withdraw",
+]);
+
+/** What a tool call hands the binary: the agent's input over the tool's fixed fields, and for a message to a coordinator, an answer recorded for him or a pull-back of a held item the session it was called from, whatever the agent said, as that is what lets the server check and show which session spoke. */
 export const inputOf = (
   tool: Pick<ManifestTool, "tag" | "empty" | "fixed">,
   input: unknown,
@@ -87,7 +94,7 @@ export const inputOf = (
     : {
         ...(typeof input === "object" && input !== null ? input : {}),
         ...tool.fixed,
-        ...(tool.tag === "coordinators.send" && { session: sessionID }),
+        ...(stamped.has(tool.tag) && { session: sessionID }),
       };
 
 /** `<service> <op>` with a JSON input: the call's output, or a failed tool call carrying the reason. */

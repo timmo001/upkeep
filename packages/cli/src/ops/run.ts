@@ -1,8 +1,9 @@
 /**
  * Runs one operation from JSON to JSON: fills a `key` where the contract
  * takes one and the caller gave none, decodes the input with the contract's
- * schema, calls the server and encodes the answer. A message to a coordinator
- * carries the session it comes from when the shell names one. Every failure arrives as
+ * schema, calls the server and encodes the answer. A message to a coordinator,
+ * an answer recorded for him or a pull-back of a held item carries the session
+ * it comes from when the shell names one. Every failure arrives as
  * `OpFailed` carrying its JSON form (`_tag` and fields), so the CLI prints
  * it and the plugin hands it to the agent as the failed tool call's reason.
  */
@@ -38,12 +39,19 @@ export const withKey = Effect.fnUntraced(function* (
   return { ...json, key: yield* newKey };
 });
 
-/** The input of a message to a coordinator with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks that a worker's message speaks for its own coordinator. */
+/** The tags whose input carries the session it comes from. */
+const stamped: ReadonlySet<string> = new Set([
+  "coordinators.send",
+  "held.answer",
+  "held.withdraw",
+]);
+
+/** The input of a message to a coordinator, an answer recorded for him or a pull-back of a held item, with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks and shows which session spoke. */
 export const withSession = Effect.fnUntraced(function* (
   op: Operation,
   json: unknown,
 ) {
-  if (op.tag !== "coordinators.send" || !Predicate.isObject(json)) return json;
+  if (!stamped.has(op.tag) || !Predicate.isObject(json)) return json;
 
   if ("session" in json) return json;
 

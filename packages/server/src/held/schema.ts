@@ -37,7 +37,8 @@ export const statements: ReadonlyArray<string> = [
   ) STRICT`,
 ];
 
-/** When an item stopped being open; unset on items settled before it arrived. */
+/** When an item stopped being open, and who pulled it back and why; unset on items settled before each arrived. */
 export const columns: ReadonlyArray<Column> = [
   { table: "held", name: "settled_at", type: "TEXT" },
+  { table: "held", name: "pulled_back", type: "TEXT" },
 ];

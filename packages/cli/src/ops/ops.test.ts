@@ -159,12 +159,15 @@ propTest(
   ),
 );
 
-test("a message to a coordinator takes the session from OPENCODE_SESSION_ID when the shell has one and none was given", () => {
+test("a message to a coordinator or a pull-back of a held item takes the session from OPENCODE_SESSION_ID when the shell has one and none was given", () => {
   const send = find("coordinators.send");
+  const withdraw = find("held.withdraw");
   const other = find("coordinators.messages");
 
-  if (send === undefined || other === undefined)
-    throw new Error("the ops table lacks coordinators.send or messages");
+  if (send === undefined || withdraw === undefined || other === undefined)
+    throw new Error(
+      "the ops table lacks coordinators.send, held.withdraw or coordinators.messages",
+    );
 
   const stamped = (
     op: typeof send,
@@ -187,6 +190,10 @@ test("a message to a coordinator takes the session from OPENCODE_SESSION_ID when
     session: "ses_given",
   });
   expect(stamped(send, { to: "kestrel" }, {})).toEqual({ to: "kestrel" });
+  expect(stamped(withdraw, { held: "held_1" }, env)).toEqual({
+    held: "held_1",
+    session: "ses_shell",
+  });
   expect(stamped(other, { coordinator: "kestrel" }, env)).toEqual({
     coordinator: "kestrel",
   });

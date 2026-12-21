@@ -2,15 +2,33 @@
  * The Held service's RPC handlers: each tag checks the caller's scope, then
  * calls the service. Answers must come from the surface the token belongs to
  * (the Inbox answers only through S11, in process), so an answer can't be
- * credited to a place it didn't come from.
+ * credited to a place it didn't come from. A session's answer is attributed to
+ * the session that recorded it, and never one of a permission. Withdrawing sets
+ * `by` from the token: the dashboard is his Dismiss, of an item with nothing to
+ * choose; every other caller is the system. An agent pulls an item back only
+ * with a reason, from a live session of the item's own coordinator, and only a
+ * coordinator's session takes back an item with choices. The worker takes back
+ * a permission whose prompt left a session on its own machine. The server's
+ * own withdrawals (supersede, refresh) call the service, not this.
  */
 import { Service } from "@upkeep/api/held/Service";
+import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { ServerRpcs } from "@upkeep/api/server";
+import type { SessionState } from "@upkeep/api/sessions/Schema";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
+
+const live: ReadonlyArray<SessionState> = [
+  "starting",
+  "running",
+  "waiting",
+  "idle",
+  "compacting",
+];
 
 const answerSource = {
   dashboard: "dashboard",
@@ -50,6 +68,7 @@ const answer = ServerRpcs.toLayerHandler(
   "held.answer",
   Effect.gen(function* () {
     const held = yield* Service;
+    const sessions = yield* Sessions;
 
     return Effect.fn("Held.handlers.answer")(function* (input) {
       const caller = yield* requireScope("dashboard", "cli", "plugin");
@@ -62,7 +81,44 @@ const answer = ServerRpcs.toLayerHandler(
           message: `A ${caller.scope} token can't answer as ${input.from}`,
         });
 
-      return yield* held.answer(input);
+      const { session, recordedBy: _given, ...given } = input;
+
+      if (caller.scope !== "plugin") return yield* held.answer(given);
+
+      // A session only records an answer he gave in chat, and a permission
+      // is his alone: in the session he answers its prompt, and the worker
+      // takes the item back
+      const item = yield* held.get({ held: input.held });
+
+      if (item.kind === "permission")
+        return yield* new Unauthorized({
+          message: "A permission is the user's to answer; a session can't",
+        });
+
+      if (session === undefined) return yield* held.answer(given);
+
+      // The session is the one the plugin stamped, or the CLI took from
+      // OPENCODE_SESSION_ID: as for coordinators.send, an agent calling the
+      // CLI from its shell can name another, so this attributes, it doesn't
+      // authenticate
+      const found = yield* sessions
+        .get({ session })
+        .pipe(
+          Effect.catchTag("SessionNotFound", () =>
+            Effect.fail(
+              new Unauthorized({ message: `No session ${session} is known` }),
+            ),
+          ),
+        );
+
+      return yield* held.answer({
+        ...given,
+        recordedBy: {
+          session: found.id,
+          name:
+            found.title.trim() === "" ? found.owner.coordinator : found.title,
+        },
+      });
     });
   }),
 );
@@ -71,22 +127,92 @@ const withdraw = ServerRpcs.toLayerHandler(
   "held.withdraw",
   Effect.gen(function* () {
     const held = yield* Service;
+    const sessions = yield* Sessions;
+
+    const refuse = (message: string) => new Unauthorized({ message });
+
+    const sessionOf = (session: SessionId) =>
+      sessions
+        .get({ session })
+        .pipe(
+          Effect.catchTag("SessionNotFound", () =>
+            Effect.fail(refuse(`No session ${session} is known`)),
+          ),
+        );
 
     return Effect.fn("Held.handlers.withdraw")(function* (input) {
       const caller = yield* requireScope("dashboard", ...writers);
+      const item = yield* held.get({ held: input.held });
 
       // His Dismiss is only for an item with nothing to choose; one with
       // choices is answered, so it can't be waved away
-      if (caller.scope !== "dashboard") return yield* held.withdraw(input);
+      if (caller.scope === "dashboard") {
+        if (item.choices.length > 0)
+          return yield* refuse(
+            "An item with choices is answered, not dismissed",
+          );
 
-      const item = yield* held.get({ held: input.held });
+        return yield* held.withdraw({ held: input.held, by: "him" });
+      }
 
-      if (item.choices.length > 0)
-        return yield* new Unauthorized({
-          message: "An item with choices is answered, not dismissed",
-        });
+      // The worker's watcher takes back a permission whose prompt left a
+      // session on its own machine: answered there, or the session ended
+      if (
+        caller.scope === "worker" &&
+        input.reason === undefined &&
+        item.kind === "permission" &&
+        item.about.session !== undefined
+      ) {
+        const session = yield* sessionOf(item.about.session);
 
-      return yield* held.withdraw({ held: input.held, by: "him" });
+        if (session.machine !== caller.machine)
+          return yield* refuse(
+            `Session ${session.id} isn't on this worker's machine`,
+          );
+
+        return yield* held.withdraw({ held: input.held, by: "system" });
+      }
+
+      // Anything else is an agent pulling it back: never his answer, always
+      // said why, and only by a session of the item's own coordinator
+      if (input.reason === undefined || input.reason.trim() === "")
+        return yield* refuse("Say why it's pulled back: give a reason");
+
+      if (input.session === undefined)
+        return yield* refuse("A pull-back names the session it comes from");
+
+      // The session is the one the plugin stamped, or the CLI took from
+      // OPENCODE_SESSION_ID, at the same trust as coordinators.send: a tool
+      // call can't change it, but an agent calling the CLI from its shell
+      // with the plugin token can name another session, a coordinator's
+      // included. Session-bound tokens would close that; until then the
+      // pull-back is always shown with who and why
+      const session = yield* sessionOf(input.session);
+
+      if (!live.includes(session.state))
+        return yield* refuse(`Session ${session.id} isn't running`);
+
+      if (caller.scope === "worker" && session.machine !== caller.machine)
+        return yield* refuse(
+          `Session ${session.id} isn't on this worker's machine`,
+        );
+
+      if (session.owner.coordinator !== item.coordinator)
+        return yield* refuse(
+          `Session ${session.id} belongs to ${session.owner.coordinator}, and this item to ${item.coordinator}`,
+        );
+
+      if (item.choices.length > 0 && session.role !== "coordinator")
+        return yield* refuse(
+          "Only a coordinator pulls back an item with choices; ask it to",
+        );
+
+      return yield* held.withdraw({
+        held: input.held,
+        by: "system",
+        reason: input.reason.trim(),
+        session: session.id,
+      });
     });
   }),
 );

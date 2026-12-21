@@ -5,7 +5,10 @@
  * lock and publish before they release it.
  *
  * Log rows: holding an item is notable (`Held for you: <title>`), as is an
- * answer; withdrawing, and the two warnings (a decision with no
+ * answer (one a session recorded as `Answered in chat, recorded by <x>`), his
+ * Dismiss and an agent's pull-back (`Pulled back by <coordinator>:
+ * <reason>`), the recorded answer and the pull-back linked to the item in
+ * their data. Other withdrawals, and the two warnings (a decision with no
  * recommendation, a `supersedes` id that can't be superseded), are not. An
  * imported item, held with its own `at`, writes none of these.
  * Rows are written after the write has committed, so a failed log never
@@ -18,6 +21,8 @@ import {
   InvalidAnswer,
   Answer,
   Held,
+  pulledBackLine,
+  recordedLine,
   ReviewDetail,
 } from "@upkeep/api/held/Schema";
 import type {
@@ -72,6 +77,7 @@ interface Row {
   readonly sent_message: string | null;
   readonly created_at: string;
   readonly settled_at: string | null;
+  readonly pulled_back: string | null;
 }
 
 const decodeHeld = Schema.decodeUnknownSync(Held);
@@ -104,6 +110,7 @@ interface EncodedHeld {
   sent?: { thread: string; message: string };
   createdAt: string;
   settledAt?: string;
+  pulledBack?: unknown;
 }
 
 const toHeld = (row: Row): Held => {
@@ -131,6 +138,9 @@ const toHeld = (row: Row): Held => {
     encoded.sent = { thread: row.sent_thread, message: row.sent_message };
 
   if (row.settled_at !== null) encoded.settledAt = row.settled_at;
+
+  if (row.pulled_back !== null)
+    encoded.pulledBack = JSON.parse(row.pulled_back);
 
   return decodeHeld(encoded);
 };
@@ -241,7 +251,12 @@ export const layerSql = Layer.effect(
     const note = (
       held: Held,
       text: string,
-      options: { readonly notable: boolean; readonly warn?: boolean },
+      options: {
+        readonly notable: boolean;
+        readonly warn?: boolean;
+        /** Links the row to the item it's about, and the session that acted. */
+        readonly data?: { readonly held: string; readonly session?: string };
+      },
     ) => {
       const entry: Mutable<NewEntry> = {
         kind: held.about.work === undefined || options.warn ? "system" : "work",
@@ -250,6 +265,8 @@ export const layerSql = Layer.effect(
         level: options.warn ? "warn" : "info",
         coordinator: held.coordinator,
       };
+
+      if (options.data !== undefined) entry.data = options.data;
 
       if (held.about.work !== undefined) entry.work = held.about.work;
 
@@ -488,6 +505,9 @@ export const layerSql = Layer.effect(
 
           if (input.scope !== undefined) answer.scope = input.scope;
 
+          if (input.from === "session" && input.recordedBy !== undefined)
+            answer.recordedBy = input.recordedBy;
+
           const stored = encodeAnswer(answer);
 
           const rows = yield* sql<Row>`UPDATE held
@@ -528,10 +548,24 @@ export const layerSql = Layer.effect(
         reply?.slice(0, 80) ??
         "";
 
+      const recorded = recordedLine(answered.answer);
+
       yield* note(
         answered,
-        `${input.from} answered ${answered.title}: ${label}`,
-        { notable: true },
+        recorded === undefined
+          ? `${input.from} answered ${answered.title}: ${label}`
+          : `${answered.title}: ${recorded}${label === "" ? "" : `: ${label}`}`,
+        {
+          notable: true,
+          ...(recorded !== undefined && {
+            data: {
+              held: answered.id,
+              ...(answered.answer?.recordedBy !== undefined && {
+                session: answered.answer.recordedBy.session,
+              }),
+            },
+          }),
+        },
       );
 
       return answered;
@@ -540,12 +574,18 @@ export const layerSql = Layer.effect(
     const withdraw = Effect.fn("Held.withdraw")(function* (
       input: WithdrawHeld,
     ) {
+      const pulledBack =
+        input.reason !== undefined && input.session !== undefined
+          ? JSON.stringify({ reason: input.reason, session: input.session })
+          : null;
+
       const result = yield* lock.withPermit(
         Effect.gen(function* () {
           const at = DateTime.formatIso(yield* DateTime.now);
 
           const rows = yield* sql<Row>`UPDATE held
-            SET state = 'withdrawn', settled_at = ${at}
+            SET state = 'withdrawn', settled_at = ${at},
+            pulled_back = ${pulledBack}
             WHERE id = ${input.held} AND state = 'open' RETURNING *`.pipe(
             Effect.catchTag("SqlError", Effect.die),
           );
@@ -569,14 +609,27 @@ export const layerSql = Layer.effect(
         }),
       );
 
-      if (result.changed)
+      if (result.changed) {
+        const pulled = pulledBackLine(result.held);
+
         yield* note(
           result.held,
           input.by === "him"
             ? `${result.held.title} dismissed by you`
-            : `Withdrew ${result.held.title}`,
-          { notable: input.by === "him" },
+            : pulled === undefined
+              ? `Withdrew ${result.held.title}`
+              : `${result.held.title}: ${pulled}`,
+          {
+            notable: input.by === "him" || pulled !== undefined,
+            ...(result.held.pulledBack !== undefined && {
+              data: {
+                held: result.held.id,
+                session: result.held.pulledBack.session,
+              },
+            }),
+          },
         );
+      }
 
       return result.held;
     });

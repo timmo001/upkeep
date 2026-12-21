@@ -423,11 +423,13 @@ test("an item answered in the dashboard has its Inbox question withdrawn once, a
       const viaInbox = yield* held.hold(decision("Inbox"));
       const replaced = yield* held.hold(decision("Replaced"));
       const quiet = yield* held.hold(decision("Quiet"));
+      const pulled = yield* held.hold(decision("Pulled"));
 
       const sentDashboard = yield* inbox.sendHeld({ held: dashboard.id });
       const sentInbox = yield* inbox.sendHeld({ held: viaInbox.id });
 
       yield* inbox.sendHeld({ held: replaced.id });
+      yield* inbox.sendHeld({ held: pulled.id });
 
       yield* held.answer({
         held: dashboard.id,
@@ -446,9 +448,15 @@ test("an item answered in the dashboard has its Inbox question withdrawn once, a
 
       yield* held.withdraw({ held: quiet.id });
 
+      yield* held.withdraw({
+        held: pulled.id,
+        reason: "Settled in chat",
+        session: SessionId.make("ses_general"),
+      });
+
       yield* until(
         Effect.sync(() => door.state.withdrawals.length),
-        (count) => count >= 2,
+        (count) => count >= 3,
       );
       yield* settle;
 
@@ -470,6 +478,7 @@ test("an item answered in the dashboard has its Inbox question withdrawn once, a
   expect(result.withdrawals.map((entry) => entry.reason).toSorted()).toEqual([
     "Answered in dashboard",
     "No longer needed",
+    "Pulled back by general: Settled in chat",
   ]);
   expect(
     result.withdrawals.filter(

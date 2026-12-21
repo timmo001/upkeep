@@ -31,10 +31,15 @@ the real contract and a bad call fails with the error's name and fields.
 | `github`       | `shepherdList`, `shepherdAdd`, `shepherdStop`                                                                                                 |
 | `inbox`        | `send`, `withdraw`                                                                                                                            |
 
-`upkeep_held_answer` always answers as the session, whatever the agent says. A
-session never answers as you. `upkeep_held_withdraw` dismisses an item the way
-the dashboard's Dismiss does, and the Log says the session withdrew it, never
-that you dismissed it.
+`upkeep_held_answer` always answers as the session, whatever the agent says,
+and records an answer you gave in chat: everywhere it shows as "Answered in
+chat, recorded by <session>", never as yours, and a session can't answer a
+permission at all. `upkeep_held_withdraw` pulls an item back, never
+answers it: it needs a `reason`, and the plugin stamps the session it was called
+from. A session may pull back only its own coordinator's items, and only a
+coordinator's session may pull back one with choices, such as a permission.
+Decisions, the Log and the Inbox show it as "Pulled back by <coordinator>:
+<reason>", never as dismissed by you.
 
 A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the

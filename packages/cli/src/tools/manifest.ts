@@ -102,8 +102,10 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
 
 const notes: Readonly<Record<string, string>> = {
   "runs.queue": 'fired.by must be "session" for a session',
+  "held.answer":
+    "Records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>', never as theirs; a permission can't be answered by a session",
   "held.withdraw":
-    "Dismisses an open item, as the dashboard's Dismiss does; an asks-you item then stays settled until GitHub shows new activity on it",
+    "Pulls back an open item of your own coordinator, never answers it: say why in reason, which Decisions, the Log and the Inbox show as 'Pulled back by <coordinator>: <reason>'. Only a coordinator's session pulls back an item with choices, such as a permission; an asks-you item then stays settled until GitHub shows new activity on it",
 };
 
 /** The fields of an input schema, required ones starred, since the contract carries no descriptions. */
