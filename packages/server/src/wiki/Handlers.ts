@@ -1,9 +1,9 @@
 /**
  * The Wiki RPC handlers: each tag checks the caller's scope, then calls the
- * service. Reading is open to every scope; proposing, relying and stamping to
- * the worker, plugin and CLI (agents), landing and reindexing to the worker
- * and CLI (the `wiki-filing` step lands), and approving or rejecting a held
- * decision change to the dashboard, CLI and worker. Approving still needs his answer
+ * service. Reading is open to every scope; proposing, relying, stamping,
+ * landing and reindexing to the worker, plugin and CLI (agents, and the
+ * `wiki-filing` step, which lands), and approving or rejecting a held decision
+ * change to the dashboard, CLI and worker. Approving still needs his answer
  * on the held item, which the service checks.
  */
 import { ServerRpcs } from "@upkeep/api/server";
@@ -13,7 +13,6 @@ import { requireScope } from "../tokens/scope.ts";
 
 const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
 const agents = ["worker", "plugin", "cli"] as const;
-const filing = ["worker", "cli"] as const;
 const review = ["dashboard", "cli", "worker"] as const;
 
 export const layer = Layer.mergeAll(
@@ -119,7 +118,7 @@ export const layer = Layer.mergeAll(
       const wiki = yield* Service;
 
       return (input) =>
-        requireScope(...filing).pipe(Effect.andThen(() => wiki.land(input)));
+        requireScope(...agents).pipe(Effect.andThen(() => wiki.land(input)));
     }),
   ),
   ServerRpcs.toLayerHandler(
@@ -128,7 +127,7 @@ export const layer = Layer.mergeAll(
       const wiki = yield* Service;
 
       return () =>
-        requireScope(...filing).pipe(Effect.andThen(() => wiki.reindex()));
+        requireScope(...agents).pipe(Effect.andThen(() => wiki.reindex()));
     }),
   ),
   ServerRpcs.toLayerHandler(

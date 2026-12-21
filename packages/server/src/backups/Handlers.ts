@@ -1,24 +1,24 @@
-/** The RPC handlers for backups, for the dashboard, the CLI and workers. */
+/** The RPC handlers for backups, for the dashboard, the CLI, the plugin and workers. */
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
-const operators = requireScope("dashboard", "cli", "worker");
+const operatorsAndAgents = requireScope("dashboard", "cli", "plugin", "worker");
 
 export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
     "infra.backups",
     Effect.map(
       Effect.service(Infra.Service),
-      (infra) => () => operators.pipe(Effect.andThen(infra.backups())),
+      (infra) => () => operatorsAndAgents.pipe(Effect.andThen(infra.backups())),
     ),
   ),
   ServerRpcs.toLayerHandler(
     "infra.backup",
     Effect.map(
       Effect.service(Infra.Service),
-      (infra) => () => operators.pipe(Effect.andThen(infra.backup())),
+      (infra) => () => operatorsAndAgents.pipe(Effect.andThen(infra.backup())),
     ),
   ),
   ServerRpcs.toLayerHandler(
@@ -26,7 +26,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (ref) =>
-        operators.pipe(Effect.andThen(infra.checkRestore(ref))),
+        operatorsAndAgents.pipe(Effect.andThen(infra.checkRestore(ref))),
     ),
   ),
 );

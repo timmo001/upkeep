@@ -2100,7 +2100,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
 
   expect(result).toEqual({
     infraIssue: "Unauthorized: A plugin token can't do this",
-    infraSetProfilesAsPlugin: "Unauthorized: A plugin token can't do this",
+    infraSetProfilesAsPlugin: "ok",
     infraSetProfilesAsWorker: "ok",
     infraSetProfilesAsCli: "ok",
     logAppend: "Unauthorized: A dashboard token can't do this",
@@ -2144,7 +2144,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     githubRefreshAttentionAsWorker: "ok",
     githubShepherdAdd: "past the scope check",
     githubShepherdAddAsPlugin: "ok",
-    githubShepherdRecord: "Unauthorized: A plugin token can't do this",
+    githubShepherdRecord: "ok",
     githubShepherdRecordAsWorker: "ok",
     githubShepherdStopAsWorker: "past the scope check",
     githubShepherdUpdateAsWorker: "ok",
@@ -2175,8 +2175,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     wikiBrief: "ok",
     wikiPropose: "Unauthorized: A dashboard token can't do this",
     wikiStamp: "Unauthorized: A dashboard token can't do this",
-    wikiLand: "Unauthorized: A plugin token can't do this",
-    wikiReindex: "Unauthorized: A plugin token can't do this",
+    wikiLand: "ok",
+    wikiReindex: "ok",
     wikiReindexAsCli: "ok",
     wikiApprove: "past the scope check",
     wikiReject: "Unauthorized: A plugin token can't do this",

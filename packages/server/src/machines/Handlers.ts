@@ -1,9 +1,9 @@
 /**
  * The Machines tags' handlers on the server's one RPC group. Reading is for
- * every scope; `hello` is the worker's own, made on its channel; changing a
- * machine's placement or name or forgetting it is for the dashboard, CLI and
- * workers; placing is also for the plugin. The integrator merges this layer into the
- * channel's handlers and the RPC route.
+ * every scope; `hello` is the worker's own, made on its channel; placing and
+ * changing a machine's placement or name is for the dashboard, CLI, plugin and
+ * workers, and forgetting it for those but the plugin. The integrator merges
+ * this layer into the channel's handlers and the RPC route.
  */
 import { Service } from "@upkeep/api/machines/Service";
 import type { Hello } from "@upkeep/api/machines/Schema";
@@ -12,6 +12,8 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer, Option } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 import { CurrentConnection } from "./Connections.ts";
+
+const operatorsAndAgents = ["dashboard", "cli", "plugin", "worker"] as const;
 
 /**
  * The `machines.hello` handler, on its own so a test group can serve it too.
@@ -60,7 +62,7 @@ export const layer = Layer.mergeAll(
       const machines = yield* Service;
 
       return (payload) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope(...operatorsAndAgents).pipe(
           Effect.andThen(machines.setPlacement(payload)),
         );
     }),
@@ -71,7 +73,7 @@ export const layer = Layer.mergeAll(
       const machines = yield* Service;
 
       return (payload) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope(...operatorsAndAgents).pipe(
           Effect.andThen(machines.setName(payload)),
         );
     }),

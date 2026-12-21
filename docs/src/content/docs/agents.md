@@ -46,7 +46,11 @@ already closed, can't be pulled back: the tool fails with `AlreadyAnswered`
 and the answer that stood, or `HeldClosed`, so the agent never reads it as
 done.
 
-A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
+A plugin token is its own scope. It does Upkeep's admin work from a session's
+shell (automations, settings, model profiles, machines, backups, Shepherd's
+records and wiki filing) but nothing that acts as you;
+[Tokens and pairing](/running#tokens-and-pairing) has the whole list. Set it
+with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the
 environment lacks it; without one, the binary uses the machine's own pairing
 and every session sees a notice saying so. The `upkeep` command in a session's

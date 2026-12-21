@@ -1,13 +1,16 @@
 /**
  * The RPC handlers for settings, the model profiles map and the recommendations
  * record. Anyone with a token may read them; changing the settings and
- * profiles is for the dashboard, the CLI and workers, and the recommendations
- * are written by a worker's model-check (or the CLI).
+ * profiles is for the dashboard, the CLI, the plugin and workers, and the
+ * recommendations are written by a worker's model-check (or the CLI or plugin).
  */
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
+
+const operatorsAndAgents = ["dashboard", "cli", "plugin", "worker"] as const;
+const recommenders = ["worker", "plugin", "cli"] as const;
 
 export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
@@ -22,7 +25,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (settings) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope(...operatorsAndAgents).pipe(
           Effect.andThen(infra.setSettings(settings)),
         ),
     ),
@@ -39,7 +42,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (profiles) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope(...operatorsAndAgents).pipe(
           Effect.andThen(infra.setProfiles(profiles)),
         ),
     ),
@@ -56,7 +59,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (recommendations) =>
-        requireScope("worker", "cli").pipe(
+        requireScope(...recommenders).pipe(
           Effect.andThen(infra.setRecommendations(recommendations)),
         ),
     ),

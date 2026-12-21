@@ -3,10 +3,10 @@
  * caller's scope, then calls the service. Reading is open to every scope, and
  * so is refreshing Attention, which the `activity` step does for the
  * coordinators it logged for; replaying events is the CLI's (the trial kit),
- * and a worker's;
+ * a worker's and the plugin's;
  * tokens are for workers and the CLI; Shepherd's records are written by
- * workers (its step), the dashboard and the CLI, and handed over or taken
- * away by whoever asks.
+ * workers (its step), the dashboard, the CLI and the plugin, and handed over
+ * or taken away by whoever asks.
  */
 import { Service } from "@upkeep/api/github/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -15,7 +15,8 @@ import { requireScope } from "../tokens/scope.ts";
 
 const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
 const askers = ["dashboard", "cli", "plugin", "worker"] as const;
-const recorders = ["worker", "dashboard", "cli"] as const;
+const recorders = ["worker", "dashboard", "cli", "plugin"] as const;
+const replayers = ["cli", "worker", "plugin"] as const;
 
 export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
@@ -24,7 +25,7 @@ export const layer = Layer.mergeAll(
       const github = yield* Service;
 
       return (input) =>
-        requireScope("cli", "worker").pipe(
+        requireScope(...replayers).pipe(
           Effect.andThen(() => github.ingest(input)),
         );
     }),

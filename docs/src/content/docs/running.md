@@ -76,11 +76,20 @@ Every caller has a token with a scope:
 | `worker`    | A worker, and the `upkeep` command on its machine. The token names its machine |
 
 A worker token may call everything a `cli` token may, so the `upkeep` command on
-a paired machine can do what you can. The plugin's token keeps its own, narrower
-limits: it can pull back held items, and it can record an answer you gave in
-chat on a held item that isn't a permission, but it can't answer a permission or
-answer as the CLI or dashboard, and it can't change settings, profiles or
-tokens.
+a paired machine can do what you can. The plugin's token, which the `upkeep`
+command in an agent session uses, keeps its own, narrower limits. It does the
+admin work: saving automations and writing their step state, settings, model
+profiles and recommendations, a machine's placement and name, backups, rolling
+up the Log, replaying GitHub events, Shepherd's records, filing the wiki and
+listing a machine's models.
+
+It can't act as you. It can pull back held items, and record an answer you gave
+in chat on a held item that isn't a permission, but it can't answer a permission
+or answer as the CLI or dashboard. Approving or rejecting wiki changes, tokens
+and pairing, the GitHub token, creating, changing or retiring coordinators,
+typing into a session as you and your push notification subscriptions stay
+yours. It also can't forget a machine, prune the Log, mark an Inbox reply
+handled, change the primary Inbox or switch a session's model.
 
 The first token is made on the server's own machine, with no server running
 needed:

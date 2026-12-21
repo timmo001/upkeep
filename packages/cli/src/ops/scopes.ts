@@ -6,9 +6,14 @@
  * step only changes what the CLI lists, never what is allowed. A tag with no
  * row is open to every scope, as reads are, and as every `live.*` tag is.
  * A worker token is the machine's own CLI, so it may call everything a CLI
- * token may; the plugin's limits are its own. Where a worker is held to its own
- * machine or run inside a tag it may call (`runs.queue`, `sessions.start`,
- * `sessions.end`, `coordinators.send`, `held.withdraw`), the handler narrows it, not this table.
+ * token may; the plugin's limits are its own. A session calls as the plugin,
+ * which does the admin work (settings, automations, machines, backups,
+ * Shepherd's records, wiki filing) but nothing that acts as the user: wiki
+ * approval, tokens and pairing, the GitHub token, coordinator records and
+ * `sessions.say`, and `held.answer` only as the session. Where a worker is held
+ * to its own machine or run inside a tag it may call (`runs.queue`,
+ * `sessions.start`, `sessions.end`, `coordinators.send`, `held.withdraw`), the
+ * handler narrows it, not this table.
  */
 /* oxlint-disable anti-slop/no-known-value-widening -- the hints are looked up by operation tag, so the map is an open dictionary */
 import type { TokenScope } from "@upkeep/api/infra/Schema";
@@ -21,16 +26,11 @@ const workerAndCli = ["worker", "cli"] as const;
 export const restricted: Readonly<
   Record<string, ReadonlyArray<TokenScope> | undefined>
 > = {
-  "infra.setSettings": operators,
-  "infra.setProfiles": operators,
-  "infra.setRecommendations": workerAndCli,
+  "infra.setRecommendations": writers,
   "infra.tokens": operators,
   "infra.issueToken": operators,
   "infra.revokeToken": operators,
   "infra.startPairing": operators,
-  "infra.backups": operators,
-  "infra.backup": operators,
-  "infra.checkRestore": operators,
   "coordinators.send": all,
   "coordinators.create": operators,
   "coordinators.update": operators,
@@ -39,19 +39,15 @@ export const restricted: Readonly<
   "work.claimForRun": ["worker"],
   "log.append": writers,
   "log.keepRaw": writers,
-  "log.rollUp": operators,
   "log.prune": operators,
   "held.hold": writers,
   "held.withdraw": all,
   "held.markSent": writers,
-  "automations.save": operators,
-  "automations.setState": workerAndCli,
-  "automations.clearState": workerAndCli,
+  "automations.setState": writers,
+  "automations.clearState": writers,
   "checks.start": writers,
   "checks.finish": writers,
   "machines.hello": ["worker"],
-  "machines.setPlacement": operators,
-  "machines.setName": operators,
   "machines.forget": operators,
   "runs.claim": ["worker"],
   "runs.heartbeat": ["worker"],
@@ -61,15 +57,11 @@ export const restricted: Readonly<
   // A worker only for its own machine's `first-party` update
   "runs.queue": all,
   "runs.emit": writers,
-  "github.ingest": workerAndCli,
+  "github.ingest": writers,
   "github.token": workerAndCli,
-  "github.shepherdUpdate": operators,
-  "github.shepherdRemove": operators,
-  "github.shepherdRecord": operators,
   "notifier.subscribe": ["dashboard"],
   "notifier.unsubscribe": ["dashboard"],
   "notifier.setCategories": ["dashboard"],
-  "sessions.models": operators,
   "sessions.setModel": operators,
   "sessions.say": operators,
   "sessions.observe": ["worker"],
@@ -78,8 +70,8 @@ export const restricted: Readonly<
   "wiki.saveState": writers,
   "wiki.rely": writers,
   "wiki.stamp": writers,
-  "wiki.land": workerAndCli,
-  "wiki.reindex": workerAndCli,
+  "wiki.land": writers,
+  "wiki.reindex": writers,
   "wiki.approve": operators,
   "wiki.reject": operators,
   "inbox.setPrimary": operators,

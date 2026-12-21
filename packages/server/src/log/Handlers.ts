@@ -2,7 +2,8 @@
  * The Log service's RPC handlers: each tag checks the caller's scope, then
  * calls `Log.Service`. Reading is open to every scope; appending and keeping
  * raw logs to workers, the plugin and the CLI (server services call the
- * service directly); rolling up and pruning to the dashboard, CLI and workers.
+ * service directly); rolling up to the dashboard, CLI, plugin and workers, and
+ * pruning to those but the plugin.
  */
 import { type Interface, Service } from "@upkeep/api/log/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -11,6 +12,7 @@ import { requireScope } from "../tokens/scope.ts";
 
 const writers = requireScope("worker", "plugin", "cli");
 const operators = requireScope("dashboard", "cli", "worker");
+const operatorsAndAgents = requireScope("dashboard", "cli", "plugin", "worker");
 
 const using = <A>(build: (log: Interface) => A) =>
   Effect.gen(function* () {
@@ -32,7 +34,9 @@ export const layer = Layer.mergeAll(
   ),
   ServerRpcs.toLayerHandler(
     "log.rollUp",
-    using((log) => (input) => Effect.andThen(operators, log.rollUp(input))),
+    using(
+      (log) => (input) => Effect.andThen(operatorsAndAgents, log.rollUp(input)),
+    ),
   ),
   ServerRpcs.toLayerHandler(
     "log.keepRaw",
