@@ -353,6 +353,14 @@ export const make = (config: CheckoutsConfig) =>
       return false;
     });
 
+    // Git's own auto maintenance, detached after a fetch, prunes a worktree
+    // that `worktree add` is still making; Upkeep prunes its worktrees itself
+    const noAutoPrune = (directory: string) =>
+      git.run(
+        ["config", "maintenance.worktree-prune.auto", "0"],
+        options(directory),
+      );
+
     const ensure = Effect.fnUntraced(function* (repo: RepoSlug) {
       const directory = Paths.mirror(cfg.mirrors, repo);
       const token = yield* tokenFor(repo, "read");
@@ -360,6 +368,7 @@ export const make = (config: CheckoutsConfig) =>
 
       if (yield* usable(directory)) {
         yield* clearLocks(directory);
+        yield* noAutoPrune(directory);
         yield* git.run(
           ["fetch", "--prune", "--quiet", "origin"],
           options(directory, token),
@@ -385,6 +394,7 @@ export const make = (config: CheckoutsConfig) =>
           ],
           options(partial),
         );
+        yield* noAutoPrune(partial);
         yield* git.run(
           ["fetch", "--prune", "--quiet", "origin"],
           options(partial, token),
