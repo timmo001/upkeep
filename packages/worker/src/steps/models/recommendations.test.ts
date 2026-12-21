@@ -12,6 +12,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import * as Held from "@upkeep/api/held/Service";
+import { RepoSlug } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import { Profile } from "@upkeep/api/sessions/Schema";
@@ -58,6 +59,14 @@ import {
 
 const input = StepCall.cases["model-check"].make({});
 const profile = Schema.decodeUnknownSync(Profile);
+
+const list = (
+  first: string,
+  ...rest: ReadonlyArray<string>
+): readonly [typeof Profile.Type, ...Array<typeof Profile.Type>] => [
+  profile(first),
+  ...rest.map((each) => profile(each)),
+];
 
 interface World {
   requests: Array<string>;
@@ -316,6 +325,7 @@ test("the first run reads each source, records the figures with their dates, and
     const builder = record.roles.find((entry) => entry.role === "builder");
 
     expect(builder?.listed.map((each) => each.name)).toEqual([
+      "Claude Opus 5.5",
       "Claude Sonnet 5.5",
     ]);
     expect(builder?.others.map((each) => each.name)).toEqual([
@@ -448,7 +458,7 @@ test(
   30_000,
 );
 
-test("a profile's retired or unserved model is held, and a served one isn't", () =>
+test("a model in a list that is retired or unserved is held wherever it sits, and a served one isn't", () =>
   withRuntime(async (runtime) => {
     await runtime.runPromise(
       Effect.gen(function* () {
@@ -458,9 +468,20 @@ test("a profile's retired or unserved model is held, and a served one isn't", ()
         yield* infra.setProfiles(
           Struct.assign(seed, {
             roles: Struct.assign(seed.roles, {
-              researcher: profile("acme/missing#high"),
-              builder: profile("claude-agent/fable#high"),
+              researcher: list(
+                "github-copilot/gemini-4-neon#high",
+                "acme/missing#high",
+              ),
+              builder: list(
+                "claude-agent/fable#high",
+                "github-copilot/claude-sonnet-5.5#high",
+              ),
             }),
+            repos: {
+              [RepoSlug.make("acme/site")]: {
+                reviewer: list("acme/other#low"),
+              },
+            },
           }),
         );
       }),
@@ -478,23 +499,37 @@ test("a profile's retired or unserved model is held, and a served one isn't", ()
 
     expect(open.map((item) => item.title).toSorted()).toEqual([
       "profile:builder is on claude-agent/fable, which is retired",
-      "profile:researcher is on acme/missing, which isn't served",
+      "profile:repos.acme/site.reviewer is on acme/other, which isn't served",
+      "profile:researcher:2 is on acme/missing, which isn't served",
     ]);
 
-    // Both still show in the record, marked, with the model that's no longer served
+    // They still show in the record, marked, with the models that are no longer served
     const record = await recommendations(runtime);
 
     expect(
       record.roles
         .find((entry) => entry.role === "builder")
         ?.listed.map((each) => [each.name, each.problem]),
-    ).toEqual([["claude-agent/fable", "retired"]]);
+    ).toEqual([
+      ["Claude Sonnet 5.5", undefined],
+      ["claude-agent/fable", "retired"],
+    ]);
 
     expect(
       record.roles
         .find((entry) => entry.role === "researcher")
         ?.listed.map((each) => [each.name, each.problem]),
-    ).toEqual([["acme/missing", "not-served"]]);
+    ).toEqual([
+      ["Gemini 4 Neon", undefined],
+      ["acme/missing", "not-served"],
+    ]);
+
+    // A repository's own list is a list of that role too
+    expect(
+      record.roles
+        .find((entry) => entry.role === "reviewer")
+        ?.listed.map((each) => [each.name, each.problem]),
+    ).toContainEqual(["acme/other", "not-served"]);
   }));
 
 test("an empty model list fails the step as one that will pass, rather than flagging every model gone", () =>

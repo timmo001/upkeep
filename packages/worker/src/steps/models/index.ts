@@ -188,12 +188,10 @@ const ofFlag = (flag: Flag, repo: Place["repo"]): Finding => {
 
 /** One place per model in a list: the first on the list's own name, the rest numbered. */
 const listPlaces = (name: string, models: ReadonlyArray<string>) =>
-  models.map(
-    (model, index): Place => ({
-      place: index === 0 ? name : `${name}:${index + 1}`,
-      model,
-    }),
-  );
+  models.map((model, index): Place => ({
+    place: index === 0 ? name : `${name}:${index + 1}`,
+    model,
+  }));
 
 const overridePlaces = (prefix: string, set: RoleModels) =>
   Object.entries(set).flatMap(([role, models]) =>
