@@ -12,6 +12,7 @@ import { Effect, Schema } from "effect";
 import {
   labelSearches,
   notificationSignals,
+  onSite,
   ownedIn,
   pageOf,
   priorityOf,
@@ -266,10 +267,16 @@ export const searchesOf = (input: {
     reviewOnly,
   });
 
+  // Everything in a repository the settings leave out is dropped once read,
+  // so it isn't searched: a busy one costs a full search's worth of pages
+  const repos = input.repos.filter(
+    (repo) => !onSite(`https://github.com/${repo}`, input.settings.exclude),
+  );
+
   return [
     search("is:open involves:@me archived:false", false, false),
     search("is:open is:pr review-requested:@me archived:false", true, false),
-    ...repoSearches(input.repos, "is:open archived:false").map((q) =>
+    ...repoSearches(repos, "is:open archived:false").map((q) =>
       search(q, false, false),
     ),
     ...input.settings.searches.map((q) => search(fill(q), false, false)),
