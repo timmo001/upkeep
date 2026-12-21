@@ -19,7 +19,7 @@ import {
 } from "@timmo001/effect-gh";
 import { Gh, layer as ghLayer } from "@timmo001/effect-gh/cli";
 import { Service as GitHubService } from "@upkeep/api/github/Service";
-import type { TokenRequest } from "@upkeep/api/github/Schema";
+import { isNotGranted, type TokenRequest } from "@upkeep/api/github/Schema";
 import type { RepoSlug } from "@upkeep/api/ids";
 import { StepFailed } from "@upkeep/api/steps";
 import {
@@ -90,7 +90,8 @@ const reasonOf = (error: GitHubError) => {
 /**
  * A GitHub failure as the step's: a rate limit, a 5xx, a timeout or a lost
  * connection is transient, so the executor retries it after a wait; anything
- * else (a 404, a refused token, a bad query) fails the step at once.
+ * else (a 404, a refused token, a bad query, an installation not granted what
+ * a token asks for) fails the step at once.
  */
 export const githubFailure = (step: string, error: GitHubError) =>
   new StepFailed({
@@ -103,7 +104,12 @@ export const githubFailure = (step: string, error: GitHubError) =>
         ? Option.match(tokenFailure(error), {
             onNone: () => true,
             onSome: (token) =>
-              Predicate.isTagged(token.cause, "GitHubUnavailable"),
+              Predicate.isTagged(token.cause, "GitHubUnavailable") &&
+              !(
+                Predicate.hasProperty(token.cause, "message") &&
+                Predicate.isString(token.cause.message) &&
+                isNotGranted(token.cause.message)
+              ),
           })
         : false,
   });

@@ -283,3 +283,14 @@ export class GitHubUnavailable extends Schema.TaggedError<GitHubUnavailable>()(
   "GitHubUnavailable",
   { message: Schema.String, retryAfter: Schema.optionalKey(Instant) },
 ) {}
+
+/**
+ * What the server's `GitHubUnavailable` says when GitHub refused to make a
+ * token because the App's installation isn't granted what the use asks for.
+ * That doesn't pass by waiting, so a worker doesn't retry it, and a heal
+ * reads it as a permission the user can approve.
+ */
+export const notGrantedPhrase = "installation doesn't grant";
+
+export const isNotGranted = (message: string) =>
+  message.includes(notGrantedPhrase);

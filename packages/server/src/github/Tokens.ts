@@ -13,6 +13,7 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import {
   GitHubUnavailable,
   NoInstallation,
+  notGrantedPhrase,
   type Token,
   type TokenRequest,
 } from "@upkeep/api/github/Schema";
@@ -272,7 +273,7 @@ export const layer = Layer.effect(
               error.status === 422 && notGranted.test(error.message)
                 ? Effect.fail(
                     new GitHubUnavailable({
-                      message: `The GitHub App's installation doesn't grant all the permissions a ${input.use} token asks for (${describe(input.use)}): approve what's missing in the App's permissions on GitHub (HTTP 422: ${error.message})`,
+                      message: `The GitHub App's ${notGrantedPhrase} all the permissions a ${input.use} token asks for (${describe(input.use)}): approve what's missing in the App's permissions on GitHub (HTTP 422: ${error.message})`,
                     }),
                   )
                 : unavailable(error),

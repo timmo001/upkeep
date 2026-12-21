@@ -13,6 +13,7 @@ import { RepoSlug } from "@upkeep/api/ids";
 import {
   GitHubUnavailable,
   NoInstallation,
+  notGrantedPhrase,
   type Token,
 } from "@upkeep/api/github/Schema";
 import { Service as GitHubService } from "@upkeep/api/github/Service";
@@ -275,6 +276,20 @@ test("a GitHub outage behind a token is transient, a token that couldn't be read
   expect(outage.transient).toBe(true);
   expect(unreadable.transient).toBe(false);
   expect(unreadable.message).toContain("gh auth token exited with 1");
+});
+
+test("an installation not granted what a token asks for is permanent, so it isn't retried", () => {
+  const refused = githubFailure(
+    "ci",
+    transportError(
+      new GitHubUnavailable({
+        message: `The GitHub App's ${notGrantedPhrase} all the permissions a ci token asks for (actions: read)`,
+      }),
+    ),
+  );
+
+  expect(refused.transient).toBe(false);
+  expect(refused.message).toContain(notGrantedPhrase);
 });
 
 test("a request that never got an answer is transient", () => {
