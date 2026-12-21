@@ -208,11 +208,13 @@ const recommendAfterFailure = (
     "revise-fresh",
   ].find((id) => choices.some((choice) => choice.id === id));
 
-/** The change without its diff or semantic diffs, for a change whose patch is being replaced. */
+/** The change without its diff, semantic diffs or the mark that its patch was cut, for a change whose patch is being replaced. */
 const omitDiff = (detail: ReviewDetail): ReviewDetail => {
-  const { diff, semantic, ...rest } = detail;
+  const { diff, semantic, partial, ...rest } = detail;
 
-  return diff === undefined && semantic === undefined ? detail : rest;
+  return diff === undefined && semantic === undefined && partial === undefined
+    ? detail
+    : rest;
 };
 
 /**
