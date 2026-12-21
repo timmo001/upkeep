@@ -274,7 +274,7 @@ const restartedAfter = Duration.minutes(30);
 /** How soon after the server came up a session still counts as idle across the restart: workers report again as they reconnect. */
 const reconnectedWithin = Duration.minutes(5);
 
-const carryOn =
+const carryOnText =
   "Continue: the server restarted while you were working, and your last turn didn't end with a report. Carry on with your work, and finish with a report of what is done and what is left.";
 
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
@@ -2325,6 +2325,7 @@ export const layerSql = Layer.effectContext(
         return {
           text: `${row.title} (${row.id}) is idle while it carries on after a failed turn.`,
           wake: false,
+          final: false,
         };
 
       switch (row.state) {
@@ -3309,7 +3310,7 @@ export const layerSql = Layer.effectContext(
         yield* wake({
           session: decodeSessionId(row.id),
           reason: "check",
-          message: carryOn,
+          message: carryOnText,
         }).pipe(
           Effect.catch((error) =>
             Effect.sync(() => nudged.delete(row.id)).pipe(
