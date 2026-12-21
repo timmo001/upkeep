@@ -262,6 +262,25 @@ export const startHarness = async <E>(
     for (let turn = 0; turn < 150; turn++) await run(Effect.yieldNow);
   };
 
+  // A scope's finalizers can wait on the test clock (a worker closing says its
+  // restart within a few seconds), so closing moves time on until they're done
+  const closing = async (target: Scope.Closeable) => {
+    let done = false;
+
+    const closed = Effect.runPromise(Scope.close(target, Exit.void)).finally(
+      () => {
+        done = true;
+      },
+    );
+
+    while (!done) {
+      await run(TestClock.adjust(1_000));
+      await run(Effect.yieldNow);
+    }
+
+    await closed;
+  };
+
   return {
     net,
     sim,
@@ -275,7 +294,7 @@ export const startHarness = async <E>(
         await settle();
       }
     },
-    close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
-    stopWorker: () => Effect.runPromise(Scope.close(workerScope, Exit.void)),
+    close: () => closing(scope),
+    stopWorker: () => closing(workerScope),
   };
 };
