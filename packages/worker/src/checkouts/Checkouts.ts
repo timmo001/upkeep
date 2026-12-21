@@ -125,6 +125,12 @@ export interface PushInput {
    * that was read. Git's `--force` would drop the lease, so it isn't passed.
    */
   readonly force?: boolean;
+  /**
+   * Push the commits as they are, without stamping the run's trailer on them:
+   * for a change already shown for approval, whose tip was checked, so what
+   * lands is the very commit he saw.
+   */
+  readonly asIs?: boolean;
 }
 
 export interface PushMove {
@@ -1035,7 +1041,8 @@ export const make = (config: CheckoutsConfig) =>
         target.repo,
         Effect.gen(function* () {
           yield* ensure(target.repo);
-          yield* stampAll(target, input.run);
+
+          if (input.asIs !== true) yield* stampAll(target, input.run);
 
           const expected = expectedOf(target, input.branch);
 

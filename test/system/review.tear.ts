@@ -35,6 +35,13 @@
  *   moved, with the commits it has now.
  * - `rebase`: a kept worktree whose change `git am` refuses (a hook says no)
  *   lands anyway by rebasing its commits over a main that has moved.
+ * - `forcePush`: Approve on a rebased branch (its worktree's tip doesn't hold
+ *   the commit the change was made on) applies nothing and pushes the
+ *   worktree's tip as it is over the branch with a lease on the tip the
+ *   rebase started from; the parent branch is left alone.
+ * - `forceMoved`: the same, but the branch moved after the rebase was made:
+ *   the lease refuses, nothing is overwritten, and the review is held again
+ *   recommending Start fresh.
  * - `reviseResume`: Request changes with a note, resuming the builder,
  *   prompts the builder's own session with the note and nothing else.
  * - `reviseFresh`: Request changes, starting fresh, starts a new builder
@@ -83,6 +90,8 @@ const scenarios = [
   "partial",
   "changed",
   "rebase",
+  "forcePush",
+  "forceMoved",
   "reviseResume",
   "reviseFresh",
   "freshAway",
@@ -178,6 +187,25 @@ type Reply =
       readonly landed: Landed;
       readonly refused: string;
       readonly builderTrailers: string;
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "forcePush";
+      readonly result: string | undefined;
+      readonly partial: boolean | undefined;
+      readonly head: string;
+      readonly follow: string;
+      readonly subjects: ReadonlyArray<string>;
+      readonly parentMoved: boolean;
+      readonly log: string;
+      readonly kept: boolean;
+    }
+  | {
+      readonly op: "forceMoved";
+      readonly result: string | undefined;
+      readonly follow: string;
+      readonly elsewhere: string;
+      readonly again: ReadonlyArray<Again>;
       readonly kept: boolean;
     }
   | {
@@ -453,7 +481,12 @@ const dirExists = (path: string) =>
   io(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(path)));
 
 /** A worktree the builder kept on `machine`, as the worker's own Checkouts keeps one; the folder is the worker's. */
-const keptWorktree = (app: App, machine: typeof workerA, repo: string) =>
+const keptWorktree = (
+  app: App,
+  machine: typeof workerA,
+  repo: string,
+  ref = "main",
+) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -468,7 +501,7 @@ const keptWorktree = (app: App, machine: typeof workerA, repo: string) =>
         const tree = yield* checkouts.worktree({
           repo: repoSlug(repo),
           name: "builder",
-          ref: "main",
+          ref,
         });
 
         yield* checkouts.keep(
@@ -835,6 +868,105 @@ const rebase = async (app: Suite): Promise<Reply> => {
   };
 };
 
+/**
+ * What a drift rebase leaves for review: a branch `follow` that follows main,
+ * rebased in a kept worktree on `worker-a` over a main that has moved. Its own
+ * commit holds a binary file, so the change is stored partly and its settle
+ * run is placed where the worktree is, as a real rebase's is.
+ */
+const rebasedBranch = async (app: Suite, repo: string) => {
+  const { origin, work } = await makeOrigin(app, repo);
+
+  await git(work, ["checkout", "--quiet", "-b", "follow"]);
+  await write(`${work}/station.txt`, "station\n");
+  await writeBytes(
+    `${work}/logo.bin`,
+    new Uint8Array([0, 1, 2, 3, 255, 0, 7, 9]),
+  );
+  await git(work, ["add", "-A"]);
+  await git(work, ["commit", "--quiet", "-m", "Station commit"]);
+  await git(work, ["push", "--quiet", "origin", "HEAD:follow"]);
+
+  // The branch it follows moves on
+  await git(work, ["checkout", "--quiet", "main"]);
+  await write(`${work}/parent.txt`, "parent\n");
+  await git(work, ["add", "-A"]);
+  await git(work, ["commit", "--quiet", "-m", "Parent moves"]);
+  await git(work, ["push", "--quiet", "origin", "HEAD:main"]);
+
+  const tree = await keptWorktree(app, workerA, repo, "follow");
+
+  await git(tree.path, ["rebase", "--quiet", "refs/remotes/origin/main"]);
+
+  const item = await hold(
+    app,
+    repo,
+    await keptDetail(repo, tree, { branch: "follow" }),
+  );
+
+  return { origin, tree, item };
+};
+
+const forcePush = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/force";
+  const { origin, tree, item } = await rebasedBranch(app, repo);
+  const main = await git(origin, ["rev-parse", "main"]);
+  const head = await git(tree.path, ["rev-parse", "HEAD"]);
+
+  const stored = await on(
+    app,
+    Effect.flatMap(Held, (held) => held.detail({ held: item.id })),
+  );
+
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "forcePush",
+    result: ended?.result,
+    partial: stored?.partial,
+    head,
+    follow: await git(origin, ["rev-parse", "follow"]),
+    subjects: (await git(origin, ["log", "--format=%s", "follow"]))
+      .split("\n")
+      .filter((line) => line !== ""),
+    parentMoved: (await git(origin, ["rev-parse", "main"])) !== main,
+    log: ended === undefined ? "" : await logOf(app, ended.run),
+    kept: await dirExists(tree.path),
+  };
+};
+
+const forceMoved = async (app: Suite): Promise<Reply> => {
+  const repo = "acme/forcemoved";
+  const { origin, tree, item } = await rebasedBranch(app, repo);
+  const other = `${app.folder}/work/other-force`;
+
+  // Someone pushes to the branch after the rebase was made
+  await git(app.folder, [
+    "clone",
+    "--quiet",
+    "--branch",
+    "follow",
+    origin,
+    other,
+  ]);
+  await write(`${other}/other.txt`, "other\n");
+  await git(other, ["add", "-A"]);
+  await git(other, ["commit", "--quiet", "-m", "Someone else"]);
+  await git(other, ["push", "--quiet", "origin", "HEAD:follow"]);
+
+  const elsewhere = await git(origin, ["rev-parse", "follow"]);
+  const ended = await settled(app, item, "approve");
+
+  return {
+    op: "forceMoved",
+    result: ended?.result,
+    follow: await git(origin, ["rev-parse", "follow"]),
+    elsewhere,
+    again: await heldAgain(app, repo),
+    kept: await dirExists(tree.path),
+  };
+};
+
 /** A builder's kept worktree and its session on `worker-a`, with a held review for them. */
 const builder = async (app: Suite, repo: string) => {
   const { work } = await makeOrigin(app, repo);
@@ -1019,6 +1151,8 @@ const scenario: Record<Scenario, (app: Suite) => Promise<Reply>> = {
   partial,
   changed,
   rebase,
+  forcePush,
+  forceMoved,
   reviseResume,
   reviseFresh,
   freshAway,
@@ -1194,6 +1328,52 @@ const judge = (reply: Reply) => {
         "no trailer",
       );
       assert(!reply.kept, "rebase-releases-the-kept-worktree", "still there");
+
+      return;
+    case "forcePush":
+      expect(reply.result, "force-push-lands").toEqual("done");
+      expect(reply.partial, "force-push-is-stored-partly").toEqual(true);
+      expect(reply.follow, "force-push-lands-the-tip-he-saw").toEqual(
+        reply.head,
+      );
+      expect(reply.subjects, "force-push-rebased-history").toEqual([
+        "Station commit",
+        "Parent moves",
+        "Start",
+      ]);
+      assert(
+        !reply.parentMoved,
+        "force-push-leaves-the-parent-alone",
+        "main moved",
+      );
+      assert(
+        reply.log.includes(reply.follow),
+        "force-push-log-names-the-commit",
+        `the Log says ${JSON.stringify(reply.log)}`,
+      );
+      assert(
+        !reply.kept,
+        "force-push-releases-the-kept-worktree",
+        "still there",
+      );
+
+      return;
+    case "forceMoved":
+      expect(reply.result, "force-moved-holds").toEqual("held");
+      expect(reply.follow, "force-moved-never-overwrites").toEqual(
+        reply.elsewhere,
+      );
+      assert(
+        reply.again.length === 1 &&
+          reply.again.every(
+            (each) =>
+              each.error?.includes("moved since the rebase was made") ===
+                true && each.recommendation === "revise-fresh",
+          ),
+        "force-moved-says-why-and-recommends-start-fresh",
+        JSON.stringify(reply.again),
+      );
+      assert(reply.kept, "force-moved-keeps-the-worktree", "it was removed");
 
       return;
     case "reviseResume":

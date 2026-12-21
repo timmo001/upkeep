@@ -376,6 +376,36 @@ test("a commit with another run's trailer is refused, never rewritten", async ()
   expect(tipOn(root, repo, "x")).toBeUndefined();
 });
 
+test("an as-is push lands another run's commit untouched, over the tip it read", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "agent", run: two });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "First", run: one });
+
+      const head = sh(made.path, ["rev-parse", "HEAD"]);
+
+      return {
+        head,
+        pushed: yield* checkouts.push(made, {
+          branch: "x",
+          run: two,
+          hold: false,
+          asIs: true,
+        }),
+      };
+    }),
+  );
+
+  expect(seen.pushed).toMatchObject({ sha: seen.head });
+  expect(tipOn(root, repo, "x")).toBe(seen.head);
+  expect(messagesOn(root, repo, "x")[0]).toBe("First\n\nUpkeep-Run: run-one");
+});
+
 test("a held push says what would go and pushes nothing", async () => {
   const repo = seedOrigin(root, "acme/site");
 
