@@ -9,6 +9,7 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Trigger } from "@upkeep/api/automations/Schema";
 import { AutomationId, RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Fired } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
@@ -19,11 +20,8 @@ import {
   type StepContext,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import {
-  Fixture,
-  definitionOf,
-  layer as runsLayer,
-} from "@upkeep/server/runs/testing";
+import { definition } from "@upkeep/server/github/testing";
+import { Fixture, layer as runsLayer } from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
 import { Effect, Layer, Option, Result, Schema } from "effect";
 import { claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -148,11 +146,11 @@ const run = (
       const runs = yield* Runs;
 
       yield* fixture.put(
-        definitionOf({
-          id: "review-settle",
-          triggers: [{ _tag: "Upkeep", event: "review.answered" }],
-          steps: [{ _tag: "review-settle" }],
-        }),
+        definition(
+          "review-settle",
+          [Trigger.cases.Upkeep.make({ event: "review.answered" })],
+          [StepCall.cases["review-settle"].make({})],
+        ),
       );
 
       yield* runs.queue({
