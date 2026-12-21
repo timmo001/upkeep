@@ -102,11 +102,21 @@ test("only a change held for a branch makes that branch quiet, not one for anoth
       behind: () => 3,
       foundAt: () => 0,
       held: (entry) => open.some((item) => heldFor(item, repo, entry.branch)),
+      undone: () => false,
       now: 1,
     })[0]?.[1].kind;
 
   expect(quiet("distro/arch-station")).toBe("quiet");
   expect(quiet("distro/ubuntu-server")).toBe("behind");
+  expect(
+    standings([{ branch: "distro/cloud", parent: "main", ignore: [] }], {
+      behind: () => 3,
+      foundAt: () => 0,
+      held: () => false,
+      undone: () => true,
+      now: 1,
+    })[0]?.[1].kind,
+  ).toBe("undone");
   expect(
     heldFor(
       itemFor("distro/arch-station", RepoSlug.make("timmo001/other")),
@@ -139,6 +149,7 @@ propTest(
           behind: () => behindBy,
           foundAt: () => foundAt,
           held: () => true,
+          undone: () => false,
           now,
         })[0]?.[1];
 
@@ -192,6 +203,7 @@ propTest(
       behind: (entry) => behinds[names.indexOf(entry.branch)] ?? 0,
       foundAt: () => 0,
       held: () => held,
+      undone: () => false,
       now: 1,
     });
 

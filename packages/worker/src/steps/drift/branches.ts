@@ -116,8 +116,15 @@ export const inOrder = (
 
 export const day = 24 * 60 * 60 * 1000;
 
-/** When a branch was last found, as drift remembers it. */
-export const BranchState = Schema.Struct({ foundAt: Schema.Number });
+/**
+ * When a branch was last found, as drift remembers it, and, once its landing
+ * was undone, the commit its parent was at then: drift leaves the branch alone
+ * until the parent has a new commit.
+ */
+export const BranchState = Schema.Struct({
+  foundAt: Schema.Number,
+  undone: Schema.optionalKey(Schema.Struct({ parentTip: Schema.String })),
+});
 
 export interface BranchState extends Schema.Schema.Type<typeof BranchState> {}
 
@@ -125,6 +132,9 @@ export interface BranchState extends Schema.Schema.Type<typeof BranchState> {}
 export const BranchesState = Schema.Record(Schema.String, BranchState);
 
 export type BranchesState = typeof BranchesState.Type;
+
+/** The step-state key of a repository's branches. */
+export const branchesKey = (repo: RepoSlug) => `branch/${repo}`;
 
 /**
  * Whether a branch found before is still stuck: its change is open in Held
@@ -142,13 +152,16 @@ export type Standing =
   | { readonly kind: "in-step" }
   | { readonly kind: "behind"; readonly behind: number }
   | { readonly kind: "waiting"; readonly on: string }
-  | { readonly kind: "quiet"; readonly behind: number };
+  | { readonly kind: "quiet"; readonly behind: number }
+  | { readonly kind: "undone"; readonly behind: number };
 
 export interface Inputs {
   readonly behind: (entry: Managed) => number;
   readonly foundAt: (branch: string) => number | undefined;
   /** Whether a change for this branch is held open. */
   readonly held: (entry: Managed) => boolean;
+  /** Whether the branch's landing was undone and its parent hasn't moved since. */
+  readonly undone: (entry: Managed) => boolean;
   readonly now: number;
 }
 
@@ -184,13 +197,15 @@ export const standings = (order: ReadonlyArray<Managed>, inputs: Inputs) => {
       : ((behind): Standing =>
           behind === 0
             ? { kind: "in-step" }
-            : stuck(
-                  inputs.foundAt(entry.branch),
-                  inputs.held(entry),
-                  inputs.now,
-                )
-              ? { kind: "quiet", behind }
-              : { kind: "behind", behind })(inputs.behind(entry));
+            : inputs.undone(entry)
+              ? { kind: "undone", behind }
+              : stuck(
+                    inputs.foundAt(entry.branch),
+                    inputs.held(entry),
+                    inputs.now,
+                  )
+                ? { kind: "quiet", behind }
+                : { kind: "behind", behind })(inputs.behind(entry));
 
     if (standing.kind !== "in-step") notInStep.add(entry.branch);
 
@@ -216,6 +231,20 @@ export const decodeBranchData = Schema.decodeUnknownOption(BranchData);
 export const encodeBranchData = Schema.encodeSync(BranchData);
 
 const remote = (branch: string) => `refs/remotes/origin/${branch}`;
+
+/** A branch's tip as the mirror last saw it. */
+export const tipOf = Effect.fn("drift.branches.tip")(function* (
+  mirror: string,
+  branch: string,
+) {
+  const git = yield* Git.make;
+
+  const out = yield* git
+    .run(["rev-parse", remote(branch)], { cwd: mirror })
+    .pipe(Effect.mapError(ofGit));
+
+  return out.trim();
+});
 
 /** What a repository's mirror says of its branches. */
 export interface Found {

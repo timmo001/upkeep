@@ -11,6 +11,7 @@
  */
 import type { RepoSlug } from "@upkeep/api/ids";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   defineStep,
@@ -49,6 +50,7 @@ import { failure, ofCheckouts, RepoProblem } from "./Problem.ts";
 import { latest } from "./releases.ts";
 import { mirrorOf, readTooling, targets } from "./repos.ts";
 import * as Sources from "./sources.ts";
+import * as Undo from "./undo.ts";
 import {
   type Source,
   type Tool,
@@ -59,7 +61,7 @@ import { isNewer } from "./versions.ts";
 
 const sourcesKey = (repo: RepoSlug) => `source/${repo}`;
 
-const branchesKey = (repo: RepoSlug) => `branch/${repo}`;
+const branchesKey = Branches.branchesKey;
 
 const config = Effect.gen(function* () {
   const worker = yield* WorkerConfig;
@@ -212,15 +214,22 @@ const checkBranches = Effect.fn("drift.checkBranches")(function* (
   });
 
   const behind = new Map<string, number>();
+  const parentTips = new Map<string, string>();
 
-  for (const entry of order)
+  for (const entry of order) {
     behind.set(entry.branch, yield* Branches.behindOf(mirror, entry));
+
+    if (stored[entry.branch]?.undone !== undefined)
+      parentTips.set(entry.branch, yield* Branches.tipOf(mirror, entry.parent));
+  }
 
   const standings = Branches.standings(order, {
     behind: (entry) => behind.get(entry.branch) ?? 0,
     foundAt: (branch) => stored[branch]?.foundAt,
     held: (entry) =>
       open.some((item) => Branches.heldFor(item, repo, entry.branch)),
+    undone: (entry) =>
+      stored[entry.branch]?.undone?.parentTip === parentTips.get(entry.branch),
     now,
   });
 
@@ -231,6 +240,10 @@ const checkBranches = Effect.fn("drift.checkBranches")(function* (
       yield* log.info(`${repo} ${entry.branch} waits on ${standing.on}`);
     else if (standing.kind === "quiet")
       yield* log.info(`${repo} ${entry.branch} is still stuck, found before`);
+    else if (standing.kind === "undone")
+      yield* log.info(
+        `${repo} ${entry.branch} was undone: left alone until ${entry.parent} moves again`,
+      );
     else if (standing.kind === "behind")
       findings.push({
         key: `drift:${repo}:branch:${entry.branch}`,
@@ -299,6 +312,15 @@ export const check = Effect.fn("drift.check")(function* (
   const settings = yield* config;
   const repos = yield* targets(input);
   const log = yield* RunLog;
+
+  // The Log's Undo and Unpark buttons fire this step with a request in the payload: it does that and nothing else
+  const asked = Undo.decodeRequest(context.bindings.payload);
+
+  if (Option.isSome(asked)) {
+    for (const repo of repos) yield* Undo.handle(repo, asked.value, context);
+
+    return [];
+  }
 
   const findings: Array<Finding> = [];
   const candidates: Array<Candidate> = [];
@@ -735,6 +757,7 @@ export const step = defineStep<
   | GitHubAccess
   | Held
   | HttpClient.HttpClient
+  | Log
   | Runs
   | RunLog
   | StepState

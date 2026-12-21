@@ -19,9 +19,16 @@
  */
 import { ContextConsumer } from "@lit/context";
 import { VirtualizerController } from "@tanstack/lit-virtual";
-import { LogEntryId, type AutomationId, type RunId } from "@upkeep/api/ids";
+import {
+  LogEntryId,
+  RepoSlug,
+  type AutomationId,
+  type RunId,
+} from "@upkeep/api/ids";
 import type { Entry, RawLog, Read } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
+import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -82,6 +89,34 @@ const decodeClosing = Schema.decodeUnknownOption(Closing);
 
 const decodeEntry = Schema.decodeUnknownOption(LogEntryId);
 
+/** What a drift landing's row keeps for Undo: the branch, its parent, the tip before and the tip the landing made. */
+const Landing = Schema.Struct({
+  repo: RepoSlug,
+  branch: Schema.NonEmptyString,
+  parent: Schema.NonEmptyString,
+  oldTip: Schema.NonEmptyString,
+  pushed: Schema.NonEmptyString,
+});
+
+/** What an undo's row keeps for lifting the park it left. */
+const Undone = Schema.Struct({
+  repo: RepoSlug,
+  branch: Schema.NonEmptyString,
+  parent: Schema.NonEmptyString,
+  undone: Schema.Struct({ oldTip: Schema.NonEmptyString }),
+});
+
+const decodeLanding = Schema.decodeUnknownOption(Landing);
+
+const decodeUndone = Schema.decodeUnknownOption(Undone);
+
+/** A button pressed on a row, and how it went. */
+interface Acted {
+  readonly entry: LogEntryId;
+  readonly what: "undo" | "unpark";
+  readonly state: "asking" | "queued" | "failed";
+}
+
 /** Whether the row is a run's end that failed or is held for him, the runs whose raw log is kept. */
 const ended = (entry: Entry) => {
   const closing = decodeClosing(entry.data);
@@ -118,6 +153,7 @@ export class LogPanel extends LitElement {
     query: { state: true },
     level: { state: true },
     kind: { state: true },
+    acted: { state: true },
   };
 
   static override readonly styles = [
@@ -237,6 +273,7 @@ export class LogPanel extends LitElement {
   declare private query: string;
   declare private level: Entry["level"] | undefined;
   declare private kind: string | undefined;
+  declare private acted: Acted | undefined;
 
   private following: Following | undefined;
   private generation = 0;
@@ -792,6 +829,109 @@ export class LogPanel extends LitElement {
     </section>`;
   }
 
+  /**
+   * Asks the entry's automation to undo a landing or lift the park an undo
+   * left: a hand firing of it with the request in the payload, which its drift
+   * step does, and says what came of in a new row.
+   */
+  private ask(
+    entry: Entry,
+    what: Acted["what"],
+    repo: RepoSlug,
+    branch: string,
+    payload: typeof Schema.Json.Type,
+  ) {
+    const remote = this.remote.value;
+    const automation = entry.automation;
+
+    if (remote === undefined || automation === undefined) return;
+
+    const set = (state: Acted["state"]) => {
+      this.acted = { entry: entry.id, what, state };
+    };
+
+    set("asking");
+
+    remote.runFork(
+      Effect.flatMap(Runs.Service, (runs) =>
+        runs.queue({
+          automation,
+          fired: Fired.cases.ByHand.make({
+            by: "dashboard",
+            repo,
+            bindings: { repo, branch, payload },
+          }),
+        }),
+      ).pipe(
+        Effect.match({
+          onSuccess: () => set("queued"),
+          onFailure: () => set("failed"),
+        }),
+        Effect.catchCause(() => Effect.sync(() => set("failed"))),
+      ),
+    );
+  }
+
+  private actionsOf(entry: Entry) {
+    const landing = decodeLanding(entry.data);
+    const undone = decodeUndone(entry.data);
+    const acted = this.acted?.entry === entry.id ? this.acted : undefined;
+
+    const button = (what: Acted["what"], label: string, press: () => void) =>
+      html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-action=${what}
+        ?disabled=${acted?.state === "asking" || acted?.state === "queued"}
+        @click=${press}
+        >${label}</gw-button
+      >`;
+
+    return html`${
+      entry.automation === undefined || Option.isNone(landing)
+        ? nothing
+        : button("undo", "Undo", () =>
+            this.ask(entry, "undo", landing.value.repo, landing.value.branch, {
+              undo: {
+                branch: landing.value.branch,
+                parent: landing.value.parent,
+                oldTip: landing.value.oldTip,
+                newTip: landing.value.pushed,
+              },
+            }),
+          )
+    }
+    ${
+      entry.automation === undefined || Option.isNone(undone)
+        ? nothing
+        : button("unpark", "Unpark", () =>
+            this.ask(entry, "unpark", undone.value.repo, undone.value.branch, {
+              unpark: {
+                branch: undone.value.branch,
+                parent: undone.value.parent,
+              },
+            }),
+          )
+    }
+    ${
+      acted === undefined || acted.state === "asking"
+        ? nothing
+        : html`<gw-alert
+            tone=${acted.state === "queued" ? "neutral" : "danger"}
+            data-acted=${acted.state}
+          >
+            ${
+              acted.state === "failed"
+                ? "The server didn't take that."
+                : acted.what === "undo"
+                  ? "Undo queued. A new row says whether the branch went back."
+                  : "Unpark queued. A new row says it was done."
+            }
+          </gw-alert>`
+    }`;
+  }
+
   private detailView(entry: Entry) {
     const talk = entry.kind === "talk" ? talkOf(entry.text) : undefined;
     const data = entry.data;
@@ -888,6 +1028,7 @@ export class LogPanel extends LitElement {
                 >Open the work</gw-button
               >`
         }
+        ${this.actionsOf(entry)}
       </div>
       ${
         data === undefined || JSON.stringify(data) === "{}"
