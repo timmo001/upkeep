@@ -1286,7 +1286,7 @@ export class SettingsSheet extends Sheet implements Guard {
 
     this.editModels({ repos: { ...form.repos, [this.repoToAdd]: {} } });
     this.openBlocks = new Map(this.openBlocks).set(
-      `repo:${this.repoToAdd}`,
+      `repos:${this.repoToAdd}`,
       true,
     );
     this.repoToAdd = "";
