@@ -14,6 +14,8 @@ EnvironmentFile=%h/.config/upkeep/server.env
 ExecStart=/usr/bin/upkeep serve
 Restart=on-failure
 RestartSec=10
+# A stop interrupts the server, which Effect reports as exit 130.
+SuccessExitStatus=130
 
 [Install]
 WantedBy=default.target
