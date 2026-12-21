@@ -88,6 +88,6 @@ export const mark = (
     };
   });
 
-/** Newest first, the order every list in the column keeps. */
+/** Newest first, the order every list in the column keeps; commits at the same time stay in the order they were read, which is GitHub's, child before parent. */
 export const newestFirst = (commits: ReadonlyArray<Commit>) =>
-  commits.toSorted((a, b) => b.at - a.at || (a.sha < b.sha ? 1 : -1));
+  commits.toSorted((a, b) => b.at - a.at);

@@ -121,13 +121,21 @@ propTest(
 );
 
 propTest(
-  "commits list newest first",
+  "commits list newest first, and those at the same time keep the order they were read in",
   property(reads, (given) => {
-    const sorted = newestFirst(mark(given.map(readOfPart), undefined)).map(
-      (commit) => commit.at,
+    const read = given.map(readOfPart);
+    const sorted = newestFirst(mark(read, undefined));
+
+    expect(sorted.map((commit) => commit.at)).toEqual(
+      sorted.map((commit) => commit.at).toSorted((a, b) => b - a),
     );
 
-    expect(sorted).toEqual(sorted.toSorted((a, b) => b - a));
+    for (const at of new Set(read.map((commit) => commit.at)))
+      expect(
+        sorted.filter((commit) => commit.at === at).map((commit) => commit.sha),
+      ).toEqual(
+        read.filter((commit) => commit.at === at).map((commit) => commit.sha),
+      );
   }),
 );
 
