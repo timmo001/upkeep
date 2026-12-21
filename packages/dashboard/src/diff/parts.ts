@@ -19,6 +19,8 @@ const generated =
 export interface Part {
   /** The path as the fold names it: a rename reads `old → new`. */
   readonly name: string;
+  /** The file's path after the change, which is what a semantic diff is found by: a rename's new path, else `name`. */
+  readonly path: string;
   readonly additions: number;
   readonly deletions: number;
   /** Whether its fold starts open. */
@@ -108,6 +110,7 @@ export const partsOf = (
   if (/^diff --git /m.test(patch))
     return filesOf(withoutMail(patch)).map((file): Part => ({
       name: file.path,
+      path: file.to ?? file.path,
       additions: file.added,
       deletions: file.removed,
       open:
@@ -125,6 +128,7 @@ export const partsOf = (
 
     return {
       name,
+      path: name,
       additions,
       deletions,
       open: isOpen(name, additions + deletions),

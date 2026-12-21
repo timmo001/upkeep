@@ -4,7 +4,7 @@
  * its fold starts open exactly when it's small and not generated, whether the
  * diff has `diff --git` headers or only `---` and `+++` ones.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { openUpTo, partsOf } from "./parts.ts";
@@ -78,6 +78,29 @@ for (const [kind, write] of [
       );
     }),
   );
+
+test("a renamed file is named old to new and found by its new path", () => {
+  const [part, kept] = partsOf(
+    [
+      "diff --git a/old name.ts b/new name.ts",
+      "similarity index 90%",
+      "rename from old name.ts",
+      "rename to new name.ts",
+      "--- a/old name.ts",
+      "+++ b/new name.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "",
+      withHeaders("kept.ts", 1, 1),
+    ].join("\n"),
+  );
+
+  expect(part?.name).toBe("old name.ts \u2192 new name.ts");
+  expect(part?.path).toBe("new name.ts");
+  expect(kept?.name).toBe("kept.ts");
+  expect(kept?.path).toBe("kept.ts");
+});
 
 propTest(
   "a diff with no name in it is called what it's told",

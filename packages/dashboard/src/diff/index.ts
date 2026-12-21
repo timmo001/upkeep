@@ -231,7 +231,7 @@ export class UpkeepDiff extends LitElement {
 
   declare private view: View;
 
-  /** The folds open now, by their place in the diff, which stay drawn once they are. */
+  /** The folds open now, by their place in the diff; what is drawn stays drawn when its fold is closed. */
   declare private opened: ReadonlySet<number>;
 
   constructor() {
@@ -251,6 +251,9 @@ export class UpkeepDiff extends LitElement {
 
   /** What drew each file, by its place, so it's cleaned up with the page and follows its scheme. */
   readonly #drawn = new Map<number, Drawn>();
+
+  /** Counts every clearing of what's drawn, so a draw still waiting on the library knows it was cleared. */
+  #generation = 0;
 
   /** Draws a file once its fold is open and near the screen. */
   readonly #near = new IntersectionObserver(
@@ -378,6 +381,8 @@ export class UpkeepDiff extends LitElement {
   }
 
   #clear() {
+    this.#generation += 1;
+
     for (const drawn of this.#drawn.values()) drawn.cleanUp();
 
     this.#drawn.clear();
@@ -395,7 +400,7 @@ export class UpkeepDiff extends LitElement {
   /** A file's semantic diff, when sem-jiff read it and the view wants it. */
   #semanticOf(part: Part) {
     return this.#shown === "semantic"
-      ? this.semantic.find((each) => each.path === part.name)
+      ? this.semantic.find((each) => each.path === part.path)
       : undefined;
   }
 
@@ -406,6 +411,8 @@ export class UpkeepDiff extends LitElement {
    * text.
    */
   async #draw(part: Part, at: number, target: HTMLElement) {
+    const generation = this.#generation;
+
     // Taken at once, so a second update doesn't draw it twice
     this.#drawn.set(at, undrawn);
     target.replaceChildren();
@@ -413,6 +420,15 @@ export class UpkeepDiff extends LitElement {
     try {
       const { FileDiff, parsePatchFiles, processFile } =
         await import("@pierre/diffs");
+
+      // Cleared (a new view, patch or semantic diff) or taken off the page while the library loaded
+      if (generation !== this.#generation) return;
+
+      if (!this.isConnected) {
+        this.#drawn.delete(at);
+
+        return;
+      }
 
       const semantic = this.#semanticOf(part);
 
@@ -467,6 +483,8 @@ export class UpkeepDiff extends LitElement {
         },
       });
     } catch {
+      if (generation !== this.#generation) return;
+
       const raw = document.createElement("pre");
 
       raw.className = "raw";
@@ -569,12 +587,18 @@ export class UpkeepDiff extends LitElement {
       data-name=${part.name}
       ?open=${this.opened.has(at)}
       @toggle=${(event: Event) => {
-        if (
-          event.currentTarget instanceof HTMLDetailsElement &&
-          event.currentTarget.open &&
-          !this.opened.has(at)
-        )
-          this.opened = new Set([...this.opened, at]);
+        if (!(event.currentTarget instanceof HTMLDetailsElement)) return;
+
+        const open = event.currentTarget.open;
+
+        if (open === this.opened.has(at)) return;
+
+        const next = new Set(this.opened);
+
+        if (open) next.add(at);
+        else next.delete(at);
+
+        this.opened = next;
       }}
     >
       <summary>
