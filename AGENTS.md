@@ -2,8 +2,8 @@
 
 Keeps my repositories and their consumers up to date, and shows what needs
 doing: a server that holds the work, coordinators and automations, workers
-that run them, and a web dashboard built on groundwork. It's being rebuilt on
-the `rebuild` branch, to the plan in `spec/plan.md` and the decisions in
+that run them, and a web dashboard built on groundwork. It was rebuilt to the
+plan in `spec/plan.md` and the decisions in
 `spec/decisions.md`; `spec/contracts.md` has the services and protocol, and
 `spec/<part>.md` each part's brief. The first build was tracked in
 timmo001/upkeep#1, now closed. Open decisions are the issues labelled Needs
@@ -161,10 +161,9 @@ is how it gathers debt, so:
 ## Rollout
 
 Changes made here are pushed as they land, with no go-ahead needed and no
-Plannotator review. Until the switch, rebuild work goes to the `rebuild`
-branch, never `main`; `main` takes only emergency fixes, each with a row in
-`spec/ported-fixes.md`. CI is a check that runs after the push, not the way a
-change gets proved. Once `mise run check` passes for a change:
+Plannotator review. `main` is the live branch: changes land there. CI is a
+check that runs after the push, not the way a change gets proved. Once
+`mise run check` passes for a change:
 
 1. Commit the session's own changes through `dot git commit`, leaving other
    sessions' work alone, but don't push yet.
@@ -183,7 +182,7 @@ change gets proved. Once `mise run check` passes for a change:
    A swap refuses with runs mid-step, and on another
    `protocol` without `--allow-protocol`. Other machines keep the packaged
    path. `mise run live:status` shows where Station is.
-3. Push. Pushes to `rebuild` update nothing live; a push to `main` updates
+3. Push to `main`. That updates
    the server through the package, not a release. Check it picked it up as the
    `upkeep-release` skill says.
 4. When the change raises `protocol` in `packages/api/src/protocol.ts` on
