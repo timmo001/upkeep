@@ -1,24 +1,23 @@
 /**
- * The Activity sheet's GitHub browser suite (on its GitHub tab). The server starts with Attention
- * rows for several coordinators (Core's among them): pull requests, issues,
- * review requests that ask him, and a failing CI run each. Mid-trial it takes
- * workflow runs in through `github.ingest`, the way the webhook does, so a
- * failing run changes (or adds) one row and a passing one removes it, and the
- * page can resize and open at another coordinator.
+ * The Pull requests sheet's browser suite (named `GitHub` for the area it
+ * covers). The server starts with a store of kept items, as a collection
+ * leaves it: work and personal ones, a crossover one, an issue, a
+ * notification and one hidden for good. GitHub itself is out of reach, so a
+ * detail is never readable; the list, its filters, picking, stepping, hiding
+ * and the approval's Undo are what the trial drives, at three widths.
  *
- * Invariants: the panel shows exactly the selected coordinator's rows (or with
- * All, every coordinator's), ones
- * that ask him first and marked, each linking to Decisions where the server
- * holds it; a change lands in its row in place; nothing refetches (the rows
- * are read once for each stream opened, and nothing but the button refreshes).
+ * Invariants: the sheet lists exactly the kept items its scope, search and
+ * kind let through, with an item hidden for good shown whatever the scope;
+ * what is hidden is what the store says is hidden; the page is the list, the
+ * detail or both by its width; a picked item has its detail and "N of M"
+ * among its group; an approval waiting shows its Undo; and nothing reads the
+ * list again or collects by itself (one list for each change feed opened, at
+ * most one detail read for each item).
  */
-import { DeliveryId, RepoSlug } from "@upkeep/api/ids";
-import * as GitHub from "@upkeep/api/github/Service";
-import * as Held from "@upkeep/api/held/Service";
-import { CoordinatorId } from "@upkeep/api/ids";
+import { RepoSlug } from "@upkeep/api/ids";
+import { PullRequestFound, type SignalKind } from "@upkeep/api/pull-requests";
 import { DateTime, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { sha } from "./live/seed.ts";
 import {
   type Action,
   choice,
@@ -28,396 +27,382 @@ import {
 } from "./live/suite.ts";
 import { serverView } from "./system-harness.ts";
 
-const coordinators = ["general", "upkeep", "kestrel", "home-assistant"];
+const area = "upkeep-pull-requests";
 
-/** The repositories a workflow can run in, each routed to the coordinator that has it. */
-const repos = [
-  "timmo001/upkeep",
-  "timmo001/kestrel",
-  "home-assistant/core",
-  "someone/else",
-];
-
-const workflows = ["CI", "Lint"];
-
-const queries = ["ci", "failing", "zzz", ""];
-
-type Act =
-  | { kind: "fail"; repo: string; workflow: string; delivery: string }
-  | { kind: "pass"; repo: string; workflow: string; delivery: string };
+const queries = ["fix", "kestrel", "zzz", ""];
 
 const View = Schema.Struct({
-  attention: Schema.Record(
-    Schema.String,
-    Schema.Array(
-      Schema.Struct({
-        url: Schema.String,
-        repo: Schema.String,
-        number: Schema.NullOr(Schema.Number),
-        kind: Schema.String,
-        state: Schema.String,
-        title: Schema.String,
-        asksYou: Schema.Boolean,
-      }),
-    ),
+  items: Schema.Array(
+    Schema.Struct({
+      url: Schema.String,
+      title: Schema.String,
+      kind: Schema.String,
+      repo: Schema.String,
+      number: Schema.NullOr(Schema.Number),
+      author: Schema.NullOr(Schema.String),
+      labels: Schema.Array(Schema.String),
+      work: Schema.Boolean,
+      crossover: Schema.Boolean,
+      hiding: Schema.Literals(["none", "until-changed", "forever"]),
+    }),
   ),
-  asking: Schema.Array(Schema.String),
 });
 
-interface Row {
-  readonly coordinator: string;
-  readonly url: string;
+interface Seeded {
+  readonly number: number;
   readonly repo: string;
-  readonly kind: string;
-  readonly number?: number;
+  readonly kind: "pull" | "issue" | "notification";
   readonly title: string;
-  readonly state: string;
-  readonly asksYou?: boolean;
+  readonly author: string;
+  readonly yours: boolean;
+  readonly work: boolean;
+  readonly crossover?: boolean;
+  readonly signals: ReadonlyArray<SignalKind>;
+  readonly labels?: ReadonlyArray<string>;
+  readonly forever?: boolean;
 }
 
-const rows: ReadonlyArray<Row> = [
+const seeded: ReadonlyArray<Seeded> = [
   {
-    coordinator: "upkeep",
-    url: "https://github.com/timmo001/upkeep/pull/10",
-    repo: "timmo001/upkeep",
-    kind: "review-request",
-    number: 10,
-    title: "Review the rebuild",
-    state: "open",
-    asksYou: true,
+    number: 1,
+    repo: "acme/thing",
+    kind: "pull",
+    title: "Fix the playback stutter",
+    author: "someone",
+    yours: false,
+    work: true,
+    signals: ["review-requested"],
+    labels: ["bug"],
   },
   {
-    coordinator: "upkeep",
-    url: "https://github.com/timmo001/upkeep/issues/11",
-    repo: "timmo001/upkeep",
-    kind: "issue",
-    number: 11,
-    title: "Tidy the log",
-    state: "open",
-  },
-  {
-    coordinator: "upkeep",
-    url: "https://github.com/timmo001/upkeep/actions/runs/1",
-    repo: "timmo001/upkeep",
-    kind: "ci",
-    title: "CI failing",
-    state: "failure",
-  },
-  {
-    coordinator: "kestrel",
-    url: "https://github.com/timmo001/kestrel/pull/20",
-    repo: "timmo001/kestrel",
-    kind: "pull-request",
-    number: 20,
-    title: "Faster playback",
-    state: "open",
-  },
-  {
-    coordinator: "home-assistant",
-    url: "https://github.com/home-assistant/core/pull/30",
-    repo: "home-assistant/core",
-    kind: "review-request",
-    number: 30,
+    number: 2,
+    repo: "acme/thing",
+    kind: "pull",
     title: "Add a sensor",
-    state: "open",
-    asksYou: true,
+    author: "maintainer",
+    yours: false,
+    work: true,
+    signals: ["approvable"],
+    labels: ["enhancement", "priority: 1"],
   },
   {
-    coordinator: "home-assistant",
-    url: "https://github.com/home-assistant/core/actions/runs/2",
-    repo: "home-assistant/core",
-    kind: "ci",
-    title: "CI failing",
-    state: "failure",
+    number: 3,
+    repo: "acme/thing",
+    kind: "pull",
+    title: "Tidy the log",
+    author: "someone",
+    yours: false,
+    work: true,
+    signals: ["reviewable"],
   },
   {
-    coordinator: "general",
-    url: "https://github.com/someone/else/issues/40",
-    repo: "someone/else",
-    kind: "mention",
-    number: 40,
-    title: "You were mentioned",
-    state: "open",
+    number: 4,
+    repo: "acme/thing",
+    kind: "pull",
+    title: "Fix the build",
+    author: "timmo001",
+    yours: true,
+    work: true,
+    signals: ["failing-checks"],
+    labels: ["a", "b", "c", "d", "e"],
   },
-  // Not a web address, so the panel shows it and never links to it
   {
-    coordinator: "kestrel",
-    url: "javascript:alert(1)",
+    number: 5,
+    repo: "timmo001/kestrel",
+    kind: "pull",
+    title: "Draft the playback rewrite",
+    author: "timmo001",
+    yours: true,
+    work: false,
+    signals: ["draft"],
+  },
+  {
+    number: 6,
     repo: "timmo001/kestrel",
     kind: "issue",
-    title: "A link that isn't one",
-    state: "open",
+    title: "Playback skips",
+    author: "someone",
+    yours: false,
+    work: false,
+    signals: [],
+  },
+  {
+    number: 7,
+    repo: "timmo001/kestrel",
+    kind: "pull",
+    title: "Tune the buffer",
+    author: "timmo001",
+    yours: true,
+    work: false,
+    crossover: true,
+    signals: [],
+  },
+  {
+    number: 8,
+    repo: "acme/thing",
+    kind: "notification",
+    title: "You were mentioned",
+    author: "someone",
+    yours: false,
+    work: true,
+    signals: ["unread"],
+  },
+  {
+    number: 9,
+    repo: "acme/thing",
+    kind: "pull",
+    title: "Hidden for good",
+    author: "someone",
+    yours: false,
+    work: true,
+    signals: [],
+    forever: true,
   },
 ];
+
+const urlOf = (item: Seeded) =>
+  `https://github.com/${item.repo}/${item.kind === "issue" ? "issues" : "pull"}/${item.number}`;
+
+const encode = Schema.encodeSync(PullRequestFound);
 
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const now = DateTime.formatIso(yield* DateTime.now);
+  const now = (yield* DateTime.now).epochMilliseconds;
 
-  for (const row of rows)
-    yield* sql`INSERT INTO attention_items
-      (coordinator, url, repo, kind, number, title, state, asks_you, updated_at)
-      VALUES (${row.coordinator}, ${row.url}, ${row.repo}, ${row.kind},
-        ${row.number ?? null}, ${row.title}, ${row.state},
-        ${row.asksYou === true ? 1 : 0}, ${now})`;
+  for (const item of seeded) {
+    const url = urlOf(item);
+    const labels = item.labels ?? [];
 
-  const held = yield* Held.Service;
-
-  for (const row of rows)
-    if (row.asksYou === true && row.number !== undefined)
-      yield* held.hold({
-        kind: "asks-you",
-        coordinator: CoordinatorId.make(row.coordinator),
-        title: row.title,
-        summary: `Your review is requested on ${row.repo}#${row.number}`,
-        choices: [],
-        about: { repo: RepoSlug.make(row.repo), number: row.number },
-      });
-}).pipe(Effect.orDie);
-
-const act = (action: Act) =>
-  Effect.gen(function* () {
-    const github = yield* GitHub.Service;
-    const at = yield* DateTime.now;
-
-    yield* github.ingest({
-      events: [
-        {
-          delivery: DeliveryId.make(action.delivery),
-          event: "workflow_run",
-          action: "completed",
-          repo: RepoSlug.make(action.repo),
-          sha: sha(7),
-          ref: "refs/heads/main",
-          defaultBranch: true,
-          conclusion: action.kind === "pass" ? "success" : "failure",
-          workflow: action.workflow,
-          url: `https://github.com/${action.repo}/actions/runs/${action.delivery}`,
-          actor: "github-actions",
-          bot: true,
-          receivedAt: at,
-        },
-      ],
+    const data = encode({
+      url,
+      kind: item.kind,
+      repo: RepoSlug.make(item.repo),
+      number: item.number,
+      title: item.title,
+      author: item.author,
+      yours: item.yours,
+      work: item.work,
+      crossover: item.crossover ?? false,
+      priority: null,
+      github:
+        item.kind === "notification"
+          ? null
+          : {
+              createdAt: now - 86_400_000,
+              avatar: null,
+              comments: item.number % 3,
+              labelColors: Object.fromEntries(
+                labels.map((label) => [label, "d73a4a"]),
+              ),
+              review: null,
+              headSha: item.kind === "pull" ? "a".repeat(40) : null,
+              checks:
+                item.kind === "pull"
+                  ? { state: "SUCCESS", passed: 2, total: 2 }
+                  : null,
+            },
+      youActedLast: false,
+      involved: true,
+      activityAt: now - item.number * 60_000,
+      updatedAt: now - item.number * 60_000,
+      signals: item.signals.map((kind) => ({ kind, detail: null })),
+      labels,
+      notification:
+        item.kind === "notification"
+          ? {
+              id: String(item.number),
+              reason: "mention",
+              unread: true,
+              updatedAt: now,
+            }
+          : null,
+      fingerprint: `seed-${item.number}`,
     });
-  }).pipe(Effect.ignore);
+
+    yield* sql`INSERT INTO pull_request_items (url, data, first_seen, changed_at)
+      VALUES (${url}, ${JSON.stringify(data)}, ${now}, ${now})`;
+
+    if (item.forever === true)
+      yield* sql`INSERT INTO pull_request_hidden (url, mode, fingerprint, at)
+        VALUES (${url}, 'forever', ${`seed-${item.number}`}, ${now})`;
+  }
+
+  yield* sql`INSERT OR REPLACE INTO pull_request_meta (key, value)
+    VALUES ('refreshed', ${String(now)})`;
+}).pipe(Effect.orDie);
 
 const observe = Effect.gen(function* () {
-  const github = yield* GitHub.Service;
-  const held = yield* Held.Service;
+  const sql = yield* SqlClient.SqlClient;
 
-  const attention: Record<
-    string,
-    ReadonlyArray<{
-      url: string;
-      repo: string;
-      number: number | null;
-      kind: string;
-      state: string;
-      title: string;
-      asksYou: boolean;
-    }>
-  > = {};
+  const rows = yield* sql<{
+    readonly url: string;
+    readonly data: string;
+  }>`SELECT url, data FROM pull_request_items`;
 
-  for (const name of coordinators)
-    attention[name] = (yield* github.attention({
-      coordinator: CoordinatorId.make(name),
-    })).map((item) => ({
-      url: item.url,
-      repo: item.repo,
-      number: item.number ?? null,
-      kind: item.kind,
-      state: item.state,
-      title: item.title,
-      asksYou: item.asksYou,
-    }));
+  const hidden = yield* sql<{
+    readonly url: string;
+    readonly mode: string;
+  }>`SELECT url, mode FROM pull_request_hidden`;
 
-  const asking = (yield* held.list({
-    kinds: ["asks-you"],
-    states: ["open"],
-  })).map((item) => `${item.about.repo}#${item.about.number}`);
+  const modes = new Map(hidden.map((row) => [row.url, row.mode]));
 
-  return { attention, asking };
+  return {
+    items: rows.map((row) => {
+      const found = Schema.decodeUnknownSync(
+        Schema.fromJsonString(PullRequestFound),
+      )(row.data);
+
+      const mode = modes.get(row.url);
+
+      return {
+        url: found.url,
+        title: found.title,
+        kind: found.kind,
+        repo: found.repo,
+        number: found.number,
+        author: found.author,
+        labels: found.labels,
+        work: found.work,
+        crossover: found.crossover,
+        hiding:
+          mode === "forever"
+            ? "forever"
+            : mode === undefined
+              ? "none"
+              : "until-changed",
+      };
+    }),
+  };
 }).pipe(Effect.orDie);
 
-export default rightTest<never, Act>({
+const words = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+
+export default rightTest({
   id: "github",
-  sheet: "activity",
-  tab: "github",
-  maxSteps: 14,
+  sheet: "pull-requests",
+  maxSteps: 16,
   seed,
-  act,
   observe,
-  choices: (w, snap) => {
-    const github = rowsOf(snap, "upkeep-github");
-    const host = snap.hosts["upkeep-github"] ?? {};
-    const rows = github.filter((row) => row.data["kind"] !== undefined);
+  choices: (_w, snap) => {
+    const list = rowsOf(snap, area).filter(
+      (row) => row.data["kind"] !== undefined,
+    );
+
+    const host = snap.hosts[area] ?? {};
+    const selected = host["selected"] ?? "";
 
     return [
-      choice<Action<never, Act>>({ page: { kind: "resize", to: "wide" } }),
-      choice<Action<never, Act>>({ page: { kind: "resize", to: "narrow" } }),
-      choice<Action<never, Act>>({ page: { kind: "resize", to: "phone" } }),
-      ...coordinators.flatMap((name) =>
-        name === snap.coordinator
-          ? []
-          : [
-              choice<Action<never, Act>>({
-                page: { kind: "coordinator", coordinator: name },
-              }),
-            ],
-      ),
-      ...rows.map((row) =>
-        choice<Action<never, Act>>({
+      choice<Action>({ page: { kind: "resize", to: "wide" } }),
+      choice<Action>({ page: { kind: "resize", to: "narrow" } }),
+      choice<Action>({ page: { kind: "resize", to: "phone" } }),
+      ...list.map((row) =>
+        choice<Action>({
           page: {
             kind: "press",
-            selector: `upkeep-github [data-row="${row.row}"] [data-open]`,
+            selector: `${area} [data-row="${row.row}"] [data-open]`,
           },
         }),
       ),
-      choice<Action<never, Act>>({
-        page: { kind: "press", selector: "upkeep-github [data-filter-asks]" },
-      }),
-      choice<Action<never, Act>>({
+      choice<Action>({
         page: {
           kind: "press",
-          selector: "upkeep-github [data-scope] input:not(:checked)",
+          selector: `${area} [data-scope] input:not(:checked)`,
+        },
+      }),
+      choice<Action>({
+        page: {
+          kind: "press",
+          selector: `${area} [data-view] input:not(:checked)`,
         },
       }),
       ...queries.map((value) =>
-        choice<Action<never, Act>>({
+        choice<Action>({
           page: {
             kind: "fill",
-            selector: 'upkeep-github [data-filter="query"] input',
+            selector: `${area} [data-filter="query"] input`,
             value,
           },
         }),
       ),
-      ...(host["selected"] !== "" && snap.width < 960
+      choice<Action>({
+        page: { kind: "tap", selector: `${area} [data-action="go-through"]` },
+      }),
+      ...(selected !== ""
         ? [
-            choice<Action<never, Act>>({
-              page: { kind: "press", selector: "upkeep-github [data-back]" },
+            choice<Action>({ page: { kind: "key", key: "j" } }),
+            choice<Action>({ page: { kind: "key", key: "k" } }),
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-step="next"]` },
+            }),
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-action="hide"]` },
+            }),
+            choice<Action>({
+              page: {
+                kind: "tap",
+                selector: `${area} [data-action="hide-forever"]`,
+              },
+            }),
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-action="show"]` },
+            }),
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-action="approve"]` },
+            }),
+            choice<Action>({
+              page: {
+                kind: "tap",
+                selector: `${area} gw-popover gw-button[value="approve"]`,
+              },
+            }),
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-action="undo"]` },
             }),
           ]
         : []),
-      ...github.flatMap((row) =>
-        row.row.startsWith("detail:") && row.text.includes("Open in Decisions")
-          ? [
-              choice<Action<never, Act>>({
-                page: {
-                  kind: "press",
-                  selector: 'upkeep-github [data-action="decisions"]',
-                },
-              }),
-            ]
-          : [],
-      ),
-      ...(snap.inputs === 0
-        ? repos.flatMap((repo) =>
-            workflows.flatMap((workflow) => [
-              choice<Action<never, Act>>({
-                server: {
-                  kind: "fail",
-                  repo,
-                  workflow,
-                  delivery: `d${w.step}`,
-                },
-              }),
-              choice<Action<never, Act>>({
-                server: {
-                  kind: "pass",
-                  repo,
-                  workflow,
-                  delivery: `d${w.step}`,
-                },
-              }),
-            ]),
-          )
+      ...(selected !== "" && snap.width < 960
+        ? [
+            choice<Action>({
+              page: { kind: "tap", selector: `${area} [data-back]` },
+            }),
+          ]
         : []),
     ];
   },
   check: (w, snap) => {
     const view = serverView(w, View);
-    const host = snap.hosts["upkeep-github"] ?? {};
+    const host = snap.hosts[area] ?? {};
 
     expect(
-      snap.replaced["upkeep-github"] ?? 0,
-      "a-change-lands-in-its-row",
-    ).toEqual(0);
-    expect(
-      snap.rpcCalls["github.refreshAttention"] ?? 0,
-      "nothing-refreshes-by-itself",
+      snap.httpCalls["POST /api/pull-requests/refresh"] ?? 0,
+      "nothing-collects-by-itself",
     ).toEqual(0);
 
     if (host["load"] !== "ready") return;
 
     expect(
-      snap.rpcCalls["github.attention"] ?? 0,
-      "rows-are-read-once-for-each-stream",
-    ).toEqual(snap.rpcCalls["github.attentionChanges"] ?? 0);
-
-    const all = rowsOf(snap, "upkeep-github");
-    const shown = all.filter((row) => row.data["kind"] !== undefined);
-
-    const everyone =
-      host["everyone"] === "true"
-        ? [
-            ...new Map(
-              Object.values(view.attention)
-                .flat()
-                .map((item) => [item.url, item]),
-            ).values(),
-          ]
-        : (view.attention[snap.coordinator] ?? []);
-
-    const query = (host["query"] ?? "")
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-
-    // The filter bar's own state is what the list is narrowed by
-    const expected = everyone.filter((item) => {
-      const text =
-        `${item.title} ${item.repo}${item.number === null ? "" : `#${item.number}`} ${item.state}`.toLowerCase();
-
-      return (
-        query.every((word) => text.includes(word)) &&
-        (host["asking"] !== "true" || item.asksYou) &&
-        (host["kind"] === "" ||
-          host["kind"] === undefined ||
-          item.kind === host["kind"]) &&
-        (host["repo"] === "" ||
-          host["repo"] === undefined ||
-          item.repo === host["repo"])
-      );
-    });
+      snap.httpCalls["GET /api/pull-requests"] ?? 0,
+      "the-list-is-read-once-for-each-feed-opened",
+    ).toEqual(snap.httpCalls["GET /api/pull-requests/changes"] ?? 0);
 
     expect(
-      shown.map((row) => row.row).toSorted(),
-      "the-panel-shows-the-coordinators-rows-under-its-filters",
-    ).toEqual(expected.map((item) => item.url).toSorted());
+      (snap.httpCalls["GET /api/pull-requests/detail"] ?? 0) <=
+        view.items.length,
+      "a-detail-is-read-at-most-once-for-each-item",
+    ).toEqual(true);
 
-    for (const item of expected) {
-      const row = shown.find((each) => each.row === item.url);
-
-      expect(
-        [row?.data["kind"], row?.data["state"], row?.data["title"]],
-        "a-row-says-what-it-is",
-      ).toEqual([item.kind, item.state, item.title]);
-
-      expect(row?.data["asksYou"], "asking-rows-are-marked").toEqual(
-        String(item.asksYou),
-      );
-
-      expect(row?.data["linked"], "only-a-web-address-becomes-a-link").toEqual(
-        String(item.url.startsWith("https://")),
-      );
-    }
-
-    // Those that ask him come first
-    const order = shown.map((row) => row.data["asksYou"] === "true");
-
-    expect(order, "asking-rows-come-first").toEqual(
-      order.toSorted((a, b) => Number(b) - Number(a)),
+    expect(Number(host["count"]), "the-sheet-holds-what-the-store-keeps").toEqual(
+      view.items.length,
     );
+
+    const all = rowsOf(snap, area);
+    const detail = all.find((row) => row.row.startsWith("detail:"));
+    const scope = host["scope"] ?? "work";
+    const query = words(host["query"] ?? "");
 
     // Where the width makes the list and the detail pages, one shows
     expect(
@@ -425,39 +410,78 @@ export default rightTest<never, Act>({
       "the-page-is-the-list-the-detail-or-both-by-width",
     ).toEqual(
       snap.width < 960
-        ? host["selected"] === ""
+        ? (host["selected"] ?? "") === ""
           ? "list"
           : "detail"
         : "split",
     );
 
-    // The picked item has its detail, which links to Decisions only when it asks
-    const picked = everyone.find((item) => item.url === host["selected"]);
-    const detail = all.find((row) => row.row.startsWith("detail:"));
+    if (host["view"] === "list") {
+      const shown = all.filter((row) => row.data["kind"] !== undefined);
 
-    if (picked !== undefined) {
-      expect(detail?.row, "the-picked-item-has-its-detail").toEqual(
-        `detail:${picked.url}`,
-      );
+      const inScope = (item: (typeof view.items)[number]) =>
+        scope === "all" ||
+        (scope === "work" ? item.work || item.crossover : !item.work);
+
+      const expected = view.items.filter((item) => {
+        const text = [
+          item.title,
+          `${item.repo}${item.number === null ? "" : `#${item.number}`}`,
+          item.author ?? "",
+          ...item.labels,
+        ]
+          .join(" ")
+          .toLowerCase();
+
+        return (
+          (item.hiding === "forever" || inScope(item)) &&
+          query.every((word) => text.includes(word))
+        );
+      });
+
       expect(
-        detail?.text.includes("Open in Decisions") ?? false,
-        "asking-items-link-to-decisions",
-      ).toEqual(picked.asksYou);
-    } else expect(detail, "only-a-listed-item-has-a-detail").toEqual(undefined);
+        shown.map((row) => row.row).toSorted(),
+        "the-sheet-lists-the-items-its-scope-and-search-let-through",
+      ).toEqual(expected.map((item) => item.url).toSorted());
 
-    // What asks him is held, so Decisions has it
-    for (const item of everyone)
-      if (item.asksYou) {
-        const number = /(\d+)$/.exec(item.url)?.[1];
-
-        const repo = item.url
-          .replace("https://github.com/", "")
-          .replace(/\/(pull|issues)\/\d+$/, "");
+      for (const item of expected) {
+        const row = shown.find((each) => each.row === item.url);
 
         expect(
-          view.asking.includes(`${repo}#${number}`),
-          "asking-rows-are-held",
-        ).toEqual(true);
+          [row?.data["kind"], row?.data["title"]],
+          "a-row-says-what-it-is",
+        ).toEqual([item.kind, item.title]);
       }
+
+      const selected = host["selected"] ?? "";
+      const picked = view.items.find((item) => item.url === selected);
+
+      if (selected !== "")
+        expect(detail?.row, "the-picked-item-has-its-detail").toEqual(
+          picked === undefined ? undefined : `detail:${picked.url}`,
+        );
+      else expect(detail, "nothing-picked-has-no-detail").toEqual(undefined);
+
+      if (detail !== undefined) {
+        const place = /(\d+) of (\d+)/.exec(detail.text);
+
+        if (place !== null) {
+          const at = Number(place[1]);
+          const total = Number(place[2]);
+
+          expect(
+            at >= 1 && at <= total && total <= shown.length,
+            "an-item-stands-in-its-group",
+          ).toEqual(true);
+        }
+
+        // An approval counting down shows its Undo
+        if ((host["approving"] ?? "").split(" ").includes(selected))
+          expect(
+            detail.text.includes("Undo"),
+            "a-waiting-approval-shows-its-undo",
+          ).toEqual(true);
+      }
+    }
   },
 });

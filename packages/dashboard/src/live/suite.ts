@@ -78,6 +78,8 @@ const Extra = Schema.Struct({
   ),
   /** How many times a row that stayed in an area's list was drawn by another element: 0 while changes land in place. */
   replaced: Schema.Record(Schema.String, Schema.Number),
+  /** The Pull requests sheet's HTTP calls the page made, by `METHOD /path`. */
+  httpCalls: Schema.Record(Schema.String, Schema.Number),
 });
 
 export type Snap = ReturnType<typeof decodeSnap> & typeof Extra.Type;
@@ -87,6 +89,8 @@ const decodeExtra = Schema.decodeUnknownSync(Extra);
 export type SuiteAction =
   | PageAction
   | { kind: "press"; selector: string }
+  /** Like `press`, but nothing happens when nothing matches: a control that is there only in some states. */
+  | { kind: "tap"; selector: string }
   | { kind: "fill"; selector: string; value: string }
   | { kind: "coordinator"; coordinator: string }
   | { kind: "key"; key: string }
@@ -95,7 +99,7 @@ export type SuiteAction =
 const tags = [
   "upkeep-needs",
   "upkeep-live",
-  "upkeep-github",
+  "upkeep-pull-requests",
   "upkeep-log",
   "upkeep-automations",
 ];
@@ -104,9 +108,20 @@ const initScriptFor = (tab: string | undefined) => `
   localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
   ${tab === undefined ? "" : `localStorage.setItem(${JSON.stringify(tabKey)}, ${JSON.stringify(JSON.stringify(tab))});`}
   const calls = {};
+  const http = {};
   const sent = window.fetch;
   const decoder = new TextDecoder();
   window.fetch = function (input, init) {
+    try {
+      // The plain HTTP routes (the Pull requests sheet's), counted by method and path
+      const address = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, location.href);
+      if (address.pathname.startsWith("/api/pull-requests")) {
+        const method = ((init && init.method) || (typeof input === "object" && input.method) || "GET").toUpperCase();
+        const key = method + " " + address.pathname;
+        http[key] = (http[key] || 0) + 1;
+        document.documentElement.dataset.tearHttpCalls = JSON.stringify(http);
+      }
+    } catch {}
     try {
       const body = init && init.body;
       const text = typeof body === "string"
@@ -201,6 +216,21 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             );
 
           return;
+        case "tap": {
+          const found = page.locator(action.selector);
+
+          if ((await found.count()) === 0) return;
+
+          await found.first().evaluate(
+            (element) => {
+              if (element instanceof HTMLElement) element.click();
+            },
+            undefined,
+            { timeout: 3000 },
+          );
+
+          return;
+        }
         case "press":
           await page
             .locator(action.selector)
@@ -250,7 +280,7 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           const app = document.querySelector("upkeep-app")?.shadowRoot;
           const chat = app?.querySelector("upkeep-chat");
 
-          // Runs and checks, GitHub and the Log are drawn inside the Activity sheet's tabs
+          // Runs and checks and the Log are drawn inside the Activity sheet's tabs
           const find = (tag: string) =>
             app?.querySelector(tag) ??
             app
@@ -292,6 +322,10 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
 
           const rawCalls: unknown = JSON.parse(
             root.dataset["tearRpcCalls"] ?? "{}",
+          );
+
+          const rawHttp: unknown = JSON.parse(
+            root.dataset["tearHttpCalls"] ?? "{}",
           );
 
           const header = app?.querySelector("upkeep-header");
@@ -426,6 +460,8 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             rows,
             hosts,
             replaced: Object.fromEntries(replaced),
+            httpCalls:
+              typeof rawHttp === "object" && rawHttp !== null ? rawHttp : {},
           };
         },
         { names: tags, tokenKeyInPage: tokenKey },
