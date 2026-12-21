@@ -13,6 +13,8 @@ import * as Held from "@upkeep/api/held/Service";
 import {
   AutomationId,
   CoordinatorId,
+  InboxMessageId,
+  InboxThreadId,
   MachineId,
   RepoSlug,
   RunId,
@@ -589,6 +591,76 @@ const answerTrial = (choice: string) =>
 test("Push copies now on a held trial runs its automation for real, and Drop doesn't", async () => {
   expect(await answerTrial("approve")).toEqual([noop]);
   expect(await answerTrial("drop")).toEqual([]);
+});
+
+test("an answered review is settled only once review-settle is queued: a failed queue is noted in the Log with the item and the error, and the item can be tried again", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const held = yield* Held.Service;
+      const fixture = yield* Fixture;
+      const repo = RepoSlug.make("timmo001/upkeep");
+
+      // Lets the listener on held changes start before anything is held
+      yield* TestClock.adjust(minutes(1));
+
+      const item = yield* held.hold({
+        key: "review",
+        kind: "review",
+        coordinator: CoordinatorId.make("upkeep"),
+        title: "A change",
+        summary: "A change to land.",
+        choices: [{ id: "approve", label: "Approve & push" }],
+        about: { repo },
+        detail: {
+          repo,
+          branch: "main",
+          base: "a".repeat(40),
+          commits: [],
+          patch: "",
+        },
+      });
+
+      yield* held.answer({ held: item.id, choice: "approve", from: "cli" });
+      yield* TestClock.adjust(minutes(1));
+
+      const failed = (yield* runLog).entries.filter((row) =>
+        row.text.includes(item.id),
+      );
+
+      const queuedBefore = (yield* runs.list({})).length;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "review-settle",
+          triggers: [{ _tag: "Upkeep", event: "review.answered" }],
+          steps: [{ _tag: "review-settle" }],
+        }),
+      );
+
+      // Marking it sent announces the answered item again, which tries it again
+      const sent = {
+        held: item.id,
+        thread: InboxThreadId.make("thread"),
+        message: InboxMessageId.make("message"),
+      };
+
+      yield* held.markSent(sent);
+      yield* TestClock.adjust(minutes(1));
+
+      const queued = (yield* runs.list({})).map((each) => each.automation);
+
+      return { item: item.id, failed, queuedBefore, queued };
+    }),
+  );
+
+  expect(result.failed).toHaveLength(1);
+  expect(result.failed[0]?.notable).toBe(true);
+  expect(result.failed[0]?.level).toBe("error");
+  expect(result.failed[0]?.text).toContain("AutomationNotFound");
+  expect(result.failed[0]?.data).toMatchObject({ held: result.item });
+  expect(result.queuedBefore).toBe(0);
+  expect(result.queued).toEqual([AutomationId.make("review-settle")]);
 });
 
 test("cancelling a deferred first-party update withdraws its held failure", async () => {

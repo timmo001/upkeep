@@ -49,11 +49,13 @@ import { Service } from "@upkeep/api/runs/Service";
 import { agentSteps, Bindings, type Output, StepCall } from "@upkeep/api/steps";
 import { Definition } from "@upkeep/api/automations/Schema";
 import {
+  Cause,
   Context,
   Cron,
   DateTime,
   Duration,
   Effect,
+  Exit,
   Layer,
   Match,
   Option,
@@ -1402,23 +1404,42 @@ export const layerSql = Layer.effect(
 
       if (detail === null || detail.handler !== undefined) return;
 
-      settling.add(item.id);
-
       const here =
         choice === "drop" ||
         choice === "revise-resume" ||
         (choice === "approve" && detail.partial === true);
 
-      yield* queue({
-        automation: AutomationId.make("review-settle"),
-        fired: Fired.cases.Upkeep.make({
-          event: "review.answered",
-          repo: detail.repo,
-          payload: { held: item.id, choice },
+      const queued = yield* Effect.exit(
+        queue({
+          automation: AutomationId.make("review-settle"),
+          fired: Fired.cases.Upkeep.make({
+            event: "review.answered",
+            repo: detail.repo,
+            payload: { held: item.id, choice },
+          }),
+          ...(here &&
+            detail.machine !== undefined && { machine: detail.machine }),
         }),
-        ...(here &&
-          detail.machine !== undefined && { machine: detail.machine }),
-      });
+      );
+
+      // Only a queued settle uses the answer up: a failed one is said in the
+      // Log and the item stays open to another try, as nothing replays it
+      if (Exit.isFailure(queued)) {
+        const error = Cause.pretty(queued.cause);
+
+        yield* log.append({
+          kind: "run",
+          text: `The answer to review ${item.id} (${choice}, ${detail.repo}) wasn't settled: ${error}`,
+          notable: true,
+          level: "error",
+          coordinator: item.coordinator,
+          data: { held: item.id, choice, repo: detail.repo, error },
+        });
+
+        return;
+      }
+
+      settling.add(item.id);
     });
 
     // Start now on a deferred fix's failure takes its run out of the wait
