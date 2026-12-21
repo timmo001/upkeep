@@ -1488,6 +1488,28 @@ test("a session never answers a permission, Allow always included, and an answer
 
       const permission = yield* hold("permission", "Run rm");
       const decision = yield* hold("decision", "Ship it?");
+      const general = yield* hold("decision", "From General's chat");
+
+      const ended = SessionId.make("ses_upkeep_ended");
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions
+          .link({
+            session: ended,
+            parent: lead,
+            role: "builder",
+            machine: MachineId.make("box"),
+            runner: "headless",
+            directory: "/work",
+          })
+          .pipe(
+            Effect.andThen(
+              sessions.observe({ session: ended, state: "ended" }),
+            ),
+          ),
+      );
+
+      yield* link;
 
       const answer = (input: {
         held: HeldId;
@@ -1512,6 +1534,16 @@ test("a session never answers a permission, Allow always included, and an answer
           held: decision.id,
           choice: "yes",
           session: SessionId.make("ses_x"),
+        }),
+        endedSession: yield* answer({
+          held: decision.id,
+          choice: "yes",
+          session: ended,
+        }),
+        otherCoordinator: yield* answer({
+          held: general.id,
+          choice: "no",
+          session: linked,
         }),
         recorded: yield* answer({
           held: decision.id,
@@ -1555,6 +1587,8 @@ test("a session never answers a permission, Allow always included, and an answer
     allowAlways:
       "Unauthorized: A permission is the user's to answer; a session can't",
     unknownSession: "Unauthorized: No session ses_x is known",
+    endedSession: "Unauthorized: Session ses_upkeep_ended isn't running",
+    otherCoordinator: "ok",
     recorded: "ok",
   });
   expect(result.permission).toBe("open");

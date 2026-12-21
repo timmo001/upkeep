@@ -115,6 +115,13 @@ const answer = ServerRpcs.toLayerHandler(
           ),
         );
 
+      // Any running session may record his answer, General's included for
+      // one given in its chat, but not one that has ended
+      if (!live.includes(found.state))
+        return yield* new Unauthorized({
+          message: `Session ${found.id} isn't running`,
+        });
+
       return yield* held.answer({
         ...given,
         recordedBy: {
