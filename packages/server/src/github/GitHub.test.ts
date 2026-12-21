@@ -7,7 +7,9 @@
  * run URL and opens or clears the `ci` row; an Attention refresh against a
  * recorded search reply places a Core item with `integration: system_bridge`
  * under System Bridge, holds an asks-you item once across two refreshes, and
- * withdraws it when it stops asking; App tokens are cached per installation
+ * withdraws it when it stops asking; a dismissed or answered asks-you item
+ * stays settled until its GitHub activity is newer, and an archived
+ * repository's pull request is never held; App tokens are cached per installation
  * and use; and Shepherd's add, record, update and stop round-trip.
  */
 import { generateKeyPairSync } from "node:crypto";
@@ -488,6 +490,123 @@ test("an Attention refresh places a Core item under System Bridge, holds an asks
   expect(seen.every((call) => call.authorization === "Bearer ghp_test")).toBe(
     true,
   );
+});
+
+test("a dismissed or answered asks-you item isn't held again until GitHub shows activity on it after that", async () => {
+  const updated = new Map<number, string>();
+
+  const reply = (call: Seen): Reply =>
+    call.path === "/user"
+      ? { status: 200, body: { login: "timmo001" } }
+      : call.query.includes("review-requested")
+        ? { status: 200, body: { items: [] } }
+        : {
+            status: 200,
+            body: {
+              items: [1, 2].map((number) => ({
+                ...searchItem({
+                  repo: "home-assistant/core",
+                  number,
+                  labels: ["integration: hue"],
+                }),
+                ...(updated.has(number) && { updated_at: updated.get(number) }),
+              })),
+            },
+          };
+
+  const result = await run(
+    { reply, config: { userToken: Option.some(Redacted.make("ghp_test")) } },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const held = yield* Held;
+      const coordinator = CoordinatorId.make("home-assistant");
+
+      const open = () =>
+        held
+          .list({ kinds: ["asks-you"], coordinator })
+          .pipe(
+            Effect.map((items) =>
+              items
+                .map((item) => item.about.number ?? 0)
+                .toSorted((a, b) => a - b),
+            ),
+          );
+
+      yield* github.refreshAttention({ coordinator });
+
+      const first = yield* held.list({ kinds: ["asks-you"], coordinator });
+      const dismissed = first.find((item) => item.about.number === 1);
+      const answered = first.find((item) => item.about.number === 2);
+
+      if (dismissed === undefined || answered === undefined)
+        return yield* Effect.die("Both items should be held");
+
+      yield* held.withdraw({ held: dismissed.id, by: "him" });
+      yield* held.answer({
+        held: answered.id,
+        text: "Leave it to close itself",
+        from: "session",
+      });
+
+      yield* github.refreshAttention({ coordinator });
+      const quiet = yield* open();
+
+      // A comment on #1 after it was dismissed; #2 has nothing new
+      updated.set(1, "2026-12-18T10:00:00Z");
+
+      yield* github.refreshAttention({ coordinator });
+      const afterActivity = yield* open();
+
+      yield* github.refreshAttention({ coordinator });
+      const again = yield* open();
+
+      return { quiet, afterActivity, again };
+    }),
+  );
+
+  expect(result.quiet).toEqual([]);
+  expect(result.afterActivity).toEqual([1]);
+  expect(result.again).toEqual([1]);
+});
+
+test("a pull request in an archived repository is never held", async () => {
+  // GitHub's search leaves out archived repositories only when asked to
+  const reply = (call: Seen): Reply =>
+    call.path === "/user"
+      ? { status: 200, body: { login: "timmo001" } }
+      : {
+          status: 200,
+          body: {
+            items: call.query.includes("archived:false")
+              ? []
+              : [
+                  searchItem({
+                    repo: "timmo001/ha-casita-overlay",
+                    number: 24,
+                    assigned: false,
+                  }),
+                ],
+          },
+        };
+
+  const result = await run(
+    { reply, config: { userToken: Option.some(Redacted.make("ghp_test")) } },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const held = yield* Held;
+      const coordinator = CoordinatorId.make("home-assistant");
+
+      const rows = yield* github.refreshAttention({ coordinator });
+
+      return {
+        rows,
+        asks: yield* held.list({ kinds: ["asks-you"], coordinator }),
+      };
+    }),
+  );
+
+  expect(result.rows).toEqual([]);
+  expect(result.asks).toEqual([]);
 });
 
 test("a failing search leaves the cache as it was", async () => {

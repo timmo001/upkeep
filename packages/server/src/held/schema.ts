@@ -2,6 +2,8 @@
  * The Held service's tables, written by S5. The store's baseline runs these
  * in its fixed order; no other service reads or writes them.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS held (
     id TEXT PRIMARY KEY,
@@ -33,4 +35,9 @@ export const statements: ReadonlyArray<string> = [
     held TEXT PRIMARY KEY,
     detail TEXT NOT NULL
   ) STRICT`,
+];
+
+/** When an item stopped being open; unset on items settled before it arrived. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "held", name: "settled_at", type: "TEXT" },
 ];

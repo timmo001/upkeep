@@ -40,7 +40,7 @@ import {
 } from "@upkeep/api/github/Schema";
 import { Service } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
-import type { RepoSlug } from "@upkeep/api/ids";
+import type { Instant, RepoSlug } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { Fired } from "@upkeep/api/runs/Schema";
@@ -647,22 +647,54 @@ export const layerSql = Layer.effect(
         }),
       );
 
-      // What asks him is also in Decisions: held once, withdrawn when it stops asking.
-      const open = yield* held.list({
+      // What asks the user is also in Decisions: held once, withdrawn when it
+      // stops asking. Once it is answered or withdrawn (dismissed, or no longer
+      // asking) it stays settled until GitHub shows activity on it after that
+      const asked = yield* held.list({
         kinds: ["asks-you"],
         coordinator: input.coordinator,
+        states: ["open", "answered", "withdrawn"],
       });
+
+      const open = asked.filter((item) => item.state === "open");
 
       const heldFor = (repo: string, number: number | undefined) =>
         open.find(
           (item) => item.about.repo === repo && item.about.number === number,
         );
 
+      // Items settled before `settledAt` was kept count from when they were answered or held
+      const settledAt = (repo: string, number: number) => {
+        const times = asked
+          .filter(
+            (item) =>
+              item.state !== "open" &&
+              item.about.repo === repo &&
+              item.about.number === number,
+          )
+          .map((item) =>
+            DateTime.toEpochMillis(
+              item.settledAt ?? item.answer?.at ?? item.createdAt,
+            ),
+          );
+
+        return times.length === 0 ? undefined : Math.max(...times);
+      };
+
+      const asksAgain = (repo: string, number: number, updatedAt: Instant) => {
+        const settled = settledAt(repo, number);
+
+        return (
+          settled === undefined || DateTime.toEpochMillis(updatedAt) > settled
+        );
+      };
+
       for (const item of kept)
         if (
           item.asksYou &&
           item.number !== undefined &&
-          heldFor(item.repo, item.number) === undefined
+          heldFor(item.repo, item.number) === undefined &&
+          asksAgain(item.repo, item.number, item.updatedAt)
         )
           yield* held.hold({
             kind: "asks-you",

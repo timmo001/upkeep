@@ -70,6 +70,7 @@ interface Row {
   readonly sent_thread: string | null;
   readonly sent_message: string | null;
   readonly created_at: string;
+  readonly settled_at: string | null;
 }
 
 const decodeHeld = Schema.decodeUnknownSync(Held);
@@ -101,6 +102,7 @@ interface EncodedHeld {
   supersededBy?: string;
   sent?: { thread: string; message: string };
   createdAt: string;
+  settledAt?: string;
 }
 
 const toHeld = (row: Row): Held => {
@@ -126,6 +128,8 @@ const toHeld = (row: Row): Held => {
 
   if (row.sent_thread !== null && row.sent_message !== null)
     encoded.sent = { thread: row.sent_thread, message: row.sent_message };
+
+  if (row.settled_at !== null) encoded.settledAt = row.settled_at;
 
   return decodeHeld(encoded);
 };
@@ -297,7 +301,8 @@ export const layerSql = Layer.effect(
 
                 for (const older of input.supersedes ?? []) {
                   const rows = yield* sql<Row>`UPDATE held
-                  SET state = 'superseded', superseded_by = ${id}
+                  SET state = 'superseded', superseded_by = ${id},
+                  settled_at = ${DateTime.formatIso(at)}
                   WHERE id = ${older} AND state = 'open' RETURNING *`;
 
                   const row = rows[0];
@@ -311,7 +316,8 @@ export const layerSql = Layer.effect(
                 // and is still open, so Decisions doesn't pile up
                 if (input.about.subject !== undefined) {
                   const repeats = yield* sql<Row>`UPDATE held
-                    SET state = 'superseded', superseded_by = ${id}
+                    SET state = 'superseded', superseded_by = ${id},
+                    settled_at = ${DateTime.formatIso(at)}
                     WHERE state = 'open' AND id != ${id} AND kind = ${input.kind}
                     AND coordinator = ${input.coordinator}
                     AND about_repo IS ${input.about.repo ?? null}
@@ -476,7 +482,8 @@ export const layerSql = Layer.effect(
           const stored = encodeAnswer(answer);
 
           const rows = yield* sql<Row>`UPDATE held
-            SET state = 'answered', answer = ${JSON.stringify(stored)}
+            SET state = 'answered', answer = ${JSON.stringify(stored)},
+            settled_at = ${DateTime.formatIso(at)}
             WHERE id = ${current.id} AND state = 'open' RETURNING *`.pipe(
             Effect.catchTag("SqlError", Effect.die),
           );
@@ -526,7 +533,10 @@ export const layerSql = Layer.effect(
     ) {
       const result = yield* lock.withPermit(
         Effect.gen(function* () {
-          const rows = yield* sql<Row>`UPDATE held SET state = 'withdrawn'
+          const at = DateTime.formatIso(yield* DateTime.now);
+
+          const rows = yield* sql<Row>`UPDATE held
+            SET state = 'withdrawn', settled_at = ${at}
             WHERE id = ${input.held} AND state = 'open' RETURNING *`.pipe(
             Effect.catchTag("SqlError", Effect.die),
           );

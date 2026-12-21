@@ -271,6 +271,8 @@ export const Held = Schema.Struct({
     Schema.Struct({ thread: InboxThreadId, message: InboxMessageId }),
   ),
   createdAt: Instant,
+  /** When it stopped being open: answered, superseded or withdrawn. */
+  settledAt: Schema.optionalKey(Instant),
 });
 
 export interface Held extends Schema.Schema.Type<typeof Held> {}

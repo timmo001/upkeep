@@ -1,7 +1,8 @@
 /**
  * Attention's search of GitHub with his own token: the open pull requests and
  * issues in a set of repositories and owners that involve him, as hits for
- * the service to place and keep. App tokens can't see what's assigned to him,
+ * the service to place and keep. Archived repositories are left out, since
+ * nothing can be done on them. App tokens can't see what's assigned to him,
  * so this is the one place his token is used. Repositories and owners are
  * batched into as few queries as GitHub's 256-character query limit allows.
  */
@@ -150,11 +151,14 @@ export const layerWith = Layer.effect(
         };
 
         return Effect.gen(function* () {
-          for (const query of batches(`is:open involves:${me}`, qualifiers))
+          for (const query of batches(
+            `is:open archived:false involves:${me}`,
+            qualifiers,
+          ))
             for (const item of yield* fetch(query)) note(item, false);
 
           for (const query of batches(
-            `is:open is:pr review-requested:${me}`,
+            `is:open is:pr archived:false review-requested:${me}`,
             qualifiers,
           ))
             for (const item of yield* fetch(query)) note(item, true);

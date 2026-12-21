@@ -8,7 +8,8 @@
  *
  * It checks that an answered item's answer never changes; that exactly one
  * of any set of concurrent answers wins and every loser is told what stood;
- * that a superseded or withdrawn item is never answered; and, from a
+ * that a superseded or withdrawn item is never answered; that an item has a
+ * settled time exactly when it is no longer open; and, from a
  * subscription to `changes` opened first, that every state change is
  * delivered once, in order: each item's events open, may gain a send, move
  * out of open at most once, and end on what the store holds.
@@ -105,6 +106,7 @@ interface ItemView {
   readonly answer: Ans | null;
   readonly supersededBy: number | null;
   readonly sent: boolean;
+  readonly settled: boolean;
 }
 
 interface EventView {
@@ -377,6 +379,7 @@ const heldHost = host<App, Act, Reply, Snap>({
               ? null
               : numberOf(item.supersededBy),
           sent: item.sent !== undefined,
+          settled: item.settledAt !== undefined,
         }))
         .toSorted((a, b) => a.n - b.n),
       events: app.changes.map((change) => ({
@@ -496,6 +499,12 @@ export default test<Act, State, { held: typeof heldHost }>({
           "superseded-names-its-successor",
           key,
         );
+
+      assert(
+        item.settled === (item.state !== "open"),
+        "settled-time-only-once-not-open",
+        `${key} is ${item.state}`,
+      );
 
       if ((w.state.closedHits[key] ?? 0) > 0)
         assert(
