@@ -137,6 +137,11 @@ export class Header extends LitElement {
         gap: var(--gw-space-1);
       }
 
+      /* The row has no room for the first divider */
+      .start > gw-divider {
+        display: none;
+      }
+
       .badge {
         display: block;
       }

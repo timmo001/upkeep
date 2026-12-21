@@ -237,6 +237,18 @@ export class App extends LitElement {
       white-space: nowrap;
     }
 
+    /* Below this width the title would get under 3rem and show a bare
+       ellipsis: it stays for assistive technology, and the session's menu names
+       the session */
+    @media (max-width: 26.5rem) {
+      [data-session-bar] .title {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        clip-path: inset(50%);
+      }
+    }
+
     /* The docked columns around the chat; a column that is a sheet at this
        width, or collapsed, has no track. The chat snaps to its room, as a
        resize should: a column coming back slides in from its edge instead. */

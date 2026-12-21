@@ -99,11 +99,12 @@ export class SessionMenu extends LitElement {
       }).filter((item) => item.value !== "open"),
   );
 
-  /** The chat's own actions, then the session's under a separator. */
+  /** The chat's own actions, under the session's name, then the session's under a separator. */
   private readonly listed = memoised(
     (
       more: ReadonlyArray<MenuItem>,
       items: ReadonlyArray<MenuItem>,
+      name: string,
     ): ReadonlyArray<MenuItem> =>
       more.length === 0
         ? items
@@ -111,6 +112,7 @@ export class SessionMenu extends LitElement {
             ...more.map((item) => ({
               ...item,
               value: `${moreValue}${item.value}`,
+              group: name,
             })),
             ...items.map((item, index) =>
               index === 0 ? { ...item, separator: true } : item,
@@ -240,7 +242,7 @@ export class SessionMenu extends LitElement {
   };
 
   override render() {
-    const { session, more } = this;
+    const { session, more, coordinator } = this;
     const live = session !== undefined && session.state !== "ended";
 
     if (!live && more.length === 0) return nothing;
@@ -256,14 +258,21 @@ export class SessionMenu extends LitElement {
         )
       : [];
 
+    // The sheet it opens as on a phone names the session, which the bar has no room to
+    const heading = live
+      ? session.role === "coordinator"
+        ? (coordinator?.name ?? session.title)
+        : capitalised(session.title)
+      : "More";
+
     return html`<gw-menu-button
         size="small"
         appearance="plain"
         labels="hide"
         icon=${phDotsThreeVertical}
-        heading=${live ? "Session actions" : "More"}
+        heading=${heading}
         label=${live ? "Session actions" : "More"}
-        .items=${this.listed(more, own)}
+        .items=${this.listed(more, own, heading)}
         @click=${this.onOpen}
         @select=${this.onSelect}
       ></gw-menu-button>
