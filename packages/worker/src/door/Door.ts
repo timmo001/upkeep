@@ -18,6 +18,10 @@
  * thread's last card the thread is archived after the line
  * (`resolve_message`). The command missing, failing or the Inbox
  * not running is `InboxUnreachable`.
+ *
+ * A send for a held review item that has a saved diff goes as a guided
+ * review (`submit_guide`, `review: true`) of that diff instead, under the same
+ * key and place; the card is sent when the Inbox refuses the guide.
  */
 import type {
   InboxSent,
@@ -26,13 +30,15 @@ import type {
 } from "@upkeep/api/channel";
 import { InboxSent as InboxSentSchema } from "@upkeep/api/channel";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
-import type { CoordinatorId } from "@upkeep/api/ids";
+import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Schema } from "effect";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
+import { guideOf } from "./Guide.ts";
 import { make as makePlannotator, PlannotatorFailed } from "./Plannotator.ts";
 
 export const DoorConfig = Schema.Struct({
@@ -90,6 +96,10 @@ const questionOf = (id: string) => id.split("@")[0] ?? id;
 /** How many refusals of one picked card a withdrawal follows. */
 const maxTries = 12;
 
+/** What a guided review's message says about answering it. */
+const guideNote =
+  "Approve to go ahead, or Send feedback to send it back with your comments. To drop it, use Decisions in the dashboard.";
+
 export const layer = Layer.effect(
   Door,
   Effect.gen(function* () {
@@ -97,6 +107,7 @@ export const layer = Layer.effect(
     const config = yield* WorkerConfig;
     const coordinators = yield* Coordinators.Service;
     const sessions = yield* Sessions.Service;
+    const held = yield* Held;
     const { project } = yield* config.section("door", DoorConfig);
     const { call } = yield* makePlannotator(project);
 
@@ -143,6 +154,26 @@ export const layer = Layer.effect(
       idempotency_key: input.key,
     });
 
+    /** The guided review of a held review item's change, when it has a saved diff and this machine's Inbox takes it. */
+    const guided = (id: HeldId) =>
+      Effect.gen(function* () {
+        const [item, detail] = yield* Effect.all([
+          held.get({ held: id }),
+          held.detail({ held: id }),
+        ]);
+
+        if (item.kind !== "review" || detail === null) return undefined;
+
+        const made = guideOf(detail, item.title);
+
+        return made === undefined
+          ? undefined
+          : {
+              ...made,
+              body: `${item.summary}\n\n${guideNote}`.trim(),
+            };
+      }).pipe(Effect.orElseSucceed(() => undefined));
+
     const send = (
       input: KeyedInboxSend,
     ): Effect.Effect<InboxSent, InboxUnreachable> =>
@@ -173,11 +204,35 @@ export const layer = Layer.effect(
               }
             : { reply_to: target.replyTo ?? target.thread };
 
-        const sent = yield* call(
-          "send_message",
-          { ...base(input), ...where },
-          Sent,
-        );
+        const guide =
+          target.held === undefined ? undefined : yield* guided(target.held);
+
+        const plain = call("send_message", { ...base(input), ...where }, Sent);
+
+        // A guided review's verdict comes back as the reply that answers the
+        // item; the card is the way when the Inbox refuses the guide
+        const sent =
+          guide === undefined
+            ? yield* plain
+            : yield* call(
+                "submit_guide",
+                {
+                  guide: guide.guide,
+                  patch: guide.patch,
+                  review: true,
+                  body: guide.body,
+                  idempotency_key: input.key,
+                  ...where,
+                },
+                Sent,
+              ).pipe(
+                Effect.catchIf(
+                  (error) =>
+                    error.code === "invalid_guide" ||
+                    error.code === "validation_error",
+                  () => plain,
+                ),
+              );
 
         return yield* decodeSent({
           thread: sent.thread_id,

@@ -59,7 +59,7 @@ const peekMeta = "ai.plannotator/inbox-peek";
 const workingFolderMeta = "ai.plannotator/working-folder";
 
 /** The tools whose `project_path` the CLI fills in with its working folder when the call names neither it nor a `reply_to`. */
-const projectTools = new Set(["send_message", "read_thread"]);
+const projectTools = new Set(["send_message", "submit_guide", "read_thread"]);
 
 const Registry = Schema.Struct({
   v: Schema.Literal(1),

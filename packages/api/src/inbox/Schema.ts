@@ -72,6 +72,9 @@ export const Sent = Schema.Struct({
 
 export interface Sent extends Schema.Schema.Type<typeof Sent> {}
 
+/** The last part of the answer key of a verdict on a guided review. */
+export const verdictKey = "verdict";
+
 /**
  * A reply he wrote, as a worker's door watcher reads it. `session` is the
  * Upkeep session on that machine that posted in the thread through the
@@ -85,7 +88,12 @@ export const IncomingReply = Schema.Struct({
   inReplyTo: Schema.optionalKey(InboxMessageId),
   session: Schema.optionalKey(SessionId),
   text: Schema.String,
-  /** Answers to question cards: question key to choice or text. */
+  /**
+   * Answers to question cards: question key to choice or text, where a
+   * picked choice may be followed by the note written with it, after a blank
+   * line. A verdict on a guided review is keyed `<review message>/verdict`
+   * (`verdictKey`) and is `approved` or `changes_requested`.
+   */
   answers: Schema.Record(Schema.String, Schema.String),
   at: Instant,
 });

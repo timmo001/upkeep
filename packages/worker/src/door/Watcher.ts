@@ -12,6 +12,11 @@
  * every reply before it was ingested, so a thread that can't be read, or an
  * ingest that fails, is looked at again on the next pass.
  *
+ * Threads are read in full, so a verdict on a guided review (`review_verdict`,
+ * `approved` or `changes_requested`) rides on his reply as an answer keyed
+ * `<review message>/verdict`, and a choice picked on a card is passed with the
+ * note he wrote beside it.
+ *
  * The Inbox lists, per session and folder, the threads a session posted in
  * and which hold something he wrote that no agent has read yet. For each
  * live session of this machine, and each that ended in the last 24 hours (its
@@ -37,7 +42,7 @@
  * live agent of its own, or one Plannotator's Resume also runs) gets three
  * minutes for that wake first, so a reply wakes it once.
  */
-import { IncomingReply } from "@upkeep/api/inbox/Schema";
+import { IncomingReply, verdictKey } from "@upkeep/api/inbox/Schema";
 import { SessionId } from "@upkeep/api/ids";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
@@ -149,6 +154,15 @@ const Message = Schema.Struct({
   reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
   questions: Schema.optionalKey(Schema.Array(Question)),
+  /** In a full read, his verdict on a guided review of ours: `of` is the review's message. */
+  review_verdict: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        of: Schema.String,
+        verdict: Schema.String,
+      }),
+    ),
+  ),
   /** In a full read, the first agent that read this message of his: its session, or none for a read with no session (the door's own). */
   read_by_agent: Schema.optionalKey(
     Schema.NullOr(
@@ -171,13 +185,11 @@ const Read = Schema.Struct({
   }),
 });
 
-/** An answer as the text the server reads: the choices picked, else what he wrote instead. */
+/** An answer as the text the server reads: the choices picked, then the note written with them; else what he wrote instead. */
 export const answerText = (answer: Answer): string => {
   const picked = (answer.selected ?? []).join(", ");
 
-  if (picked !== "") return picked;
-
-  return [answer.other, answer.note]
+  return [picked, answer.other, answer.note]
     .flatMap((text) => (text?.trim() ? [text.trim()] : []))
     .join("\n\n");
 };
@@ -309,7 +321,7 @@ export const make = Effect.gen(function* () {
         thread_id: thread,
         limit: 100,
         include_resolved: true,
-        ...(session !== undefined && { format: "full" }),
+        format: "full",
         ...(mark !== undefined && { after: mark }),
       },
       Read,
@@ -471,12 +483,18 @@ export const make = Effect.gen(function* () {
         ...(message.reply_to != null && { inReplyTo: message.reply_to }),
         ...(session !== undefined && { session }),
         text: message.body ?? "",
-        answers: Object.fromEntries(
-          mine.map(
-            ([, answer]) =>
-              [`${answer.asked}/${answer.key}`, answer.text] as const,
+        answers: {
+          ...Object.fromEntries(
+            mine.map(
+              ([, answer]) =>
+                [`${answer.asked}/${answer.key}`, answer.text] as const,
+            ),
           ),
-        ),
+          ...(message.review_verdict != null && {
+            [`${message.review_verdict.of}/${verdictKey}`]:
+              message.review_verdict.verdict,
+          }),
+        },
         at: DateTime.formatIso(at),
       }).pipe(Effect.orDie);
 

@@ -30,6 +30,15 @@ import { rmSync, writeFileSync } from "node:fs";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
 import type { Interface as CoordinatorsInterface } from "@upkeep/api/coordinators/Service";
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import {
+  HeldNotFound,
+  Held as HeldItemSchema,
+  ReviewDetail as ReviewDetailSchema,
+  type Held as HeldItem,
+  type ReviewDetail,
+} from "@upkeep/api/held/Schema";
+import type { Interface as HeldInterface } from "@upkeep/api/held/Service";
+import { Service as HeldService } from "@upkeep/api/held/Service";
 import type { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Routed } from "@upkeep/api/inbox/Schema";
 import type { Interface as InboxInterface } from "@upkeep/api/inbox/Service";
@@ -53,6 +62,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Option,
   Predicate,
   Redacted,
   Schema,
@@ -80,6 +90,9 @@ const CallInput = Schema.Struct({
   format: Schema.optionalKey(Schema.String),
   message_id: Schema.optionalKey(Schema.String),
   resolved: Schema.optionalKey(Schema.Boolean),
+  guide: Schema.optionalKey(Schema.Json),
+  patch: Schema.optionalKey(Schema.String),
+  review: Schema.optionalKey(Schema.Boolean),
 });
 
 type CallInput = typeof CallInput.Type;
@@ -127,7 +140,21 @@ export interface FakeMessage {
   readonly key: string | undefined;
   /** The session an agent message was written as, with the Inbox's own tool. */
   readonly session?: string;
+  /** For his verdict on a guided review: the review's message and the verdict, as a full read shows it. */
+  verdict?: { readonly of: string; readonly verdict: string };
 }
+
+/** The files a guide names, in its sections and its unplaced ones. */
+const GuideFiles = Schema.Struct({
+  sections: Schema.Array(
+    Schema.Struct({
+      diffs: Schema.Array(Schema.Struct({ file: Schema.String })),
+    }),
+  ),
+  unplacedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const decodeGuideFiles = Schema.decodeUnknownOption(GuideFiles);
 
 const padding =
   " It can only replace a message of yours that still has an open question, and this one has none.".repeat(
@@ -170,6 +197,13 @@ export class FakeInbox {
   private readonly resolvedAt = new Map<string, number>();
   /** Every `resolve_message` that was answered. */
   readonly resolves: Array<{ thread: string; resolved: boolean }> = [];
+  /** The guided reviews that were accepted: their message, guide, patch and whether they ask for a verdict. */
+  readonly guides: Array<{
+    readonly message: string;
+    readonly guide: Schema.Json | undefined;
+    readonly patch: string;
+    readonly review: boolean;
+  }> = [];
   /** What happens right before each of the next closing lines of a withdrawal is written, in turn: he archives the thread by hand, say. */
   readonly beforeClosing: Array<() => void> = [];
   private counter = 0;
@@ -387,8 +421,22 @@ export class FakeInbox {
     return message;
   }
 
+  /** He gives his verdict on a guided review: a reply to it that carries `review_verdict` in a full read. */
+  review(thread: string, of: string, verdict: string, body: string) {
+    const message = this.person(thread, body, {}, { replyTo: of });
+
+    if (message !== undefined) message.verdict = { of, verdict };
+
+    return message;
+  }
+
   /** What the Inbox does with one `inbox call`: stdout, or a refusal. `peek` is the mark a read of one thread with no session carries, which settles nothing. */
-  call(action: string, input: CallInput, session?: string, peek = false) {
+  call(
+    action: string,
+    input: CallInput,
+    session?: string,
+    peek = false,
+  ): { exit: number; out: string; err: string } {
     const refuse = (text: string) => ({ exit: 1, out: "", err: text });
 
     const ok = (value: Schema.Json) => ({
@@ -396,6 +444,55 @@ export class FakeInbox {
       out: JSON.stringify(value),
       err: "",
     });
+
+    // As the live Inbox: the guide's files are the patch's, exactly
+    if (action === "submit_guide") {
+      const named = Option.match(decodeGuideFiles(input.guide), {
+        onNone: () => undefined,
+        onSome: (guide) =>
+          [
+            ...guide.sections.flatMap((section) =>
+              section.diffs.map((diff) => diff.file),
+            ),
+            ...(guide.unplacedFiles ?? []),
+          ].toSorted(),
+      });
+
+      const patched = [
+        ...(input.patch ?? "").matchAll(/^diff --git a\/(.+) b\/\1$/gm),
+      ]
+        .map((found) => found[1] ?? "")
+        .toSorted();
+
+      if (named === undefined || named.join("\n") !== patched.join("\n"))
+        return refuse(
+          `invalid_guide: the guide's files (${named?.join(", ") ?? "none"}) are not the patch's (${patched.join(", ")})`,
+        );
+
+      const { guide, patch, review, ...rest } = input;
+
+      const answer = this.call("send_message", rest, session, peek);
+
+      if (answer.exit === 0) {
+        const made = decodeJson(answer.out);
+
+        const id =
+          Predicate.isObject(made) && Predicate.isString(made.message_id)
+            ? made.message_id
+            : "";
+
+        // A repeated key answers the first guide, which is already recorded
+        if (!this.guides.some((each) => each.message === id))
+          this.guides.push({
+            message: id,
+            guide,
+            patch: patch ?? "",
+            review: review === true,
+          });
+      }
+
+      return answer;
+    }
 
     if (action === "read_thread" && input.thread_id === undefined)
       this.listings.push({
@@ -677,6 +774,10 @@ export class FakeInbox {
                 read_by_agent: {
                   session: this.readers.get(message.id) || null,
                 },
+              }),
+            ...(full &&
+              message.verdict !== undefined && {
+                review_verdict: { ...message.verdict, comments: 0 },
               }),
             ...(message.questions.length > 0 && {
               questions: message.questions.map(wire),
@@ -1031,6 +1132,46 @@ export const sessionOf = (
 
 const unused = () => Effect.die("not used");
 
+const decodeHeldItem = Schema.decodeUnknownSync(HeldItemSchema);
+const decodeDetail = Schema.decodeUnknownSync(ReviewDetailSchema);
+
+/** A held review item and its change, for `Server.held`. */
+export const reviewOf = (
+  id: string,
+  options: {
+    readonly choices: ReadonlyArray<string>;
+    readonly diff?: string;
+    readonly kind?: string;
+    readonly reviewNotes?: string;
+  },
+) => ({
+  item: decodeHeldItem({
+    id,
+    kind: options.kind ?? "review",
+    coordinator: "general",
+    title: "Fix the thing",
+    summary: "The fix is ready",
+    choices: options.choices.map((choice) => ({ id: choice, label: choice })),
+    about: {},
+    urgent: false,
+    area: "personal",
+    state: "open",
+    createdAt: "2026-03-10T12:00:00.000Z",
+  }),
+  detail: decodeDetail({
+    repo: "timmo001/upkeep",
+    branch: "main",
+    base: "abc",
+    commits: [{ sha: "def", subject: "Narrow the type" }],
+    patch: "From def\n",
+    agentSummary: "Narrowed the type",
+    ...(options.diff !== undefined && { diff: options.diff }),
+    ...(options.reviewNotes !== undefined && {
+      reviewNotes: options.reviewNotes,
+    }),
+  }),
+});
+
 export class Server {
   /** The threads Upkeep sent into through this door. */
   readonly threads = new Set<string>();
@@ -1041,6 +1182,11 @@ export class Server {
   /** The session each coordinator is now, by coordinator. */
   readonly current = new Map<string, string>();
   readonly ingested: Array<Ingested> = [];
+  /** The held items the door may read, by id: the item and its stored change. */
+  readonly held = new Map<
+    string,
+    { readonly item: HeldItem; readonly detail: ReviewDetail | null }
+  >();
   /** How many of the next ingests of a reply found under a session die before recording anything. */
   failIngest = 0;
   /** How many ingests have died. */
@@ -1094,6 +1240,34 @@ export class Server {
             })),
           ]),
       } satisfies InboxInterface),
+    ),
+    Layer.succeed(
+      HeldService,
+      HeldService.of({
+        hold: unused,
+        get: ({ held }) =>
+          Effect.suspend(() => {
+            const found = this.held.get(held);
+
+            return found === undefined
+              ? Effect.fail(new HeldNotFound({ held }))
+              : Effect.succeed(found.item);
+          }),
+        list: unused,
+        answer: unused,
+        withdraw: unused,
+        detail: ({ held }) =>
+          Effect.suspend(() => {
+            const found = this.held.get(held);
+
+            return found === undefined
+              ? Effect.fail(new HeldNotFound({ held }))
+              : Effect.succeed(found.detail);
+          }),
+        inboxPayload: unused,
+        markSent: unused,
+        changes: () => Stream.die("not used"),
+      } satisfies HeldInterface),
     ),
     Layer.succeed(
       SessionsService,

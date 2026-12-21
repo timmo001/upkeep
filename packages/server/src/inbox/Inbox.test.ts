@@ -1971,3 +1971,152 @@ test("a permissions thread is reused only while one of its items is open", async
 
   expect(result.second).not.toBe(result.first);
 });
+
+const review = (title: string): NewHeld => ({
+  kind: "review",
+  coordinator: homeAssistant,
+  title,
+  summary: `About ${title}`,
+  recommendation: "approve",
+  choices: [
+    { id: "approve", label: "Approve" },
+    { id: "send-back", label: "Send back" },
+    { id: "drop", label: "Drop" },
+  ],
+  about: {},
+});
+
+test("a verdict on a guided review answers Approve, or the item's way of sending it back with his comments", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+
+      yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(review("One"));
+      const two = yield* held.hold(review("Two"));
+      const plain = yield* held.hold(decision("Pick"));
+
+      const first = yield* inbox.sendHeld({ held: one.id });
+      const second = yield* inbox.sendHeld({ held: two.id });
+      const third = yield* inbox.sendHeld({ held: plain.id });
+
+      const routed = [
+        yield* inbox.ingest(
+          incoming("a", first.thread, "r1", {
+            inReplyTo: first.message,
+            text: "I approved your review",
+            answers: { [`${first.message}/verdict`]: "approved" },
+          }),
+        ),
+        yield* inbox.ingest(
+          incoming("a", second.thread, "r2", {
+            inReplyTo: second.message,
+            text: "Make it smaller",
+            answers: { [`${second.message}/verdict`]: "changes_requested" },
+          }),
+        ),
+        // An item with no way of sending a change back takes feedback as a comment
+        yield* inbox.ingest(
+          incoming("a", third.thread, "r3", {
+            inReplyTo: third.message,
+            text: "Not like this",
+            answers: { [`${third.message}/verdict`]: "changes_requested" },
+          }),
+        ),
+      ];
+
+      return {
+        routed,
+        one: (yield* held.get({ held: one.id })).answer,
+        two: (yield* held.get({ held: two.id })).answer,
+        plain: (yield* held.get({ held: plain.id })).state,
+      };
+    }),
+  );
+
+  expect(result.routed.map((each) => each._tag)).toEqual([
+    "Held",
+    "Held",
+    "Coordinator",
+  ]);
+  expect(result.one).toMatchObject({ from: "inbox", choice: "approve" });
+  expect(result.two).toMatchObject({
+    from: "inbox",
+    choice: "send-back",
+    text: "Make it smaller",
+  });
+  expect(result.plain).toBe("open");
+});
+
+test("words that answer no card and name no choice are a comment: the card stays open and they reach the coordinator without a refusal note", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const coordinators = yield* Coordinators.Service;
+      const sessions = yield* SessionLog;
+
+      yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const item = yield* held.hold(review("Fix it"));
+      const sent = yield* inbox.sendHeld({ held: item.id });
+
+      const routed = yield* inbox.ingest(
+        incoming("a", sent.thread, "r1", {
+          inReplyTo: sent.message,
+          text: "and my review?",
+        }),
+      );
+
+      return {
+        routed,
+        state: (yield* held.get({ held: item.id })).state,
+        wakes: sessions.wakes.map((wake) => wake.message),
+      };
+    }),
+  );
+
+  expect(result.routed).toEqual(
+    Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
+  );
+  expect(result.state).toBe("open");
+  expect(result.wakes).toHaveLength(1);
+  expect(result.wakes[0]).toContain("and my review?");
+  expect(result.wakes[0]).not.toContain("didn't take it as an answer");
+});
+
+test("a choice picked on a card with a note passes the note with the answer", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+
+      yield* attachDoor(machineId("a"));
+
+      const item = yield* held.hold(review("Fix it"));
+      const sent = yield* inbox.sendHeld({ held: item.id });
+
+      yield* inbox.ingest(
+        incoming("a", sent.thread, "r1", {
+          inReplyTo: sent.message,
+          answers: { [`${sent.message}/q1`]: "Send back\n\nsmaller please" },
+        }),
+      );
+
+      return (yield* held.get({ held: item.id })).answer;
+    }),
+  );
+
+  expect(result).toMatchObject({
+    from: "inbox",
+    choice: "send-back",
+    text: "smaller please",
+  });
+});

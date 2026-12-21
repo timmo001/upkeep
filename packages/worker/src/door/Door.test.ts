@@ -14,8 +14,8 @@ import { layerOf } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
 import { layer as doorLayer } from "./Door.ts";
-import { FakeInbox, Server, machine, sessionOf } from "./testing.ts";
-import { make as makeWatcher } from "./Watcher.ts";
+import { FakeInbox, Server, machine, reviewOf, sessionOf } from "./testing.ts";
+import { answerText, make as makeWatcher } from "./Watcher.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
 
@@ -1298,4 +1298,111 @@ test("a thread for a coordinator whose session is on another machine is not file
   expect(inbox.filed.has(String(filed.thread))).toBe(false);
 
   await runtime.dispose();
+});
+
+const change = [
+  "diff --git a/src/a.ts b/src/a.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/a.ts",
+  "+++ b/src/a.ts",
+  "@@ -1 +1 @@",
+  "-old",
+  "+new",
+  "",
+].join("\n");
+
+const sendHeld = (held: string) =>
+  Effect.flatMap(Door, (door) =>
+    door.send(
+      decodeSend({
+        key: `send-${held}`,
+        send: { subject: "S", body: "the card", held },
+      }),
+    ),
+  );
+
+test("a held review with a saved diff is sent as a guided review of it, and the card when it has none", async () => {
+  server.held.set(
+    "held_a",
+    reviewOf("held_a", {
+      choices: ["approve", "send-back", "drop"],
+      diff: change,
+      reviewNotes: "Reviewed: no further points",
+    }),
+  );
+  server.held.set(
+    "held_b",
+    reviewOf("held_b", { choices: ["approve", "drop"] }),
+  );
+  server.held.set(
+    "held_c",
+    reviewOf("held_c", {
+      choices: ["yes", "no"],
+      diff: change,
+      kind: "decision",
+    }),
+  );
+
+  const runtime = open();
+  const guided = await runtime.runPromise(sendHeld("held_a"));
+  const plain = await runtime.runPromise(sendHeld("held_b"));
+  const other = await runtime.runPromise(sendHeld("held_c"));
+
+  expect(inbox.guides).toHaveLength(1);
+  expect(inbox.guides[0]).toMatchObject({
+    message: String(guided.message),
+    patch: change,
+    review: true,
+  });
+  expect(JSON.stringify(inbox.guides[0]?.guide)).toContain(
+    "Reviewed: no further points",
+  );
+  expect(JSON.stringify(inbox.guides[0]?.guide)).toContain("src/a.ts");
+  expect(inbox.threads.get(String(plain.thread))?.[0]?.body).toBe("the card");
+  expect(inbox.threads.get(String(other.thread))?.[0]?.body).toBe("the card");
+
+  await runtime.dispose();
+});
+
+test("his verdict on a guided review rides on his reply as an answer keyed by the review", async () => {
+  server.held.set(
+    "held_a",
+    reviewOf("held_a", {
+      choices: ["approve", "send-back", "drop"],
+      diff: change,
+    }),
+  );
+
+  const runtime = open();
+  const sent = await runtime.runPromise(sendHeld("held_a"));
+  const thread = String(sent.thread);
+
+  server.threads.add(thread);
+
+  const reply = inbox.review(
+    thread,
+    String(sent.message),
+    "changes_requested",
+    "Make it smaller",
+  );
+
+  await passes(runtime);
+
+  expect(answersOf(reply?.id ?? "")).toEqual({
+    [`${sent.message}/verdict`]: "changes_requested",
+  });
+  expect(
+    server.ingested.find((each) => String(each.reply.message) === reply?.id)
+      ?.reply.text,
+  ).toBe("Make it smaller");
+
+  await runtime.dispose();
+});
+
+test("a choice picked with a note keeps the note", () => {
+  expect(answerText({ selected: ["Send back"], note: "Smaller, please" })).toBe(
+    "Send back\n\nSmaller, please",
+  );
+  expect(answerText({ selected: ["Approve"] })).toBe("Approve");
+  expect(answerText({ other: "Something else" })).toBe("Something else");
 });

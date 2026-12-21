@@ -25,7 +25,12 @@
  *   waits, every minute at first and then less often, to every ten.
  * - A reply can answer several held questions at once: its answers are keyed
  *   `<asking message>/<question key>`, and each goes to the item that message
- *   asked. A permission's "Allow for" is one Inbox choice per scope.
+ *   asked. A permission's "Allow for" is one Inbox choice per scope. A choice
+ *   picked with a note passes the note as the answer's text, and a verdict on
+ *   a guided review (`<message>/verdict`) answers Approve or the item's way of
+ *   sending the change back, with the comments. Words that answer no card and
+ *   name no choice of an item that has choices are a comment: the card stays
+ *   open and the reply goes on to the next target.
  *
  * Log rows (`talk`, none of them notable but `The user replied`): sends, replies,
  * and the door change. Rows are written after the write they describe.
@@ -41,7 +46,7 @@ import {
 } from "@upkeep/api/ids";
 import type { KeyedInboxSend } from "@upkeep/api/channel";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import type { Held } from "@upkeep/api/held/Schema";
+import type { AnswerHeld, Held } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import {
   type Door,
@@ -57,6 +62,7 @@ import {
   type Thread,
   type ThreadFilter,
   ThreadNotFound,
+  verdictKey,
   type Withdraw,
 } from "@upkeep/api/inbox/Schema";
 import { Service } from "@upkeep/api/inbox/Service";
@@ -84,6 +90,7 @@ import { SqlClient } from "effect/sql";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { answerLabel, isStanding, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
+import { choiceOfVerdict, splitAnswer } from "./answer.ts";
 import { plan, type RouteState, type SentRef, Target } from "./route.ts";
 
 interface ThreadRow {
@@ -574,73 +581,124 @@ export const layerSql = Layer.effect(
 
         const entries = Object.entries(reply.answers);
 
+        const isVerdict = ([key]: readonly [string, string]) =>
+          key.endsWith(`/${verdictKey}`);
+
+        const cards = entries.filter((entry) => !isVerdict(entry));
+
+        // His verdict on a guided review that asked this item
+        const verdict =
+          asked === undefined
+            ? undefined
+            : entries.find(
+                (entry) => isVerdict(entry) && entry[0].startsWith(`${asked}/`),
+              )?.[1];
+
         const own =
           asked === undefined
             ? undefined
-            : entries.find(([key]) => key.startsWith(`${asked}/`));
+            : cards.find(([key]) => key.startsWith(`${asked}/`));
+
+        // Words that answer no card are a comment, unless they name a choice
+        const typed =
+          verdict === undefined && own === undefined && cards.length !== 1;
 
         const value =
           own !== undefined
             ? own[1]
-            : entries.length === 1
-              ? (entries[0]?.[1] ?? "")
+            : cards.length === 1
+              ? (cards[0]?.[1] ?? "")
               : reply.text;
 
-        const trimmed = value.trim();
+        const { pick, note } = typed
+          ? { pick: value.trim(), note: "" }
+          : splitAnswer(value);
 
         const picked = item.choices.find(
-          (choice) => choice.id === trimmed || choice.label === trimmed,
+          (choice) => choice.id === pick || choice.label === pick,
         );
 
         const scope =
-          item.kind === "permission" ? scopeOfLabel(trimmed) : undefined;
+          item.kind === "permission" ? scopeOfLabel(pick) : undefined;
 
-        return yield* held
-          .answer(
-            scope !== undefined
+        const verdictChoice =
+          verdict === undefined
+            ? undefined
+            : choiceOfVerdict(verdict, item.choices, item.recommendation);
+
+        const comments = reply.text.trim();
+
+        const request: AnswerHeld | undefined =
+          verdict !== undefined
+            ? verdictChoice === undefined
+              ? undefined
+              : {
+                  held: id,
+                  from: "inbox",
+                  choice: verdictChoice,
+                  ...(verdict === "changes_requested" &&
+                    comments !== "" && { text: comments }),
+                }
+            : scope !== undefined
               ? { held: id, from: "inbox", choice: "allow-for", scope }
-              : picked === undefined
-                ? { held: id, from: "inbox", text: value }
-                : { held: id, from: "inbox", choice: picked.id },
-          )
-          .pipe(
-            Effect.as<Taken>({ taken: true }),
-            Effect.catchTag("AlreadyAnswered", (error) =>
-              Effect.gen(function* () {
-                const chosen = answerLabel(yield* held.get({ held: id }));
-                const source = sourceWords(error.answer.from);
+              : picked !== undefined
+                ? {
+                    held: id,
+                    from: "inbox",
+                    choice: picked.id,
+                    ...(note !== "" && { text: note }),
+                  }
+                : typed && item.choices.length > 0 && item.state === "open"
+                  ? undefined
+                  : { held: id, from: "inbox", text: value };
 
-                // Only a strictly wider choice than the one that stood is a
-                // standing rule he wants: it goes to the coordinator to make,
-                // not dropped. A narrower or equal one is just late.
-                const standing =
-                  item.kind === "permission" &&
-                  isStanding(
-                    scope !== undefined
-                      ? { choice: "allow-for", scope }
-                      : { choice: picked?.id },
-                    error.answer,
-                  );
+        // Not a failed answer: the card is still open, and the words go on
+        // to whoever owns the thread
+        if (request === undefined)
+          return {
+            note: `A comment on "${item.title}": its card is still open, so nothing was answered`,
+          } satisfies Taken;
 
-                const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${trimmed}" came after it, so it didn't change that.`;
+        const said = verdictChoice ?? pick;
 
-                return {
-                  note: `Decisions already had an answer from ${error.answer.from}${
-                    standing
-                      ? ` (${chosen ?? "answered"}). The user then chose "${trimmed}" on "${item.title}", a standing rule: make the wider config change and report done`
-                      : ""
-                  }`,
-                  told: late,
-                  ...(standing && {
-                    standing: {
-                      coordinator: item.coordinator,
-                      told: `${late} "${trimmed}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`,
-                    },
-                  }),
-                } satisfies Taken;
-              }),
-            ),
-          );
+        return yield* held.answer(request).pipe(
+          Effect.as<Taken>({ taken: true }),
+          Effect.catchTag("AlreadyAnswered", (error) =>
+            Effect.gen(function* () {
+              const chosen = answerLabel(yield* held.get({ held: id }));
+              const source = sourceWords(error.answer.from);
+
+              // Only a strictly wider choice than the one that stood is a
+              // standing rule he wants: it goes to the coordinator to make,
+              // not dropped. A narrower or equal one is just late.
+              const standing =
+                item.kind === "permission" &&
+                isStanding(
+                  scope !== undefined
+                    ? { choice: "allow-for", scope }
+                    : { choice: picked?.id },
+                  error.answer,
+                );
+
+              const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.`;
+
+              return {
+                note: `Decisions already had an answer from ${error.answer.from}${
+                  standing
+                    ? ` (${chosen ?? "answered"}). The user then chose "${said}" on "${item.title}", a standing rule: make the wider config change and report done`
+                    : ""
+                }`,
+                told: late,
+                ...(standing && {
+                  standing: {
+                    coordinator: item.coordinator,
+                    told: `${late} "${said}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`,
+                  },
+                }),
+              } satisfies Taken;
+            }),
+          ),
+        );
       }).pipe(
         Effect.catchTags({
           HeldNotFound: () =>
