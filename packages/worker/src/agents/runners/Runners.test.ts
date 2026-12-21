@@ -326,6 +326,64 @@ test("an interrupt stops the turn and leaves the session open", async () => {
   await runtime.dispose();
 });
 
+test("a rename of a session Upkeep started changes its title and its marking's, and keeps the rest of its metadata", async () => {
+  const runtime = open();
+
+  const own = fake.seed({
+    title: "Old",
+    directory: root,
+    metadata: {
+      upkeepMoved: "elsewhere",
+      upkeep: { key: "k", role: "builder", title: "Old", why: "test" },
+    },
+  });
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.rename({ session: decodeSession(own.id), title: "Mine now" }),
+    ),
+  );
+
+  const after = fake.sessions.get(own.id);
+
+  expect(after?.title).toBe("Mine now");
+  expect(after?.metadata).toEqual({
+    upkeepMoved: "elsewhere",
+    upkeep: { key: "k", role: "builder", title: "Mine now", why: "test" },
+  });
+
+  await runtime.dispose();
+});
+
+test("a rename of a session Upkeep didn't start changes only its title, and one OpenCode lost is NotRunningHere", async () => {
+  const runtime = open();
+
+  const plain = fake.seed({
+    title: "Plain",
+    directory: root,
+    metadata: { other: 1 },
+  });
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.rename({ session: decodeSession(plain.id), title: "Mine now" }),
+    ),
+  );
+
+  expect(fake.sessions.get(plain.id)?.title).toBe("Mine now");
+  expect(fake.sessions.get(plain.id)?.metadata).toEqual({ other: 1 });
+
+  const lost = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.rename({ session: decodeSession("ses_gone"), title: "x" }),
+    ).pipe(Effect.flip),
+  );
+
+  expect(lost._tag).toBe("NotRunningHere");
+
+  await runtime.dispose();
+});
+
 /** Follows a session, live or not, and returns what arrived. */
 const followed = async (live: boolean) => {
   const runtime = open();

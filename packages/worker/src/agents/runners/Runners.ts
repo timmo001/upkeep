@@ -37,7 +37,7 @@ import { SessionRunner } from "../../runtime/Ports.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
-import { markingOfSession } from "./meta.ts";
+import { markingOfSession, withTitle } from "./meta.ts";
 import * as Transcript from "./Transcript.ts";
 
 /** The most message keys remembered. */
@@ -247,6 +247,41 @@ export const layer = Layer.effect(
         ),
       interrupt: ({ session }) =>
         oc.interrupt(session).pipe(onSession(session)),
+      // A marked session's marking keeps the title the relay puts back, so
+      // it changes with the title; OpenCode replaces metadata whole, so it's
+      // read first and sent complete
+      rename: ({ session, title }) =>
+        Effect.gen(function* () {
+          const info = yield* oc.get(session);
+          const metadata = withTitle(info, title);
+
+          yield* oc.update(session, {
+            title,
+            ...(metadata !== undefined && { metadata }),
+          });
+        }).pipe(onSession(session)),
+      focus: (input) =>
+        Effect.gen(function* () {
+          // Where it runs here, OpenCode says whether it's still there; from
+          // another machine, hc is all that can be asked
+          if (input.machine.toLowerCase() === identity.machine.toLowerCase())
+            yield* oc.get(input.session).pipe(onSession(input.session));
+
+          return yield* terminals
+            .focus({
+              session: input.session,
+              machine: input.machine,
+              runner: input.runner,
+              directory: input.directory,
+              title: input.title,
+              localMachine: identity.machine,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) => new RunnerFailed({ message: error.message }),
+              ),
+            );
+        }),
     });
   }),
 );

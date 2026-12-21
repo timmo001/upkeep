@@ -9,6 +9,8 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect } from "bun:test";
+import { Option } from "effect";
+import { markingOfSession, withTitle } from "./meta.ts";
 import {
   activityOf,
   contextStep,
@@ -196,6 +198,63 @@ propTest(
       } else if (frame.seen.title === "A" || ended) reverted = undefined;
     }
   }),
+);
+
+const renames = gen.array(gen.constantFrom("Titler one", "Titler two"), {
+  maxLength: 5,
+});
+
+propTest(
+  "after a user rename the relay never puts the old title back, and puts the new one back after a titler rename",
+  property(
+    gen.record({
+      title: gen.constantFrom("Mine", "Also mine"),
+      titler: renames,
+    }),
+    ({ title, titler }, cx) => {
+      // What a rename leaves in OpenCode: the title and the marking's title
+      const info = {
+        parentID: null,
+        title,
+        metadata: withTitle(
+          { parentID: null, metadata: { upkeep: { key: "k", title: "Old" } } },
+          title,
+        ),
+      };
+
+      const wanted = Option.getOrUndefined(markingOfSession(info))?.title;
+
+      const base: Seen = {
+        title,
+        wanted,
+        archived: false,
+        active: false,
+        permissions: [],
+        forms: [],
+      };
+
+      const first = decide({ ...empty, observed: undefined }, base);
+
+      expect(first.retitle).toBeUndefined();
+      expect(first.observe?.title).toBe(title);
+
+      let memory = first.memory;
+
+      for (const renamed of titler) {
+        const next = decide(memory, { ...base, title: renamed });
+
+        expect(next.retitle).toBe(title);
+        // The server is never told the titler's title
+        expect(next.observe).toBeUndefined();
+
+        memory = next.memory;
+        // OpenCode has the put-back title again before the next rename
+        memory = decide(memory, base).memory;
+      }
+
+      cx.collect(titler.length > 0 ? "titled" : "untouched");
+    },
+  ),
 );
 
 const reading = gen.array(

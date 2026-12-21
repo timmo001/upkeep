@@ -77,6 +77,7 @@ export const probed = [
   "mise",
   "opencode",
   "notify-send",
+  "herdr-app",
 ] as const;
 
 const osOf = Schema.decodeUnknownOption(Capabilities.fields.os);

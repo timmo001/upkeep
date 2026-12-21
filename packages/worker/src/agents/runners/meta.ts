@@ -66,3 +66,42 @@ export const markingFor = (
     ...(spec.coordinator !== undefined && { coordinator: spec.coordinator }),
   },
 });
+
+const decodeRecord = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Json),
+);
+
+/**
+ * The metadata a rename sends so the relay keeps the new title: the session's
+ * own metadata with the marking's title changed, every other key and every
+ * other marking field as they were. A session whose marking holds a title is
+ * the only one the relay puts a title back on, so it's the only one given
+ * one; an unmarked session, a plain linked one, or a child (a subagent, which
+ * has its parent's metadata copied on) gets none, and `undefined` here means
+ * leave `metadata` out, since OpenCode replaces it whole.
+ */
+export const withTitle = (
+  info: {
+    readonly parentID?: string | null | undefined;
+    readonly metadata?: Schema.Json | null | undefined;
+  },
+  title: string,
+): Schema.JsonObject | undefined => {
+  if (
+    !Option.exists(
+      markingOfSession(info),
+      (marking) => marking.title !== undefined,
+    )
+  )
+    return undefined;
+
+  const metadata = decodeRecord(info.metadata);
+  const marked = Option.flatMap(metadata, (all) => decodeRecord(all.upkeep));
+
+  return Option.getOrUndefined(
+    Option.zipWith(metadata, marked, (all, mark) => ({
+      ...all,
+      upkeep: { ...mark, title },
+    })),
+  );
+};

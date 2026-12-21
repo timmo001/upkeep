@@ -6,10 +6,13 @@
  * runs scripts; the runtime uses W2's layers on machines that have the tools.
  */
 import {
+  type FocusOutcome,
+  type FocusSession,
   type InboxSent,
   type InboxWithdraw,
   type KeyedInboxSend,
   NotRunningHere,
+  type RenameSession,
   type RunSession,
   RunnerFailed,
   type SessionMessage,
@@ -63,6 +66,14 @@ export class SessionRunner extends Context.Service<
     readonly interrupt: (
       input: WorkerSessionRef,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    /** Sets the session's title, and the one its marking keeps for the relay. */
+    readonly rename: (
+      input: RenameSession,
+    ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    /** Brings the session to the front in this machine's Herdr window. */
+    readonly focus: (
+      input: FocusSession,
+    ) => Effect.Effect<FocusOutcome, NotRunningHere | RunnerFailed>;
   }
 >()("@upkeep/worker/runtime/Ports/SessionRunner") {
   /** No runner: it starts nothing, and knows no session. */
@@ -81,6 +92,8 @@ export class SessionRunner extends Context.Service<
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       interrupt: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      rename: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      focus: ({ session }) => Effect.fail(new NotRunningHere({ session })),
     }),
   );
 }

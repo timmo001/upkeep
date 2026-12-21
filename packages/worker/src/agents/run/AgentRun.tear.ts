@@ -416,6 +416,8 @@ const newRuntime = (app: () => App, root: string) => {
       }),
     wake: () => Effect.void,
     interrupt: nope,
+    rename: nope,
+    focus: nope,
     get: nope,
     list: nope,
     ownerOf: nope,

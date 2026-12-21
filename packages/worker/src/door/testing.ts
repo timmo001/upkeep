@@ -1115,6 +1115,8 @@ export class Server {
         fresh: unused,
         end: unused,
         interrupt: unused,
+        rename: unused,
+        focus: unused,
         observe: unused,
         transcript: unused,
         follow: () => Stream.die("not used"),
