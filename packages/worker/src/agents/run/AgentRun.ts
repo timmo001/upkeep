@@ -1408,11 +1408,23 @@ export const make = Effect.gen(function* () {
               : yield* resumed(request, request.resume.session);
 
           yield* Effect.addFinalizer((exit) =>
-            Effect.suspend(() =>
-              leaveOpen
-                ? Effect.void
-                : endConversationOn(request.key, conversation.session, exit),
-            ),
+            Effect.gen(function* () {
+              // A resumed session is the held item's, which stays open until
+              // its change lands: a hand-back leaves it as it is
+              if (
+                request.resume !== undefined &&
+                Exit.isFailure(exit) &&
+                (yield* handedBack(exit.cause))
+              )
+                return;
+
+              if (!leaveOpen)
+                yield* endConversationOn(
+                  request.key,
+                  conversation.session,
+                  exit,
+                );
+            }),
           );
 
           const latest: Latest = { text: conversation.text };

@@ -14,7 +14,10 @@
  * A worker that's draining hands an agent step back as soon as it's in one,
  * and starts none. When the server can't take the release the run is
  * finished `interrupted` instead, so it isn't left to lapse, fail and be
- * healed: the next run catches up.
+ * healed: the next run catches up. So is a run cut off in a step that can't
+ * be run twice (`settling`), which would repeat what it already did. A worker
+ * that is stopping, not restarting, doesn't pin a run that had no machine to
+ * itself, since it may not come back.
  */
 import { NotRunningHere } from "@upkeep/api/channel";
 import type { RunId } from "@upkeep/api/ids";
@@ -65,12 +68,21 @@ export const handBackWithin = Duration.seconds(6);
 /** How long one `runs.release` may take before the run is finished interrupted instead. */
 const releaseWithin = Duration.seconds(3);
 
+/**
+ * Steps that change things outside Upkeep as they settle an answer (landing a
+ * change, sending a builder its note) and can't be run again from the top: a
+ * run cut off in one is finished interrupted, never queued again.
+ */
+const settling: ReadonlyArray<StepId> = ["review-settle"];
+
 type Stopping = Stopped | "handback";
 
 interface Entry {
   readonly stop: Deferred.Deferred<Stopping>;
   /** The step the run is in, while it's in one. */
   readonly step: Ref.Ref<StepId | undefined>;
+  /** The step the run was last in, which stays after it is stopped. */
+  readonly last: Ref.Ref<StepId | undefined>;
   /** Whether the run is being handed back, which steps read. */
   readonly requested: Ref.Ref<boolean>;
   /** Whether a step left work here that the run's next attempt picks up. */
@@ -151,6 +163,7 @@ export const layer = Layer.effect(
     const { machine } = yield* Identity;
     const entries = yield* Ref.make<ReadonlyMap<RunId, Entry>>(new Map());
     const draining = yield* Ref.make(false);
+    const stopping = yield* Ref.make(false);
     const ended = yield* PubSub.unbounded<RunId>();
 
     const retrying = <A>(
@@ -287,6 +300,7 @@ export const layer = Layer.effect(
         const id = call._tag;
 
         yield* Ref.set(entry.step, id);
+        yield* Ref.set(entry.last, id);
 
         // A draining worker starts no agent: the run goes back to the queue
         // before the step begins, to start again once the worker is back
@@ -459,9 +473,33 @@ export const layer = Layer.effect(
         yield* log.close(run.id);
       });
 
-      /** Gives the run back to the queue; finishes it interrupted when the server can't take it. */
+      /** Gives the run back to the queue; finishes it interrupted when the server can't take it, or when it was cut off in a step that can't be run again. */
       const handBack = Effect.fnUntraced(function* () {
-        const resume = yield* Ref.get(entry.left);
+        const left = yield* Ref.get(entry.left);
+        const cutIn = yield* Ref.get(entry.last);
+
+        const finishInterrupted = (why: string) =>
+          log
+            .write(run.id, "warn", why)
+            .pipe(
+              Effect.andThen(
+                report("interrupted", false).pipe(
+                  Effect.timeoutOption(releaseWithin),
+                  Effect.ignore,
+                ),
+              ),
+            );
+
+        if (cutIn !== undefined && settling.includes(cutIn))
+          return yield* finishInterrupted(
+            `The worker is restarting in ${cutIn}, which can't be run twice, so this run is finished interrupted`,
+          );
+
+        // A stopping machine may not come back: a run that had no machine of
+        // its own isn't pinned to it, so any other can take it up
+        const resume =
+          left &&
+          ((yield* Ref.get(stopping)) === false || run.machine !== undefined);
 
         yield* log.write(
           run.id,
@@ -486,18 +524,10 @@ export const layer = Layer.effect(
           Effect.map(Option.getOrElse(() => "refused" as const)),
         );
 
-        if (outcome === "refused") {
-          yield* log.write(
-            run.id,
-            "warn",
+        if (outcome === "refused")
+          return yield* finishInterrupted(
             "The server didn't take the run back, so it is finished interrupted",
           );
-
-          return yield* report("interrupted", false).pipe(
-            Effect.timeoutOption(releaseWithin),
-            Effect.ignore,
-          );
-        }
 
         yield* log.close(run.id);
       });
@@ -536,6 +566,7 @@ export const layer = Layer.effect(
       const entry: Entry = {
         stop,
         step: yield* Ref.make<StepId | undefined>(undefined),
+        last: yield* Ref.make<StepId | undefined>(undefined),
         requested,
         left: yield* Ref.make(false),
         handBack: Ref.set(requested, true).pipe(
@@ -610,7 +641,8 @@ export const layer = Layer.effect(
     // A worker told to stop (SIGTERM) hands every run back while its link is
     // still up, within the unit's stop timeout, so none is left to lapse
     yield* Effect.addFinalizer(() =>
-      handBackRuns("all").pipe(
+      Ref.set(stopping, true).pipe(
+        Effect.andThen(handBackRuns("all")),
         Effect.andThen(idle),
         Effect.timeoutOption(handBackWithin),
         Effect.ignore,

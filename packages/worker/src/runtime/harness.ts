@@ -63,10 +63,18 @@ export const queueRun = (
   sim: Sim,
   id: string,
   steps: ReadonlyArray<StepCall>,
+  /** The machine the run is placed on or pinned to, when it has one. */
+  machine?: string,
 ) => {
   sim.runs.push({
     id,
-    template: claimedRun({ id, steps, leaseUntil: 0 }),
+    template: claimedRun({
+      id,
+      steps,
+      leaseUntil: 0,
+      holder: "worker-a",
+      ...(machine !== undefined && { machine }),
+    }),
     steps: steps.length,
     elsewhere: false,
     state: "queued",

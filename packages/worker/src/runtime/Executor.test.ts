@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import { offering, startHarness, queueRun } from "./harness.ts";
 import { registerSteps } from "./Steps.ts";
+import { HandBack } from "./HandBack.ts";
 
 const failedStepReports = async (call: StepCall) => {
   const harness = await startHarness(offering);
@@ -83,4 +84,64 @@ test("a worker told to stop mid-run hands the run back, finishing nothing, befor
   } finally {
     await harness.close();
   }
+});
+
+/** A step that leaves work here for the run's next attempt, then waits for ever. */
+const leaving = (id: "noop" | "review-settle") =>
+  registerSteps([
+    defineStep({
+      id,
+      check: () =>
+        Effect.flatMap(HandBack, (state) => state.leftWork).pipe(
+          Effect.andThen(Effect.never),
+        ),
+      act: () => Effect.never,
+    }),
+  ]);
+
+const stopped = async (
+  steps: ReturnType<typeof leaving>,
+  call: StepCall,
+  machine?: string,
+) => {
+  const harness = await startHarness(steps);
+
+  try {
+    queueRun(harness.sim, "run_1", [call], machine);
+
+    await harness.settle();
+    await harness.tick(2);
+    await harness.stopWorker();
+    await harness.settle();
+
+    return {
+      finishes: harness.sim.finishes.map((entry) => entry.result),
+      releases: harness.sim.releases,
+    };
+  } finally {
+    await harness.close();
+  }
+};
+
+test("a stopping worker pins a run it leaves work for only when the run already had its machine, since it may not come back", async () => {
+  const call = StepCall.cases.noop.make({});
+
+  expect(await stopped(leaving("noop"), call)).toEqual({
+    finishes: [],
+    releases: [{ run: "run_1", resume: false }],
+  });
+
+  expect(await stopped(leaving("noop"), call, "worker-a")).toEqual({
+    finishes: [],
+    releases: [{ run: "run_1", resume: true }],
+  });
+});
+
+test("a run cut off in review-settle is finished interrupted, never queued again to repeat what it did", async () => {
+  expect(
+    await stopped(
+      leaving("review-settle"),
+      StepCall.cases["review-settle"].make({}),
+    ),
+  ).toEqual({ finishes: ["interrupted"], releases: [] });
 });
