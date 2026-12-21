@@ -96,6 +96,43 @@ export const ReviewCommit = Schema.Struct({
 export interface ReviewCommit extends Schema.Schema.Type<typeof ReviewCommit> {}
 
 /**
+ * sem-jiff's semantic diff of one changed file it reads, for the review
+ * sheet's Semantic view: both whole texts, the patch its operations sit on,
+ * the operations and folds as the diff viewer draws them, and how many
+ * operations change what the code does (`read`) and how many keep its
+ * meaning (`skim`), such as a move, a rename or a reformat.
+ */
+export const SemanticFile = Schema.Struct({
+  path: Schema.String,
+  /** Where the file was before the change: the same as `path` unless it was renamed. */
+  oldPath: Schema.String,
+  oldText: Schema.String,
+  newText: Schema.String,
+  patch: Schema.String,
+  operations: Schema.Array(Schema.Unknown),
+  folds: Schema.Array(Schema.Unknown),
+  read: Schema.Int,
+  skim: Schema.Int,
+});
+
+export interface SemanticFile extends Schema.Schema.Type<typeof SemanticFile> {}
+
+/**
+ * The most semantic diffs one review gets: sem-jiff's of up to this many of
+ * its changed files.
+ */
+export const maxSemanticFiles = 40;
+
+/**
+ * The most `semantic` text one review's detail keeps, as JSON: 4 MiB. The
+ * whole old and new texts of its changed files are most of it, so a change of
+ * a few dozen ordinary source files fits. Over it the review has none and
+ * its sheet draws the plain line diff, so `held_details` (kept 30 days) can't
+ * balloon.
+ */
+export const maxSemanticBytes = 4 * 1024 * 1024;
+
+/**
  * What a `review` item shows and lands: the change as `git format-patch`
  * output, and where it came from. It's stored apart from the item, so
  * `held.list` and `held.changes` stay small, and read with `held.detail`.
@@ -122,6 +159,13 @@ export const ReviewDetail = Schema.Struct({
    * empty or over `maxPatchBytes`.
    */
   diff: Schema.optionalKey(Schema.String),
+  /**
+   * sem-jiff's semantic diff of each changed file it reads, saved when the
+   * change is held, for the sheet's Semantic view. Absent when sem-jiff read
+   * none of the files, the change is over `maxSemanticBytes`, or the worker
+   * that held it doesn't make it: the sheet then draws the plain line diff.
+   */
+  semantic: Schema.optionalKey(Schema.Array(SemanticFile)),
   reason: Schema.optionalKey(Schema.String),
   agentSummary: Schema.optionalKey(Schema.String),
   reviewNotes: Schema.optionalKey(Schema.String),
