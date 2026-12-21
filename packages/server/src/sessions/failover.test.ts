@@ -32,9 +32,9 @@ const weekly = {
 
 test("each failure OpenCode has reported sorts into its class", () => {
   expect(classify(weekly)).toBe("limit");
-  expect(
-    classify({ type: "provider.rate-limit", message: "slow down" }),
-  ).toBe("limit");
+  expect(classify({ type: "provider.rate-limit", message: "slow down" })).toBe(
+    "limit",
+  );
   expect(classify({ type: "unknown", message: "x", status: 429 })).toBe(
     "limit",
   );
@@ -68,7 +68,10 @@ test("each failure OpenCode has reported sorts into its class", () => {
   for (const other of [
     { type: "aborted", message: "Step interrupted" },
     { type: "unknown", message: "Directory not found: /x" },
-    { type: "provider.content-filter", message: "Provider blocked the response" },
+    {
+      type: "provider.content-filter",
+      message: "Provider blocked the response",
+    },
     {
       type: "provider.unknown",
       message: "Claude Code process exited with code 143",
@@ -139,10 +142,7 @@ const entries = [
 const sizes = [100, 432_000, 1_000_000, 50_000];
 
 const limits: Limits = new Map(
-  entries.map((each, index) => [
-    modelOf(each),
-    { context: sizes[index] ?? 0 },
-  ]),
+  entries.map((each, index) => [modelOf(each), { context: sizes[index] ?? 0 }]),
 );
 
 propTest(

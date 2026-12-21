@@ -18,6 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
+import { SessionId } from "@upkeep/api/ids";
 import {
   FakeOpenCode,
   type FakeSession,
@@ -200,7 +201,7 @@ test("a turn that fails on OpenCode's stream is reported to the server with its 
 
   expect(recording.failed).toEqual([
     {
-      session: session.id,
+      session: SessionId.make(session.id),
       type: "provider.quota",
       message: "You've hit your weekly limit",
       retryAfterMs: 5000,

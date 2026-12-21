@@ -21,9 +21,7 @@ test("a limit's move says when the model is back", () => {
   expect(movedText(moved, "Reviewer")).toBe(
     "Moved Reviewer from claude-agent/opus#high to github-copilot/claude-opus-5.5#high: usage limit, back at Tue 22 Dec 09:00 UTC",
   );
-  expect(movedText(moved)).toStartWith(
-    "Moved from claude-agent/opus#high to",
-  );
+  expect(movedText(moved)).toStartWith("Moved from claude-agent/opus#high to");
 });
 
 test("a move for context or a provider error has no return time", () => {

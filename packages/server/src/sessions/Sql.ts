@@ -645,14 +645,21 @@ export const layerSql = Layer.effectContext(
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const kept = limitCache.get(machine);
 
-      if (kept !== undefined && now - kept.at < Duration.toMillis(limitsKeptFor))
+      if (
+        kept !== undefined &&
+        now - kept.at < Duration.toMillis(limitsKeptFor)
+      )
         return kept.limits;
 
       const read = yield* viaModelWorker(machine, (worker) =>
         worker["worker.models"](),
       ).pipe(Effect.result);
 
-      if (Result.isFailure(read)) return new Map() as Limits;
+      if (Result.isFailure(read)) {
+        const unknown: Limits = new Map();
+
+        return unknown;
+      }
 
       const limits: Limits = new Map(
         read.success.flatMap((model) =>
@@ -1029,8 +1036,7 @@ export const layerSql = Layer.effectContext(
           ),
         );
 
-      const need =
-        estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
+      const need = estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
 
       const limits = yield* limitsOf(placed);
       let from = 0;
@@ -1796,7 +1802,10 @@ export const layerSql = Layer.effectContext(
         Effect.orDie,
       );
       yield* publish(row.id);
-      yield* note(movedText(moved, row.title), yield* requireRow(decodeSessionId(row.id)));
+      yield* note(
+        movedText(moved, row.title),
+        yield* requireRow(decodeSessionId(row.id)),
+      );
 
       return true;
     });
@@ -1944,7 +1953,10 @@ export const layerSql = Layer.effectContext(
 
       yield* recover(row, input).pipe(
         Effect.catchCause((cause) =>
-          Effect.logError(`Recovering ${row.id} from a failed turn failed`, cause),
+          Effect.logError(
+            `Recovering ${row.id} from a failed turn failed`,
+            cause,
+          ),
         ),
       );
     });

@@ -74,7 +74,8 @@ const furthest = Duration.days(31);
 const isoWhen =
   /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})/;
 
-const usWhen = /resets at (\d{1,2}\/\d{1,2}\/\d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:GMT|UTC))/i;
+const usWhen =
+  /resets at (\d{1,2}\/\d{1,2}\/\d{4}, \d{1,2}:\d{2}:\d{2} [AP]M (?:GMT|UTC))/i;
 
 /** When the limit lifts, if the error says: the provider's wait, else a timestamp in its text. */
 export const resetOf = (

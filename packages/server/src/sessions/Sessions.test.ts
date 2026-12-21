@@ -3286,17 +3286,21 @@ const listed = (
 
 const failedWith = (
   session: SessionId,
-  fields: { type: string; message: string; status?: number; retryAfterMs?: number },
+  fields: {
+    type: string;
+    message: string;
+    status?: number;
+    retryAfterMs?: number;
+  },
 ) => Service.use((sessions) => sessions.failed({ session, ...fields }));
 
 const logged = Effect.gen(function* () {
   const log = yield* Log.Service;
 
-  return (
-    yield* log.read({ kinds: ["session", "system"], limit: 100 })
-  ).entries.map(
-    (entry) => entry.text,
-  );
+  return (yield* log.read({
+    kinds: ["session", "system"],
+    limit: 100,
+  })).entries.map((entry) => entry.text);
 });
 
 test("a limit moves the session down its list now, cools the model down until it resets, and the next start skips it", async () => {
@@ -3346,7 +3350,11 @@ test("a limit moves the session down its list now, cools the model down until it
   expect(result.switches).toMatchObject([
     {
       session: result.worker.id,
-      model: { providerID: "github-copilot", id: "claude-opus-5.5", variant: "high" },
+      model: {
+        providerID: "github-copilot",
+        id: "claude-opus-5.5",
+        variant: "high",
+      },
     },
   ]);
   expect(result.told).toHaveLength(1);
@@ -3505,7 +3513,10 @@ test("a start that OpenCode refuses for a limit goes on to the next entry, and o
         new Map([[copilot, "OpenCode refused (429): rate limit reached"]]),
       );
 
-      const refused = yield* begin({ title: "Refused", prompt: "x".repeat(2000) });
+      const refused = yield* begin({
+        title: "Refused",
+        prompt: "x".repeat(2000),
+      });
 
       return { small, big, refused, log: yield* logged };
     }),
@@ -3517,6 +3528,8 @@ test("a start that OpenCode refuses for a limit goes on to the next entry, and o
   expect<string>(result.refused.profile).toBe(gemini);
   expect(result.refused.position).toBe(2);
   expect(
-    result.log.some((text) => text.includes("hit a usage limit starting Refused")),
+    result.log.some((text) =>
+      text.includes("hit a usage limit starting Refused"),
+    ),
   ).toBe(true);
 });

@@ -4,17 +4,20 @@
  * the server couldn't use.
  */
 import { expect, test } from "bun:test";
+import { SessionId } from "@upkeep/api/ids";
 import type * as Wire from "@upkeep/opencode-client/Schema";
+import type { Schema } from "effect";
 import { failureOf } from "./failure.ts";
 
-const event = (type: string, data: unknown): Wire.Event =>
-  ({ id: "evt_1", type, data }) as Wire.Event;
+const event = (type: string, data: Schema.Json): Wire.Event => ({ type, data });
+
+const session = SessionId.make("ses_abc");
 
 test("a failed turn keeps its type, message, status, body and wait", () => {
   expect(
     failureOf(
       event("session.execution.failed", {
-        sessionID: "ses_abc",
+        sessionID: session,
         error: {
           type: "provider.rate-limit",
           message: "slow down",
@@ -25,7 +28,7 @@ test("a failed turn keeps its type, message, status, body and wait", () => {
       }),
     ),
   ).toEqual({
-    session: "ses_abc",
+    session,
     type: "provider.rate-limit",
     message: "slow down",
     status: 429,
@@ -36,18 +39,18 @@ test("a failed turn keeps its type, message, status, body and wait", () => {
   expect(
     failureOf(
       event("session.execution.failed", {
-        sessionID: "ses_abc",
+        sessionID: session,
         error: { type: "aborted", message: "Step interrupted" },
       }),
     ),
-  ).toEqual({ session: "ses_abc", type: "aborted", message: "Step interrupted" });
+  ).toEqual({ session, type: "aborted", message: "Step interrupted" });
 });
 
 test("another event, or one with no error, reports nothing", () => {
-  expect(failureOf(event("session.idle", { sessionID: "ses_abc" }))).toBe(
+  expect(failureOf(event("session.idle", { sessionID: session }))).toBe(
     undefined,
   );
   expect(
-    failureOf(event("session.execution.failed", { sessionID: "ses_abc" })),
+    failureOf(event("session.execution.failed", { sessionID: session })),
   ).toBe(undefined);
 });
