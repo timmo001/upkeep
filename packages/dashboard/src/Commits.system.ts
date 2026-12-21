@@ -3,11 +3,14 @@
  * server, so no commit is ever listed: what the trial drives is the sheet's
  * scope. It opens for the coordinator the page follows (`?sheet=commits`), the
  * model switches it to every coordinator and to one of them, and the sheet
- * reads again for each, saying so when GitHub can't be reached.
+ * reads again for each, saying so when GitHub can't be reached. A link with
+ * `?repo=` opens it on one repository (across every coordinator), and the
+ * model follows such a link, then clears the filter again.
  *
  * Invariants: the address names the sheet; the coordinator select says the
  * scope the sheet is reading for, and the repository select starts at any
- * repository; once a read is done with nothing listed, the table says it has
+ * repository or the one the address names, which the address always says;
+ * once a read is done with nothing listed, the table says it has
  * no commits or the sheet says why; and the sheet has no raw `<button>` of
  * its own.
  */
@@ -18,6 +21,8 @@ import { drive, sheetTest, step } from "./search/suite.ts";
 const ViewSchema = Schema.Struct({
   sheet: Schema.NullOr(Schema.String),
   scope: Schema.String,
+  /** The repository the address names, from `?repo=`; empty without one. */
+  address: Schema.String,
   repo: Schema.String,
   load: Schema.String,
   coordinatorSelect: Schema.NullOr(Schema.String),
@@ -30,7 +35,10 @@ const ViewSchema = Schema.Struct({
 
 type Action =
   | { readonly kind: "look" }
-  | { readonly kind: "scope"; readonly value: string };
+  | { readonly kind: "scope"; readonly value: string }
+  /** The page opens again at a link to the sheet on one repository, or on none. */
+  | { readonly kind: "link"; readonly repo: string | null }
+  | { readonly kind: "any-repository" };
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "commits",
@@ -55,6 +63,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
       return {
         sheet: new URL(location.href).searchParams.get("sheet"),
+        address: new URL(location.href).searchParams.get("repo") ?? "",
         scope: host instanceof HTMLElement ? (host.dataset["scope"] ?? "") : "",
         repo: host instanceof HTMLElement ? (host.dataset["repo"] ?? "") : "",
         load: host instanceof HTMLElement ? (host.dataset["load"] ?? "") : "",
@@ -69,16 +78,29 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
+    if (action.kind === "link") {
+      const url = new URL(page.url());
+
+      if (action.repo === null) url.searchParams.delete("repo");
+      else url.searchParams.set("repo", action.repo);
+
+      await page.goto(url.href);
+
+      return;
+    }
+
     await page.evaluate((what) => {
-      if (what.kind !== "scope") return;
+      if (what.kind === "look") return;
+
+      const filter = what.kind === "scope" ? "coordinator" : "repo";
 
       const select = document
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-commits")
-        ?.shadowRoot?.querySelector('gw-select[data-filter="coordinator"]');
+        ?.shadowRoot?.querySelector(`gw-select[data-filter="${filter}"]`);
 
       if (select != null && "value" in select) {
-        select.value = what.value;
+        select.value = what.kind === "scope" ? what.value : "all";
         select.dispatchEvent(new Event("change", { bubbles: true }));
       }
     }, action);
@@ -87,6 +109,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     step(drive<Action, never>({ kind: "look" })),
     step(drive<Action, never>({ kind: "scope", value: "all" })),
     step(drive<Action, never>({ kind: "scope", value: "kestrel" })),
+    step(drive<Action, never>({ kind: "link", repo: "timmo001/upkeep" })),
+    step(drive<Action, never>({ kind: "link", repo: null })),
+    step(drive<Action, never>({ kind: "any-repository" })),
   ],
   check: (_w, _snap, view) => {
     expect(view.sheet, "the-address-names-the-commits-sheet").toEqual(
@@ -99,6 +124,12 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         view.coordinatorSelect,
         "the-coordinator-select-says-the-scope-read-for",
       ).toEqual(view.scope);
+
+    if (view.scope !== "")
+      expect(
+        view.address,
+        "the-address-names-the-repository-the-sheet-filters-to",
+      ).toEqual(view.repo);
 
     expect(view.repoSelect ?? "all", "the-repository-starts-at-any").toEqual(
       view.repo === "" ? "all" : view.repo,

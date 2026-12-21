@@ -70,6 +70,8 @@ const Extra = Schema.Struct({
   width: Schema.Number,
   /** The coordinator the page is open at, from `?coordinator=`; General without one. */
   coordinator: Schema.String,
+  /** The repository the address filters the open sheet to, from `?repo=`; empty without one. */
+  repo: Schema.String,
   rows: Schema.Array(Row),
   /** Each area's own `data-*` attributes: `load`, `epoch` and what it filters by. */
   hosts: Schema.Record(
@@ -93,6 +95,10 @@ export type SuiteAction =
   | { kind: "tap"; selector: string }
   | { kind: "fill"; selector: string; value: string }
   | { kind: "coordinator"; coordinator: string }
+  /** The page opens again at the address with `?repo=` set to this repository, or taken out: a link to a sheet on one repository. */
+  | { kind: "repo"; repo: string | null }
+  /** A Groundwork select is set to a value, as choosing it does. */
+  | { kind: "choose"; selector: string; value: string }
   | { kind: "key"; key: string }
   | { kind: "scroll"; selector: string; to: "top" | "end" };
 
@@ -198,6 +204,36 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
 
           return;
         }
+
+        case "repo": {
+          const url = new URL(page.url());
+
+          if (action.repo === null) url.searchParams.delete("repo");
+          else url.searchParams.set("repo", action.repo);
+
+          await page.goto(url.href);
+
+          return;
+        }
+
+        case "choose":
+          await page
+            .locator(action.selector)
+            .first()
+            .evaluate(
+              (element, value) => {
+                if ("value" in element) {
+                  element.value = value;
+                  element.dispatchEvent(
+                    new Event("change", { bubbles: true, composed: true }),
+                  );
+                }
+              },
+              action.value,
+              { timeout: 3000 },
+            );
+
+          return;
 
         case "key":
           await page.keyboard.press(action.key);
@@ -458,6 +494,7 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             coordinator:
               new URL(location.href).searchParams.get("coordinator") ??
               "general",
+            repo: new URL(location.href).searchParams.get("repo") ?? "",
             rows,
             hosts,
             replaced: Object.fromEntries(replaced),

@@ -14,7 +14,9 @@
  * item, so you can step on while it counts down. Shepherd's pull requests are
  * a section and a tab of this sheet, with their setting, state and what they
  * need; a held fix shows as a chip in the list and a banner in the detail,
- * and is reviewed in the Review sheet, not here.
+ * and is reviewed in the Review sheet, not here. `?repo=` in the address opens
+ * the sheet on one repository's items (across every scope), and the address
+ * follows the repository filter as it changes.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -97,6 +99,7 @@ import {
 import { heldContext, emptyHeld } from "../shell/held.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
+import { keepRepoInAddress, repoInAddress } from "../shell/repo-param.ts";
 import "../diff/index.ts";
 import { startAgent } from "./agent.ts";
 import { briefOf, defaultAsk } from "./brief.ts";
@@ -402,8 +405,9 @@ export class UpkeepPullRequests extends LitElement {
     this.load = "loading";
     this.refreshing = false;
     this.query = "";
-    this.scopeChoice = undefined;
-    this.repo = undefined;
+    this.repo = repoInAddress();
+    // A repository asked for in the address shows whole, whatever the default scope hides
+    this.scopeChoice = this.repo === undefined ? undefined : "all";
     this.label = undefined;
     this.kind = undefined;
     this.view = "list";
@@ -440,6 +444,12 @@ export class UpkeepPullRequests extends LitElement {
 
   private touch() {
     this.revision = this.revision + 1;
+  }
+
+  /** Sets the repository filter and keeps the address in step with it. */
+  private setRepo(repo: string | undefined) {
+    this.repo = repo;
+    keepRepoInAddress(repo);
   }
 
   private get scope(): Scope {
@@ -1763,7 +1773,7 @@ export class UpkeepPullRequests extends LitElement {
                       this.label,
                     );
 
-                    this.repo = kept.repo;
+                    this.setRepo(kept.repo);
                     this.label = kept.label;
                   }}
                 ></gw-segmented>
@@ -1795,9 +1805,19 @@ export class UpkeepPullRequests extends LitElement {
                     label: found.value,
                     description: `${found.count} items`,
                   })),
+                  ...(this.repo === undefined ||
+                  facets.repos.some((found) => found.value === this.repo)
+                    ? []
+                    : [
+                        {
+                          value: this.repo,
+                          label: this.repo,
+                          description: "0 items",
+                        },
+                      ]),
                 ]}
                 @change=${(event: Event) => {
-                  this.repo = valueOf(event) || undefined;
+                  this.setRepo(valueOf(event) || undefined);
                 }}
               ></gw-select>
               <gw-select
@@ -1894,6 +1914,28 @@ export class UpkeepPullRequests extends LitElement {
 
     if (this.view === "shepherd") return this.shepherdList(now);
 
+    const alone =
+      this.repo !== undefined &&
+      this.query === "" &&
+      this.label === undefined &&
+      this.kind === undefined;
+
+    const empty =
+      alone && this.repo !== undefined
+        ? {
+            heading: `No open pull requests in ${this.repo}`,
+            body: "Pick another repository, or clear the filter to see everything.",
+          }
+        : this.items.length === 0
+          ? {
+              heading: "Nothing needs a look",
+              body: "Pull requests and issues that involve you show here.",
+            }
+          : {
+              heading: "Nothing matches",
+              body: "Change the search or the filters.",
+            };
+
     return html`${this.bar(this.items)} ${this.banners()}
       <div class="scroll">
         ${
@@ -1907,16 +1949,10 @@ export class UpkeepPullRequests extends LitElement {
               : html`<gw-empty-state
                   class="empty"
                   data-empty
-                  heading=${
-                    this.items.length === 0
-                      ? "Nothing needs a look"
-                      : "Nothing matches"
-                  }
-                  >${
-                    this.items.length === 0
-                      ? "Pull requests and issues that involve you show here."
-                      : "Change the search or the filters."
-                  }</gw-empty-state
+                  data-row="empty"
+                  data-heading=${empty.heading}
+                  heading=${empty.heading}
+                  >${empty.body}</gw-empty-state
                 >`
             : groups.map((group) => this.groupView(group, now, tabbable))
         }
@@ -3257,6 +3293,7 @@ export class UpkeepPullRequests extends LitElement {
     this.dataset["scope"] = this.scope;
     this.dataset["count"] = String(this.items.length);
     this.dataset["query"] = this.query;
+    this.dataset["repo"] = this.repo ?? "";
     this.dataset["approving"] = [...this.approving.keys()].join(" ");
 
     const item = this.selectedItem();

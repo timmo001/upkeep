@@ -4,10 +4,13 @@
  * leaves it: work and personal ones, a crossover one, an issue, a
  * notification and one hidden for good. GitHub itself is out of reach, so a
  * detail is never readable; the list, its filters, picking, stepping, hiding
- * and the approval's Undo are what the trial drives, at three widths.
+ * and the approval's Undo are what the trial drives, at three widths, and a
+ * link with `?repo=` that opens the sheet on one repository (with the empty
+ * notice for one with nothing).
  *
- * Invariants: the sheet lists exactly the kept items its scope, search and
- * kind let through, with an item hidden for good shown whatever the scope;
+ * Invariants: the sheet lists exactly the kept items its scope, search,
+ * repository and kind let through, with an item hidden for good shown
+ * whatever the scope; the address names the repository the filter shows;
  * what is hidden is what the store says is hidden; the page is the list, the
  * detail or both by its width; a picked item has its detail and "N of M"
  * among its group; an approval waiting shows its Undo; and nothing reads the
@@ -30,6 +33,9 @@ import { serverView } from "./system-harness.ts";
 const area = "upkeep-pull-requests";
 
 const queries = ["fix", "kestrel", "zzz", ""];
+
+/** The repositories a link can open the sheet on: two with items, one with none. */
+const repos = ["acme/thing", "timmo001/kestrel", "acme/empty"];
 
 const View = Schema.Struct({
   items: Schema.Array(
@@ -335,6 +341,20 @@ export default rightTest({
       choice<Action>({
         page: { kind: "tap", selector: `${area} [data-action="go-through"]` },
       }),
+      ...[...repos, null].map((repo) =>
+        choice<Action>({ page: { kind: "repo", repo } }),
+      ),
+      ...(host["view"] === "shepherd"
+        ? []
+        : ["", ...repos.slice(0, 2)].map((value) =>
+            choice<Action>({
+              page: {
+                kind: "choose",
+                selector: `${area} [data-filter="repo"]`,
+                value,
+              },
+            }),
+          )),
       ...(selected !== ""
         ? [
             choice<Action>({ page: { kind: "key", key: "j" } }),
@@ -391,6 +411,12 @@ export default rightTest({
 
     if (host["load"] !== "ready") return;
 
+    // The address and the filter always say the same repository
+    expect(
+      host["repo"] ?? "",
+      "the-address-names-the-repository-the-sheet-filters-to",
+    ).toEqual(snap.repo);
+
     expect(
       snap.httpCalls["GET /api/pull-requests"] ?? 0,
       "the-list-is-read-once-for-each-feed-opened",
@@ -411,6 +437,7 @@ export default rightTest({
     const detail = all.find((row) => row.row.startsWith("detail:"));
     const scope = host["scope"] ?? "work";
     const query = words(host["query"] ?? "");
+    const repo = host["repo"] ?? "";
 
     // Where the width makes the list and the detail pages, one shows
     expect(
@@ -443,14 +470,28 @@ export default rightTest({
 
         return (
           (item.hiding === "forever" || inScope(item)) &&
+          (repo === "" || item.repo === repo) &&
           query.every((word) => text.includes(word))
         );
       });
 
       expect(
         shown.map((row) => row.row).toSorted(),
-        "the-sheet-lists-the-items-its-scope-and-search-let-through",
+        "the-sheet-lists-the-items-its-scope-search-and-repository-let-through",
       ).toEqual(expected.map((item) => item.url).toSorted());
+
+      // A repository with nothing to show says so, and nothing says it otherwise
+      const said = all.find((row) => row.row === "empty");
+
+      if (expected.length > 0)
+        expect(said, "a-list-with-items-has-no-empty-notice").toEqual(
+          undefined,
+        );
+      else if (repo !== "" && query.length === 0)
+        expect(
+          said?.data["heading"],
+          "a-repository-with-nothing-says-so-plainly",
+        ).toEqual(`No open pull requests in ${repo}`);
 
       for (const item of expected) {
         const row = shown.find((each) => each.row === item.url);

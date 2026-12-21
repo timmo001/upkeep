@@ -5,10 +5,12 @@
  * how long ago, and whether it is live (with the connected machines still
  * behind it, when there are any) or only pushed. A coordinator and a
  * repository narrow it; the right column's All commits button opens it for
- * the coordinator it follows. The server pages the commits (plain HTTP, as
- * the column's are, `client.ts`): the table asks for the next page as its
- * last rows come into view, and the older commits are read from GitHub as
- * they are asked for.
+ * the coordinator it follows, and `?repo=` in the address opens it on one
+ * repository (across every coordinator unless `?coordinator=` picks one), the
+ * address following the filter as it changes. The server pages the commits
+ * (plain HTTP, as the column's are, `client.ts`): the table asks for the next
+ * page as its last rows come into view, and the older commits are read from
+ * GitHub as they are asked for.
  */
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -30,6 +32,7 @@ import { Sheet, sheetStyles, valueOf } from "../search/sheet.ts";
 import { serverContext } from "../shell/contexts.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
+import { keepRepoInAddress, repoInAddress } from "../shell/repo-param.ts";
 import {
   appended,
   type CommitRow,
@@ -199,20 +202,32 @@ export class CommitsSheet extends Sheet {
     );
   }
 
-  /** What the sheet was opened for, once: the coordinator and repository asked for, else the coordinator the column follows. */
+  /**
+   * What the sheet was opened for, once: the coordinator and repository asked
+   * for, else the repository the address names (across every coordinator,
+   * unless the address picks one), else the coordinator the column follows.
+   */
   private settle() {
     const target = this.open.value?.target;
 
     if (this.scope !== undefined && target === this.seenTarget) return;
 
     const asked = target?.area === "commits" ? target.params : undefined;
-    const followed = asked?.coordinator ?? this.selected.value?.coordinator;
+    const addressed = target === undefined ? repoInAddress() : undefined;
+
+    const followed =
+      asked?.coordinator ??
+      (addressed !== undefined &&
+      !new URL(location.href).searchParams.has("coordinator")
+        ? everything
+        : this.selected.value?.coordinator);
 
     if (followed === undefined) return;
 
     this.seenTarget = target;
     this.scope = followed;
-    this.repo = asked?.repo;
+    this.repo = asked?.repo ?? addressed;
+    keepRepoInAddress(this.repo);
   }
 
   protected override willUpdate(changed: PropertyValues) {
@@ -305,10 +320,12 @@ export class CommitsSheet extends Sheet {
     this.scope = Option.getOrElse(decodeCoordinator(chosen), () => everything);
     this.repo = undefined;
     this.repos = [];
+    keepRepoInAddress(undefined);
   }
 
   private chooseRepo(event: Event) {
     this.repo = Option.getOrUndefined(decodeRepo(valueOf(event)));
+    keepRepoInAddress(this.repo);
   }
 
   private columns(now: number): ReadonlyArray<TableColumn<CommitRow>> {
@@ -364,10 +381,17 @@ export class CommitsSheet extends Sheet {
           .value=${this.repo ?? everything}
           .options=${options([
             { value: everything, label: "Any repository" },
-            ...this.repos.toSorted().map((repo) => ({
-              value: repo,
-              label: repo,
-            })),
+            ...[
+              ...new Set([
+                ...this.repos,
+                ...(this.repo === undefined ? [] : [this.repo]),
+              ]),
+            ]
+              .toSorted()
+              .map((repo) => ({
+                value: repo,
+                label: repo,
+              })),
           ])}
           @change=${(event: Event) => this.chooseRepo(event)}
         ></gw-select>
@@ -402,7 +426,7 @@ export class CommitsSheet extends Sheet {
                 search="never"
                 label="Commits"
                 row-key="key"
-                empty-label="No commits"
+                empty-label=${this.repo === undefined ? "No commits" : `No commits in ${this.repo}`}
                 .columns=${this.columns(now)}
                 .rows=${this.rows}
                 ?more=${this.next !== undefined}
