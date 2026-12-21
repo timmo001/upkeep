@@ -1,0 +1,102 @@
+/**
+ * Apply's insert and the words around it: a model goes in at the place the
+ * user picks, with the others kept in order, and one already in the list is
+ * never added twice. Figures are worded as their sources state them.
+ */
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { expect, test } from "bun:test";
+import {
+  appliedText,
+  contextText,
+  places,
+  scoreText,
+  withModelAt,
+} from "./recommended.ts";
+
+const model = gen.constantFrom(
+  "github-copilot/claude-opus-5.5#high",
+  "github-copilot/gemini-4-neon#medium",
+  "claude-agent/opus",
+  "github-copilot/gpt-6.3-astra",
+);
+
+const list = gen.array(model, { maxLength: 4 });
+
+propTest(
+  "a model goes in at the place picked, the rest keep their order, and one already there stays once",
+  property(list, gen.int({ min: -2, max: 6 }), (entries, at) => {
+    const chosen = "acme/new-model";
+    const next = withModelAt(entries, chosen, at);
+
+    expect(next).toHaveLength(entries.length + 1);
+    expect(next.indexOf(chosen)).toBe(
+      Math.min(Math.max(0, at), entries.length),
+    );
+    expect(next.filter((entry) => entry !== chosen)).toEqual(entries);
+
+    // Offered again, with another variant, nothing changes
+    expect(withModelAt(next, `${chosen}#high`, 0)).toEqual(next);
+  }),
+);
+
+test("each place Apply offers is named by what it follows", () => {
+  expect(places([])).toEqual([{ value: "0", label: "First" }]);
+
+  expect(
+    places(["github-copilot/claude-sonnet-5.5#high", "claude-agent/opus"]),
+  ).toEqual([
+    { value: "0", label: "First" },
+    { value: "1", label: "After github-copilot/claude-sonnet-5.5" },
+    { value: "2", label: "Last, after claude-agent/opus" },
+  ]);
+});
+
+test("a figure says what it is for, where it places and the effort it was for", () => {
+  expect(
+    scoreText({
+      task: "coding",
+      source: "livebench",
+      value: 79.24,
+      rank: 3,
+      of: 13,
+    }),
+  ).toBe("coding 79.2 (3rd of 13)");
+
+  expect(
+    scoreText({
+      task: "long-agentic",
+      source: "arena-agent",
+      value: 0.2755,
+      rank: 11,
+      of: 78,
+      detail: "Max",
+    }),
+  ).toBe("0.28 at Max (11th of 78)");
+
+  expect(
+    scoreText({
+      task: "coding",
+      source: "arena-webdev",
+      value: 1771.1,
+      rank: 22,
+      of: 173,
+    }),
+  ).toBe("1771 (22nd of 173)");
+});
+
+test("a context window is said as the picker says it", () => {
+  expect(contextText(432_000)).toBe("432k");
+  expect(contextText(1_048_576)).toBe("1M");
+  expect(contextText(1_000_000)).toBe("1M");
+});
+
+test("what Apply did is said in the list's own words", () => {
+  expect(
+    appliedText("Claude Fable 5.2", "builder", ["a/b", "c/d", "e/f"], "c/d"),
+  ).toBe("Claude Fable 5.2 is 2nd in the builder list. Save to keep it.");
+
+  expect(appliedText("Claude Fable 5.2", "builder", ["a/b"], "x/y")).toBe(
+    "Claude Fable 5.2 is already in the builder list.",
+  );
+});

@@ -30,6 +30,11 @@ import type {
 import { route } from "@upkeep/api/coordinators/route";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
+import { AutomationId } from "@upkeep/api/ids";
+import type {
+  Ranked,
+  Recommendations,
+} from "@upkeep/api/infra/Recommendations";
 import type {
   AccessToken,
   Backup,
@@ -50,6 +55,8 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
+import * as Runs from "@upkeep/api/runs/Service";
 import type { ModelInfo, Role } from "@upkeep/api/sessions/Schema";
 import {
   DateTime,
@@ -93,7 +100,7 @@ import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
-import { memoised } from "../live/support.ts";
+import { memoised, since } from "../live/support.ts";
 import {
   phArrowDown,
   phArrowUp,
@@ -139,6 +146,17 @@ import {
   withEntryMoved,
   withoutEntry,
 } from "./form.ts";
+import {
+  appliedText,
+  contextText,
+  modelOf,
+  places,
+  scoreLines,
+  sourceName,
+  sourceText,
+  taskName,
+  withModelAt,
+} from "./recommended.ts";
 import {
   clashes,
   parseRemit,
@@ -307,6 +325,10 @@ export class SettingsSheet extends Sheet implements Guard {
     saved: { state: true },
     form: { state: true },
     profilesForm: { state: true },
+    recommendations: { state: true },
+    applyAt: { state: true },
+    applyModel: { state: true },
+    refresh: { state: true },
     modelList: { state: true },
     openBlocks: { state: true },
     repoToAdd: { state: true },
@@ -653,6 +675,78 @@ export class SettingsSheet extends Sheet implements Guard {
         align-items: end;
       }
 
+      /* Recommended: where the lists stand on the rankings, a role's under its list */
+      .role {
+        display: grid;
+        gap: var(--gw-space-3);
+        align-content: start;
+        min-inline-size: 0;
+      }
+
+      .sources,
+      .ranked-list,
+      .figures {
+        display: grid;
+        gap: var(--gw-space-1);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .recommended {
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        padding: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .recommended summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--gw-space-1) var(--gw-space-3);
+        min-block-size: var(--gw-space-8);
+        cursor: pointer;
+      }
+
+      .recommended summary:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: 2px;
+      }
+
+      .recommended-body {
+        display: grid;
+        gap: var(--gw-space-3);
+        padding-block: var(--gw-space-2) var(--gw-space-1);
+      }
+
+      .ranked-list {
+        gap: var(--gw-space-3);
+      }
+
+      .ranked {
+        display: grid;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+      }
+
+      .ranked-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-1) var(--gw-space-2);
+      }
+
+      .ranked-name {
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .apply {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: end;
+      }
+
       /* Where Save is: in the detail's header row, in view as the form scrolls */
       .save {
         display: flex;
@@ -724,6 +818,13 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private saved: Settings | undefined;
   declare private form: SettingsForm | undefined;
   declare private profilesForm: ProfilesForm | undefined;
+  /** What model-check last wrote: how each role's models and the best few others score. Read-only; only Apply puts one in a list. */
+  declare private recommendations: Recommendations | undefined;
+  /** Where a recommended model is put in its role's list, and which of its providers, where the person changed them; by role and name. */
+  declare private applyAt: ReadonlyMap<string, string>;
+  declare private applyModel: ReadonlyMap<string, string>;
+  /** Refresh: asked of the server and not answered yet, or what it said. */
+  declare private refresh: "idle" | "asking" | "queued" | "waiting";
   declare private modelList: ModelList;
   /** Which coordinator and repository blocks of Models are open, where the person opened or closed one; the rest are open when they set a list. */
   declare private openBlocks: ReadonlyMap<string, boolean>;
@@ -826,6 +927,10 @@ export class SettingsSheet extends Sheet implements Guard {
     this.saved = undefined;
     this.form = undefined;
     this.profilesForm = undefined;
+    this.recommendations = undefined;
+    this.applyAt = new Map();
+    this.applyModel = new Map();
+    this.refresh = "idle";
     this.modelList = {
       machine: undefined,
       models: undefined,
@@ -929,6 +1034,14 @@ export class SettingsSheet extends Sheet implements Guard {
             (profiles) => {
               this.profiles = profiles;
               this.profilesForm = toProfilesForm(profiles);
+            },
+          ),
+          part(
+            Effect.flatMap(Infra.Service, (service) =>
+              service.recommendations(),
+            ),
+            (recommendations) => {
+              this.recommendations = recommendations;
             },
           ),
           part(
@@ -1341,6 +1454,317 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  /** Puts a recommended model into its role's global list at the place picked, as an edit the person still has to Save. */
+  private applyRecommended(role: Role, ranked: Ranked) {
+    const form = this.profilesForm;
+
+    if (form === undefined) return;
+
+    const key = `${role}:${ranked.name}`;
+    const list = form.roles[role] ?? [];
+    const model = this.applyModel.get(key) ?? ranked.models[0];
+
+    const next = withModelAt(
+      list,
+      model,
+      Number(this.applyAt.get(key) ?? list.length),
+    );
+
+    this.editModels({ roles: { ...form.roles, [role]: next } });
+    this.say("models", {
+      tone: "ok",
+      text: appliedText(ranked.name, role, next, model),
+    });
+  }
+
+  /** Queues model-check by hand, then reads the recommendations again until its run has written them. */
+  private refreshRecommended() {
+    const remote = this.remote.value;
+
+    if (remote === undefined || this.refresh === "asking") return;
+
+    this.refresh = "asking";
+    this.say("recommended", undefined);
+
+    const before = this.recommendations?.checkedAt;
+
+    const poll = (tries: number): Effect.Effect<void, never, Services> =>
+      tries >= 40
+        ? Effect.sync(() => {
+            this.refresh = "idle";
+          })
+        : Effect.sleep("3 seconds").pipe(
+            Effect.andThen(
+              Effect.flatMap(Infra.Service, (service) =>
+                service.recommendations(),
+              ),
+            ),
+            Effect.flatMap((next) =>
+              next.checkedAt !== undefined &&
+              (before === undefined ||
+                DateTime.toEpochMillis(next.checkedAt) >
+                  DateTime.toEpochMillis(before))
+                ? Effect.sync(() => {
+                    this.recommendations = next;
+                    this.refresh = "idle";
+                    this.say("recommended", { tone: "ok", text: "Updated." });
+                  })
+                : poll(tries + 1),
+            ),
+          );
+
+    const waitFor = poll(0);
+
+    this.calls.run(
+      remote,
+      Effect.flatMap(Runs.Service, (runs) =>
+        runs.queue({
+          automation: AutomationId.make("model-check"),
+          fired: Fired.cases.ByHand.make({ by: "dashboard" }),
+        }),
+      ).pipe(
+        Effect.flatMap((queued) =>
+          Effect.suspend(() =>
+            Match.value(queued.decision).pipe(
+              Match.tag("Refused", (decision) => {
+                this.refresh = "idle";
+                this.say("recommended", {
+                  tone: "bad",
+                  text: `Not started: model-check is ${decision.reason}.`,
+                });
+
+                return Effect.void;
+              }),
+              Match.tag("Deferred", () => {
+                this.refresh = "idle";
+                this.say("recommended", {
+                  tone: "ok",
+                  text: "Queued for work time. The figures update when it has run.",
+                });
+
+                return Effect.void;
+              }),
+              Match.orElse(() => {
+                this.refresh = "waiting";
+                this.say("recommended", {
+                  tone: "ok",
+                  text: "Checking now. The figures update when it finishes.",
+                });
+
+                return waitFor;
+              }),
+            ),
+          ),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() => {
+            this.refresh = "idle";
+            this.say("recommended", {
+              tone: "bad",
+              text: "The server didn't answer.",
+            });
+          }),
+        ),
+      ),
+    );
+  }
+
+  /** The rankings' sources and when they were last read, a Refresh, and the names the table doesn't map. */
+  private rankingsBlock() {
+    const found = this.recommendations;
+    const busy = this.refresh === "asking" || this.refresh === "waiting";
+
+    return html`<div
+      class="group"
+      data-recommended-status
+      data-find="recommended-models"
+      tabindex="-1"
+    >
+      <h3>Recommended</h3>
+      <p class="muted">
+        How the models in each role's lists, and the best few outside them,
+        score on public rankings. This never changes a list: Apply puts one in
+        the role's list below, and you Save it.
+      </p>
+      ${
+        found === undefined || found.checkedAt === undefined
+          ? html`<p class="muted" data-recommended-empty>
+              Nothing yet. Model check reads the rankings once a week.
+            </p>`
+          : html`<ul class="sources">
+              ${found.sources.map(
+                (source) =>
+                  html`<li class="pick-hint" data-source=${source.id}>
+                    ${sourceText(source)}
+                  </li>`,
+              )}
+              <li class="pick-hint" data-checked>
+                Checked
+                ${
+                  since(DateTime.toEpochMillis(found.checkedAt), Date.now()) ===
+                  "now"
+                    ? "just now"
+                    : `${since(DateTime.toEpochMillis(found.checkedAt), Date.now())} ago`
+                }
+              </li>
+            </ul>`
+      }
+      <div class="row">
+        <gw-button
+          size="small"
+          data-refresh-recommended
+          ?disabled=${busy}
+          @click=${() => this.refreshRecommended()}
+          >${busy ? "Checking" : "Refresh"}</gw-button
+        >
+        ${this.note("recommended")}
+      </div>
+      ${
+        found === undefined || found.unmapped.length === 0
+          ? nothing
+          : html`<p class="pick-hint" data-unmapped>
+              Not mapped to a model OpenCode serves:
+              ${found.unmapped
+                .map(
+                  (each) =>
+                    `${each.name} (${sourceName(each.source)}, ${each.rank})`,
+                )
+                .join(", ")}.
+            </p>`
+      }
+    </div>`;
+  }
+
+  private rankedRow(
+    role: Role,
+    ranked: Ranked,
+    list: ReadonlyArray<string> | undefined,
+  ) {
+    const key = `${role}:${ranked.name}`;
+    const lines = scoreLines(ranked.scores);
+    const choices = places(list ?? []);
+    const model = this.applyModel.get(key) ?? ranked.models[0];
+
+    return html`<li class="ranked" data-ranked=${key}>
+      <div class="ranked-head">
+        <span class="ranked-name">${ranked.name}</span>
+        ${
+          ranked.problem === undefined
+            ? nothing
+            : html`<gw-chip size="small" tone="warning" data-problem
+                >${ranked.problem === "retired" ? "Retired" : "Not served"}</gw-chip
+              >`
+        }
+        ${
+          ranked.context === undefined
+            ? nothing
+            : html`<span class="pick-hint"
+                >${contextText(ranked.context)} context</span
+              >`
+        }
+      </div>
+      ${
+        lines.length === 0
+          ? html`<span class="pick-hint">No figures</span>`
+          : html`<ul class="figures">
+              ${lines.map(
+                (line) =>
+                  html`<li class="pick-hint" data-figures=${line.source}>
+                    ${line.label}: ${line.text}
+                  </li>`,
+              )}
+            </ul>`
+      }
+      ${
+        list === undefined
+          ? nothing
+          : html`<div class="apply">
+              ${
+                ranked.models.length < 2
+                  ? nothing
+                  : html`<gw-select
+                      label="Provider"
+                      data-apply-model=${key}
+                      .value=${model}
+                      .options=${ranked.models.map((each) => ({
+                        value: each,
+                        label: each,
+                      }))}
+                      @change=${(event: Event) => {
+                        this.applyModel = new Map(this.applyModel).set(
+                          key,
+                          valueOf(event),
+                        );
+                      }}
+                    ></gw-select>`
+              }
+              <gw-select
+                label="Put it"
+                data-apply-at=${key}
+                .value=${this.applyAt.get(key) ?? String(choices.length - 1)}
+                .options=${choices}
+                @change=${(event: Event) => {
+                  this.applyAt = new Map(this.applyAt).set(key, valueOf(event));
+                }}
+              ></gw-select>
+              <gw-button
+                size="small"
+                data-apply=${key}
+                @click=${() => this.applyRecommended(role, ranked)}
+                >Apply</gw-button
+              >
+            </div>`
+      }
+    </li>`;
+  }
+
+  /** A role's models as the rankings see them: those in a list, and the best few outside, each with Apply. Closed until opened. */
+  private recommendedFor(role: Role, form: ProfilesForm) {
+    const entry = this.recommendations?.roles.find(
+      (found) => found.role === role,
+    );
+
+    if (entry === undefined) return nothing;
+
+    const list = form.roles[role] ?? [];
+    const inList = new Set(list.map(modelOf));
+
+    const others = entry.others.filter(
+      (each) => !each.models.some((model) => inList.has(model)),
+    );
+
+    return html`<details class="recommended" data-recommended=${role}>
+      <summary>
+        <span class="override-name">Recommended</span>
+        <span class="pick-hint" data-recommended-count>
+          ${others.length === 0 ? "Nothing outside the list" : `${others.length} outside the list`}
+        </span>
+      </summary>
+      <div class="recommended-body">
+        <p class="pick-hint">
+          Ranked on ${entry.tasks.map(taskName).join(" and ")}.
+        </p>
+        ${
+          entry.note === undefined
+            ? nothing
+            : html`<p class="pick-hint" data-recommended-note>${entry.note}</p>`
+        }
+        <span class="pick-label">In a list</span>
+        <ul class="ranked-list">
+          ${entry.listed.map((each) => this.rankedRow(role, each, undefined))}
+        </ul>
+        <span class="pick-label">Outside the lists</span>
+        ${
+          others.length === 0
+            ? html`<span class="pick-hint">None to suggest.</span>`
+            : html`<ul class="ranked-list">
+                ${others.map((each) => this.rankedRow(role, each, list))}
+              </ul>`
+        }
+      </div>
+    </details>`;
+  }
+
   /** Reads the models of the first connected machine that can list some, newest read wins. */
   private readModels(remote: Remote | undefined = this.remote.value) {
     if (remote === undefined) return;
@@ -1616,20 +2040,24 @@ export class SettingsSheet extends Sheet implements Guard {
             </p>`
           : nothing
       }
+      ${this.rankingsBlock()}
       <div class="group">
         <h3>Roles</h3>
         <div class="roles">
           ${roles.map((role) => {
             const { label, help } = this.about(`role-${role}`);
 
-            return this.modelLists(
-              { where: "roles", role },
-              `role-${role}`,
-              label,
-              help,
-              true,
-              `role-${role}`,
-            );
+            return html`<div class="role">
+              ${this.modelLists(
+                { where: "roles", role },
+                `role-${role}`,
+                label,
+                help,
+                true,
+                `role-${role}`,
+              )}
+              ${this.recommendedFor(role, form)}
+            </div>`;
           })}
         </div>
       </div>

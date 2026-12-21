@@ -34,6 +34,7 @@ import { route } from "@upkeep/api/coordinators/route";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import { Recommendations } from "@upkeep/api/infra/Recommendations";
 import {
   AccessToken,
   Backup,
@@ -43,6 +44,7 @@ import {
 import { Category, Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { roles } from "./settings/form.ts";
+import { modelOf } from "./settings/recommended.ts";
 import { patched } from "./search/patched.ts";
 import { parseRemit } from "./settings/remit.ts";
 import {
@@ -61,8 +63,60 @@ const slug = Schema.decodeUnknownOption(RepoSlug);
 
 const profile = "github-copilot/model-one";
 
+/** What model-check last wrote: each role's one listed model, and two others, one served by two providers. */
+const recommended = Schema.decodeUnknownSync(Recommendations)({
+  checkedAt: "2026-12-21T09:00:00.000Z",
+  sources: [
+    {
+      id: "livebench",
+      label: "LiveBench 2.0",
+      url: "https://livebench.ai",
+      date: "2026-12-16",
+      checkedAt: "2026-12-21T09:00:00.000Z",
+    },
+  ],
+  roles: roles.map((role) => ({
+    role,
+    tasks: ["coding"],
+    ...(role === "reviewer" && {
+      note: "No independent ranking for code review exists. Coding is shown as a stand-in.",
+    }),
+    listed: [
+      {
+        name: "Model One",
+        models: [profile],
+        listed: [profile],
+        scores: [
+          { task: "coding", source: "livebench", value: 70, rank: 3, of: 9 },
+        ],
+        context: 200_000,
+      },
+    ],
+    others: [
+      {
+        name: "Model Two",
+        models: ["github-copilot/model-two", "claude-agent/model-two"],
+        listed: [],
+        scores: [
+          { task: "coding", source: "livebench", value: 80, rank: 1, of: 9 },
+        ],
+        context: 1_000_000,
+      },
+      {
+        name: "Model Three",
+        models: ["github-copilot/model-three"],
+        listed: [],
+        scores: [],
+      },
+    ],
+  })),
+  unmapped: [{ source: "livebench", name: "model-nine", rank: 4 }],
+});
+
 const seed = Effect.gen(function* () {
   const infra = yield* Infra.Service;
+
+  yield* infra.setRecommendations(recommended);
 
   yield* infra.setProfiles(
     Schema.decodeUnknownSync(Profiles)({
@@ -97,6 +151,7 @@ type Act = never;
 const ServerView = Schema.Struct({
   settings: Settings,
   profiles: Profiles,
+  recommendations: Recommendations,
   coordinators: Schema.Array(Coordinator),
   tokens: Schema.Array(AccessToken),
   backups: Schema.Array(Backup),
@@ -109,6 +164,9 @@ const observe = Effect.gen(function* () {
   return {
     settings: Schema.encodeSync(Settings)(yield* infra.settings()),
     profiles: Schema.encodeSync(Profiles)(yield* infra.profiles()),
+    recommendations: Schema.encodeSync(Recommendations)(
+      yield* infra.recommendations(),
+    ),
     coordinators: Schema.encodeSync(Schema.Array(Coordinator))(
       yield* (yield* Coordinators.Service).list(),
     ),
@@ -136,6 +194,25 @@ const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
   settings: Schema.NullOr(Form),
   models: Schema.NullOr(Form),
+  /** The Recommended block of each role the page shows: every model it draws, and those with an Apply. */
+  recommended: Schema.Array(
+    Schema.Struct({
+      role: Schema.String,
+      ranked: Schema.Array(Schema.String),
+      applyable: Schema.Array(Schema.String),
+      note: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** The Recommended entry the last Apply was pressed on, said once. */
+  applied: Schema.NullOr(Schema.String),
+  /** The rankings' sources as drawn, and whether Refresh can be pressed; none while the block isn't drawn. */
+  rankings: Schema.NullOr(
+    Schema.Struct({
+      sources: Schema.Array(Schema.String),
+      refreshDisabled: Schema.Boolean,
+      unmapped: Schema.Boolean,
+    }),
+  ),
   coordinators: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -217,6 +294,12 @@ type DriveAct =
       readonly index: number;
     }
   | { readonly kind: "repo"; readonly slug: string }
+  | {
+      readonly kind: "apply";
+      readonly key: string;
+      readonly at: "first" | "last";
+    }
+  | { readonly kind: "refresh" }
   | { readonly kind: "unrepo"; readonly slug: string }
   | { readonly kind: "save"; readonly scope: string }
   | { readonly kind: "issue"; readonly name: string; readonly scope: string }
@@ -866,6 +949,38 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         present: root != null,
         settings: formOf("times", "settings"),
         models: formOf("models", "models"),
+        recommended: [
+          ...(root?.querySelectorAll("[data-recommended]") ?? []),
+        ].map((block) => ({
+          role: block.getAttribute("data-recommended") ?? "",
+          ranked: [...block.querySelectorAll("[data-ranked]")].map(
+            (each) => each.getAttribute("data-ranked") ?? "",
+          ),
+          applyable: [...block.querySelectorAll("[data-apply]")].map(
+            (each) => each.getAttribute("data-apply") ?? "",
+          ),
+          note: text(block.querySelector("[data-recommended-note]")),
+        })),
+        rankings:
+          root?.querySelector("[data-recommended-status]") == null
+            ? null
+            : {
+                sources: [...root.querySelectorAll("[data-source]")].map(
+                  (each) => text(each) ?? "",
+                ),
+                refreshDisabled:
+                  root
+                    .querySelector("[data-refresh-recommended]")
+                    ?.hasAttribute("disabled") ?? true,
+                unmapped: root.querySelector("[data-unmapped]") != null,
+              },
+        applied: (() => {
+          const said = document.documentElement.dataset["tearSettingsApplied"];
+
+          delete document.documentElement.dataset["tearSettingsApplied"];
+
+          return said ?? null;
+        })(),
         coordinators: [
           ...(root?.querySelectorAll("[data-coordinator]") ?? []),
         ].map((block) => {
@@ -1091,6 +1206,36 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "unrepo":
         return press(`[data-remove-repo="${action.slug}"]`);
 
+      case "apply":
+        return page.evaluate(({ key, at }) => {
+          const root = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")?.shadowRoot;
+
+          const place: unknown = root?.querySelector(
+            `[data-apply-at="${key}"]`,
+          );
+
+          const button = root?.querySelector(`[data-apply="${key}"]`);
+
+          if (
+            !(place instanceof HTMLElement) ||
+            !(button instanceof HTMLElement)
+          )
+            return;
+
+          const options = "options" in place ? place.options : undefined;
+          const last = Array.isArray(options) ? options.length - 1 : 0;
+
+          Object.assign(place, { value: at === "first" ? "0" : String(last) });
+          place.dispatchEvent(new Event("change", { bubbles: true }));
+          button.click();
+          document.documentElement.dataset["tearSettingsApplied"] = key;
+        }, action);
+
+      case "refresh":
+        return press("[data-refresh-recommended]");
+
       case "save": {
         const { save } = scopeOf(action.scope);
 
@@ -1226,6 +1371,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         add({ kind: "unrepo", slug });
       }
 
+      for (const block of view.recommended)
+        for (const key of block.applyable)
+          for (const at of ["first", "last"] as const)
+            add({ kind: "apply", key, at }, 2);
+
+      add({ kind: "refresh" });
+
       if (view.models?.saveDisabled === false)
         add({ kind: "save", scope: "models" }, 4);
     }
@@ -1290,6 +1442,60 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.models.fields,
         "saved-models-show-what-the-server-holds",
       ).toEqual(modelFields(server.profiles, server.coordinators));
+
+    const listOf = (role: string) =>
+      Object.entries(view.models?.fields ?? {}).flatMap(([field, value]) =>
+        field.startsWith(`role-${role}-`) && value !== "" ? [value] : [],
+      );
+
+    for (const block of view.recommended) {
+      const found = server.recommendations.roles.find(
+        (each) => each.role === block.role,
+      );
+
+      const held = new Set(listOf(block.role).map(modelOf));
+
+      const outside = (found?.others ?? []).filter(
+        (each) => !each.models.some((model) => held.has(model)),
+      );
+
+      expect(
+        block.ranked.toSorted(),
+        "a-roles-recommended-shows-the-servers-models-outside-the-list-it-now-has",
+      ).toEqual(
+        [...(found?.listed ?? []), ...outside]
+          .map((each) => `${block.role}:${each.name}`)
+          .toSorted(),
+      );
+
+      expect(
+        block.applyable.toSorted(),
+        "only-a-model-outside-the-list-has-an-apply",
+      ).toEqual(outside.map((each) => `${block.role}:${each.name}`).toSorted());
+    }
+
+    if (view.rankings !== null)
+      expect(
+        view.rankings.sources.length,
+        "the-rankings-show-each-source-the-server-read",
+      ).toEqual(server.recommendations.sources.length + 1);
+
+    if (view.applied !== null && view.models !== null) {
+      const split = view.applied.indexOf(":");
+      const role = view.applied.slice(0, split);
+      const name = view.applied.slice(split + 1);
+
+      const entry = server.recommendations.roles
+        .find((each) => each.role === role)
+        ?.others.find((each) => each.name === name);
+
+      expect(
+        listOf(role).some((model) =>
+          entry?.models.some((each) => each === model),
+        ),
+        "apply-puts-the-model-in-the-roles-list",
+      ).toEqual(true);
+    }
 
     for (const block of view.coordinators) {
       const found = server.coordinators.find((each) => each.id === block.id);

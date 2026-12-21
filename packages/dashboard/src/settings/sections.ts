@@ -229,6 +229,12 @@ export const settingsOf = (
     "models",
   ),
   entry(
+    "recommended-models",
+    "Recommended models",
+    "How each role's models and the best few others score on public rankings. Read-only; Apply puts one in a list and you Save it.",
+    "models",
+  ),
+  entry(
     "chat-display",
     "Thinking and tools",
     "How much of an assistant's work the chat shows: hidden, collapsed or expanded.",
