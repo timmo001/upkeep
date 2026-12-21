@@ -5,9 +5,10 @@
  * for good shown whatever the scope and crossover set aside only under Work;
  * stepping between neighbours visits a group in order; a label's colours are
  * always readable; the trail keeps one line for each item, newest first; and
- * only a web address becomes a link.
+ * only a web address becomes a link; and a detail is read once for each
+ * fingerprint of its list item, never over and over.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Predicate } from "effect";
@@ -23,9 +24,11 @@ import {
   type Done,
   forget,
   groupsOf,
+  type HeldDetail,
   labelStyle,
   linkOf,
   neighboursOf,
+  needsRead,
   remember,
   startingApproval,
 } from "./model.ts";
@@ -291,3 +294,67 @@ propTest(
     },
   ),
 );
+
+/** The sheet's draw loop: each draw asks for the selected item's detail, and a read that ends draws again. */
+const drawsUntilQuiet = (
+  fingerprints: ReadonlyArray<string>,
+  detailPrint: (listPrint: string) => string,
+) => {
+  let held: HeldDetail | undefined;
+  let reads = 0;
+
+  for (const listPrint of fingerprints) {
+    // More draws than any honest sheet needs: a loop would use every one
+    for (let draw = 0; draw < 50; draw++) {
+      if (!needsRead(held, listPrint, false)) break;
+
+      reads++;
+      held = {
+        kind: "ready",
+        refreshing: false,
+        asked: listPrint,
+        state: { detail: { fingerprint: detailPrint(listPrint) } },
+      };
+    }
+  }
+
+  return reads;
+};
+
+propTest(
+  "a detail is read once for each fingerprint of the list item, even when the read comes back with another",
+  property(
+    gen.array(gen.string({ minLength: 1, maxLength: 4 }), {
+      minLength: 1,
+      maxLength: 6,
+    }),
+    (prints) => {
+      const changes = prints.filter((print, at) => print !== prints[at - 1]);
+
+      expect(
+        drawsUntilQuiet(prints, (print) => `read-${print}`),
+      ).toBeLessThanOrEqual(changes.length);
+    },
+  ),
+);
+
+test("a read that comes back with another fingerprint is not read again, though the list still says the old one", () => {
+  expect(drawsUntilQuiet(["a"], () => "b")).toEqual(1);
+  expect(drawsUntilQuiet(["a", "a", "a"], () => "b")).toEqual(1);
+  expect(drawsUntilQuiet(["a", "c"], () => "b")).toEqual(2);
+});
+
+test("a read is out, so it is not started again, and asking for it fresh reads a ready one again", () => {
+  const out = {
+    kind: "ready",
+    refreshing: true,
+    asked: "a",
+    state: { detail: { fingerprint: "b" } },
+  } satisfies HeldDetail;
+
+  expect(needsRead({ kind: "loading" }, "a", false)).toEqual(false);
+  expect(needsRead(out, "z", false)).toEqual(false);
+  expect(needsRead({ ...out, refreshing: false }, "a", true)).toEqual(true);
+  expect(needsRead({ kind: "failed" }, "a", false)).toEqual(false);
+  expect(needsRead({ kind: "failed" }, "a", true)).toEqual(true);
+});

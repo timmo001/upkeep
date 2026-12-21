@@ -79,6 +79,44 @@ export const foldedGroups: ReadonlySet<GroupId> = new Set([
 
 type Sided = Pick<PullRequestItem, "work" | "crossover">;
 
+/** What the sheet holds of one item's detail, as `needsRead` asks about it. */
+export type HeldDetail =
+  | { readonly kind: "loading" }
+  | { readonly kind: "failed" }
+  | {
+      readonly kind: "ready";
+      readonly refreshing: boolean;
+      /** The list item's fingerprint the read was started for. */
+      readonly asked: string;
+      readonly state: { readonly detail: { readonly fingerprint: string } };
+    };
+
+/**
+ * Whether an item's detail is to be read now. Once per change of the list
+ * item's fingerprint: not while a read is out, not for one failed (only by
+ * asking), and not again for a fingerprint already asked for, even when what
+ * came back carries another, which would otherwise read again on every draw.
+ */
+export const needsRead = (
+  held: HeldDetail | undefined,
+  fingerprint: string,
+  fresh: boolean,
+) => {
+  if (held === undefined) return true;
+
+  if (held.kind === "loading") return false;
+
+  if (held.kind === "failed") return fresh;
+
+  if (held.refreshing) return false;
+
+  return (
+    fresh ||
+    (held.asked !== fingerprint &&
+      held.state.detail.fingerprint !== fingerprint)
+  );
+};
+
 /** Whether an item shows in a scope; crossover, personal work that touches work, shows under Work too. */
 export const inScope = (item: Sided, scope: Scope) =>
   scope === "all" ||

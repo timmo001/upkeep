@@ -132,6 +132,7 @@ import {
   mergeBlock,
   type Neighbours,
   neighboursOf,
+  needsRead,
   plainLabel,
   refOf,
   remember,
@@ -173,6 +174,8 @@ type DetailEntry =
       readonly kind: "ready";
       readonly state: PullRequestDetailState;
       readonly refreshing: boolean;
+      /** The list item's fingerprint the read was started for. */
+      readonly asked: string;
     }
   | { readonly kind: "failed"; readonly message: string };
 
@@ -592,17 +595,7 @@ export class UpkeepPullRequests extends LitElement {
 
     const held = this.details.get(item.url);
 
-    if (
-      !fresh &&
-      held?.kind === "ready" &&
-      held.state.detail.fingerprint === item.fingerprint
-    )
-      return;
-
-    if (held?.kind === "loading") return;
-
-    // A read that failed is tried again only by asking (`fresh`), never by drawing again
-    if (held?.kind === "failed" && !fresh) return;
+    if (!needsRead(held, item.fingerprint, fresh)) return;
 
     this.details.set(
       item.url,
@@ -613,12 +606,15 @@ export class UpkeepPullRequests extends LitElement {
 
     if (show) this.touch();
 
+    const asked = item.fingerprint;
+
     void fetchDetail(server, item.url, fresh)
       .then((state) => {
         this.details.set(item.url, {
           kind: "ready",
           state,
           refreshing: false,
+          asked,
         });
       })
       .catch((error: Error) => {
