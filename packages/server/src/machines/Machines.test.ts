@@ -128,9 +128,14 @@ test("a hello adds the machine with the default placement, and only a new machin
           placement: m.placement,
         })),
         got: { version: got.version, connected: got.connected },
+        // Rows written in one millisecond have no stable order
         rows: rows.entries
-          .toReversed()
-          .map(({ text, notable }) => ({ text, notable })),
+          .map(({ text, notable }) => ({ text, notable }))
+          .toSorted(
+            (a, b) =>
+              a.text.localeCompare(b.text) ||
+              Number(a.notable) - Number(b.notable),
+          ),
       };
     }),
   );
@@ -141,8 +146,8 @@ test("a hello adds the machine with the default placement, and only a new machin
   ]);
   expect(result.got).toEqual({ version: "2.0.0", connected: true });
   expect(result.rows).toEqual([
-    { text: "box connected (version 1.0.0)", notable: true },
     { text: "box connected (version 1.0.0)", notable: false },
+    { text: "box connected (version 1.0.0)", notable: true },
     { text: "box connected (version 2.0.0)", notable: true },
   ]);
 });
@@ -238,7 +243,8 @@ test("a machine's name is trimmed, kept over a later hello, cleared by a blank o
         named: named.name,
         afterHello: afterHello.name,
         cleared: "name" in cleared,
-        rows: rows.entries.toReversed().map((entry) => entry.text),
+        // Rows written in one millisecond have no stable order
+        rows: rows.entries.map((entry) => entry.text).toSorted(),
       };
     }),
   );
