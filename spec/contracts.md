@@ -162,6 +162,11 @@ upgrade, which is where its identity comes from. The worker's
 caller's token, from the connection's login on the WebSocket upgrade or the
 HTTP request, and provides `CurrentCaller`. A handler refuses a scope that
 may not call it, and checks a worker's `machine` fields against its login.
+A worker token may call everything a `cli` token may (the `upkeep` command on a
+paired machine signs in with it); the `plugin` scope keeps its own limits, and
+the `dashboard`-only rows (`notifier.subscribe`, `.unsubscribe`,
+`.setCategories`) stay the dashboard's. Where a worker is held to its own
+machine or run inside a tag it may call, the handler narrows it.
 The dashboard, CLI and plugin call `ServerRpcs` over the server's RPC route;
 workers call it over their channel. `src/server.test.ts` checks that no two
 tags collide.

@@ -43,16 +43,16 @@ covered in [GitHub events](/events).
 
 ### What it serves
 
-| Route                        | Is                                                      |
-| ---------------------------- | ------------------------------------------------------- |
-| `GET /api/health`            | Health, with no token                                   |
-| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers        |
-| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket     |
-| `GET /api/channel`           | The worker channel                                      |
-| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                |
-| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none |
-| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard or CLI token       |
-| `GET /*`                     | The dashboard's files, else 404                         |
+| Route                        | Is                                                        |
+| ---------------------------- | --------------------------------------------------------- |
+| `GET /api/health`            | Health, with no token                                     |
+| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers          |
+| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket       |
+| `GET /api/channel`           | The worker channel                                        |
+| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                  |
+| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none   |
+| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token |
+| `GET /*`                     | The dashboard's files, else 404                           |
 
 Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
 
@@ -68,12 +68,17 @@ or when it fails, only the hours count.
 
 Every caller has a token with a scope:
 
-| Scope       | For                                            |
-| ----------- | ---------------------------------------------- |
-| `dashboard` | The web dashboard and the Android app          |
-| `cli`       | The CLI                                        |
-| `plugin`    | The OpenCode plugin, so agents can call Upkeep |
-| `worker`    | A worker. The token names its machine          |
+| Scope       | For                                                                            |
+| ----------- | ------------------------------------------------------------------------------ |
+| `dashboard` | The web dashboard and the Android app                                          |
+| `cli`       | The CLI                                                                        |
+| `plugin`    | The OpenCode plugin, so agents can call Upkeep                                 |
+| `worker`    | A worker, and the `upkeep` command on its machine. The token names its machine |
+
+A worker token may call everything a `cli` token may, so the `upkeep` command on
+a paired machine can do what you can. The plugin's token keeps its own, narrower
+limits: it can pull back held items but never answer them, and it can't change
+settings, profiles or tokens.
 
 The first token is made on the server's own machine, with no server running
 needed:
