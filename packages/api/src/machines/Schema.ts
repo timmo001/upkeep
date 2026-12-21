@@ -55,6 +55,8 @@ export const Machine = Schema.Struct({
   startedAt: Instant,
   /** Set while the worker is draining to restart: `version` is still what it runs, `installed` what it will run when it's back. */
   restart: Schema.optionalKey(Restart),
+  /** Set while the machine's worker is away: when its link dropped. Its `restart`, when there is one, says why; otherwise the link was lost. Cleared when it connects again. */
+  awaySince: Schema.optionalKey(Instant),
 });
 
 export interface Machine extends Schema.Schema.Type<typeof Machine> {}

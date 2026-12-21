@@ -7,6 +7,9 @@
  * a machine's changes alternate connected and disconnected.
  */
 import type { MachineId } from "@upkeep/api/ids";
+import { Service as Log } from "@upkeep/api/log/Service";
+import { wentAway } from "@upkeep/api/machines/away";
+import { Restart } from "@upkeep/api/machines/Schema";
 import {
   Context,
   DateTime,
@@ -15,11 +18,16 @@ import {
   Option,
   PubSub,
   Ref,
+  Schema,
   Semaphore,
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Change, WorkerClient } from "./Channel.ts";
+
+const decodeRestart = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Restart),
+);
 
 export interface Connection {
   readonly number: number;
@@ -50,8 +58,16 @@ export class Connections extends Context.Service<
       connection: Connection,
       persist: Effect.Effect<void>,
     ) => Effect.Effect<void>;
-    /** The link has closed: forgets the connection if it's still the machine's, and stamps `last_seen`. */
-    readonly closed: (connection: Connection) => Effect.Effect<void>;
+    /**
+     * The link has closed: forgets the connection if it's still the machine's,
+     * and stamps `last_seen`. A link the worker dropped (`dropped`, rather than
+     * the server ending it) leaves the machine away, since when, and the Log
+     * says why: the restart its worker announced, else the link was lost.
+     */
+    readonly closed: (
+      connection: Connection,
+      dropped: boolean,
+    ) => Effect.Effect<void>;
     /** Closes and forgets the machine's connection, if it has one, then runs `persist` under the same permit. */
     readonly evict: (
       machine: MachineId,
@@ -69,6 +85,7 @@ export const layer = Layer.effect(
   Connections,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log;
     const counter = yield* Ref.make(0);
     const live = yield* Ref.make<ReadonlyMap<MachineId, Connection>>(new Map());
     const permit = yield* Semaphore.make(1);
@@ -114,7 +131,7 @@ export const layer = Layer.effect(
         }),
       );
 
-    const closed = (connection: Connection) =>
+    const closed = (connection: Connection, dropped: boolean) =>
       permit.withPermit(
         Effect.gen(function* () {
           const current = (yield* Ref.get(live)).get(connection.machine);
@@ -123,11 +140,37 @@ export const layer = Layer.effect(
 
           yield* remove(connection.machine);
 
-          const now = DateTime.formatIso(yield* DateTime.now);
+          const at = yield* DateTime.now;
+          const now = DateTime.formatIso(at);
 
-          yield* sql`UPDATE machines SET last_seen = ${now} WHERE id = ${connection.machine}`.pipe(
+          const [row] = yield* sql<{
+            readonly version: string;
+            readonly restart: string | null;
+          }>`UPDATE machines SET last_seen = ${now},
+            away_since = ${dropped ? now : null}
+            WHERE id = ${connection.machine} RETURNING version, restart`.pipe(
             Effect.orDie,
           );
+
+          if (dropped && row !== undefined)
+            yield* log.append({
+              kind: "system",
+              text: wentAway(connection.machine, {
+                version: row.version,
+                ...Option.match(
+                  row.restart === null
+                    ? Option.none()
+                    : decodeRestart(row.restart),
+                  {
+                    onNone: () => ({}),
+                    onSome: (restart) => ({ restart }),
+                  },
+                ),
+              }),
+              notable: true,
+              level: "info",
+            });
+
           yield* announce(connection.machine, false);
         }),
       );

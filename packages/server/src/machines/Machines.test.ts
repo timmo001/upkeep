@@ -207,6 +207,75 @@ test("a hello adds the machine with the default placement, and only a new machin
     { text: "box connected (version 1.0.0)", notable: false },
     { text: "box connected (version 1.0.0)", notable: true },
     { text: "box connected (version 2.0.0)", notable: true },
+    {
+      text: "box went away: the link was lost, with no reason given",
+      notable: true,
+    },
+  ]);
+});
+
+test("a worker that announced a restart is away for that restart, one that didn't is lost, and the next hello clears it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const id = machineId("box");
+      const get = () => machines.get({ machine: id });
+
+      const draining = yield* attach(id);
+
+      yield* sayHello(draining);
+
+      const before = yield* get();
+
+      yield* sayHello(draining, { restart: { installed: "2.0.0" } });
+      yield* draining.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+
+      const restarting = yield* get();
+
+      const back = yield* attach(id);
+
+      yield* sayHello(back, { version: "2.0.0", instance: "two" });
+
+      const cleared = yield* get();
+
+      // A worker that says nothing before its link drops, as an older one doesn't
+      yield* back.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+
+      const lost = yield* get();
+      const rows = yield* log.read({ limit: 20, kinds: ["system"] });
+
+      return {
+        before: before.awaySince,
+        restarting: {
+          since: restarting.awaySince !== undefined,
+          installed: restarting.restart?.installed,
+        },
+        cleared: cleared.awaySince,
+        lost: {
+          since: lost.awaySince !== undefined,
+          restart: lost.restart,
+        },
+        lines: rows.entries
+          .filter(({ text }) => text.includes("went away"))
+          .map(({ text, notable }) => ({ text, notable }))
+          .toSorted((a, b) => a.text.localeCompare(b.text)),
+      };
+    }),
+  );
+
+  expect(result.before).toBeUndefined();
+  expect(result.restarting).toEqual({ since: true, installed: "2.0.0" });
+  expect(result.cleared).toBeUndefined();
+  expect(result.lost).toEqual({ since: true, restart: undefined });
+  expect(result.lines).toEqual([
+    { text: "box went away: restarting onto 2.0.0", notable: true },
+    {
+      text: "box went away: the link was lost, with no reason given",
+      notable: true,
+    },
   ]);
 });
 

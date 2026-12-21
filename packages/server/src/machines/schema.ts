@@ -22,4 +22,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "machines", name: "started_at", type: "TEXT" },
   { table: "machines", name: "name", type: "TEXT" },
   { table: "machines", name: "restart", type: "TEXT" },
+  // When a worker's link last dropped, while it's away
+  { table: "machines", name: "away_since", type: "TEXT" },
 ];

@@ -35,6 +35,7 @@ import {
   type Hello,
 } from "@upkeep/api/machines/Schema";
 import { Service } from "@upkeep/api/machines/Service";
+import { awayFor } from "@upkeep/api/machines/away";
 import { openLink, makeLinkServer } from "@upkeep/api/mux";
 import { protocol } from "@upkeep/api/protocol";
 import {
@@ -75,6 +76,7 @@ interface Row {
   readonly started_at: string | null;
   readonly name: string | null;
   readonly restart: string | null;
+  readonly away_since: string | null;
 }
 
 const capabilitiesJson = Schema.fromJsonString(Capabilities);
@@ -109,6 +111,8 @@ const toMachine = (row: Row, connected: boolean): Machine =>
       Option.isSome(decodeRestart(row.restart)) && {
         restart: JSON.parse(row.restart),
       }),
+    // Only a machine that isn't connected is away
+    ...(!connected && row.away_since !== null && { awaySince: row.away_since }),
   });
 
 export const layerService = Layer.effect(
@@ -171,7 +175,8 @@ export const layerService = Layer.effect(
           worker: input.protocol,
         });
 
-      const now = DateTime.formatIso(yield* DateTime.now);
+      const at = yield* DateTime.now;
+      const now = DateTime.formatIso(at);
       const before = yield* Ref.make<Row | undefined>(undefined);
 
       const persist = sql
@@ -206,7 +211,7 @@ export const layerService = Layer.effect(
               ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
                 capabilities = excluded.capabilities, last_seen = excluded.last_seen,
                 started_at = CASE WHEN machines.instance IS excluded.instance THEN machines.started_at ELSE excluded.started_at END,
-                instance = excluded.instance, restart = excluded.restart`;
+                instance = excluded.instance, restart = excluded.restart, away_since = NULL`;
 
             yield* Ref.set(before, existing);
           }),
@@ -220,11 +225,17 @@ export const layerService = Layer.effect(
       const known = yield* Ref.get(before);
       const changed = known === undefined || known.version !== input.version;
 
+      // How long the machine was away, when it's coming back from a dropped link
+      const away =
+        known?.away_since == null
+          ? undefined
+          : awayFor(DateTime.makeUnsafe(known.away_since), at);
+
       yield* log.append({
         kind: "system",
         text:
           input.restart === undefined
-            ? `${input.machine} connected (version ${input.version})`
+            ? `${input.machine} connected (version ${input.version})${away === undefined ? "" : `, away ${away}`}`
             : `${input.machine} will restart from ${input.version}${input.restart.installed === undefined ? "" : ` to ${input.restart.installed}`}`,
         notable: changed || input.restart !== undefined,
         level: "info",
@@ -450,8 +461,9 @@ export const layerChannel = Layer.effect(
       const connection = yield* setup;
 
       yield* link.closed.pipe(
-        Effect.ensuring(
-          connections.closed(connection).pipe(
+        Effect.onExit((exit) =>
+          // The server's own end (its scope closing) isn't the worker's link dropping
+          connections.closed(connection, Exit.isSuccess(exit)).pipe(
             Effect.andThen(
               Effect.forkIn(
                 Effect.sleep(clientGrace).pipe(
