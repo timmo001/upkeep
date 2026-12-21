@@ -1,6 +1,6 @@
 /**
  * The model check's decisions, as pure functions: which places use a model
- * that isn't served or that a profile says otherwise about, which served
+ * that isn't served or is retired, or that a profile says otherwise about, which served
  * models are new in a role's family and when they're ready for a look
  * (two weeks after first sight), and when the monthly pass is due. A model
  * in a profile is written `provider/id#variant`; what OpenCode serves is
@@ -41,6 +41,11 @@ export type Flag =
     }
   | { readonly kind: "gone"; readonly place: string; readonly model: string }
   | {
+      readonly kind: "retired";
+      readonly place: string;
+      readonly model: string;
+    }
+  | {
       readonly kind: "contradiction";
       readonly place: string;
       readonly model: string;
@@ -61,15 +66,16 @@ export const contradicts = (model: string, profile: string) =>
   (variantOf(model) !== undefined && variantOf(model) !== variantOf(profile));
 
 /**
- * What the places raise: a model in use that isn't served, a catalogue entry
- * for a model that's gone, a place whose model differs from its role's
- * profile, and two places doing one job on different models. A served model
- * that matches its profile raises nothing.
+ * What the places raise: a model in use that isn't served or that OpenCode
+ * marks retired, a catalogue entry for a model that's gone, a place whose
+ * model differs from its role's profile, and two places doing one job on
+ * different models. A served model that matches its profile raises nothing.
  */
 export const placeFlags = (
   places: ReadonlyArray<Place>,
   served: ReadonlySet<string>,
   profiles: Profiles,
+  retired: ReadonlySet<string> = new Set(),
 ): ReadonlyArray<Flag> => {
   const flags: Array<Flag> = [];
   const byRole = new Map<Role, Array<Place>>();
@@ -78,6 +84,12 @@ export const placeFlags = (
     if (!served.has(modelOf(place.model)))
       flags.push({
         kind: place.catalogue === true ? "gone" : "unserved",
+        place: place.place,
+        model: modelOf(place.model),
+      });
+    else if (place.catalogue !== true && retired.has(modelOf(place.model)))
+      flags.push({
+        kind: "retired",
         place: place.place,
         model: modelOf(place.model),
       });

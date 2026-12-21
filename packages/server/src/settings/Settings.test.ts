@@ -155,7 +155,6 @@ test("profiles start as the approved table and a change replaces the map and wri
   ]);
 });
 
-<<<<<<< HEAD
 test("a stored map in the old shape still reads, as lists of one", async () => {
   const stored = await run(
     Effect.gen(function* () {

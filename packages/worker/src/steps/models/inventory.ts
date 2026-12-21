@@ -1,14 +1,14 @@
 /**
  * Reading the models a repository's files name, for the model check: an
- * OpenCode config (`model`, `small_model`, each agent's `model`, and the
- * models its providers list), an agent file's front matter, or any settings
- * file with `model` keys. Each becomes a `Place`. A file that doesn't parse
- * or doesn't have the shape it should is the caller's to report; nothing
- * here guesses.
+ * OpenCode 2 config (`model`, `small_model`, each of `agents`' `model`, and
+ * the models its `providers` list that aren't disabled), an agent file's
+ * front matter, or any settings file with `model` keys. Each becomes a
+ * `Place`. A file that doesn't parse or doesn't have the shape it should is
+ * the caller's to report; nothing here guesses.
  */
 import type { RepoSlug } from "@upkeep/api/ids";
 import { Role } from "@upkeep/api/sessions/Schema";
-import { Option, Result, Schema } from "effect";
+import { Option, Predicate, Result, Schema } from "effect";
 import * as YAML from "yaml";
 import type { Place } from "./flags.ts";
 
@@ -58,20 +58,35 @@ const frontMatter = (text: string) => {
   return found === undefined ? Result.succeed({}) : parseYaml(found);
 };
 
+const OpencodeModel = Schema.Union([
+  Schema.String,
+  Schema.Struct({
+    providerID: Schema.String,
+    model: Schema.String,
+    variant: Schema.optionalKey(Schema.String),
+  }),
+]);
+
+/** OpenCode 2's config: `agents` and `providers`, where 1's were `agent` and `provider`. */
 const OpencodeConfig = Schema.Struct({
-  model: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(OpencodeModel),
   small_model: Schema.optionalKey(Schema.String),
-  agent: Schema.optionalKey(
+  agents: Schema.optionalKey(
     Schema.Record(
       Schema.String,
-      Schema.Struct({ model: Schema.optionalKey(Schema.String) }),
+      Schema.Struct({ model: Schema.optionalKey(OpencodeModel) }),
     ),
   ),
-  provider: Schema.optionalKey(
+  providers: Schema.optionalKey(
     Schema.Record(
       Schema.String,
       Schema.Struct({
-        models: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+        models: Schema.optionalKey(
+          Schema.Record(
+            Schema.String,
+            Schema.Struct({ disabled: Schema.optionalKey(Schema.Boolean) }),
+          ),
+        ),
       }),
     ),
   ),
@@ -95,11 +110,19 @@ const placeName = (where: Where, key: string) =>
 const named = (value: string | undefined, fallback: Role | undefined) =>
   value !== undefined && isRole(value) ? value : fallback;
 
+/** A model as the config writes it: `provider/id#variant`, or its object form. */
+const configured = (value: typeof OpencodeModel.Type | undefined) =>
+  value === undefined
+    ? undefined
+    : Predicate.isString(value)
+      ? value
+      : `${value.providerID}/${value.model}${value.variant === undefined ? "" : `#${value.variant}`}`;
+
 const opencodePlaces = (config: typeof OpencodeConfig.Type, where: Where) => {
   const places: Array<Place> = [];
 
   for (const [key, value] of [
-    ["model", config.model],
+    ["model", configured(config.model)],
     ["small_model", config.small_model],
   ] as const) {
     const model = modelString(value);
@@ -112,24 +135,26 @@ const opencodePlaces = (config: typeof OpencodeConfig.Type, where: Where) => {
       });
   }
 
-  for (const [name, agent] of Object.entries(config.agent ?? {})) {
-    const model = modelString(agent.model);
+  for (const [name, agent] of Object.entries(config.agents ?? {})) {
+    const model = modelString(configured(agent.model));
 
     if (Option.isSome(model))
       places.push({
-        place: placeName(where, `agent.${name}`),
+        place: placeName(where, `agents.${name}`),
         model: model.value,
         role: named(name, where.role),
       });
   }
 
-  for (const [provider, entry] of Object.entries(config.provider ?? {}))
-    for (const id of Object.keys(entry.models ?? {}))
-      places.push({
-        place: placeName(where, `provider.${provider}.models.${id}`),
-        model: `${provider}/${id}`,
-        catalogue: true,
-      });
+  // A model set `disabled` is switched off on purpose, so it's no catalogue entry that went missing
+  for (const [provider, entry] of Object.entries(config.providers ?? {}))
+    for (const [id, override] of Object.entries(entry.models ?? {}))
+      if (override.disabled !== true)
+        places.push({
+          place: placeName(where, `providers.${provider}.models.${id}`),
+          model: `${provider}/${id}`,
+          catalogue: true,
+        });
 
   return places;
 };

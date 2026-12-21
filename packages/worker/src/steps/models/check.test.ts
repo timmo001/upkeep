@@ -10,6 +10,7 @@ import { OpenCode } from "@upkeep/opencode-client/Client";
 import { StepCall, type StepContext } from "@upkeep/api/steps";
 import { layer as runsLayer, start } from "@upkeep/server/runs/testing";
 import { Effect, Layer, ManagedRuntime, Result } from "effect";
+import { HttpClient } from "effect/http";
 import { layer as checkoutsLayer } from "../../checkouts/Checkouts.ts";
 import { layerAmbient } from "../../checkouts/GitAuth.ts";
 import { removeRoot, tempRoot } from "../../checkouts/testing.ts";
@@ -27,9 +28,19 @@ const input = StepCall.cases["model-check"].make({});
 const serving = Layer.effect(
   OpenCode,
   Effect.map(OpenCode, (none) =>
-    OpenCode.of({ ...none, models: () => Effect.succeed(["acme/model-1"]) }),
+    OpenCode.of({
+      ...none,
+      catalog: () =>
+        Effect.succeed([{ providerID: "acme", modelID: "model-1" }]),
+    }),
   ),
 ).pipe(Layer.provide(OpenCode.layerNone));
+
+/** A network that's never reached: the check fails on the files before it reads a ranking. */
+const offline = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make(() => Effect.die("The test reached the network")),
+);
 
 test("a git failure that will pass fails model-check, not drift, and is transient", async () => {
   const root = tempRoot();
@@ -55,6 +66,7 @@ test("a git failure that will pass fails model-check, not drift, and is transien
         },
       }),
       serving,
+      offline,
       BunServices.layer,
     ),
   );

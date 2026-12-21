@@ -197,6 +197,29 @@ const model = gen.constantFrom(
   "x/other",
 );
 
+test("a model OpenCode marks retired is flagged where it's in use, never as a catalogue entry", () => {
+  const places: ReadonlyArray<Place> = [
+    { place: "profile:builder", model: "anthropic/claude-sonnet-5" },
+    { place: "profile:reviewer", model: "openai/gpt-6#high" },
+    { place: "a:cat", model: "anthropic/claude-haiku-5", catalogue: true },
+  ];
+
+  const flags = placeFlags(
+    places,
+    everyProfile,
+    profiles,
+    new Set(["anthropic/claude-sonnet-5", "anthropic/claude-haiku-5"]),
+  );
+
+  expect(flags).toEqual([
+    {
+      kind: "retired",
+      place: "profile:builder",
+      model: "anthropic/claude-sonnet-5",
+    },
+  ]);
+});
+
 const variant = gen.constantFrom("", "#high", "#low");
 
 propTest(
