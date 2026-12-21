@@ -110,13 +110,17 @@ const facts = (
     }
   </gw-facts>`;
 
-/** The change's diff, every file in a fold of its own, with the Semantic / Plain switch above. */
+/** No semantic diffs, one array, so a review without them doesn't draw its files again on every render. */
+const unread: ReadonlyArray<never> = [];
+
+/** The change's diff, every file in a fold of its own, with the Semantic / Plain switch above, Semantic when the worker saved sem-jiff's read of it. */
 export const changeDiff = (detail: ReviewDetail) =>
   html`<upkeep-diff
     data-diff
     controls
     copy
     .patch=${detail.patch}
+    .semantic=${detail.semantic ?? unread}
   ></upkeep-diff>`;
 
 /** The row of one file in the list: its path and what it changes. */
