@@ -44,7 +44,7 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("held.withdraw", {
     payload: WithdrawHeld,
     success: Held,
-    error: HeldNotFound,
+    error: Schema.Union([HeldNotFound, AlreadyAnswered, HeldClosed]),
   }),
   Rpc.make("held.detail", {
     payload: HeldRef,

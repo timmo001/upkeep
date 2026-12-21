@@ -1448,6 +1448,120 @@ test("held.withdraw: his Dismiss only without choices, an agent pulls back only 
   ]);
 });
 
+test("held.withdraw: an agent's pull-back of an item already answered or closed is refused with the answer that stood, where the watcher and his Dismiss stay idempotent", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+      const lead = SessionId.make("ses_upkeep_lead");
+
+      yield* link;
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: lead,
+          coordinator: upkeep,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      const hold = (title: string, choices: boolean) =>
+        Effect.flatMap(HeldService, (held) =>
+          held.hold({
+            kind: choices ? "decision" : "asks-you",
+            coordinator: upkeep,
+            title,
+            summary: "",
+            ...(choices && { recommendation: "yes" }),
+            choices: choices
+              ? [
+                  { id: "yes", label: "Yes" },
+                  { id: "no", label: "No" },
+                ]
+              : [],
+            about: {},
+          }),
+        );
+
+      const answered = yield* hold("Answered first", true);
+      const gone = yield* hold("Already gone", false);
+
+      yield* Effect.flatMap(HeldService, (held) =>
+        held.answer({ held: answered.id, choice: "no", from: "dashboard" }),
+      );
+
+      yield* Effect.flatMap(HeldService, (held) =>
+        held.withdraw({ held: gone.id }),
+      );
+
+      const withdraw = (
+        input: { held: HeldId; reason?: string; session?: SessionId },
+        token: string,
+      ) =>
+        HttpServer.addressFormattedWith((server) =>
+          Effect.flatMap(HeldService, (held) => held.withdraw(input)).pipe(
+            Effect.provide(remote(server, token)),
+            Effect.match({
+              onSuccess: (item) => `ok: ${item.state}`,
+              onFailure: (error) => {
+                switch (error._tag) {
+                  case "AlreadyAnswered":
+                    return `AlreadyAnswered: ${error.answer.choice} from ${error.answer.from}`;
+                  case "HeldClosed":
+                    return `HeldClosed: ${error.state}`;
+                  default:
+                    return error._tag;
+                }
+              },
+            }),
+          ),
+        );
+
+      const because = "Pulling back the stale one";
+
+      const outcomes = {
+        pullBackAnswered: yield* withdraw(
+          { held: answered.id, reason: because, session: lead },
+          scoped.plugin,
+        ),
+        pullBackWithdrawn: yield* withdraw(
+          { held: gone.id, reason: because, session: lead },
+          scoped.plugin,
+        ),
+        dismissWithdrawn: yield* withdraw({ held: gone.id }, scoped.dashboard),
+      };
+
+      const after = yield* Effect.flatMap(HeldService, (held) =>
+        held.get({ held: answered.id }),
+      );
+
+      return {
+        outcomes,
+        after: {
+          state: after.state,
+          choice: after.answer?.choice,
+          pulledBack: after.pulledBack,
+        },
+      };
+    }),
+  );
+
+  expect(result.outcomes).toEqual({
+    pullBackAnswered: "AlreadyAnswered: no from dashboard",
+    pullBackWithdrawn: "HeldClosed: withdrawn",
+    dismissWithdrawn: "ok: withdrawn",
+  });
+
+  expect(result.after).toEqual({
+    state: "answered",
+    choice: "no",
+    pulledBack: undefined,
+  });
+});
+
 test("a session never answers a permission, Allow always included, and an answer it records is shown as recorded by it, never as his", async () => {
   const result = await run(
     Effect.gen(function* () {

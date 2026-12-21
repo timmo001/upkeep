@@ -41,7 +41,10 @@ answers it: it needs a `reason`, and the plugin stamps the session it was called
 from. A session may pull back only its own coordinator's items, and only a
 coordinator's session may pull back one with choices, such as a permission.
 Decisions, the Log and the Inbox show it as `Pulled back by <coordinator>:
-<reason>`, never as dismissed by you.
+<reason>`, never as dismissed by you. An item you've already answered, or one
+already closed, can't be pulled back: the tool fails with `AlreadyAnswered`
+and the answer that stood, or `HeldClosed`, so the agent never reads it as
+done.
 
 A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the

@@ -8,10 +8,17 @@
  * `by` from the token: the dashboard is his Dismiss, of an item with nothing to
  * choose; every other caller is the system. An agent pulls an item back only
  * with a reason, from a live session of the item's own coordinator, and only a
- * coordinator's session takes back an item with choices. The worker takes back
- * a permission whose prompt left a session on its own machine. The server's
- * own withdrawals (supersede, refresh) call the service, not this.
+ * coordinator's session takes back an item with choices; one already answered
+ * or closed is refused with the answer that stood, never an ok for an item
+ * left as it was. The worker takes back a permission whose prompt left a
+ * session on its own machine. The server's own withdrawals (supersede,
+ * refresh) call the service, not this.
  */
+import {
+  AlreadyAnswered,
+  type Held,
+  HeldClosed,
+} from "@upkeep/api/held/Schema";
 import { Service } from "@upkeep/api/held/Service";
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
@@ -142,6 +149,13 @@ const withdraw = ServerRpcs.toLayerHandler(
 
     const refuse = (message: string) => new Unauthorized({ message });
 
+    const closed = (item: Held) =>
+      Effect.fail(
+        item.state === "answered" && item.answer !== undefined
+          ? new AlreadyAnswered({ held: item.id, answer: item.answer })
+          : new HeldClosed({ held: item.id, state: item.state }),
+      );
+
     const sessionOf = (session: SessionId) =>
       sessions
         .get({ session })
@@ -218,12 +232,22 @@ const withdraw = ServerRpcs.toLayerHandler(
           "Only a coordinator pulls back an item with choices; ask it to",
         );
 
-      return yield* held.withdraw({
+      // A pull-back of an item already answered or closed doesn't take: the
+      // agent is told so, with the answer that stood, rather than an ok for
+      // an item left as it was. Checked again after, for an answer that lands
+      // in between
+      if (item.state !== "open") return yield* closed(item);
+
+      const pulled = yield* held.withdraw({
         held: input.held,
         by: "system",
         reason: input.reason.trim(),
         session: session.id,
       });
+
+      if (pulled.state !== "withdrawn") return yield* closed(pulled);
+
+      return pulled;
     });
   }),
 );

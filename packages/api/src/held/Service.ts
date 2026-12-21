@@ -33,7 +33,14 @@ export interface Interface {
     Held,
     HeldNotFound | AlreadyAnswered | HeldClosed | InvalidAnswer
   >;
-  readonly withdraw: (input: WithdrawHeld) => Effect.Effect<Held, HeldNotFound>;
+  /**
+   * Takes an open item back; one already closed is returned unchanged. Over
+   * RPC an agent's pull-back of an item that isn't open is refused instead,
+   * with the answer that stood or the state it closed in.
+   */
+  readonly withdraw: (
+    input: WithdrawHeld,
+  ) => Effect.Effect<Held, HeldNotFound | AlreadyAnswered | HeldClosed>;
   /** A `review` item's stored change, apart from the item; null when it has none. */
   readonly detail: (
     input: HeldRef,
