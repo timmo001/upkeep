@@ -27,6 +27,7 @@ import type { Move } from "@upkeep/api/moves/Schema";
 import { since } from "../live/support.ts";
 import { phCheckCircle, phCircle } from "../icons.ts";
 import { staleIdle } from "./menu.ts";
+import type { Names } from "./moves.ts";
 import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
 import type { Branch, Node, Row } from "./tree.ts";
 import { capitalised } from "./title.ts";
@@ -66,7 +67,13 @@ const toneOf = (state: string): Tone => {
 };
 
 /** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. A session in a move that's going on says where it's moving to, under a permission it asks. */
-export const chipOf = (row: Row, asks: number, now: number, move?: Move) => {
+export const chipOf = (
+  row: Row,
+  asks: number,
+  now: number,
+  move?: Move,
+  names?: Names,
+) => {
   if (asks > 0)
     return {
       chip: asks > 1 ? `permission ×${asks}` : "permission",
@@ -75,7 +82,7 @@ export const chipOf = (row: Row, asks: number, now: number, move?: Move) => {
 
   if (move?.state === "moving" || move?.state === "waiting")
     return {
-      chip: `${move.state} → ${move.to}`,
+      chip: `${move.state} → ${names?.get(move.to) ?? move.to}`,
       tone: move.state === "waiting" ? ("warning" as const) : ("info" as const),
     };
 
@@ -102,6 +109,8 @@ export interface NavInput {
   readonly work: ReadonlyArray<Work>;
   /** The open moves, by each session they hold: a row says where it's moving to. */
   readonly moving?: ReadonlyMap<SessionId, Move>;
+  /** The names machines are called by, for those that have one: a row's chip says where it's moving to by name. */
+  readonly names?: Names;
   readonly now: number;
   /** While selecting: the sessions ticked, each agent's icon showing it. Left out when not selecting. */
   readonly ticked?: ReadonlySet<SessionId>;
@@ -195,6 +204,7 @@ const rowItem = (
     input.asking.get(row.id) ?? 0,
     input.now,
     input.moving?.get(row.id),
+    input.names,
   );
 
   const { badge, title } = agentName(
@@ -282,6 +292,7 @@ export const navOf = (input: NavInput): NavItem[] => {
             input.asking.get(own.row.id) ?? 0,
             input.now,
             input.moving?.get(own.row.id),
+            input.names,
           );
 
     // The coordinator's own session gives its row the state; its agents come under the row

@@ -7,9 +7,11 @@
 export const capitalised = (title: string) =>
   title.replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
 
-/** The title a rename saves, trimmed as the server trims it, or undefined when there's nothing to save: empty, or what it already is. */
-export const renamedTo = (draft: string, title: string) => {
+/** The title a rename saves, trimmed as the server trims it, or undefined when there's nothing to save: empty, or what it already is. A name that can be cleared saves "" when it's emptied. */
+export const renamedTo = (draft: string, title: string, clearable = false) => {
   const trimmed = draft.trim();
 
-  return trimmed === "" || trimmed === title.trim() ? undefined : trimmed;
+  if (trimmed === title.trim()) return undefined;
+
+  return trimmed === "" && !clearable ? undefined : trimmed;
 };

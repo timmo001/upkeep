@@ -51,6 +51,7 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { Choice, Held, ReviewDetail } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { CoordinatorId, WikiPath } from "@upkeep/api/ids";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Page, Proposal } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { DateTime, Effect } from "effect";
@@ -61,9 +62,12 @@ import { announce } from "../decisions/toast.ts";
 import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
 import { phCaretLeft } from "../icons.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
+import { movingContext } from "../shell/moves.ts";
 import { Picked, within } from "../shell/picked.ts";
 import type { Remote } from "../shell/remote.ts";
 import "../shell/split.ts";
+import { memoised } from "../live/support.ts";
+import { namesOf } from "../sessions/moves.ts";
 import { Sheet, sheetStyles, type Services } from "../search/sheet.ts";
 import { changeSummary, fileCounts, fileDiff, filesOfChange } from "./code.ts";
 import { followLink } from "../decisions/links.ts";
@@ -91,6 +95,8 @@ type Read =
   | { readonly kind: "failed" };
 
 const reading: Read = { kind: "loading" };
+
+const noMachines: ReadonlyArray<Machine> = [];
 
 /** Fields and controls that own their keys: j and k leave them alone. */
 const owns =
@@ -550,6 +556,14 @@ export class Review extends Sheet implements AnswerHost {
       },
     });
   }
+
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
+
+  /** The machines' names, one slot memoised on the machines list. */
+  private readonly machineNames = memoised(namesOf);
 
   protected override opened(remote: Remote) {
     this.loadedFor = undefined;
@@ -1716,13 +1730,18 @@ export class Review extends Sheet implements AnswerHost {
     const file = files.find((each) => each.path === chosen);
 
     const summary = html`<div class="summary" data-summary>
-      ${changeSummary(item, detail, this.nameOf(item.coordinator), (link) =>
-        followLink(
-          link,
-          item.coordinator,
-          this.open.value,
-          this.selected.value,
-        ),
+      ${changeSummary(
+        item,
+        detail,
+        this.nameOf(item.coordinator),
+        (link) =>
+          followLink(
+            link,
+            item.coordinator,
+            this.open.value,
+            this.selected.value,
+          ),
+        this.machineNames(this.moving.value?.machines ?? noMachines),
       )}
     </div>`;
 

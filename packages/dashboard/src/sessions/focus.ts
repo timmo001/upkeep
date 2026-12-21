@@ -15,18 +15,20 @@ import type {
 import { html, LitElement } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { phTerminalWindow } from "../icons.ts";
-import { capitalised } from "./title.ts";
+import { machineLabel, type Names } from "./moves.ts";
 
 export interface Request {
   readonly title: string;
   /** The desktops to choose from, in the order to list them. */
   readonly desktops: ReadonlyArray<string>;
+  /** The names machines are called by, for those that have one. */
+  readonly names: Names;
 }
 
 export const optionsOf = (request: Request): ReadonlyArray<OptionItem> =>
   request.desktops.map((machine) => ({
     value: machine,
-    label: capitalised(machine),
+    label: machineLabel(request.names, machine),
     icon: phTerminalWindow,
   }));
 

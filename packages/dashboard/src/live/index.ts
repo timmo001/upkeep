@@ -26,6 +26,7 @@ import {
   LiveItem,
 } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Run, WorkTimeStatus } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -46,6 +47,8 @@ import {
   selectedContext,
 } from "../shell/contexts.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
+import { movingContext } from "../shell/moves.ts";
+import { type Names, namesOf } from "../sessions/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import { countBy, matchesQuery } from "../shell/search.ts";
 import { applyChange, keyOf } from "./apply.ts";
@@ -82,6 +85,8 @@ interface Row {
 }
 
 const kinds = ["Session", "Run", "Check"] as const;
+
+const noMachines: ReadonlyArray<Machine> = [];
 
 const day = 24 * 60 * 60 * 1000;
 
@@ -299,8 +304,25 @@ export class LivePanel extends LitElement {
     callback: () => this.reopen(),
   });
 
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
+
+  /** The machines' names, one slot memoised on the machines list. */
+  private readonly namesFor = memoised(namesOf);
+
+  private names() {
+    return this.namesFor(this.moving.value?.machines ?? noMachines);
+  }
+
+  /** What a machine is called: its name when it has one, else its id. */
+  private machineName(machine: string) {
+    return this.names().get(machine) ?? machine;
+  }
+
   private readonly described = memoised(
-    (items: ReadonlyArray<LiveItem>): ReadonlyArray<Row> =>
+    (items: ReadonlyArray<LiveItem>, names: Names): ReadonlyArray<Row> =>
       items.map((item) => {
         const named = describe(item);
 
@@ -315,6 +337,7 @@ export class LivePanel extends LitElement {
             item.coordinator,
             item.work,
             item.machine,
+            item.machine === undefined ? undefined : names.get(item.machine),
           ]
             .filter((part) => part !== undefined)
             .join(" "),
@@ -592,7 +615,14 @@ export class LivePanel extends LitElement {
       <span class="quiet why">${item.why}</span>
       <span class="quiet coordinator">${item.coordinator}</span>
       <span class="quiet meta"
-        >${[item.why, each.detail, item.work, item.machine]
+        >${[
+          item.why,
+          each.detail,
+          item.work,
+          item.machine === undefined
+            ? undefined
+            : this.machineName(item.machine),
+        ]
           .filter((part) => part !== undefined && part !== "")
           .join(" · ")}</span
       >
@@ -757,7 +787,7 @@ export class LivePanel extends LitElement {
                 item.machine === undefined
                   ? nothing
                   : html`<dt>Machine</dt>
-                      <dd>${item.machine}</dd>`
+                      <dd>${this.machineName(item.machine)}</dd>`
               }
               ${
                 fresh === undefined
@@ -835,7 +865,7 @@ export class LivePanel extends LitElement {
     const now = Date.now();
     const work = this.work();
     const away = this.workTime;
-    const rows = this.described(this.items);
+    const rows = this.described(this.items, this.names());
     const view = this.view(rows, this.query, this.picked);
     const key = this.md.selected;
 

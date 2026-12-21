@@ -22,8 +22,7 @@ import {
   phTerminalWindow,
   phX,
 } from "../icons.ts";
-import { type Elsewhere, isOnline, noWhere } from "./moves.ts";
-import { capitalised } from "./title.ts";
+import { type Elsewhere, isOnline, machineLabel, noWhere } from "./moves.ts";
 import type { Row } from "./tree.ts";
 
 const hour = 60 * 60 * 1000;
@@ -114,7 +113,7 @@ const moveItems = (target: MenuTarget): ReadonlyArray<MenuItem> => {
       {
         value: "cancel-move",
         label: "Cancel move",
-        description: `Waiting for ${capitalised(move.to)}; it stays on ${capitalised(move.from)}`,
+        description: `Waiting for ${machineLabel(where.names, move.to)}; it stays on ${machineLabel(where.names, move.from)}`,
         icon: phX,
       },
     ];
@@ -136,8 +135,8 @@ const moveItems = (target: MenuTarget): ReadonlyArray<MenuItem> => {
         ...item,
         description:
           move.state === "landed"
-            ? `Landed on ${capitalised(move.to)}`
-            : `Moving to ${capitalised(move.to)}`,
+            ? `Landed on ${machineLabel(where.names, move.to)}`
+            : `Moving to ${machineLabel(where.names, move.to)}`,
         disabled: true,
       },
     ];
@@ -146,7 +145,7 @@ const moveItems = (target: MenuTarget): ReadonlyArray<MenuItem> => {
     return [
       {
         ...item,
-        description: `${capitalised(machine)} is offline, so it can move once it's back`,
+        description: `${machineLabel(where.names, machine)} is offline, so it can move once it's back`,
         disabled: true,
       },
     ];
@@ -178,14 +177,14 @@ const renameItem = (target: MenuTarget): MenuItem => {
   if (move !== undefined)
     return {
       ...item,
-      description: `It's moving to ${capitalised(move.to)}, so it can be renamed once it's there`,
+      description: `It's moving to ${machineLabel(where.names, move.to)}, so it can be renamed once it's there`,
       disabled: true,
     };
 
   if (machine !== undefined && !isOnline(where, machine))
     return {
       ...item,
-      description: `${capitalised(machine)} is offline, so it can be renamed once it's back`,
+      description: `${machineLabel(where.names, machine)} is offline, so it can be renamed once it's back`,
       disabled: true,
     };
 
@@ -217,7 +216,7 @@ const focusItem = (target: MenuTarget): MenuItem => {
   if (machine !== undefined && !isOnline(where, machine))
     return {
       ...item,
-      description: `${capitalised(machine)} is offline, so it can come to the front once it's back`,
+      description: `${machineLabel(where.names, machine)} is offline, so it can come to the front once it's back`,
       disabled: true,
     };
 

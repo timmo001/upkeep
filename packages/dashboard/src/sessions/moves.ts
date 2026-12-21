@@ -9,6 +9,7 @@
 import type { MachineId, SessionId } from "@upkeep/api/ids";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
+import { capitalised } from "./title.ts";
 
 /** How long a failed move shows in the chat after it ended, as the server keeps it. */
 export const failedFor = 60 * 60 * 1000;
@@ -81,6 +82,20 @@ export const latest = (
     : undefined;
 };
 
+/** The machines that have a name, by id: the id shows for the rest. */
+export type Names = ReadonlyMap<string, string>;
+
+export const namesOf = (machines: ReadonlyArray<Machine>): Names =>
+  new Map(
+    machines.flatMap((machine) =>
+      machine.name === undefined ? [] : [[machine.id, machine.name] as const],
+    ),
+  );
+
+/** What a machine is called wherever the page names it: its name, else its id with the first letter capitalised. */
+export const machineLabel = (names: Names, machine: string) =>
+  names.get(machine) ?? capitalised(machine);
+
 /** What the page knows of the machines: who is online, who a session can move to, and where a Herdr window can open. */
 export interface Elsewhere {
   /** Whether the machines have been listed: before that nothing is known to be offline. */
@@ -90,6 +105,7 @@ export interface Elsewhere {
   readonly targets: ReadonlyArray<string>;
   /** The connected machines with a Herdr window to open in: `herdr-app` and `hc` both. */
   readonly desktops: ReadonlyArray<string>;
+  readonly names: Names;
 }
 
 export const noWhere: Elsewhere = {
@@ -97,6 +113,7 @@ export const noWhere: Elsewhere = {
   online: new Set(),
   targets: [],
   desktops: [],
+  names: new Map(),
 };
 
 /** Whether a machine is online, as far as is known: a machine isn't called offline before the list is there. */
@@ -130,4 +147,5 @@ export const elsewhereOf = (
   desktops: machines
     .flatMap((machine) => (isDesktop(machine) ? [machine.id] : []))
     .toSorted((a, b) => a.localeCompare(b)),
+  names: namesOf(machines),
 });

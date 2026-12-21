@@ -23,6 +23,7 @@ import {
   isOnline,
   lastFirst,
   latest,
+  machineLabel,
   noWhere,
 } from "./moves.ts";
 import { renamedTo } from "./title.ts";
@@ -180,7 +181,13 @@ propTest(
     expect(isOnline(noWhere, machine)).toBe(true);
     expect(
       isOnline(
-        { known: true, online: new Set(), targets: [], desktops: [] },
+        {
+          known: true,
+          online: new Set(),
+          targets: [],
+          desktops: [],
+          names: new Map(),
+        },
         machine,
       ),
     ).toBe(false);
@@ -191,8 +198,10 @@ const machineOf = (
   id: string,
   connected: boolean,
   tools: ReadonlyArray<string>,
+  name?: string,
 ): Machine => ({
   id: MachineId.make(id),
+  ...(name !== undefined && { name }),
   version: "0",
   protocol: 20,
   capabilities: { os: "linux", arch: "x64", runners: [], tools, steps: [] },
@@ -235,6 +244,38 @@ propTest(
           .map((machine) => machine.id)
           .toSorted((a, b) => a.localeCompare(b)),
       );
+    },
+  ),
+);
+
+propTest(
+  "a machine is called by its name when it has one, and by its id with the first letter capitalised when it hasn't, in its label and a row's chip",
+  property(
+    gen.array(gen.tuple(gen.constantFrom("a", "b", "c", "d"), gen.bool()), {
+      minLength: 0,
+      maxLength: 4,
+    }),
+    gen.constantFrom("a", "b", "c", "d"),
+    (flags, to) => {
+      const machines = [...new Map(flags).entries()].map(([id, named]) =>
+        machineOf(id, true, [], named ? `Name of ${id}` : undefined),
+      );
+
+      const names = elsewhereOf(machines, []).names;
+      const found = machines.find((machine) => machine.id === to);
+
+      expect(machineLabel(names, to)).toBe(
+        found?.name ?? `${to.toUpperCase()}`,
+      );
+      expect(
+        chipOf(
+          row,
+          0,
+          now,
+          moveOf(1, "moving", { to: MachineId.make(to) }),
+          names,
+        ).chip,
+      ).toBe(`moving → ${found?.name ?? to}`);
     },
   ),
 );

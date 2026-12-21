@@ -98,6 +98,9 @@ import {
 } from "../live/support.ts";
 import { checkedOf, sheetStyles, valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
+import { movingContext } from "../shell/moves.ts";
+import { namesOf } from "../sessions/moves.ts";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Remote } from "../shell/remote.ts";
 import {
   countsOf,
@@ -259,6 +262,8 @@ const isKey = (key: string): key is Key => arrowKeys.includes(key);
 
 const capital = (text: string) =>
   text === "" ? text : text.charAt(0).toUpperCase() + text.slice(1);
+
+const noMachines: ReadonlyArray<Machine> = [];
 
 /** "stage-name" as "Stage name". */
 const stageWords = (stage: string) => capital(stage.replaceAll("-", " "));
@@ -742,6 +747,23 @@ export class AutomationsSheet extends LitElement {
     subscribe: true,
     callback: () => this.reopen(),
   });
+
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
+
+  /** The machines' names, one slot memoised on the machines list. */
+  private readonly machineNames = memoised(namesOf);
+
+  /** What a machine is called: its name when it has one, else its id. */
+  private machineName(machine: string) {
+    return (
+      this.machineNames(this.moving.value?.machines ?? noMachines).get(
+        machine,
+      ) ?? machine
+    );
+  }
 
   /** The list as the filters leave it: rows, groups, the keys' stops and the chips' counts, only when something they read changes. */
   private readonly view = memoised(
@@ -1774,7 +1796,7 @@ export class AutomationsSheet extends LitElement {
               definition.machine === undefined
                 ? nothing
                 : html`<dt>Machine</dt>
-                    <dd>${definition.machine}</dd>`
+                    <dd>${this.machineName(definition.machine)}</dd>`
             }
             ${
               definition.source === undefined
@@ -1990,7 +2012,7 @@ export class AutomationsSheet extends LitElement {
         ${grid.machines.map(
           (machine) =>
             html`<span class="machine" data-machine=${machine}
-              >${capital(machine)}</span
+              >${this.machineNames(this.moving.value?.machines ?? noMachines).get(machine) ?? capital(machine)}</span
             >`,
         )}
       </div>

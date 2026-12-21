@@ -14,6 +14,7 @@ import type { Held, ReviewDetail } from "@upkeep/api/held/Schema";
 import { type FileChange, filesOf } from "@upkeep/api/held/patch";
 import { html, nothing } from "lit";
 import type { Link } from "../decisions/view.ts";
+import type { Names } from "../sessions/moves.ts";
 
 const short = (sha: string) => sha.slice(0, 8);
 
@@ -34,6 +35,7 @@ const facts = (
   detail: ReviewDetail,
   coordinator: string,
   follow: (link: Link) => void,
+  names: Names,
 ) =>
   html`<gw-facts data-facts>
     <dt>Repository</dt>
@@ -71,7 +73,7 @@ const facts = (
       ${coordinator}${
         detail.machine === undefined
           ? nothing
-          : html` · kept on ${detail.machine}`
+          : html` · kept on ${names.get(detail.machine) ?? detail.machine}`
       }
     </dd>
     ${
@@ -164,6 +166,7 @@ export const changeSummary = (
   detail: ReviewDetail,
   coordinator: string,
   follow: (link: Link) => void,
+  names: Names,
 ) =>
   html`${
       detail.error === undefined
@@ -172,7 +175,7 @@ export const changeSummary = (
             ><span class="error-text">${detail.error}</span></gw-alert
           >`
     }
-    ${facts(item, detail, coordinator, follow)}
+    ${facts(item, detail, coordinator, follow, names)}
     <gw-markdown .content=${detail.agentSummary ?? item.summary}></gw-markdown>
     ${
       detail.reviewNotes === undefined
@@ -185,8 +188,9 @@ export const changeSummary = (
       detail.partial === true
         ? html`<gw-alert tone="warning" data-partial
             >Upkeep kept only part of this change. Approving lands the whole of
-            it from the worktree kept on ${detail.machine ?? "its machine"}, not
-            from what's shown here.</gw-alert
+            it from the worktree kept on
+            ${detail.machine === undefined ? "its machine" : (names.get(detail.machine) ?? detail.machine)},
+            not from what's shown here.</gw-alert
           >`
         : nothing
     }`;

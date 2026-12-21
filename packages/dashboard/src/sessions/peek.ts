@@ -11,6 +11,7 @@ import type { Fact } from "@timmo001/groundwork-ui/gw-facts.ts";
 import type { Repository } from "@upkeep/api/repositories";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { since } from "../live/support.ts";
+import type { Names } from "./moves.ts";
 import type { Row } from "./tree.ts";
 
 const pending = "…";
@@ -20,6 +21,7 @@ export const peekFacts = (
   session: Session | undefined,
   now: number,
   repository?: Repository,
+  names?: Names,
 ): ReadonlyArray<Fact> => {
   const elapsed = since(row.stateSince, now);
   const until = session?.until ?? row.until;
@@ -43,7 +45,13 @@ export const peekFacts = (
       ? []
       : [{ label: "Repository", value: repository.name }]),
     { label: "Role", value: row.role },
-    { label: "Machine", value: session?.machine ?? pending },
+    {
+      label: "Machine",
+      value:
+        session === undefined
+          ? pending
+          : (names?.get(session.machine) ?? session.machine),
+    },
     { label: "Model", value: session?.profile ?? pending },
   ];
 };

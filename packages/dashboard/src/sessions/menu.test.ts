@@ -135,6 +135,7 @@ const whereOf = (
   online: new Set(online),
   targets,
   desktops,
+  names: new Map<string, string>(),
 });
 
 const menuOf = (

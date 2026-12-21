@@ -47,6 +47,7 @@ import {
 } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
@@ -101,7 +102,14 @@ import "./focus.ts";
 import type { FocusDialog } from "./focus.ts";
 import "./move.ts";
 import type { MoveDialog } from "./move.ts";
-import { elsewhereOf, heldBy, holding } from "./moves.ts";
+import {
+  elsewhereOf,
+  heldBy,
+  holding,
+  machineLabel,
+  type Names,
+  namesOf,
+} from "./moves.ts";
 import "./rename.ts";
 import type { RenameDialog } from "./rename.ts";
 import {
@@ -143,6 +151,8 @@ const moreMask = unsafeCSS(
 type Unread = ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
 
 const noMoves: ReadonlyArray<Move> = [];
+
+const noMachines: ReadonlyArray<Machine> = [];
 
 /** The agent whose facts the popover shows, and its record once that has arrived. */
 interface Peek {
@@ -1129,7 +1139,12 @@ export class Sessions extends LitElement {
 
   /** The panel ⋮'s items: Select sessions, and once selecting, what each preset ticks. */
   private readonly moreItems = memoised(
-    (selecting: boolean, none: boolean, machines: string): MenuItem[] =>
+    (
+      selecting: boolean,
+      none: boolean,
+      machines: string,
+      names: Names,
+    ): MenuItem[] =>
       selecting
         ? [
             ...olderThan.map(({ days, label }) => ({
@@ -1153,7 +1168,7 @@ export class Sessions extends LitElement {
               .filter((machine) => machine !== "")
               .map((machine, index) => ({
                 value: `machine:${machine}`,
-                label: `All on ${capitalised(machine)}`,
+                label: `All on ${machineLabel(names, machine)}`,
                 separator: index === 0,
               })),
             {
@@ -1243,6 +1258,9 @@ export class Sessions extends LitElement {
   /** The open moves by each session they hold, one slot memoised on the moves list. */
   private readonly movingOf = memoised(heldBy);
 
+  /** The machines' names, one slot memoised on the machines list. */
+  private readonly namesFor = memoised(namesOf);
+
   /** The rows, drawn again only when what they show changes, and once a minute for the times on them. */
   private readonly nav = memoised(
     (
@@ -1251,6 +1269,7 @@ export class Sessions extends LitElement {
       unread: Unread,
       asking: ReadonlyMap<SessionId, number>,
       moving: ReadonlyMap<SessionId, Move>,
+      names: Names,
       repositories: ReadonlyArray<Repository>,
       minute: number,
       ticked: ReadonlySet<SessionId> | undefined,
@@ -1262,6 +1281,7 @@ export class Sessions extends LitElement {
         unread,
         asking,
         moving,
+        names,
         repositories,
         now: minute * 60_000,
         ...(ticked !== undefined && { ticked }),
@@ -1302,6 +1322,7 @@ export class Sessions extends LitElement {
             this.selection !== undefined,
             ticked.length === 0,
             machinesOf(this.tree.rows.values()).join("\n"),
+            this.namesFor(this.movingConsumer.value?.machines ?? noMachines),
           )}
           @select=${this.onMore}
         ></gw-menu-button>
@@ -1355,6 +1376,7 @@ export class Sessions extends LitElement {
             this.unread,
             this.askingOf(this.held),
             this.movingOf(this.movingConsumer.value?.moves ?? noMoves),
+            this.namesFor(this.movingConsumer.value?.machines ?? noMachines),
             this.repositories,
             Math.floor(Date.now() / 60_000),
             this.selection,
@@ -1379,7 +1401,7 @@ export class Sessions extends LitElement {
       >
         <div class="peek">
           <gw-facts
-            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row))}
+            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row), this.namesFor(this.movingConsumer.value?.machines ?? noMachines))}
           ></gw-facts>
         </div>
         <gw-button

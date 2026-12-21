@@ -18,9 +18,14 @@ import type { Remote } from "../shell/remote.ts";
 import type { FocusDialog } from "./focus.ts";
 import { archiveSummary } from "./menu.ts";
 import type { MoveDialog } from "./move.ts";
-import { elsewhereOf, isOnline, lastFirst } from "./moves.ts";
+import {
+  elsewhereOf,
+  isOnline,
+  lastFirst,
+  machineLabel,
+  type Names,
+} from "./moves.ts";
 import type { RenameDialog } from "./rename.ts";
-import { capitalised } from "./title.ts";
 
 /** How many sessions a bulk archive ends at once: enough to be quick, few enough not to flood the worker. */
 export const archiveConcurrency = 3;
@@ -41,6 +46,7 @@ export const move = (
   session: SessionId,
   name: string,
   to: string,
+  toName: string,
   online: boolean,
 ) =>
   remote.runPromise(
@@ -49,11 +55,8 @@ export const move = (
     ).pipe(
       Effect.map(() =>
         online
-          ? announce(`Moving ${name} to ${capitalised(to)}`, "success")
-          : announce(
-              `${name} moves to ${capitalised(to)} when it's back`,
-              "success",
-            ),
+          ? announce(`Moving ${name} to ${toName}`, "success")
+          : announce(`${name} moves to ${toName} when it's back`, "success"),
       ),
       Effect.catchTag("MoveRefused", (refused) =>
         Effect.succeed(announce(refused.message, "warning")),
@@ -92,10 +95,18 @@ export const chooseMove = async (
     from: session.machine,
     coordinator,
     targets,
+    names: where.names,
   });
 
   if (to !== undefined)
-    await move(remote, session.id, name, to, isOnline(where, to));
+    await move(
+      remote,
+      session.id,
+      name,
+      to,
+      machineLabel(where.names, to),
+      isOnline(where, to),
+    );
 };
 
 /**
@@ -143,6 +154,7 @@ const bringToFront = (
   session: SessionId,
   name: string,
   on: string,
+  names: Names,
 ) =>
   remote.runPromise(
     SessionsService.Service.use((sessions) =>
@@ -152,8 +164,8 @@ const bringToFront = (
         storage.set(focusKey, on);
         announce(
           focused.opened
-            ? `Opened on ${capitalised(focused.machine)}`
-            : `Brought to front on ${capitalised(focused.machine)}`,
+            ? `Opened on ${machineLabel(names, focused.machine)}`
+            : `Brought to front on ${machineLabel(names, focused.machine)}`,
           "success",
         );
       }),
@@ -201,8 +213,10 @@ export const focus = async (
   session: { readonly id: SessionId },
   name: string,
 ) => {
+  const where = elsewhereOf(moving.machines, moving.targets);
+
   const desktops = lastFirst(
-    elsewhereOf(moving.machines, moving.targets).desktops,
+    where.desktops,
     Option.getOrUndefined(decodeLast(storage.get(focusKey))),
   );
 
@@ -217,9 +231,10 @@ export const focus = async (
   const on =
     desktops.length === 1 && only !== undefined
       ? only
-      : await dialog?.ask({ title: name, desktops });
+      : await dialog?.ask({ title: name, desktops, names: where.names });
 
-  if (on !== undefined) await bringToFront(remote, session.id, name, on);
+  if (on !== undefined)
+    await bringToFront(remote, session.id, name, on, where.names);
 };
 
 /** Takes back a move that is waiting for its machine, and says so; a refusal is a warning in the server's words. */

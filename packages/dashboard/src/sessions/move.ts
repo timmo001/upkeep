@@ -17,7 +17,7 @@ import type {
 import { css, html, LitElement } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { phArrowsLeftRight } from "../icons.ts";
-import { capitalised } from "./title.ts";
+import { machineLabel, type Names } from "./moves.ts";
 
 export interface Target {
   readonly machine: string;
@@ -32,14 +32,16 @@ export interface Request {
   readonly coordinator: boolean;
   /** The machines it can go to, without the one it is on. */
   readonly targets: ReadonlyArray<Target>;
+  /** The names machines are called by, for those that have one. */
+  readonly names: Names;
 }
 
 /** What moving to each machine does, in full: the list's lines are one row each, so these go below it. */
 export const notesOf = (request: Request): ReadonlyArray<string> =>
   request.targets.map(({ machine, online }) =>
     online
-      ? `Lands on ${capitalised(machine)} now, then the originals on ${capitalised(request.from)} are archived.`
-      : `${capitalised(machine)} is offline: it waits on the server and lands when it's back.`,
+      ? `Lands on ${machineLabel(request.names, machine)} now, then the originals on ${machineLabel(request.names, request.from)} are archived.`
+      : `${machineLabel(request.names, machine)} is offline: it waits on the server and lands when it's back.`,
   );
 
 /** The choices the dialog lists, each with what moving there does. */
@@ -47,7 +49,7 @@ export const optionsOf = (request: Request): ReadonlyArray<OptionItem> =>
   request.targets.map(({ machine, online }): OptionItem => {
     const option = {
       value: machine,
-      label: capitalised(machine),
+      label: machineLabel(request.names, machine),
       icon: phArrowsLeftRight,
       description: online ? "Lands now" : "Lands when it's back",
     };
@@ -135,10 +137,11 @@ export class MoveDialog extends LitElement {
     >
       <p>
         <strong>${asking?.title}</strong> is on
-        ${capitalised(asking?.from ?? "")}. It stops a running turn first.
+        ${machineLabel(asking?.names ?? new Map(), asking?.from ?? "")}. It
+        stops a running turn first.
         ${
           asking?.coordinator === true
-            ? `Its workers on ${capitalised(asking.from)} go with it; workers on other machines stay where they are.`
+            ? `Its workers on ${machineLabel(asking.names, asking.from)} go with it; workers on other machines stay where they are.`
             : "Its subagents and changes go with it."
         }
       </p>

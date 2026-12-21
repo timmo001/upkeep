@@ -95,7 +95,7 @@ import {
 import { heldContext, type OpenHeld } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
 import * as Actions from "../sessions/actions.ts";
-import { latest } from "../sessions/moves.ts";
+import { latest, machineLabel, namesOf } from "../sessions/moves.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
@@ -2593,7 +2593,7 @@ export class Chat extends LitElement {
 
     if (move === undefined) return nothing;
 
-    const to = capitalised(move.to);
+    const to = machineLabel(namesOf(moving.machines), move.to);
 
     if (move.state === "failed")
       return html`<gw-alert

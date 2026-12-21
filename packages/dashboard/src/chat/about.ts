@@ -21,11 +21,13 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import type { Work } from "@upkeep/api/work/Schema";
 import type { BriefPages } from "@upkeep/api/wiki/Schema";
 import * as Wiki from "@upkeep/api/wiki/Service";
+import { ContextConsumer } from "@lit/context";
 import { Effect } from "effect";
 import { css, html, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { phInfo } from "../icons.ts";
 import { Sheet } from "../search/sheet.ts";
+import { movingContext } from "../shell/moves.ts";
 import { capitalised } from "../sessions/title.ts";
 
 /** The remit's non-empty parts, as facts. */
@@ -95,6 +97,10 @@ export class About extends Sheet {
 
   private readonly panel = createRef<GwPopover>();
 
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: true,
+  });
   constructor() {
     super();
     this.messages = [];
@@ -148,7 +154,13 @@ export class About extends Sheet {
       },
       { label: "Doing", value: session.why },
       { label: "Role", value: session.role },
-      { label: "Machine", value: session.machine },
+      {
+        label: "Machine",
+        value:
+          this.moving.value?.machines.find(
+            (machine) => machine.id === session.machine,
+          )?.name ?? session.machine,
+      },
       { label: "Model", value: session.profile },
       ...(this.work === undefined
         ? []

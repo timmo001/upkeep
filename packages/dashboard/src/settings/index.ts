@@ -67,11 +67,12 @@ import {
   changeAppAddress,
 } from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
+import { ContextConsumer } from "@lit/context";
 import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
 import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { ref } from "lit/directives/ref.js";
+import { createRef, ref } from "lit/directives/ref.js";
 import "./chat.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -103,9 +104,12 @@ import {
 import { buildVersion } from "../shell/build-version.ts";
 import { serverUrl } from "../shell/contexts.ts";
 import type { Guard } from "../shell/guard.ts";
+import { movingContext } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
+import "../sessions/rename.ts";
+import type { RenameDialog } from "../sessions/rename.ts";
 import {
   candidate,
   type ProfilesForm,
@@ -605,6 +609,12 @@ export class SettingsSheet extends Sheet implements Guard {
 
   private profiles: Profiles | undefined;
   private confirmation: GwPopover | undefined;
+  private readonly renamer = createRef<RenameDialog>();
+
+  private readonly moving = new ContextConsumer(this, {
+    context: movingContext,
+    subscribe: false,
+  });
   /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
   private returnTo: string | undefined;
   private listScroll = 0;
@@ -1649,7 +1659,9 @@ export class SettingsSheet extends Sheet implements Guard {
                 ${
                   each.machine === undefined
                     ? nothing
-                    : html`<span class="muted">${each.machine}</span>`
+                    : html`<span class="muted"
+                        >${this.machines.find((machine) => machine.id === each.machine)?.name ?? each.machine}</span
+                      >`
                 }
                 <gw-button
                   size="xs"
@@ -1762,25 +1774,75 @@ export class SettingsSheet extends Sheet implements Guard {
       <p class="muted" data-versions data-find="machines">
         Server ${this.running ?? "unknown"}, this dashboard ${buildVersion}
       </p>
+      ${this.note("machines")}
       <ul data-machines>
         ${this.machines.map(
           (machine) =>
             html`<li class="item" data-machine=${machine.id}>
-              <strong>${machine.id}</strong>
+              <strong data-machine-name>${machine.name ?? machine.id}</strong>
               <gw-chip
                 size="small"
                 tone=${machine.connected ? "success" : "neutral"}
                 >${machine.connected ? "Connected" : "Offline"}</gw-chip
               >
+              ${
+                machine.name === undefined
+                  ? nothing
+                  : html`<span class="muted" data-machine-id
+                      >${machine.id}</span
+                    >`
+              }
               <span class="muted"
                 >${machine.version},
                 ${machine.capabilities.runners.join(" and ")},
                 ${machine.placement.lanes} lanes</span
               >
+              <gw-button
+                size="xs"
+                appearance="outlined"
+                variant="neutral"
+                data-rename-machine
+                @click=${() => this.renameMachine(machine)}
+                >Rename</gw-button
+              >
             </li>`,
         )}
       </ul>
     </section>`;
+  }
+
+  /** Asks for a machine's name and saves it on the server, which every part of the page that names a machine then reads. Emptying it shows the id again. */
+  private async renameMachine(machine: Machine) {
+    const name = await this.renamer.value?.ask(machine.name ?? "", {
+      heading: "Rename machine",
+      label: "Name",
+      placeholder: machine.id,
+      hint: "Leave empty to show the id",
+      clearable: true,
+    });
+
+    if (name === undefined) return;
+
+    this.call(
+      "machines",
+      Effect.flatMap(Machines.Service, (service) =>
+        service.setName({
+          machine: machine.id,
+          ...(name !== "" && { name }),
+        }),
+      ),
+      (changed) => {
+        this.machines = this.machines.map((each) =>
+          each.id === changed.id ? changed : each,
+        );
+        this.moving.value?.refresh();
+
+        return name === ""
+          ? `${machine.id} shows its id again`
+          : `${machine.id} is now called ${name}`;
+      },
+      () => `${machine.id} is no longer known, so it can't be renamed.`,
+    );
   }
 
   private backupsSection() {
@@ -2629,7 +2691,8 @@ export class SettingsSheet extends Sheet implements Guard {
           data-confirm
           >${this.asking?.label ?? "Confirm"}</gw-button
         >
-      </gw-popover>`;
+      </gw-popover>
+      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>`;
   }
 
   override updated() {
