@@ -62,7 +62,6 @@ import {
 import { SqlClient } from "effect/sql";
 import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
 import { AppTokens } from "./Tokens.ts";
-import { GitHubConfig } from "./config.ts";
 import { match } from "./match.ts";
 import { AttentionSearch, type Hit } from "./Search.ts";
 
@@ -271,7 +270,6 @@ export const layerSql = Layer.effect(
     const calendar = yield* WorkTimeCalendar;
     const tokens = yield* AppTokens;
     const search = yield* AttentionSearch;
-    const config = yield* GitHubConfig;
 
     const changes = yield* Effect.acquireRelease(
       PubSub.unbounded<AttentionChange>(),
@@ -763,7 +761,7 @@ export const layerSql = Layer.effect(
       }
     });
 
-    if (Option.isSome(config.userToken))
+    if (yield* search.available)
       yield* Effect.forever(
         Effect.sleep(Duration.minutes(1)).pipe(
           Effect.andThen(
@@ -816,6 +814,30 @@ export const layerSql = Layer.effect(
       return rows.map(toPr);
     });
 
+    /** Queues every automation that has a Shepherd step for one pull request, so it's read and fixed now rather than at the next sweep. */
+    const queueShepherd = (
+      repo: RepoSlug,
+      number: number,
+      by: "cli" | "dashboard",
+    ) =>
+      Effect.gen(function* () {
+        for (const each of yield* automations.list({}))
+          if (
+            each.definition.steps.some((step) =>
+              Predicate.isTagged(step, "shepherd"),
+            )
+          )
+            yield* runs
+              .queue({
+                automation: each.definition.id,
+                fired: Fired.cases.ByHand.make({
+                  by,
+                  bindings: { repo, pr: number },
+                }),
+              })
+              .pipe(Effect.ignore);
+      });
+
     const shepherdAdd = Effect.fn("GitHub.shepherdAdd")(function* (
       input: AddShepherd,
     ) {
@@ -854,21 +876,7 @@ export const layerSql = Layer.effect(
         coordinator,
       });
 
-      for (const each of yield* automations.list({}))
-        if (
-          each.definition.steps.some((step) =>
-            Predicate.isTagged(step, "shepherd"),
-          )
-        )
-          yield* runs
-            .queue({
-              automation: each.definition.id,
-              fired: Fired.cases.ByHand.make({
-                by: "cli",
-                bindings: { repo: input.repo, pr: input.number },
-              }),
-            })
-            .pipe(Effect.ignore);
+      yield* queueShepherd(input.repo, input.number, "cli");
 
       return toPr(row);
     });
@@ -1002,6 +1010,45 @@ export const layerSql = Layer.effect(
 
       return toShepherdEvent(row);
     });
+
+    // Answering one of Shepherd's held fixes queues it for that pull request
+    // now, so the approved fix is pushed, or the note taken, without waiting
+    // for the next sweep. Its own loop settles the answer: `review-settle`
+    // leaves a fix that names Shepherd as its handler alone.
+    const answered = new Set<string>();
+
+    yield* held.changes().pipe(
+      Stream.runForEach((item) =>
+        Effect.gen(function* () {
+          if (
+            item.kind !== "review" ||
+            item.state !== "answered" ||
+            answered.has(item.id)
+          )
+            return;
+
+          const detail = yield* held
+            .detail({ held: item.id })
+            .pipe(Effect.catchTag("HeldNotFound", () => Effect.succeed(null)));
+
+          if (detail === null || detail.handler !== "shepherd") return;
+
+          answered.add(item.id);
+
+          const repo = item.about.repo ?? detail.repo;
+          const number = item.about.number;
+
+          if (number === undefined) return;
+
+          yield* queueShepherd(repo, number, "dashboard");
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("A Shepherd held fix's follow-up failed", cause),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
 
     return Service.of({
       ingest,

@@ -657,6 +657,67 @@ test("Shepherd's add, record, update and stop round-trip, and a stopped pull req
   });
 });
 
+test("answering one of Shepherd's held fixes queues Shepherd for that pull request at once, and another review's answer queues nothing", async () => {
+  const queued: Array<Queue> = [];
+
+  await run(
+    {
+      definitions: [
+        shepherd,
+        definition("review-settle", [Trigger.cases.ByHand.make({})]),
+      ],
+      queued,
+    },
+    Effect.gen(function* () {
+      // Building the service starts its follow-ups
+      yield* GitHub;
+
+      const held = yield* Held;
+
+      const review = (number: number, handler?: "shepherd") => ({
+        kind: "review" as const,
+        coordinator: CoordinatorId.make("upkeep"),
+        title: `Fix for ${number}`,
+        summary: "A fix",
+        choices: [{ id: "approve", label: "Approve" }],
+        about: { repo: upkeep, number },
+        detail: {
+          repo: upkeep,
+          branch: "fix",
+          base: sha,
+          commits: [],
+          patch: "",
+          ...(handler !== undefined && { handler }),
+        },
+      });
+
+      const theirs = yield* held.hold(review(7, "shepherd"));
+      const another = yield* held.hold(review(8));
+
+      for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+
+      yield* held.answer({ held: another.id, choice: "approve", from: "cli" });
+      yield* held.answer({ held: theirs.id, choice: "approve", from: "cli" });
+
+      for (let turn = 0; turn < 50; turn += 1) yield* Effect.yieldNow;
+    }),
+  );
+
+  // Only the held fix that names Shepherd queues it; the other review is
+  // settled by its own `review-settle`
+  expect(queued.map((each) => String(each.automation)).toSorted()).toEqual([
+    "review-settle",
+    "shepherd",
+  ]);
+
+  expect(
+    queued.find((each) => String(each.automation) === "shepherd")?.fired,
+  ).toMatchObject({
+    by: "dashboard",
+    bindings: { repo: upkeep, pr: 7 },
+  });
+});
+
 test("an imported pull request keeps its time, writes nothing to the Log and starts no runs", async () => {
   const queued: Array<Queue> = [];
   const addedAt = DateTime.makeUnsafe("2026-11-02T08:30:00.000Z");

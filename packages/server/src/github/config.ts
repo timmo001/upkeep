@@ -25,6 +25,8 @@ export class GitHubConfig extends Context.Service<
   {
     readonly app: Option.Option<AppConfig>;
     readonly userToken: Option.Option<Redacted.Redacted>;
+    /** Whether the machine's `gh` login stands in when there is no user token: on for the binary, off under the tests and the trial, which must never read the machine's own login. */
+    readonly ghLogin: boolean;
     readonly queue: Option.Option<QueueConfig>;
   }
 >()("@upkeep/server/github/GitHubConfig") {}
@@ -83,6 +85,7 @@ const configured = Effect.gen(function* () {
   return GitHubConfig.of({
     app: Option.all({ id: appId, privateKey: appKey }),
     userToken,
+    ghLogin: true,
     queue: Option.all({ account, queue, token: queueToken }),
   });
 });
@@ -97,6 +100,7 @@ export const layerTest = (overrides: Partial<GitHubConfig["Service"]> = {}) =>
     GitHubConfig.of({
       app: Option.none(),
       userToken: Option.none(),
+      ghLogin: false,
       queue: Option.none(),
       ...overrides,
     }),

@@ -25,6 +25,7 @@
  * GitHub at all under Tear and the tests. The events queue's poller isn't
  * here: the binary starts it (`github/Queue.ts`), so nothing else polls.
  */
+import { layer as ghCli } from "@timmo001/effect-gh/cli";
 import { Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as AutomationHooks from "../automations/Hooks.ts";
@@ -36,6 +37,8 @@ import * as Hooks from "../coordinators/Hooks.ts";
 import * as GitHubSearch from "../github/Search.ts";
 import * as GitHub from "../github/Sql.ts";
 import * as GitHubTokens from "../github/Tokens.ts";
+import * as GitHubUser from "../github/UserGitHub.ts";
+import * as GitHubUserToken from "../github/UserToken.ts";
 import * as Held from "../held/Sql.ts";
 import * as Inbox from "../inbox/Sql.ts";
 import * as InboxReports from "../inbox/reports.ts";
@@ -55,13 +58,23 @@ import * as Wiki from "../wiki/Sql.ts";
 import * as Work from "../work/Sql.ts";
 import * as Rpc from "./rpc.ts";
 
+/** The user's GitHub: the environment's token, else the machine's `gh` login. */
+const userGitHub = GitHubUser.layer.pipe(
+  Layer.provide(GitHubUserToken.layer),
+  Layer.provide(ghCli()),
+);
+
 const base = Layer.mergeAll(
   GitHub.layerSql,
   Notifier.layerSql,
   InboxReports.layer,
 ).pipe(
   Layer.provideMerge(
-    Layer.mergeAll(GitHubTokens.layer, GitHubSearch.layer, Push.layerWebPush),
+    Layer.mergeAll(
+      GitHubTokens.layer,
+      GitHubSearch.layerWith.pipe(Layer.provideMerge(userGitHub)),
+      Push.layerWebPush,
+    ),
   ),
   Layer.provide(FetchHttpClient.layer),
   Layer.provideMerge(

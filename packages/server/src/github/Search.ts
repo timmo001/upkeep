@@ -7,18 +7,9 @@
  */
 import { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import { Instant, RepoSlug } from "@upkeep/api/ids";
-import {
-  Context,
-  Effect,
-  Layer,
-  Option,
-  type Redacted,
-  Ref,
-  Schema,
-  Stream,
-} from "effect";
-import { type ClientFactory, clientFactory, unavailable } from "./Api.ts";
-import { GitHubConfig } from "./config.ts";
+import { Context, Effect, Layer, Schema, Stream } from "effect";
+import { layer as userGitHub, UserGitHub } from "./UserGitHub.ts";
+import { layerEnv as userTokenFromEnv } from "./UserToken.ts";
 
 export interface Hit {
   readonly repo: RepoSlug;
@@ -43,6 +34,8 @@ export interface Scope {
 export class AttentionSearch extends Context.Service<
   AttentionSearch,
   {
+    /** Whether the user's token is there, so the sweep that searches with it is worth starting. */
+    readonly available: Effect.Effect<boolean>;
     readonly involving: (
       scope: Scope,
     ) => Effect.Effect<ReadonlyArray<Hit>, GitHubUnavailable>;
@@ -91,105 +84,92 @@ export const batches = (
   return queries;
 };
 
-export const layer = Layer.effect(
+export const layerWith = Layer.effect(
   AttentionSearch,
   Effect.gen(function* () {
-    const config = yield* GitHubConfig;
-    const clientFor: ClientFactory = yield* clientFactory;
-    const login = yield* Ref.make<string | undefined>(undefined);
+    const user = yield* UserGitHub;
 
-    const lookup = Effect.fn("AttentionSearch.lookup")(function* (
+    const involving = Effect.fn("AttentionSearch.involving")(function* (
       scope: Scope,
-      token: Redacted.Redacted,
     ) {
-      const github = yield* clientFor(token);
-
-      const me =
-        (yield* Ref.get(login)) ??
-        (yield* github
-          .rest({ method: "GET", endpoint: "user" }, Login)
-          .pipe(Effect.map((user) => user.login)));
-
-      yield* Ref.set(login, me);
+      const me = yield* user.login;
 
       const qualifiers = [
         ...scope.repos.map((repo) => `repo:${repo}`),
         ...scope.owners.map((owner) => `user:${owner}`),
       ];
 
-      const fetch = (query: string) =>
-        github
-          .restPages(
-            {
-              method: "GET",
-              endpoint: "search/issues",
-              query: {
-                q: query,
-                per_page: 100,
-                sort: "updated",
-                order: "desc",
+      return yield* user.use((github) => {
+        const fetch = (query: string) =>
+          github
+            .restPages(
+              {
+                method: "GET",
+                endpoint: "search/issues",
+                query: {
+                  q: query,
+                  per_page: 100,
+                  sort: "updated",
+                  order: "desc",
+                },
               },
-            },
-            Page,
-          )
-          .pipe(
-            Stream.take(maxPages),
-            Stream.flatMap((page) => Stream.fromIterable(page.items)),
-            Stream.runCollect,
-          );
+              Page,
+            )
+            .pipe(
+              Stream.take(maxPages),
+              Stream.flatMap((page) => Stream.fromIterable(page.items)),
+              Stream.runCollect,
+            );
 
-      const found = new Map<string, Hit>();
+        const found = new Map<string, Hit>();
 
-      const note = (
-        item: (typeof Result)["Type"],
-        reviewRequested: boolean,
-      ) => {
-        const slug = item.repository_url.replace(/^.*\/repos\//, "");
-        const repo = RepoSlug.make(slug);
-        const before = found.get(item.html_url);
+        const note = (
+          item: (typeof Result)["Type"],
+          reviewRequested: boolean,
+        ) => {
+          const slug = item.repository_url.replace(/^.*\/repos\//, "");
+          const repo = RepoSlug.make(slug);
+          const before = found.get(item.html_url);
 
-        found.set(item.html_url, {
-          repo,
-          number: item.number,
-          title: item.title,
-          url: item.html_url,
-          state: item.state,
-          updatedAt: item.updated_at,
-          isPullRequest: item.pull_request !== undefined,
-          labels: item.labels.map((label) => label.name),
-          authored: item.user?.login === me || before?.authored === true,
-          assigned:
-            item.assignees?.some((assignee) => assignee.login === me) ===
-              true || before?.assigned === true,
-          reviewRequested: reviewRequested || before?.reviewRequested === true,
+          found.set(item.html_url, {
+            repo,
+            number: item.number,
+            title: item.title,
+            url: item.html_url,
+            state: item.state,
+            updatedAt: item.updated_at,
+            isPullRequest: item.pull_request !== undefined,
+            labels: item.labels.map((label) => label.name),
+            authored: item.user?.login === me || before?.authored === true,
+            assigned:
+              item.assignees?.some((assignee) => assignee.login === me) ===
+                true || before?.assigned === true,
+            reviewRequested:
+              reviewRequested || before?.reviewRequested === true,
+          });
+        };
+
+        return Effect.gen(function* () {
+          for (const query of batches(`is:open involves:${me}`, qualifiers))
+            for (const item of yield* fetch(query)) note(item, false);
+
+          for (const query of batches(
+            `is:open is:pr review-requested:${me}`,
+            qualifiers,
+          ))
+            for (const item of yield* fetch(query)) note(item, true);
+
+          return [...found.values()];
         });
-      };
-
-      yield* Effect.gen(function* () {
-        for (const query of batches(`is:open involves:${me}`, qualifiers))
-          for (const item of yield* fetch(query)) note(item, false);
-
-        for (const query of batches(
-          `is:open is:pr review-requested:${me}`,
-          qualifiers,
-        ))
-          for (const item of yield* fetch(query)) note(item, true);
       });
-
-      return [...found.values()];
     });
 
-    const involving = (scope: Scope) =>
-      Option.match(config.userToken, {
-        onNone: () =>
-          Effect.fail(
-            new GitHubUnavailable({
-              message: "The user's GitHub token isn't configured",
-            }),
-          ),
-        onSome: (token) => lookup(scope, token).pipe(Effect.catch(unavailable)),
-      });
-
-    return AttentionSearch.of({ involving });
+    return AttentionSearch.of({ available: user.available, involving });
   }),
+);
+
+/** Search as the environment's token only, which is how the tests and the other packages' harnesses run it. */
+export const layer = layerWith.pipe(
+  Layer.provide(userGitHub),
+  Layer.provide(userTokenFromEnv),
 );
