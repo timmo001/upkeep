@@ -15,8 +15,10 @@ const Payload = Schema.Struct({
     type: Schema.String,
     message: Schema.String,
     status: Schema.optionalKey(Schema.Int),
-    response: Schema.optionalKey(Schema.Struct({ body: Schema.String })),
-    retryAfterMs: Schema.optionalKey(Schema.Int),
+    response: Schema.optionalKey(
+      Schema.Struct({ body: Schema.optionalKey(Schema.String) }),
+    ),
+    retryAfterMs: Schema.optionalKey(Schema.Finite),
   }),
 });
 
@@ -37,9 +39,9 @@ export const failureOf = (event: Wire.Event): Failed | undefined => {
     type: error.type,
     message: error.message,
     ...(error.status !== undefined && { status: error.status }),
-    ...(error.response !== undefined && { body: error.response.body }),
+    ...(error.response?.body !== undefined && { body: error.response.body }),
     ...(error.retryAfterMs !== undefined && {
-      retryAfterMs: error.retryAfterMs,
+      retryAfterMs: Math.round(error.retryAfterMs),
     }),
   };
 };

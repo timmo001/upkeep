@@ -46,6 +46,27 @@ test("a failed turn keeps its type, message, status, body and wait", () => {
   ).toEqual({ session, type: "aborted", message: "Step interrupted" });
 });
 
+test("a response with no body and a fractional wait still report the failure", () => {
+  expect(
+    failureOf(
+      event("session.execution.failed", {
+        sessionID: session,
+        error: {
+          type: "provider.quota",
+          message: "limit",
+          response: {},
+          retryAfterMs: 1500.4,
+        },
+      }),
+    ),
+  ).toEqual({
+    session,
+    type: "provider.quota",
+    message: "limit",
+    retryAfterMs: 1500,
+  });
+});
+
 test("another event, or one with no error, reports nothing", () => {
   expect(failureOf(event("session.idle", { sessionID: session }))).toBe(
     undefined,
