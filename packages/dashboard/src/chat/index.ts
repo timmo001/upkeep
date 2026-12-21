@@ -98,7 +98,12 @@ import {
 import { heldContext, type OpenHeld } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
 import * as Actions from "../sessions/actions.ts";
-import { latest, machineLabel, namesOf } from "../sessions/moves.ts";
+import {
+  latest,
+  machineLabel,
+  namesOf,
+  unreachableNote,
+} from "../sessions/moves.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { uuid } from "../shell/uuid.ts";
 import { askingBy } from "../sessions/nav.ts";
@@ -263,6 +268,24 @@ const time = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",
 });
+
+/** A moment to the second, for when a machine went away. */
+const clock = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+/** What the empty list says, by whether the session was read: an unreachable one wasn't, so it isn't shown as empty. */
+const emptyNote = (status: Status) =>
+  Match.value(status).pipe(
+    Match.when("none", () => "Nothing to show yet."),
+    Match.when(
+      "unreachable",
+      () => "This session couldn't be read before its machine went away.",
+    ),
+    Match.orElse(() => "No messages yet."),
+  );
 
 const roleName = (role: TranscriptMessage["role"]) =>
   Match.value(role).pipe(
@@ -1316,6 +1339,12 @@ export class Chat extends LitElement {
         view.status === next ? view : { ...view, status: next },
       );
 
+    /** The session couldn't be read: it's known, so the banner can name its machine, whose state is read again. */
+    const unreachable = (session: Session) => {
+      this.revise(id, (view) => ({ ...view, session, status: "unreachable" }));
+      this.movingConsumer.value?.refresh();
+    };
+
     const loaded = (
       session: Session,
       work: Work | undefined,
@@ -1486,7 +1515,7 @@ export class Chat extends LitElement {
 
       const page = yield* sessions
         .transcript({ session: id, limit: pageSize })
-        .pipe(Effect.tapError(() => Effect.sync(() => status("unreachable"))));
+        .pipe(Effect.tapError(() => Effect.sync(() => unreachable(session))));
 
       loaded(session, work, page);
 
@@ -2787,8 +2816,13 @@ export class Chat extends LitElement {
 
     if (status === "unreachable")
       return html`<p class="banner" role="status" data-banner="unreachable">
-        The machine running this session isn't reachable. What's here is what
-        was read last.
+        ${unreachableNote(
+          this.movingConsumer.value?.machines.find(
+            (each) => each.id === this.view.session?.machine,
+          ),
+          namesOf(this.movingConsumer.value?.machines ?? []),
+          (at) => clock.format(at),
+        )}
       </p>`;
 
     if (this.connection === "reconnecting")
@@ -2832,9 +2866,7 @@ export class Chat extends LitElement {
       >
         ${
           this.items.length === 0 && status !== "loading"
-            ? html`<p class="empty">
-                ${status === "none" ? "Nothing to show yet." : "No messages yet."}
-              </p>`
+            ? html`<p class="empty">${emptyNote(status)}</p>`
             : nothing
         }
         ${

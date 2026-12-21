@@ -7,8 +7,10 @@
  * server keeps one that ended for an hour, which is how long a failure shows.
  */
 import type { MachineId, SessionId } from "@upkeep/api/ids";
+import { awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
+import { DateTime } from "effect";
 import { capitalised } from "./title.ts";
 
 /** How long a failed move shows in the chat after it ended, as the server keeps it. */
@@ -149,3 +151,27 @@ export const elsewhereOf = (
     .toSorted((a, b) => a.localeCompare(b)),
   names: namesOf(machines),
 });
+
+/** What the chat says when the machine running its session can't be reached: the machine, what it is doing and since when, from the restart its worker announced as it drained. */
+export const unreachableNote = (
+  machine: Machine | undefined,
+  names: Names,
+  /** How a moment reads: the page's clock, so tests can fix it. */
+  clock: (at: Date) => string,
+): string => {
+  if (machine === undefined)
+    return "The machine running this session isn't reachable.";
+
+  const name = machineLabel(names, machine.id);
+
+  if (machine.connected)
+    return `Couldn't read this session from ${name}. Trying again.`;
+
+  const since = DateTime.toDate(machine.awaySince ?? machine.lastSeen);
+
+  const doing = awayDoing(machine);
+
+  return doing === undefined
+    ? `${name} hasn't been reachable since ${clock(since)}.`
+    : `${name} is ${doing} (since ${clock(since)}). Messages show again once it's back.`;
+};

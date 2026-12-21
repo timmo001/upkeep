@@ -25,6 +25,7 @@ import {
   latest,
   machineLabel,
   noWhere,
+  unreachableNote,
 } from "./moves.ts";
 import { renamedTo } from "./title.ts";
 import type { Row } from "./tree.ts";
@@ -199,6 +200,7 @@ const machineOf = (
   connected: boolean,
   tools: ReadonlyArray<string>,
   name?: string,
+  more: Partial<Pick<Machine, "awaySince" | "restart" | "lastSeen">> = {},
 ): Machine => ({
   id: MachineId.make(id),
   ...(name !== undefined && { name }),
@@ -214,6 +216,7 @@ const machineOf = (
   connected,
   lastSeen: DateTime.makeUnsafe(0),
   startedAt: DateTime.makeUnsafe(0),
+  ...more,
 });
 
 propTest(
@@ -315,5 +318,43 @@ propTest(
     else expect(saved).toBe(draft.trim());
 
     expect(renamedTo(` ${title} `, title)).toBeUndefined();
+  }),
+);
+
+propTest(
+  "an unreachable session says its machine, what it is doing and since when, and only that it was not reachable when the worker said nothing",
+  property(gen.string({ maxLength: 6 }), (installed) => {
+    const clock = (at: Date) => `t${at.getTime()}`;
+    const away = DateTime.makeUnsafe(5_000);
+    const gone = machineOf("box", false, [], undefined, { awaySince: away });
+    const names = new Map([["box", "Box"]]);
+
+    // A worker that announced no restart, or an older server that sends no reason
+    expect(unreachableNote(gone, names, clock)).toBe(
+      "Box hasn't been reachable since t5000.",
+    );
+
+    expect(
+      unreachableNote(
+        machineOf("box", false, [], undefined, {
+          lastSeen: DateTime.makeUnsafe(7_000),
+        }),
+        names,
+        clock,
+      ),
+    ).toBe("Box hasn't been reachable since t7000.");
+
+    const restarting = machineOf("box", false, [], undefined, {
+      awaySince: away,
+      restart: { installed: `r${installed}9`, since: away },
+    });
+
+    expect(unreachableNote(restarting, names, clock)).toBe(
+      `Box is restarting onto r${installed}9 (since t5000). Messages show again once it's back.`,
+    );
+
+    expect(unreachableNote(undefined, names, clock)).toBe(
+      "The machine running this session isn't reachable.",
+    );
   }),
 );
