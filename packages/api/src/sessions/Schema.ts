@@ -118,6 +118,33 @@ export const SessionRef = Schema.Struct({ session: SessionId });
 
 export interface SessionRef extends Schema.Schema.Type<typeof SessionRef> {}
 
+/** Renames a session; the title is trimmed and can't be empty. */
+export const Rename = Schema.Struct({
+  session: SessionId,
+  title: Schema.Trim.pipe(Schema.check(Schema.isNonEmpty())),
+});
+
+export interface Rename extends Schema.Schema.Type<typeof Rename> {}
+
+/**
+ * Brings a session to the front in a Herdr window. `on` is the machine whose
+ * window it opens in; left out, the server picks one.
+ */
+export const Focus = Schema.Struct({
+  session: SessionId,
+  on: Schema.optionalKey(MachineId),
+});
+
+export interface Focus extends Schema.Schema.Type<typeof Focus> {}
+
+/** Where a session was brought to the front, and whether that opened it afresh rather than focusing what was open. */
+export const Focused = Schema.Struct({
+  machine: MachineId,
+  opened: Schema.Boolean,
+});
+
+export interface Focused extends Schema.Schema.Type<typeof Focused> {}
+
 /**
  * Follows a session's transcript. `live` also streams the reply as it is
  * written, as rewrites of one message under its id; left out, a message
@@ -329,6 +356,12 @@ export class NoRunner extends Schema.TaggedError<NoRunner>()("NoRunner", {
   runner: Schema.optionalKey(Runner),
   machine: Schema.optionalKey(MachineId),
 }) {}
+
+/** Herdr or hc refused to bring a session to the front; `message` says why, for the person to read. */
+export class FocusFailed extends Schema.TaggedError<FocusFailed>()(
+  "FocusFailed",
+  { message: Schema.String },
+) {}
 
 export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
   "SessionEnded",

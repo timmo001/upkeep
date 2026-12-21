@@ -11,6 +11,9 @@ import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
   Fresh,
+  FocusFailed,
+  Focus,
+  Focused,
   FollowSession,
   Link,
   LinkFailed,
@@ -18,6 +21,7 @@ import {
   Observed,
   Owner,
   ReadTranscript,
+  Rename,
   Say,
   Session,
   SessionEnded,
@@ -80,6 +84,18 @@ export class Rpcs extends RpcGroup.make(
     payload: SessionRef,
     error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
   }),
+  /** Changes the title in the store and in OpenCode, keeping it through the Watcher's put-back. */
+  Rpc.make("sessions.rename", {
+    payload: Rename,
+    success: Session,
+    error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
+  }),
+  /** Opens or focuses the session in a connected desktop's Herdr window. */
+  Rpc.make("sessions.focus", {
+    payload: Focus,
+    success: Focused,
+    error: Schema.Union([SessionNotFound, SessionEnded, NoRunner, FocusFailed]),
+  }),
   Rpc.make("sessions.observe", {
     payload: Observed,
     success: Session,
@@ -123,6 +139,8 @@ export const layerRemote = Layer.effect(
       fresh: (input) => call(client["sessions.fresh"](input)),
       end: (input) => call(client["sessions.end"](input)),
       interrupt: (input) => call(client["sessions.interrupt"](input)),
+      rename: (input) => call(client["sessions.rename"](input)),
+      focus: (input) => call(client["sessions.focus"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),

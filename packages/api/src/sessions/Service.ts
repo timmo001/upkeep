@@ -15,6 +15,9 @@ import type { SearchQuery } from "../search.ts";
 import type { WorkNotFound } from "../work/Schema.ts";
 import type {
   Fresh,
+  FocusFailed,
+  Focus,
+  Focused,
   FollowSession,
   Link,
   LinkFailed,
@@ -22,6 +25,7 @@ import type {
   Observed,
   Owner,
   ReadTranscript,
+  Rename,
   Say,
   Session,
   SessionEnded,
@@ -67,6 +71,17 @@ export interface Interface {
   readonly interrupt: (
     input: SessionRef,
   ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  /** Renames a live session, in the store and in OpenCode, and answers with it. */
+  readonly rename: (
+    input: Rename,
+  ) => Effect.Effect<Session, SessionNotFound | SessionEnded | NoRunner>;
+  /** Opens or focuses a live session in a desktop's Herdr window; `FocusFailed` carries Herdr's or hc's own refusal. */
+  readonly focus: (
+    input: Focus,
+  ) => Effect.Effect<
+    Focused,
+    SessionNotFound | SessionEnded | NoRunner | FocusFailed
+  >;
   /** A worker's report of what it saw on a session. */
   readonly observe: (
     input: Observed,

@@ -98,6 +98,8 @@ export const restricted: Readonly<
   "sessions.fresh": people,
   "sessions.end": people,
   "sessions.interrupt": people,
+  "sessions.rename": people,
+  "sessions.focus": people,
   "sessions.say": operators,
   "sessions.observe": ["worker"],
   "wiki.propose": writers,

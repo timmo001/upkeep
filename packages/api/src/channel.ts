@@ -45,6 +45,7 @@ import {
   FollowSession,
   Profile,
   ReadTranscript,
+  Runner,
   Session,
   StartSpec,
   Transcript,
@@ -94,6 +95,31 @@ export const WorkerSessionRef = Schema.Struct({ session: SessionId });
 export interface WorkerSessionRef extends Schema.Schema.Type<
   typeof WorkerSessionRef
 > {}
+
+export const RenameSession = Schema.Struct({
+  session: SessionId,
+  title: Schema.NonEmptyString,
+});
+
+export interface RenameSession extends Schema.Schema.Type<
+  typeof RenameSession
+> {}
+
+/** A session to bring to the front: where it runs, and what Herdr needs to open it. */
+export const FocusSession = Schema.Struct({
+  session: SessionId,
+  machine: MachineId,
+  runner: Runner,
+  directory: Schema.String,
+  title: Schema.String,
+});
+
+export interface FocusSession extends Schema.Schema.Type<typeof FocusSession> {}
+
+/** Whether bringing a session to the front opened it afresh, or focused what was open. */
+export const FocusOutcome = Schema.Struct({ opened: Schema.Boolean });
+
+export interface FocusOutcome extends Schema.Schema.Type<typeof FocusOutcome> {}
 
 export const WorkerRunRef = Schema.Struct({ run: RunId });
 
@@ -238,6 +264,26 @@ export class WorkerRpcs extends RpcGroup.make(
   /** Stops the turn that's running, leaving the session and its pane open (release-17: 2b). */
   Rpc.make("worker.interruptSession", {
     payload: WorkerSessionRef,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /**
+   * Sets the session's title in OpenCode; for a session Upkeep started it
+   * also changes the title its marking keeps, so the relay doesn't put the
+   * old one back.
+   */
+  Rpc.make("worker.renameSession", {
+    payload: RenameSession,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /**
+   * Opens or focuses the session in this machine's Herdr window, the one the
+   * person looks at. `machine` is where the session runs, which may be
+   * another machine than this one, reached through `hc`. A refusal from
+   * `herdr-app` or `hc` is `RunnerFailed` with its message.
+   */
+  Rpc.make("worker.focusSession", {
+    payload: FocusSession,
+    success: FocusOutcome,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   /**
