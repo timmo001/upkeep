@@ -3607,11 +3607,13 @@ test("work set done ends its idle worker sessions at once, a busy one when its t
       yield* work.update({ work: other.id, patch: { state: "in-progress" } });
 
       const idle = yield* begin({ work: finished.id, title: "Idle builder" });
+
       const quick = yield* begin({
         work: finished.id,
         role: "quick",
         title: "Quick",
       });
+
       const going = yield* begin({ work: finished.id, title: "Going" });
       const elsewhere = yield* begin({ work: other.id, title: "Elsewhere" });
 
@@ -3769,6 +3771,7 @@ const restartedWorker = (transcript: string) =>
     yield* work.update({ work: open.id, patch: { state: "in-progress" } });
 
     const worker = yield* begin({ work: open.id, title: "Worker" });
+
     const notStarted = yield* begin({
       work: unstarted.id,
       title: "Not started",
