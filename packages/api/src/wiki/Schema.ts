@@ -91,6 +91,8 @@ export const Proposal = Schema.Struct({
   held: Schema.optionalKey(HeldId),
   /** The `##` section a new `###` entry goes in (release-17: 4c). */
   section: Schema.optionalKey(Schema.NonEmptyString),
+  /** The line a new page adds to `index.md` as it lands. */
+  indexLine: Schema.optionalKey(Schema.NonEmptyString),
   at: Instant,
 });
 
@@ -109,6 +111,15 @@ export const NewProposal = Schema.Struct({
    * isn't there (release-17: 4c).
    */
   section: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * For a new page, its line in `index.md` as one list item, such as
+   * `- [[sources/hex]]: what it covers.`; it names the page as
+   * `[[<path>]]`. Landing adds it under the `##` section of the page's
+   * first path segment, in sorted place, so the page needn't propose
+   * `index.md` itself. Required when the vault's check would refuse the new
+   * page for not being listed there.
+   */
+  indexLine: Schema.optionalKey(Schema.NonEmptyString),
   /**
    * The hash of the entry as the proposer read it, so landing can set the
    * change aside when the entry moved on since; the server takes it from the

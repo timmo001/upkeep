@@ -4,7 +4,8 @@
  * Schema from the contract's own schema, plus the binary's version and
  * protocol so the plugin can refuse a binary it doesn't match. The plugin is
  * on another `effect` and imports nothing of Upkeep's, so this is all it
- * knows: it calls `upkeep <service> <op> --json <input>` for each tool.
+ * knows: it calls `upkeep <service> <op> --json -` for each tool, with the
+ * input on standard input.
  */
 /* oxlint-disable anti-slop/no-known-value-widening, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread -- the manifest walks JSON Schema documents, which are open dictionaries by nature */
 import { protocol } from "@upkeep/api/protocol";
@@ -102,6 +103,8 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
   `upkeep_${op.service}_${op.op}`;
 
 const notes: Readonly<Record<string, string>> = {
+  "wiki.propose":
+    "A new-page also takes indexLine, its line in index.md as one list item that names the page first, such as '- [[sources/hex]]: what it covers.'; landing adds it under the ## section of the page's first path segment in sorted place, so don't propose index.md. It is required when the wiki's check would refuse the page for not being listed there",
   "runs.queue": 'fired.by must be "session" for a session',
   "held.answer":
     "Records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>', never as theirs; a permission can't be answered by a session",

@@ -102,6 +102,7 @@ import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 import { GitFailed, make as makeGit } from "./Git.ts";
 import { baseHashOf } from "./hash.ts";
+import { lineProblems, listed, withLine } from "./indexLine.ts";
 import {
   broughtFindings,
   CheckFailed,
@@ -144,6 +145,7 @@ interface ProposalRow {
   readonly approved_individually: number;
   readonly base_hash: string | null;
   readonly section: string | null;
+  readonly index_line: string | null;
 }
 
 interface NoticeRow {
@@ -199,6 +201,7 @@ const proposalOf = (row: ProposalRow): Proposal =>
       ["state", row.state],
       ["held", row.held],
       ["section", row.section],
+      ["indexLine", row.index_line],
       ["at", row.at],
     ]),
   );
@@ -810,6 +813,74 @@ export const layerSql = Layer.effect(
         message: `${findings[0] ?? "Refused"}${findings.length > 1 ? ` (and ${findings.length - 1} more)` : ""}`,
       });
 
+    /** Whether the vault's own check runs on this checkout, and so lists every page of the trees it covers in `index.md`. */
+    const checksIndex = Effect.fnUntraced(
+      function* (path: string) {
+        if (!/^(?:sources|repos)\//.test(path)) return false;
+
+        const top = (yield* git.run(["rev-parse", "--show-toplevel"])).trim();
+
+        return yield* fs.exists(`${top}/checks/wiki.ts`);
+      },
+      Effect.catch(() => Effect.succeed(false)),
+    );
+
+    /**
+     * Why a new page's `indexLine` can't be taken, or can't be left out:
+     * it has to be a list item naming the page, there has to be a `##`
+     * section of the index for it and the line mustn't bring lint findings
+     * to `index.md`; and without one, the vault's check refuses a page the
+     * index doesn't list, which landing would only find out later. An
+     * import's page needn't carry one.
+     */
+    const indexProblems = Effect.fnUntraced(function* (
+      path: string,
+      line: string | undefined,
+      imported: boolean,
+    ) {
+      const index = yield* fs
+        .readFileString(fileOf(config.wikiDir, "index"))
+        .pipe(Effect.catch(() => Effect.succeed("")));
+
+      if (line === undefined) {
+        return !imported &&
+          index !== "" &&
+          !listed(index, path) &&
+          (yield* checksIndex(path))
+          ? [
+              `indexLine is needed: the wiki's check refuses a new page that index.md doesn't list as [[${path}]]. Give its line, such as "- [[${path}]]: what it covers."`,
+            ]
+          : [];
+      }
+
+      const problems = lineProblems(path, line);
+
+      if (problems.length > 0) return problems;
+
+      if (index === "")
+        return ["indexLine has no index.md to go in: the wiki has none"];
+
+      if (listed(index, path)) return [];
+
+      const next = withLine(index, path, line);
+
+      if (next === undefined)
+        return [
+          `indexLine has no \`## ${(path.split("/")[0] ?? "").replace(/^./, (first) => first.toUpperCase())}\` section in index.md to go under`,
+        ];
+
+      const rules = yield* lintRules();
+
+      return rules === undefined
+        ? []
+        : newFindings(
+            lintPage("index.md", next, rules),
+            lintPage("index.md", index, rules),
+          ).map(
+            (each) => `indexLine, line ${each.line} of index.md: ${each.what}`,
+          );
+    });
+
     const propose = Effect.fn("Wiki.propose")(function* (raw: NewProposal) {
       const made = yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -882,6 +953,21 @@ export const layerSql = Layer.effect(
               );
           }
 
+          if (input.kind !== "new-page" && input.indexLine !== undefined)
+            return yield* refusal(path, [
+              "indexLine is only for a new page: a page that exists is listed already",
+            ]);
+
+          if (input.kind === "new-page") {
+            const unlisted = yield* indexProblems(
+              path,
+              input.indexLine,
+              raw.at !== undefined,
+            );
+
+            if (unlisted.length > 0) return yield* refusal(path, unlisted);
+          }
+
           const decisionChange =
             input.kind === "decision" ||
             path.startsWith("automations/") ||
@@ -898,10 +984,10 @@ export const layerSql = Layer.effect(
               : null);
 
           yield* sql`INSERT INTO wiki_proposals
-            (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section)
+            (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section, index_line)
             VALUES (${id}, ${input.key ?? null}, ${path}, ${input.kind}, ${input.text},
               ${input.heading ?? null}, ${input.why}, ${encodeJson(input.by)}, ${state}, NULL,
-              ${input.urgent === true ? 1 : 0}, ${at}, ${baseHash}, ${input.section ?? null})`;
+              ${input.urgent === true ? 1 : 0}, ${at}, ${baseHash}, ${input.section ?? null}, ${input.indexLine ?? null})`;
 
           const row = yield* storedProposal(id);
 
@@ -1287,6 +1373,25 @@ export const layerSql = Layer.effect(
               );
 
               touched.add(`${row.path}.md`);
+
+              if (row.kind === "new-page" && row.index_line !== null) {
+                const indexFile = fileOf(config.wikiDir, "index");
+
+                const index = (yield* fs.exists(indexFile))
+                  ? yield* fs.readFileString(indexFile)
+                  : "";
+
+                // A section that's gone, or a page listed meanwhile, leaves
+                // the index as it is: the vault's check says what's missing
+                const listing = listed(index, row.path)
+                  ? undefined
+                  : withLine(index, row.path, row.index_line);
+
+                if (listing !== undefined) {
+                  yield* fs.writeFileString(indexFile, listing);
+                  touched.add("index.md");
+                }
+              }
             }
 
             return [...touched];
@@ -1442,6 +1547,9 @@ export const layerSql = Layer.effect(
                   `Why it was proposed: ${proposal.why}`,
                   `The finding: ${excerpt(found, 2000)}`,
                   `Its full text, to fix and propose again:\n\n${proposal.text}`,
+                  ...(proposal.indexLine === undefined
+                    ? []
+                    : [`Its index line: ${proposal.indexLine}`]),
                 ],
               };
             })()

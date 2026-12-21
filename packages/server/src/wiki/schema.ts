@@ -73,4 +73,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "wiki_proposals", name: "base_hash", type: "TEXT" },
   /** The `##` section a new `###` entry goes in (4c). */
   { table: "wiki_proposals", name: "section", type: "TEXT" },
+  /** The line a new page adds to `index.md` when it lands. */
+  { table: "wiki_proposals", name: "index_line", type: "TEXT" },
 ];

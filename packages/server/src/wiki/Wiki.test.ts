@@ -1336,6 +1336,138 @@ test("a finding the vault already had doesn't hold a landing back, for its page 
   );
 });
 
+/** A vault check that wants every `sources/` page listed in `index.md` as `[[sources/<page>]]`, as the real one does. */
+const indexCheck = `const index = await Bun.file("index.md").text();
+const found = [];
+
+for (const file of new Bun.Glob("sources/**/*.md").scanSync()) {
+  const page = file.slice(0, -3);
+
+  if (!index.includes(\`[[\${page}]]\`))
+    found.push(\`\${file}: index.md doesn't list it as [[\${page}]]\`);
+}
+
+if (found.length > 0) {
+  console.error(found.join("\\n"));
+  process.exit(1);
+}
+`;
+
+const indexPage = [
+  "# Index",
+  "",
+  "## Sources",
+  "",
+  "- [[sources/bun]]: the runtime.",
+  "- [[sources/zod]]: schemas.",
+  "",
+  "## Repos",
+  "",
+  "- [[repos/timmo001/upkeep]]: the rebuilt system.",
+  "",
+].join("\n");
+
+test("a new page carries its own index line: it's refused without one, and lands with index.md in the same commit, in sorted place", async () => {
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const before = yield* commitCount;
+
+      const make = (fields: Partial<NewProposal>) =>
+        wiki.propose(
+          proposal({
+            path: path("sources/hex"),
+            kind: "new-page",
+            text: newPage("Hex"),
+            ...fields,
+          }),
+        );
+
+      const missing = yield* Effect.flip(make({}));
+
+      expect(missing).toBeInstanceOf(ProposalInvalid);
+      expect(missing.message).toContain("indexLine");
+      expect(missing.message).toContain("[[sources/hex]]");
+
+      const wrong = yield* Effect.flip(
+        make({ indexLine: "- [[sources/other]]: not this page." }),
+      );
+
+      expect(wrong.message).toContain("indexLine");
+
+      const stray = yield* Effect.flip(
+        wiki.propose(
+          proposal({
+            path: path("sources/bun"),
+            kind: "fix",
+            heading: "Extra",
+            text: "- more",
+            indexLine: "- [[sources/bun]]: the runtime.",
+          }),
+        ),
+      );
+
+      expect(stray.message).toContain("indexLine");
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const made = yield* make({
+        indexLine: "- [[sources/hex]]: voice dictation.",
+      });
+
+      expect(made.indexLine).toBe("- [[sources/hex]]: voice dictation.");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([made.id]);
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("sources/hex.md")).toContain("title: Hex");
+      expect(yield* read("index.md")).toBe(
+        indexPage.replace(
+          "- [[sources/zod]]",
+          "- [[sources/hex]]: voice dictation.\n- [[sources/zod]]",
+        ),
+      );
+    }),
+    {
+      "checks/wiki.ts": indexCheck,
+      "index.md": indexPage,
+      "sources/bun.md": newPage("Bun"),
+      "sources/zod.md": newPage("Zod"),
+    },
+  );
+});
+
+test("a proposal over 300 KB is taken and lands whole", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      const body = Array.from(
+        { length: 4_000 },
+        (_, at) =>
+          `Paragraph ${at}: ${"lorem ipsum dolor sit amet ".repeat(4)}`,
+      ).join("\n\n");
+
+      const text = newPage("Big", body);
+
+      expect(text.length).toBeGreaterThan(300_000);
+
+      const made = yield* wiki.propose(
+        proposal({ path: path("sources/big"), kind: "new-page", text }),
+      );
+
+      expect(made.text).toBe(text);
+      expect((yield* wiki.land({})).proposals.map((p) => p.id)).toEqual([
+        made.id,
+      ]);
+      expect(yield* read("sources/big.md")).toBe(text);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+    }),
+  );
+});
+
 test("a new page can't be proposed over a page that's there, and a queued one is set aside rather than written over a page that has appeared", async () => {
   await run(
     Effect.gen(function* () {
