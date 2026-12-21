@@ -231,6 +231,7 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
 
           return;
         }
+
         case "press":
           await page
             .locator(action.selector)
@@ -460,8 +461,7 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             rows,
             hosts,
             replaced: Object.fromEntries(replaced),
-            httpCalls:
-              typeof rawHttp === "object" && rawHttp !== null ? rawHttp : {},
+            httpCalls: rawHttp,
           };
         },
         { names: tags, tokenKeyInPage: tokenKey },

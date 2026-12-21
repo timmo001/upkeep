@@ -351,7 +351,10 @@ export default rightTest({
               page: { kind: "tap", selector: `${area} [data-action="show"]` },
             }),
             choice<Action>({
-              page: { kind: "tap", selector: `${area} [data-action="approve"]` },
+              page: {
+                kind: "tap",
+                selector: `${area} [data-action="approve"]`,
+              },
             }),
             choice<Action>({
               page: {
@@ -395,9 +398,10 @@ export default rightTest({
       "a-detail-is-read-at-most-once-for-each-item",
     ).toEqual(true);
 
-    expect(Number(host["count"]), "the-sheet-holds-what-the-store-keeps").toEqual(
-      view.items.length,
-    );
+    expect(
+      Number(host["count"]),
+      "the-sheet-holds-what-the-store-keeps",
+    ).toEqual(view.items.length);
 
     const all = rowsOf(snap, area);
     const detail = all.find((row) => row.row.startsWith("detail:"));
