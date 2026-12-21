@@ -1224,6 +1224,112 @@ test("a run a worker hands back is queued again, not failed, and goes to the mac
   expect(result.late._tag).toBe("LeaseLost");
 });
 
+test("a run handed back and claimed again keeps its one lease-lapse retry: only a lease that runs out counts", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [first] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (first === undefined) throw new Error("nothing claimed");
+
+      yield* runs.progress({
+        key: `${first.id}:1:0:start`,
+        run: first.id,
+        machine: alpha,
+        step: 0,
+      });
+
+      yield* runs.release({ run: first.id, machine: alpha, resume: false });
+
+      const [second] = yield* runs.claim({ machine: beta, lanes: 1 });
+
+      // The first lapse is the retry's to spend, and the second fails it
+      yield* TestClock.adjust(minutes(11));
+
+      const afterFirstLapse = yield* runs.get({ run: first.id });
+      const [third] = yield* runs.claim({ machine: beta, lanes: 1 });
+
+      yield* TestClock.adjust(minutes(11));
+
+      const rows = (yield* runLog).entries;
+
+      return { second, afterFirstLapse, third, rows };
+    }),
+  );
+
+  expect(result.second?.lease?.attempt).toBe(2);
+  expect(result.afterFirstLapse.state).toBe("queued");
+  expect(result.third?.lease?.attempt).toBe(3);
+
+  expect(
+    result.rows.some((row) =>
+      row.text.includes("Lost: the worker stopped sending heartbeats"),
+    ),
+  ).toBe(true);
+});
+
+test("a resume pin on a run that had no machine is kept while its machine is connected, and let go once it has been away for 10 minutes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [first] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (first === undefined) throw new Error("nothing claimed");
+
+      yield* runs.release({ run: first.id, machine: alpha, resume: true });
+
+      const pinned = yield* runs.get({ run: first.id });
+
+      // A machine that is up keeps it, however long it takes to come back to it
+      yield* TestClock.adjust(minutes(20));
+
+      const connected = yield* runs.get({ run: first.id });
+
+      // Then it shuts down, as a laptop does
+      yield* fixture.disconnect("alpha");
+      yield* TestClock.adjust(minutes(5));
+
+      const justAway = yield* runs.get({ run: first.id });
+      const early = yield* runs.claim({ machine: beta, lanes: 1 });
+
+      yield* TestClock.adjust(minutes(6));
+
+      const away = yield* runs.get({ run: first.id });
+      const [taken] = yield* runs.claim({ machine: beta, lanes: 1 });
+      const rows = (yield* runLog).entries;
+
+      return { first, pinned, connected, justAway, early, away, taken, rows };
+    }),
+  );
+
+  expect(result.pinned.machine).toBe(alpha);
+  expect(result.connected.machine).toBe(alpha);
+  expect(result.justAway.machine).toBe(alpha);
+  expect(result.early).toEqual([]);
+  expect(result.away.machine).toBeUndefined();
+  expect(result.taken?.id).toBe(result.first.id);
+
+  expect(
+    result.rows.some((row) => row.text.includes("starts again on any machine")),
+  ).toBe(true);
+});
+
 test("a run a worker finishes interrupted fires no automation.failed, queues no heal and doesn't count towards backoff", async () => {
   const result = await run(
     Effect.gen(function* () {

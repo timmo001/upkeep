@@ -5,6 +5,8 @@
  * The store's baseline runs these in its fixed order; no other service reads
  * or writes them.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -66,4 +68,16 @@ export const statements: ReadonlyArray<string> = [
     run TEXT NOT NULL,
     at TEXT NOT NULL
   ) STRICT`,
+];
+
+/**
+ * `lapses` counts the times a lease ran out, apart from `attempt`, which every
+ * claim adds to: a run a worker handed back and a machine took again has been
+ * claimed twice and has lapsed never. `pinned_at` is set when a hand-back
+ * pinned a run that had no machine to the one that carries on with it, and
+ * says when, so the pin can be let go if that machine doesn't come back.
+ */
+export const columns: ReadonlyArray<Column> = [
+  { table: "runs", name: "lapses", type: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "runs", name: "pinned_at", type: "TEXT" },
 ];

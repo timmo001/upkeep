@@ -98,6 +98,8 @@ interface Row {
   readonly lease_machine: string | null;
   readonly lease_until: string | null;
   readonly attempt: number;
+  readonly lapses: number;
+  readonly pinned_at: string | null;
   readonly started_at: string | null;
   readonly step: number | null;
 }
@@ -183,6 +185,9 @@ const canRun = (
 
 const leaseFor = Duration.minutes(10);
 const keptFor = Duration.days(7);
+
+/** How long the machine a hand-back pinned a run to may be away before the run is set free to start again anywhere. */
+const pinGrace = Duration.minutes(10);
 
 /** How long a deferred first-party update may wait before it's held as a failure. */
 const fixWaitsTooLong = Duration.hours(2);
@@ -975,6 +980,9 @@ export const layerSql = Layer.effect(
     });
 
     const release = Effect.fn("Runs.release")(function* (input: Release) {
+      const now = iso(yield* DateTime.now);
+      const resume = input.resume ? 1 : 0;
+
       const row = yield* sql
         .withTransaction(
           Effect.gen(function* () {
@@ -990,10 +998,13 @@ export const layerSql = Layer.effect(
               });
 
             // A run that never started took no attempt of its own: its keys
-            // are unused, so the next claim can count it again
+            // are unused, so the next claim can count it again. A resume pins a
+            // run that has no machine to this one, noting when so the pin can
+            // lapse; a run placed on a machine already stays there
             yield* sql`UPDATE runs SET state = 'queued', lease_machine = NULL, lease_until = NULL, started_at = NULL, step = NULL,
               attempt = CASE WHEN state = 'leased' THEN MAX(attempt - 1, 0) ELSE attempt END,
-              machine = ${input.resume ? input.machine : found.machine}
+              pinned_at = CASE WHEN ${resume} = 1 AND (machine IS NULL OR pinned_at IS NOT NULL) THEN ${now} ELSE pinned_at END,
+              machine = CASE WHEN ${resume} = 1 AND machine IS NULL THEN ${input.machine} ELSE machine END
               WHERE id = ${input.run}`;
 
             return found;
@@ -1224,7 +1235,9 @@ export const layerSql = Layer.effect(
           continue;
         }
 
-        if (row.attempt >= 2) {
+        // Only a lease that ran out counts: a run handed back and claimed
+        // again has been claimed twice and has lapsed never
+        if (row.lapses >= 1) {
           yield* close(toRun(row), {
             result: "failed",
             summary: "Lost: the worker stopped sending heartbeats, again",
@@ -1239,13 +1252,67 @@ export const layerSql = Layer.effect(
 
         const back = yield* sql<{
           readonly id: string;
-        }>`UPDATE runs SET state = 'queued', lease_machine = NULL, lease_until = NULL, started_at = NULL, step = NULL
+        }>`UPDATE runs SET state = 'queued', lease_machine = NULL, lease_until = NULL, started_at = NULL, step = NULL, lapses = lapses + 1
           WHERE id = ${row.id} AND state IN ('leased', 'running') AND lease_until < ${nowIso}
           RETURNING id`.pipe(Effect.orDie);
 
         if (back.length === 0) continue;
 
         requeued = true;
+
+        yield* publishChanged(row.id);
+      }
+
+      // A run a hand-back pinned to a machine that hasn't come back would wait
+      // for it for good: once that machine has been away past the grace, or
+      // is not known at all, the pin is let go and the run starts again anywhere
+      const graceAt = DateTime.subtractDuration(now, pinGrace);
+
+      const pinned = yield* sql<Row>`SELECT * FROM runs
+        WHERE state = 'queued' AND machine IS NOT NULL AND pinned_at IS NOT NULL AND pinned_at < ${iso(graceAt)}`.pipe(
+        Effect.orDie,
+      );
+
+      const known = new Map(
+        (yield* machines.list()).map((machine) => [
+          String(machine.id),
+          machine,
+        ]),
+      );
+
+      for (const row of pinned) {
+        const owner = row.machine === null ? undefined : known.get(row.machine);
+
+        if (
+          owner !== undefined &&
+          (owner.connected ||
+            DateTime.toEpochMillis(owner.lastSeen) >=
+              DateTime.toEpochMillis(graceAt))
+        )
+          continue;
+
+        const freed = yield* sql<{
+          readonly id: string;
+        }>`UPDATE runs SET machine = NULL, pinned_at = NULL
+          WHERE id = ${row.id} AND state = 'queued' AND pinned_at IS NOT NULL
+          RETURNING id`.pipe(Effect.orDie);
+
+        if (freed.length === 0) continue;
+
+        requeued = true;
+
+        const run = toRun(row);
+
+        yield* log.append({
+          kind: "run",
+          text: `${run.definition.title} was waiting for ${row.machine ?? "its machine"} to carry on with it, which has been away too long, so it starts again on any machine`,
+          notable: false,
+          level: "warn",
+          run: run.id,
+          automation: run.automation,
+          coordinator: run.coordinator,
+          key: `run-unpinned:${run.id}:${row.pinned_at}`,
+        });
 
         yield* publishChanged(row.id);
       }
