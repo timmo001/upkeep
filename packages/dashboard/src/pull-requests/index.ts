@@ -36,6 +36,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import * as Automations from "@upkeep/api/automations/Service";
 import type { Automation } from "@upkeep/api/automations/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as GitHub from "@upkeep/api/github/Service";
 import type {
   ShepherdEvent,
@@ -56,7 +57,6 @@ import {
   signalLabel,
 } from "@upkeep/api/pull-requests";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import type { StartSpec } from "@upkeep/api/sessions/Schema";
 import { Effect, Match, Option, Predicate, Schema } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -98,6 +98,7 @@ import { heldContext, emptyHeld } from "../shell/held.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { storedToken, tokenKey } from "../shell/remote.ts";
 import "../diff/index.ts";
+import { startAgent } from "./agent.ts";
 import { briefOf, defaultAsk } from "./brief.ts";
 import {
   commentOn,
@@ -1083,20 +1084,23 @@ export class UpkeepPullRequests extends LitElement {
       repo,
     );
 
-    const base = {
+    const started = {
       title: item.title,
-      role: "builder",
-      why: `Started from the Pull requests sheet on ${refOf(item)}`,
       prompt: brief,
-    } as const;
-
-    const spec: StartSpec =
-      checkout === undefined ? base : { ...base, directory: checkout.path };
+      ...(checkout !== undefined && { directory: checkout.path }),
+    };
 
     this.note(item, "Started an agent on");
     this.say(item.url, { kind: "working", text: "Starting an agent…" });
     remote.runFork(
-      SessionsService.Service.use((service) => service.start(spec)).pipe(
+      Effect.all([Coordinators.Service, SessionsService.Service]).pipe(
+        Effect.flatMap(([coordinators, sessions]) =>
+          startAgent(
+            { route: coordinators.route, start: sessions.start },
+            item,
+            started,
+          ),
+        ),
         Effect.tap(() =>
           Effect.sync(() => {
             this.say(item.url, {
