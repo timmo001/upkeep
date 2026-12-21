@@ -228,11 +228,12 @@ export const act = Effect.fn("machine-stages.act")(function* (
   const logNotable = Effect.fnUntraced(function* (
     texts: ReadonlyArray<string>,
   ) {
+    // The Log is every machine's, so each line says which one it ran on
     for (const [index, text] of texts.entries())
       yield* log.append({
         key: `${context.run}:machine-stages:${index}`,
         kind: "system",
-        text,
+        text: `${context.machine}: ${text}`,
         notable: true,
         level: "info",
         coordinator: context.coordinator,
