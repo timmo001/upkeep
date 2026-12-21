@@ -1,0 +1,601 @@
+/**
+ * `<upkeep-diff>`: the one way the dashboard draws a diff. A unified diff
+ * comes out file by file, each in a fold with its path, what sem-jiff found
+ * in it (N to read, M to skim) and its added and removed lines, drawn by
+ * `@pierre/diffs`, the library Plannotator's diff viewer is built on (in its
+ * build that draws semantic diffs). A file sem-jiff read is drawn
+ * semantically by default, with moved, renamed and reformatted code labelled
+ * and folded; the plain view is the line diff, and `controls` puts the
+ * Semantic / Plain switch above, remembered on this device. A small file
+ * starts open, a big or generated one folded, and a file is only drawn once
+ * it's open and near the screen, so a large diff pays for what's looked at.
+ * The library loads on first use. It is drawn in Groundwork's colours and
+ * type, in the page's light or dark scheme, and wraps at any width.
+ *
+ * `reveal(name)` opens a file's fold and scrolls to it, for a list of the
+ * files beside it. `copy` puts a Copy button above the files, for the whole
+ * patch. There is no find of its own: the browser's finds in every file
+ * drawn, and a file opens (and draws) when it is revealed or opened.
+ */
+import { getStorage } from "@timmo001/groundwork-ui";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import {
+  CopyFeedback,
+  copiedIcon,
+  copyIcon,
+} from "@timmo001/groundwork-ui/copy.ts";
+import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { page } from "../shell/theme.ts";
+import { type Part, partsOf } from "./parts.ts";
+
+/** Where this browser keeps which way diffs draw. */
+const viewKey = "upkeep.diff.view";
+
+/** The ways a diff draws, the semantic one first, as the default. */
+const views = [
+  {
+    value: "semantic",
+    label: "Semantic",
+    description:
+      "What sem-jiff makes of it: moved, renamed and reformatted code labelled and folded, so the real edits stand out",
+  },
+  {
+    value: "plain",
+    label: "Plain",
+    description: "The line diff, every added and removed line",
+  },
+] as const;
+
+type View = (typeof views)[number]["value"];
+
+/** sem-jiff's semantic diff of one file it read: both whole texts, the patch its operations sit on, and what it found. */
+export interface SemanticFile {
+  readonly path: string;
+  readonly oldPath: string;
+  readonly oldText: string;
+  readonly newText: string;
+  readonly patch: string;
+  readonly operations: ReadonlyArray<unknown>;
+  readonly folds: ReadonlyArray<unknown>;
+  /** How many operations change what the code does. */
+  readonly read: number;
+  /** How many keep its meaning, such as a move, a rename or a reformat. */
+  readonly skim: number;
+}
+
+/** Groundwork's colours and type, for the library's own variables: set on the shadow root's host, over its theme. */
+const groundwork = `
+  :host {
+    --diffs-light-bg: var(--gw-color-surface-lower);
+    --diffs-dark-bg: var(--gw-color-surface-lower);
+    --diffs-light: var(--gw-color-text-primary);
+    --diffs-dark: var(--gw-color-text-primary);
+    --diffs-font-family: var(--gw-font-mono);
+    --diffs-font-size: var(--gw-font-size-s);
+    --diffs-addition-color-override: var(--gw-color-success);
+    --diffs-deletion-color-override: var(--gw-color-danger);
+  }
+`;
+
+/** The scheme the page is drawn in, which the library's colours follow. */
+const schemeOf = (host: Element) => {
+  const scheme = getComputedStyle(host).colorScheme;
+
+  if (scheme.includes("dark") && !scheme.includes("light")) return "dark";
+
+  if (scheme.includes("light") && !scheme.includes("dark")) return "light";
+
+  return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
+const storage = getStorage();
+
+/** What drew a file: how to take it down, and to follow the page's scheme. */
+interface Drawn {
+  readonly cleanUp: () => void;
+  readonly setThemeType: (scheme: "dark" | "light") => void;
+}
+
+/** A file taken to be drawn, which nothing has drawn yet. */
+const undrawn: Drawn = { cleanUp: () => {}, setThemeType: () => {} };
+
+export class UpkeepDiff extends LitElement {
+  static override readonly properties = {
+    patch: {},
+    name: {},
+    semantic: { attribute: false },
+    controls: { type: Boolean },
+    copy: { type: Boolean },
+    view: { state: true },
+    opened: { state: true },
+  };
+
+  static override readonly styles = css`
+    :host {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gw-space-2);
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-2);
+      align-items: center;
+    }
+
+    .tools .description {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs);
+    }
+
+    .tools .copy {
+      margin-inline-start: auto;
+    }
+
+    details {
+      min-width: 0;
+      overflow: hidden;
+      border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+      border-radius: var(--gw-radius-m);
+      scroll-margin-block-start: var(--gw-space-2);
+    }
+
+    summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-1) var(--gw-space-2);
+      align-items: center;
+      min-height: var(--gw-target-min, 2.25rem);
+      padding: var(--gw-space-1) var(--gw-space-3);
+      background: var(--gw-color-surface-raised);
+      cursor: pointer;
+      font-family: var(--gw-font-mono);
+      font-size: var(--gw-font-size-xs);
+    }
+
+    summary:focus-visible {
+      outline: var(--gw-focus-width) solid var(--gw-color-focus);
+      outline-offset: calc(-1 * var(--gw-focus-width));
+    }
+
+    .name {
+      flex: 1 1 12rem;
+      min-width: 0;
+      color: var(--gw-color-text-strong);
+      overflow-wrap: anywhere;
+    }
+
+    .added {
+      color: var(--gw-color-success);
+    }
+
+    .removed {
+      color: var(--gw-color-danger);
+    }
+
+    .found {
+      color: var(--gw-color-text-secondary);
+      font-family: var(--gw-font-sans);
+    }
+
+    .code {
+      min-width: 0;
+      min-height: 3rem;
+      border-block-start: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    .code .raw {
+      margin: 0;
+      padding: var(--gw-space-3);
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      font-family: var(--gw-font-mono);
+      font-size: var(--gw-font-size-s);
+    }
+
+    .kept,
+    gw-alert {
+      margin: var(--gw-space-3);
+    }
+
+    .kept {
+      color: var(--gw-color-text-secondary);
+    }
+  `;
+
+  /** The unified diff, as `git diff`, `git format-patch` or an edit tool gives it. */
+  declare patch: string;
+
+  /** What a diff with no file header of its own is called. */
+  declare name: string;
+
+  /** sem-jiff's semantic diff of each file it read, by path. */
+  declare semantic: ReadonlyArray<SemanticFile>;
+
+  /** Puts the Semantic / Plain switch above the files. */
+  declare controls: boolean;
+
+  /** Puts a Copy button above the files, which copies the whole patch. */
+  declare copy: boolean;
+
+  declare private view: View;
+
+  /** The folds open now, by their place in the diff, which stay drawn once they are. */
+  declare private opened: ReadonlySet<number>;
+
+  constructor() {
+    super();
+    this.patch = "";
+    this.name = "the change";
+    this.semantic = [];
+    this.controls = false;
+    this.copy = false;
+    this.view = storage.get(viewKey) === "plain" ? "plain" : "semantic";
+    this.opened = new Set();
+  }
+
+  #parts: ReadonlyArray<Part> = [];
+
+  readonly #copying = new CopyFeedback(() => this.requestUpdate());
+
+  /** What drew each file, by its place, so it's cleaned up with the page and follows its scheme. */
+  readonly #drawn = new Map<number, Drawn>();
+
+  /** Draws a file once its fold is open and near the screen. */
+  readonly #near = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !(entry.target instanceof HTMLElement))
+          continue;
+
+        const at = Number(entry.target.dataset["at"]);
+        const part = this.#parts[at];
+
+        this.#near.unobserve(entry.target);
+
+        if (part !== undefined && !this.#drawn.has(at))
+          void this.#draw(part, at, entry.target);
+      }
+    },
+    { rootMargin: "600px 0px" },
+  );
+
+  #unsubscribe: (() => void) | undefined;
+
+  /** The file revealed last, for a place to scroll to once its fold is open. */
+  #revealing: number | undefined;
+
+  /** Ends the hold on a revealed file, when there is one. */
+  #release: (() => void) | undefined;
+
+  override connectedCallback() {
+    super.connectedCallback();
+
+    this.#unsubscribe = page.subscribe(() => {
+      requestAnimationFrame(() => {
+        for (const drawn of this.#drawn.values())
+          drawn.setThemeType(schemeOf(this));
+      });
+    });
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#unsubscribe?.();
+    this.#unsubscribe = undefined;
+    this.#release?.();
+    this.#near.disconnect();
+    this.#clear();
+  }
+
+  override willUpdate(changed: PropertyValues) {
+    if (changed.has("patch") || changed.has("name")) {
+      this.#clear();
+      this.#parts = partsOf(this.patch, this.name);
+
+      this.opened = new Set(
+        this.#parts.flatMap((part, at) => (part.open ? [at] : [])),
+      );
+    }
+
+    // Each open file is drawn again the other way
+    if (changed.has("view") || changed.has("semantic")) this.#clear();
+  }
+
+  override updated() {
+    this.#near.disconnect();
+
+    for (const at of this.opened) {
+      if (this.#drawn.has(at)) continue;
+
+      const target = this.renderRoot.querySelector(`.code[data-at="${at}"]`);
+
+      if (target instanceof HTMLElement) this.#near.observe(target);
+    }
+
+    if (this.#revealing !== undefined) {
+      this.#scrollTo(this.#revealing);
+      this.#hold(this.#revealing);
+      this.#revealing = undefined;
+    }
+  }
+
+  #scrollTo(at: number) {
+    this.renderRoot
+      .querySelector(`details[data-at="${at}"]`)
+      ?.scrollIntoView({ block: "start" });
+  }
+
+  /**
+   * Keeps a revealed file at the top while the files above it draw and grow,
+   * until the reader scrolls or a moment has passed.
+   */
+  #hold(at: number) {
+    this.#release?.();
+
+    const resized = new ResizeObserver(() => this.#scrollTo(at));
+    const timer = setTimeout(() => this.#release?.(), 1500);
+    const reader = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+    const release = () => {
+      resized.disconnect();
+      clearTimeout(timer);
+
+      for (const kind of reader)
+        window.removeEventListener(kind, release, true);
+
+      this.#release = undefined;
+    };
+
+    for (const kind of reader)
+      window.addEventListener(kind, release, { capture: true, passive: true });
+
+    resized.observe(this);
+    this.#release = release;
+  }
+
+  /** Opens a file's fold, and scrolls it into view. */
+  reveal(name: string) {
+    const at = this.#parts.findIndex((part) => part.name === name);
+
+    if (at === -1) return;
+
+    this.setAttribute("data-revealed", name);
+    this.#revealing = at;
+    this.opened = new Set([...this.opened, at]);
+    this.requestUpdate();
+  }
+
+  #clear() {
+    for (const drawn of this.#drawn.values()) drawn.cleanUp();
+
+    this.#drawn.clear();
+  }
+
+  /** A file's semantic diff, when sem-jiff read it and the view wants it. */
+  #semanticOf(part: Part) {
+    return this.view === "semantic"
+      ? this.semantic.find((each) => each.path === part.name)
+      : undefined;
+  }
+
+  /**
+   * Draws one file's diff into its fold, loading the library the first time:
+   * the semantic diff over both whole texts when there is one, as Plannotator
+   * draws it, else the line diff. A diff the library can't read shows as its
+   * text.
+   */
+  async #draw(part: Part, at: number, target: HTMLElement) {
+    // Taken at once, so a second update doesn't draw it twice
+    this.#drawn.set(at, undrawn);
+    target.replaceChildren();
+
+    try {
+      const { FileDiff, parsePatchFiles, processFile } =
+        await import("@pierre/diffs");
+
+      const semantic = this.#semanticOf(part);
+
+      const drawnSemantically =
+        semantic === undefined
+          ? undefined
+          : processFile(semantic.patch, {
+              oldFile: { name: semantic.oldPath, contents: semantic.oldText },
+              newFile: { name: semantic.path, contents: semantic.newText },
+            });
+
+      // The engine's patch must fit the texts; when it doesn't, the plain diff
+      const semanticFile =
+        drawnSemantically !== undefined && !drawnSemantically.isPartial
+          ? Object.assign(drawnSemantically, {
+              semanticOperations: semantic?.operations,
+              semanticFolds: semantic?.folds,
+            })
+          : undefined;
+
+      const files =
+        semanticFile === undefined
+          ? parsePatchFiles(part.patch).flatMap((each) => each.files)
+          : [semanticFile];
+
+      if (files.length === 0) throw new Error("No files in the diff");
+
+      const diffs = files.map((file) => {
+        const holder = document.createElement("div");
+
+        target.append(holder);
+
+        const diff = new FileDiff({
+          diffStyle: "unified",
+          overflow: "wrap",
+          disableFileHeader: true,
+          themeType: schemeOf(this),
+          unsafeCSS: groundwork,
+        });
+
+        diff.render({ fileDiff: file, containerWrapper: holder });
+
+        return diff;
+      });
+
+      this.#drawn.set(at, {
+        cleanUp: () => {
+          for (const each of diffs) each.cleanUp();
+        },
+        setThemeType: (scheme) => {
+          for (const each of diffs) each.setThemeType(scheme);
+        },
+      });
+    } catch {
+      const raw = document.createElement("pre");
+
+      raw.className = "raw";
+      raw.textContent = part.patch;
+      target.replaceChildren(raw);
+    }
+  }
+
+  /**
+   * What sem-jiff found in a file, as its header says it: how many changes
+   * to read, which alter what the code does, and how many to skim, which
+   * keep its meaning, such as a move, a rename or a reformat.
+   */
+  #found(part: Part) {
+    const semantic = this.#semanticOf(part);
+
+    if (semantic === undefined) return nothing;
+
+    return html`<span
+      class="found"
+      title="What sem-jiff found: changes to read alter what the code does; changes to skim keep its meaning, such as a move, a rename or a reformat"
+      >${semantic.read} to
+      read${semantic.skim === 0 ? "" : `, ${semantic.skim} to skim`}</span
+    >`;
+  }
+
+  /** Semantic or plain, said plainly when sem-jiff read none of the files. */
+  #switch() {
+    return html`<gw-segmented
+        size="small"
+        label="Diff"
+        .value=${this.view}
+        .options=${views.map((view) => ({
+          value: view.value,
+          label: view.label,
+          description: view.description,
+        }))}
+        @change=${(event: Event) => {
+          const value =
+            event.currentTarget instanceof GwSegmented
+              ? event.currentTarget.value
+              : "";
+
+          const chosen = views.find((view) => view.value === value);
+
+          if (chosen === undefined) return;
+
+          this.view = chosen.value;
+          storage.set(viewKey, chosen.value);
+        }}
+      ></gw-segmented>
+      ${
+        this.semantic.length === 0
+          ? html`<span class="description"
+              >sem-jiff reads none of these files, so both show the line
+              diff</span
+            >`
+          : nothing
+      }`;
+  }
+
+  /** What the Copy button says: Copy, then what came of it for a moment. */
+  #copyLabel() {
+    const { state } = this.#copying;
+
+    if (state === "copied") return "Copied";
+
+    return state === "failed" ? "Couldn't copy" : "Copy";
+  }
+
+  /** Copies the whole patch. */
+  #copyButton() {
+    const state = this.#copying.state;
+
+    return html`<gw-button
+      class="copy"
+      size="small"
+      appearance="outlined"
+      variant="neutral"
+      icon=${state === "copied" ? copiedIcon : copyIcon}
+      data-copy
+      @click=${() => void this.#copying.copy(this.patch)}
+      >${this.#copyLabel()}</gw-button
+    >`;
+  }
+
+  #tools() {
+    return html`<div class="tools" data-tools>
+      ${this.controls ? this.#switch() : nothing}
+      ${this.copy ? this.#copyButton() : nothing}
+    </div>`;
+  }
+
+  #fold(part: Part, at: number) {
+    return html`<details
+      data-at=${at}
+      data-name=${part.name}
+      ?open=${this.opened.has(at)}
+      @toggle=${(event: Event) => {
+        if (
+          event.currentTarget instanceof HTMLDetailsElement &&
+          event.currentTarget.open &&
+          !this.opened.has(at)
+        )
+          this.opened = new Set([...this.opened, at]);
+      }}
+    >
+      <summary>
+        <span class="name" title=${part.name}>${part.name}</span>
+        ${this.#found(part)}
+        <span class="added">+${part.additions}</span>
+        <span class="removed">−${part.deletions}</span>
+      </summary>
+      ${
+        part.warning === undefined
+          ? nothing
+          : html`<gw-alert tone="warning" data-unreadable
+              >${part.warning}</gw-alert
+            >`
+      }
+      ${
+        part.note === undefined
+          ? html`<div class="code" data-at=${at}></div>`
+          : html`<p class="kept" data-kept-none>
+              Upkeep kept none of this file: ${part.note}. It lands from the
+              kept worktree.
+            </p>`
+      }
+    </details>`;
+  }
+
+  override render() {
+    return html`${this.controls || this.copy ? this.#tools() : nothing}
+    ${this.#parts.map((part, at) => this.#fold(part, at))}`;
+  }
+}
+
+if (customElements.get("upkeep-diff") === undefined)
+  customElements.define("upkeep-diff", UpkeepDiff);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-diff": UpkeepDiff;
+  }
+}
