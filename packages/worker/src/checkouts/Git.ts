@@ -14,6 +14,15 @@ export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
   message: Schema.String,
 }) {}
 
+/**
+ * Whether git was told the repository isn't there, which no retry changes:
+ * it's deleted, or hidden from these credentials (GitHub answers 404 to both).
+ */
+export const isRepositoryGone = (error: GitFailed) =>
+  /\bRepository not found\b|\brepository '[^']*' not found\b/.test(
+    error.message,
+  );
+
 export interface Output {
   readonly stdout: string;
   readonly stderr: string;

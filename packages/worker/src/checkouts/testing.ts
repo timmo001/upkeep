@@ -154,6 +154,8 @@ export const listedWorktrees = (root: string, repo: RepoSlug) =>
 export interface Options {
   /** Where the test clock starts. */
   readonly now?: number;
+  /** Where `{repo}` is cloned from, instead of `root`'s origins. */
+  readonly remote?: string;
 }
 
 /** The real Checkouts over `root`'s origins, mirrors and worktrees, on a test clock. */
@@ -161,7 +163,7 @@ export const layer = (root: string, options: Options = {}) =>
   checkoutsLayer({
     mirrors: `${root}/mirrors`,
     worktrees: `${root}/worktrees`,
-    remote: `file://${root}/origins/{repo}.git`,
+    remote: options.remote ?? `file://${root}/origins/{repo}.git`,
     author: { name: "Upkeep", email: "upkeep@example.test" },
   }).pipe(
     Layer.provide(layerAmbient),

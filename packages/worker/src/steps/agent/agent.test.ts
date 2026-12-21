@@ -31,6 +31,7 @@ import {
   type AgentRequest,
   type AgentResult,
 } from "../../agents/run/AgentRun.ts";
+import { repositoryGone } from "../../agents/run/Workspace.ts";
 import {
   check,
   groupFindings,
@@ -324,6 +325,38 @@ test("only change edits, a prompt per kind is used, and a permanent failure fail
   expect(requests.every((each) => !each.edits)).toBe(true);
   expect(stepFailed).toBe(false);
   expect(outcome).toBe("failed");
+});
+
+test("a group whose repository is gone runs again in a scratch folder and is told so, the others as usual", async () => {
+  const findings: ReadonlyArray<Finding> = [
+    { key: "a", summary: "a", repo: repo("acme/a") },
+    { key: "b", summary: "b", repo: repo("acme/b") },
+  ];
+
+  const { stepFailed, outcome, requests } = await run(
+    findings,
+    input("findings"),
+    (request) =>
+      request.repo === "acme/a" && request.workspace === "checkout"
+        ? Effect.fail(
+            new StepFailed({
+              step: "agent",
+              message: `${repositoryGone}: acme/a`,
+              transient: false,
+            }),
+          )
+        : ok(request),
+  );
+
+  expect(requests.map((each) => [each.repo, each.workspace])).toEqual([
+    [repo("acme/a"), "checkout"],
+    [repo("acme/a"), "scratch"],
+    [repo("acme/b"), "checkout"],
+  ]);
+  expect(requests[1]?.prompt).toContain("acme/a no longer exists on GitHub");
+  expect(requests[1]?.findings).toEqual(findings.slice(0, 1));
+  expect(stepFailed).toBe(false);
+  expect(outcome).toBe("done");
 });
 
 test("a transient failure fails the whole step", async () => {

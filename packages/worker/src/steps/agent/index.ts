@@ -3,7 +3,8 @@
  * passes on the previous step's findings, so no findings means no session.
  * `act` groups them by repository and branch (and by kind when the step names
  * a prompt per kind) and runs one agent per group, one after another, each in
- * a checkout of its branch or, with no repository, an empty scratch folder.
+ * a checkout of its branch or, with no repository or one that's gone from
+ * GitHub, an empty scratch folder.
  * A change for a group whose earlier review still waits starts no agent: one
  * still open, or answered and not yet settled by its `review-settle` run.
  */
@@ -19,7 +20,8 @@ import {
   type StepOutcome,
 } from "@upkeep/api/steps";
 import { Effect, Option, Schema } from "effect";
-import { AgentRun } from "../../agents/run/AgentRun.ts";
+import { AgentRun, type AgentRequest } from "../../agents/run/AgentRun.ts";
+import { repositoryGone } from "../../agents/run/Workspace.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 
 export const check = Effect.fn("agent.check")(function* (
@@ -207,28 +209,44 @@ export const act = Effect.fn("agent.act")(function* (
 
     const onto = ontoOf(group.findings);
 
-    const outcome = yield* Effect.scoped(
-      agentRun.run({
-        key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
-        subject,
-        role: input.role,
-        prompt:
-          (group.kind === undefined
-            ? undefined
-            : input.prompts?.[group.kind]) ?? input.prompt,
-        output: input.output,
-        title: `${automation}: ${label}`,
-        why: `${automation}, step ${current.index + 1}`,
-        ...(group.repo !== undefined && { repo: group.repo }),
-        findings: group.findings,
-        workspace: group.repo === undefined ? "scratch" : "checkout",
-        ...(group.ref !== undefined && { ref: group.ref }),
-        edits: input.output === "change",
-        ...(input.timeBox !== undefined && { minutes: input.timeBox }),
-        force: group.findings.some(rewrites),
-        ...(onto !== undefined && { onto }),
-      }),
-    ).pipe(
+    const request: AgentRequest = {
+      key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
+      subject,
+      role: input.role,
+      prompt:
+        (group.kind === undefined ? undefined : input.prompts?.[group.kind]) ??
+        input.prompt,
+      output: input.output,
+      title: `${automation}: ${label}`,
+      why: `${automation}, step ${current.index + 1}`,
+      ...(group.repo !== undefined && { repo: group.repo }),
+      findings: group.findings,
+      workspace: group.repo === undefined ? "scratch" : "checkout",
+      ...(group.ref !== undefined && { ref: group.ref }),
+      edits: input.output === "change",
+      ...(input.timeBox !== undefined && { minutes: input.timeBox }),
+      force: group.findings.some(rewrites),
+      ...(onto !== undefined && { onto }),
+    };
+
+    const outcome = yield* Effect.scoped(agentRun.run(request)).pipe(
+      Effect.catchIf(
+        (error: StepFailed) => error.message.startsWith(repositoryGone),
+        () =>
+          Effect.scoped(
+            agentRun.run({
+              ...request,
+              // A later attempt tries the checkout again, so what this one
+              // leaves to pick up is kept apart from it
+              key: `${request.key}:gone`,
+              prompt: `${request.prompt}\n\nThe repository ${group.repo} no longer exists on GitHub, so there's no checkout of it. Work from the findings alone.`,
+              workspace: "scratch",
+              edits: false,
+              // A change needs a checkout, so all that's left is to report
+              output: request.output === "change" ? "findings" : request.output,
+            }),
+          ),
+      ),
       Effect.map((result) => result.outcome),
       Effect.catchIf(
         (error: StepFailed) => !error.transient,

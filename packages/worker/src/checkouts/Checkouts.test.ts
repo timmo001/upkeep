@@ -17,7 +17,15 @@ import {
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { RunId, Sha } from "@upkeep/api/ids";
-import { DateTime, Effect, Exit, Option, Schema, Scope } from "effect";
+import {
+  DateTime,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+  Schema,
+  Scope,
+} from "effect";
 import { TestClock } from "effect/testing";
 import {
   Checkouts,
@@ -28,9 +36,11 @@ import {
   WouldPush,
   type Worktree,
 } from "./Checkouts.ts";
+import { isRepositoryGone } from "./Git.ts";
 import {
   layer,
   listedWorktrees,
+  repoSlug,
   seedOrigin,
   messagesOn,
   outsidePush,
@@ -988,4 +998,40 @@ test("a failed install says which command and why", async () => {
 
   expect(failureOf(result)).toBeInstanceOf(InstallFailed);
   expect(failureOf(result)).toMatchObject({ command: "npm ci" });
+});
+
+test("a repository the remote answers 404 for is told apart from one it can't serve", async () => {
+  let status = 404;
+
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      new Response(status === 404 ? "Repository not found." : "Server error", {
+        status,
+      }),
+  });
+
+  const clone = () =>
+    Effect.runPromise(
+      Effect.flatMap(Checkouts, (checkouts) =>
+        checkouts.mirror(repoSlug("acme/gone")),
+      ).pipe(
+        Effect.flip,
+        Effect.map(
+          (error) =>
+            Predicate.isTagged(error, "GitFailed") && isRepositoryGone(error),
+        ),
+        Effect.provide(layer(root, { remote: `${server.url}{repo}.git` })),
+      ),
+    );
+
+  const missing = await clone();
+
+  status = 500;
+
+  const broken = await clone();
+
+  await server.stop(true);
+
+  expect([missing, broken]).toEqual([true, false]);
 });

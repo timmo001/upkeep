@@ -21,9 +21,13 @@ import {
   type Scope,
 } from "effect";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import { isRepositoryGone } from "../../checkouts/Git.ts";
 import { clean } from "../../checkouts/paths.ts";
 
 export const keepFor = Duration.days(7);
+
+/** How a failure says a checkout's repository is gone, for what can carry on without one. */
+export const repositoryGone = "The repository is gone";
 
 export interface Workspace {
   readonly kind: "checkout" | "scratch";
@@ -85,12 +89,14 @@ export const make = Effect.gen(function* () {
         run: input.run,
       })
       .pipe(
-        Effect.mapError((error) =>
-          failed(
-            `Couldn't check out ${input.repo}: ${error.message}`,
-            Predicate.isTagged(error, "GitFailed"),
-          ),
-        ),
+        Effect.mapError((error) => {
+          const message = `Couldn't check out ${input.repo}: ${error.message}`;
+          const git = Predicate.isTagged(error, "GitFailed");
+
+          return git && isRepositoryGone(error)
+            ? failed(`${repositoryGone}: ${message}`, false)
+            : failed(message, git);
+        }),
       );
 
     return of(worktree);
