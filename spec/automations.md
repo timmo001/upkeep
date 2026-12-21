@@ -700,7 +700,7 @@ Script check selects up to 10 pages unverified for over 30 days plus stale in-pr
 ---
 id: model-check
 title: Model check
-description: Check configured model profiles against served models daily and produce a monthly research sheet
+description: Check configured model profiles against served models daily, read public model rankings weekly for Settings > Models, and produce a monthly research sheet
 coordinator: upkeep
 enabled: true
 when: work-time
@@ -718,11 +718,11 @@ steps:
       timeBox: 45
 ---
 
-No model picks another model (`spec/decisions.md`, Models). Profile contradictions are held immediately by script; new served models wait 14 days before reaching `candidate-ready`.
+No model picks another model (`spec/decisions.md`, Models). A model in a profile that is retired or no longer served is held at once by script, and so is a place that contradicts a profile; new served models wait 14 days before reaching `candidate-ready`. The step also reads LiveBench and Arena weekly and writes what they say per role to Settings > Models > Recommended; that is read-only, and only the user's Apply puts a model into a list.
 
 ## Prompt: model-check
 
-The `model-check` step flagged served model changes, candidate models that have passed the 14-day window, missing models, or the monthly review pass.
+The `model-check` step flagged served model changes, candidate models that have passed the 14-day window, missing models, or the monthly review pass. It has already read the public rankings (LiveBench, Arena) into Settings > Models > Recommended and filed them with the wiki's model-choices page, so don't repeat that; look beyond them.
 
 Research real-world coding, review and reasoning performance for each finding against the current role table in `spec/models.md` and the wiki's model-choices page. Never switch a model or edit config. Return concise, evidence-backed findings. Raise a `question` with a recommendation only when a model in use is going away or a `candidate-ready` model clearly warrants updating a role's profile.
 ```

@@ -27,5 +27,5 @@ Six roles, the `Role` literals in `packages/api/src/sessions/Schema.ts`. There i
 
 - The reviewer is from a different lab than the builder, so a change is checked by another family of model.
 - A builder that fails twice on the same part goes up to the investigator's list. That's the coordinator's move, recorded on the work; the builder never switches itself.
-- The model check step (`model-check`) holds a decision when a model in use disappears from what OpenCode serves; it never switches on its own.
+- The model check step (`model-check`) holds a decision when a model in a list disappears from what OpenCode serves or is marked retired; it never switches on its own. It also keeps a read-only Recommended record (Settings > Models) of how each role's models and the best few others score on public rankings, and only the user's Apply puts one into a list.
 - Changing the lists is his decision, in Settings > Models, where each role's list can be reordered, added to and taken from, and coordinators and repositories can set their own. The models review (18 December 2026) that chose the first models is on the wiki's model-choices page, which this file follows.
