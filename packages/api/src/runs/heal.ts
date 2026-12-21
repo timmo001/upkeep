@@ -2,8 +2,9 @@
  * The heal's rules, a pure module. A failed run emits `automation.failed`
  * with what `FailedRun` carries, and the `heal` automation's script check
  * classifies the failure text (`classify`) and decides (`decide`): a lost
- * lease or a rate limit is retried once; a missing token, permission or tool
- * parks the repository and holds a failure; a failure already open for the
+ * lease or a rate limit is retried once; a missing token, permission or tool,
+ * or the App's token asking for less than the App grants, parks the
+ * repository and holds a failure; a failure already open for the
  * same automation, repository and cause, or the same error from any of the
  * coordinator's automations or repositories, is attached to, not held again;
  * one an investigator was already sent since it happened is in hand;
@@ -31,19 +32,22 @@ export const Cause = Schema.Literals([
   "rate-limit",
   "missing-token",
   "missing-permission",
+  "narrow-token",
   "missing-tool",
   "other",
 ]);
 
 export type Cause = typeof Cause.Type;
 
-/** In order: a rate limit comes back as a 403 and a lost lease says nothing else, so they're read before permission and token. */
+/** In order: a rate limit comes back as a 403 and a lost lease says nothing else, so they're read before permission and token. An App token's 403 and the App's own refusal are read before the general token and permission rules, since each says whose permission it is. */
 const patterns: ReadonlyArray<readonly [Cause, RegExp]> = [
   ["lost-lease", /^lost:|stopped sending heartbeats/i],
   [
     "rate-limit",
     /rate.?limit|secondary rate|abuse detection|too many requests|HTTP 429/i,
   ],
+  ["missing-permission", /installation doesn't grant/i],
+  ["narrow-token", /resource not accessible by integration/i],
   [
     "missing-token",
     /couldn't get a github token|private key couldn't sign|bad credentials|HTTP 401|no (github )?token|token (is )?(missing|expired|invalid|revoked)|not logged in|requires authentication/i,
@@ -68,9 +72,20 @@ export const missing: Readonly<Record<Cause, string>> = {
   "rate-limit": "a quieter GitHub rate limit",
   "missing-token": "a token",
   "missing-permission": "a permission",
+  "narrow-token": "a wider token from Upkeep, not a permission from you",
   "missing-tool": "a tool",
   other: "a cause",
 };
+
+/**
+ * What the person does about a cause, once the failure is held. A permission
+ * or token is theirs to give; the App's token asking for less than it could
+ * is Upkeep's to fix, so it says there's nothing to approve on GitHub.
+ */
+export const nextStep = (cause: Cause, then: string) =>
+  cause === "narrow-token"
+    ? `Nothing to approve on GitHub: Upkeep's token for this request asked the App for fewer permissions than the request needs, and the App may already grant the rest. That is Upkeep's to fix; once it is, ${then}.`
+    : `What's missing is ${missing[cause]}. Give it, then ${then}.`;
 
 const retryable = (cause: Cause) =>
   cause === "lost-lease" || cause === "rate-limit";
@@ -78,6 +93,7 @@ const retryable = (cause: Cause) =>
 const parkable = (cause: Cause) =>
   cause === "missing-token" ||
   cause === "missing-permission" ||
+  cause === "narrow-token" ||
   cause === "missing-tool";
 
 /** Whether the run was fired by a failed run, so a heal itself. */

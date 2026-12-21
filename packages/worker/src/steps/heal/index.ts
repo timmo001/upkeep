@@ -26,6 +26,7 @@ import {
   FailedRun,
   firingKey,
   missing,
+  nextStep,
   parkReason,
   parkSubject,
   Plan,
@@ -386,7 +387,12 @@ export const act = Effect.fn("heal.act")(function* (
           parked.length === 0
             ? "It has no repository, so nothing is parked."
             : `${parked.length === 1 ? "Its repository is" : "Their repositories are"} parked for 24 hours, so ${parked.length === 1 ? "it" : "they"} won't keep failing.`,
-          `What's missing is ${missing[cause]}. Give it, then ${parked.length === 0 ? "let the automation run again" : "press Retry now to lift every park, so each runs on its next firing"}.`,
+          nextStep(
+            cause,
+            parked.length === 0
+              ? "let the automation run again"
+              : "press Retry now to lift every park, so each runs on its next firing",
+          ),
         ].join("\n\n");
 
         const item = yield* held.hold({

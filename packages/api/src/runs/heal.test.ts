@@ -3,7 +3,8 @@
  * App key that couldn't sign) and the ones steps and GitHub produce, and
  * properties of the plan: a heal and a trial get nothing, so no heal triggers
  * another; a firing is retried at most once; a missing token, permission or
- * tool always parks; a failure already open is attached to, never held again.
+ * tool, or the App's token asking for too little, always parks; a failure
+ * already open is attached to, never held again.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the tests spell firings as plain data and decode them through the real schema */
 import { expect, test } from "bun:test";
@@ -19,6 +20,7 @@ import {
   coveredTitle,
   decide,
   firingKey,
+  nextStep,
   parkedCause,
   parkReason,
   parkSubject,
@@ -62,8 +64,9 @@ test.each([
   ["GitHub: Bad credentials (HTTP 401)", "missing-token"],
   ["GitHub: API rate limit exceeded for installation (HTTP 403)", "rate-limit"],
   ["GitHub: You have exceeded a secondary rate limit (HTTP 403)", "rate-limit"],
+  ["GitHub: Resource not accessible by integration (HTTP 403)", "narrow-token"],
   [
-    "GitHub: Resource not accessible by integration (HTTP 403)",
+    "ci: Couldn't get a GitHub token: The GitHub App's installation doesn't grant all the permissions a ci token asks for (actions: read, contents: read, metadata: read): approve what's missing in the App's permissions on GitHub (HTTP 422: The permissions requested are not granted to this installation.)",
     "missing-permission",
   ],
   ["git push: remote: Permission denied (publickey)", "missing-permission"],
@@ -85,6 +88,7 @@ const causes = gen.constantFrom(
     "rate-limit",
     "missing-token",
     "missing-permission",
+    "narrow-token",
     "missing-tool",
     "other",
   ] as const satisfies ReadonlyArray<Cause>),
@@ -177,7 +181,8 @@ propTest(
 
       if (plan === "nothing" || plan === "retry") return;
 
-      if (cause.startsWith("missing-")) expect(plan).toBe("park");
+      if (cause.startsWith("missing-") || cause === "narrow-token")
+        expect(plan).toBe("park");
       else
         expect(plan).toBe(open ? "attach" : inHand ? "in-hand" : "investigate");
     },
@@ -428,4 +433,16 @@ test("a decision over several automations says how many, and one over a single r
       { ...one, automation: "b", repo: "o/y" },
     ]),
   ).toBe("2 automations can't run: they need a tool");
+});
+
+test("a permission is asked of the person, while the App's token asking for too little is Upkeep's to fix", () => {
+  expect(nextStep("missing-permission", "retry")).toBe(
+    "What's missing is a permission. Give it, then retry.",
+  );
+
+  const narrow = nextStep("narrow-token", "retry");
+
+  expect(narrow).toContain("Nothing to approve on GitHub");
+  expect(narrow).toContain("Upkeep's to fix");
+  expect(narrow.endsWith("retry.")).toBe(true);
 });
