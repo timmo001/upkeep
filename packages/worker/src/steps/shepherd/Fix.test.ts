@@ -9,6 +9,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
@@ -26,6 +27,7 @@ import {
   night,
   on,
   open,
+  openHeld,
   originOf,
   pass,
   repoName,
@@ -271,6 +273,52 @@ test("a held fix with a merge isn't silently pushed without it when its branch h
     expect(pushed.out?.outcome).toBe("failed");
     expect(tipOn(env.world.root, repoName, branch)).toBe(moved);
     expect(fileOnBranch(env, "m.txt")).toBe(false);
+  });
+});
+
+test("a fix is reviewed, and points the reviewer still has hold a ship-row fix instead of pushing it", async () => {
+  await withEnv("review-points", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ship";
+    env.probe.review = { open: true, notes: "- It misses the other caller" };
+
+    const before = tipOn(env.world.root, repoName, branch);
+    const held = await pass(env, "fix");
+
+    expect(held.failure).toBeUndefined();
+    expect(held.out?.outcome).toBe("held");
+    expect(env.probe.prompts.map((each) => each.review)).toEqual([true]);
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+
+    const notes = await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const held = yield* Held;
+        const [item] = yield* openHeld;
+
+        return item === undefined
+          ? undefined
+          : (yield* held.detail({ held: item.id }))?.reviewNotes;
+      }),
+    );
+
+    expect(notes).toBe("- It misses the other caller");
+  });
+});
+
+test("a fix whose review passed clean still ships", async () => {
+  await withEnv("review-clean", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ship";
+    env.probe.review = { open: false, notes: "Reviewed: no points." };
+
+    const shipped = await pass(env, "fix");
+
+    expect(shipped.failure).toBeUndefined();
+    expect(shipped.out?.outcome).toBe("done");
   });
 });
 

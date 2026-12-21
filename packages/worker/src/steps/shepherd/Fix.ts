@@ -873,6 +873,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             ref: startRef,
             edits: true,
             push: "caller",
+            review: true,
             standing: true,
           })
         : undefined;
@@ -926,6 +927,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const stop = lineOf(said, "Stop");
 
+      // Points the reviewer still has after the one rework are never shipped over
+      const reviewOpen = ran?.review?.open === true;
       const command = yield* checkCommandOf(config, repo, landing.path);
 
       const checked = Option.isSome(command)
@@ -946,7 +949,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         : undefined;
 
       const outcome =
-        stop !== null || checked?.passed === false ? "ask" : decided.outcome;
+        stop !== null || checked?.passed === false || reviewOpen
+          ? "ask"
+          : decided.outcome;
 
       const keys = [...events.map((event) => event.key), ...stale];
 
@@ -963,6 +968,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         ...(stop === null ? [] : [`Stop: ${stop}`]),
         ...(checked?.passed === false
           ? [`The check failed:\n${checked.summary}`]
+          : []),
+        ...(context.hold && ran?.review !== undefined
+          ? [`Review: ${ran.review.notes}`]
           : []),
         ...(lineOf(said, "Evidence") === null
           ? []
@@ -1005,6 +1013,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           patch,
           reason: decided.row,
           agentSummary: ran?.outcome.summary ?? text,
+          ...(ran?.review !== undefined && { reviewNotes: ran.review.notes }),
           worktree: landing.path,
           machine: context.machine,
           handler: "shepherd",

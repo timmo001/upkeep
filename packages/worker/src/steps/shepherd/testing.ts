@@ -55,7 +55,7 @@ import {
 } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import type { HttpClientRequest } from "effect/http";
-import { AgentRun } from "../../agents/run/AgentRun.ts";
+import { AgentRun, type ReviewResult } from "../../agents/run/AgentRun.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import {
   Checkouts,
@@ -148,12 +148,15 @@ export interface Probe {
   talk: string;
   /** The row it names, in place of the one `row` stands for. */
   rowLine: string | null;
+  /** The review it reports having had, or none. */
+  review: ReviewResult | null;
   readonly prompts: Array<{
     readonly run: string;
     readonly ids: ReadonlyArray<string>;
     readonly text: string;
     readonly ref: string | undefined;
     readonly worktree: string;
+    readonly review: boolean;
   }>;
   readonly settled: Set<string>;
   readonly outsiders: Array<string>;
@@ -172,6 +175,7 @@ export const newProbe = (): Probe => ({
   files: [],
   talk: "",
   rowLine: null,
+  review: null,
   prompts: [],
   settled: new Set(),
   outsiders: [],
@@ -437,6 +441,7 @@ const agentLayer = (probe: Probe, world: World) =>
               text: request.prompt,
               ref: request.ref,
               worktree: worktree.path,
+              review: request.review === true,
             });
 
             const files =
@@ -512,6 +517,7 @@ const agentLayer = (probe: Probe, world: World) =>
               ].join("\n"),
               session: decodeSession("ses_model"),
               worktree,
+              ...(probe.review !== null && { review: probe.review }),
             };
           }),
       });
