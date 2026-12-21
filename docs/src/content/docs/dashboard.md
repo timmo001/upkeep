@@ -43,10 +43,12 @@ older ones loading as you scroll.
 Both the **Pull requests** and **Commits** sheets can open on one repository:
 `?sheet=pull-requests&repo=<owner/name>` and `?sheet=commits&repo=<owner/name>`.
 The repository filter is set to it, and the address follows the filter as you
-change or clear it. Pull requests shows that repository whatever the Personal
-and Work scope, and says "No open pull requests in `<owner/name>`" when it has
-none; Commits reads that repository across every coordinator unless
-`?coordinator=<id>` picks one.
+change or clear it, with Back and Forward bringing the filter back to the
+address's repository. Pull requests shows that repository whatever the Personal
+and Work scope, on its Shepherd tab as well (where the repository filter stays),
+and says "No open pull requests in `<owner/name>`" when it has none; Commits
+reads that repository across every coordinator unless `?coordinator=<id>` picks
+one.
 
 Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
