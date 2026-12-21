@@ -16,12 +16,12 @@ The [Android app](/android) signs in with the token it paired with.
 
 ## The page
 
-| Place        | Area         | Shows                                                                                                                                                                           |
-| ------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Left column  | Coordinators | One list: the seven coordinators, General first, each with the state of its session and its unread messages. The agents each started nest under it, with a chip for their state |
-| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                  |
-| Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                              |
-| Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                    |
+| Place        | Area         | Shows                                                                                                                                                                                                |
+| ------------ | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left column  | Coordinators | One list: the seven coordinators, General first, each with the state of its session and its unread messages. The agents each started nest under it on dotted tree lines, with a chip for their state |
+| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                                       |
+| Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                                                   |
+| Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                                         |
 
 Both columns stay docked beside the chat down to 55rem (about 880px), narrower
 at the low end (the left about 15rem, the right about 20rem) with names and rows

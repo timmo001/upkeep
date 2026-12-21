@@ -258,17 +258,21 @@ export class Sessions extends LitElement {
       --gw-nav-list-chip-scale: 0.7;
     }
 
-    gw-nav-list.tree {
+    gw-nav-list.agents {
       /* The room each row keeps at its end for its ⋮, a touch target on a touch screen */
       --more-width: max(1.75rem, var(--gw-target-min, 0px));
+
+      /* Dotted connectors from each coordinator to its agents, drawn by the list's tree attribute; the loud border keeps them readable on the dark themes, where the quiet one nearly merges with the column */
+      --gw-nav-list-tree-color: var(--gw-color-border-loud);
+      --gw-nav-list-tree-dash: 2 3;
     }
 
-    gw-nav-list.tree::part(link),
-    gw-nav-list.tree::part(toggle) {
+    gw-nav-list.agents::part(link),
+    gw-nav-list.agents::part(toggle) {
       scroll-margin-block-end: var(--foot, 0px);
     }
 
-    gw-nav-list.tree::part(link) {
+    gw-nav-list.agents::part(link) {
       flex-wrap: wrap;
       row-gap: 0;
       padding-block: var(--gw-space-1, 0.25rem);
@@ -277,7 +281,7 @@ export class Sessions extends LitElement {
 
     /* Each row's ⋮ is its link's end, so a press there is the row's menu:
        shown over the row, on hover and focus, and always on a touch screen */
-    gw-nav-list.tree::part(link)::after {
+    gw-nav-list.agents::part(link)::after {
       content: "";
       position: absolute;
       inset-block: 0;
@@ -289,22 +293,22 @@ export class Sessions extends LitElement {
       transition: opacity var(--gw-motion-fast) var(--gw-motion-easing);
     }
 
-    gw-nav-list.tree::part(link):hover::after,
-    gw-nav-list.tree::part(link):focus-visible::after {
+    gw-nav-list.agents::part(link):hover::after,
+    gw-nav-list.agents::part(link):focus-visible::after {
       opacity: 1;
     }
 
     @media ${touch} {
-      gw-nav-list.tree {
+      gw-nav-list.agents {
         --more-width: max(2.75rem, var(--gw-target-min, 0px));
       }
 
-      gw-nav-list.tree::part(link)::after {
+      gw-nav-list.agents::part(link)::after {
         opacity: 1;
       }
     }
 
-    gw-nav-list.tree::part(label) {
+    gw-nav-list.agents::part(label) {
       flex: 1 1 6rem;
       display: -webkit-box;
       -webkit-box-orient: vertical;
@@ -1446,7 +1450,8 @@ export class Sessions extends LitElement {
         @keydown=${this.onKey}
       >
         <gw-nav-list
-          class="tree"
+          class="agents"
+          tree
           label="Coordinators"
           storage-key="upkeep.nav.coordinators"
           current=${current}

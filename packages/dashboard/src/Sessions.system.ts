@@ -337,6 +337,15 @@ export default areaTest<Server>({
       true,
     );
 
+    // Agents hang off their coordinator on Groundwork's tree lines, one set for each nested row
+    expect(snap.column.tree, "the-column-draws-tree-lines").toEqual(true);
+
+    if (sections.some((section) => section.sessions.length > 0))
+      expect(
+        snap.column.treeLines > 0,
+        "a-nested-row-draws-its-tree-lines",
+      ).toEqual(true);
+
     expect(
       snap.column.coordinators.every((section) => section.name !== ""),
       "a-coordinator-row-shows-its-name",

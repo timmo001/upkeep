@@ -252,6 +252,9 @@ const Extra = Schema.Struct({
     connection: Schema.String,
     /** Whether the column is one Groundwork nav list. */
     navList: Schema.Boolean,
+    /** Whether that list draws Groundwork's tree lines, and how many of its rows have them. */
+    tree: Schema.Boolean,
+    treeLines: Schema.Number,
     coordinators: Schema.Array(Section),
     /** The last row menu a probe opened: how, for which session in what state, its items, and whether it opened. */
     menu: Schema.NullOr(
@@ -1484,6 +1487,8 @@ const extra = (page: Page) =>
       column: {
         connection: column?.getAttribute("data-connection") ?? "",
         navList: navList != null,
+        tree: navList?.hasAttribute("tree") ?? false,
+        treeLines: navRoot?.querySelectorAll("[part~=tree]").length ?? 0,
         coordinators: sections,
         menu: JSON.parse(
           document.documentElement.dataset["tearMenu"] ?? "null",
