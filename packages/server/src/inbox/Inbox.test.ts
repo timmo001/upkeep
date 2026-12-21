@@ -2034,6 +2034,43 @@ test("one answer on a card a repeat joined settles every item sharing it, and th
   expect(result.withdrawals).toBe(1);
 });
 
+test("a typed reply that names a choice on a card a repeat joined settles every item sharing it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+
+      yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(decision("One"));
+      const two = yield* held.hold(decision("Two"));
+
+      const first = yield* inbox.sendHeld({ held: one.id });
+
+      yield* held.markSent({
+        held: two.id,
+        thread: first.thread,
+        message: first.message,
+      });
+
+      yield* inbox.ingest(
+        incoming("a", first.thread, "r1", {
+          inReplyTo: first.message,
+          text: "no",
+        }),
+      );
+
+      return {
+        one: (yield* held.get({ held: one.id })).answer,
+        two: (yield* held.get({ held: two.id })).answer,
+      };
+    }),
+  );
+
+  expect(result.one).toMatchObject({ from: "inbox", choice: "no" });
+  expect(result.two).toMatchObject({ from: "inbox", choice: "no" });
+});
+
 const review = (title: string): NewHeld => ({
   kind: "review",
   coordinator: homeAssistant,

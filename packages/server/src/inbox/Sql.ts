@@ -789,6 +789,20 @@ export const layerSql = Layer.effect(
             }
           });
 
+        // What a card's answer did for each held item that shares it, noted
+        // once, here
+        const settle = (ids: Iterable<HeldId>, message: InboxMessageId) =>
+          Effect.gen(function* () {
+            for (const id of ids) {
+              const result = yield* answerHeld(id, reply, message);
+
+              results.set(id, result);
+
+              if ("taken" in result) taken.push(id);
+              else if (!notes.includes(result.note)) notes.push(result.note);
+            }
+          });
+
         for (const sent of keyed.values()) {
           if (
             sent.held === undefined ||
@@ -800,19 +814,13 @@ export const layerSql = Layer.effect(
 
           // A card a repeat joined is shared by every open item marked sent
           // with its message: one answer settles each of them
-          const ids = new Set([
-            sent.held,
-            ...(yield* sharing(sent.message)).map((each) => each.id),
-          ]);
-
-          for (const id of ids) {
-            const result = yield* answerHeld(id, reply, sent.message);
-
-            results.set(id, result);
-
-            if ("taken" in result) taken.push(id);
-            else if (!notes.includes(result.note)) notes.push(result.note);
-          }
+          yield* settle(
+            new Set([
+              sent.held,
+              ...(yield* sharing(sent.message)).map((each) => each.id),
+            ]),
+            sent.message,
+          );
         }
 
         yield* tell(
@@ -847,10 +855,27 @@ export const layerSql = Layer.effect(
                     : undefined,
                 );
 
-              return answerHeld(id, reply, messageOf(id)).pipe(
+              const message = messageOf(id);
+
+              return answerHeld(id, reply, message).pipe(
                 Effect.flatMap((result): Effect.Effect<Routed | undefined> => {
                   if ("taken" in result)
-                    return Effect.succeed(Routed.cases.Held.make({ held: id }));
+                    return message === undefined
+                      ? Effect.succeed(Routed.cases.Held.make({ held: id }))
+                      : sharing(message).pipe(
+                          Effect.flatMap((others) =>
+                            settle(
+                              others
+                                .map((each) => each.id)
+                                .filter(
+                                  (other) =>
+                                    other !== id && !results.has(other),
+                                ),
+                              message,
+                            ),
+                          ),
+                          Effect.as(Routed.cases.Held.make({ held: id })),
+                        );
 
                   if (!notes.includes(result.note)) notes.push(result.note);
 
