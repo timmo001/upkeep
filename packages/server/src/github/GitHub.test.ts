@@ -1099,6 +1099,7 @@ test("an installation token is made for the use's permissions and cached per ins
       const cached = yield* github.token({ repo: upkeep, use: "read" });
       const push = yield* github.token({ repo: upkeep, use: "push" });
       yield* github.token({ repo: upkeep, use: "labels" });
+      yield* github.token({ repo: upkeep, use: "ci" });
 
       yield* TestClock.adjust(56 * 60 * 1000);
       const renewed = yield* github.token({ repo: upkeep, use: "read" });
@@ -1119,7 +1120,7 @@ test("an installation token is made for the use's permissions and cached per ins
 
   // `Api.usage` asks GraphQL for issues and pull requests together, which on
   // a private repository needs both scopes
-  expect(minted).toHaveLength(4);
+  expect(minted).toHaveLength(5);
   expect(JSON.parse(minted[0]?.body ?? "{}")).toEqual({
     permissions: {
       contents: "read",
@@ -1133,6 +1134,10 @@ test("an installation token is made for the use's permissions and cached per ins
   });
   expect(JSON.parse(minted[2]?.body ?? "{}")).toEqual({
     permissions: { issues: "write", pull_requests: "read" },
+  });
+  // The ci step reads the repository's workflow runs, jobs and logs
+  expect(JSON.parse(minted[3]?.body ?? "{}")).toEqual({
+    permissions: { actions: "read", contents: "read", metadata: "read" },
   });
 
   expect(Redacted.value(result.renewed.token)).not.toBe(
@@ -1200,4 +1205,46 @@ test("GitHub refusing a token is GitHubUnavailable with when to retry", async ()
         ? 0
         : DateTime.toEpochMillis(error.retryAfter),
     ).toBe(start + 30_000);
+});
+
+test("an installation that doesn't grant what a use asks for is said so, apart from GitHub being down", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+  const error = await run(
+    {
+      reply: (call) =>
+        call.path === "/repos/timmo001/upkeep/installation"
+          ? { status: 200, body: { id: 7 } }
+          : {
+              status: 422,
+              body: {
+                message:
+                  "The permissions requested are not granted to this installation.",
+              },
+            },
+      config: {
+        app: Option.some({
+          id: "1234",
+          privateKey: Redacted.make(
+            privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          ),
+        }),
+      },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return yield* github.token({ repo: upkeep, use: "ci" }).pipe(Effect.flip);
+    }),
+  );
+
+  expect(error._tag).toBe("GitHubUnavailable");
+
+  if (Predicate.isTagged(error, "GitHubUnavailable")) {
+    expect(error.message).toContain(
+      "installation doesn't grant all the permissions a ci token asks for (actions: read, contents: read, metadata: read)",
+    );
+    expect(error.message).toContain("approve what's missing");
+    expect(error.retryAfter).toBeUndefined();
+  }
 });

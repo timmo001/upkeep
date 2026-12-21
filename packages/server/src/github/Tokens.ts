@@ -39,6 +39,7 @@ const permissionsOf: Record<Use, Record<string, string>> = {
     pull_requests: "read",
     issues: "read",
   },
+  ci: { actions: "read", contents: "read", metadata: "read" },
   push: { contents: "write", workflows: "write" },
   comment: { issues: "write", pull_requests: "write" },
   review: { pull_requests: "write" },
@@ -46,6 +47,14 @@ const permissionsOf: Record<Use, Record<string, string>> = {
 };
 
 const refreshBefore = 5 * 60 * 1000;
+
+/** GitHub's refusal to mint a token for permissions the installation hasn't been granted. */
+const notGranted = /not granted to this installation/i;
+
+const describe = (use: Use) =>
+  Object.entries(permissionsOf[use])
+    .map(([name, level]) => `${name}: ${level}`)
+    .join(", ");
 
 const base64url = (input: string | Buffer) =>
   Buffer.from(input).toString("base64url");
@@ -251,7 +260,24 @@ export const layer = Layer.effect(
           },
           Minted,
         )
-        .pipe(Effect.catch(unavailable));
+        .pipe(
+          Effect.catchTags({
+            GitHubDecodeError: unavailable,
+            GitHubFileError: unavailable,
+            GitHubGraphQLError: unavailable,
+            GitHubInvalidOptionsError: unavailable,
+            GitHubNetworkError: unavailable,
+            GitHubTimeoutError: unavailable,
+            GitHubHttpError: (error) =>
+              error.status === 422 && notGranted.test(error.message)
+                ? Effect.fail(
+                    new GitHubUnavailable({
+                      message: `The GitHub App's installation doesn't grant all the permissions a ${input.use} token asks for (${describe(input.use)}): approve what's missing in the App's permissions on GitHub (HTTP 422: ${error.message})`,
+                    }),
+                  )
+                : unavailable(error),
+          }),
+        );
 
       const expiresAt = yield* DateTime.make(minted.expires_at).pipe(
         Option.match({

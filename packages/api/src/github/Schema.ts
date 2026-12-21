@@ -66,7 +66,7 @@ export interface Ingest extends Schema.Schema.Type<typeof Ingest> {}
 export const TokenRequest = Schema.Struct({
   repo: RepoSlug,
   /** What the token is for, which picks the App's permissions. */
-  use: Schema.Literals(["read", "push", "comment", "review", "labels"]),
+  use: Schema.Literals(["read", "ci", "push", "comment", "review", "labels"]),
 });
 
 export interface TokenRequest extends Schema.Schema.Type<typeof TokenRequest> {}

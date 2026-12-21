@@ -208,26 +208,37 @@ export const newFake = (): Fake => {
   return fake;
 };
 
-const clientOf = (fake: Fake) =>
+const clientOf = (http: HttpClient.HttpClient) =>
   Effect.gen(function* () {
     return yield* GitHub;
   }).pipe(
     Effect.provide(
       layerHttpClient({ token: Redacted.make("token") }).pipe(
-        Layer.provide(Layer.succeed(HttpClient.HttpClient, fake.client)),
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         Layer.provide(BunServices.layer),
       ),
     ),
+  );
+
+/** Only a `ci` token carries Actions: read, as the server mints them; any other use is refused the workflow runs, jobs and logs as GitHub refuses an App token without it. */
+const withoutActions = (fake: Fake) =>
+  HttpClient.make((request, url) =>
+    url.pathname.includes("/actions/")
+      ? json(request, 403, {
+          message: "Resource not accessible by integration",
+        })
+      : fake.client.execute(request),
   );
 
 const access = (fake: Fake) =>
   Layer.effect(
     GitHubAccess,
     Effect.gen(function* () {
-      const client = yield* clientOf(fake);
+      const client = yield* clientOf(fake.client);
+      const narrow = yield* clientOf(withoutActions(fake));
 
       return GitHubAccess.of({
-        client: () => Effect.succeed(client),
+        client: ({ use }) => Effect.succeed(use === "ci" ? client : narrow),
         asUser: () => Effect.succeed(client),
         token: () => Effect.succeed(Option.none()),
       });

@@ -150,7 +150,7 @@ export const check = Effect.fn("ci.check")(function* (
   const runLog = yield* RunLog;
   const state = yield* StepState;
   const { repo, sha } = input;
-  const client = yield* access.client({ repo, use: "read" });
+  const client = yield* access.client({ repo, use: "ci" });
 
   const read = <A>(effect: Effect.Effect<A, GitHubError, GitHub>) =>
     effect.pipe(
