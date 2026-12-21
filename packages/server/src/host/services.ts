@@ -49,6 +49,7 @@ import * as Moves from "../moves/Sql.ts";
 import * as Packs from "../moves/Packs.ts";
 import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
+import * as PullRequests from "../pull-requests/Sql.ts";
 import * as Repositories from "../repositories/Repositories.ts";
 import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
@@ -64,10 +65,15 @@ const userGitHub = GitHubUser.layer.pipe(
   Layer.provide(ghCli()),
 );
 
-const base = Layer.mergeAll(
+const github = Layer.mergeAll(
   GitHub.layerSql,
   Notifier.layerSql,
   InboxReports.layer,
+);
+
+const base = Layer.mergeAll(
+  github,
+  PullRequests.layerSql.pipe(Layer.provide(github)),
 ).pipe(
   Layer.provideMerge(
     Layer.mergeAll(

@@ -1,6 +1,6 @@
 /**
  * The server's front door: HTTP for the dashboard, health, backup download,
- * the repositories `dot` lists, a move's pack (`moves/Http.ts`) and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * the repositories `dot` lists, the Pull requests sheet's routes (`/api/pull-requests`), a move's pack (`moves/Http.ts`) and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
  * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
  * channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
@@ -25,6 +25,7 @@ import * as BackupsHttp from "../backups/Http.ts";
 import * as ChannelHttp from "../machines/Http.ts";
 import * as MovesHttp from "../moves/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
+import * as PullRequestsHttp from "../pull-requests/Http.ts";
 import * as RepositoriesHttp from "../repositories/Http.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Guard from "./guard.ts";
@@ -76,6 +77,7 @@ export const layer = HttpRouter.serve(
     PairingHttp.routes,
     BackupsHttp.route,
     RepositoriesHttp.route,
+    PullRequestsHttp.routes,
     ChannelHttp.route(ServerRpcs),
     MovesHttp.route,
     dashboard,

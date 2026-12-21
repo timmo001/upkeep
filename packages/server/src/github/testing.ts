@@ -28,6 +28,8 @@ export const definition = (
 export interface Reply {
   readonly status: number;
   readonly body: unknown;
+  /** Sent as the response's text as it is, in place of `body` as JSON, for a diff or a log. */
+  readonly text?: string;
   readonly headers?: Record<string, string>;
 }
 
@@ -35,6 +37,8 @@ export interface Seen {
   readonly method: string;
   readonly path: string;
   readonly query: string;
+  /** The URL's whole query string, with its `?`. */
+  readonly search: string;
   readonly authorization: string | undefined;
   readonly body: string;
 }
@@ -53,6 +57,7 @@ export const recordedHttp = (
             method: request.method,
             path: url.pathname,
             query: url.searchParams.get("q") ?? "",
+            search: url.search,
             authorization: request.headers["authorization"],
             body: Predicate.isTagged(request.body, "Uint8Array")
               ? new TextDecoder().decode(request.body.body)
@@ -65,7 +70,7 @@ export const recordedHttp = (
 
           return HttpClientResponse.fromWeb(
             request,
-            new Response(JSON.stringify(answer.body), {
+            new Response(answer.text ?? JSON.stringify(answer.body), {
               status: answer.status,
               headers: {
                 "content-type": "application/json",

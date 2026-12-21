@@ -1,6 +1,7 @@
 /**
  * The GitHub service's tables, written by S12: kept events (never whole
- * bodies), the Attention cache per coordinator and Shepherd's records. The
+ * bodies), the Attention cache per coordinator and Shepherd's records, and the
+ * Pull requests sheet's items, what's hidden from it and its settings. The
  * store's baseline runs these in its fixed order; no other service reads or
  * writes them.
  */
@@ -66,4 +67,20 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS shepherd_events_by_pr ON shepherd_events (repo, number, at)`,
+  `CREATE TABLE IF NOT EXISTS pull_request_items (
+    url TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS pull_request_hidden (
+    url TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    at INTEGER NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS pull_request_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  ) STRICT`,
 ];

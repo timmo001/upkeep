@@ -17,6 +17,7 @@
   "dependencies": {
     "@effect/platform-bun": "4.2.1",
     "@effect/sql-sqlite-bun": "4.2.1",
+    "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.0.1",
     "@timmo001/effect-triage": "0.29.0",
     "@timmo001/groundwork-pwa": "0.85.0",
