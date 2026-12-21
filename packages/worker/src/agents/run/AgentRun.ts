@@ -466,9 +466,14 @@ export const make = Effect.gen(function* () {
     return { session, ...read } satisfies Conversation;
   });
 
-  /** Holds an item and records it as an output. */
+  /**
+   * Holds an item and records it as an output, keeping the session open for
+   * it. Repeating a key returns the item already held, which may name an
+   * earlier session (a retried step); the new one is left to end.
+   */
   const hold = Effect.fnUntraced(function* (
     request: AgentRequest,
+    keepOpen: Effect.Effect<void>,
     what: string,
     session: SessionId,
     item: {
@@ -500,6 +505,12 @@ export const make = Effect.gen(function* () {
         ...(request.subject !== undefined && { subject: request.subject }),
       },
     });
+
+    if (made.about.session === session) yield* keepOpen;
+    else
+      yield* runLog.info(
+        `Held ${what} names another session, ending ${session}`,
+      );
 
     yield* runLog.info(`Held ${what}: ${item.title}`);
 
@@ -660,19 +671,17 @@ export const make = Effect.gen(function* () {
     if (reworked.parsed.question !== undefined) {
       const output = yield* hold(
         request,
+        keepOpen,
         "question",
         conversation.session,
         yield* asQuestion(reworked.parsed.question),
       );
 
       return Result.fail(
-        yield* Effect.as(
-          keepOpen,
-          restated(reworked.parsed.outcome, "held", [
-            ...reworked.parsed.outcome.outputs,
-            output,
-          ]),
-        ),
+        restated(reworked.parsed.outcome, "held", [
+          ...reworked.parsed.outcome.outputs,
+          output,
+        ]),
       );
     }
 
@@ -756,10 +765,7 @@ export const make = Effect.gen(function* () {
           });
 
     const heldOutcome = (outputs: StepOutcome["outputs"]) =>
-      Effect.as(
-        keepOpen,
-        restated(conversation.parsed.outcome, "held", outputs),
-      );
+      restated(conversation.parsed.outcome, "held", outputs);
 
     if (policy === "push-first") {
       const branch = worktree.branch;
@@ -797,18 +803,24 @@ export const make = Effect.gen(function* () {
 
       if (found.length === 0) return done([pushOutput]);
 
-      const heldOutput = yield* hold(request, "review", conversation.session, {
-        kind: "review",
-        title: `Review points: ${request.title}`,
-        summary: `Pushed to ${pushed.branch}, and the reviewer raised:\n${points(found)}`,
-        choices: [
-          { id: "rework", label: "Send back to the builder" },
-          { id: "accept", label: "Accept as it is" },
-        ],
-        recommendation: "rework",
-      });
+      const heldOutput = yield* hold(
+        request,
+        keepOpen,
+        "review",
+        conversation.session,
+        {
+          kind: "review",
+          title: `Review points: ${request.title}`,
+          summary: `Pushed to ${pushed.branch}, and the reviewer raised:\n${points(found)}`,
+          choices: [
+            { id: "rework", label: "Send back to the builder" },
+            { id: "accept", label: "Accept as it is" },
+          ],
+          recommendation: "rework",
+        },
+      );
 
-      return yield* heldOutcome([pushOutput, heldOutput]);
+      return heldOutcome([pushOutput, heldOutput]);
     }
 
     // Review-first, or under hold: nothing is pushed before he says
@@ -830,7 +842,7 @@ export const make = Effect.gen(function* () {
     const verdict = reviewResult(found, result.reworked);
 
     const heldReview = (outputs: StepOutcome["outputs"]) =>
-      Effect.as(keepOpen, restated(base, "held", outputs));
+      restated(base, "held", outputs);
 
     /** The change itself, kept with the item so Approve can land it: nothing for a checkout that wasn't of a branch. */
     const changeDetail = Effect.fnUntraced(function* () {
@@ -869,47 +881,59 @@ export const make = Effect.gen(function* () {
     if (found.length > 0) {
       const detail = yield* changeDetail();
 
-      const heldOutput = yield* hold(request, "review", conversation.session, {
-        kind: "review",
-        title: `Review points: ${request.title}`,
-        summary: `Not pushed. The reviewer still raised:\n${points(found)}`,
-        ...(detail === undefined
-          ? {
-              choices: [
-                { id: "rework", label: "Send back to the builder" },
-                { id: "approve", label: "Approve as it is" },
-                { id: "drop", label: "Drop" },
-              ],
-              recommendation: "rework",
-            }
-          : {
-              choices: reviewChoices,
-              recommendation: "revise-resume",
-              detail,
-            }),
-      });
+      const heldOutput = yield* hold(
+        request,
+        keepOpen,
+        "review",
+        conversation.session,
+        {
+          kind: "review",
+          title: `Review points: ${request.title}`,
+          summary: `Not pushed. The reviewer still raised:\n${points(found)}`,
+          ...(detail === undefined
+            ? {
+                choices: [
+                  { id: "rework", label: "Send back to the builder" },
+                  { id: "approve", label: "Approve as it is" },
+                  { id: "drop", label: "Drop" },
+                ],
+                recommendation: "rework",
+              }
+            : {
+                choices: reviewChoices,
+                recommendation: "revise-resume",
+                detail,
+              }),
+        },
+      );
 
-      return yield* heldReview([heldOutput]);
+      return heldReview([heldOutput]);
     }
 
     const detail = yield* changeDetail();
 
-    const heldOutput = yield* hold(request, "change", conversation.session, {
-      kind: "review",
-      title: `Review: ${request.title}`,
-      summary: `${result.summary}\n\nNot pushed. Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`,
-      ...(detail === undefined
-        ? {
-            choices: [
-              { id: "approve", label: "Approve" },
-              { id: "drop", label: "Drop" },
-            ],
-            recommendation: "approve",
-          }
-        : { choices: reviewChoices, recommendation: "approve", detail }),
-    });
+    const heldOutput = yield* hold(
+      request,
+      keepOpen,
+      "change",
+      conversation.session,
+      {
+        kind: "review",
+        title: `Review: ${request.title}`,
+        summary: `${result.summary}\n\nNot pushed. Commits:\n${result.commits.map((each) => `- ${each.subject}`).join("\n")}`,
+        ...(detail === undefined
+          ? {
+              choices: [
+                { id: "approve", label: "Approve" },
+                { id: "drop", label: "Drop" },
+              ],
+              recommendation: "approve",
+            }
+          : { choices: reviewChoices, recommendation: "approve", detail }),
+      },
+    );
 
-    return yield* heldReview([heldOutput]);
+    return heldReview([heldOutput]);
   });
 
   const settle = Effect.fnUntraced(function* (
@@ -925,12 +949,11 @@ export const make = Effect.gen(function* () {
     if (parsed.question !== undefined) {
       const output = yield* hold(
         request,
+        keepOpen,
         "question",
         conversation.session,
         yield* asQuestion(parsed.question),
       );
-
-      yield* keepOpen;
 
       return restated(parsed.outcome, "held", [
         ...parsed.outcome.outputs,
@@ -971,16 +994,20 @@ export const make = Effect.gen(function* () {
         if (proposals.length === 0) return parsed.outcome;
 
         if (current.hold) {
-          const output = yield* hold(request, "wiki", conversation.session, {
-            kind: "output",
-            title: `Wiki proposals from ${request.title}`,
-            summary: parsed.outcome.findings
-              .map((finding) => finding.summary)
-              .join("\n"),
-            choices: [],
-          });
-
-          yield* keepOpen;
+          const output = yield* hold(
+            request,
+            keepOpen,
+            "wiki",
+            conversation.session,
+            {
+              kind: "output",
+              title: `Wiki proposals from ${request.title}`,
+              summary: parsed.outcome.findings
+                .map((finding) => finding.summary)
+                .join("\n"),
+              choices: [],
+            },
+          );
 
           return restated(parsed.outcome, "held", [output]);
         }
