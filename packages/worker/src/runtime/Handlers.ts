@@ -185,6 +185,15 @@ export const layer = WorkerRpcs.toLayer(
         Effect.flatMap((already) => (already ? Effect.void : drain(reason))),
       );
 
+    // A worker told to stop (SIGTERM, a service stop or restart, a shutdown)
+    // tells the server the same way a drain does, while its link is still up,
+    // unless a drain already has
+    yield* Effect.addFinalizer(() =>
+      Ref.getAndSet(draining, true).pipe(
+        Effect.flatMap((already) => (already ? Effect.void : announce)),
+      ),
+    );
+
     // The first SIGHUP drains and each later one cuts the wait short, so a
     // restart never waits behind anything: the worker comes back on whatever
     // is installed by then

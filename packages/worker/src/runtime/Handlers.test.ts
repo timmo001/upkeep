@@ -306,6 +306,36 @@ test("a SIGHUP with nothing in hand still tells the server of the restart before
   expect(seen).toEqual({ reason: "hangup", told: 1 });
 });
 
+test("a worker stopped by SIGTERM tells the server of the restart as its scope closes, once, and a drain that already did isn't told twice", async () => {
+  const stopped = Effect.gen(function* () {
+    const told = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+
+    yield* Effect.scoped(Effect.asVoid(Worker)).pipe(
+      Effect.provide(served(noSends(), false, idle, lanes, told)),
+    );
+
+    return (yield* Ref.get(told)).length;
+  });
+
+  const drained = Effect.gen(function* () {
+    const told = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const worker = yield* Worker;
+
+        process.emit("SIGHUP");
+        yield* worker.stopped.pipe(Effect.timeout("10 seconds"));
+      }),
+    ).pipe(Effect.provide(served(noSends(), false, idle, lanes, told)));
+
+    return (yield* Ref.get(told)).length;
+  });
+
+  expect(await Effect.runPromise(stopped)).toBe(1);
+  expect(await Effect.runPromise(drained)).toBe(1);
+});
+
 test("a second SIGHUP in a drain hands back every run and restarts now", async () => {
   const seen = await Effect.runPromise(
     Effect.gen(function* () {
