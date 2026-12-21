@@ -168,3 +168,8 @@ export const sheet = (id: string | null | undefined) => {
 
 export const isSheet = (id: string | null | undefined): id is SheetId =>
   sheet(id) !== undefined;
+
+/** The sheets offered by name, in the order they show: the command menu's Sheets group and the left column's list are both made from these. */
+export const launchers = areas.flatMap((area) =>
+  area.launcher ? [{ id: area.id, title: area.title }] : [],
+);

@@ -96,6 +96,19 @@ const sheetIcon = new Map([
   ["activity", phClockCounterClockwise],
 ]);
 
+/** A sheet's icon, in the command menu and the left column's list of sheets alike. */
+export const sheetIconOf = (id: string) => sheetIcon.get(id) ?? phSquaresFour;
+
+/** What marks Decisions while anything needs the user: the count the header shows, in a warning chip, and nothing on the other sheets. */
+export const needsChip = (id: string, needs: number) =>
+  id === "decisions" && needs > 0
+    ? {
+        chip: String(needs),
+        chipTone: "warning" as const,
+        chipLabel: `${needs} need you`,
+      }
+    : {};
+
 /** What a picked option asks for. */
 export type CommandKind =
   | "sheet"
@@ -306,13 +319,8 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
         "sheets",
         {
           label: sheet.title,
-          icon: sheetIcon.get(sheet.id) ?? phSquaresFour,
-          ...(sheet.id === "decisions" &&
-            data.needs > 0 && {
-              chip: String(data.needs),
-              chipTone: "warning" as const,
-              chipLabel: `${data.needs} need you`,
-            }),
+          icon: sheetIconOf(sheet.id),
+          ...needsChip(sheet.id, data.needs),
           keywords: [sheet.id, "sheet, open, go to"],
         },
         1.3 * (sheet.id === data.here.sheet ? aboutWeight : 1),
@@ -605,4 +613,4 @@ export const linkOptions = (
 
 /** The icon the jump button shows for where you are: a sheet's, or the chat's. */
 export const hereIcon = (sheet: string | undefined) =>
-  sheet === undefined ? phChatCircle : (sheetIcon.get(sheet) ?? phSquaresFour);
+  sheet === undefined ? phChatCircle : sheetIconOf(sheet);

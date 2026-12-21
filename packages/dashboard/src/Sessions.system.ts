@@ -10,7 +10,8 @@
  * and marked; a retired coordinator never; and that a live change touches
  * only the rows it concerns and refetches nothing (`sessions.list` is called
  * once, on first paint). Live changes are made only before the page's first
- * press, as the harness explains.
+ * press, as the harness explains. It also holds the sheets pinned at the
+ * column's foot to the command menu's list, in view and opening what is pressed.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import {
@@ -248,6 +249,11 @@ export default areaTest<Server>({
       }),
       ...launchers.map((sheet) =>
         choice<Action<ChatAction, Server>>({ page: { kind: "open", sheet } }),
+      ),
+      ...launchers.map((id) =>
+        choice<Action<ChatAction, Server>>({
+          page: { kind: "sheet-pick", id },
+        }),
       ),
       choice<Action<ChatAction, Server>>({ page: { kind: "close" } }),
       ...snap.column.folds.map((fold) =>
@@ -537,6 +543,33 @@ export default areaTest<Server>({
     for (const row of sections.flatMap((section) => section.sessions)) {
       expect(row.label !== "", "a-row-always-says-something").toEqual(true);
     }
+
+    // The sheets are pinned at the column's foot, from the list the command
+    // menu offers, with Decisions' count the header shows, the open sheet
+    // marked, kept in view however long the tree, and each press opens its sheet
+    const { sheets } = snap.column;
+
+    expect(sheets.keys, "the-column-lists-the-sheets-the-menu-offers").toEqual(
+      launchers,
+    );
+    expect(sheets.chip, "decisions-carries-the-count-the-header-shows").toEqual(
+      (snap.heldCount ?? 0) > 0 ? String(snap.heldCount) : "",
+    );
+    expect(sheets.current, "the-open-sheet-is-marked-current").toEqual(
+      snap.sheet ?? "",
+    );
+
+    if (sheets.foot !== null)
+      expect(
+        sheets.foot.top >= 0 && sheets.foot.bottom <= snap.windowHeight + 1,
+        "the-sheets-stay-in-view-below-a-long-tree",
+      ).toEqual(true);
+
+    if (sheets.picked !== null)
+      expect(
+        sheets.picked.sheet,
+        `pressing-${sheets.picked.id}-in-the-column-opens-it`,
+      ).toEqual(sheets.picked.id);
 
     // The left column moving between its dock and its sheet starts its areas
     // again; the command menu lists sessions once as the page gets its server

@@ -46,7 +46,7 @@ import { Effect, Fiber, Option, Predicate, Schema } from "effect";
 import { css, html, unsafeCSS } from "lit";
 import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
-import { areas, isSheet, sheet as sheetOf } from "../shell/registry.ts";
+import { isSheet, launchers, sheet as sheetOf } from "../shell/registry.ts";
 import { isMode, page, themeList } from "../shell/theme.ts";
 import {
   type Command,
@@ -58,10 +58,6 @@ import {
   searchOptions,
 } from "./options.ts";
 import { type Services, Sheet } from "./sheet.ts";
-
-const sheets = areas.flatMap((area) =>
-  area.launcher ? [{ id: area.id, title: area.title }] : [],
-);
 
 /** Where Groundwork's popups become sheets: a phone, upright or on its side. */
 const phone = unsafeCSS(sheetQuery());
@@ -480,7 +476,7 @@ export class SearchMenu extends Sheet {
     const here = open?.sheet === undefined ? undefined : sheetOf(open.sheet);
 
     const data: SearchData = {
-      sheets,
+      sheets: launchers,
       here: { sheet: open?.sheet, coordinator: selected },
       needs: this.held,
       ...this.loaded,

@@ -16,11 +16,14 @@
  * `work.changes`), and a stream the server ends is followed again by loading
  * the snapshot, never on a timer. Changes that arrive while the snapshot
  * loads are applied over it, in the order they came. The permissions asked
- * come from the page's one held feed.
+ * come from the page's one held feed. Its foot holds the sheets, the same
+ * list the command menu offers, as a second nav list pinned below the tree:
+ * Decisions carries the count that needs the user, and the sheet open is current.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
+import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
@@ -59,15 +62,22 @@ import { type Cause, Effect, Fiber, Option, Predicate, Stream } from "effect";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { Clock, memoised } from "../live/support.ts";
-import { heldContext, type OpenHeld } from "../shell/held.ts";
+import {
+  handoverContext,
+  heldContext,
+  needCount,
+  type OpenHeld,
+} from "../shell/held.ts";
 import { type Moving, movingContext } from "../shell/moves.ts";
 import {
+  openContext,
   remoteContext,
   Running,
   selectedContext,
   SelectLike,
   serverContext,
 } from "../shell/contexts.ts";
+import { isSheet, launchers } from "../shell/registry.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { repositoryOf } from "./names.ts";
 import {
@@ -77,6 +87,7 @@ import {
   ownOf,
   parseKey,
   sessionKey,
+  sheetsNav,
 } from "./nav.ts";
 import { peekFacts } from "./peek.ts";
 import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
@@ -211,12 +222,31 @@ export class Sessions extends LitElement {
 
   static override readonly styles = css`
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
       box-sizing: border-box;
       min-height: 100%;
-      padding: var(--gw-space-2, 0.5rem);
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem) 0;
       color: var(--gw-color-text-primary, CanvasText);
       font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
+    /* The sheets keep to the column's foot: below a short tree, and in view
+       over a long one as it scrolls under them */
+    .foot {
+      position: sticky;
+      inset-block-end: 0;
+      z-index: 1;
+      margin-block-start: auto;
+      padding-block-end: var(--gw-space-2, 0.5rem);
+      background: var(
+        --gw-color-surface-lower,
+        var(--gw-color-surface-default)
+      );
+    }
+
+    .foot gw-divider {
+      margin-block: var(--gw-space-2, 0.5rem);
     }
 
     /* The chips carry the state and the time: give them room to read. A name
@@ -226,11 +256,19 @@ export class Sessions extends LitElement {
        it drops under it rather than cutting the name */
     gw-nav-list {
       --gw-nav-list-chip-scale: 0.7;
+    }
+
+    gw-nav-list.tree {
       /* The room each row keeps at its end for its ⋮, a touch target on a touch screen */
       --more-width: max(1.75rem, var(--gw-target-min, 0px));
     }
 
-    gw-nav-list::part(link) {
+    gw-nav-list.tree::part(link),
+    gw-nav-list.tree::part(toggle) {
+      scroll-margin-block-end: var(--foot, 0px);
+    }
+
+    gw-nav-list.tree::part(link) {
       flex-wrap: wrap;
       row-gap: 0;
       padding-block: var(--gw-space-1, 0.25rem);
@@ -239,7 +277,7 @@ export class Sessions extends LitElement {
 
     /* Each row's ⋮ is its link's end, so a press there is the row's menu:
        shown over the row, on hover and focus, and always on a touch screen */
-    gw-nav-list::part(link)::after {
+    gw-nav-list.tree::part(link)::after {
       content: "";
       position: absolute;
       inset-block: 0;
@@ -251,22 +289,22 @@ export class Sessions extends LitElement {
       transition: opacity var(--gw-motion-fast) var(--gw-motion-easing);
     }
 
-    gw-nav-list::part(link):hover::after,
-    gw-nav-list::part(link):focus-visible::after {
+    gw-nav-list.tree::part(link):hover::after,
+    gw-nav-list.tree::part(link):focus-visible::after {
       opacity: 1;
     }
 
     @media ${touch} {
-      gw-nav-list {
+      gw-nav-list.tree {
         --more-width: max(2.75rem, var(--gw-target-min, 0px));
       }
 
-      gw-nav-list::part(link)::after {
+      gw-nav-list.tree::part(link)::after {
         opacity: 1;
       }
     }
 
-    gw-nav-list::part(label) {
+    gw-nav-list.tree::part(label) {
       flex: 1 1 6rem;
       display: -webkit-box;
       -webkit-box-orient: vertical;
@@ -352,6 +390,15 @@ export class Sessions extends LitElement {
 
   private readonly panel = createRef<GwPopover>();
   private readonly list = createRef<HTMLElement>();
+  private readonly foot = createRef<HTMLElement>();
+
+  /** Keeps the foot's height as `--foot`, which a focused row's scroll keeps clear of, so one never ends up under the sheets. */
+  private readonly sizing = new ResizeObserver(() => {
+    const height = this.foot.value?.getBoundingClientRect().height;
+
+    if (height !== undefined)
+      this.style.setProperty("--foot", `${Math.ceil(height)}px`);
+  });
   private readonly menu = createRef<GwContextMenu>();
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
@@ -391,6 +438,16 @@ export class Sessions extends LitElement {
     subscribe: true,
   });
 
+  private readonly openConsumer = new ContextConsumer(this, {
+    context: openContext,
+    subscribe: true,
+  });
+
+  private readonly handoverConsumer = new ContextConsumer(this, {
+    context: handoverContext,
+    subscribe: true,
+  });
+
   constructor() {
     super();
     this.tree = emptyTree;
@@ -422,6 +479,12 @@ export class Sessions extends LitElement {
     super.connectedCallback();
     this.refreshing = setInterval(() => void this.refresh(), refreshEvery);
     document.addEventListener("upkeep-select-like", this.onSelectLike);
+
+    if (this.foot.value !== undefined) this.sizing.observe(this.foot.value);
+  }
+
+  override firstUpdated() {
+    if (this.foot.value !== undefined) this.sizing.observe(this.foot.value);
   }
 
   /** The chat header's "Select all like this", which the shell passes on once this column shows. */
@@ -437,6 +500,7 @@ export class Sessions extends LitElement {
     clearInterval(this.refreshing);
     this.refreshing = undefined;
     document.removeEventListener("upkeep-select-like", this.onSelectLike);
+    this.sizing.disconnect();
     this.stop();
   }
 
@@ -749,6 +813,18 @@ export class Sessions extends LitElement {
     this.peek = { row, session: undefined };
     this.panel.value?.show(anchor ?? undefined);
     this.describe(row.id);
+  };
+
+  /** A sheet pressed in the list at the column's foot opens as the command menu opens it; a drawer closes first, so the sheet opens over the page. */
+  private readonly onSheet = (event: CustomEvent<{ value: string }>) => {
+    const open = this.openConsumer.value;
+    const id = event.detail.value;
+
+    if (open === undefined || !isSheet(id) || id === "wiki") return;
+
+    if (open.drawers.includes("left")) open.close();
+
+    open.open(id);
   };
 
   private readonly openTranscript = () => {
@@ -1292,6 +1368,9 @@ export class Sessions extends LitElement {
   /** The tree as drawn: without the sessions being archived. */
   private readonly drawn = memoised(without);
 
+  /** The sheets' rows, drawn again only when the count on Decisions changes. */
+  private readonly sheets = memoised(sheetsNav);
+
   override render() {
     const note = noteFor(this.connection);
     const selected = this.selectedConsumer.value;
@@ -1367,6 +1446,7 @@ export class Sessions extends LitElement {
         @keydown=${this.onKey}
       >
         <gw-nav-list
+          class="tree"
           label="Coordinators"
           storage-key="upkeep.nav.coordinators"
           current=${current}
@@ -1390,6 +1470,19 @@ export class Sessions extends LitElement {
           ${ref(this.list)}
         ></gw-nav-list>
       </gw-context-menu>
+      <div class="foot" ${ref(this.foot)}>
+        <gw-divider></gw-divider>
+        <gw-nav-list
+          class="sheets"
+          label="Sheets"
+          current=${this.openConsumer.value?.sheet ?? ""}
+          .items=${this.sheets(
+            launchers,
+            needCount(this.held.items, this.handoverConsumer.value ?? 0),
+          )}
+          @pick=${this.onSheet}
+        ></gw-nav-list>
+      </div>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>

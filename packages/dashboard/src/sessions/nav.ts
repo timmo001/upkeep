@@ -26,6 +26,7 @@ import type { Held } from "@upkeep/api/held/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
 import { since } from "../live/support.ts";
 import { phCheckCircle, phCircle } from "../icons.ts";
+import { needsChip, sheetIconOf } from "../search/options.ts";
 import { staleIdle } from "./menu.ts";
 import type { Names } from "./moves.ts";
 import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
@@ -338,3 +339,20 @@ export const sessionsOn = (
       ...sessionsOn(item.children ?? []),
     ];
   });
+
+/** The sheets as a nav list under a Sheets heading, each with its icon and Decisions with the count that needs the user, the same as the command menu offers them. */
+export const sheetsNav = (
+  sheets: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  needs: number,
+): ReadonlyArray<NavItem> => [
+  {
+    label: "Sheets",
+    heading: true,
+    children: sheets.map((sheet) => ({
+      label: sheet.title,
+      value: sheet.id,
+      icon: sheetIconOf(sheet.id),
+      ...needsChip(sheet.id, needs),
+    })),
+  },
+];

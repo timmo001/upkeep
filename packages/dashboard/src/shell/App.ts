@@ -300,6 +300,15 @@ export class App extends LitElement {
       --gw-sheet-width: 24rem;
     }
 
+    /* The left drawer is the docked column's surface, so the sheets pinned at
+       its foot match the rows they cover as they scroll under */
+    gw-sheet[data-drawer="left"] {
+      --gw-sheet-background: var(
+        --gw-color-surface-lower,
+        var(--gw-color-surface-default)
+      );
+    }
+
     /* A sheet holds cards and forms: wider than the 20rem default, and no wider than the screen */
     gw-sheet[data-name="sheet"] {
       --gw-sheet-width: 32rem;

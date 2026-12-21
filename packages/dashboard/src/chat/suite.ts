@@ -61,6 +61,7 @@ export type ChatAction =
   | { kind: "row-stop"; id: string }
   | { kind: "row-archive"; id: string }
   | { kind: "fold-key"; id: string }
+  | { kind: "sheet-pick"; id: string }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
 
 const MessageRow = Schema.Struct({
@@ -286,6 +287,21 @@ const Extra = Schema.Struct({
         ticked: Schema.Number,
       }),
     ),
+    /** The sheets pinned at the column's foot: their keys, Decisions' chip, the one marked current, and the foot's edges while it is drawn (null when the column is shut), with the last press on one and the sheet open straight after it. */
+    sheets: Schema.Struct({
+      keys: Schema.Array(Schema.String),
+      chip: Schema.String,
+      current: Schema.String,
+      foot: Schema.NullOr(
+        Schema.Struct({ top: Schema.Number, bottom: Schema.Number }),
+      ),
+      picked: Schema.NullOr(
+        Schema.Struct({
+          id: Schema.String,
+          sheet: Schema.NullOr(Schema.String),
+        }),
+      ),
+    }),
   }),
 });
 
@@ -321,6 +337,7 @@ const extraKinds: ReadonlyArray<string> = [
   "row-stop",
   "row-archive",
   "fold-key",
+  "sheet-pick",
   "bulk-archive",
 ];
 
@@ -799,6 +816,23 @@ const doChat = async (page: Page, action: ChatAction) => {
         id,
         before: open,
         after: find().open,
+      });
+    }, action.id);
+
+  if (action.kind === "sheet-pick")
+    return page.evaluate((id) => {
+      const link = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-sessions")
+        ?.shadowRoot?.querySelector("gw-nav-list.sheets")
+        ?.shadowRoot?.querySelector(`[part~=link][data-key="${id}"]`);
+
+      if (!(link instanceof HTMLElement)) return;
+
+      link.click();
+      document.documentElement.dataset["tearSheetPick"] = JSON.stringify({
+        id,
+        sheet: new URL(location.href).searchParams.get("sheet"),
       });
     }, action.id);
 
@@ -1484,6 +1518,31 @@ const extra = (page: Page) =>
         bulk: JSON.parse(
           document.documentElement.dataset["tearBulk"] ?? "null",
         ),
+        sheets: (() => {
+          const list = columnRoot?.querySelector("gw-nav-list.sheets");
+          const foot = columnRoot?.querySelector(".foot");
+          const box = foot?.getBoundingClientRect();
+
+          const shown =
+            foot != null &&
+            foot.getClientRects().length > 0 &&
+            getComputedStyle(foot).visibility === "visible";
+
+          return {
+            keys: [
+              ...(list?.shadowRoot?.querySelectorAll("[part~=link]") ?? []),
+            ].map((link) => link.getAttribute("data-key") ?? ""),
+            chip: text(list?.shadowRoot?.querySelector("gw-chip")),
+            current: list?.getAttribute("current") ?? "",
+            foot:
+              shown && box !== undefined
+                ? { top: box.top, bottom: box.bottom }
+                : null,
+            picked: JSON.parse(
+              document.documentElement.dataset["tearSheetPick"] ?? "null",
+            ),
+          };
+        })(),
       },
     };
   });
