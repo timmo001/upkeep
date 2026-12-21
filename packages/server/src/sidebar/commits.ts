@@ -7,7 +7,7 @@
  * other commit, or one whose build GitHub couldn't be asked about, is only
  * `pushed`.
  */
-import type { MachineId, RepoSlug } from "@upkeep/api/ids";
+import type { RepoSlug } from "@upkeep/api/ids";
 import { type Commit, type Standing, upkeepRepo } from "@upkeep/api/sidebar";
 import { Schema } from "effect";
 
@@ -57,7 +57,8 @@ export interface Builds {
   readonly server: string;
   readonly serverMissing: Missing;
   readonly machines: ReadonlyArray<{
-    readonly id: MachineId;
+    /** The name it is shown by. */
+    readonly name: string;
     readonly missing: Missing;
   }>;
 }
@@ -78,7 +79,7 @@ export const mark = (
 
     const behind = builds.machines
       .filter((machine) => machine.missing?.has(commit.sha) === true)
-      .map((machine) => machine.id);
+      .map((machine) => machine.name);
 
     return {
       ...commit,

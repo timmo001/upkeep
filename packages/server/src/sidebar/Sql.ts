@@ -206,11 +206,13 @@ export const layerSql = Layer.effect(
       return {
         server,
         serverMissing: yield* missingFrom(server, tip),
-        machines: yield* Effect.forEach(running, (machine) =>
-          Effect.map(missingFrom(machine.version, tip), (missing) => ({
-            id: machine.id,
-            missing,
-          })),
+        machines: yield* Effect.forEach(
+          running.filter((machine) => machine.connected),
+          (machine) =>
+            Effect.map(missingFrom(machine.version, tip), (missing) => ({
+              name: machine.name ?? machine.id,
+              missing,
+            })),
         ),
       } satisfies Builds;
     });

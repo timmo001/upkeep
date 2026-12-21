@@ -8,7 +8,7 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { MachineId, RepoSlug } from "@upkeep/api/ids";
+import { RepoSlug } from "@upkeep/api/ids";
 import { upkeepRepo } from "@upkeep/api/sidebar";
 import {
   type Builds,
@@ -52,7 +52,7 @@ const builds = (
   serverMissing: server === undefined ? undefined : new Set(server),
   machines: [
     {
-      id: MachineId.make("laptop"),
+      name: "laptop",
       missing: machine === undefined ? undefined : new Set(machine),
     },
   ],

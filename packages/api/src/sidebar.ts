@@ -20,7 +20,7 @@
  * being unreachable.
  */
 import { Schema } from "effect";
-import { CoordinatorId, MachineId, RepoSlug } from "./ids.ts";
+import { CoordinatorId, RepoSlug } from "./ids.ts";
 
 export const commitsPath = "/api/commits";
 export const catchUpPath = "/api/catch-up/seen";
@@ -55,8 +55,8 @@ export const Commit = Schema.Struct({
   standing: Standing,
   /** For a live commit: the version the server runs, which contains it. */
   build: Schema.optionalKey(Schema.String),
-  /** For a live commit: the machines whose build doesn't contain it yet. */
-  behind: Schema.optionalKey(Schema.Array(MachineId)),
+  /** For a live commit: the names of the connected machines whose build doesn't contain it yet. */
+  behind: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 
 export interface Commit extends Schema.Schema.Type<typeof Commit> {}

@@ -98,7 +98,11 @@ const push = (repo: string): Event => ({
   receivedAt: DateTime.makeUnsafe("2099-01-01T00:00:00Z"),
 });
 
-const machine = (id: string, version: string): Machine => ({
+const machine = (
+  id: string,
+  version: string,
+  extra: { readonly name?: string; readonly connected?: boolean } = {},
+): Machine => ({
   id: MachineId.make(id),
   version,
   protocol: 20,
@@ -115,7 +119,8 @@ const machine = (id: string, version: string): Machine => ({
     takesSessions: true,
     herdrHome: false,
   },
-  connected: true,
+  connected: extra.connected ?? true,
+  ...(extra.name !== undefined && { name: extra.name }),
   lastSeen: DateTime.makeUnsafe("2026-12-18T14:00:00Z"),
   startedAt: DateTime.makeUnsafe("2026-12-18T13:00:00Z"),
 });
@@ -369,4 +374,27 @@ test("a repository the remit only names a folder of is read through that folder,
   const bridge = seen.find((call) => call.path.startsWith("/repos/timmo001"));
 
   expect(new URLSearchParams(bridge?.search).has("path")).toBe(false);
+});
+
+test("only the machines that are connected are behind, named as they are shown", async () => {
+  const offline = machine("old", "0.0.0.r8.gcccccc", { connected: false });
+  const named = machine("laptop", "0.0.0.r9.gbbbbbbb", { name: "Laptop" });
+
+  const list = await run(
+    world({
+      commits: { [upkeepRepo]: ["c3", "c2"] },
+      compare: {
+        "aaaaaaa...c3": ["c3"],
+        "bbbbbbb...c3": ["c3", "c2"],
+        "ccccccc...c3": ["c3", "c2"],
+      },
+      machines: [named, offline],
+    }),
+    [],
+    Effect.flatMap(Sidebar, (sidebar) =>
+      sidebar.commits({ coordinator: upkeep }),
+    ),
+  );
+
+  expect(list.commits[1]?.behind).toEqual(["Laptop"]);
 });
