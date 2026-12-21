@@ -1,8 +1,9 @@
 /**
- * Settings and the model profiles map: each one JSON value in the `settings`
- * table, under `settings` and `profiles`. With no row, reads answer the
- * defaults without writing them. Every change writes a notable `system` log
- * row, so what he changed shows in the Log.
+ * Settings, the model profiles map and the recommendations record: each one
+ * JSON value in the `settings` table, under `settings`, `profiles` and
+ * `recommendations`. With no row, reads answer the defaults without writing
+ * them. Every change to settings or profiles writes a notable `system` log
+ * row, so what the user changed shows in the Log.
  */
 import {
   Profiles as ProfilesSchema,
@@ -10,6 +11,11 @@ import {
   type Profiles,
   type Settings,
 } from "@upkeep/api/infra/Schema";
+import {
+  emptyRecommendations,
+  Recommendations as RecommendationsSchema,
+  type Recommendations,
+} from "@upkeep/api/infra/Recommendations";
 import * as Log from "@upkeep/api/log/Service";
 import { Effect, Equal, Schema, Struct } from "effect";
 import { SqlClient } from "effect/sql";
@@ -37,6 +43,7 @@ export const defaultSettings: Settings = {
 
 const settingsJson = Schema.fromJsonString(SettingsSchema);
 const profilesJson = Schema.fromJsonString(ProfilesSchema);
+const recommendationsJson = Schema.fromJsonString(RecommendationsSchema);
 
 /** The keys whose values differ between two records, sorted. */
 const changedKeys = <T extends object>(previous: T, next: T, prefix = "") =>
@@ -126,5 +133,32 @@ export const make = Effect.gen(function* () {
     return yield* profiles();
   });
 
-  return { settings, setSettings, profiles, setProfiles };
+  const recommendations = Effect.fn("Settings.recommendations")(function* () {
+    return yield* read(
+      "recommendations",
+      Schema.decodeSync(recommendationsJson),
+      emptyRecommendations,
+    );
+  });
+
+  // Written by model-check on every run, so it isn't a row in the Log
+  const setRecommendations = Effect.fn("Settings.setRecommendations")(
+    function* (input: Recommendations) {
+      yield* write(
+        "recommendations",
+        Schema.encodeSync(recommendationsJson)(input),
+      );
+
+      return yield* recommendations();
+    },
+  );
+
+  return {
+    settings,
+    setSettings,
+    profiles,
+    setProfiles,
+    recommendations,
+    setRecommendations,
+  };
 });

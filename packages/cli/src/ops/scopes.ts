@@ -20,6 +20,7 @@ export const restricted: Readonly<
 > = {
   "infra.setSettings": operators,
   "infra.setProfiles": operators,
+  "infra.setRecommendations": ["worker", "cli"],
   "infra.tokens": operators,
   "infra.issueToken": operators,
   "infra.revokeToken": operators,

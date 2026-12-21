@@ -1,6 +1,8 @@
 /**
- * The RPC handlers for settings and the model profiles map. Anyone with a
- * token may read them; changing them is for the dashboard and the CLI.
+ * The RPC handlers for settings, the model profiles map and the recommendations
+ * record. Anyone with a token may read them; changing the settings and
+ * profiles is for the dashboard and the CLI, and the recommendations are
+ * written by a worker's model-check (or the CLI).
  */
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -39,6 +41,23 @@ export const layer = Layer.mergeAll(
       (infra) => (profiles) =>
         requireScope("dashboard", "cli").pipe(
           Effect.andThen(infra.setProfiles(profiles)),
+        ),
+    ),
+  ),
+  ServerRpcs.toLayerHandler(
+    "infra.recommendations",
+    Effect.map(
+      Effect.service(Infra.Service),
+      (infra) => () => infra.recommendations(),
+    ),
+  ),
+  ServerRpcs.toLayerHandler(
+    "infra.setRecommendations",
+    Effect.map(
+      Effect.service(Infra.Service),
+      (infra) => (recommendations) =>
+        requireScope("worker", "cli").pipe(
+          Effect.andThen(infra.setRecommendations(recommendations)),
         ),
     ),
   ),

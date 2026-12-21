@@ -5,11 +5,12 @@
  */
 import { expect, test } from "bun:test";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import type { Recommendations } from "@upkeep/api/infra/Recommendations";
 import type { Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import { Profile } from "@upkeep/api/sessions/Schema";
-import { Effect, Schema, Struct } from "effect";
+import { DateTime, Effect, Schema, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { layerMemory } from "./testing.ts";
 
@@ -154,6 +155,7 @@ test("profiles start as the approved table and a change replaces the map and wri
   ]);
 });
 
+<<<<<<< HEAD
 test("a stored map in the old shape still reads, as lists of one", async () => {
   const stored = await run(
     Effect.gen(function* () {
@@ -185,4 +187,41 @@ test("a stored map in the old shape still reads, as lists of one", async () => {
     stored.coordinators[CoordinatorId.make("home-assistant")]?.coordinator,
   ).toEqual(["claude-agent/opus#xhigh"]);
   expect(stored.repos).toEqual({});
+});
+
+test("recommendations start empty, read back as written, and writing them leaves no log row", async () => {
+  const written: Recommendations = {
+    checkedAt: DateTime.makeUnsafe(Date.UTC(2026, 11, 21)),
+    sources: [
+      {
+        id: "livebench",
+        label: "LiveBench 2.0",
+        url: "https://livebench.ai",
+        date: "2026-12-16",
+        checkedAt: DateTime.makeUnsafe(Date.UTC(2026, 11, 21)),
+      },
+    ],
+    roles: [],
+    unmapped: [{ source: "arena-agent", name: "MiniMax-M4", rank: 9 }],
+  };
+
+  const [before, stored, again, rows] = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const before = yield* infra.recommendations();
+      const stored = yield* infra.setRecommendations(written);
+
+      return [
+        before,
+        stored,
+        yield* infra.recommendations(),
+        yield* logged,
+      ] as const;
+    }),
+  );
+
+  expect(before).toEqual({ sources: [], roles: [], unmapped: [] });
+  expect(stored).toEqual(written);
+  expect(again).toEqual(written);
+  expect(rows).toEqual([]);
 });

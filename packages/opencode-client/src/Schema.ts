@@ -150,6 +150,14 @@ export const ModelEntry = Schema.Struct({
   variants: Schema.optionalKey(
     Schema.Array(Schema.Struct({ id: Schema.String })),
   ),
+  /** Token limits: the context window, and the input and output caps when it sets them. */
+  limit: Schema.optionalKey(
+    Schema.Struct({
+      context: Schema.Finite,
+      input: Schema.optionalKey(Schema.Finite),
+      output: Schema.optionalKey(Schema.Finite),
+    }),
+  ),
 });
 
 export interface ModelEntry extends Schema.Schema.Type<typeof ModelEntry> {}

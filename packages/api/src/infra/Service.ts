@@ -5,6 +5,7 @@
  * the rest in `server/src/{settings,tokens,pairing,backups}/`.
  */
 import { Context, type Effect } from "effect";
+import type { Recommendations } from "./Recommendations.ts";
 import type {
   AccessToken,
   Backup,
@@ -33,6 +34,11 @@ export interface Interface {
   readonly setSettings: (input: Settings) => Effect.Effect<Settings>;
   readonly profiles: () => Effect.Effect<Profiles>;
   readonly setProfiles: (input: Profiles) => Effect.Effect<Profiles>;
+  /** What model-check recommends; empty until it has run. */
+  readonly recommendations: () => Effect.Effect<Recommendations>;
+  readonly setRecommendations: (
+    input: Recommendations,
+  ) => Effect.Effect<Recommendations>;
   readonly tokens: () => Effect.Effect<ReadonlyArray<AccessToken>>;
   readonly issueToken: (input: NewToken) => Effect.Effect<IssuedToken>;
   readonly revokeToken: (input: TokenRef) => Effect.Effect<void, TokenNotFound>;

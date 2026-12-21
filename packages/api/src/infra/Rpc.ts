@@ -6,6 +6,7 @@ import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { Authenticated } from "../auth.ts";
 import { call, callKeepingUnauthorized } from "../remote.ts";
+import { Recommendations } from "./Recommendations.ts";
 import {
   AccessToken,
   Backup,
@@ -35,6 +36,11 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("infra.setSettings", { payload: Settings, success: Settings }),
   Rpc.make("infra.profiles", { success: Profiles }),
   Rpc.make("infra.setProfiles", { payload: Profiles, success: Profiles }),
+  Rpc.make("infra.recommendations", { success: Recommendations }),
+  Rpc.make("infra.setRecommendations", {
+    payload: Recommendations,
+    success: Recommendations,
+  }),
   Rpc.make("infra.tokens", { success: Schema.Array(AccessToken) }),
   Rpc.make("infra.issueToken", { payload: NewToken, success: IssuedToken }),
   Rpc.make("infra.revokeToken", { payload: TokenRef, error: TokenNotFound }),
@@ -68,6 +74,9 @@ export const layerRemote = Layer.effect(
       setSettings: (input) => call(client["infra.setSettings"](input)),
       profiles: () => call(client["infra.profiles"]()),
       setProfiles: (input) => call(client["infra.setProfiles"](input)),
+      recommendations: () => call(client["infra.recommendations"]()),
+      setRecommendations: (input) =>
+        call(client["infra.setRecommendations"](input)),
       tokens: () => call(client["infra.tokens"]()),
       issueToken: (input) => call(client["infra.issueToken"](input)),
       revokeToken: (input) => call(client["infra.revokeToken"](input)),
