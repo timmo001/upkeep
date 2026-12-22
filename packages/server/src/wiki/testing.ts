@@ -242,6 +242,26 @@ export const wikiCheckPushes = Effect.gen(function* () {
   yield* fs.chmod(hook, 0o755);
 });
 
+/** Another pull fetches into the checkout from now on: each time the remote-tracking ref moves, FETCH_HEAD gets a second branch to merge. */
+export const fetchElsewhereToo = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const { checkout } = yield* Repos;
+  const hook = `${checkout}/.git/hooks/reference-transaction`;
+
+  yield* fs.writeFileString(
+    hook,
+    [
+      "#!/bin/sh",
+      `if grep -q refs/remotes/origin/main && [ "$1" = committed ]; then`,
+      `  printf '%s\\t\\tbranch other of elsewhere\\n' "$(git rev-parse HEAD)" >> "$(git rev-parse --git-dir)/FETCH_HEAD"`,
+      "fi",
+      "exit 0",
+      "",
+    ].join("\n"),
+  );
+  yield* fs.chmod(hook, 0o755);
+});
+
 /** Pushes a file to the remote from the second clone, as another author would. */
 export const pushElsewhere = (file: string, text: string) =>
   Effect.gen(function* () {

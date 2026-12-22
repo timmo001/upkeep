@@ -100,6 +100,7 @@ import {
   Layer,
   Option,
   Result,
+  Schedule,
   Schema,
   Semaphore,
   Stream,
@@ -1356,6 +1357,21 @@ export const layerSql = Layer.effect(
       return rejected;
     });
 
+    /**
+     * `git pull --rebase` without FETCH_HEAD, which another pull of the
+     * checkout writes too, leaving two branches to rebase onto. The fetch is
+     * tried again, as another one may hold the remote-tracking ref's lock.
+     * `--fork-point` is what pull does when the remote's history is rewritten.
+     */
+    const pullRebase = Effect.gen(function* () {
+      yield* git
+        .run(["fetch", "--quiet", "--no-write-fetch-head"])
+        .pipe(
+          Effect.retry({ times: 1, schedule: Schedule.spaced("1 second") }),
+        );
+      yield* git.run(["rebase", "--quiet", "--fork-point", "@{upstream}"]);
+    });
+
     /** Puts the checkout back on `before`, and removes the files this step made. */
     const recover = (before: () => string, created: ReadonlyArray<string>) =>
       Effect.gen(function* () {
@@ -1440,7 +1456,7 @@ export const layerSql = Layer.effect(
       const created: Array<string> = [];
 
       const steps = Effect.gen(function* () {
-        yield* git.run(["pull", "--rebase"]);
+        yield* pullRebase;
 
         const known = mode === "land" ? yield* wikiCheck() : undefined;
         const touched = yield* changes(created);
@@ -2298,17 +2314,18 @@ export const layerSql = Layer.effect(
     });
 
     const pull = checkout.withPermit(
-      Effect.gen(function* () {
-        const pulled = yield* git.attempt(["pull", "--rebase"]);
-
-        if (pulled.exitCode === 0) return yield* reindexNow();
-
-        yield* git.attempt(["rebase", "--abort"]);
-        yield* note(
-          `Pulling the wiki failed: ${(pulled.stderr.trim() || pulled.stdout.trim()).slice(-300)}`,
-          { level: "warn", notable: false },
-        );
-      }),
+      pullRebase.pipe(
+        Effect.matchEffect({
+          onSuccess: () => reindexNow(),
+          onFailure: Effect.fnUntraced(function* (error) {
+            yield* git.attempt(["rebase", "--abort"]);
+            yield* note(
+              `Pulling the wiki failed: ${error.message.slice(-300)}`,
+              { level: "warn", notable: false },
+            );
+          }),
+        }),
+      ),
     );
 
     const quietly = (label: string) =>

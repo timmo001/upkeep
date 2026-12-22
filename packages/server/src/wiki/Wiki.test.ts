@@ -45,6 +45,7 @@ import {
   commitCount,
   dirty,
   Emitted,
+  fetchElsewhereToo,
   type Options,
   lastMessage,
   layer,
@@ -1785,6 +1786,32 @@ test("the brief leaves the coordinator's own state page out", async () => {
       expect(brief.pages.map((entry) => String(entry.path))).not.toContain(
         "coordinators/upkeep/state",
       );
+    }),
+  );
+});
+
+test("a landing gets through while another pull fetches into the same checkout", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      const made = yield* wiki.propose(
+        proposal({
+          path: path("repos/timmo001/upkeep"),
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Runs on Bun 1.5.0.",
+        }),
+      );
+
+      yield* pushElsewhere("notes/from-elsewhere.md", "# Elsewhere\n");
+      yield* fetchElsewhereToo;
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([made.id]);
+      expect(landed.commit).toBe(yield* remoteHead);
+      expect(yield* read("notes/from-elsewhere.md")).toBe("# Elsewhere\n");
     }),
   );
 });
