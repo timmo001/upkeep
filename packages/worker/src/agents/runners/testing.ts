@@ -196,6 +196,8 @@ export const sessionsLayer = (recording: Recording) =>
       transcript: unused,
       follow: () => Stream.empty,
       say: unused,
+      catalog: unused,
+      command: unused,
       search: () => Effect.succeed([]),
       changes: () => Stream.empty,
     } satisfies Interface),

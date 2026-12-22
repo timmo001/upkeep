@@ -11,6 +11,10 @@ import { NotDelivered } from "../requests/Schema.ts";
 import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
+  Catalog,
+  CatalogSource,
+  CommandFailed,
+  Commanded,
   Failed,
   Fresh,
   FocusFailed,
@@ -26,6 +30,7 @@ import {
   Owner,
   ReadTranscript,
   Rename,
+  RunCommand,
   Say,
   Session,
   SessionEnded,
@@ -33,6 +38,7 @@ import {
   SessionNotFound,
   SessionRef,
   SetModel,
+  SkillsRefused,
   StartSpec,
   Transcript,
   TranscriptMessage,
@@ -157,6 +163,39 @@ export class Rpcs extends RpcGroup.make(
       SessionEnded,
       NoRunner,
       NotDelivered,
+      WorkerOutdated,
+      SkillsRefused,
+    ]),
+  }),
+  /**
+   * What a chat's box can offer: the commands, skills, agents and references
+   * of its session's folder as that kind of chat keeps them, with Upkeep's
+   * own actions. A coordinator with no session running lists from its
+   * machine's scratch folder. A worker too old to answer is `WorkerOutdated`.
+   */
+  Rpc.make("sessions.catalog", {
+    payload: CatalogSource,
+    success: Catalog,
+    error: Schema.Union([
+      SessionNotFound,
+      SessionEnded,
+      CoordinatorNotFound,
+      NoRunner,
+      WorkerOutdated,
+    ]),
+  }),
+  /** Runs a slash command in a session, which OpenCode expands; `CommandFailed` says why when it didn't run. */
+  Rpc.make("sessions.command", {
+    payload: RunCommand,
+    success: Commanded,
+    error: Schema.Union([
+      SessionNotFound,
+      SessionEnded,
+      NoRunner,
+      NotDelivered,
+      WorkerOutdated,
+      SkillsRefused,
+      CommandFailed,
     ]),
   }),
   Rpc.make("sessions.search", {
@@ -191,6 +230,8 @@ export const layerRemote = Layer.effect(
       models: (input) => call(client["sessions.models"](input)),
       setModel: (input) => call(client["sessions.setModel"](input)),
       say: (input) => call(client["sessions.say"](input)),
+      catalog: (input) => call(client["sessions.catalog"](input)),
+      command: (input) => call(client["sessions.command"](input)),
       search: (input) => call(client["sessions.search"](input)),
       changes: () => stream(client["sessions.changes"]()),
     });

@@ -62,6 +62,9 @@ import * as Machines from "@upkeep/api/machines/Service";
 import * as Runs from "@upkeep/api/runs/Service";
 import { RunChange } from "@upkeep/api/runs/Schema";
 import {
+  type Catalog,
+  type CatalogSource,
+  CommandFailed,
   type Failed,
   type Fresh,
   type FollowSession,
@@ -79,6 +82,7 @@ import {
   type Role,
   Runner,
   type Rename,
+  type RunCommand,
   type Focus,
   FocusFailed,
   type Say,
@@ -86,6 +90,7 @@ import {
   SessionEnded,
   type SessionFilter,
   SessionNotFound,
+  SkillsRefused,
   type SessionRef,
   type SetModel,
   type StartSpec,
@@ -94,6 +99,7 @@ import {
   WorkerOutdated,
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
+import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
 import { movedText, whenText } from "@upkeep/api/sessions/moved";
 import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
@@ -746,8 +752,10 @@ export const layerSql = Layer.effectContext(
       )
         return kept.limits;
 
-      const read = yield* viaModelWorker(machine, (worker) =>
-        worker["worker.models"](),
+      const read = yield* viaNewerWorker(
+        machine,
+        "list or switch models",
+        (worker) => worker["worker.models"](),
       ).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
 
       if (read === undefined) {
@@ -1801,11 +1809,12 @@ export const layerSql = Layer.effectContext(
     // ---- models ---------------------------------------------------------
 
     /**
-     * Calls a worker's model method: a worker that predates it is
+     * Calls a method an older worker may not have: one that predates it is
      * `WorkerOutdated`, anything else fails as `viaWorker` does.
      */
-    const viaModelWorker = <A, E extends { readonly _tag: string }>(
+    const viaNewerWorker = <A, E extends { readonly _tag: string }>(
       machine: string,
+      doing: string,
       call: (
         client: WorkerClient,
       ) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
@@ -1825,7 +1834,7 @@ export const layerSql = Layer.effectContext(
               ? Effect.fail(
                   new WorkerOutdated({
                     machine: MachineId.make(machine),
-                    message: `${machine}'s worker needs updating before it can list or switch models.`,
+                    message: `${machine}'s worker needs updating before it can ${doing}.`,
                   }),
                 )
               : Effect.failCause(cause),
@@ -1845,8 +1854,10 @@ export const layerSql = Layer.effectContext(
       if (row?.state === "ended")
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
 
-      const done = yield* viaModelWorker(machine, (worker) =>
-        worker["worker.models"](),
+      const done = yield* viaNewerWorker(
+        machine,
+        "list or switch models",
+        (worker) => worker["worker.models"](),
       ).pipe(Effect.result);
 
       if (Result.isFailure(done)) {
@@ -1871,11 +1882,14 @@ export const layerSql = Layer.effectContext(
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
 
-      const done = yield* viaModelWorker(row.machine, (worker) =>
-        worker["worker.setSessionModel"]({
-          session: input.session,
-          model: input.model,
-        }),
+      const done = yield* viaNewerWorker(
+        row.machine,
+        "list or switch models",
+        (worker) =>
+          worker["worker.setSessionModel"]({
+            session: input.session,
+            model: input.model,
+          }),
       ).pipe(Effect.result);
 
       if (Result.isFailure(done)) {
@@ -2731,6 +2745,44 @@ export const layerSql = Layer.effectContext(
         ),
       );
 
+    // Skills reach a session only from what its catalogue returned: a worker
+    // too old to list them would drop the field without a word
+    const attachable = Effect.fnUntraced(function* (
+      row: Row,
+      skills: ReadonlyArray<string> | undefined,
+    ) {
+      if (skills === undefined || skills.length === 0) return;
+
+      const listed = yield* viaNewerWorker(
+        row.machine,
+        "attach skills",
+        (worker) =>
+          worker["worker.catalog"]({ session: decodeSessionId(row.id) }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(listed)) {
+        if (Predicate.isTagged(listed.failure, "WorkerOutdated"))
+          return yield* listed.failure;
+
+        if (Predicate.isTagged(listed.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: decodeSessionId(row.id) });
+        }
+
+        if (!Predicate.isTagged(listed.failure, "RunnerFailed"))
+          return yield* noRunner(row);
+      }
+
+      const refusal = skillsRefusal(
+        Result.isSuccess(listed) ? listed.success : undefined,
+        skills,
+      );
+
+      if (refusal !== undefined)
+        return yield* new SkillsRefused({ message: refusal });
+    });
+
     const say = Effect.fn("Sessions.say")(function* (input: Say) {
       const row = yield* requireRow(input.session);
 
@@ -2745,6 +2797,8 @@ export const layerSql = Layer.effectContext(
 
       if (said.length > 0) return;
 
+      yield* attachable(row, input.skills);
+
       const files = yield* attached(input.files);
 
       yield* viaWorker(row.machine, (worker) =>
@@ -2753,6 +2807,7 @@ export const layerSql = Layer.effectContext(
           session: input.session,
           message: input.text,
           ...files,
+          ...(input.skills !== undefined && { skills: input.skills }),
           ...(input.steer !== undefined && { steer: input.steer }),
         }),
       ).pipe(
@@ -2772,6 +2827,135 @@ export const layerSql = Layer.effectContext(
 
       yield* claimKey(input.key, row.id);
       yield* pruneKeys;
+    });
+
+    // ---- commands -------------------------------------------------------
+
+    // The session's folder says what there is, or for a coordinator with
+    // nothing running, the scratch folder where its next session would start
+    const catalog: (
+      input: CatalogSource,
+    ) => Effect.Effect<
+      Catalog,
+      | SessionNotFound
+      | SessionEnded
+      | CoordinatorNotFound
+      | NoRunner
+      | WorkerOutdated
+    > = Effect.fn("Sessions.catalog")(function* (input: CatalogSource) {
+      let row: Row | undefined;
+
+      if ("session" in input) {
+        row = yield* requireRow(input.session);
+
+        if (row.state === "ended")
+          return yield* new SessionEnded({ session: input.session });
+      } else {
+        const { session } = yield* coordinators.get({
+          coordinator: input.coordinator,
+        });
+
+        const current =
+          session === undefined ? undefined : yield* rowOf(session);
+
+        if (current?.state !== "ended") row = current;
+      }
+
+      const machine =
+        row?.machine ??
+        (yield* machines
+          .place({ kind: "session" })
+          .pipe(
+            Effect.catchTag("NoMachine", () =>
+              Effect.fail(noRunnerFor(undefined, undefined)),
+            ),
+          ));
+
+      const done = yield* viaNewerWorker(machine, "list commands", (worker) =>
+        worker["worker.catalog"](
+          row === undefined ? {} : { session: decodeSessionId(row.id) },
+        ),
+      ).pipe(Effect.result);
+
+      if (Result.isSuccess(done))
+        return forChat(
+          chatOf(row === undefined ? "coordinator" : toSession(row).role),
+          done.success,
+          row !== undefined,
+        );
+
+      if (Predicate.isTagged(done.failure, "WorkerOutdated"))
+        return yield* done.failure;
+
+      if (row === undefined)
+        return yield* new NoRunner({ machine: MachineId.make(machine) });
+
+      if (!Predicate.isTagged(done.failure, "NotRunningHere"))
+        return yield* noRunner(row);
+
+      yield* markEnded(row);
+
+      if ("session" in input)
+        return yield* new SessionEnded({ session: input.session });
+
+      return yield* catalog(input);
+    });
+
+    const command = Effect.fn("Sessions.command")(function* (
+      input: RunCommand,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const key = `command:${input.key}`;
+
+      const run = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${key}`.pipe(Effect.orDie);
+
+      if (run.length > 0) return {};
+
+      // Upkeep's own, not OpenCode's: its apps run compaction themselves
+      if (input.name === "compact") {
+        yield* compact({ session: input.session });
+        yield* claimKey(key, row.id);
+
+        return {};
+      }
+
+      yield* attachable(row, input.skills);
+
+      const { files: ids, ...command } = input;
+      const files = yield* attached(ids);
+
+      const done = yield* viaNewerWorker(
+        row.machine,
+        "run commands",
+        (worker) => worker["worker.command"]({ ...command, ...files }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "WorkerOutdated"))
+          return yield* done.failure;
+
+        if (Predicate.isTagged(done.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        if (Predicate.isTagged(done.failure, "RunnerFailed"))
+          return yield* new CommandFailed({ message: done.failure.message });
+
+        return yield* noRunner(row);
+      }
+
+      yield* claimKey(key, row.id);
+      yield* pruneKeys;
+
+      return done.success;
     });
 
     // ---- his answers ----------------------------------------------------
@@ -3760,6 +3944,8 @@ export const layerSql = Layer.effectContext(
         transcript,
         follow,
         say,
+        catalog,
+        command,
         search,
         changes: () => Stream.fromPubSub(pubsub),
       }),

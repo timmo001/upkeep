@@ -142,6 +142,8 @@ const handlers = (
     "worker.followRun": () => Stream.die("not used by Runs"),
     "worker.startSession": unused,
     "worker.message": unused,
+    "worker.catalog": unused,
+    "worker.command": unused,
     "worker.transcript": unused,
     "worker.followSession": () => Stream.die("not used by Runs"),
     "worker.compact": unused,

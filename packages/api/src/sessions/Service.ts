@@ -15,6 +15,10 @@ import type { NotDelivered } from "../requests/Schema.ts";
 import type { SearchQuery } from "../search.ts";
 import type { WorkNotFound } from "../work/Schema.ts";
 import type {
+  Catalog,
+  CatalogSource,
+  CommandFailed,
+  Commanded,
   Failed,
   Fresh,
   FocusFailed,
@@ -30,6 +34,7 @@ import type {
   Owner,
   ReadTranscript,
   Rename,
+  RunCommand,
   Say,
   Session,
   SessionEnded,
@@ -37,6 +42,7 @@ import type {
   SessionNotFound,
   SessionRef,
   SetModel,
+  SkillsRefused,
   StartSpec,
   Transcript,
   TranscriptMessage,
@@ -107,7 +113,36 @@ export interface Interface {
     input: Say,
   ) => Effect.Effect<
     void,
-    SessionNotFound | SessionEnded | NoRunner | NotDelivered
+    | SessionNotFound
+    | SessionEnded
+    | NoRunner
+    | NotDelivered
+    | WorkerOutdated
+    | SkillsRefused
+  >;
+  /** What a chat's box can offer, read from its session's machine, or the machine a coordinator's next session would be on. */
+  readonly catalog: (
+    input: CatalogSource,
+  ) => Effect.Effect<
+    Catalog,
+    | SessionNotFound
+    | SessionEnded
+    | CoordinatorNotFound
+    | NoRunner
+    | WorkerOutdated
+  >;
+  /** Runs a slash command in a live session, and answers with the message it made there. */
+  readonly command: (
+    input: RunCommand,
+  ) => Effect.Effect<
+    Commanded,
+    | SessionNotFound
+    | SessionEnded
+    | NoRunner
+    | NotDelivered
+    | WorkerOutdated
+    | SkillsRefused
+    | CommandFailed
   >;
   /** The models a machine's OpenCode offers, favourites first, then recents, then by provider; from a session's machine or one named. */
   readonly models: (

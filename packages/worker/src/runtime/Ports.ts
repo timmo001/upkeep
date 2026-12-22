@@ -6,6 +6,7 @@
  * runs scripts; the runtime uses W2's layers on machines that have the tools.
  */
 import {
+  type CatalogRequest,
   type FocusOutcome,
   type FocusSession,
   type InboxSent,
@@ -17,6 +18,7 @@ import {
   RunnerFailed,
   type SessionMessage,
   type SessionModel,
+  type WorkerCommand,
   type WorkerSessionRef,
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
@@ -31,7 +33,9 @@ import {
   type UnpackRequest,
 } from "@upkeep/api/moves/Schema";
 import type {
+  Commanded,
   FollowSession,
+  Listed,
   ModelInfo,
   ReadTranscript,
   Runner,
@@ -52,6 +56,14 @@ export class SessionRunner extends Context.Service<
     readonly message: (
       input: SessionMessage,
     ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    /** What a session's folder lists for a chat's box, or this machine's scratch folder's without one. */
+    readonly catalog: (
+      input: CatalogRequest,
+    ) => Effect.Effect<Listed, NotRunningHere | RunnerFailed>;
+    /** Runs a slash command in a session, and says which message it made. */
+    readonly command: (
+      input: WorkerCommand,
+    ) => Effect.Effect<Commanded, NotRunningHere | RunnerFailed>;
     readonly transcript: (
       input: ReadTranscript,
     ) => Effect.Effect<Transcript, NotRunningHere | RunnerFailed>;
@@ -98,6 +110,11 @@ export class SessionRunner extends Context.Service<
           new RunnerFailed({ message: "No session runner on this worker" }),
         ),
       message: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      catalog: () =>
+        Effect.fail(
+          new RunnerFailed({ message: "No session runner on this worker" }),
+        ),
+      command: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       transcript: ({ session }) => Effect.fail(new NotRunningHere({ session })),
       follow: ({ session }) => Stream.fail(new NotRunningHere({ session })),
       compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),

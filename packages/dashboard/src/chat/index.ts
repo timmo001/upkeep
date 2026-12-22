@@ -71,7 +71,9 @@ import type {
   Session,
   SessionEnded,
   SessionNotFound,
+  SkillsRefused,
   TranscriptMessage,
+  WorkerOutdated,
 } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Work } from "@upkeep/api/work/Schema";
@@ -179,6 +181,7 @@ import {
   enqueue,
   type Entry,
   mark,
+  messageId,
   next as nextEntry,
   pending as pendingOf,
   remove,
@@ -331,7 +334,9 @@ type SendError =
   | CoordinatorRetired
   | LinkFailed
   | NotDelivered
-  | Refused;
+  | Refused
+  | WorkerOutdated
+  | SkillsRefused;
 
 const outboxKey = "upkeep.chat.outbox";
 
@@ -355,6 +360,8 @@ const refusal = (name: string, error: SendError | undefined) =>
               LinkFailed: (failed) =>
                 `${name}'s session couldn't be started: ${failed.message}`,
               NotDelivered: (failed) => failed.message,
+              WorkerOutdated: (outdated) => outdated.message,
+              SkillsRefused: (refused) => refused.message,
             }),
             Match.exhaustive,
           ),
@@ -1740,7 +1747,7 @@ export class Chat extends LitElement {
 
     // The composer has already emptied its box: cancelling the event gives the text back
     try {
-      const key = `say_${uuid()}`;
+      const key = messageId(Date.now(), uuid());
 
       if (detail.attachments.length > 0)
         this.attached.set(key, detail.attachments);
@@ -2094,6 +2101,7 @@ export class Chat extends LitElement {
         own ?? "",
         own === undefined ? [] : usersOf(transcript),
         Date.now(),
+        own === undefined ? [] : transcript.messages.map((each) => each.id),
       );
 
       if (settled.length !== this.outbox.length) this.setOutbox(settled);

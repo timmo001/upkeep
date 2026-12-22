@@ -168,6 +168,21 @@ export const layer = Layer.unwrap(
           ),
         ),
       ),
+      ServerRpcs.toLayerHandler("sessions.catalog", (input) =>
+        requireScope(...editors).pipe(Effect.andThen(sessions.catalog(input))),
+      ),
+      ServerRpcs.toLayerHandler("sessions.command", (input) =>
+        requireScope("dashboard", "cli", "worker").pipe(
+          Effect.flatMap((caller) =>
+            sessions
+              .command(input)
+              .pipe(
+                claiming(caller.token, input.files, input.key),
+                provideFiles,
+              ),
+          ),
+        ),
+      ),
       ServerRpcs.toLayerHandler("sessions.observe", (input) =>
         Effect.gen(function* () {
           yield* requireScope("worker");

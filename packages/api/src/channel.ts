@@ -42,11 +42,14 @@ import {
 } from "./moves/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
 import {
+  Commanded,
   FollowSession,
+  Listed,
   ModelInfo,
   ModelRef,
   Profile,
   ReadTranscript,
+  RunCommand,
   Runner,
   Session,
   StartSpec,
@@ -80,18 +83,42 @@ export const RunSession = Schema.Struct({
 export interface RunSession extends Schema.Schema.Type<typeof RunSession> {}
 
 export const SessionMessage = Schema.Struct({
-  /** Repeating a key sends nothing new. */
+  /**
+   * Repeating a key sends nothing new. A key that is an OpenCode message id
+   * (`msg_…`) is the message's id too.
+   */
   key: Schema.NonEmptyString,
   session: SessionId,
   message: Schema.String,
   /** Files that come with it; the worker fetches them from the server. */
   files: Schema.optionalKey(Schema.Array(RequestFile)),
+  /** Ids of the skills that go with it. */
+  skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** Interrupt the running turn first, then send (release-17: 2c). */
   steer: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface SessionMessage extends Schema.Schema.Type<
   typeof SessionMessage
+> {}
+
+/** `RunCommand` as a worker takes it, with files to fetch from the server. */
+export const WorkerCommand = Schema.Struct({
+  ...RunCommand.fields,
+  files: Schema.optionalKey(Schema.Array(RequestFile)),
+});
+
+export interface WorkerCommand extends Schema.Schema.Type<
+  typeof WorkerCommand
+> {}
+
+/** The folder whose catalogue to read: a session's, or this machine's scratch folder without one. */
+export const CatalogRequest = Schema.Struct({
+  session: Schema.optionalKey(SessionId),
+});
+
+export interface CatalogRequest extends Schema.Schema.Type<
+  typeof CatalogRequest
 > {}
 
 export const WorkerSessionRef = Schema.Struct({ session: SessionId });
@@ -299,6 +326,23 @@ export class WorkerRpcs extends RpcGroup.make(
   /** Switches the session's model in OpenCode, from its next model call on. */
   Rpc.make("worker.setSessionModel", {
     payload: SessionModel,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /**
+   * The commands, skills, agents and references a folder's OpenCode lists,
+   * the skills its agent may not use left out. A worker that predates it, or
+   * `worker.command`, answers an unknown-tag defect, which the server reads
+   * as `WorkerOutdated`.
+   */
+  Rpc.make("worker.catalog", {
+    payload: CatalogRequest,
+    success: Listed,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /** Runs a slash command in the session. */
+  Rpc.make("worker.command", {
+    payload: WorkerCommand,
+    success: Commanded,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
   }),
   /**

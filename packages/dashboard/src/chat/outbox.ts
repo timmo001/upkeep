@@ -32,6 +32,8 @@ export const PendingFile = Schema.Struct({
 export const Entry = Schema.Struct({
   /** The say key: sending the same entry again sends it once. */
   key: Schema.String,
+  /** The id of the transcript message a command made, when it isn't the key. */
+  message: Schema.optional(Schema.String),
   /** The coordinator it is addressed to. */
   scope: Schema.String,
   text: Schema.String,
@@ -55,6 +57,16 @@ export const sentGrace = 120_000;
 
 /** How long a send may go unanswered before it counts as failed, far past any real one, so a lost answer can't hold the messages behind it. */
 export const sendTimeout = 120_000;
+
+/**
+ * A say key OpenCode also takes as the message's id, so the transcript names
+ * the message: `msg_`, the time as OpenCode's own ids carry it, so they still
+ * sort by age, then the end of `random`, a UUID.
+ */
+export const messageId = (at: number, random: string) =>
+  `msg_${BigInt.asUintN(48, BigInt(at) * BigInt(4096))
+    .toString(16)
+    .padStart(12, "0")}${random.replaceAll("-", "").slice(-14)}`;
 
 /** What the transcript holds of what he wrote: the user messages' texts, trimmed. */
 const count = (users: ReadonlyArray<string>, text: string) =>
@@ -116,7 +128,12 @@ export const next = (entries: ReadonlyArray<Entry>, scope: string) =>
     ? undefined
     : entries.find((each) => each.scope === scope && each.status === "queued");
 
-const withStatus = (each: Entry, status: Status, error?: string): Entry => ({
+const withStatus = (
+  each: Entry,
+  status: Status,
+  error?: string,
+  message = each.message,
+): Entry => ({
   key: each.key,
   scope: each.scope,
   text: each.text,
@@ -126,6 +143,7 @@ const withStatus = (each: Entry, status: Status, error?: string): Entry => ({
   error,
   ...(each.files !== undefined && { files: each.files }),
   ...(each.steer === true && { steer: true }),
+  ...(message !== undefined && { message }),
 });
 
 /** Retrying a failed message queues it and the failed ones behind it, so they go out in their order. */
@@ -155,6 +173,21 @@ export const mark = (
 export const remove = (entries: ReadonlyArray<Entry>, key: string) =>
   entries.filter((each) => each.key !== key);
 
+/**
+ * A command that ran: its message, whose text isn't what was typed, is the one
+ * to wait for. One that made no message has nothing to wait for.
+ */
+export const commanded = (
+  entries: ReadonlyArray<Entry>,
+  key: string,
+  message: string | undefined,
+) =>
+  message === undefined
+    ? remove(entries, key)
+    : entries.map((each) =>
+        each.key === key ? withStatus(each, "sent", undefined, message) : each,
+      );
+
 /** Settles the entries a closed connection left on their way: none of them will be confirmed. */
 export const abandoned = (
   entries: ReadonlyArray<Entry>,
@@ -166,20 +199,26 @@ export const abandoned = (
 
 /**
  * Sent messages the transcript now shows, or has not shown for too long, are
- * done with. Only the coordinator whose transcript is open can show them, so
- * the others' wait out the time.
+ * done with. One is shown when the transcript has its message's id: the key
+ * it was sent with, or what a command made of it. A worker or a session start
+ * that gives the message another id still shows its words. Only the
+ * coordinator whose transcript is open can show them, so the others' wait out
+ * the time.
  */
 export const settle = (
   entries: ReadonlyArray<Entry>,
   scope: string,
   users: ReadonlyArray<string>,
   now: number,
+  ids: ReadonlyArray<string> = [],
 ) =>
   entries.filter(
     (each) =>
       each.status !== "sent" ||
       (now - each.at < sentGrace &&
-        (each.scope !== scope || count(users, each.text) <= each.seen)),
+        (each.scope !== scope ||
+          (!ids.includes(each.message ?? each.key) &&
+            count(users, each.text) <= each.seen))),
   );
 
 export const pending = (entries: ReadonlyArray<Entry>, scope: string) =>

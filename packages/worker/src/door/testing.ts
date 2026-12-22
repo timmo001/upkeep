@@ -1360,6 +1360,8 @@ export class Server {
         transcript: unused,
         follow: () => Stream.die("not used"),
         say: unused,
+        catalog: unused,
+        command: unused,
         search: unused,
         changes: () => Stream.die("not used"),
       } satisfies SessionsInterface),

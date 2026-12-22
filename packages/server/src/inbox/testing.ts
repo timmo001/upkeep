@@ -123,6 +123,8 @@ export const sessionsLayer = Layer.effect(
       follow: () =>
         Stream.die(new Error("The Sessions stand-in doesn't follow")),
       say: unused("say"),
+      catalog: unused("catalog"),
+      command: unused("command"),
       search: unused("search"),
       changes: () =>
         Stream.die(new Error("The Sessions stand-in has no changes")),
@@ -176,6 +178,8 @@ export const DoorRpcs = WorkerRpcs.omit(
   "worker.followRun",
   "worker.startSession",
   "worker.message",
+  "worker.catalog",
+  "worker.command",
   "worker.transcript",
   "worker.followSession",
   "worker.compact",

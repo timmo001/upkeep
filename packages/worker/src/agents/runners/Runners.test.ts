@@ -159,6 +159,122 @@ test("a start that finished is found again after the runners restart, not remade
   await second.dispose();
 });
 
+test("a cold folder is read until it settles, denied skills are left out, and a command says which message it made", async () => {
+  const runtime = open();
+
+  fake.lists = {
+    commands: [{ name: "review", expands: "Review the changes." }],
+    skills: [
+      { id: "testing", name: "testing" },
+      { id: "home-network", name: "home-network" },
+    ],
+    agents: [
+      {
+        id: "build",
+        mode: "primary",
+        permissions: [{ action: "skill", resource: "home-*", effect: "deny" }],
+      },
+    ],
+    references: [],
+  };
+  fake.cold = 2;
+
+  const made = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  const listing = runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.catalog({ session: made.id }),
+    ),
+  );
+
+  for (let wait = 0; wait < 4; wait++) {
+    await delay(20);
+    await runtime.runPromise(TestClock.adjust("500 millis"));
+  }
+
+  const found = await listing;
+
+  expect(found.commands).toEqual([{ name: "review" }]);
+  expect(found.skills.map((skill) => skill.id)).toEqual(["testing"]);
+
+  const command = (key: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        runner.command({
+          key,
+          session: made.id,
+          name: "review",
+          text: "abc",
+          skills: ["testing"],
+        }),
+      ),
+    );
+
+  const ran = await command("c-1");
+
+  expect(await command("c-1")).toEqual(ran);
+  expect(fake.commands).toHaveLength(1);
+  expect(
+    fake.sessions.get(made.id)?.messages.find((each) => each.id === ran.message)
+      ?.text,
+  ).toBe("Review the changes.\n\nabc");
+
+  // A busy session's inbox holds it until the agent takes it
+  fake.holding = true;
+
+  const waiting = await command("c-2");
+
+  expect(fake.sessions.get(made.id)?.inbox.map((each) => each.id)).toEqual([
+    waiting.message ?? "",
+  ]);
+
+  // An unknown command is OpenCode's refusal, not a session that has gone
+  const refused = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      Effect.flip(
+        runner.command({
+          key: "c-3",
+          session: made.id,
+          name: "nope",
+          text: "",
+        }),
+      ),
+    ),
+  );
+
+  expect(refused.message).toBe(
+    "OpenCode refused (404): Command not found: nope",
+  );
+
+  await runtime.dispose();
+});
+
+test("a message keyed as a message id is that message, with its skills", async () => {
+  const runtime = open();
+
+  const made = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.message({
+        key: "msg_0123",
+        session: made.id,
+        message: "go on",
+        skills: ["testing"],
+      }),
+    ),
+  );
+
+  expect(fake.prompts.at(-1)?.skills).toEqual(["testing"]);
+  expect(fake.sessions.get(made.id)?.messages.at(-1)?.id).toBe("msg_0123");
+
+  await runtime.dispose();
+});
+
 test("Herdr is advertised only when hc is there, attach is set and the tools allow it", async () => {
   mkdirSync(`${root}/bin`);
   writeFileSync(`${root}/bin/hc`, "");

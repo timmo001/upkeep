@@ -375,24 +375,132 @@ export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
 
 /** A message he sends a session from the dashboard or CLI. */
 export const Say = Schema.Struct({
-  /** Repeating a key sends nothing new. */
+  /**
+   * Repeating a key sends nothing new. A key that is an OpenCode message id
+   * (`msg_…`) is the message's id too, so the transcript names it.
+   */
   key: Schema.NonEmptyString,
   session: SessionId,
-  /** Empty only when files come with it. */
+  /** Empty only when files or skills come with it. */
   text: Schema.String,
   /** Files the caller already sent to `requestFilesPath` (`files.ts`). */
   files: Schema.optionalKey(Schema.Array(RequestFileId)),
+  /** Ids of the skills that go with it, as `sessions.catalog` names them. */
+  skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** Interrupt the turn that's running and send this now, rather than after it (release-17: 2c). */
   steer: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter((say) =>
-    say.text === "" && (say.files ?? []).length === 0
-      ? "Say something, or attach a file"
+    say.text === "" &&
+    (say.files ?? []).length === 0 &&
+    (say.skills ?? []).length === 0
+      ? "Say something, or attach a file or a skill"
       : undefined,
   ),
 );
 
 export interface Say extends Schema.Schema.Type<typeof Say> {}
+
+/** A slash command to run in a session, from the dashboard or CLI. */
+export const RunCommand = Schema.Struct({
+  /** Repeating a key runs nothing new. */
+  key: Schema.NonEmptyString,
+  session: SessionId,
+  /** The command's name, without the slash. */
+  name: Schema.NonEmptyString,
+  /** Its arguments, "" for none. */
+  text: Schema.String,
+  files: Schema.optionalKey(Schema.Array(RequestFileId)),
+  skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  /** Interrupt the turn that's running first. */
+  steer: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface RunCommand extends Schema.Schema.Type<typeof RunCommand> {}
+
+export const Commanded = Schema.Struct({
+  /** The id of the message the command made in the session's transcript; absent when it made none there. */
+  message: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface Commanded extends Schema.Schema.Type<typeof Commanded> {}
+
+/** A slash command a chat offers. */
+export const CatalogCommand = Schema.Struct({
+  name: Schema.NonEmptyString,
+  /** What a menu calls it, when that isn't `/name`. */
+  title: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  /** The MCP server whose prompt it is; a menu groups them under it. */
+  server: Schema.optionalKey(Schema.String),
+});
+
+export interface CatalogCommand extends Schema.Schema.Type<
+  typeof CatalogCommand
+> {}
+
+export const CatalogSkill = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+});
+
+export interface CatalogSkill extends Schema.Schema.Type<typeof CatalogSkill> {}
+
+export const CatalogAgent = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.String,
+  mode: Schema.Literals(["primary", "subagent", "all"]),
+  description: Schema.optionalKey(Schema.String),
+});
+
+export interface CatalogAgent extends Schema.Schema.Type<typeof CatalogAgent> {}
+
+export const CatalogReference = Schema.Struct({
+  name: Schema.String,
+  path: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+});
+
+export interface CatalogReference extends Schema.Schema.Type<
+  typeof CatalogReference
+> {}
+
+/** What a machine's OpenCode lists for one folder, the skills its agent may not use left out. */
+export const Listed = Schema.Struct({
+  commands: Schema.Array(CatalogCommand),
+  skills: Schema.Array(CatalogSkill),
+  agents: Schema.Array(CatalogAgent),
+  references: Schema.Array(CatalogReference),
+});
+
+export interface Listed extends Schema.Schema.Type<typeof Listed> {}
+
+/** What Upkeep does itself that a chat's command list offers. */
+export const UpkeepAction = Schema.Literals([
+  "compact",
+  "fresh",
+  "rename",
+  "export",
+]);
+
+export type UpkeepAction = typeof UpkeepAction.Type;
+
+/** What a chat's box can offer: `Listed` as the chat keeps it, with Upkeep's own actions. */
+export const Catalog = Schema.Struct({
+  ...Listed.fields,
+  actions: Schema.Array(UpkeepAction),
+});
+
+export interface Catalog extends Schema.Schema.Type<typeof Catalog> {}
+
+/** Whose catalogue: a session's, or a coordinator's whether or not it has one running. */
+export const CatalogSource = Schema.Union([
+  Schema.Struct({ session: SessionId }),
+  Schema.Struct({ coordinator: CoordinatorId }),
+]);
+
+export type CatalogSource = typeof CatalogSource.Type;
 
 /** A change the worker saw on a running session. */
 export const Observed = Schema.Struct({
@@ -463,8 +571,8 @@ export class FocusFailed extends Schema.TaggedError<FocusFailed>()(
 ) {}
 
 /**
- * The session's machine runs a worker too old to list or switch models; it
- * needs updating first. Nothing was changed.
+ * The session's machine runs a worker too old to list or switch models, or to
+ * list or run commands; it needs updating first. Nothing was changed.
  */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
   "WorkerOutdated",
@@ -474,4 +582,16 @@ export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
 export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
   "SessionEnded",
   { session: SessionId },
+) {}
+
+/** A send attached a skill its session's catalogue didn't return, so nothing was sent. */
+export class SkillsRefused extends Schema.TaggedError<SkillsRefused>()(
+  "SkillsRefused",
+  { message: Schema.String },
+) {}
+
+/** The session's OpenCode didn't run a command; `message` says why, for the person to read. */
+export class CommandFailed extends Schema.TaggedError<CommandFailed>()(
+  "CommandFailed",
+  { message: Schema.String },
 ) {}

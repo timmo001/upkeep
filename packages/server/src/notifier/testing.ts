@@ -108,6 +108,8 @@ const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
     "worker.followRun": () => Stream.die("not used by the Notifier"),
     "worker.startSession": unused,
     "worker.message": unused,
+    "worker.catalog": unused,
+    "worker.command": unused,
     "worker.transcript": unused,
     "worker.followSession": () => Stream.die("not used by the Notifier"),
     "worker.compact": unused,

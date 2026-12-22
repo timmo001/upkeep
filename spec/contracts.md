@@ -188,6 +188,8 @@ over it. The worker calls `ServerRpcs`; the server calls `WorkerRpcs`
 | `worker.followRun`     | The run's log as it's written, from the start (stream)                             |
 | `worker.startSession`  | Starts a session; repeating its `key` returns the one already started              |
 | `worker.message`       | Sends a session a message, keyed                                                   |
+| `worker.catalog`       | The commands, skills, agents and references a folder's OpenCode lists              |
+| `worker.command`       | Runs a slash command in a session, keyed                                           |
 | `worker.transcript`    | A session's transcript, recent first, for `sessions.transcript`                    |
 | `worker.followSession` | A session's new messages as the runner writes them (stream), for `sessions.follow` |
 | `worker.compact`       | Compacts a session                                                                 |

@@ -64,6 +64,8 @@ const sessionsStandIn = Layer.effect(
       transcript: () => unused,
       follow: () => Stream.die("unused"),
       say: () => unused,
+      catalog: () => unused,
+      command: () => unused,
       search: () => unused,
       changes: () => Stream.die("unused"),
     });

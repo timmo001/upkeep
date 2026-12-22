@@ -73,6 +73,7 @@ export const restricted: Readonly<
   "notifier.setCategories": ["dashboard"],
   "sessions.setModel": operators,
   "sessions.say": operators,
+  "sessions.command": operators,
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
   "wiki.propose": writers,

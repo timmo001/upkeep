@@ -634,6 +634,8 @@ const newRuntime = (app: () => App, root: string) => {
     transcript: nope,
     follow: () => Stream.die("not used by AgentRun"),
     say: nope,
+    catalog: nope,
+    command: nope,
     search: nope,
     changes: () => Stream.die("not used by AgentRun"),
   };

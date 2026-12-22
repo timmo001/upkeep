@@ -22,11 +22,13 @@ import {
 import { clock, keyboardInset } from "./lane.ts";
 import {
   abandoned,
+  commanded,
   decode,
   encode,
   enqueue,
   type Entry,
   mark,
+  messageId,
   next,
   remove,
   retried,
@@ -383,6 +385,58 @@ propTest(
       expect(settle(entries, "b", ["x", "x", "x", "x"], 1).length).toEqual(1);
     },
   ),
+);
+
+propTest(
+  "a command whose text expands is done with once the transcript has the message it made",
+  property(
+    gen.tuple(gen.int(0, 3), gen.constantFrom("", "abc", "a b")),
+    ([already, args]) => {
+      const text = `/review ${args}`;
+      const users = Array.from({ length: already }, () => "earlier");
+
+      const waiting = mark(
+        enqueue([], { key: "k", scope: "a", text, at: 0, users }),
+        "k",
+        "sending",
+      );
+
+      const ran = commanded(waiting, "k", "msg_made");
+      const expanded = [...users, "Review the changes, then say what's wrong."];
+
+      // Its words never match, so only its id ends it before the grace
+      expect(settle(ran, "a", expanded, 1, ["msg_other"]).length).toEqual(1);
+      expect(
+        settle(ran, "a", expanded, 1, ["msg_other", "msg_made"]).length,
+      ).toEqual(0);
+      expect(settle(ran, "b", expanded, 1, ["msg_made"]).length).toEqual(1);
+      expect(settle(ran, "a", expanded, sentGrace).length).toEqual(0);
+
+      // One that made no message has nothing to wait for
+      expect(commanded(waiting, "k", undefined)).toEqual([]);
+    },
+  ),
+);
+
+propTest(
+  "a message is done with once the transcript has its key as an id, whatever the words",
+  property(gen.tuple(gen.int(0, 2 ** 31), gen.int(1, 1000)), ([at, later]) => {
+    const uuid = "3f2b8c1a-9d4e-4f7a-8b6c-5e1d2a9f0c34";
+    const key = messageId(at, uuid);
+
+    const entries = mark(
+      enqueue([], { key, scope: "a", text: "hi", at: 0, users: [] }),
+      key,
+      "sent",
+    );
+
+    expect(settle(entries, "a", ["hi there"], 1, [key])).toEqual([]);
+    expect(settle(entries, "a", ["hi there"], 1, [])).toEqual([...entries]);
+
+    // Shaped as OpenCode's own ids, a later one sorting after
+    expect(key).toMatch(/^msg_[0-9a-f]{26}$/);
+    expect(messageId(at + later, uuid) > key).toEqual(true);
+  }),
 );
 
 propTest(

@@ -23,6 +23,7 @@ import {
   type UnpackRequest,
 } from "@upkeep/api/moves/Schema";
 import {
+  type Listed,
   type ModelInfo,
   type ModelRef,
   Profile,
@@ -67,7 +68,7 @@ export interface ConnectOptions {
   readonly tools?: ReadonlyArray<string>;
   /** Whether it's the machine Herdr sessions go to. */
   readonly herdrHome?: boolean;
-  /** A worker built before the model methods: calling them dies as an unknown RPC tag does. */
+  /** A worker built before the catalogue and model methods: calling them dies as an unknown RPC tag does. */
   readonly outdated?: boolean;
 }
 
@@ -95,6 +96,7 @@ export interface Delivery {
   readonly message: string;
   /** The names of the files that came with it. */
   readonly files?: ReadonlyArray<{ readonly name: string }> | undefined;
+  readonly skills?: ReadonlyArray<string> | undefined;
   readonly steer?: boolean | undefined;
 }
 
@@ -146,6 +148,23 @@ export class Fixture extends Context.Service<
     readonly interrupts: Effect.Effect<ReadonlyArray<string>>;
     /** Every `worker.renameSession` call that reached a worker. */
     readonly renames: Effect.Effect<ReadonlyArray<Renamed>>;
+    /** What every stand-in worker lists for a folder; it runs the commands named there. */
+    readonly listed: Ref.Ref<Listed>;
+    /** The `worker.catalog` calls, in order. */
+    readonly catalogReads: Effect.Effect<
+      ReadonlyArray<{
+        readonly machine: string;
+        readonly session?: string | undefined;
+      }>
+    >;
+    /** The `worker.command` calls that ran. */
+    readonly commands: Effect.Effect<
+      ReadonlyArray<{
+        readonly machine: string;
+        readonly name: string;
+        readonly text: string;
+      }>
+    >;
     /** The models every stand-in worker lists. */
     readonly modelList: Ref.Ref<ReadonlyArray<ModelInfo>>;
     /** The machines `worker.models` reached, in order. */
@@ -218,6 +237,32 @@ export const standIns = Layer.effectContext(
     const renames = yield* Ref.make<ReadonlyArray<Renamed>>([]);
     const switches = yield* Ref.make<ReadonlyArray<Switched>>([]);
     const modelReads = yield* Ref.make<ReadonlyArray<string>>([]);
+
+    const catalogReads = yield* Ref.make<
+      ReadonlyArray<{
+        readonly machine: string;
+        readonly session?: string | undefined;
+      }>
+    >([]);
+
+    const commands = yield* Ref.make<
+      ReadonlyArray<{
+        readonly machine: string;
+        readonly name: string;
+        readonly text: string;
+      }>
+    >([]);
+
+    const listed = yield* Ref.make<Listed>({
+      commands: [
+        { name: "init" },
+        { name: "automation", description: "Schedule a job" },
+        { name: "server:prompt" },
+      ],
+      skills: [{ id: "testing", name: "testing" }],
+      agents: [{ id: "build", name: "build", mode: "primary" }],
+      references: [{ name: "dotfiles", path: "/dotfiles" }],
+    });
 
     const modelList = yield* Ref.make<ReadonlyArray<ModelInfo>>([
       {
@@ -345,7 +390,7 @@ export const standIns = Layer.effectContext(
 
             return session;
           }),
-        "worker.message": ({ key, session, message, files, steer }) =>
+        "worker.message": ({ key, session, message, files, skills, steer }) =>
           Effect.gen(function* () {
             yield* Ref.update(attempts, (all) => [...all, key]);
             yield* hereOrGone(machine, session);
@@ -356,7 +401,7 @@ export const standIns = Layer.effectContext(
 
             yield* Ref.set(delivered, [
               ...sent,
-              { machine, key, session, message, files, steer },
+              { machine, key, session, message, files, skills, steer },
             ]);
           }),
         "worker.transcript": ({ session }) =>
@@ -405,6 +450,34 @@ export const standIns = Layer.effectContext(
                 ...all,
                 { machine, session, title },
               ]),
+            ),
+          ),
+        "worker.catalog": ({ session }) =>
+          (session === undefined
+            ? Effect.void
+            : hereOrGone(machine, session)
+          ).pipe(
+            Effect.andThen(
+              Ref.update(catalogReads, (all) => [...all, { machine, session }]),
+            ),
+            Effect.andThen(Ref.get(listed)),
+          ),
+        "worker.command": (input) =>
+          hereOrGone(machine, input.session).pipe(
+            Effect.andThen(Ref.get(listed)),
+            Effect.flatMap((all) =>
+              all.commands.some((each) => each.name === input.name)
+                ? Ref.updateAndGet(commands, (ran) => [
+                    ...ran,
+                    { machine, name: input.name, text: input.text },
+                  ]).pipe(
+                    Effect.map((ran) => ({ message: `msg_cmd${ran.length}` })),
+                  )
+                : Effect.fail(
+                    new RunnerFailed({
+                      message: `OpenCode refused (404): Command not found: ${input.name}`,
+                    }),
+                  ),
             ),
           ),
         "worker.models": () =>
@@ -597,6 +670,10 @@ export const standIns = Layer.effectContext(
       return {
         ...client,
         ...(outdated && {
+          "worker.catalog": () =>
+            Effect.die("Unknown request tag: worker.catalog"),
+          "worker.command": () =>
+            Effect.die("Unknown request tag: worker.command"),
           "worker.models": () =>
             Effect.die("Unknown request tag: worker.models"),
           "worker.setSessionModel": () =>
@@ -718,6 +795,9 @@ export const standIns = Layer.effectContext(
       interrupts: Ref.get(interrupts),
       renames: Ref.get(renames),
       modelList,
+      listed,
+      catalogReads: Ref.get(catalogReads),
+      commands: Ref.get(commands),
       modelReads: Ref.get(modelReads),
       switches: Ref.get(switches),
       focuses: Ref.get(focuses),

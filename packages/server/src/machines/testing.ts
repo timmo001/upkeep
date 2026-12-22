@@ -190,6 +190,8 @@ export const StandInRpcs = WorkerRpcs.omit(
   "worker.nudge",
   "worker.startSession",
   "worker.message",
+  "worker.catalog",
+  "worker.command",
   "worker.transcript",
   "worker.followSession",
   "worker.compact",

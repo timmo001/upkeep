@@ -17,8 +17,8 @@ import {
   type RunSession,
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
-import type { Runner, Session } from "@upkeep/api/sessions/Schema";
-import { OpenCode } from "@upkeep/opencode-client/Client";
+import type { Commanded, Runner, Session } from "@upkeep/api/sessions/Schema";
+import { OpenCode, type PromptOptions } from "@upkeep/opencode-client/Client";
 import * as ModelState from "@upkeep/opencode-client/ModelState";
 import {
   Effect,
@@ -36,6 +36,7 @@ import { Identity } from "../../runtime/Hello.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { Attachments, type Prompt } from "./Attachments.ts";
+import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
@@ -62,29 +63,52 @@ export const layer = Layer.effect(
     const path = yield* Path.Path;
     const attachments = yield* Attachments;
     const started = new Map<string, Session>();
-    const sent = new Set<string>();
+    const sent = new Map<string, true>();
+    const commanded = new Map<string, Commanded>();
 
     /** Prompts with the pictures; one OpenCode can't read is left to its listed path. */
-    const send = (session: string, prompt: Prompt) =>
+    const send = (session: string, prompt: Prompt, options?: PromptOptions) =>
       oc
-        .prompt(session, prompt.text, prompt.files)
+        .prompt(session, prompt.text, prompt.files, options)
         .pipe(
           Effect.catchTag("OpenCodeRejected", (error) =>
             prompt.files.length === 0
               ? Effect.fail(error)
-              : oc.prompt(session, prompt.text),
+              : oc.prompt(session, prompt.text, [], options),
           ),
         );
 
-    const remember = (key: string) => {
-      sent.add(key);
+    const keep = <A>(into: Map<string, A>, key: string, value: A) => {
+      into.set(key, value);
 
-      if (sent.size > sentKeys) {
-        const [oldest] = sent;
+      if (into.size > sentKeys) {
+        const [oldest] = into.keys();
 
-        if (oldest !== undefined) sent.delete(oldest);
+        if (oldest !== undefined) into.delete(oldest);
       }
     };
+
+    const scratch = (key: string) =>
+      Headless.scratchDirectory(key).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(
+          (error) =>
+            new RunnerFailed({
+              message: `The scratch folder can't be made: ${String(error)}`,
+            }),
+        ),
+      );
+
+    // The inbox first, so one delivered between the two reads is still seen
+    const userMessages = Effect.fnUntraced(function* (session: SessionId) {
+      const waiting = yield* oc.inbox(session);
+      const page = yield* oc.messages(session, { order: "desc", limit: 20 });
+
+      return [...waiting, ...page.messages].flatMap((each) =>
+        each.type === "user" ? [each.id] : [],
+      );
+    });
 
     const available = Effect.gen(function* () {
       return (yield* terminals.available)
@@ -121,18 +145,7 @@ export const layer = Layer.effect(
         return session;
       }
 
-      const directory =
-        input.spec.directory ??
-        (yield* Headless.scratchDirectory(input.key).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-          Effect.mapError(
-            (error) =>
-              new RunnerFailed({
-                message: `The scratch folder can't be made: ${String(error)}`,
-              }),
-          ),
-        ));
+      const directory = input.spec.directory ?? (yield* scratch(input.key));
 
       // Before the session is made, so a file that can't be got leaves none
       const prompt = yield* attachments.prompt(
@@ -224,7 +237,7 @@ export const layer = Layer.effect(
           Effect.orElseSucceed((): ReadonlyArray<SessionId> => []),
         ),
       start: (input) => lock.withPermits(1)(begin(input)),
-      message: ({ key, session, message, files, steer }) =>
+      message: ({ key, session, message, files, skills, steer }) =>
         // Under the lock, so a steer's interrupt and its prompt are one step:
         // no other message lands between them
         messageLock.withPermits(1)(
@@ -241,12 +254,68 @@ export const layer = Layer.effect(
                     // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
                     if (steer === true) yield* oc.interrupt(session);
 
-                    yield* send(session, prompt);
+                    yield* send(session, prompt, {
+                      // So the transcript names the message as its sender does
+                      id: key.startsWith("msg_") ? key : undefined,
+                      skills,
+                    });
                   }).pipe(onSession(session));
 
-                  remember(key);
+                  keep(sent, key, true);
                 }),
           ),
+        ),
+      catalog: ({ session }) =>
+        Effect.gen(function* () {
+          if (session !== undefined) {
+            const info = yield* oc.get(session).pipe(onSession(session));
+
+            return yield* onService(
+              Catalog.list(oc, info.location.directory, info),
+            );
+          }
+
+          // One folder of this machine's own, so it stays booted between asks
+          const directory = yield* scratch("catalog");
+
+          return yield* onService(Catalog.list(oc, directory));
+        }),
+      command: ({ key, session, name, text, files, skills, steer }) =>
+        messageLock.withPermits(1)(
+          Effect.suspend(() => {
+            const before = commanded.get(key);
+
+            if (before !== undefined) return Effect.succeed(before);
+
+            return Effect.gen(function* () {
+              const prompt = yield* attachments.prompt(text, files ?? []);
+
+              return yield* Effect.gen(function* () {
+                if (steer === true) yield* oc.interrupt(session);
+
+                // OpenCode doesn't say what a command made, so it's the user
+                // message that wasn't there before
+                const had = new Set(yield* userMessages(session));
+
+                yield* oc.command(session, {
+                  name,
+                  text: prompt.text,
+                  files: prompt.files,
+                  skills,
+                });
+
+                const message = (yield* userMessages(session)).find(
+                  (id) => !had.has(id),
+                );
+
+                return message === undefined ? {} : { message };
+              }).pipe(onSession(session));
+            }).pipe(
+              Effect.tap((made) =>
+                Effect.sync(() => keep(commanded, key, made)),
+              ),
+            );
+          }),
         ),
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),

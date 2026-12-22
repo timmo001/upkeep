@@ -215,7 +215,7 @@ export const connect = Effect.fnUntraced(function* (
           ]);
 
         yield* put(session, {
-          id: output?.id ?? `said-${key}`,
+          id: output?.id ?? (key.startsWith("msg_") ? key : `said-${key}`),
           role: output?.role ?? "user",
           text: message,
           // As the worker lists the files that came with a message
@@ -269,6 +269,8 @@ export const connect = Effect.fnUntraced(function* (
         ),
       ),
     "worker.compact": unused,
+    "worker.catalog": unused,
+    "worker.command": unused,
     "worker.stopSession": () => Effect.void,
     "worker.interruptSession": ({ session }) =>
       known(session).pipe(

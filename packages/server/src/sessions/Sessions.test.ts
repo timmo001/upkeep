@@ -968,6 +968,157 @@ test("a worker built before the model methods is WorkerOutdated, and a pick on i
   expect(result.row.profile).not.toBe("stand-in/other");
 });
 
+test("a chat's catalogue is filtered for its kind, and a coordinator with nothing running lists from the machine its next session would be on", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      const idle = yield* sessions.catalog({ coordinator: upkeep });
+      const own = yield* coordinatorOf(upkeep);
+      const running = yield* sessions.catalog({ coordinator: upkeep });
+
+      const worker = yield* sessions.catalog({
+        session: (yield* begin({ title: "A worker" })).id,
+      });
+
+      yield* sessions.end({ session: own.id });
+
+      return {
+        idle,
+        running,
+        worker,
+        ended: yield* Effect.flip(sessions.catalog({ session: own.id })),
+        after: yield* sessions.catalog({ coordinator: upkeep }),
+        reads: yield* fixture.catalogReads,
+        own,
+      };
+    }),
+  );
+
+  expect(result.idle.commands.map((command) => command.name)).toEqual([
+    "automation",
+    "server:prompt",
+  ]);
+  expect(result.idle.agents).toEqual([]);
+  expect(result.idle.actions).toEqual(["fresh"]);
+  expect(result.running.actions).toEqual([
+    "compact",
+    "fresh",
+    "rename",
+    "export",
+  ]);
+  expect(result.worker.commands.map((command) => command.name)).toContain(
+    "init",
+  );
+  expect(result.worker.agents).toHaveLength(1);
+  expect(result.ended._tag).toBe("SessionEnded");
+  expect(result.after).toEqual(result.idle);
+  expect(result.reads.map((read) => read.session === undefined)).toEqual([
+    true,
+    false,
+    false,
+    true,
+  ]);
+  expect(result.reads[1]?.session).toBe(result.own.id);
+});
+
+test("a command runs once per key, /compact is Upkeep's own, and what OpenCode refuses says why", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ title: "A worker" });
+
+      const send = (key: string, name: string) =>
+        sessions.command({ key, session: worker.id, name, text: "a b" });
+
+      const first = yield* send("c-1", "init");
+      const again = yield* send("c-1", "init");
+      const refused = yield* Effect.flip(send("c-2", "nope"));
+
+      yield* send("c-3", "compact");
+      yield* send("c-3", "compact");
+
+      const say = (key: string, skill: string) =>
+        sessions.say({
+          key,
+          session: worker.id,
+          text: "Go on",
+          skills: [skill],
+        });
+
+      yield* say("say-listed", "testing");
+
+      const unlisted = yield* Effect.flip(say("say-unlisted", "browser"));
+
+      return {
+        first,
+        again,
+        refused,
+        unlisted,
+        delivered: yield* fixture.delivered,
+        ran: yield* fixture.commands,
+        compacts: yield* fixture.compacts,
+        worker,
+      };
+    }),
+  );
+
+  expect(result.unlisted._tag).toBe("SkillsRefused");
+  expect(result.delivered.map((each) => each.key)).toEqual(["say-listed"]);
+  expect(result.delivered[0]?.skills).toEqual(["testing"]);
+
+  expect(result.first).toEqual({ message: "msg_cmd1" });
+  expect(result.again).toEqual({});
+  expect(result.ran.map((each) => each.name)).toEqual(["init"]);
+  expect(result.refused).toMatchObject({
+    _tag: "CommandFailed",
+    message: expect.stringContaining("Command not found: nope"),
+  });
+  expect(result.compacts).toEqual([result.worker.id]);
+});
+
+test("a worker built before the catalogue methods is WorkerOutdated", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("alpha", { outdated: true });
+
+      const worker = yield* begin({ title: "On the old worker" });
+
+      return [
+        yield* Effect.flip(sessions.catalog({ session: worker.id })),
+        yield* Effect.flip(
+          sessions.command({
+            key: "c-1",
+            session: worker.id,
+            name: "init",
+            text: "",
+          }),
+        ),
+        // Its worker would drop the skills, so nothing is sent at all
+        yield* Effect.flip(
+          sessions.say({
+            key: "say-skills",
+            session: worker.id,
+            text: "Go on",
+            skills: ["testing"],
+          }),
+        ),
+      ];
+    }),
+  );
+
+  expect(result.map((error) => error._tag)).toEqual([
+    "WorkerOutdated",
+    "WorkerOutdated",
+    "WorkerOutdated",
+  ]);
+});
+
 const desktop = { tools: ["hc", "herdr-app"] } as const;
 
 test("bring to front picks the Herdr home, then the session's own machine, then the first by name, or the one asked for, and says what Herdr refused", async () => {
