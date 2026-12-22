@@ -14,7 +14,10 @@
  * answered, withdrawn or superseded, from the devices that were sent it and no
  * others; a device gets only its categories; and work running reaches only
  * the devices opted into live, and is taken back from those when idle. A
- * refused push's log line says what the push service answered.
+ * refused push's log line says what the push service answered. No desktop or
+ * restart loses a take-back: nothing waits on a slow desktop, a prompt settled
+ * before its turn is never pushed, and a later start sends what a restart or a
+ * refusal left, to the desktops that can close a pop-up.
  */
 import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
@@ -32,15 +35,26 @@ import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import { Decision, type Notification } from "@upkeep/api/notifier/Schema";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
-import { DateTime, Effect, FileSystem, Layer, PubSub, Ref } from "effect";
+import {
+  Deferred,
+  DateTime,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  PubSub,
+  Ref,
+  Scope,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { layer as heldLayer } from "../held/testing.ts";
 import { Channel } from "../machines/Channel.ts";
 import * as Machines from "../machines/Sql.ts";
 import { layerSql as infraLayer } from "../settings/Sql.ts";
 import * as Secrets from "../tokens/Secrets.ts";
-import { layerWebPushWith, type PushSender } from "./Push.ts";
+import { layerWebPushWith, PushFailed, PushSender } from "./Push.ts";
 import { layerSql } from "./Sql.ts";
 import {
   type Desktop,
@@ -473,6 +487,9 @@ test("a connected machine with notify-send gets worker.notify, one that fails do
         notification({ title: "Hello", urgent: true }),
       );
 
+      // Desktops are asked in the background
+      yield* ticks;
+
       return { decision, received: yield* Ref.get(received) };
     }),
     { machines: desktops(machines, received) },
@@ -829,6 +846,160 @@ test("work running reaches only the devices that opted into live, replacing itse
   expect(pushes.slice(2).map(([who, payload]) => [who, payload])).toEqual([
     ["live", { close: ["live"] }],
   ]);
+});
+
+test("with a slow desktop and restarts, a prompt settled while its turn waits is never pushed, and a take-back queued at a restart or refused is sent by a later start", async () => {
+  const pushed: Array<string> = [];
+  const received = Ref.makeUnsafe<ReadonlyArray<string>>([]);
+
+  // The push service: each push waits on `answering`, and can be refused
+  let answering = Deferred.makeUnsafe<void>();
+  let refusing = false;
+
+  const sender = Layer.succeed(
+    PushSender,
+    PushSender.of({
+      send: (destination, payload) =>
+        Effect.suspend(() => {
+          const body = JSON.parse(payload);
+          const what = body.close ? `close ${body.close}` : body.title;
+
+          if (refusing)
+            return Effect.fail(
+              new PushFailed({
+                endpoint: destination.endpoint,
+                message: "Down",
+                body: "",
+              }),
+            );
+
+          pushed.push(what);
+
+          return Deferred.await(answering);
+        }),
+      generateKeys: Effect.succeed({ publicKey: "p", privateKey: "k" }),
+    }),
+  );
+
+  const answer = () => Deferred.doneUnsafe(answering, Effect.void);
+
+  const stall = () => {
+    answering = Deferred.makeUnsafe<void>();
+  };
+
+  answer();
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const held = yield* Held;
+      const sql = yield* SqlClient.SqlClient;
+
+      const start = Effect.gen(function* () {
+        const scope = yield* Scope.make();
+
+        const context = yield* Layer.build(
+          Layer.fresh(layerSql).pipe(Layer.provide(sender)),
+        ).pipe(Scope.provide(scope));
+
+        yield* ticks;
+
+        return { context, stop: Scope.close(scope, Exit.void) };
+      });
+
+      const kept = sql<{
+        readonly key: string;
+      }>`SELECT key FROM notify_keys`.pipe(
+        Effect.map((rows) => rows.map((row) => row.key).toSorted()),
+      );
+
+      const first = yield* start;
+
+      yield* Effect.flatMap(Notifier, (notifier) =>
+        notifier.subscribe(phone("https://push.example/a")),
+      ).pipe(Effect.provide(first.context));
+
+      stall();
+      const a = yield* permission("A");
+      yield* ticks;
+
+      // B is settled while the loop is still busy with A
+      const b = yield* permission("B");
+      yield* held.withdraw({ held: b.id });
+      answer();
+      yield* ticks;
+
+      expect(pushed).toEqual(["A"]);
+
+      // Settled, A is taken back at once, though the desktop is still busy
+      yield* held.withdraw({ held: a.id });
+      yield* ticks;
+
+      expect(pushed).toEqual(["A", `close held:${a.id}`]);
+
+      const c = yield* permission("C");
+      yield* ticks;
+      stall();
+      const d = yield* permission("D");
+      yield* ticks;
+
+      // C's take-back waits behind D's push when the server stops
+      yield* held.withdraw({ held: c.id });
+      yield* ticks;
+      yield* first.stop;
+      answer();
+      pushed.length = 0;
+
+      refusing = true;
+      const second = yield* start;
+
+      expect(yield* kept).toEqual([`held:${c.id}`, `held:${d.id}`].toSorted());
+
+      yield* second.stop;
+      refusing = false;
+      yield* start;
+
+      expect(pushed).toEqual([`close held:${c.id}`]);
+      expect(yield* kept).toEqual([`held:${d.id}`]);
+
+      yield* TestClock.adjust("85 seconds");
+
+      const desktop = yield* Ref.get(received);
+
+      // The worker that can close pop-ups is told to; one that can't would show the take-back as a new one
+      expect(desktop).toContain("slow:close C");
+      expect(desktop.filter((each) => each.startsWith("old:close"))).toEqual(
+        [],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          fakeLive(),
+          fixedCalendar({
+            workTime: true,
+            away: false,
+            changesAt: DateTime.makeUnsafe(start + 3_600_000),
+          }),
+          desktops(
+            [
+              { machine: "slow", tools: ["notify-send", "gdbus"] },
+              { machine: "old", tools: ["notify-send"] },
+            ],
+            received,
+          ),
+        ).pipe(
+          Layer.provideMerge(
+            infraLayer.pipe(
+              Layer.provide(Secrets.layerRandom),
+              Layer.provide(BunServices.layer),
+            ),
+          ),
+          Layer.provideMerge(heldLayer()),
+          Layer.provideMerge(clock),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  );
 });
 
 test("a take-back reaches only the devices that were sent the push", async () => {

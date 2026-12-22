@@ -5,17 +5,21 @@
  * `notify-send`; phones get a web push, with a dead subscription (a 404 or
  * 410 from the push service) deleted on the spot and any other refusal
  * logged with the status and body the push service gave, and desktops are
- * asked through the worker channel, errors ignored. Keys of what was sent
- * are kept so the same key twice inside ten minutes sends once, and swept
- * daily.
+ * asked through the worker channel in the background, errors ignored: nothing
+ * waits on a desktop. Keys of what was sent are kept so the same key twice
+ * inside ten minutes sends once, and swept daily.
  *
  * An urgent item Held opens notifies by itself, with an expiry and, for a
  * permission, Allow once and Deny buttons the service worker answers in
  * place (the Android app opens Decisions for them instead, as does a tap);
  * when the item is answered, withdrawn or superseded the push is taken
- * back, from the devices it was sent to and no others. A device that opted
- * into `live` also gets one Live Update while work runs (from Live), at most
- * once in a while, taken back from those devices when it's idle.
+ * back, from the devices it was sent to and no others, and the pop-up from
+ * the desktops that can close one (those with `gdbus`). The key is forgotten
+ * only once the phones are told, and each start takes back whatever is still
+ * kept for a settled item, as changes aren't kept across a restart. A device
+ * that opted into `live` also gets one Live Update while work runs (from
+ * Live), at most once in a while, taken back from those devices when it's
+ * idle.
  *
  * A subscription keeps the token that made it. A light token's phone, or a
  * revoked token's, gets none of the above, only what `TokenPush` sends to
@@ -24,6 +28,7 @@
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { HeldId, type MachineId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Live } from "@upkeep/api/live/Service";
 import type { LiveItem } from "@upkeep/api/live/Schema";
@@ -189,8 +194,12 @@ export const layerSql = Layer.effectContext(
     const calendar = yield* WorkTimeCalendar;
     const config = yield* ServerConfig;
     const sender = yield* PushSender;
+    const scope = yield* Effect.scope;
 
     const gate = yield* Semaphore.make(1);
+
+    // Take-backs one at a time, so the start's check and a live change never both send the same one
+    const withdrawing = yield* Semaphore.make(1);
 
     const subscriptionRows =
       sql<SubscriptionRow>`SELECT * FROM push_subscriptions
@@ -249,19 +258,48 @@ export const layerSql = Layer.effectContext(
       } satisfies Vapid;
     });
 
-    const desktops = Effect.gen(function* () {
-      const all = yield* machines.list();
+    /** The connected machines with every one of these tools. */
+    const desktopsWith = (...tools: ReadonlyArray<string>) =>
+      machines
+        .list()
+        .pipe(
+          Effect.map((all) =>
+            all
+              .filter(
+                (machine) =>
+                  machine.connected &&
+                  tools.every((tool) =>
+                    machine.capabilities.tools.includes(tool),
+                  ),
+              )
+              .map((machine) => machine.id),
+          ),
+        );
 
-      return all
-        .filter(
-          (machine) =>
-            machine.connected &&
-            machine.capabilities.tools.includes("notify-send"),
-        )
-        .map((machine) => machine.id);
-    });
+    /** Asks each desktop in the background: one with no notification service can take over a minute to answer. */
+    const popUp = (
+      machineIds: ReadonlyArray<MachineId>,
+      notification: Notification,
+    ) =>
+      Effect.forEach(
+        machineIds,
+        (machine) =>
+          channel.worker(machine).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.void,
+                onSome: (client) =>
+                  client["worker.notify"](notification).pipe(
+                    Effect.ignoreCause,
+                  ),
+              }),
+            ),
+            Effect.forkIn(scope),
+          ),
+        { discard: true },
+      );
 
-    /** One push to one device: a dead subscription is deleted, any other refusal is logged with what the service said. */
+    /** One push to one device, and whether it's done with: a dead subscription is deleted, any other refusal is logged with what the service said. */
     const deliver = (
       row: SubscriptionRow,
       payload: string,
@@ -279,9 +317,11 @@ export const layerSql = Layer.effectContext(
           delivery,
         )
         .pipe(
+          Effect.as(true),
           Effect.catchTag("PushGone", () =>
             sql`DELETE FROM push_subscriptions WHERE id = ${row.id}`.pipe(
               Effect.orDie,
+              Effect.as(true),
             ),
           ),
           Effect.catchTag("PushFailed", (error) =>
@@ -292,10 +332,11 @@ export const layerSql = Layer.effectContext(
                 notable: false,
                 level: "warn",
               })
-              .pipe(Effect.ignore),
+              .pipe(Effect.ignore, Effect.as(false)),
           ),
         );
 
+    /** Pushes to each device, and answers those the push didn't reach. */
     const deliverAll = (
       rows: ReadonlyArray<SubscriptionRow>,
       payload: string,
@@ -304,11 +345,16 @@ export const layerSql = Layer.effectContext(
       Effect.gen(function* () {
         const keys = yield* vapid();
 
-        yield* Effect.forEach(
+        const missed = yield* Effect.forEach(
           rows,
-          (row) => deliver(row, payload, delivery, keys),
-          { concurrency: 4, discard: true },
+          (row) =>
+            deliver(row, payload, delivery, keys).pipe(
+              Effect.map((done) => (done ? [] : [row])),
+            ),
+          { concurrency: 4 },
         );
+
+        return missed.flat();
       });
 
     /** The subscription ids a send recorded in its `notify_keys` row. */
@@ -318,40 +364,67 @@ export const layerSql = Layer.effectContext(
     /**
      * Tells the devices that were sent the notification with this key to close
      * it, and no others: a device that showed nothing has nothing to close, and
-     * a push that shows nothing costs the site its push in some browsers.
+     * a push that shows nothing costs the site its push in some browsers. The
+     * key is kept, with the phones still to tell, until every one is told.
      */
-    const takeBack = Effect.fn("Notifier.takeBack")(function* (key: string) {
-      const kept = yield* sql<{
-        readonly phones: string | null;
-      }>`DELETE FROM notify_keys WHERE key = ${key} RETURNING phones`.pipe(
-        Effect.orDie,
-      );
+    const takeBack = Effect.fn("Notifier.takeBack")(
+      function* (notification: Notification) {
+        const { key } = notification;
 
-      const sentTo = recipientsOf(kept[0]?.phones);
+        const kept = yield* sql<{
+          readonly phones: string | null;
+        }>`SELECT phones FROM notify_keys WHERE key = ${key}`.pipe(
+          Effect.orDie,
+        );
 
-      const phones = (yield* subscriptionRows).filter((row) =>
-        sentTo.includes(row.id),
-      );
+        if (kept[0] === undefined)
+          return Decision.cases.Quiet.make({ reason: "muted" });
 
-      if (phones.length === 0)
-        return Decision.cases.Quiet.make({ reason: "muted" });
+        const sentTo = recipientsOf(kept[0].phones);
 
-      yield* deliverAll(phones, closePayload(key), {
-        ttlSeconds: Duration.toSeconds(Duration.days(1)),
-        urgent: true,
-      });
+        const phones = (yield* subscriptionRows).filter((row) =>
+          sentTo.includes(row.id),
+        );
 
-      return Decision.cases.Sent.make({
-        targets: phones.map((row) =>
-          Target.cases.Phone.make({ subscription: row.id }),
-        ),
-      });
-    });
+        // A worker that doesn't offer `gdbus` would show a take-back as a new pop-up
+        const machineIds = yield* desktopsWith("notify-send", "gdbus");
+
+        yield* popUp(machineIds, notification);
+
+        const missed =
+          phones.length === 0
+            ? []
+            : yield* deliverAll(phones, closePayload(key), {
+                ttlSeconds: Duration.toSeconds(Duration.days(1)),
+                urgent: true,
+              });
+
+        yield* (
+          missed.length === 0
+            ? sql`DELETE FROM notify_keys WHERE key = ${key}`
+            : sql`UPDATE notify_keys SET phones = ${JSON.stringify(missed.map((row) => row.id))} WHERE key = ${key}`
+        ).pipe(Effect.orDie);
+
+        const targets: ReadonlyArray<Target> = [
+          ...phones.map((row) =>
+            Target.cases.Phone.make({ subscription: row.id }),
+          ),
+          ...machineIds.map((machine) =>
+            Target.cases.Desktop.make({ machine }),
+          ),
+        ];
+
+        return targets.length === 0
+          ? Decision.cases.Quiet.make({ reason: "muted" })
+          : Decision.cases.Sent.make({ targets });
+      },
+      (effect) => withdrawing.withPermits(1)(effect),
+    );
 
     const notify = Effect.fn("Notifier.notify")(function* (
       notification: Notification,
     ) {
-      if (notification.close === true) return yield* takeBack(notification.key);
+      if (notification.close === true) return yield* takeBack(notification);
 
       const now = yield* DateTime.now;
 
@@ -359,7 +432,7 @@ export const layerSql = Layer.effectContext(
         wants(categoriesOf(row), notification.category),
       );
 
-      const machineIds = yield* desktops;
+      const machineIds = yield* desktopsWith("notify-send");
 
       const targets: ReadonlyArray<Target> = [
         ...phones.map((row) =>
@@ -420,22 +493,7 @@ export const layerSql = Layer.effectContext(
         urgent: notification.urgent,
       });
 
-      yield* Effect.forEach(
-        machineIds,
-        (machine) =>
-          channel.worker(machine).pipe(
-            Effect.flatMap(
-              Option.match({
-                onNone: () => Effect.void,
-                onSome: (client) =>
-                  client["worker.notify"](notification).pipe(
-                    Effect.ignoreCause,
-                  ),
-              }),
-            ),
-          ),
-        { concurrency: 4, discard: true },
-      );
+      yield* popUp(machineIds, notification);
 
       return decision;
     });
@@ -609,30 +667,62 @@ export const layerSql = Layer.effectContext(
         Effect.map((rows) => rows.length > 0),
       );
 
-    const onHeld = Effect.fn("Notifier.onHeld")(function* (item: HeldItem) {
-      const key = `held:${item.id}`;
-
-      if (item.state === "open") {
-        if (!item.urgent || notified.has(item.id)) return;
-
-        notified.add(item.id);
-        yield* notify(heldNotification(item, yield* DateTime.now));
-
-        return;
-      }
-
-      if (!(yield* sentBefore(key))) return;
-
-      // Taking it back forgets the key, so a second change to the closed item has nothing to close
-      yield* notify({
-        title: item.title,
+    const withdraw = (id: HeldId, title: string) =>
+      notify({
+        title,
         body: "",
-        held: item.id,
-        key,
+        held: id,
+        key: `held:${id}`,
         urgent: false,
         active: false,
         close: true,
       });
+
+    const onHeld = Effect.fn("Notifier.onHeld")(function* (item: HeldItem) {
+      if (item.state === "open") {
+        if (!item.urgent || notified.has(item.id)) return;
+
+        notified.add(item.id);
+
+        // It may have been settled while this change waited its turn
+        const current = yield* held.get({ held: item.id });
+
+        if (current.state === "open")
+          yield* notify(heldNotification(current, yield* DateTime.now));
+
+        return;
+      }
+
+      // Taking it back forgets the key, so a second change to the closed item has nothing to close
+      if (yield* sentBefore(`held:${item.id}`))
+        yield* withdraw(item.id, item.title);
+    });
+
+    /** Takes back what's still kept for a settled item: its change may have gone with a restart, or its take-back may have failed. */
+    const withdrawSettled = Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM notify_keys WHERE key LIKE 'held:%'`.pipe(
+        Effect.orDie,
+      );
+
+      yield* Effect.forEach(
+        rows,
+        ({ key }) => {
+          const id = HeldId.make(key.slice("held:".length));
+
+          return held.get({ held: id }).pipe(
+            Effect.flatMap((item) =>
+              item.state === "open" ? Effect.void : onHeld(item),
+            ),
+            Effect.catchTag("HeldNotFound", () => withdraw(id, "Upkeep")),
+            Effect.catchCause((cause) =>
+              Effect.logError("A held notification failed", cause),
+            ),
+          );
+        },
+        { discard: true },
+      );
     });
 
     yield* held.changes().pipe(
@@ -656,6 +746,14 @@ export const layerSql = Layer.effectContext(
     );
 
     yield* Effect.yieldNow;
+
+    // After subscribing, so nothing settles unseen in between
+    yield* withdrawSettled.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("Taking back settled notifications failed", cause),
+      ),
+      Effect.forkScoped,
+    );
 
     yield* Ref.set(
       liveItems,

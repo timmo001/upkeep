@@ -4,7 +4,8 @@
  * (the 404 or 410 of a dead subscription); a work-time calendar with a fixed
  * status, so a test picks the hour's verdict; and `desktops`, a Machines and
  * Channel pair whose machines are in-memory RPC clients that record each
- * `worker.notify` they get (or die on it, for a machine named `broken`), so
+ * `worker.notify` they get (or die on it, for a machine named `broken`, and
+ * take 85 seconds over it, for one named `slow`), so
  * a test needs no sockets. Everything else the tests use is real.
  */
 import { WorkerRpcs } from "@upkeep/api/channel";
@@ -18,6 +19,7 @@ import {
   DateTime,
   Effect,
   Layer,
+  Match,
   Option,
   PubSub,
   Ref,
@@ -121,12 +123,14 @@ const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
     "worker.notify": (notification) =>
       Ref.update(received, (all) => [
         ...all,
-        `${machine}:${notification.title}`,
+        `${machine}:${notification.close === true ? "close " : ""}${notification.title}`,
       ]).pipe(
         Effect.andThen(
-          machine === "broken"
-            ? Effect.die("The desktop fell over")
-            : Effect.void,
+          Match.value(machine).pipe(
+            Match.when("broken", () => Effect.die("The desktop fell over")),
+            Match.when("slow", () => Effect.sleep("85 seconds")),
+            Match.orElse(() => Effect.void),
+          ),
         ),
       ),
     "worker.inboxSend": unused,
@@ -143,7 +147,8 @@ export interface Desktop {
 
 /**
  * Machines and a Channel over `desktops`, all connected, plus `received`, the
- * `machine:title` of each `worker.notify` any of them got, in order.
+ * `machine:title` of each `worker.notify` any of them got (`machine:close
+ * title` for a take-back), in order.
  */
 export const desktops = (
   list: ReadonlyArray<Desktop>,

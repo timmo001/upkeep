@@ -166,6 +166,14 @@ A permission request offers its three allows, **Allow for** with its scopes
 request that blocks a running session is urgent, so it pushes to your phone and
 desktops.
 
+Once an urgent item is answered, withdrawn or superseded, wherever that
+happened, its notification is taken back: from the phones it was pushed to, and
+the pop-up from your desktops. A take-back a restart or an unreachable push
+service held up goes out when the server next starts. A desktop only gets
+notifications once its worker sees a display, so a server without one gets
+none. A pop-up shown before the desktop's worker restarted stays until you close
+it, as does one on a desktop that wasn't connected when the item was answered.
+
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and
 answer the item. Urgent items that break others may reach the Inbox on their
