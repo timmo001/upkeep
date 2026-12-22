@@ -62,6 +62,7 @@ export type ChatAction =
   | { kind: "row-archive"; id: string }
   | { kind: "fold-key"; id: string }
   | { kind: "sheet-pick"; id: string }
+  | { kind: "share"; to: string; link: string; byShortcut: boolean }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
 
 const MessageRow = Schema.Struct({
@@ -238,6 +239,14 @@ const ChatView = Schema.Struct({
       ),
     }),
   ),
+  /** What the last `share` sent, and the row the picker started on when it asked (null for a sharing shortcut); null before one. */
+  share: Schema.NullOr(
+    Schema.Struct({
+      to: Schema.String,
+      link: Schema.String,
+      preselected: Schema.NullOr(Schema.String),
+    }),
+  ),
   /** What the last `trip` found: the chat shown before an agent's card was pressed, after it, after Back and after Forward; null before one. */
   trip: Schema.NullOr(
     Schema.Struct({
@@ -346,6 +355,7 @@ const extraKinds: ReadonlyArray<string> = [
   "fold-key",
   "sheet-pick",
   "bulk-archive",
+  "share",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -429,6 +439,73 @@ const doChat = async (page: Page, action: ChatAction) => {
       action.kind === "coordinator"
         ? `coordinator:${action.id}`
         : `session:${action.id}`,
+    );
+  }
+
+  if (action.kind === "share") {
+    // With nothing to click, this only notes where the chat was scrolled, as leaving it by the column does
+    await select(page, "");
+    await noting(page, action.kind);
+
+    // Dispatched as the shell does it, to a coordinator's sharing shortcut or with none, which asks
+    return page.evaluate(
+      async ({ to, link, byShortcut }) => {
+        const chat = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat");
+
+        const row = (selector: string) =>
+          chat?.shadowRoot
+            ?.querySelector("upkeep-share-dialog")
+            ?.shadowRoot?.querySelector("gw-option-list")
+            ?.shadowRoot?.querySelector(selector);
+
+        window.dispatchEvent(
+          new CustomEvent("gw-share", {
+            detail: {
+              url: link,
+              ...(byShortcut && { shortcutId: `share:${to}` }),
+            },
+          }),
+        );
+
+        let preselected: string | null = null;
+
+        if (!byShortcut) {
+          // Tear holds timers while this runs, so give the picker turns of the event loop to open
+          for (
+            let turns = 0;
+            turns < 50 && row('[aria-selected="true"]') == null;
+            turns++
+          )
+            await new Promise<void>((resolve) => {
+              const channel = new MessageChannel();
+
+              channel.port1.onmessage = () => resolve();
+              channel.port2.postMessage(null);
+            });
+
+          preselected =
+            row('[aria-selected="true"]')?.getAttribute("data-key") ?? "";
+
+          const pick = row(`[data-key="option:${to}"]`);
+
+          if (pick instanceof HTMLElement) pick.click();
+        }
+
+        // What the box then holds is its draft and the link, which the check looks for
+        chat?.setAttribute(`data-tear-typed-${to}`, "?");
+        document.documentElement.dataset["tearShare"] = JSON.stringify({
+          to,
+          link,
+          preselected,
+        });
+      },
+      {
+        to: action.to,
+        link: action.link,
+        byShortcut: action.byShortcut,
+      },
     );
   }
 
@@ -1494,6 +1571,9 @@ const extra = (page: Page) =>
               }
             : null,
         trip: tripJson === undefined ? null : JSON.parse(tripJson),
+        share: JSON.parse(
+          document.documentElement.dataset["tearShare"] ?? "null",
+        ),
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",

@@ -9,7 +9,8 @@
  *
  * The app also tells the page where a tapped notification or launcher
  * shortcut leads, which the page shows without a reload (`routeDeepLink`),
- * keeping the chat that's open when the link names none;
+ * keeping the chat that's open when the link names none, and what was shared
+ * with the app (`shell/share.ts`);
  * the page gives the launcher its shortcuts (`setLauncherShortcuts`); and the
  * app subscribes this phone to pushes itself, with its own token, which
  * Settings only reads and switches. The shell keeps the system bars in step
@@ -20,11 +21,17 @@ import {
   type Mobile,
   type MobilePushOptions,
 } from "@timmo001/groundwork-mobile/view";
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { Schema } from "effect";
 import config from "../pwa.config.ts";
 import { phBriefcase, phChatCircle, phGearSix, phTray } from "./icons.ts";
 import { scopeKey, storedToken, tokenKey } from "./shell/remote.ts";
 import { followAddress } from "./shell/route.ts";
+import {
+  offerShare,
+  shareCoordinators,
+  shareShortcutId,
+} from "./shell/share.ts";
 
 const TokenReply = Schema.Struct({ token: Schema.NullOr(Schema.String) });
 
@@ -49,9 +56,10 @@ const routeDeepLink = (link: string) => {
 const connectAndroidApp = async (): Promise<Mobile | undefined> => {
   if (globalThis.groundworkShell === undefined) return undefined;
 
-  const mobile = await connectMobile({}, { onDeepLink: routeDeepLink }).catch(
-    () => undefined,
-  );
+  const mobile = await connectMobile(
+    {},
+    { onDeepLink: routeDeepLink, onShare: offerShare },
+  ).catch(() => undefined);
 
   const reply = await mobile?.call("token", TokenReply).catch(() => undefined);
   const token = storedToken(reply?.token ?? null);
@@ -87,11 +95,45 @@ const fullShortcuts = (config.shortcuts ?? []).map(({ name, url }) => {
   };
 });
 
-/** Gives the launcher the app icon's long-press shortcuts, at this server's address. */
-export const setLauncherShortcuts = (light: boolean) => {
+/** The coordinators the share sheet offers, once the chat has listed them. */
+let sharing: ReadonlyArray<Coordinator> = [];
+
+/** What the app was last given, so a coordinator's every change doesn't give it the same again. */
+let published = "";
+
+/**
+ * Gives the launcher the app icon's long-press shortcuts, at this server's
+ * address, and every token but a light one a sharing shortcut for each
+ * coordinator, which the share sheet lists.
+ */
+export const setLauncherShortcuts = (
+  light: boolean,
+  coordinators?: Iterable<Coordinator>,
+) => {
+  if (coordinators !== undefined) sharing = shareCoordinators(coordinators);
+
+  const shortcuts = light
+    ? lightShortcuts
+    : [
+        ...fullShortcuts,
+        ...sharing.map((coordinator) => ({
+          id: shareShortcutId(coordinator),
+          label: coordinator.name,
+          url: `./?coordinator=${coordinator.id}`,
+          icon: phChatCircle,
+          share: true,
+        })),
+      ];
+
+  const next = JSON.stringify(shortcuts);
+
+  if (next === published) return;
+
+  published = next;
+
   void androidApp
     ?.setShortcuts(
-      (light ? lightShortcuts : fullShortcuts).map((shortcut) => ({
+      shortcuts.map((shortcut) => ({
         ...shortcut,
         url: new URL(shortcut.url, document.baseURI).href,
       })),

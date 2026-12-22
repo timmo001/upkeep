@@ -48,6 +48,12 @@ record and its secret once, the app keeps it and opens Upkeep with it. The
 phone's name is the token's name, and shows in the dashboard's list of tokens.
 A token, and the pushes it signed up for, belong to the server they came from.
 
+## Sharing
+
+The app is in other apps' share menus, for text and links. What's shared lands
+unsent in a box: the dashboard [asks which coordinator](/dashboard#sharing-to-the-dashboard)
+it's for, and the light view puts it in its own.
+
 ## Pushes
 
 The app gets pushes through UnifiedPush, with an embedded FCM distributor for a

@@ -6,8 +6,9 @@ description: The one page around the chat with a coordinator, the sheets that op
 The dashboard is one page at the server's address. It has no other routes:
 everything sits around the chat with a coordinator, and nothing unmounts the
 chat. A sheet opens over it with `?sheet=<id>`, and `?coordinator=<id>` picks
-which coordinator's chat shows. It's an installable web app, and a share from
-a phone or browser opens the chat, where it can be sent on.
+which coordinator's chat shows. It's an installable web app, and a link or text
+shared to it, from the browser's share sheet or the [Android app](/android), is
+[put in a chat's box](#sharing-to-the-dashboard), unsent.
 
 It calls the server over the same operations as the CLI. The page reads a
 `dashboard` token from the browser's local storage under `upkeep.token`, so set
@@ -237,6 +238,17 @@ name. A result opens where it lives: a wiki page in its own sheet, work in
 Work, a session in the chat, a log row in the Log. Pages also open from links
 and the knowledge lists.
 
+### Sharing to the dashboard
+
+A link or text shared from another app opens a picker of the coordinators, with
+General picked. One press on a row puts what was shared in that coordinator's
+box, after anything already written there, and opens its chat, closing whatever
+sheet was open. Add a note and send it when you're ready. Cancel drops it.
+
+The Android app also lists each coordinator in the share sheet's own row,
+General first, once the dashboard has been opened. Picking one there skips the
+picker. Photos and files can't be shared to Upkeep, only text and links.
+
 ## The light view
 
 A `light` token is for someone who only needs to ask for something, such as
@@ -247,6 +259,9 @@ picker, Stop or Steer, and the server refuses the token anything else. Nothing
 on it says Upkeep: a reply is just **Reply**, on the page and in its push. In
 the Android app, a long press on the icon has one shortcut, **Ask for help**,
 though the app's own name and icon are the same for everyone.
+
+A link or text shared to it goes into the box, unsent, with no picker, and the
+share sheet lists only the app itself.
 
 Above the box, a row of suggestions scrolls sideways, as a keyboard's does:
 pressing one puts its words in the box to send or change. It holds up to four

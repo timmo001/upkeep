@@ -14,6 +14,7 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
+import { type Share, shareText } from "@timmo001/groundwork-pwa";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
@@ -43,6 +44,7 @@ import { phNotePencil, phSignOut } from "../icons.ts";
 import { serverUrl, transportOf } from "../shell/contexts.ts";
 import "../shell/reload.ts";
 import { type Remote, remote, storedToken, tokenKey } from "../shell/remote.ts";
+import { takePendingShares } from "../shell/share.ts";
 import { signOut } from "../shell/sign-out.ts";
 import { bindTheme } from "../shell/theme.ts";
 
@@ -198,6 +200,7 @@ export class Light extends LitElement {
   private signOutPopover: GwPopover | undefined;
   private freshPopover: GwPopover | undefined;
   private bound = false;
+  private stopShares: (() => void) | undefined;
 
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
@@ -214,6 +217,7 @@ export class Light extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     document.title = "Ask for help";
+    this.stopShares = takePendingShares((share) => this.takeShare(share));
 
     const token = storedToken(localStorage.getItem(tokenKey));
 
@@ -229,6 +233,8 @@ export class Light extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.stopShares?.();
+    this.stopShares = undefined;
 
     if (this.watching !== undefined)
       void Effect.runFork(Fiber.interrupt(this.watching));
@@ -343,6 +349,19 @@ export class Light extends LitElement {
   private ask(suggestion: string) {
     writeDraft(draft, suggestion);
     this.composer.value?.focus();
+  }
+
+  /** A share from another app lands unsent in the box, after what's there. */
+  private takeShare(share: Share) {
+    const text = shareText(share);
+
+    if (text === "") return;
+
+    const known = readDraft(draft);
+
+    writeDraft(draft, known === "" ? text : `${known}\n\n${text}`);
+    // One held since before the page drew has no box to focus yet
+    void this.updateComplete.then(() => this.composer.value?.focus());
   }
 
   private startFresh() {

@@ -18,7 +18,8 @@
  * was told to clear its token, a reload leaves the page unpaired, with no
  * token and no worker copy, and its chat says so rather than showing skeleton
  * bars forever. The
- * launcher was given the manifest's four shortcuts. A deep link lands in the
+ * launcher was given the manifest's four shortcuts, and once the chat has
+ * loaded, one more sharing with each coordinator. A deep link lands in the
  * same document, on the sheet and coordinator it names, and one that names no
  * chat leaves the open one. Settings, inside the
  * app, shows Change address with the app's address and a notifications
@@ -367,8 +368,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       "the-page-asks-the-app-for-its-token",
     ).toEqual(true);
 
+    // The manifest's four, then, once the chat has listed them, one sharing with each coordinator
     expect(
-      view.bridge.shortcuts,
+      view.bridge.shortcuts.slice(0, 4),
       "the-launcher-gets-the-manifests-shortcuts",
     ).toEqual([
       "/",
@@ -376,6 +378,23 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       "/?sheet=work",
       "/?sheet=automations",
     ]);
+
+    const signedOut = signOutStage(snap);
+
+    if (signedOut === "reloaded")
+      expect(
+        view.bridge.shortcuts.slice(4),
+        "signing-out-takes-back-the-sharing-shortcuts",
+      ).toEqual([]);
+    else if (signedOut === "none" && view.title !== "")
+      expect(
+        view.bridge.shortcuts.slice(4).toSorted(),
+        "the-launcher-offers-each-coordinator-to-share-with",
+      ).toEqual(
+        Object.keys(server.names)
+          .map((id) => `/?coordinator=${id}`)
+          .toSorted(),
+      );
 
     // Told once the page connected, and again with each change of its mode
     if (view.scheme === "light" || view.scheme === "dark")

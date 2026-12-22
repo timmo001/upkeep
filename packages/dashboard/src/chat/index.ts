@@ -36,13 +36,15 @@ import "./about.ts";
 import "./composer.ts";
 import "./menu.ts";
 import "./model.ts";
+import "./share.ts";
 import "./viewer.ts";
 import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn, getStorage } from "@timmo001/groundwork-ui";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
+import { shareText } from "@timmo001/groundwork-pwa";
+import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { VirtualizerController } from "@tanstack/lit-virtual";
 import type {
   Coordinator,
@@ -82,7 +84,14 @@ import {
   Result,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing, render } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  render,
+} from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -104,12 +113,18 @@ import {
   unreachableNote,
 } from "../sessions/moves.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import {
+  shareCoordinators,
+  shareShortcutId,
+  takePendingShares,
+} from "../shell/share.ts";
 import { uuid } from "../shell/uuid.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
 import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
+import { setLauncherShortcuts } from "../android-app.ts";
 import {
   phArrowClockwise,
   phArrowDown,
@@ -126,6 +141,7 @@ import {
 } from "../icons.ts";
 import type { About } from "./about.ts";
 import type { MoreSelected } from "./menu.ts";
+import type { ShareDialog } from "./share.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import { type Attached, sizeLabel, toWire } from "./attachments.ts";
 import {
@@ -805,6 +821,11 @@ export class Chat extends LitElement {
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
   private readonly viewer = createRef<ImageViewer>();
+  private readonly shareDialog = createRef<ShareDialog>();
+
+  private stopShares: (() => void) | undefined;
+  /** A share waiting for the coordinators to load. */
+  private shared: ShellShare | undefined;
 
   /** The agents the session has had, so one that turns up later is told apart and fades in. */
   private knownAgents: Set<SessionId> | undefined;
@@ -956,10 +977,6 @@ export class Chat extends LitElement {
     });
   }
 
-  private readonly onShare = (event: Event) => {
-    if (event instanceof CustomEvent) this.takeShare(event.detail);
-  };
-
   /** The window's width, not the chat's: the header the controls are in runs across all of it. */
   private readonly buttons = window.matchMedia(
     `(width < ${buttonsFromRem}rem)`,
@@ -973,36 +990,22 @@ export class Chat extends LitElement {
     super.connectedCallback();
     this.buttons.addEventListener("change", this.onButtons);
     this.narrow = this.buttons.matches;
-    window.addEventListener("gw-share", this.onShare);
+    this.stopShares = takePendingShares((share) => {
+      this.shared = share;
+      void this.deliverShare();
+    });
     this.display = readDisplay();
     this.stopDisplay = watchDisplay(() => {
       this.display = readDisplay();
       this.folding = undefined;
     });
     this.stopStreaming = watchStreaming(this.restream);
-
-    // The share target's parameters are taken off the address before the chat
-    // loads, so the navigation that brought the page still has them
-    const navigated = performance.getEntriesByType("navigation")[0];
-
-    if (navigated !== undefined) {
-      const params = new URL(navigated.name).searchParams;
-
-      const share: Share = Object.fromEntries(
-        Object.entries(shareParams).flatMap(([key, param]) => {
-          const value = params.get(param);
-
-          return value === null || value === "" ? [] : [[key, value]];
-        }),
-      );
-
-      this.takeShare(share);
-    }
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    window.removeEventListener("gw-share", this.onShare);
+    this.stopShares?.();
+    this.stopShares = undefined;
     this.stopDisplay?.();
     this.stopDisplay = undefined;
     this.stopStreaming?.();
@@ -1014,19 +1017,41 @@ export class Chat extends LitElement {
     this.stop();
   }
 
-  /** A share lands in the composer, unsent, for the selected coordinator. */
-  private takeShare(share: Share) {
+  /**
+   * A share from another app lands unsent in the box of the coordinator it
+   * was sent to, or, when it names none, of the one picked for it.
+   */
+  private async deliverShare() {
+    const share = this.shared;
+
+    // Held until there are coordinators to choose from
+    if (share === undefined || this.coordinators.size === 0) return;
+
+    this.shared = undefined;
+
     const text = shareText(share);
 
     if (text === "") return;
 
-    const coordinator = this.selectedConsumer.value?.coordinator;
+    await this.updateComplete;
 
-    if (coordinator === undefined) return;
+    const coordinators = shareCoordinators(this.coordinators.values());
 
-    const known = readDraft(coordinator);
+    const picked =
+      coordinators.find((each) => shareShortcutId(each) === share.shortcutId) ??
+      (await this.shareDialog.value?.ask(text, coordinators));
 
-    writeDraft(coordinator, known === "" ? text : `${known}\n\n${text}`);
+    if (picked === undefined) return;
+
+    // To the chat, which closes any sheet or drawer over it
+    this.openConsumer.value?.open("chat");
+    this.selectedConsumer.value?.select(picked.id);
+
+    const known = readDraft(picked.id);
+
+    writeDraft(picked.id, known === "" ? text : `${known}\n\n${text}`);
+    await this.updateComplete;
+    this.composer.value?.focus();
   }
 
   private stop() {
@@ -2135,8 +2160,13 @@ export class Chat extends LitElement {
     }
   }
 
-  override updated() {
+  override updated(changed: PropertyValues) {
     this.drawBar();
+
+    if (changed.has("coordinators") && this.coordinators.size > 0) {
+      setLauncherShortcuts(false, this.coordinators.values());
+      void this.deliverShare();
+    }
 
     void enrich(this.renderRoot);
 
@@ -3180,7 +3210,8 @@ export class Chat extends LitElement {
         .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
       ></upkeep-permissions>
       ${this.form(coordinator)}
-      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>`;
+      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
+      <upkeep-share-dialog ${ref(this.shareDialog)}></upkeep-share-dialog>`;
   }
 }
 

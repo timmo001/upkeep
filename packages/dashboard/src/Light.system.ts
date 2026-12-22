@@ -4,13 +4,17 @@
  *
  * Actions: switch the token's kind, reload (the only one offered until the
  * page has followed a switch), resize, store a request and its reply for this
- * token, start from scratch, and tell the page the server's build changed.
+ * token, start from scratch, tell the page the server's build changed, and
+ * share a link with it: to the app (with and without a sharing shortcut's id)
+ * or through the web app's share target.
  * Invariants: a reload draws the page the token now gets; a light page never
  * has the full shell defined around it, never says Upkeep (its title, its
  * thread, its box and its reload prompt), labels a reply `Reply` and gives the
  * launcher the one `Ask for help` shortcut; a connected one always has its row
- * of suggestions, and once started from scratch never shows the stored thread
- * again; a full page keeps Upkeep's title and the manifest's four shortcuts.
+ * of suggestions, and each link shared with it once in its box, and once
+ * started from scratch never shows the stored thread again; a full page keeps
+ * Upkeep's title and the manifest's four shortcuts, followed only by the ones
+ * that share with a coordinator.
  */
 import { expect } from "@anomaly/tear/mbt";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -40,6 +44,9 @@ const ViewSchema = Schema.Struct({
   suggestions: Schema.Int,
   messages: Schema.Int,
   startedFresh: Schema.Boolean,
+  /** The box's text, and the links shared to the light page. */
+  box: Schema.String,
+  shared: Schema.Array(Schema.String),
   shortcuts: Schema.Array(
     Schema.Struct({ label: Schema.String, path: Schema.String }),
   ),
@@ -48,7 +55,13 @@ const ViewSchema = Schema.Struct({
 type Action =
   | { readonly kind: "reload"; readonly as: typeof Scope.Type }
   | { readonly kind: "start-fresh" }
-  | { readonly kind: "new-build" };
+  | { readonly kind: "new-build" }
+  | {
+      readonly kind: "share";
+      readonly shortcutId?: string;
+      /** Through the installed web app's share target, which loads the page with it. */
+      readonly byAddress: boolean;
+    };
 
 type Act =
   | { readonly kind: "scope"; readonly scope: typeof Scope.Type }
@@ -171,6 +184,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           light?.querySelectorAll("gw-row [data-suggestion]").length ?? 0,
         messages: light?.querySelectorAll("li.message").length ?? 0,
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
+        box: composer?.querySelector("textarea")?.value ?? "",
+        shared: JSON.parse(sessionStorage.getItem("tear.shared") ?? "[]"),
         shortcuts: (bridge.shortcuts ?? []).map(({ label, url }) => {
           const address = new URL(url);
 
@@ -179,6 +194,59 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
+    if (action.kind === "share") {
+      const link = await page.evaluate(() => {
+        const shared: Array<string> = JSON.parse(
+          sessionStorage.getItem("tear.shared") ?? "[]",
+        );
+
+        const next = `https://example.test/share-${shared.length + 1}/`;
+
+        sessionStorage.setItem(
+          "tear.shared",
+          JSON.stringify([...shared, next]),
+        );
+
+        return next;
+      });
+
+      if (action.byAddress) {
+        await page.evaluate((url) => {
+          const address = new URL(location.href);
+
+          address.searchParams.set("share-url", url);
+          history.replaceState(history.state, "", address);
+          sessionStorage.setItem("tear.reloaded", JSON.stringify("light"));
+        }, link);
+        await page.reload({ waitUntil: "load" });
+
+        return;
+      }
+
+      await page.evaluate(
+        async ({ url, shortcutId }) => {
+          window.dispatchEvent(
+            new CustomEvent("gw-share", {
+              detail: {
+                url,
+                ...(shortcutId !== undefined && { shortcutId }),
+              },
+            }),
+          );
+
+          const composer = document
+            .querySelector("upkeep-light")
+            ?.shadowRoot?.querySelector("upkeep-composer");
+
+          if (composer != null && "updateComplete" in composer)
+            await composer.updateComplete;
+        },
+        { url: link, shortcutId: action.shortcutId },
+      );
+
+      return;
+    }
+
     if (action.kind === "reload") {
       await page.evaluate((as) => {
         sessionStorage.setItem("tear.reloaded", JSON.stringify(as));
@@ -257,7 +325,18 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         ? [
             step(drive<Action, Act>({ kind: "new-build" })),
             ...(view.connected
-              ? [step(drive<Action, Act>({ kind: "start-fresh" }))]
+              ? [
+                  step(drive<Action, Act>({ kind: "start-fresh" })),
+                  step(drive<Action, Act>({ kind: "share", byAddress: false })),
+                  step(
+                    drive<Action, Act>({
+                      kind: "share",
+                      shortcutId: "share:general",
+                      byAddress: false,
+                    }),
+                  ),
+                  step(drive<Action, Act>({ kind: "share", byAddress: true })),
+                ]
               : []),
           ]
         : []),
@@ -297,12 +376,27 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       if (view.startedFresh)
         expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);
 
+      // Each share is in the box, unsent, exactly once, however it arrived
+      if (view.connected)
+        for (const link of view.shared)
+          expect(
+            view.box.split("\n").filter((line) => line === link).length,
+            "a-share-lands-in-the-box-once",
+          ).toEqual(1);
+
       return;
     }
 
     expect(view.title, "a-full-page-keeps-its-title").toEqual("Upkeep");
-    expect(view.shortcuts, "a-full-app-has-the-manifests-shortcuts").toEqual(
-      fullShortcuts,
-    );
+    expect(
+      view.shortcuts.slice(0, fullShortcuts.length),
+      "a-full-app-has-the-manifests-shortcuts",
+    ).toEqual(fullShortcuts);
+    expect(
+      view.shortcuts
+        .slice(fullShortcuts.length)
+        .every(({ path }) => path.startsWith("/?coordinator=")),
+      "the-rest-share-with-coordinators",
+    ).toEqual(true);
   },
 });

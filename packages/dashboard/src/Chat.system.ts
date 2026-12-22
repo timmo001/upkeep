@@ -21,7 +21,10 @@
  * transcript, saying what the left column says of them and opening their
  * chats when pressed, and that the permissions of the session and everything
  * under it (or all of them while the Needs-you column is away) are at the
- * foot of the chat with their answers, answered there.
+ * foot of the chat with their answers, answered there. A share from another
+ * app (a `gw-share` event, as the shell dispatches it) lands unsent in the box
+ * of the coordinator its sharing shortcut names, or of the one picked in the
+ * picker, which starts on General, and closes any sheet.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import {
@@ -718,6 +721,23 @@ export default areaTest<Server>({
         : [
             choice<Action<ChatAction, Server>>({ page: { kind: "successor" } }),
           ]),
+      // A share from another app, to a coordinator's sharing shortcut or through the picker
+      ...[true, false].flatMap((byShortcut) => {
+        const to = sections[w.step % sections.length]?.id;
+
+        return to === undefined
+          ? []
+          : [
+              choice<Action<ChatAction, Server>>({
+                page: {
+                  kind: "share",
+                  to,
+                  link: `https://example.test/share-${w.step}`,
+                  byShortcut,
+                },
+              }),
+            ];
+      }),
       // Tear-browser stops a stream reaching the page after a press (see the
       // harness), so the runner writes only before one
       ...(quiet && here
@@ -919,6 +939,27 @@ export default areaTest<Server>({
       ).toEqual(
         `${lastSwitch.model.providerID}/${lastSwitch.model.id}${lastSwitch.model.variant === undefined ? "" : `#${lastSwitch.model.variant}`}`,
       );
+
+    // A share opens the chat it went to with the link in its box once, unsent, with any sheet closed
+    if (chat.last === "share" && chat.share !== null) {
+      const { to, link, preselected } = chat.share;
+
+      expect(chat.coordinator, "a-share-opens-the-chat-it-went-to").toEqual(to);
+      expect(
+        chat.draft?.split(link).length,
+        "a-share-lands-in-the-box-once",
+      ).toEqual(2);
+      expect(
+        view.said.some((each) => each.text.includes(link)),
+        "a-share-lands-unsent",
+      ).toEqual(false);
+      expect(snap.sheet, "a-share-closes-the-sheet").toEqual(null);
+
+      if (preselected !== null)
+        expect(preselected, "the-picker-starts-on-general").toEqual(
+          "option:general",
+        );
+    }
 
     // Start fresh and Compact are the coordinator header's, together, and each asks first
     expect(
