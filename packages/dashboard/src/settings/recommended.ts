@@ -1,8 +1,9 @@
 /**
- * The Recommended block of Settings > Models as plain values: what a model's
- * figures say, where Apply can put it, and the list it leaves. Pure, so the
- * wording and the insert are tested without a page. A recommendation only ever
- * reaches a list through Apply, which edits the form and leaves Save to the user.
+ * The model recommendations of Settings > Models as plain values: what a
+ * model's figures say, where it stands against a role's list, where Add can put
+ * it and the list that leaves. Pure, so the wording and the insert are tested
+ * without a page. A recommendation only ever reaches a list through Add, which
+ * edits the form and leaves Save to the user.
  */
 import type {
   Score,
@@ -114,7 +115,7 @@ export interface Place {
   readonly label: string;
 }
 
-/** Where Apply can put a model in a list: before everything, or after any entry. */
+/** Where Add can put a model in a list: before everything, or after any entry. */
 export const places = (list: ReadonlyArray<string>): ReadonlyArray<Place> =>
   [...list, ""].map((_, index) => ({
     value: String(index),
@@ -137,7 +138,51 @@ export const withModelAt = (
   return [...list.slice(0, index), model, ...list.slice(index)];
 };
 
-/** What the user is told Apply did, in the list's own words. */
+/** Where a model's entries sit in a list, counted from 1; empty when none is in it. */
+export const positionsOf = (
+  list: ReadonlyArray<string>,
+  models: ReadonlyArray<string>,
+) => {
+  const wanted = new Set(models.map(modelOf));
+
+  return list.flatMap((entry, index) =>
+    wanted.has(modelOf(entry)) ? [index + 1] : [],
+  );
+};
+
+/**
+ * A role's recommended models by where they stand against its list: the ones
+ * to add, the ones in it in its order, and the ones only another list holds.
+ */
+export const standingIn = <
+  M extends { readonly models: ReadonlyArray<string> },
+>(
+  list: ReadonlyArray<string>,
+  entry: {
+    readonly listed: ReadonlyArray<M>;
+    readonly others: ReadonlyArray<M>;
+  },
+) => {
+  const first = (model: M) => positionsOf(list, model.models)[0];
+
+  return {
+    outside: entry.others.filter((model) => first(model) === undefined),
+    inList: [...entry.listed, ...entry.others]
+      .filter((model) => first(model) !== undefined)
+      .toSorted((a, b) => (first(a) ?? 0) - (first(b) ?? 0)),
+    elsewhere: entry.listed.filter((model) => first(model) === undefined),
+  };
+};
+
+export const placeText = (positions: ReadonlyArray<number>) =>
+  positions.length === 1
+    ? `Place ${positions.join("")}`
+    : `Places ${positions.slice(0, -1).join(", ")} and ${positions.slice(-1).join("")}`;
+
+export const addedText = (position: number) =>
+  `Added at place ${position}. Save to keep it.`;
+
+/** What the page's header says Add did, in the list's own words. */
 export const appliedText = (
   name: string,
   role: string,

@@ -230,7 +230,7 @@ export const settingsOf = (
   entry(
     "recommended-models",
     "Recommended models",
-    "How each role's models and the best few others score on public rankings. Read-only; Apply puts one in a list and you Save it.",
+    "How each role's models and the best few others score on public rankings. Read-only; a role's Recommended button adds one to its list and you Save it.",
     "models",
   ),
   entry(

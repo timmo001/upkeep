@@ -12,6 +12,11 @@
  * entry and its owner, that a token's secret is only ever in the element that
  * issued it, and that the page's tokens and backups are the server's.
  *
+ * Each role's Recommended button opens its dialog, which draws the server's
+ * models by where they stand against that role's list and counts those to
+ * add. Add changes the list, and Escape, Close or a press on the backdrop
+ * closes only the dialog, keeps the edit and gives the button the focus back.
+ *
  * The sheet's own navigation is driven too: picking a section, searching
  * across all of them and jumping to a result, going back from a section's page
  * with the chevron, Escape or the browser's Back, the arrow keys on the list,
@@ -44,7 +49,12 @@ import {
 import { Category, Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { roles } from "./settings/form.ts";
-import { modelOf } from "./settings/recommended.ts";
+import {
+  addedText,
+  modelOf,
+  placeText,
+  positionsOf,
+} from "./settings/recommended.ts";
 import { patched } from "./search/patched.ts";
 import { parseRemit } from "./settings/remit.ts";
 import {
@@ -203,21 +213,36 @@ const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
   settings: Schema.NullOr(Form),
   models: Schema.NullOr(Form),
-  /** The Recommended block of each role the page shows: every model it draws, and those with an Apply. */
-  recommended: Schema.Array(
+  /** Each role heading's way into its recommendations, and how many it says there are to add. */
+  buttons: Schema.Array(
+    Schema.Struct({
+      role: Schema.String,
+      toAdd: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** The recommendations dialog, while it is open: what it draws and what it offers. */
+  dialog: Schema.NullOr(
     Schema.Struct({
       role: Schema.String,
       ranked: Schema.Array(Schema.String),
       applyable: Schema.Array(Schema.String),
+      places: Schema.Record(Schema.String, Schema.String),
+      added: Schema.Record(Schema.String, Schema.String),
+      sources: Schema.Array(Schema.String),
       note: Schema.NullOr(Schema.String),
     }),
   ),
-  /** The Recommended entry the last Apply was pressed on, said once. */
+  /** Whether the focus is in the dialog, and the role whose button has it. */
+  focusInDialog: Schema.Boolean,
+  focusedButton: Schema.NullOr(Schema.String),
+  /** The lists as they were when the dialog was last closed, said once. */
+  kept: Schema.NullOr(Schema.String),
+  /** The recommended entry the last Add was pressed on, said once. */
   applied: Schema.NullOr(Schema.String),
-  /** The rankings' sources as drawn, and whether Refresh can be pressed; none while the block isn't drawn. */
+  /** The page's line on the rankings, and whether Refresh can be pressed; none while it isn't drawn. */
   rankings: Schema.NullOr(
     Schema.Struct({
-      sources: Schema.Array(Schema.String),
+      checked: Schema.NullOr(Schema.String),
       refreshDisabled: Schema.Boolean,
       unmapped: Schema.Boolean,
     }),
@@ -303,6 +328,11 @@ type DriveAct =
       readonly index: number;
     }
   | { readonly kind: "repo"; readonly slug: string }
+  | { readonly kind: "recommend"; readonly role: string }
+  | {
+      readonly kind: "closeDialog";
+      readonly by: "escape" | "close" | "backdrop";
+    }
   | {
       readonly kind: "apply";
       readonly key: string;
@@ -848,6 +878,7 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
       );
       break;
     case "ask":
+      expect(view.dialog, "leaving-a-section-closes-its-dialog").toEqual(null);
       expect(
         view.asking,
         "a-section-with-unsaved-edits-is-not-left-without-asking",
@@ -855,7 +886,28 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
       expect(view.section, "the-section-stays-until-the-answer").toEqual(arg);
       break;
     case "list":
+      expect(view.dialog, "leaving-a-section-closes-its-dialog").toEqual(null);
       expect(view.page, "back-returns-to-the-list").toEqual("list");
+      break;
+    case "dialog":
+      expect(view.dialog?.role, "a-roles-button-opens-its-dialog").toEqual(arg);
+      expect(view.focusInDialog, "the-focus-moves-into-the-dialog").toEqual(
+        true,
+      );
+      break;
+    case "dialog-closed":
+      expect(view.dialog, "closing-closes-the-dialog").toEqual(null);
+      expect(
+        [view.present, view.section],
+        "closing-closes-only-the-dialog",
+      ).toEqual([true, "models"]);
+      expect(view.focusedButton, "the-focus-returns-to-the-button").toEqual(
+        arg,
+      );
+      expect(
+        JSON.stringify(view.models?.fields),
+        "closing-the-dialog-keeps-the-edits",
+      ).toEqual(String(view.kept));
       break;
     case "focus":
       expect(
@@ -951,42 +1003,88 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const active = root?.activeElement;
 
+      const focused: Array<Element> = [];
+
+      for (
+        let at = document.activeElement;
+        at !== null;
+        at = at.shadowRoot?.activeElement ?? null
+      )
+        focused.push(at);
+
+      const dialog = root?.querySelector("gw-dialog[data-recommended][open]");
+
+      const said = (name: string) => {
+        const value = document.documentElement.dataset[name];
+
+        delete document.documentElement.dataset[name];
+
+        return value ?? null;
+      };
+
       return {
         present: root != null,
         settings: formOf("times", "settings"),
         models: formOf("models", "models"),
-        recommended: [
-          ...(root?.querySelectorAll("[data-recommended]") ?? []),
-        ].map((block) => ({
-          role: block.getAttribute("data-recommended") ?? "",
-          ranked: [...block.querySelectorAll("[data-ranked]")].map(
-            (each) => each.getAttribute("data-ranked") ?? "",
-          ),
-          applyable: [...block.querySelectorAll("[data-apply]")].map(
-            (each) => each.getAttribute("data-apply") ?? "",
-          ),
-          note: text(block.querySelector("[data-recommended-note]")),
-        })),
+        buttons: [...(root?.querySelectorAll("[data-recommend]") ?? [])].map(
+          (button) => ({
+            role: button.getAttribute("data-recommend") ?? "",
+            toAdd: text(button.querySelector("[data-to-add]")),
+          }),
+        ),
+        dialog:
+          dialog == null
+            ? null
+            : {
+                role: dialog.getAttribute("data-recommended") ?? "",
+                ranked: [...dialog.querySelectorAll("[data-ranked]")].map(
+                  (each) => each.getAttribute("data-ranked") ?? "",
+                ),
+                applyable: [...dialog.querySelectorAll("[data-apply]")].map(
+                  (each) => each.getAttribute("data-apply") ?? "",
+                ),
+                places: Object.fromEntries(
+                  [...dialog.querySelectorAll("[data-ranked]")].flatMap(
+                    (row) => {
+                      const place = text(row.querySelector("[data-place]"));
+
+                      return place === null
+                        ? []
+                        : [[row.getAttribute("data-ranked") ?? "", place]];
+                    },
+                  ),
+                ),
+                added: Object.fromEntries(
+                  [...dialog.querySelectorAll("[data-added]")].map((each) => [
+                    each.getAttribute("data-added") ?? "",
+                    text(each) ?? "",
+                  ]),
+                ),
+                sources: [...dialog.querySelectorAll("[data-source]")].map(
+                  (each) => text(each) ?? "",
+                ),
+                note: text(dialog.querySelector("[data-recommended-note]")),
+              },
+        focusInDialog:
+          dialog != null &&
+          focused.some((each) => each === dialog || dialog.contains(each)),
+        focusedButton:
+          focused
+            .find((each) => each.hasAttribute("data-recommend"))
+            ?.getAttribute("data-recommend") ?? null,
+        kept: said("tearSettingsKept"),
         rankings:
           root?.querySelector("[data-recommended-status]") == null
             ? null
             : {
-                sources: [...root.querySelectorAll("[data-source]")].map(
-                  (each) => text(each) ?? "",
-                ),
+                checked: text(root.querySelector("[data-checked]")),
                 refreshDisabled:
                   root
                     .querySelector("[data-refresh-recommended]")
                     ?.hasAttribute("disabled") ?? true,
                 unmapped: root.querySelector("[data-unmapped]") != null,
               },
-        applied: (() => {
-          const said = document.documentElement.dataset["tearSettingsApplied"];
-
-          delete document.documentElement.dataset["tearSettingsApplied"];
-
-          return said ?? null;
-        })(),
+        applied: said("tearSettingsApplied"),
         coordinators: [
           ...(root?.querySelectorAll("[data-coordinator]") ?? []),
         ].map((block) => {
@@ -1212,6 +1310,60 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       case "unrepo":
         return press(`[data-remove-repo="${action.slug}"]`);
 
+      case "recommend":
+        return page.evaluate((role) => {
+          const button = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")
+            ?.shadowRoot?.querySelector(`[data-recommend="${role}"]`);
+
+          if (!(button instanceof HTMLElement)) return;
+
+          button.focus();
+          button.click();
+          document.documentElement.dataset["tearSettingsExpect"] =
+            `dialog:${role}`;
+        }, action.role);
+
+      case "closeDialog":
+        await page.evaluate((by) => {
+          const root = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-settings")?.shadowRoot;
+
+          const dialog = root?.querySelector(
+            "gw-dialog[data-recommended][open]",
+          );
+
+          if (dialog == null) return;
+
+          const fields = [
+            ...(root
+              ?.querySelector('[data-section="models"]')
+              ?.querySelectorAll("[data-field]") ?? []),
+          ].map((each) => [
+            each.getAttribute("data-field") ?? "",
+            "value" in each ? String(each.value) : "",
+          ]);
+
+          document.documentElement.dataset["tearSettingsKept"] = JSON.stringify(
+            Object.fromEntries(fields),
+          );
+          document.documentElement.dataset["tearSettingsExpect"] =
+            `dialog-closed:${dialog.getAttribute("data-recommended")}`;
+
+          // A press on the backdrop is one on the native dialog itself
+          const target = dialog.shadowRoot?.querySelector(
+            by === "close" ? ".close" : "dialog",
+          );
+
+          if (by !== "escape" && target instanceof HTMLElement) target.click();
+        }, action.by);
+
+        return action.by === "escape"
+          ? page.keyboard.press("Escape")
+          : undefined;
+
       case "apply":
         return page.evaluate(({ key, at }) => {
           const root = document
@@ -1327,12 +1479,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return out;
 
-    out.push(...navigation(view, serverView(w, ServerView).coordinators));
-
     const add = (action: DriveAct, times = 1) => {
       for (let each = 0; each < times; each += 1)
         out.push(step(drive<DriveAct, Act>(action)));
     };
+
+    // The dialog is modal: only what it holds can be pressed, and Back
+    if (view.dialog !== null) {
+      for (const key of view.dialog.applyable)
+        for (const at of ["first", "last"] as const)
+          add({ kind: "apply", key, at }, 3);
+
+      for (const by of ["escape", "close", "backdrop"] as const)
+        add({ kind: "closeDialog", by });
+
+      add({ kind: "refresh" });
+
+      if (view.pushed && view.page === "detail") add({ kind: "history" });
+
+      return out;
+    }
+
+    out.push(...navigation(view, serverView(w, ServerView).coordinators));
 
     // The Models section holds the most to check, so reach it often
     add({ kind: "pick", id: "models" }, 3);
@@ -1380,10 +1548,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         add({ kind: "unrepo", slug });
       }
 
-      for (const block of view.recommended)
-        for (const key of block.applyable)
-          for (const at of ["first", "last"] as const)
-            add({ kind: "apply", key, at }, 2);
+      for (const button of view.buttons)
+        add({ kind: "recommend", role: button.role }, 3);
 
       add({ kind: "refresh" });
 
@@ -1457,37 +1623,98 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         field.startsWith(`role-${role}-`) && value !== "" ? [value] : [],
       );
 
-    for (const block of view.recommended) {
+    const outsideOf = (role: string) => {
+      const held = new Set(listOf(role).map(modelOf));
+
+      return (
+        server.recommendations.roles.find((each) => each.role === role)
+          ?.others ?? []
+      ).filter(
+        (each) => !each.models.some((model) => held.has(modelOf(model))),
+      );
+    };
+
+    if (view.models !== null) {
+      expect(
+        view.buttons.map((button) => button.role).toSorted(),
+        "every-role-with-recommendations-has-a-button-in-its-heading",
+      ).toEqual(
+        server.recommendations.roles.map((each) => each.role).toSorted(),
+      );
+
+      for (const button of view.buttons) {
+        const count = outsideOf(button.role).length;
+
+        expect(
+          button.toAdd,
+          "a-roles-button-counts-the-models-outside-its-list",
+        ).toEqual(count === 0 ? null : `${count} to add`);
+      }
+    }
+
+    if (view.dialog !== null) {
+      const { dialog } = view;
+
       const found = server.recommendations.roles.find(
-        (each) => each.role === block.role,
+        (each) => each.role === dialog.role,
       );
 
-      const held = new Set(listOf(block.role).map(modelOf));
-
-      const outside = (found?.others ?? []).filter(
-        (each) => !each.models.some((model) => held.has(model)),
-      );
+      const all = [...(found?.listed ?? []), ...(found?.others ?? [])];
+      const list = listOf(dialog.role);
 
       expect(
-        block.ranked.toSorted(),
-        "a-roles-recommended-shows-the-servers-models-outside-the-list-it-now-has",
+        dialog.ranked.toSorted(),
+        "a-roles-dialog-draws-each-of-the-servers-models-once",
+      ).toEqual(all.map((each) => `${dialog.role}:${each.name}`).toSorted());
+
+      expect(
+        dialog.applyable.toSorted(),
+        "only-a-model-outside-the-list-has-an-add",
       ).toEqual(
-        [...(found?.listed ?? []), ...outside]
-          .map((each) => `${block.role}:${each.name}`)
+        outsideOf(dialog.role)
+          .map((each) => `${dialog.role}:${each.name}`)
           .toSorted(),
       );
 
+      expect(dialog.places, "a-model-in-the-list-says-its-place").toEqual(
+        Object.fromEntries(
+          all.flatMap((each) => {
+            const at = positionsOf(list, each.models);
+
+            return at.length === 0
+              ? []
+              : [[`${dialog.role}:${each.name}`, placeText(at)]];
+          }),
+        ),
+      );
+
+      for (const [name, said] of Object.entries(dialog.added)) {
+        const model = found?.others.find((each) => each.name === name);
+
+        expect(
+          said.includes(
+            addedText(positionsOf(list, model?.models ?? [])[0] ?? 0),
+          ),
+          "an-added-model-says-its-place",
+        ).toEqual(true);
+      }
+
       expect(
-        block.applyable.toSorted(),
-        "only-a-model-outside-the-list-has-an-apply",
-      ).toEqual(outside.map((each) => `${block.role}:${each.name}`).toSorted());
+        dialog.sources.length,
+        "the-dialog-shows-each-source-the-server-read",
+      ).toEqual(server.recommendations.sources.length);
     }
 
-    if (view.rankings !== null)
+    if (view.rankings !== null) {
       expect(
-        view.rankings.sources.length,
-        "the-rankings-show-each-source-the-server-read",
-      ).toEqual(server.recommendations.sources.length);
+        view.rankings.checked?.includes("sources checked"),
+        "the-rankings-say-when-they-were-read",
+      ).toEqual(true);
+      expect(
+        view.rankings.unmapped,
+        "the-rankings-name-what-is-not-mapped",
+      ).toEqual(server.recommendations.unmapped.length > 0);
+    }
 
     if (view.applied !== null && view.models !== null) {
       const split = view.applied.indexOf(":");
@@ -1502,7 +1729,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         listOf(role).some((model) =>
           entry?.models.some((each) => each === model),
         ),
-        "apply-puts-the-model-in-the-roles-list",
+        "add-puts-the-model-in-the-roles-list",
+      ).toEqual(true);
+      expect(
+        view.dialog?.added[name] !== undefined,
+        "the-dialog-stays-open-and-says-what-add-did",
       ).toEqual(true);
     }
 

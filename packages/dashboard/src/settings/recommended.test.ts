@@ -1,7 +1,8 @@
 /**
- * Apply's insert and the words around it: a model goes in at the place the
+ * Add's insert and the words around it: a model goes in at the place the
  * user picks, with the others kept in order, and one already in the list is
- * never added twice. Figures are worded as their sources state them.
+ * never added twice. A recommended model is in the list by its place or is
+ * offered. Figures are worded as their sources state them.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -11,7 +12,10 @@ import {
   contextText,
   orderText,
   places,
+  placeText,
+  positionsOf,
   scoreText,
+  standingIn,
   unorderedText,
   withModelAt,
 } from "./recommended.ts";
@@ -42,7 +46,42 @@ propTest(
   }),
 );
 
-test("each place Apply offers is named by what it follows", () => {
+propTest(
+  "a recommended model is either in the list, by its place, or offered",
+  property(list, list, list, (entries, listed, others) => {
+    const ranked = (name: string) => ({ models: [name] as const });
+    const entry = { listed: listed.map(ranked), others: others.map(ranked) };
+    const { outside, inList, elsewhere } = standingIn(entries, entry);
+
+    expect([...outside, ...inList, ...elsewhere]).toHaveLength(
+      listed.length + others.length,
+    );
+
+    for (const found of inList)
+      expect(positionsOf(entries, found.models)).not.toEqual([]);
+
+    for (const found of [...outside, ...elsewhere])
+      expect(positionsOf(entries, found.models)).toEqual([]);
+
+    expect(
+      inList.map((found) => positionsOf(entries, found.models)[0] ?? 0),
+    ).toEqual(
+      inList
+        .map((found) => positionsOf(entries, found.models)[0] ?? 0)
+        .toSorted((a, b) => a - b),
+    );
+  }),
+);
+
+test("a place is counted from 1, variant aside, and said for each entry", () => {
+  expect(positionsOf(["a/b#high", "c/d", "a/e"], ["a/b", "a/e"])).toEqual([
+    1, 3,
+  ]);
+  expect(placeText([2])).toBe("Place 2");
+  expect(placeText([1, 3])).toBe("Places 1 and 3");
+});
+
+test("each place Add offers is named by what it follows", () => {
   expect(places([])).toEqual([{ value: "0", label: "First" }]);
 
   expect(
@@ -122,7 +161,7 @@ test("a context window is said as the picker says it", () => {
   expect(contextText(1_000_000)).toBe("1M");
 });
 
-test("what Apply did is said in the list's own words", () => {
+test("what Add did is said in the list's own words", () => {
   expect(
     appliedText("Claude Fable 5.2", "builder", ["a/b", "c/d", "e/f"], "c/d"),
   ).toBe("Claude Fable 5.2 is 2nd in the builder list. Save to keep it.");

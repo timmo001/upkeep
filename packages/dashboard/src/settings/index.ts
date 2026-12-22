@@ -34,6 +34,7 @@ import { AutomationId } from "@upkeep/api/ids";
 import type {
   Ranked,
   Recommendations,
+  RoleRecommendation,
   Task,
 } from "@upkeep/api/infra/Recommendations";
 import type {
@@ -80,8 +81,9 @@ import { ContextConsumer } from "@lit/context";
 import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
 import { pairingLink } from "./pairing.ts";
 import { restartText } from "./restart.ts";
-import { css, html, nothing } from "lit";
+import { css, html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import { ifDefined } from "lit/directives/if-defined.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import "./chat.ts";
@@ -91,6 +93,7 @@ import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-control-group.ts";
 import "@timmo001/groundwork-ui/define/gw-copy.ts";
+import "@timmo001/groundwork-ui/define/gw-dialog.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -99,6 +102,7 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
+import type { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import { memoised, since } from "../live/support.ts";
@@ -148,14 +152,17 @@ import {
   withoutEntry,
 } from "./form.ts";
 import {
+  addedText,
   appliedText,
   contextText,
-  modelOf,
   orderText,
   places,
+  placeText,
+  positionsOf,
   scoreLines,
   sourceName,
   sourceText,
+  standingIn,
   unorderedText,
   withModelAt,
 } from "./recommended.ts";
@@ -328,6 +335,8 @@ export class SettingsSheet extends Sheet implements Guard {
     form: { state: true },
     profilesForm: { state: true },
     recommendations: { state: true },
+    recommending: { state: true },
+    added: { state: true },
     applyAt: { state: true },
     applyModel: { state: true },
     refresh: { state: true },
@@ -677,12 +686,19 @@ export class SettingsSheet extends Sheet implements Guard {
         align-items: end;
       }
 
-      /* Recommended: where the lists stand on the rankings, a role's under its list */
-      .role {
-        display: grid;
-        gap: var(--gw-space-3);
-        align-content: start;
-        min-inline-size: 0;
+      /* Recommended: where the lists stand on the rankings, from each role's heading into a dialog */
+      .role-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-2) var(--gw-space-3);
+      }
+
+      .group.rankings {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-2) var(--gw-space-3);
       }
 
       .sources,
@@ -695,34 +711,30 @@ export class SettingsSheet extends Sheet implements Guard {
         list-style: none;
       }
 
-      .recommended {
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: var(--gw-radius-control);
-        padding: var(--gw-space-2) var(--gw-space-3);
-      }
-
-      .recommended summary {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--gw-space-1) var(--gw-space-3);
-        min-block-size: max(var(--gw-target-min, 0px), var(--gw-space-8));
-        cursor: pointer;
-      }
-
-      .recommended summary:focus-visible {
-        outline: var(--gw-focus-width) solid var(--gw-color-focus);
-        outline-offset: 2px;
-      }
-
       .recommended-body {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
-        padding-block: var(--gw-space-2) var(--gw-space-1);
       }
 
       .ranked-list {
         gap: var(--gw-space-3);
+      }
+
+      .ranked-list > li + li {
+        padding-block-start: var(--gw-space-3);
+        border-block-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .apply > gw-select {
+        flex: 1 1 10rem;
+        min-inline-size: 0;
+      }
+
+      /* A provider's ids are long, so it has a line of its own */
+      .apply > gw-select[data-apply-model] {
+        flex-basis: 100%;
       }
 
       .ranked {
@@ -825,8 +837,12 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private saved: Settings | undefined;
   declare private form: SettingsForm | undefined;
   declare private profilesForm: ProfilesForm | undefined;
-  /** What model-check last wrote: how each role's models and the best few others score. Read-only; only Apply puts one in a list. */
+  /** What model-check last wrote: how each role's models and the best few others score. Read-only; only Add puts one in a list. */
   declare private recommendations: Recommendations | undefined;
+  /** The role the recommendations dialog was last opened for. */
+  declare private recommending: Role | undefined;
+  /** The models added from the dialog since it opened, by name. */
+  declare private added: ReadonlySet<string>;
   /** Where a recommended model is put in its role's list, and which of its providers, where the person changed them; by role and name. */
   declare private applyAt: ReadonlyMap<string, string>;
   declare private applyModel: ReadonlyMap<string, string>;
@@ -871,6 +887,7 @@ export class SettingsSheet extends Sheet implements Guard {
   private reads = 0;
   private confirmation: GwPopover | undefined;
   private readonly renamer = createRef<RenameDialog>();
+  private readonly recommender = createRef<GwDialog>();
 
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
@@ -909,6 +926,8 @@ export class SettingsSheet extends Sheet implements Guard {
 
   /** Asks first, in a popover at `anchor` (in the middle without one); the action runs only when its confirm button closed the popover. */
   private ask(asking: Asking, anchor?: Element) {
+    // Back and the sheet's close can ask while the dialog is up, over the question
+    this.recommender.value?.close();
     this.asking = asking;
     this.confirmation?.show(anchor);
   }
@@ -935,6 +954,8 @@ export class SettingsSheet extends Sheet implements Guard {
     this.form = undefined;
     this.profilesForm = undefined;
     this.recommendations = undefined;
+    this.recommending = undefined;
+    this.added = new Set();
     this.applyAt = new Map();
     this.applyModel = new Map();
     this.refresh = "idle";
@@ -1460,6 +1481,13 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  private recommend(role: Role) {
+    this.recommending = role;
+    this.added = new Set();
+    this.say("recommended", undefined);
+    void this.updateComplete.then(() => this.recommender.value?.show());
+  }
+
   /** Puts a recommended model into its role's global list at the place picked, as an edit the person still has to Save. */
   private applyRecommended(role: Role, ranked: Ranked) {
     const form = this.profilesForm;
@@ -1481,6 +1509,12 @@ export class SettingsSheet extends Sheet implements Guard {
       tone: "ok",
       text: appliedText(ranked.name, role, next, model),
     });
+    this.added = new Set(this.added).add(ranked.name);
+
+    // Its row, and the focus with it, is gone: what replaced it takes the focus
+    void this.updateComplete.then(() =>
+      this.found(`[data-added="${CSS.escape(ranked.name)}"]`)?.focus(),
+    );
   }
 
   /** Queues model-check by hand, then reads the recommendations again until its run has written them. */
@@ -1588,87 +1622,120 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
-  /** The rankings' sources and when they were last read, a Refresh, and the names the table doesn't map. */
-  private rankingsBlock() {
-    const found = this.recommendations;
+  /** How long ago model-check last read the rankings. */
+  private checkedText(at: DateTime.Utc) {
+    const ago = since(DateTime.toEpochMillis(at), Date.now());
+
+    return ago === "now" ? "just now" : `${ago} ago`;
+  }
+
+  /** Refresh and what it said, on the page and in the dialog. */
+  private refreshControl() {
     const busy = this.refresh === "asking" || this.refresh === "waiting";
 
+    return html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-refresh-recommended
+        ?disabled=${busy}
+        @click=${() => this.refreshRecommended()}
+        >${busy ? "Checking" : "Refresh"}</gw-button
+      >
+      ${this.note("recommended")}`;
+  }
+
+  /** When the rankings were last read, a Refresh, and the names the table doesn't map. */
+  private rankingsBlock() {
+    const found = this.recommendations;
+
     return html`<div
-      class="group"
+      class="group rankings"
       data-recommended-status
       data-find="recommended-models"
       tabindex="-1"
     >
-      <h3>Recommended</h3>
-      <p class="muted">
-        How the models in each role's lists, and the best few outside them,
-        score on public rankings. This never changes a list: Apply puts one in
-        the role's list below, and you Save it.
-      </p>
       ${
         found === undefined || found.checkedAt === undefined
-          ? html`<p class="muted" data-recommended-empty>
-              Nothing yet. Model check reads the rankings once a week.
-            </p>`
-          : html`<ul class="sources">
-              ${found.sources.map(
-                (source) =>
-                  html`<li class="pick-hint" data-source=${source.id}>
-                    ${sourceText(source)}
-                  </li>`,
-              )}
-              <li class="pick-hint" data-checked>
-                Checked
-                ${
-                  since(DateTime.toEpochMillis(found.checkedAt), Date.now()) ===
-                  "now"
-                    ? "just now"
-                    : `${since(DateTime.toEpochMillis(found.checkedAt), Date.now())} ago`
-                }
-              </li>
-            </ul>`
+          ? html`<span class="muted" data-recommended-empty
+              >Recommended: nothing yet. Model check reads the rankings once a
+              week.</span
+            >`
+          : html`<span class="muted" data-checked
+              >Recommended: sources checked
+              ${this.checkedText(found.checkedAt)}</span
+            >`
       }
-      <div class="refresh">
-        <gw-button
-          size="small"
-          data-refresh-recommended
-          ?disabled=${busy}
-          @click=${() => this.refreshRecommended()}
-          >${busy ? "Checking" : "Refresh"}</gw-button
-        >
-        ${this.note("recommended")}
-      </div>
+      ${this.refreshControl()}
       ${
         found === undefined || found.unmapped.length === 0
           ? nothing
-          : html`<p class="pick-hint" data-unmapped>
-              Not mapped to a model OpenCode serves:
+          : html`<span class="pick-hint" data-unmapped>
+              Not mapped:
               ${found.unmapped
                 .map(
                   (each) =>
                     `${each.name} (${sourceName(each.source)}, ${each.rank})`,
                 )
                 .join(", ")}.
-            </p>`
+            </span>`
       }
     </div>`;
   }
 
+  private recommendationFor(role: Role) {
+    return this.recommendations?.roles.find((found) => found.role === role);
+  }
+
+  /** A role heading's way into its recommendations, with how many there are to add. */
+  private recommendButton(role: Role, form: ProfilesForm) {
+    const entry = this.recommendationFor(role);
+
+    if (entry === undefined) return nothing;
+
+    const count = standingIn(form.roles[role] ?? [], entry).outside.length;
+
+    return html`<gw-button
+      size="small"
+      appearance="outlined"
+      data-recommend=${role}
+      label=${`Recommended for ${role}${count === 0 ? "" : `, ${count} to add`}`}
+      @click=${() => this.recommend(role)}
+      >Recommended${
+        count === 0
+          ? nothing
+          : html` <gw-chip size="xs" tone="accent" data-to-add
+              >${count} to add</gw-chip
+            >`
+      }</gw-button
+    >`;
+  }
+
+  /** One recommended model: its place in the role's list where it has one, its figures, and Add where it is offered. */
   private rankedRow(
     role: Role,
     ranked: Ranked,
     tasks: ReadonlyArray<Task>,
-    list: ReadonlyArray<string> | undefined,
+    list: ReadonlyArray<string>,
+    offered: boolean,
   ) {
     const key = `${role}:${ranked.name}`;
     const lines = scoreLines(ranked.scores);
     const unordered = unorderedText(tasks, ranked.scores);
-    const choices = places(list ?? []);
+    const at = positionsOf(list, ranked.models);
+    const choices = places(list);
     const model = this.applyModel.get(key) ?? ranked.models[0];
 
     return html`<li class="ranked" data-ranked=${key}>
       <div class="ranked-head">
         <span class="ranked-name">${ranked.name}</span>
+        ${
+          at.length === 0
+            ? nothing
+            : html`<gw-chip size="small" tone="accent" data-place
+                >${placeText(at)}</gw-chip
+              >`
+        }
         ${
           ranked.problem === undefined
             ? nothing
@@ -1702,7 +1769,7 @@ export class SettingsSheet extends Sheet implements Guard {
           : html`<span class="pick-hint" data-unordered>${unordered}</span>`
       }
       ${
-        list === undefined
+        !offered
           ? nothing
           : html`<div class="apply">
               ${
@@ -1734,65 +1801,128 @@ export class SettingsSheet extends Sheet implements Guard {
                 }}
               ></gw-select>
               <gw-button
-                size="small"
                 data-apply=${key}
+                label=${`Add ${ranked.name}`}
                 @click=${() => this.applyRecommended(role, ranked)}
-                >Apply</gw-button
+                >Add</gw-button
               >
             </div>`
       }
     </li>`;
   }
 
-  /** A role's models as the rankings see them: those in a list, and the best few outside, each with Apply. Closed until opened. */
-  private recommendedFor(role: Role, form: ProfilesForm) {
-    const entry = this.recommendations?.roles.find(
-      (found) => found.role === role,
+  /** A role's models as the rankings see them: those to add first, then those in its list. */
+  private recommendedBody(
+    role: Role,
+    entry: RoleRecommendation,
+    list: ReadonlyArray<string>,
+  ) {
+    const found = this.recommendations;
+    const { outside, inList, elsewhere } = standingIn(list, entry);
+    const offered = new Set(outside);
+
+    // A model just added leaves what it did where its row was
+    const toAdd = entry.others.filter(
+      (each) => offered.has(each) || this.added.has(each.name),
     );
 
-    if (entry === undefined) return nothing;
+    const rows = (models: ReadonlyArray<Ranked>) =>
+      html`<ul class="ranked-list">
+        ${models.map((each) =>
+          this.rankedRow(role, each, entry.tasks, list, false),
+        )}
+      </ul>`;
 
-    const list = form.roles[role] ?? [];
-    const inList = new Set(list.map(modelOf));
+    return html`<div class="recommended-body">
+      <p class="pick-hint" data-recommended-order>${orderText(entry.tasks)}</p>
+      ${
+        entry.note === undefined
+          ? nothing
+          : html`<p class="pick-hint" data-recommended-note>${entry.note}</p>`
+      }
+      ${
+        found === undefined || found.checkedAt === undefined
+          ? nothing
+          : html`<ul class="sources">
+              ${found.sources.map(
+                (source) =>
+                  html`<li class="pick-hint" data-source=${source.id}>
+                    ${sourceText(source)}
+                  </li>`,
+              )}
+              <li class="pick-hint">
+                Checked ${this.checkedText(found.checkedAt)}
+              </li>
+            </ul>`
+      }
+      <div class="refresh">${this.refreshControl()}</div>
+      <h3>Not in the list</h3>
+      ${
+        toAdd.length === 0
+          ? html`<span class="pick-hint">None to suggest.</span>`
+          : html`<ul class="ranked-list">
+              ${repeat(
+                toAdd,
+                (each) => each.name,
+                (each) =>
+                  offered.has(each)
+                    ? this.rankedRow(role, each, entry.tasks, list, true)
+                    : html`<li>
+                        <gw-alert
+                          tone="success"
+                          heading=${each.name}
+                          data-added=${each.name}
+                          tabindex="-1"
+                          >${addedText(positionsOf(list, each.models)[0] ?? 0)}</gw-alert
+                        >
+                      </li>`,
+              )}
+            </ul>`
+      }
+      <h3>In the list</h3>
+      ${
+        inList.length === 0
+          ? html`<span class="pick-hint">None of these is in it.</span>`
+          : rows(inList)
+      }
+      ${
+        elsewhere.length === 0
+          ? nothing
+          : html`<h3>In other lists</h3>
+              ${rows(elsewhere)}`
+      }
+    </div>`;
+  }
 
-    const others = entry.others.filter(
-      (each) => !each.models.some((model) => inList.has(model)),
-    );
+  /** Escape and Tab in the dialog are its own: the sheet around it would close on the one and move the focus on the other. */
+  private readonly onRecommenderKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" || event.key === "Tab") event.stopPropagation();
+  };
 
-    return html`<details class="recommended" data-recommended=${role}>
-      <summary>
-        <span class="override-name">Recommended</span>
-        <span class="pick-hint" data-recommended-count>
-          ${others.length === 0 ? "Nothing outside the list" : `${others.length} outside the list`}
-        </span>
-      </summary>
-      <div class="recommended-body">
-        <p class="pick-hint" data-recommended-order>
-          ${orderText(entry.tasks)}
-        </p>
-        ${
-          entry.note === undefined
-            ? nothing
-            : html`<p class="pick-hint" data-recommended-note>${entry.note}</p>`
-        }
-        <span class="pick-label">In a list</span>
-        <ul class="ranked-list">
-          ${entry.listed.map((each) =>
-            this.rankedRow(role, each, entry.tasks, undefined),
-          )}
-        </ul>
-        <span class="pick-label">Outside the lists</span>
-        ${
-          others.length === 0
-            ? html`<span class="pick-hint">None to suggest.</span>`
-            : html`<ul class="ranked-list">
-                ${others.map((each) =>
-                  this.rankedRow(role, each, entry.tasks, list),
-                )}
-              </ul>`
-        }
-      </div>
-    </details>`;
+  private recommendedDialog() {
+    const role = this.recommending;
+
+    const entry = role === undefined ? undefined : this.recommendationFor(role);
+
+    // Its close is its own, not the sheet's around it. `live`, as closing keeps what Add did and so has nothing to discard
+    return html`<gw-dialog
+      ${ref(this.recommender)}
+      live
+      heading=${role === undefined ? "" : `Recommended for ${role}`}
+      data-recommended=${role ?? nothing}
+      @close=${(event: Event) => event.stopPropagation()}
+      @keydown=${this.onRecommenderKey}
+    >
+      ${
+        role === undefined || entry === undefined
+          ? nothing
+          : this.recommendedBody(
+              role,
+              entry,
+              this.profilesForm?.roles[role] ?? [],
+            )
+      }
+    </gw-dialog>`;
   }
 
   /** Reads the models of the first connected machine that can list some, newest read wins. */
@@ -1867,6 +1997,7 @@ export class SettingsSheet extends Sheet implements Guard {
     help: string,
     required: boolean,
     find?: string,
+    action: TemplateResult | typeof nothing = nothing,
   ) {
     const form = this.profilesForm;
     const entries = form === undefined ? [] : this.listIn(form, list);
@@ -1903,7 +2034,10 @@ export class SettingsSheet extends Sheet implements Guard {
       tabindex=${ifDefined(find === undefined ? undefined : "-1")}
       data-find=${ifDefined(find)}
     >
-      <span class="pick-label">${label}</span>
+      <div class="role-head">
+        <span class="pick-label">${label}</span>
+        ${action}
+      </div>
       ${help === "" ? nothing : html`<span class="pick-hint">${help}</span>`}
       ${
         entries.length === 0
@@ -2077,17 +2211,15 @@ export class SettingsSheet extends Sheet implements Guard {
           ${roles.map((role) => {
             const { label, help } = this.about(`role-${role}`);
 
-            return html`<div class="role">
-              ${this.modelLists(
-                { where: "roles", role },
-                `role-${role}`,
-                label,
-                help,
-                true,
-                `role-${role}`,
-              )}
-              ${this.recommendedFor(role, form)}
-            </div>`;
+            return this.modelLists(
+              { where: "roles", role },
+              `role-${role}`,
+              label,
+              help,
+              true,
+              `role-${role}`,
+              this.recommendButton(role, form),
+            );
           })}
         </div>
       </div>
@@ -3246,6 +3378,7 @@ export class SettingsSheet extends Sheet implements Guard {
 
   /** What picking or leaving a section shows: the detail slides in, on a narrow screen as a page of its own. */
   private show(id: SectionId | undefined, type: "gw-forward" | "gw-back") {
+    this.recommender.value?.close();
     this.markedId = undefined;
 
     if (this.narrow) {
@@ -3703,6 +3836,7 @@ export class SettingsSheet extends Sheet implements Guard {
           >${this.asking?.label ?? "Confirm"}</gw-button
         >
       </gw-popover>
+      ${this.recommendedDialog()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>`;
   }
 
