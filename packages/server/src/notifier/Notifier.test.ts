@@ -590,6 +590,7 @@ for (const [how, settle] of settling) {
           title: "Run it",
           tag: `held:${item.id}`,
           level: "alert",
+          expires: start + 30 * 60 * 1000,
           data: {
             held: item.id,
             expires: String(start + 30 * 60 * 1000),

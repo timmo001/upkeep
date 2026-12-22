@@ -66,19 +66,24 @@ export const ttlSeconds = (notification: Notification, now: DateTime.Utc) =>
       );
 
 /**
- * The notification as the service worker shows it. `data.expires` is when it
- * closes itself, in Unix milliseconds; each action carries the answer the
- * worker sends in place, and falls back to opening `link` when it can't.
+ * The notification as the service worker and the Android shell show it.
+ * `expires` is when it closes, in Unix milliseconds: the shell reads it at the
+ * top, the service worker in `data`, since the browser keeps only that with a
+ * shown notification. Each action carries the answer sent in place, and falls
+ * back to opening `link` when it can't.
  */
 export const payloadOf = (notification: Notification) => {
   const link = notification.url ?? "./";
   const held = notification.held;
 
+  const expires =
+    notification.expires === undefined
+      ? undefined
+      : DateTime.toEpochMillis(notification.expires);
+
   const data = {
     ...(held !== undefined && { held }),
-    ...(notification.expires !== undefined && {
-      expires: String(DateTime.toEpochMillis(notification.expires)),
-    }),
+    ...(expires !== undefined && { expires: String(expires) }),
   } satisfies Record<string, string>;
 
   const actions =
@@ -99,6 +104,7 @@ export const payloadOf = (notification: Notification) => {
     link,
     tag: notification.key,
     level: notification.urgent || notification.active ? "alert" : "passive",
+    ...(expires !== undefined && { expires }),
     ...(actions.length > 0 && { actions }),
     ...(Object.keys(data).length > 0 && { data }),
   } satisfies PushPayload);
