@@ -220,7 +220,7 @@ export const layerSql = Layer.effect(
 
         return yield* new NotDelivered({
           message:
-            "General can't be reached just now. Try again in a few minutes.",
+            "Upkeep can't be reached just now. Try again in a few minutes.",
         });
       }
 
