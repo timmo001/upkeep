@@ -133,17 +133,17 @@ test("a model that isn't served or is retired is never offered, and a model outs
 test("a model with two providers lists those in the lists, in the table's order", () => {
   const found = of("coordinator", {
     ...defaults,
-    coordinator: ["claude-agent/opus", "github-copilot/claude-opus-5.5"],
+    coordinator: ["claude-agent/sonnet", "github-copilot/claude-sonnet-5.6"],
   });
 
   expect(found.listed).toHaveLength(1);
   expect<ReadonlyArray<string> | undefined>(found.listed[0]?.models).toEqual([
-    "github-copilot/claude-opus-5.5",
-    "claude-agent/opus",
+    "github-copilot/claude-sonnet-5.6",
+    "claude-agent/sonnet",
   ]);
   expect<ReadonlyArray<string> | undefined>(found.listed[0]?.listed).toEqual([
-    "github-copilot/claude-opus-5.5",
-    "claude-agent/opus",
+    "github-copilot/claude-sonnet-5.6",
+    "claude-agent/sonnet",
   ]);
 });
 

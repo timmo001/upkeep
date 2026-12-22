@@ -35,16 +35,26 @@ export const known: ReadonlyArray<KnownModel> = [
     models: ["claude-agent/claude-fable-5-1"],
   },
   {
+    name: "Claude Opus 5.6",
+    livebench: "claude-opus-5.6",
+    models: ["claude-agent/opus"],
+  },
+  {
     name: "Claude Opus 5.5",
     livebench: "claude-opus-5.5",
     arena: "Claude Opus 5.5",
-    models: ["github-copilot/claude-opus-5.5", "claude-agent/opus"],
+    models: ["github-copilot/claude-opus-5.5"],
+  },
+  {
+    name: "Claude Sonnet 5.6",
+    livebench: "claude-sonnet-5.6",
+    models: ["github-copilot/claude-sonnet-5.6", "claude-agent/sonnet"],
   },
   {
     name: "Claude Sonnet 5.5",
     livebench: "claude-sonnet-5.5",
     arena: "Claude Sonnet 5.5",
-    models: ["github-copilot/claude-sonnet-5.5", "claude-agent/sonnet"],
+    models: ["github-copilot/claude-sonnet-5.5"],
   },
   {
     name: "Claude Haiku 5.5",
