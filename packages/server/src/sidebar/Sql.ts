@@ -21,18 +21,15 @@ import {
 } from "@upkeep/api/coordinators/repos";
 import * as Github from "@upkeep/api/github/Service";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
-import type {
-  CoordinatorId,
-  LogEntryId,
-  RepoSlug,
-  WorkId,
-} from "@upkeep/api/ids";
+import type { CoordinatorId, LogEntryId, WorkId } from "@upkeep/api/ids";
+import { RepoSlug } from "@upkeep/api/ids";
 import * as Held from "@upkeep/api/held/Service";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import {
   type CatchUp,
   type Commit,
+  type CommitDetail,
   commitsListed,
   commitsMost,
   commitsPerRepo,
@@ -41,9 +38,12 @@ import {
 import { buildOf } from "@upkeep/api/swap";
 import * as Work from "@upkeep/api/work/Service";
 import {
+  Cache,
   Clock,
   DateTime,
+  Duration,
   Effect,
+  Exit,
   Layer,
   Ref,
   Result,
@@ -54,6 +54,7 @@ import { SqlClient } from "effect/sql";
 import { UserGitHub } from "../github/UserGitHub.ts";
 import { RunningVersion } from "../host/guard.ts";
 import { catchUpOf, firstLookBackMs } from "./catch-up.ts";
+import { type Content, readCommit } from "./commit-detail.ts";
 import {
   type Builds,
   CommitReply,
@@ -82,6 +83,10 @@ const mostSources = 60;
 
 /** The most compared builds kept. */
 const mostComparisons = 40;
+
+/** The most commits whose pages are kept, and the most build-to-commit answers. */
+const keptCommits = 200;
+const keptContains = 400;
 
 /** The pages of the log the catch-up reads, 200 rows each, newest first. */
 const logPages = 5;
@@ -112,6 +117,43 @@ export const layerSql = Layer.effect(
     const kept = yield* Ref.make<ReadonlyMap<string, Kept>>(new Map());
     const compared = yield* Ref.make<ReadonlyMap<string, Missing>>(new Map());
     const lock = yield* Semaphore.make(1);
+
+    // A commit never changes, so its page is read once; a failure is not kept
+    const commitPages = yield* Cache.makeWith(
+      (key: string) => {
+        const [repo = "", sha = ""] = key.split("@");
+
+        return readCommit(user, RepoSlug.make(repo), sha);
+      },
+      {
+        capacity: keptCommits,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+      },
+    );
+
+    // Whether a build contains a commit, by `build...sha`: both are fixed, so
+    // an answer holds. A build GitHub doesn't know is asked about again later
+    const contains = yield* Cache.makeWith(
+      (key: string) =>
+        user
+          .use((client) =>
+            client.rest(
+              {
+                method: "GET",
+                endpoint: `repos/${upkeepRepo}/compare/${key}`,
+                query: { per_page: 1 },
+              },
+              Schema.Struct({ ahead_by: Schema.Int }),
+            ),
+          )
+          .pipe(Effect.map((answer) => answer.ahead_by === 0)),
+      {
+        capacity: keptContains,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.infinity : Duration.minutes(5),
+      },
+    );
 
     /** Whether a push to the repository's default branch has landed since `at`. */
     const pushedSince = Effect.fnUntraced(function* (
@@ -262,17 +304,20 @@ export const layerSql = Layer.effect(
       return missing;
     });
 
-    const buildsFor = Effect.fnUntraced(function* (tip: string) {
+    /** The builds that run, each with what it lacks of the commits asked about. */
+    const buildsFor = Effect.fnUntraced(function* <E, R>(
+      missingFrom: (version: string) => Effect.Effect<Missing, E, R>,
+    ) {
       const server = yield* RunningVersion;
       const running = yield* machines.list();
 
       return {
         server,
-        serverMissing: yield* missingFrom(server, tip),
+        serverMissing: yield* missingFrom(server),
         machines: yield* Effect.forEach(
           running.filter((machine) => machine.connected),
           (machine) =>
-            Effect.map(missingFrom(machine.version, tip), (missing) => ({
+            Effect.map(missingFrom(machine.version), (missing) => ({
               name: machine.name ?? machine.id,
               missing,
             })),
@@ -353,7 +398,10 @@ export const layerSql = Layer.effect(
 
       const tip = reads.find((read) => read.repo === upkeepRepo)?.sha;
 
-      const builds = tip === undefined ? undefined : yield* buildsFor(tip);
+      const builds =
+        tip === undefined
+          ? undefined
+          : yield* buildsFor((version) => missingFrom(version, tip));
 
       return {
         commits: newestFirst(
@@ -401,6 +449,59 @@ export const layerSql = Layer.effect(
         failed: found.failed,
         at: yield* Clock.currentTimeMillis,
       };
+    });
+
+    /** Whether the build `version` names lacks the commit: `undefined` when it names no commit or GitHub can't say. */
+    const lacks = Effect.fnUntraced(function* (version: string, sha: string) {
+      const build = buildOf(version)?.commit;
+
+      if (build === undefined) return undefined;
+
+      return yield* Cache.get(contains, `${build}...${sha}`).pipe(
+        Effect.map((held): Missing => new Set(held ? [] : [sha])),
+        Effect.orElseSucceed(() => undefined),
+      );
+    });
+
+    const markedOne = Effect.fnUntraced(function* (content: Content) {
+      const read: Read = {
+        repo: content.repo,
+        sha: content.sha,
+        subject: "",
+        author: content.author,
+        at: content.at,
+        url: content.url,
+      };
+
+      const builds =
+        content.repo === upkeepRepo
+          ? yield* buildsFor((version) => lacks(version, content.sha))
+          : undefined;
+
+      const [marked] = mark([read], builds);
+
+      return {
+        ...content,
+        standing: marked?.standing ?? "pushed",
+        ...(marked?.build !== undefined && { build: marked.build }),
+        ...(marked?.behind !== undefined && { behind: marked.behind }),
+      } satisfies CommitDetail;
+    });
+
+    const commit = Effect.fn("Sidebar.commit")(function* (input: {
+      readonly repo: RepoSlug;
+      readonly sha: string;
+    }) {
+      const content = yield* Cache.get(
+        commitPages,
+        `${input.repo}@${input.sha}`,
+      );
+
+      // Asked by a short sha: kept under the full one too, which parents name
+      if (content.sha !== input.sha)
+        yield* Cache.set(commitPages, `${input.repo}@${content.sha}`, content);
+
+      return yield* markedOne(content);
     });
 
     const seenAt = Effect.fnUntraced(function* (coordinator: string) {
@@ -534,6 +635,6 @@ export const layerSql = Layer.effect(
       return yield* catchUpSince(input, now);
     });
 
-    return Sidebar.of({ commits, catchUp, markSeen });
+    return Sidebar.of({ commits, commit, catchUp, markSeen });
   }),
 );

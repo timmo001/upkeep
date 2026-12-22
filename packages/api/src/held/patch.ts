@@ -25,11 +25,12 @@ const isFile = (segment: string) => segment.startsWith("diff --git ");
 const isBinary = (segment: string) =>
   /^(?:GIT binary patch|Binary files )/m.test(segment);
 
-const note = (segment: string, size: number, why: string) => {
-  const line = segment.split("\n", 1)[0] ?? "";
+/** A file's `diff --git` line and why none of it follows, in place of its section; `filesOf` reads the reason back. */
+export const leftOut = (header: string, why: string) =>
+  `${header}\n# Upkeep kept none of this file: ${why}\n`;
 
-  return `${line}\n# Upkeep kept none of this file: ${size} bytes, ${why}\n`;
-};
+const note = (segment: string, size: number, why: string) =>
+  leftOut(segment.split("\n", 1)[0] ?? "", `${size} bytes, ${why}`);
 
 /** The longest whole-character prefix of `text` that fits in `limit` bytes. */
 const truncate = (text: string, limit: number) =>

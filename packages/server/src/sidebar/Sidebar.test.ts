@@ -21,6 +21,7 @@ import {
 import * as Machines from "@upkeep/api/machines/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { commitsPerRepo, upkeepRepo } from "@upkeep/api/sidebar";
+import { filesOf } from "@upkeep/api/held/patch";
 import * as Work from "@upkeep/api/work/Service";
 import { DateTime, Effect, Layer, Option, Redacted, Stream } from "effect";
 import { testLayer } from "../coordinators/testing.ts";
@@ -41,6 +42,8 @@ interface World {
   commits: Record<string, ReadonlyArray<string>>;
   /** The commits each `build...tip` comparison lacks. */
   compare: Record<string, ReadonlyArray<string>>;
+  /** What `commits/<ref>` answers, by the ref asked for. */
+  pages?: Record<string, ReturnType<typeof commitPage>>;
   events: ReadonlyArray<Event>;
   machines: ReadonlyArray<Machine>;
   down: boolean;
@@ -84,6 +87,26 @@ const answer =
       };
     }
 
+    const page = /^\/repos\/.+\/commits\/(.+)$/.exec(call.path)?.[1];
+
+    if (page !== undefined) {
+      const found = world.pages?.[page];
+
+      return found === undefined
+        ? { status: 422, body: { message: "No commit found" } }
+        : { status: 200, body: found };
+    }
+
+    if (call.path.includes("/contents/")) {
+      const ref = new URLSearchParams(call.search).get("ref") ?? "";
+
+      return {
+        status: 200,
+        body: {},
+        text: `export const at = "${ref}";\n`,
+      };
+    }
+
     const compare = /^\/repos\/.+\/compare\/(.+)$/.exec(call.path)?.[1];
 
     if (compare !== undefined) {
@@ -91,7 +114,13 @@ const answer =
 
       return missing === undefined
         ? { status: 404, body: { message: "Not Found" } }
-        : { status: 200, body: { commits: missing.map((sha) => ({ sha })) } };
+        : {
+            status: 200,
+            body: {
+              ahead_by: missing.length,
+              commits: missing.map((sha) => ({ sha })),
+            },
+          };
     }
 
     return { status: 200, body: {} };
@@ -476,4 +505,184 @@ test("commits of every coordinator come with the repositories to filter by, and 
   expect(one.commits.map((commit) => commit.sha)).toEqual(["b2000001"]);
   expect(one.repos).toEqual(everyone.repos);
   expect(everyone.next).toBeUndefined();
+});
+
+const sha = (digit: string) => digit.repeat(40);
+
+/** What `GET commits/<sha>` answers for a commit of `files`, whose parents are `parents`. */
+const commitPage = (
+  id: string,
+  parents: ReadonlyArray<string>,
+  files: ReadonlyArray<{
+    readonly filename: string;
+    readonly status?: string;
+    readonly previous_filename?: string;
+    /** `undefined` for a file GitHub gives no diff of. */
+    readonly patch?: string | undefined;
+    readonly changes?: number;
+  }>,
+) => ({
+  sha: id,
+  html_url: `https://github.com/timmo001/kestrel/commit/${id}`,
+  commit: {
+    message: "Do a thing\n\nBecause of another",
+    author: { name: "Aidan", date: "2026-12-18T12:00:00Z" },
+    committer: { date: "2026-12-18T12:00:00Z" },
+  },
+  author: { login: "timmo001", avatar_url: "https://example.invalid/a" },
+  parents: parents.map((parent) => ({ sha: parent })),
+  stats: { additions: 3, deletions: 1 },
+  files: files.map((file) => ({
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    changes: 1,
+    patch: "@@ -1 +1 @@\n-a\n+b",
+    ...file,
+  })),
+});
+
+const detailOf = (repo: string, ref: string) =>
+  Effect.flatMap(Sidebar, (sidebar) =>
+    sidebar.commit({ repo: RepoSlug.make(repo), sha: ref }),
+  );
+
+test("a commit's page is read from GitHub once and kept, with its diff, parents and semantic diffs", async () => {
+  const seen: Array<Seen> = [];
+  const id = sha("c");
+
+  const [first, again, short] = await run(
+    world({
+      pages: {
+        [id]: commitPage(id, [sha("p")], [{ filename: "src/a.ts" }]),
+        ccccccc: commitPage(id, [sha("p")], [{ filename: "src/a.ts" }]),
+      },
+    }),
+    seen,
+    Effect.all([
+      detailOf("timmo001/kestrel", "ccccccc"),
+      detailOf("timmo001/kestrel", id),
+      detailOf("timmo001/kestrel", "ccccccc"),
+    ]),
+  );
+
+  expect(first).toMatchObject({
+    sha: id,
+    message: "Do a thing\n\nBecause of another",
+    author: "timmo001",
+    parents: [sha("p")],
+    standing: "pushed",
+    files: 1,
+    more: false,
+  });
+  expect(first.patch).toContain("diff --git a/src/a.ts b/src/a.ts\n");
+  expect(first.patch).toContain("+++ b/src/a.ts\n@@ -1 +1 @@");
+  expect(first.semantic.map((each) => each.path)).toEqual(["src/a.ts"]);
+  expect(first.semantic[0]?.oldText).toContain(sha("p"));
+  expect(again).toEqual(first);
+  expect(short).toEqual(first);
+  expect(seen.filter((call) => call.path.includes("/commits/"))).toHaveLength(
+    1,
+  );
+});
+
+test("a commit GitHub doesn't have is not found, and asked for again next time", async () => {
+  const seen: Array<Seen> = [];
+
+  const failures = await run(
+    world(),
+    seen,
+    Effect.all([
+      detailOf("timmo001/kestrel", sha("d")).pipe(Effect.flip),
+      detailOf("timmo001/kestrel", sha("d")).pipe(Effect.flip),
+    ]),
+  );
+
+  expect(failures.map((failure) => failure._tag)).toEqual([
+    "CommitNotFound",
+    "CommitNotFound",
+  ]);
+  expect(seen).toHaveLength(2);
+});
+
+test("in Upkeep's repository a commit says whether the build has it and which machines are behind, asked about once", async () => {
+  const seen: Array<Seen> = [];
+  const id = sha("e");
+
+  const { live, waiting } = await run(
+    world({
+      pages: {
+        [id]: commitPage(id, [], []),
+        [sha("f")]: commitPage(sha("f"), [id], []),
+      },
+      compare: {
+        [`aaaaaaa...${id}`]: [],
+        [`bbbbbbb...${id}`]: [id],
+        [`aaaaaaa...${sha("f")}`]: [sha("f")],
+        [`bbbbbbb...${sha("f")}`]: [sha("f")],
+      },
+      machines: [machine("laptop", "0.0.0.r9.gbbbbbbb")],
+    }),
+    seen,
+    Effect.gen(function* () {
+      const live = yield* detailOf(upkeepRepo, id);
+      const waiting = yield* detailOf(upkeepRepo, sha("f"));
+
+      yield* detailOf(upkeepRepo, id);
+
+      return { live, waiting };
+    }),
+  );
+
+  expect(live).toMatchObject({
+    standing: "live",
+    build: server,
+    behind: ["laptop"],
+  });
+  expect(waiting.standing).toBe("not-live");
+  expect(seen.filter((call) => call.path.includes("/compare/"))).toHaveLength(
+    4,
+  );
+});
+
+test("files with no diff from GitHub, or past the cap, say why in their place", async () => {
+  const id = sha("1");
+  const huge = `@@ -1 +1 @@\n+${"x".repeat(3 * 1024 * 1024)}`;
+
+  const found = await run(
+    world({
+      pages: {
+        [id]: commitPage(
+          id,
+          [sha("0")],
+          [
+            { filename: "logo.png", changes: 0, patch: undefined },
+            { filename: "big.lock", changes: 9000, patch: undefined },
+            { filename: "huge.txt", patch: huge },
+            { filename: "notes.md", patch: "@@ -1 +1 @@\n-a\n+b" },
+            {
+              filename: "b.txt",
+              previous_filename: "a.txt",
+              status: "renamed",
+              changes: 0,
+              patch: undefined,
+            },
+          ],
+        ),
+      },
+    }),
+    [],
+    detailOf("timmo001/kestrel", id),
+  );
+
+  const parts = filesOf(found.patch);
+
+  expect(parts.map((part) => [part.path, part.note])).toEqual([
+    ["logo.png", "it's binary or empty, with no lines to show"],
+    ["big.lock", "1 line added and 0 removed, too big for GitHub to show"],
+    ["huge.txt", "1 line added and 0 removed, over the 2 MiB shown here"],
+    ["notes.md", undefined],
+    ["a.txt \u2192 b.txt", undefined],
+  ]);
+  expect(found.patch.length).toBeLessThan(2000);
 });

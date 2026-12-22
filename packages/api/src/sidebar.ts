@@ -1,7 +1,7 @@
 /**
- * The right column's two plain HTTP routes beside the RPC group, so nothing in
- * the protocol changes (as `/api/pull-requests` is). Both take a dashboard or
- * CLI token; times are epoch milliseconds.
+ * The right column's and the Commits sheet's plain HTTP routes beside the RPC
+ * group, so nothing in the protocol changes (as `/api/pull-requests` is). Each
+ * takes a dashboard or CLI token; times are epoch milliseconds.
  *
  * - `GET commitsPath?coordinator=&repo=&before=&limit=` answers a
  *   `CommitList`: the newest commits on the default branch of the
@@ -16,19 +16,25 @@
  *   says how many, and `before` is a `next` from an earlier answer, asking for
  *   the commits after it; older pages are read from GitHub as they are asked
  *   for.
+ * - `GET commitDetailPath?repo=&sha=` answers a `CommitDetail`: one commit of
+ *   any repository the user can read, with its message, parents, standing and
+ *   diff against its first parent. A commit never changes, so what GitHub gave
+ *   is kept and asked for once; only its standing is worked out afresh.
  * - `GET catchUpPath?coordinator=` answers a `CatchUp`: what has happened for a
  *   coordinator since the point its user last pressed Caught up, put together
  *   from facts with no model. `PUT catchUpPath?coordinator=` moves that point
  *   to now and answers the same.
  *
- * A refused request answers `{ error }`: 400 for no coordinator named, 401 for
- * no token or another scope, 404 for an unknown coordinator, 502 for GitHub
- * being unreachable.
+ * A refused request answers `{ error }`: 400 for a query it can't read (such
+ * as no coordinator named), 401 for no token or another scope, 404 for an
+ * unknown coordinator or commit, 502 for GitHub being unreachable.
  */
 import { Schema } from "effect";
 import { CoordinatorId, RepoSlug } from "./ids.ts";
+import { SemanticFile } from "./pull-requests.ts";
 
 export const commitsPath = "/api/commits";
+export const commitDetailPath = "/api/commits/detail";
 export const catchUpPath = "/api/catch-up/seen";
 
 /** Upkeep's own repository, the one whose commits are marked against builds. */
@@ -87,6 +93,37 @@ export const CommitList = Schema.Struct({
 });
 
 export interface CommitList extends Schema.Schema.Type<typeof CommitList> {}
+
+export const CommitDetail = Schema.Struct({
+  repo: RepoSlug,
+  /** The full sha. */
+  sha: Schema.NonEmptyString,
+  /** Its page on GitHub. */
+  url: Schema.NonEmptyString,
+  /** The whole message, subject first. */
+  message: Schema.String,
+  author: Schema.String,
+  /** The author's picture, when GitHub knows their account. */
+  avatar: Schema.NullOr(Schema.String),
+  at: Schema.Number,
+  /** The full sha of each parent; none for a first commit, two or more for a merge. */
+  parents: Schema.Array(Schema.NonEmptyString),
+  standing: Standing,
+  build: Commit.fields.build,
+  behind: Commit.fields.behind,
+  additions: Schema.Int,
+  deletions: Schema.Int,
+  /** How many files `patch` names. */
+  files: Schema.Int,
+  /** GitHub listed only the first of its files, and `patch` names no more. */
+  more: Schema.Boolean,
+  /** Against the first parent, at most 2 MiB; a file left out (binary, or too big) says why in its place. */
+  patch: Schema.String,
+  /** sem-jiff's semantic diff of some of the changed files it reads. */
+  semantic: Schema.Array(SemanticFile),
+});
+
+export interface CommitDetail extends Schema.Schema.Type<typeof CommitDetail> {}
 
 /**
  * What changed for a coordinator since `since`, the time its user last pressed

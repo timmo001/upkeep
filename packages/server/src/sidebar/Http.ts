@@ -1,13 +1,16 @@
 /**
- * The right column's routes (`@upkeep/api/sidebar` has their paths and
- * shapes), plain HTTP beside the RPC group, so nothing here is in the
- * protocol. A dashboard, CLI or worker token is needed for each: none is a 401, and
- * another scope a 401 too. No coordinator named is a 400, an unknown one a 404
- * and GitHub being unreachable a 502; each says why as `{ error }`.
+ * The right column's and the Commits sheet's routes (`@upkeep/api/sidebar` has
+ * their paths and shapes), plain HTTP beside the RPC group, so nothing here is
+ * in the protocol. A dashboard, CLI or worker token is needed for each: none
+ * is a 401, and another scope a 401 too. A query it can't read is a 400, an
+ * unknown coordinator or commit a 404 and GitHub being unreachable a 502; each
+ * says why as `{ error }`.
  */
 import {
   CatchUp,
   catchUpPath,
+  CommitDetail,
+  commitDetailPath,
   CommitList,
   commitsMost,
   commitsPath,
@@ -29,6 +32,7 @@ const statusOf = (tag: string) => {
     case "Unauthorized":
       return 401;
     case "CoordinatorNotFound":
+    case "CommitNotFound":
       return 404;
     case "GitHubUnavailable":
       return 502;
@@ -155,6 +159,33 @@ const commits = guarded("GET", commitsPath, (query) => {
   });
 });
 
+const commitDetail = guarded("GET", commitDetailPath, (query) => {
+  const repo = Option.fromNullishOr(query.get("repo")).pipe(
+    Option.flatMap(decodeRepo),
+    // A `.` or `..` half would walk out of the endpoint
+    Option.filter(
+      (slug) => !slug.split("/").some((part) => /^\.+$/.test(part)),
+    ),
+  );
+
+  const sha = query.get("sha") ?? "";
+
+  if (Option.isNone(repo))
+    return Effect.succeed(invalid("Say which repository with ?repo="));
+
+  if (!/^[0-9a-f]{7,40}$/.test(sha))
+    return Effect.succeed(invalid("Say which commit with ?sha="));
+
+  return Effect.gen(function* () {
+    const sidebar = yield* Sidebar;
+
+    return yield* json(
+      CommitDetail,
+      yield* sidebar.commit({ repo: repo.value, sha }),
+    );
+  });
+});
+
 const seen = route("GET", catchUpPath, (coordinator) =>
   Effect.gen(function* () {
     const sidebar = yield* Sidebar;
@@ -171,4 +202,4 @@ const caughtUp = route("PUT", catchUpPath, (coordinator) =>
   }),
 );
 
-export const routes = Layer.mergeAll(commits, seen, caughtUp);
+export const routes = Layer.mergeAll(commits, commitDetail, seen, caughtUp);
