@@ -267,5 +267,23 @@ Shepherd has no schedule while it's off. Comments are acted on only from people
 with write access, Copilot, and anyone named in the step's `trusted` setting in
 the worker's config.
 
+Some repositories' bots turn a pull request back into a draft when a review asks
+for changes. Once the fix is pushed, or needs no change, Shepherd marks it ready
+for review again, as you, without waiting for checks, when all of these hold:
+
+- a bot made it a draft straight after that review (a draft a person made is
+  never touched)
+- every reply and thread resolve went through
+- nothing from trusted people is still unanswered or waiting on you
+- it doesn't conflict with its base
+
+Otherwise it stays a draft and the run log says why. It does this once for each
+request for changes. A held fix's message and its Approve button say when
+approving will also mark it ready.
+
+When you approve a held fix you sent to the Inbox, one line in that thread says
+what happened: where it was pushed, what was resolved and replied to and what
+became of a draft, or that nothing was pushed and why.
+
 Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
 on what it pushes.

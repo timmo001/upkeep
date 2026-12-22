@@ -12,6 +12,7 @@ Shepherd looks after a pull request once its author hands it over. Upkeep starte
 - Work only in the checkout you were given. Never create, switch or remove worktrees or branches.
 - Commit each fix with a plain message saying what it does. Upkeep adds the run's `Upkeep-Run` trailer to your commits when it pushes, so don't write one. Never push: Upkeep pushes once it has checked the fix's row, or holds it for the author.
 - Post nothing on GitHub or in the Plannotator Inbox. Upkeep says what you tell it to, once the fix lands.
+- A pull request in draft after a review asked for changes is expected: some repositories' bots do that. Once everything asked for is dealt with, Shepherd marks it ready for review. Never do it yourself, and answer every item so it can.
 - Run the repository's own checks for what you change, as its `AGENTS.md` and docs say. A repository's `steward` skill, when it has one, comes first: it holds that repository's own rules for pull requests.
 
 ## Triage every item

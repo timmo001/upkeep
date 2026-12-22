@@ -14,6 +14,7 @@ import { ShepherdEnded } from "@upkeep/api/github/Schema";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { RepoSlug } from "@upkeep/api/ids";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
@@ -793,6 +794,7 @@ export const step = defineStep<
   | GitHubAccess
   | GitHubRecords
   | Held
+  | Inbox
   | Log
   | Path.Path
   | RunLog

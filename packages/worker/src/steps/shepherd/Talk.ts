@@ -52,7 +52,7 @@ export interface Say {
 }
 
 /** Kinds no person or Copilot wrote: a check or a conflict has nobody to answer. */
-const written = (kind: EventKind | undefined) =>
+export const written = (kind: EventKind | undefined) =>
   kind !== undefined &&
   kind !== "check" &&
   kind !== "conflict" &&
@@ -113,10 +113,25 @@ export const threadOf = (key: string) => {
   return parts?.kind === "thread" ? (parts.id.split(":")[0] ?? null) : null;
 };
 
+/** What was said on GitHub, and what couldn't be. */
+export interface Performed {
+  /** The event keys of the comments and replies posted: the fix's own, and nothing to fix. */
+  readonly posted: ReadonlyArray<string>;
+  readonly resolved: number;
+  readonly replied: number;
+  readonly failed: ReadonlyArray<Say["action"]>;
+}
+
+export const silent: Performed = {
+  posted: [],
+  resolved: 0,
+  replied: 0,
+  failed: [],
+};
+
 /**
  * Say on GitHub what a fix's talk says, each item on its own, so one failing
- * leaves the rest. Answers with the event keys of the comments it posted, for
- * the fix to take up: they're its own, and nothing to fix.
+ * leaves the rest.
  */
 export const perform = Effect.fnUntraced(function* (
   repo: string,
@@ -129,6 +144,9 @@ export const perform = Effect.fnUntraced(function* (
   const user = yield* access.asUser();
   const byKey = new Map(items.map((item) => [item.key, item]));
   const posted: Array<string> = [];
+  const failed: Array<Say["action"]> = [];
+  let resolved = 0;
+  let replied = 0;
 
   for (const say of talk) {
     const item = byKey.get(say.key);
@@ -141,6 +159,7 @@ export const perform = Effect.fnUntraced(function* (
       if (say.action === "resolve") {
         if (thread !== null) {
           yield* Review.resolve({ threadId: thread });
+          resolved += 1;
           yield* runLog.info(`Resolved the thread on ${item.title}`);
         }
 
@@ -149,9 +168,11 @@ export const perform = Effect.fnUntraced(function* (
 
       const text = say.text ?? "";
 
-      if (thread !== null)
-        yield* Review.reply({ threadId: thread, body: text });
-      else {
+      if (thread !== null) {
+        const made = yield* Review.reply({ threadId: thread, body: text });
+
+        posted.push(keyOf(repo, number, "thread", `${thread}:${made.id}`));
+      } else {
         const made = yield* Api.json(
           {
             endpoint: `repos/${repo}/issues/${number}/comments`,
@@ -165,18 +186,21 @@ export const perform = Effect.fnUntraced(function* (
           posted.push(keyOf(repo, number, "comment", made.node_id));
       }
 
+      replied += 1;
       yield* runLog.info(`Replied to ${item.title}`);
     });
 
     yield* said.pipe(
       Effect.provideService(GitHub, user),
-      Effect.catchCause((cause) =>
-        runLog.warn(
+      Effect.catchCause((cause) => {
+        failed.push(say.action);
+
+        return runLog.warn(
           `Couldn't ${say.action} on ${item.title}: ${String(cause)}`,
-        ),
-      ),
+        );
+      }),
     );
   }
 
-  return posted;
+  return { posted, resolved, replied, failed } satisfies Performed;
 });

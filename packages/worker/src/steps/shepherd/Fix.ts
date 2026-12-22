@@ -50,6 +50,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { explain, itemOf, noNote } from "./Explain.ts";
 import * as PullRequests from "./PullRequests.ts";
+import * as Ready from "./Ready.ts";
 import * as Rebuild from "./Rebuild.ts";
 import * as Restack from "./Restack.ts";
 import * as Rows from "./rows.ts";
@@ -63,6 +64,7 @@ import {
   type Tracked,
 } from "./Store.ts";
 import * as Talk from "./Talk.ts";
+import * as Told from "./Told.ts";
 
 const decodeSha = Schema.decodeUnknownSync(Sha);
 
@@ -298,8 +300,14 @@ export const sizeSince = (git: Git.Git, cwd: string, from: string) =>
     )
     .pipe(Effect.map(Rows.sizeIn));
 
-const choices: ReadonlyArray<Choice> = [
-  { id: "approve", label: "Approve", detail: "Push the fix" },
+const choicesFor = (readies: boolean): ReadonlyArray<Choice> => [
+  {
+    id: "approve",
+    label: "Approve",
+    detail: readies
+      ? "Push the fix and mark it ready for review"
+      : "Push the fix",
+  },
   {
     id: "send-back",
     label: "Send back",
@@ -465,6 +473,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const finish = Effect.fnUntraced(function* (patch: {
         readonly held?: HeldFix | undefined;
         readonly keys: ReadonlyArray<string>;
+        /** Those of `keys` that are still the user's. */
+        readonly left?: ReadonlyArray<string>;
       }) {
         if (!live) return;
 
@@ -485,11 +495,33 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             ]),
           ],
           ...(patch.held !== undefined && { held: patch.held }),
+          left: [...(current.seen.left ?? []), ...(patch.left ?? [])],
+          ...(current.seen.told !== undefined && { told: current.seen.told }),
           at: now,
         };
 
         yield* store.update(current, { state: "watching", seen });
       });
+
+      // Marks a bot's draft ready once the fix has said its piece; `keys` are what this fix answered
+      const settleDraft = (
+        keys: ReadonlyArray<string>,
+        performed: Talk.Performed,
+        left: ReadonlyArray<string> = [],
+      ) =>
+        context.hold
+          ? Effect.succeed(null)
+          : Ready.settle({
+              repo,
+              number,
+              trusted: config.trusted,
+              answered: [...taken, ...keys, ...performed.posted],
+              left: [...(tracked.seen.left ?? []), ...left],
+              failed: performed.failed.length,
+            }).pipe(Effect.map(Ready.sentence));
+
+      const recorded = (text: string, ready: string | null) =>
+        ready === null ? text : `${text}. ${ready}`;
 
       const shepherded = new Set(
         (yield* store.list({ repo }))
@@ -531,7 +563,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             .pipe(Effect.flatMap(checkouts.release), Effect.ignore);
 
         yield* record("skipped", "The held fix was dropped", "dropped");
-        yield* finish({ keys: heldFix.events });
+        yield* finish({ keys: heldFix.events, left: heldFix.events });
 
         return {
           outcome: "done",
@@ -542,6 +574,21 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       }
 
       const approved = heldFix !== undefined && decision?.choice === "approve";
+
+      // The thread he approved it from hears how it went
+      const tell = (what: "pushed" | "gone" | "refused", line: string) =>
+        live && approved && Option.isSome(answer)
+          ? Told.tell({
+              store,
+              repo,
+              number,
+              item: answer.value,
+              what,
+              line,
+            })
+          : Effect.void;
+
+      const pr = `${repo}#${number}`;
 
       const reopened =
         heldFix === undefined
@@ -573,7 +620,17 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             `The held fix can't be rebuilt: ${rebuilt.why}`,
             "failed",
           );
-          yield* finish({ keys: heldFix?.events ?? [] });
+          yield* tell(
+            "gone",
+            Told.notPushed(
+              pr,
+              "the approved fix can't be rebuilt from what was kept",
+            ),
+          );
+          yield* finish({
+            keys: heldFix?.events ?? [],
+            left: heldFix?.events ?? [],
+          });
         }
 
         return {
@@ -640,7 +697,14 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         );
 
         if (!reapplied) {
-          yield* finish({ keys: heldFix.events });
+          yield* tell(
+            "gone",
+            Told.notPushed(
+              pr,
+              "the approved fix no longer applies to the branch",
+            ),
+          );
+          yield* finish({ keys: heldFix.events, left: heldFix.events });
 
           return {
             outcome: "failed",
@@ -661,14 +725,25 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                   { worktree: base, branch, expected: decodeSha(onto) },
                 ])
                 .pipe(Effect.map((each) => each[0]))
-        ).pipe(Effect.mapError(failure));
+        ).pipe(
+          Effect.tapError(() =>
+            tell(
+              "refused",
+              Told.notPushed(
+                pr,
+                "the push didn't go through, and Shepherd tries again on its next pass",
+              ),
+            ),
+          ),
+          Effect.mapError(failure),
+        );
 
         const outputs: StepOutcome["outputs"] =
           pushed !== undefined && "sha" in pushed ? [pushed] : [];
 
         // What the fix said to do on GitHub goes up now it has
-        const posted = context.hold
-          ? []
+        const performed = context.hold
+          ? Talk.silent
           : yield* Talk.perform(
               repo,
               number,
@@ -676,11 +751,18 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               heldFix.talk ?? [],
             );
 
-        yield* record("fixed", "Pushed the fix the user approved", "fixed");
+        const ready = yield* settleDraft(heldFix.events, performed);
+
+        yield* record(
+          "fixed",
+          recorded("Pushed the fix the user approved", ready),
+          "fixed",
+        );
 
         if (live) yield* checkouts.release(base);
 
-        yield* finish({ keys: [...heldFix.events, ...posted] });
+        yield* tell("pushed", Told.pushed(pr, performed, ready));
+        yield* finish({ keys: [...heldFix.events, ...performed.posted] });
 
         return {
           outcome: "done",
@@ -1077,6 +1159,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const changeOf = Effect.fnUntraced(function* (
         text: string,
         blocked: string | undefined,
+        readies: boolean,
       ) {
         const patch = yield* patchOf(git, landing, pull.head).pipe(
           Effect.mapError(failure),
@@ -1148,6 +1231,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                     },
                   }),
                 review: ran?.review,
+                readies,
               });
 
         return {
@@ -1184,10 +1268,23 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             )
             .pipe(Effect.mapError(failure));
 
-        const detail: ReviewDetail | undefined =
-          kind === "ask" && keeping && !context.hold
-            ? yield* changeOf(text, blocked)
-            : undefined;
+        const pushes = kind === "ask" && keeping && !context.hold;
+
+        const readies = pushes
+          ? yield* Ready.foresee({
+              repo,
+              number,
+              trusted: config.trusted,
+              answered: [...taken, ...keys],
+              left: tracked.seen.left ?? [],
+              answering: talk.map((say) => say.key),
+              mends: events.some((event) => event.kind === "conflict"),
+            })
+          : false;
+
+        const detail: ReviewDetail | undefined = pushes
+          ? yield* changeOf(text, blocked, readies)
+          : undefined;
 
         const made = yield* holdItem({
           what: kind === "ask" ? "review" : "follow-up",
@@ -1197,7 +1294,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               ? `Shepherd fix for ${repo}#${number}`
               : `Follow-up for ${repo}#${number}`,
           summary: text,
-          choices: kind === "ask" ? choices : followUpChoices,
+          choices: kind === "ask" ? choicesFor(readies) : followUpChoices,
           detail,
         });
 
@@ -1254,16 +1351,29 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       // ship or show
       if (nothingToPush) {
-        const posted = context.hold
-          ? []
+        const performed = context.hold
+          ? Talk.silent
           : yield* Talk.perform(repo, number, items, talk);
+
+        // With nothing changed, one nothing was said for either is still unanswered
+        const unsaid = items.flatMap(({ key: each }) =>
+          Talk.written(PullRequests.partsOf(each)?.kind) &&
+          !talk.some((say) => say.key === each)
+            ? [each]
+            : [],
+        );
+
+        const ready = yield* settleDraft(keys, performed, unsaid);
 
         yield* record(
           "skipped",
-          `Nothing to change: ${decided.row}`,
+          recorded(`Nothing to change: ${decided.row}`, ready),
           "skipped",
         );
-        yield* finish({ keys: [...keys, ...posted] });
+        yield* finish({
+          keys: [...keys, ...performed.posted],
+          left: unsaid,
+        });
 
         return {
           outcome: "done",
@@ -1377,7 +1487,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         } satisfies Fixed;
       }
 
-      const posted = yield* Talk.perform(repo, number, items, talk);
+      const performed = yield* Talk.perform(repo, number, items, talk);
+
+      const ready = yield* settleDraft(keys, performed);
 
       if (outcome === "show")
         yield* log
@@ -1392,8 +1504,12 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           })
           .pipe(Effect.ignore);
 
-      yield* record("fixed", `Pushed a fix: ${decided.row}`, "fixed");
-      yield* finish({ keys: [...keys, ...posted] });
+      yield* record(
+        "fixed",
+        recorded(`Pushed a fix: ${decided.row}`, ready),
+        "fixed",
+      );
+      yield* finish({ keys: [...keys, ...performed.posted] });
 
       return {
         outcome: "done",

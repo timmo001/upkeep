@@ -16,6 +16,8 @@ import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Trigger } from "@upkeep/api/automations/Schema";
 import {
   CoordinatorId,
+  InboxMessageId,
+  InboxThreadId,
   MachineId,
   RepoSlug,
   SessionId,
@@ -31,6 +33,8 @@ import {
   type StepOutcome,
 } from "@upkeep/api/steps";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
+import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { layerSql as checksLayer } from "@upkeep/server/checks/Sql";
 import { layerTest as configLayer } from "@upkeep/server/github/config";
@@ -117,6 +121,13 @@ export interface Notification {
   readonly url: string | null;
 }
 
+/** A review thread on `a.txt`, its comments oldest first. */
+export interface Thread {
+  readonly id: string;
+  resolved: boolean;
+  readonly comments: Array<Comment>;
+}
+
 /** What GitHub says, and where the origins are. */
 export interface World {
   state: "OPEN" | "MERGED";
@@ -127,6 +138,14 @@ export interface World {
   readonly comments: Array<Comment>;
   /** Reviews asking for changes. */
   readonly reviews: Array<Comment>;
+  readonly threads: Array<Thread>;
+  /** Who made it a draft and when, or null when it isn't one. */
+  draft: { readonly by: "Bot" | "User"; readonly at: number } | null;
+  /** What GitHub won't do. */
+  readonly refuses: Set<"reply" | "resolve" | "ready">;
+  /** What was sent to Inbox threads. */
+  readonly inbox: Array<{ readonly thread: string; readonly body: string }>;
+  inboxDown: boolean;
   readonly notifications: Array<Notification>;
   /** The ids of the notification threads marked done. */
   readonly done: Array<string>;
@@ -191,6 +210,11 @@ export const newWorld = (root: string): World => ({
   stacked: false,
   comments: [],
   reviews: [],
+  threads: [],
+  draft: null,
+  refuses: new Set(),
+  inbox: [],
+  inboxDown: false,
   notifications: [],
   done: [],
   clock: monday,
@@ -247,6 +271,83 @@ const layerNode = {
   isCrossRepository: false,
 };
 
+/** A request for changes, and a bot's or a person's draft, as the timeline has them. */
+const timelineOf = (world: World) => [
+  ...world.reviews.map((each) => ({
+    __typename: "PullRequestReview",
+    state: "CHANGES_REQUESTED",
+    submittedAt: iso(each.at),
+  })),
+  ...(world.draft === null
+    ? []
+    : [
+        {
+          __typename: "ConvertToDraftEvent",
+          createdAt: iso(world.draft.at),
+          actor: { __typename: world.draft.by },
+        },
+      ]),
+];
+
+const MutationVariables = Schema.Struct({
+  threadId: Schema.optionalKey(Schema.String),
+  body: Schema.optionalKey(Schema.String),
+});
+
+const mutate = (
+  world: World,
+  query: string,
+  variables: typeof GraphqlBody.Type.variables,
+  write: number,
+): Schema.Json => {
+  const refused = { errors: [{ message: "Refused" }] };
+
+  const { threadId: id = "", body = "" } = Schema.decodeUnknownSync(
+    MutationVariables,
+  )(variables ?? {});
+
+  const thread = world.threads.find((each) => each.id === id);
+
+  if (query.includes("resolveReviewThread")) {
+    if (world.refuses.has("resolve")) return refused;
+
+    if (thread !== undefined) thread.resolved = true;
+
+    return {
+      data: { resolveReviewThread: { thread: { id, isResolved: true } } },
+    };
+  }
+
+  if (query.includes("addPullRequestReviewThreadReply")) {
+    if (world.refuses.has("reply")) return refused;
+
+    const comment = `own${write}`;
+
+    thread?.comments.push({
+      id: comment,
+      login: "me",
+      body,
+      at: world.clock + 1000,
+    });
+
+    return {
+      data: {
+        addPullRequestReviewThreadReply: {
+          comment: { id: comment, url: `https://github.com/${comment}` },
+        },
+      },
+    };
+  }
+
+  if (query.includes("markPullRequestReadyForReview")) {
+    if (world.refuses.has("ready")) return refused;
+
+    world.draft = null;
+  }
+
+  return { data: {} };
+};
+
 /**
  * GitHub as the step reads it: pull request 1 on `feature`, answered from the
  * world and the origin's branch. `writes` counts what's said or changed on it.
@@ -263,8 +364,20 @@ export const newClient = (world: World, writes: { n: number }) =>
       if (query.includes("mutation")) {
         writes.n += 1;
 
-        return json(request, 200, { data: {} });
+        return json(request, 200, mutate(world, query, variables, writes.n));
       }
+
+      if (query.includes("timelineItems"))
+        return json(request, 200, {
+          data: {
+            repository: {
+              pullRequest: {
+                isDraft: world.draft !== null,
+                timelineItems: { nodes: timelineOf(world) },
+              },
+            },
+          },
+        });
 
       if (query.includes("pullRequests(")) {
         const above =
@@ -316,7 +429,13 @@ export const newClient = (world: World, writes: { n: number }) =>
               url: `https://github.com/${repoName}/pull/1`,
               state: world.state,
               updatedAt: iso(
-                monday + world.comments.length + world.reviews.length,
+                monday +
+                  world.comments.length +
+                  world.reviews.length +
+                  world.threads.reduce(
+                    (all, each) => all + each.comments.length,
+                    0,
+                  ),
               ),
               merged: world.state === "MERGED",
               mergeable: world.mergeable,
@@ -341,7 +460,25 @@ export const newClient = (world: World, writes: { n: number }) =>
                     url: `https://github.com/${repoName}/pull/1#${each.id}`,
                   })),
                 },
-                reviewThreads: { nodes: [] },
+                reviewThreads: {
+                  nodes: world.threads.map((each) => ({
+                    id: each.id,
+                    isResolved: each.resolved,
+                    isOutdated: false,
+                    path: "a.txt",
+                    line: 1,
+                    comments: {
+                      nodes: each.comments.map((comment) => ({
+                        id: comment.id,
+                        author: { login: comment.login },
+                        authorAssociation: "NONE",
+                        body: comment.body,
+                        createdAt: iso(comment.at),
+                        url: `https://github.com/${repoName}/pull/1#${comment.id}`,
+                      })),
+                    },
+                  })),
+                },
                 comments: {
                   nodes: world.comments.map((each) => ({
                     id: each.id,
@@ -384,6 +521,18 @@ export const newClient = (world: World, writes: { n: number }) =>
 
       return json(request, 200, {});
     }
+
+    if (path.endsWith(`/repos/${repoName}/pulls/1`) && request.method === "GET")
+      return json(request, 200, {
+        node_id: "PR_1",
+        number: 1,
+        title: "Feature",
+        html_url: `https://github.com/${repoName}/pull/1`,
+        state: "open",
+        draft: world.draft !== null,
+        merged: false,
+        head: { ref: branch, sha: headOf(world), repo: null },
+      });
 
     if (request.method === "GET") return json(request, 200, []);
 
@@ -554,6 +703,34 @@ const agentLayer = (probe: Probe, world: World) =>
     }),
   );
 
+/** The Inbox: what's sent to a thread is kept in the world, unless it can't be reached. */
+const inboxLayer = (world: World) =>
+  Layer.succeed(
+    Inbox,
+    Inbox.of({
+      send: (input) =>
+        world.inboxDown
+          ? Effect.fail(new InboxUnreachable({ message: "No door" }))
+          : Effect.sync(() => {
+              const thread = "thread" in input ? input.thread : "new";
+
+              world.inbox.push({ thread, body: input.body });
+
+              return {
+                thread: InboxThreadId.make(thread),
+                message: InboxMessageId.make(`m${world.inbox.length}`),
+              };
+            }),
+      doors: () => Effect.die("unused"),
+      setPrimary: () => Effect.die("unused"),
+      sendHeld: () => Effect.die("unused"),
+      withdraw: () => Effect.die("unused"),
+      ingest: () => Effect.die("unused"),
+      markHandled: () => Effect.die("unused"),
+      threads: () => Effect.die("unused"),
+    }),
+  );
+
 const checkLayer = (probe: Probe) =>
   Layer.succeed(
     CheckRunner,
@@ -606,6 +783,7 @@ export const makeRuntime = (
     Layer.mergeAll(
       agentLayer(probe, world),
       checkLayer(probe),
+      inboxLayer(world),
       githubLayer(newClient(world, writes)),
       runLogLayer(),
       layerOf(config),

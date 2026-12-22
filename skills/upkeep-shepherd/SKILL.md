@@ -69,5 +69,17 @@ author, saying what the agent told it to. It never posts test results: CI
 shows them. An agent working inside a fix posts nothing itself. The agent that
 fixes works by `upkeep-shepherd-fixing`, which is built into the worker.
 
+It also marks a draft ready for review, as the author, when a bot made it a
+draft straight after a review asked for changes, every reply and resolve went
+through, nothing trusted people asked for is left or waiting on the user, and it
+doesn't conflict with its base. It doesn't wait for CI, never touches a draft a
+person made and does it once for each request for changes. The run log says why
+one stays a draft. A held fix's message and Approve button say when approving
+will also mark it ready.
+
+A held fix that was sent to the Inbox gets one line in that thread once it's
+approved: what was pushed, resolved and replied to and what became of a draft,
+or that nothing was pushed and why.
+
 Its pushes carry the run's `Upkeep-Run` trailer, so they never queue more runs
 of their own.

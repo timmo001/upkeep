@@ -9,20 +9,21 @@
  *
  * Seeded actions: a failed check, a comment from someone with write access or
  * from a stranger, someone pushing the branch, the pull request merging, the
- * clock moving in or out of work time, a held fix being approved, sent back or
- * dropped; then `watch`, `fix` (held or not, the agent picking a row that
- * ships or asks, its check failing, someone pushing the branch or Work trying
- * `workOn` while it runs) and `sweep`. In a concurrent round the world moves
- * first, then every pass runs at once: two fixes race for the one branch.
+ * clock moving in or out of work time, a held fix being sent to the Inbox,
+ * approved, sent back or dropped; then `watch`, `fix` (held or not, the agent
+ * picking a row that ships or asks, its check failing, someone pushing the
+ * branch or Work trying `workOn` while it runs) and `sweep`. In a concurrent
+ * round the world moves first, then every pass runs at once: two fixes race
+ * for the one branch.
  *
  * It checks that only one fix runs on a pull request at a time; that `workOn`
  * during a fix stops with `ShepherdFixRunning` and the claim is released
  * after; that nothing is pushed for a fix held for him or under `hold`, and
  * under `hold` nothing is said on GitHub or recorded either; that the branch
  * only moves forward and nothing anyone else pushed is lost; that no event is
- * fixed twice; that nothing is read or fixed out of work time for a work
- * repository, and the sweep resumes it; and that a merged pull request is
- * removed from the list.
+ * fixed twice; that a line is said once in its Inbox thread; that nothing is
+ * read or fixed out of work time for a work repository, and the sweep resumes
+ * it; and that a merged pull request is removed from the list.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the code under test */
 import {
@@ -34,6 +35,8 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { InboxMessageId, InboxThreadId } from "@upkeep/api/ids";
 import { Cause, Effect, Exit, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { outsidePush, sh, tryGit } from "../../checkouts/testing.ts";
@@ -70,6 +73,7 @@ type Act =
   | { op: "merge" }
   | { op: "clock"; at: "day" | "night" }
   | { op: "answer"; choice: "approve" | "send-back" | "drop" }
+  | { op: "send" }
   | { op: "watch"; hold: boolean }
   | { op: "sweep"; hold: boolean }
   | { op: "fix"; hold: boolean; row: Row; mid: Mid };
@@ -88,6 +92,7 @@ const Reply = Schema.Struct({
   forward: Schema.optionalKey(Schema.Boolean),
   agentCalls: Schema.optionalKey(Schema.Number),
   writes: Schema.optionalKey(Schema.Number),
+  lines: Schema.optionalKey(Schema.Number),
   recorded: Schema.optionalKey(Schema.Number),
   workOn: Schema.optionalKey(Schema.String),
   claims: Schema.optionalKey(Schema.Number),
@@ -108,6 +113,7 @@ interface Snap {
   readonly heldOpen: number;
   readonly outsiders: number;
   readonly state: string;
+  readonly saidTwice: number;
 }
 
 interface App extends Env {
@@ -192,6 +198,26 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       return { op: a.op, answered };
     }
 
+    case "send": {
+      app.counter.n += 1;
+
+      const thread = InboxThreadId.make(`thread_${app.counter.n}`);
+      const message = InboxMessageId.make(`card_${app.counter.n}`);
+
+      await on(
+        app,
+        Effect.gen(function* () {
+          const held = yield* Held;
+          const [item] = yield* openHeld;
+
+          if (item !== undefined)
+            yield* held.markSent({ held: item.id, thread, message });
+        }),
+      );
+
+      return { op: a.op };
+    }
+
     case "watch":
     case "sweep":
     case "fix": {
@@ -208,6 +234,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       const tipBefore = headOf(world);
       const callsBefore = probe.calls;
       const writesBefore = app.writes.n;
+      const linesBefore = world.inbox.length;
       const promptsBefore = probe.prompts.length;
       const isNight = world.clock === night;
 
@@ -272,6 +299,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         forward: forwardOf(app, tipBefore, tipAfter),
         agentCalls: probe.calls - callsBefore,
         writes: app.writes.n - writesBefore,
+        lines: world.inbox.length - linesBefore,
         recorded: Exit.isSuccess(exit) ? exit.value.recorded : 0,
         ...(probe.workOn !== null && { workOn: probe.workOn }),
         claims: Exit.isSuccess(exit) ? exit.value.claims : -1,
@@ -347,6 +375,10 @@ const shepherdHost = host<App, Act, Reply, Snap>({
           ]) !== 0,
       ).length,
       state: view.state,
+      saidTwice:
+        app.world.inbox.length -
+        new Set(app.world.inbox.map((each) => `${each.thread}: ${each.body}`))
+          .size,
     };
   },
   close: async (app) => close(app),
@@ -374,6 +406,7 @@ export default test<
       choice<Act>({ op: "answer", choice: "approve" }),
       choice<Act>({ op: "answer", choice: "send-back" }),
       choice<Act>({ op: "answer", choice: "drop" }),
+      choice<Act>({ op: "send" }),
       choice<Act>({ op: "watch", hold: false }, 3),
       choice<Act>({ op: "watch", hold: true }),
       choice<Act>({ op: "sweep", hold: false }, 2),
@@ -427,6 +460,11 @@ export default test<
         "nothing-is-recorded-under-hold",
         `${raw.recorded}`,
       );
+      assert(
+        raw.lines === 0,
+        "nothing-is-said-in-the-inbox-under-hold",
+        raw.op,
+      );
     }
 
     if (raw.outcome === "held")
@@ -477,6 +515,7 @@ export default test<
     );
     expect(snap.repeats, "no-event-is-fixed-twice").toEqual(0);
     expect(snap.claims, "no-claim-outlives-its-fix").toEqual(0);
+    expect(snap.saidTwice, "a-line-is-said-once-in-its-thread").toEqual(0);
     expect(snap.heldOpen <= 1, "one-held-fix-per-pull-request").toEqual(true);
     expect(
       snap.outsiders,

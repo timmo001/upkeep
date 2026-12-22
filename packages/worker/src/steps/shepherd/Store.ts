@@ -95,6 +95,10 @@ export const Seen = Schema.Struct({
   /** The keys of the events a fix has taken up. */
   takenUp: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   held: Schema.optionalKey(HeldFix),
+  /** The keys of the events taken up but still the user's: dropped, or nothing changed or said for them. */
+  left: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  /** What has been said in Inbox threads, so a fix run again says it once. */
+  told: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** When it was last read or fixed, in epoch milliseconds, for releasing idle worktrees. */
   at: Schema.optionalKey(Schema.Number),
   /** When a stopped pull request was last read to see whether it has ended, in epoch milliseconds; a failed read counts. */

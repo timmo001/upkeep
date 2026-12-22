@@ -440,6 +440,8 @@ export interface Explained {
     readonly how: string;
   }>;
   readonly talk: ReadonlyArray<Talk.Say>;
+  /** Whether Approve also marks a bot's draft ready for review. */
+  readonly readies?: boolean | undefined;
   /** `git diff` of what changed since the user sent the fix back. */
   readonly after?: string | undefined;
   readonly waits: Waits;
@@ -952,6 +954,9 @@ export const explain = (input: Explained): ReviewExplanation | undefined => {
     `It waits for you because ${why.replace(/\.$/, "")}.`,
     approve,
     ...posted,
+    ...(input.readies === true
+      ? ["Approve also marks it ready for review."]
+      : []),
     "Send feedback sends it back with your comments. To drop it, use Decisions in the dashboard.",
   ].join("\n\n");
 
