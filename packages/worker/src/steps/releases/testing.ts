@@ -21,6 +21,7 @@ import {
   definitionOf,
   Fixture,
   layer as runsLayer,
+  type Options,
 } from "@upkeep/server/runs/testing";
 import { Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import {
@@ -251,10 +252,10 @@ const setup = Layer.effectDiscard(
 );
 
 /** The step's real services over the stand-in GitHub, on a test clock set before they build. */
-export const layer = (fake: Fake) =>
+export const layer = (fake: Fake, options: Options = {}) =>
   Layer.mergeAll(access(fake), stepStateLayer, trackedLayer, setup).pipe(
     Layer.provideMerge(runLogLayer),
-    Layer.provideMerge(runsLayer()),
+    Layer.provideMerge(runsLayer(options)),
     Layer.provideMerge(BunServices.layer),
   );
 

@@ -6,6 +6,7 @@
  * It reuses the `releases` stand-ins' layers, so a step runs over the real
  * step state and server services on a test clock.
  */
+import type { Options } from "@upkeep/server/runs/testing";
 import { Effect, type Layer, Option, Schema } from "effect";
 import {
   HttpClient,
@@ -95,16 +96,21 @@ export const currentOf = (
   over: Partial<Pick<Current, "fired" | "hold">> = {},
 ): Current => Object.assign(run(), { step }, over);
 
-/** Runs a step effect over the stand-in GitHub and the real runtime services, each call on a fresh store. */
+/**
+ * Runs a step effect over the stand-in GitHub and the real runtime services,
+ * each call on a fresh store. A test set on a given day starts its clock there
+ * with `options.now`: moving it there later runs every timer pass in between.
+ */
 export const execute = <A, E>(
   fake: Fake,
   step: Current["step"],
   effect: Effect.Effect<A, E, Services | CurrentRun>,
   over: Partial<Pick<Current, "fired" | "hold">> = {},
+  options: Options = {},
 ) =>
   Effect.runPromise(
     effect.pipe(
       Effect.provideService(CurrentRun, currentOf(step, over)),
-      Effect.provide(layer(fake)),
+      Effect.provide(layer(fake, options)),
     ),
   );

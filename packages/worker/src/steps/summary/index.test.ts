@@ -99,12 +99,13 @@ test("a summary links back to the last one written, by its dashboard address", a
     "daily-summary",
     Effect.gen(function* () {
       yield* act(findings, input(), context(false));
-      yield* TestClock.setTime(at(21, 12));
       yield* row("Something changed");
       yield* TestClock.setTime(at(22, 7));
 
       return yield* checked(scheduled, { run: RunId.make("run_2") });
     }),
+    {},
+    { now: at(21, 12) },
   );
 
   expect(found.length).toBeGreaterThan(0);
@@ -122,7 +123,6 @@ test("a morning run gathers the whole day before, as one summary, and a schedule
     Effect.gen(function* () {
       const held = yield* Held;
 
-      yield* TestClock.setTime(at(21, 0, 1));
       yield* row("Just after midnight");
       yield* TestClock.setTime(at(21, 23, 59));
       yield* row("Just before midnight");
@@ -152,6 +152,8 @@ test("a morning run gathers the whole day before, as one summary, and a schedule
         byHand: yield* checked(byHand, { run: RunId.make("run_3") }),
       };
     }),
+    {},
+    { now: at(21, 0, 1) },
   );
 
   const summaries = found.morning.map((finding) => finding.summary);
