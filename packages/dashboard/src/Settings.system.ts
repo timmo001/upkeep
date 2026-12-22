@@ -28,13 +28,16 @@
  * don't fit side by side.
  *
  * Every check here is on what an answer to the page's own call put on it, so
- * all of them hold whatever has been pressed. Two seeded devices each have
+ * all of them hold whatever has been pressed. Two seeded full devices each have
  * a switch per group of pushes (one never chose, so it has every group but
  * Live updates), and turning one on or off leaves the page showing exactly
- * the groups the server sends that device. A browser never shows the Android
- * app's own controls (Change address, the switch for this phone).
+ * the groups the server sends that device. A light user's phone and one whose
+ * token was revoked have no switches, and say what they get. A browser never
+ * shows the Android app's own controls (Change address, the switch for this
+ * phone).
  */
 import { expect } from "@anomaly/tear/mbt";
+import { CurrentCaller } from "@upkeep/api/auth";
 import { route } from "@upkeep/api/coordinators/route";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
@@ -64,7 +67,7 @@ import {
   settingsOf,
 } from "./settings/sections.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Predicate, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { connect } from "./chat/standin.ts";
 import { initScript, serverView } from "./system-harness.ts";
@@ -147,7 +150,7 @@ const seed = Effect.gen(function* () {
 
   const notifier = yield* Notifier.Service;
 
-  // One device that never chose, so it has every group but Live updates, and one that did
+  // One device that never chose, so it has every group but Live updates, and one that did; neither has a token, so both are full
   yield* notifier.subscribe({
     endpoint: "https://push.example/suite-phone",
     keys: { p256dh: "p256dh", auth: "auth" },
@@ -160,6 +163,33 @@ const seed = Effect.gen(function* () {
     label: "Suite laptop",
     categories: ["permissions", "live"],
   });
+
+  // A light user's phone, and a phone whose token was revoked
+  const lightPhone = yield* infra.issueToken({ name: "Sam", scope: "light" });
+
+  const gonePhone = yield* infra.issueToken({
+    name: "Suite gone",
+    scope: "dashboard",
+  });
+
+  for (const [{ token }, name] of [
+    [lightPhone, "light"],
+    [gonePhone, "gone"],
+  ] as const)
+    yield* notifier
+      .subscribe({
+        endpoint: `https://push.example/suite-${name}`,
+        keys: { p256dh: "p256dh", auth: "auth" },
+        label: `Suite ${name}`,
+      })
+      .pipe(
+        Effect.provideService(CurrentCaller, {
+          token: token.id,
+          scope: token.scope,
+        }),
+      );
+
+  yield* infra.revokeToken({ id: gonePhone.token.id });
 
   // A machine that lists models, so the pickers are shown rather than text
   yield* connect([]);
@@ -280,6 +310,9 @@ const ViewSchema = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       categories: Schema.Record(Schema.String, Schema.Boolean),
+      /** A light user's name, and the line a device without switches has in their place. */
+      person: Schema.NullOr(Schema.String),
+      gets: Schema.NullOr(Schema.String),
     }),
   ),
   /** Whether any of the Android app's own controls (Change address, this phone's push switch) is drawn: none outside the app. */
@@ -1153,6 +1186,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               "checked" in each && each.checked === true,
             ]),
           ),
+          person: text(li.querySelector("[data-person]")),
+          gets: text(li.querySelector(".gets")),
         })),
         appControls:
           root?.querySelector("[data-change-address], [data-phone-push]") !=
@@ -1905,6 +1940,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     for (const device of view.devices) {
       const held = server.subscriptions.find((each) => each.id === device.id);
+      const kind = held?.kind;
 
       expect(
         Object.entries(device.categories)
@@ -1912,7 +1948,38 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           .map(([category]) => category)
           .toSorted(),
         "a-devices-switches-show-the-groups-the-server-sends-it",
-      ).toEqual((held?.categories ?? []).toSorted());
+      ).toEqual(
+        Predicate.isTagged(kind, "Full")
+          ? (held?.categories ?? []).toSorted()
+          : [],
+      );
+
+      expect(
+        {
+          switches: Object.keys(device.categories).length,
+          person: device.person,
+          gets: device.gets,
+        },
+        "a-device-says-what-its-token-gets",
+      ).toEqual(
+        Predicate.isTagged(kind, "Light")
+          ? {
+              switches: 0,
+              person: kind.name,
+              gets: "Light user: only gets replies to their requests",
+            }
+          : Predicate.isTagged(kind, "Revoked")
+            ? {
+                switches: 0,
+                person: null,
+                gets: "Its token was revoked, so it gets nothing",
+              }
+            : {
+                switches: Category.literals.length,
+                person: null,
+                gets: null,
+              },
+      );
     }
   },
 });

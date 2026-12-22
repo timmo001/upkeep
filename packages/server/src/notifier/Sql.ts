@@ -38,6 +38,7 @@ import { decide } from "@upkeep/api/notifier/decide";
 import {
   Category,
   Decision,
+  DeviceKind,
   type Notification,
   type SetCategories,
   type Subscribed,
@@ -126,13 +127,15 @@ const decodeSubscribed = Schema.decodeUnknownSync(
   }),
 );
 
-const toSubscribed = (row: SubscriptionRow): Subscribed =>
-  decodeSubscribed({
+const toSubscribed = (row: SubscriptionRow, kind: DeviceKind): Subscribed => ({
+  ...decodeSubscribed({
     id: row.id,
     label: row.label,
     at: row.at,
     categories: categoriesOf(row),
-  });
+  }),
+  kind,
+});
 
 const duplicateWindow = Duration.minutes(10);
 const keysKeptFor = Duration.days(1);
@@ -205,18 +208,32 @@ export const layerSql = Layer.effectContext(
       sql<SubscriptionRow>`SELECT * FROM push_subscriptions
       ORDER BY at DESC, id DESC`.pipe(Effect.orDie);
 
-    /** The devices Upkeep's own alerts may go to: those of a token that's still there and isn't light. */
-    const alertRows = Effect.gen(function* () {
-      const rows = yield* subscriptionRows;
-
-      const full = new Set(
-        (yield* infra.tokens()).flatMap((token) =>
-          token.scope === "light" ? [] : [token.id],
-        ),
+    /** What each device is sent, by the tokens there are now. */
+    const deviceKinds = Effect.gen(function* () {
+      const tokens = new Map(
+        (yield* infra.tokens()).map((token) => [token.id, token]),
       );
 
-      // A subscription made before tokens were recorded is a full one's
-      return rows.filter((row) => row.token === null || full.has(row.token));
+      return (row: SubscriptionRow): DeviceKind => {
+        // A subscription made before tokens were recorded is a full one's
+        if (row.token === null) return DeviceKind.cases.Full.make({});
+
+        const token = tokens.get(row.token);
+
+        if (token === undefined) return DeviceKind.cases.Revoked.make({});
+
+        return token.scope === "light"
+          ? DeviceKind.cases.Light.make({ name: token.name })
+          : DeviceKind.cases.Full.make({});
+      };
+    });
+
+    /** The devices Upkeep's own alerts may go to: the full ones. */
+    const alertRows = Effect.gen(function* () {
+      const rows = yield* subscriptionRows;
+      const kindOf = yield* deviceKinds;
+
+      return rows.filter((row) => Predicate.isTagged(kindOf(row), "Full"));
     });
 
     const vapid = Effect.fn("Notifier.vapid")(function* () {
@@ -594,7 +611,7 @@ export const layerSql = Layer.effectContext(
 
       yield* refreshLive;
 
-      return toSubscribed(row);
+      return toSubscribed(row, (yield* deviceKinds)(row));
     });
 
     const unsubscribe = Effect.fn("Notifier.unsubscribe")(function* (
@@ -618,7 +635,10 @@ export const layerSql = Layer.effectContext(
     });
 
     const subscriptions = Effect.fn("Notifier.subscriptions")(function* () {
-      return (yield* subscriptionRows).map(toSubscribed);
+      const rows = yield* subscriptionRows;
+      const kindOf = yield* deviceKinds;
+
+      return rows.map((row) => toSubscribed(row, kindOf(row)));
     });
 
     const publicKey = Effect.fn("Notifier.publicKey")(function* () {
@@ -654,7 +674,7 @@ export const layerSql = Layer.effectContext(
 
       yield* refreshLive;
 
-      return toSubscribed(row);
+      return toSubscribed(row, (yield* deviceKinds)(row));
     });
 
     const notified = new Set<string>();

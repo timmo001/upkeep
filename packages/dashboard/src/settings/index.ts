@@ -55,7 +55,11 @@ import {
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
-import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
+import {
+  Category,
+  DeviceKind,
+  type Subscribed,
+} from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import type { Home } from "@upkeep/api/requests/Schema";
 import * as Requests from "@upkeep/api/requests/Service";
@@ -807,6 +811,11 @@ export class SettingsSheet extends Sheet implements Guard {
         flex: 1 0 100%;
         flex-wrap: wrap;
         gap: var(--gw-space-2) var(--gw-space-4);
+      }
+
+      /* In the switches' place, on a device that has none */
+      .gets {
+        flex: 1 0 100%;
       }
 
       /* Coordinators: a list beside the one being edited, and a menu above it where there is no room */
@@ -1694,8 +1703,8 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
-  /** How long ago model-check last read the rankings. */
-  private checkedText(at: DateTime.Utc) {
+  /** How long ago `at` was, as Settings says times. */
+  private agoText(at: DateTime.Utc) {
     const ago = since(DateTime.toEpochMillis(at), Date.now());
 
     return ago === "now" ? "just now" : `${ago} ago`;
@@ -1735,7 +1744,7 @@ export class SettingsSheet extends Sheet implements Guard {
             >`
           : html`<span class="muted" data-checked
               >Recommended: sources checked
-              ${this.checkedText(found.checkedAt)}</span
+              ${this.agoText(found.checkedAt)}</span
             >`
       }
       ${this.refreshControl()}
@@ -1923,7 +1932,7 @@ export class SettingsSheet extends Sheet implements Guard {
                   </li>`,
               )}
               <li class="pick-hint">
-                Checked ${this.checkedText(found.checkedAt)}
+                Checked ${this.agoText(found.checkedAt)}
               </li>
             </ul>`
       }
@@ -2748,6 +2757,7 @@ export class SettingsSheet extends Sheet implements Guard {
       ),
       () => {
         remove();
+        this.readDevices();
 
         return `Revoked ${token.name}`;
       },
@@ -2769,6 +2779,7 @@ export class SettingsSheet extends Sheet implements Guard {
         this.tokens = this.tokens.map((each) =>
           each.id === changed.id ? changed : each,
         );
+        this.readDevices();
 
         return `${changed.name} is ${scope === "light" ? "light" : "full"} from their next load`;
       },
@@ -3296,18 +3307,7 @@ export class SettingsSheet extends Sheet implements Guard {
     )
       .then((state) => {
         this.phonePush = state;
-        this.call(
-          "notifications",
-          Effect.flatMap(Notifier.Service, (service) =>
-            service.subscriptions(),
-          ),
-          (subscriptions) => {
-            this.subscriptions = subscriptions;
-
-            return undefined;
-          },
-          () => "Couldn't read the devices.",
-        );
+        this.readDevices();
       })
       .catch(() => {
         // The app changed nothing, so the list stays as it is and the note stays up
@@ -3319,6 +3319,20 @@ export class SettingsSheet extends Sheet implements Guard {
       .finally(() => {
         this.phoneBusy = false;
       });
+  }
+
+  /** Reads the devices again, after something else changed the server's list or what a device is sent. */
+  private readDevices() {
+    this.call(
+      "notifications",
+      Effect.flatMap(Notifier.Service, (service) => service.subscriptions()),
+      (subscriptions) => {
+        this.subscriptions = subscriptions;
+
+        return undefined;
+      },
+      () => "Couldn't read the devices.",
+    );
   }
 
   /** What this phone's own switch says of its pushes. */
@@ -3408,7 +3422,16 @@ export class SettingsSheet extends Sheet implements Guard {
               <strong
                 >${subscription.label === "" ? subscription.id : subscription.label}</strong
               >
-              <span class="muted">${DateTime.formatIso(subscription.at)}</span>
+              ${
+                Predicate.isTagged(subscription.kind, "Light")
+                  ? html`<span class="muted" data-person
+                      >${subscription.kind.name}</span
+                    >`
+                  : nothing
+              }
+              <span class="muted"
+                >Subscribed ${this.agoText(subscription.at)}</span
+              >
               <gw-button
                 size="xs"
                 appearance="outlined"
@@ -3423,26 +3446,7 @@ export class SettingsSheet extends Sheet implements Guard {
                   })}
                 >Unsubscribe</gw-button
               >
-              <div class="categories" data-categories>
-                ${Category.literals.map(
-                  (category) =>
-                    html`<gw-switch
-                      label=${categoryLabels[category]}
-                      hint=${categoryHelp[category]}
-                      data-category=${category}
-                      data-find=${`category-${category}`}
-                      .checked=${live(
-                        (subscription.categories ?? []).includes(category),
-                      )}
-                      @change=${(event: Event) =>
-                        this.setCategory(
-                          subscription,
-                          category,
-                          checkedOf(event),
-                        )}
-                    ></gw-switch>`,
-                )}
-              </div>
+              ${this.deviceGets(subscription)}
             </li>`,
         )}
       </ul>
@@ -3456,6 +3460,40 @@ export class SettingsSheet extends Sheet implements Guard {
       }
       ${this.note("notifications")}
     </section>`;
+  }
+
+  /** A full device's group switches, or what a device without them is sent. */
+  private deviceGets(subscription: Subscribed) {
+    return DeviceKind.match(
+      subscription.kind ?? DeviceKind.cases.Full.make({}),
+      {
+        Full: () =>
+          html`<div class="categories" data-categories>
+            ${Category.literals.map(
+              (category) =>
+                html`<gw-switch
+                  label=${categoryLabels[category]}
+                  hint=${categoryHelp[category]}
+                  data-category=${category}
+                  data-find=${`category-${category}`}
+                  .checked=${live(
+                    (subscription.categories ?? []).includes(category),
+                  )}
+                  @change=${(event: Event) =>
+                    this.setCategory(subscription, category, checkedOf(event))}
+                ></gw-switch>`,
+            )}
+          </div>`,
+        Light: () =>
+          html`<span class="muted gets"
+            >Light user: only gets replies to their requests</span
+          >`,
+        Revoked: () =>
+          html`<span class="muted gets"
+            >Its token was revoked, so it gets nothing</span
+          >`,
+      },
+    );
   }
 
   /** The section being shown: where there is room for both, one is always picked. */

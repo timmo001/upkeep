@@ -23,6 +23,7 @@ import { expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { createECDH, randomBytes } from "node:crypto";
 import { Agent } from "node:https";
+import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Held } from "@upkeep/api/held/Service";
 import {
   AutomationId,
@@ -30,10 +31,16 @@ import {
   type HeldId,
   RunId,
 } from "@upkeep/api/ids";
+import type { IssuedToken } from "@upkeep/api/infra/Schema";
+import { Service as Infra } from "@upkeep/api/infra/Service";
 import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
-import { Decision, type Notification } from "@upkeep/api/notifier/Schema";
+import {
+  Decision,
+  DeviceKind,
+  type Notification,
+} from "@upkeep/api/notifier/Schema";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
 import {
   Deferred,
@@ -84,7 +91,7 @@ interface Options {
 
 const run = <A, E>(
   sent: Array<Sent>,
-  body: Effect.Effect<A, E, Notifier | Held | LiveFeed | Log>,
+  body: Effect.Effect<A, E, Notifier | Held | Infra | LiveFeed | Log>,
   options: Options = {},
 ) =>
   Effect.runPromise(
@@ -744,6 +751,69 @@ test("a device gets only its categories, one that never chose gets all but live,
     decisions: ["permissions"],
     "permissions-and-live": ["permissions", "live"],
   });
+});
+
+test("the list says what each device is sent: every alert, a light token's only its replies and a revoked token's nothing, and alerts go to the full ones", async () => {
+  const sent: Array<Sent> = [];
+
+  const result = await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const infra = yield* Infra;
+
+      const subscribeAs = ({ token }: IssuedToken, endpoint: string) =>
+        notifier.subscribe(phone(endpoint)).pipe(
+          Effect.provideService(CurrentCaller, {
+            token: token.id,
+            scope: token.scope,
+          }),
+        );
+
+      const desk = yield* infra.issueToken({
+        name: "Desk",
+        scope: "dashboard",
+      });
+
+      const sam = yield* infra.issueToken({ name: "Sam", scope: "light" });
+
+      const gone = yield* infra.issueToken({
+        name: "Gone",
+        scope: "dashboard",
+      });
+
+      yield* notifier.subscribe(phone("https://push.example/untokened"));
+      yield* subscribeAs(desk, "https://push.example/full");
+      const light = yield* subscribeAs(sam, "https://push.example/light");
+      yield* subscribeAs(gone, "https://push.example/revoked");
+
+      yield* infra.revokeToken({ id: gone.token.id });
+      yield* notifier.notify(notification({ urgent: true }));
+
+      return { light, listed: yield* notifier.subscriptions() };
+    }),
+  );
+
+  const lightKind = DeviceKind.cases.Light.make({ name: "Sam" });
+
+  expect(result.light.kind).toEqual(lightKind);
+
+  expect(
+    Object.fromEntries(
+      result.listed.map((each) => [each.label.split("/").at(-1), each.kind]),
+    ),
+  ).toEqual({
+    untokened: DeviceKind.cases.Full.make({}),
+    full: DeviceKind.cases.Full.make({}),
+    light: lightKind,
+    revoked: DeviceKind.cases.Revoked.make({}),
+  });
+
+  expect(
+    sent
+      .map((each) => each.destination.endpoint.split("/").at(-1) ?? "")
+      .toSorted(),
+  ).toEqual(["full", "untokened"]);
 });
 
 const runItem = (id: string, started: number, step?: string) =>

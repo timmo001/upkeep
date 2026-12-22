@@ -83,11 +83,26 @@ export const Subscription = Schema.Struct({
 
 export interface Subscription extends Schema.Schema.Type<typeof Subscription> {}
 
+/**
+ * What a device is sent, by the token that subscribed it: every alert, only
+ * the replies to its light user's requests (`name` is their token's), or
+ * nothing once that token is revoked.
+ */
+export const DeviceKind = Schema.TaggedUnion({
+  Full: {},
+  Light: { name: Schema.NonEmptyString },
+  Revoked: {},
+});
+
+export type DeviceKind = typeof DeviceKind.Type;
+
 export const Subscribed = Schema.Struct({
   id: Schema.NonEmptyString,
   label: Schema.String,
   at: Instant,
   categories: Schema.optionalKey(Schema.Array(Category)),
+  /** Left out by an older server, which listed every device as a full one. */
+  kind: Schema.optionalKey(DeviceKind),
 });
 
 export interface Subscribed extends Schema.Schema.Type<typeof Subscribed> {}
