@@ -5,13 +5,19 @@
  * switch adds the private ones and every machine with `coordinators.update`.
  */
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
-import type { NewCoordinator, Remit } from "@upkeep/api/coordinators/Schema";
+import {
+  Installed,
+  type NewCoordinator,
+  type Remit,
+} from "@upkeep/api/coordinators/Schema";
 
 interface RemitEntries {
   readonly repos?: ReadonlyArray<string>;
   readonly ownerGlobs?: ReadonlyArray<string>;
   readonly paths?: Remit["paths"];
   readonly topics?: ReadonlyArray<string>;
+  readonly mainRepo?: string;
+  readonly installed?: Installed;
 }
 
 const remit = (entries: RemitEntries): Remit => ({
@@ -20,6 +26,10 @@ const remit = (entries: RemitEntries): Remit => ({
   paths: entries.paths ?? [],
   machines: [],
   topics: entries.topics ?? [],
+  ...(entries.mainRepo !== undefined && {
+    mainRepo: RepoSlug.make(entries.mainRepo),
+  }),
+  ...(entries.installed !== undefined && { installed: entries.installed }),
 });
 
 const coordinator = (
@@ -69,6 +79,7 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
         "skills",
         "CI conventions",
       ],
+      installed: Installed.cases.UpkeepMachines.make({}),
     }),
   ),
   coordinator(
@@ -90,6 +101,10 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
         "timmo001/home-assistant-*",
       ],
       topics: ["Home Assistant", "house automations", "ESPHome devices"],
+      mainRepo: "timmo001/ha-bridge",
+      installed: Installed.cases.HaUpdate.make({
+        entity: "update.home_assistant_core_update",
+      }),
     }),
   ),
   coordinator(
@@ -113,6 +128,10 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
     remit({
       repos: ["timmo001/kestrel"],
       topics: ["cameras", "recordings", "NVR"],
+      installed: Installed.cases.HttpJson.make({
+        url: "http://127.0.0.1:7380/api/devices/server",
+        field: "version",
+      }),
     }),
   ),
   coordinator(
@@ -144,6 +163,7 @@ export const seeds: ReadonlyArray<NewCoordinator> = [
         },
       ],
       topics: ["System Bridge"],
+      installed: Installed.cases.Pacman.make({ package: "system-bridge-git" }),
     }),
   ),
 ];

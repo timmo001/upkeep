@@ -435,7 +435,7 @@ test("other repositories show only how many commits they have", () => {
   );
 });
 
-test("the status tiles are in the brief, a stale one said to be, and a coordinator with none is told to set some", () => {
+test("the status rows and notes are in the brief, and a coordinator with none of its own says so", () => {
   const withStatus = (status: ReadonlyArray<unknown>) =>
     renderBrief(
       Object.assign({}, briefOf(empty), {
@@ -444,22 +444,25 @@ test("the status tiles are in the brief, a stale one said to be, and a coordinat
       now,
     );
 
-  const tile = (label: string, setAt: string, by: string) => ({
+  const tile = (label: string, by: string, more: { kind?: string } = {}) => ({
     label,
     value: "fine",
     state: "ok",
     ttl: 60,
-    setAt,
+    setAt: "2026-12-18T14:00:00.000Z",
     by,
+    ...more,
   });
 
   const rendered = withStatus([
-    tile("Station build", "2026-12-18T14:00:00.000Z", "server"),
-    tile("Deploy", "2026-12-18T12:00:00.000Z", "coordinator"),
+    tile("Session", "server"),
+    tile("Deploy", "coordinator"),
+    tile("Sweep", "coordinator", { kind: "running" }),
   ]);
 
-  expect(rendered).toContain("Station build: fine [ok] (Upkeep's own)");
-  expect(rendered).toContain("Deploy: fine [ok], STALE");
-  expect(rendered).not.toContain("none of yours yet");
-  expect(withStatus([])).toContain("none of yours yet");
+  expect(rendered).toContain("Session: fine [ok] (filled by Upkeep)");
+  expect(rendered).toContain("Deploy: fine [ok]\n");
+  expect(rendered).toContain("Sweep: fine [ok] (running)");
+  expect(rendered).not.toContain("none of yours");
+  expect(withStatus([])).toContain("none of yours");
 });

@@ -17,6 +17,7 @@ import * as GitHubTokens from "./github/Tokens.ts";
 import * as Bundled from "./host/bundled.ts";
 import * as Host from "./host/Host.ts";
 import * as Services from "./host/services.ts";
+import * as Probes from "./coordinators/Probes.ts";
 import * as HomeAssistant from "./requests/HomeAssistant.ts";
 import * as Config from "./store/Config.ts";
 import * as Store from "./store/Store.ts";
@@ -39,6 +40,7 @@ export const serve = (options: ServeOptions) =>
   ).pipe(
     Layer.provideMerge(Services.layer),
     Layer.provideMerge(GitHubConfig.layer),
+    Layer.provide(Probes.layerHost),
     Layer.provide(HomeAssistant.layerBridge),
     Layer.provide(Secrets.layer),
     Layer.provideMerge(Store.layer),

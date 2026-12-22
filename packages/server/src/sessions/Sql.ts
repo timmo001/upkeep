@@ -131,6 +131,7 @@ import {
   modelOf,
   refOf,
   refusedOf,
+  unknownProfile,
 } from "./failover.ts";
 import {
   chooseOwner,
@@ -220,8 +221,6 @@ const encodeMoved = Schema.encodeSync(Schema.fromJsonString(Moved));
 const ownerJson = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownSync(ownerJson);
 const encodeJson = Schema.encodeSync(ownerJson);
-
-const unknownProfile = Profile.make("unknown/unknown");
 
 const present = (entries: ReadonlyArray<readonly [string, unknown]>) =>
   Object.fromEntries(entries.filter(([, value]) => value !== null));
@@ -1354,7 +1353,7 @@ export const layerSql = Layer.effectContext(
         role,
         owner,
         why: input.why ?? "Linked from OpenCode",
-        profile: unknownProfile,
+        profile: Profile.make(unknownProfile),
         machine: input.machine,
         runner: input.runner,
         directory: input.directory,
@@ -3626,6 +3625,7 @@ export const layerSql = Layer.effectContext(
     );
 
     yield* hooks.registerSessions({
+      cooled: cooledNow(),
       wake: (input) =>
         tryWakeCoordinator(
           input.coordinator,

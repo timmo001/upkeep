@@ -30,6 +30,7 @@ const layer = layerSql.pipe(
     Layer.succeed(HomeAssistant, {
       home: Effect.succeed({ people: [], speakers: [] }),
       state: () => Effect.succeed(Option.some("home")),
+      update: () => Effect.succeedNone,
       atHome: Effect.succeed(Option.some(["Alex"])),
       announce: (message, satellites) =>
         Effect.sync(() => {

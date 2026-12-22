@@ -6,32 +6,52 @@
  * from Sessions, the pull requests from GitHub's cache and the work's links,
  * and asks one worker for the repository scan, inside a budget: a scan that
  * is late or can't be had leaves that part of the brief marked unavailable and
- * never fails or holds the brief. It also registers the tiles Upkeep fills in
- * for its own coordinator's status grid (`upkeep-tiles.ts`).
+ * never fails or holds the brief. It also fills in every coordinator's status
+ * rows (`status-tiles.ts`): each is read by itself, probes and releases are
+ * cached, and one that can't be had leaves the rest.
  */
 import * as Github from "@upkeep/api/github/Service";
-import type { Coordinator } from "@upkeep/api/coordinators/Schema";
-import type { Brief } from "@upkeep/api/coordinators/Schema";
+import type {
+  Brief,
+  Coordinator,
+  Installed,
+  Tile,
+} from "@upkeep/api/coordinators/Schema";
 import { remitRepos } from "@upkeep/api/coordinators/repos";
 import type { Scanned } from "@upkeep/api/channel";
-import {
-  CoordinatorId,
-  MachineId,
-  type RepoSlug,
-  WikiPath,
-} from "@upkeep/api/ids";
+import { MachineId, type RepoSlug, WikiPath } from "@upkeep/api/ids";
+import { modelsFor } from "@upkeep/api/infra/models";
+import * as Infra from "@upkeep/api/infra/Service";
 import * as Machines from "@upkeep/api/machines/Service";
+import * as Runs from "@upkeep/api/runs/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { upkeepRepo } from "@upkeep/api/sidebar";
 import { buildOf } from "@upkeep/api/swap";
 import { frontMatterEnd, linesOf } from "@upkeep/api/wiki/sections";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import type { Work } from "@upkeep/api/work/Schema";
-import { DateTime, Effect, Layer, Option, Predicate } from "effect";
+import {
+  Cache,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Predicate,
+  Schema,
+} from "effect";
+import { UserGitHub } from "../github/UserGitHub.ts";
 import { RunningVersion } from "../host/guard.ts";
 import { Channel } from "../machines/Channel.ts";
 import { CoordinatorHooks, type BriefAsk, noMore } from "./Hooks.ts";
-import { upkeepTiles } from "./upkeep-tiles.ts";
+import { Probes } from "./Probes.ts";
+import {
+  buildRows,
+  ciRow,
+  modelRow,
+  runningRow,
+  sessionRow,
+  versionRow,
+} from "./status-tiles.ts";
 
 /** How long the scan may take, in all, before the brief goes without it. */
 export const scanBudget = "5 seconds";
@@ -41,6 +61,14 @@ const lookBack = { days: 7 } as const;
 
 /** The most repositories scanned: the ones with open work first. */
 const scanMost = 30;
+
+/** How long GitHub may take to name a release before the row goes without it. */
+const releaseBudget = "5 seconds";
+
+const Release = Schema.Struct({ tag_name: Schema.NonEmptyString });
+
+const rowsOf = (row: Tile | undefined): ReadonlyArray<Tile> =>
+  row === undefined ? [] : [row];
 
 const liveStates = [
   "starting",
@@ -58,9 +86,6 @@ const bodyOf = (markdown: string) => {
   return (end < 0 ? markdown : lines.slice(end + 1).join("\n")).trim();
 };
 
-/** The coordinator whose status tiles the server fills in: Upkeep's own. */
-const upkeepId = CoordinatorId.make("upkeep");
-
 /** What a scan of the machine came to: its repositories, or why there is none. */
 type Scan =
   | { readonly machine: MachineId; readonly scanned: Scanned }
@@ -74,10 +99,14 @@ export const layer = Layer.effectDiscard(
     const machines = yield* Machines.Service;
     const github = yield* Github.Service;
     const channel = yield* Channel;
+    const infra = yield* Infra.Service;
+    const runs = yield* Runs.Service;
+    const user = yield* UserGitHub;
+    const probes = yield* Probes;
 
     const quietly = <A>(label: string, fallback: A) =>
       Effect.catchCause((cause): Effect.Effect<A> =>
-        Effect.logWarning(`The brief's ${label} failed`, cause).pipe(
+        Effect.logWarning(`The ${label} failed`, cause).pipe(
           Effect.as(fallback),
         ),
       );
@@ -322,28 +351,195 @@ export const layer = Layer.effectDiscard(
       };
     });
 
-    yield* hooks.registerTiles((id) =>
-      id !== upkeepId
-        ? Effect.succeed([])
-        : Effect.gen(function* () {
-            return upkeepTiles({
-              server: yield* RunningVersion,
-              machines: yield* machines.list(),
-              events: yield* github.events({ repo: upkeepRepo, limit: 100 }),
-              now: yield* DateTime.now,
-            });
-          }).pipe(quietly("status tiles", [])),
+    /** A repository's latest release, and when it was read. */
+    const releases = yield* Cache.makeWith(
+      (repo: RepoSlug) =>
+        Effect.gen(function* () {
+          const at = yield* DateTime.now;
+
+          const version = yield* user
+            .use((client) =>
+              client.rest(
+                { method: "GET", endpoint: `repos/${repo}/releases/latest` },
+                Release,
+              ),
+            )
+            .pipe(
+              Effect.map((release) => release.tag_name),
+              Effect.timeout(releaseBudget),
+              Effect.option,
+            );
+
+          return { at, version: Option.getOrUndefined(version) };
+        }),
+      {
+        capacity: 64,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value.version !== undefined
+            ? "1 hour"
+            : "5 minutes",
+      },
     );
+
+    /** The latest release, read again once the webhooks say there's a newer one. */
+    const latestOf = Effect.fnUntraced(function* (repo: RepoSlug) {
+      const kept = yield* Cache.get(releases, repo);
+
+      const since = yield* github.events({
+        repo,
+        event: "release",
+        since: kept.at,
+        limit: 1,
+      });
+
+      if (since.length === 0) return kept.version;
+
+      yield* Cache.invalidate(releases, repo);
+
+      return (yield* Cache.get(releases, repo)).version;
+    });
+
+    const installations = yield* Cache.makeWith(
+      (what: Installed) => probes.installed(what),
+      {
+        capacity: 64,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && Option.isSome(exit.value)
+            ? "5 minutes"
+            : "1 minute",
+      },
+    );
+
+    /** The coordinator's own session as it is, or was last; none when it has never had one. */
+    const sessionOf = (coordinator: Coordinator) =>
+      coordinator.session === undefined
+        ? Effect.succeed(undefined)
+        : sessions
+            .get({ session: coordinator.session })
+            .pipe(
+              Effect.catchTag("SessionNotFound", () =>
+                Effect.succeed(undefined),
+              ),
+            );
+
+    const versionRows = Effect.fnUntraced(function* (
+      coordinator: Coordinator,
+      now: DateTime.Utc,
+    ) {
+      const { installed, mainRepo = coordinator.remit.repos[0] } =
+        coordinator.remit;
+
+      if (installed?._tag === "UpkeepMachines")
+        return buildRows({
+          server: yield* RunningVersion,
+          machines: yield* machines.list(),
+          now,
+        });
+
+      const found =
+        installed === undefined
+          ? undefined
+          : Option.getOrUndefined(yield* Cache.get(installations, installed));
+
+      // A Home Assistant update entity names its own latest release
+      const latest =
+        mainRepo === undefined || installed?._tag === "HaUpdate"
+          ? undefined
+          : yield* latestOf(mainRepo);
+
+      return rowsOf(
+        versionRow({
+          installs: installed !== undefined,
+          installed: found,
+          latest,
+          now,
+        }),
+      );
+    });
+
+    const statusRows = (
+      coordinator: Coordinator,
+      marked: ReadonlyArray<Tile>,
+    ) =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const { mainRepo = coordinator.remit.repos[0] } = coordinator.remit;
+
+        // Each row is read by itself, so one that fails leaves the others
+        const rows = yield* Effect.all(
+          [
+            sessionOf(coordinator).pipe(
+              Effect.map((session) => [sessionRow(session, now)]),
+              quietly("session row", []),
+            ),
+            Effect.gen(function* () {
+              return rowsOf(
+                modelRow({
+                  session: yield* sessionOf(coordinator),
+                  models: modelsFor(yield* infra.profiles(), "coordinator", {
+                    coordinator: coordinator.id,
+                  }),
+                  cooled: yield* hooks.cooled,
+                  now,
+                }),
+              );
+            }).pipe(quietly("model row", [])),
+            versionRows(coordinator, now).pipe(quietly("version row", [])),
+            mainRepo === undefined
+              ? Effect.succeed([])
+              : github
+                  .events({
+                    repo: mainRepo,
+                    event: "workflow_run",
+                    limit: 500,
+                  })
+                  .pipe(
+                    Effect.map((events) => rowsOf(ciRow(events, now))),
+                    quietly("CI row", []),
+                  ),
+            Effect.gen(function* () {
+              const live = yield* sessions.list({
+                coordinator: coordinator.id,
+                states: liveStates,
+              });
+
+              const active = yield* runs.list({
+                states: ["leased", "running"],
+              });
+
+              return [
+                runningRow({
+                  workers: live.filter(
+                    (session) => session.role !== "coordinator",
+                  ),
+                  runs: active.filter(
+                    (run) => run.coordinator === coordinator.id,
+                  ).length,
+                  marked,
+                  now,
+                }),
+              ];
+            }).pipe(quietly("running row", [])),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        return rows.flat();
+      });
+
+    yield* hooks.registerTiles(statusRows);
 
     yield* hooks.registerBrief((ask) =>
       Effect.all(
         {
           pages: pages(ask.coordinator).pipe(
-            quietly("wiki pages", { decisions: [], wiki: [] }),
+            quietly("brief's wiki pages", { decisions: [], wiki: [] }),
           ),
-          workers: workers(ask.coordinator).pipe(quietly("workers", [])),
+          workers: workers(ask.coordinator).pipe(
+            quietly("brief's workers", []),
+          ),
           repositories: repositories(ask).pipe(
-            quietly("repository scan", { repos: [], otherRepos: [] }),
+            quietly("brief's repository scan", { repos: [], otherRepos: [] }),
           ),
         },
         { concurrency: "unbounded" },

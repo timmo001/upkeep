@@ -2,11 +2,11 @@
  * What the right column works out before it draws, as pure functions so they
  * can be property-tested: which needs are for the selected coordinator and
  * which are elsewhere, the catch-up in words, the commits shown before the
- * fold is opened and what each calls its repository, and a tile's tone and
- * age.
+ * fold is opened and what each calls its repository, and the status rows and
+ * notes with their dots.
  */
 import type { Tile, TileState } from "@upkeep/api/coordinators/Schema";
-import { isStale } from "@upkeep/api/coordinators/tiles";
+import { liveOf } from "@upkeep/api/coordinators/tiles";
 import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { CatchUp, Commit } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
@@ -151,19 +151,22 @@ export const catchUpText = (catchUp: CatchUp, now: number) => {
   return `Since ${since}: ${[...commits, ...work, ...answered].join(", ")}.`;
 };
 
-/** A tile's dot: its state, or neutral once it's stale, so a stale "ok" doesn't read as one. */
-export const tileTone = (
-  tile: Pick<Tile, "state" | "setAt" | "ttl">,
-  now: DateTime.Utc,
-) => {
-  if (isStale(tile, now)) return "neutral";
+/** The rows the server fills, and the coordinator's own notes that still last; what it marks running is in the server's Running row. */
+export const columnOf = (tiles: ReadonlyArray<Tile>, now: DateTime.Utc) => ({
+  status: tiles.filter((tile) => tile.by === "server"),
+  notes: liveOf(
+    tiles.filter(
+      (tile) => tile.by === "coordinator" && tile.kind !== "running",
+    ),
+    now,
+  ),
+});
 
-  const tones: Readonly<Record<TileState, "success" | "warning" | "neutral">> =
-    {
-      ok: "success",
-      warn: "warning",
-      off: "neutral",
-    };
-
-  return tones[tile.state];
+/** A row's dot. */
+export const tileTones: Readonly<
+  Record<TileState, "success" | "warning" | "neutral">
+> = {
+  ok: "success",
+  warn: "warning",
+  off: "neutral",
 };

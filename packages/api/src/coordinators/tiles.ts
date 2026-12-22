@@ -1,14 +1,14 @@
 /**
  * A coordinator's status tiles, the pure parts: what a tile set by a
- * coordinator is kept as, when a tile has gone stale, and the one grid the
- * server's tiles and the coordinator's own make. A tile older than its `ttl`
- * reads as stale rather than going away, so the grid says what it last knew.
+ * coordinator is kept as, when it has run out, and the one grid the server's
+ * tiles and the coordinator's own make. A tile older than its `ttl` is gone,
+ * so nothing lingers past its use.
  */
 import { DateTime } from "effect";
 import type { NewTile, Tile } from "./Schema.ts";
 
-/** How long a tile with no `ttl` stays current, in seconds: a day. */
-export const defaultTtl = 24 * 60 * 60;
+/** How long a tile with no `ttl` lasts, in seconds: four hours. */
+export const defaultTtl = 4 * 60 * 60;
 
 /** What a coordinator's tiles are kept as: stamped, with a label only once (the last one set wins). */
 export const keptOf = (
@@ -25,6 +25,7 @@ export const keptOf = (
             value: tile.value,
             state: tile.state,
             ...(tile.link !== undefined && { link: tile.link }),
+            ...(tile.kind !== undefined && { kind: tile.kind }),
             ttl: tile.ttl ?? defaultTtl,
             setAt: now,
             by: "coordinator",
@@ -41,6 +42,12 @@ export const ageMsOf = (tile: Pick<Tile, "setAt">, now: DateTime.Utc) =>
 /** Whether a tile is older than its time to live. */
 export const isStale = (tile: Pick<Tile, "setAt" | "ttl">, now: DateTime.Utc) =>
   ageMsOf(tile, now) > tile.ttl * 1000;
+
+/** The tiles that still last, in the order given. */
+export const liveOf = (
+  tiles: ReadonlyArray<Tile>,
+  now: DateTime.Utc,
+): ReadonlyArray<Tile> => tiles.filter((tile) => !isStale(tile, now));
 
 /** The grid: the server's tiles first, which win a label the coordinator also set, then the coordinator's own in the order it set them. */
 export const gridOf = (

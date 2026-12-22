@@ -123,6 +123,8 @@ export type AttentionChange = typeof AttentionChange.Type;
 
 export const EventFilter = Schema.Struct({
   repo: Schema.optionalKey(RepoSlug),
+  /** Only this GitHub event, such as `workflow_run`. */
+  event: Schema.optionalKey(Schema.NonEmptyString),
   since: Schema.optionalKey(Instant),
   limit: Schema.Int,
 });

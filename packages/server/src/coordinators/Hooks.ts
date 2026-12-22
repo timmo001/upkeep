@@ -3,7 +3,7 @@
  * need it: Sessions wakes and starts coordinator sessions, and the brief's
  * enrichment (the wiki's pages, the workers, the repository scan, pull
  * requests) reads Sessions, Wiki, Machines and GitHub, all above it, as do the
- * server's own status tiles for a coordinator. The Wiki
+ * server's own status rows for a coordinator. The Wiki
  * also gives back a coordinator's state page. None can be a dependency of the
  * Coordinators layer, so this is a registry the later parts fill in when
  * their layers build. Until then waking only logs, a brief has nothing but
@@ -56,6 +56,8 @@ interface SessionsImpl {
     readonly replaced: SessionId;
     readonly successor: SessionId;
   }) => Effect.Effect<void>;
+  /** The models a limit holds off now, as `<provider>/<id>`. */
+  readonly cooled: Effect.Effect<ReadonlySet<string>>;
 }
 
 /** What Coordinators knows when it asks for the rest of a brief. */
@@ -83,8 +85,11 @@ export const noMore: BriefMore = {
 
 type EnrichBrief = (ask: BriefAsk) => Effect.Effect<BriefMore>;
 
-/** The tiles Upkeep fills in itself for a coordinator, each read afresh. */
-type ServerTiles = (c: CoordinatorId) => Effect.Effect<ReadonlyArray<Tile>>;
+/** The server's status rows for a coordinator, each read afresh; `marked` is what it says is running that isn't a worker. */
+type ServerTiles = (
+  coordinator: Coordinator,
+  marked: ReadonlyArray<Tile>,
+) => Effect.Effect<ReadonlyArray<Tile>>;
 
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
@@ -107,6 +112,7 @@ export class CoordinatorHooks extends Context.Service<
       readonly replaced: SessionId;
       readonly successor: SessionId;
     }) => Effect.Effect<void>;
+    readonly cooled: Effect.Effect<ReadonlySet<string>>;
   }
 >()("@upkeep/server/coordinators/Hooks") {}
 
@@ -136,11 +142,18 @@ export const layer = Layer.effect(
     });
 
     const serverTiles = Effect.fn("CoordinatorHooks.serverTiles")(function* (
-      c: CoordinatorId,
+      coordinator: Coordinator,
+      marked: ReadonlyArray<Tile>,
     ) {
       const read = yield* Ref.get(tiles);
 
-      return read ? yield* read(c) : [];
+      return read ? yield* read(coordinator, marked) : [];
+    });
+
+    const cooled = Effect.gen(function* () {
+      const impl = yield* Ref.get(sessions);
+
+      return impl ? yield* impl.cooled : new Set<string>();
     });
 
     const wake = Effect.fn("CoordinatorHooks.wake")(function* (w: Wake) {
@@ -191,6 +204,7 @@ export const layer = Layer.effect(
       wake,
       startFresh,
       settleFresh,
+      cooled,
     });
   }),
 );

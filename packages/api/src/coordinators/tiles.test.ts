@@ -1,15 +1,15 @@
 /**
  * The status tiles as properties: a set is kept with a label once (the last
  * one set wins) in the order set, stamped and given the default ttl when it
- * has none; a tile reads as stale only once it is older than its ttl; and the
- * grid keeps the server's tiles, which win a label a coordinator also set.
+ * has none; a tile is gone only once it is older than its ttl; and the grid
+ * keeps the server's tiles, which win a label a coordinator also set.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { DateTime, Option, Schema } from "effect";
 import { NewTile as NewTileSchema, type NewTile, type Tile } from "./Schema.ts";
-import { defaultTtl, gridOf, isStale, keptOf } from "./tiles.ts";
+import { defaultTtl, gridOf, keptOf, liveOf } from "./tiles.ts";
 
 const now = DateTime.makeUnsafe("2026-12-18T14:00:00.000Z");
 
@@ -19,6 +19,7 @@ const newTiles = gen.array(
     value: gen.string({ minLength: 0, maxLength: 20 }),
     state: gen.constantFrom("ok", "warn", "off"),
     ttl: gen.constantFrom(undefined, 60, 3600),
+    kind: gen.constantFrom(undefined, "note", "running"),
   }),
   { maxLength: 12 },
 );
@@ -29,6 +30,7 @@ const asNew = (
     value: string;
     state: Tile["state"];
     ttl: number | undefined;
+    kind: Tile["kind"];
   }>,
 ) =>
   tiles.map((tile): NewTile => ({
@@ -36,6 +38,7 @@ const asNew = (
     value: tile.value,
     state: tile.state,
     ...(tile.ttl !== undefined && { ttl: tile.ttl }),
+    ...(tile.kind !== undefined && { kind: tile.kind }),
   }));
 
 propTest(
@@ -52,6 +55,7 @@ propTest(
       expect(tile.ttl).toBe(last?.ttl ?? defaultTtl);
       expect(tile.setAt).toEqual(now);
       expect(tile.by).toBe("coordinator");
+      expect(tile.kind).toBe(last?.kind);
     }
 
     const order = given
@@ -67,16 +71,23 @@ propTest(
 );
 
 propTest(
-  "a tile is stale only once it is older than its ttl",
+  "a tile is gone only once it is older than its ttl",
   property(
     gen.record({
       ttl: gen.int({ min: 1, max: 100_000 }),
       age: gen.int({ min: 0, max: 200_000_000 }),
     }),
     ({ ttl, age }) => {
-      const setAt = DateTime.subtract(now, { milliseconds: age });
+      const tile: Tile = {
+        label: "a",
+        value: "b",
+        state: "ok",
+        ttl,
+        setAt: DateTime.subtract(now, { milliseconds: age }),
+        by: "coordinator",
+      };
 
-      expect(isStale({ setAt, ttl }, now)).toBe(age > ttl * 1000);
+      expect(liveOf([tile], now)).toEqual(age > ttl * 1000 ? [] : [tile]);
     },
   ),
 );

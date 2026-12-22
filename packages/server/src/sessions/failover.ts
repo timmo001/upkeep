@@ -108,6 +108,9 @@ export const cooldownUntil = (
 ): DateTime.Utc =>
   resetOf(failure, now) ?? DateTime.addDuration(now, defaultCooldown);
 
+/** What a session is linked as before anyone has seen which model it runs. */
+export const unknownProfile = "unknown/unknown";
+
 /** The model a profile names, without its variant: a limit is the model's, whichever reasoning effort it ran at. */
 export const modelOf = (profile: string): string => profile.split("#")[0] ?? "";
 

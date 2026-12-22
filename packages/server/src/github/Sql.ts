@@ -298,6 +298,7 @@ export const layerSql = Layer.effect(
       const rows =
         yield* sql<EventRow>`SELECT * FROM github_events WHERE ${sql.and([
           ...(input.repo === undefined ? [] : [sql`repo = ${input.repo}`]),
+          ...(input.event === undefined ? [] : [sql`event = ${input.event}`]),
           ...(input.since === undefined
             ? []
             : [sql`received_at >= ${iso(input.since)}`]),

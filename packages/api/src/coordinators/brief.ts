@@ -10,7 +10,6 @@
  */
 import { DateTime } from "effect";
 import type { Brief, Tile } from "./Schema.ts";
-import { isStale } from "./tiles.ts";
 
 /** Everything of a brief but the text this makes. */
 export type Unrendered = Omit<Brief, "text">;
@@ -48,7 +47,7 @@ const oneLine = (text: string, most: number = budgets.line) =>
 
 const more = (hidden: number) => `- ... and ${hidden} more`;
 
-const ageOf = (from: DateTime.Utc, now: DateTime.Utc) => {
+export const ageOf = (from: DateTime.Utc, now: DateTime.Utc) => {
   const minutes = Math.max(
     0,
     Math.floor(
@@ -114,16 +113,16 @@ const decisionsSection = (brief: Unrendered) => {
   );
 };
 
-const tileLine = (tile: Tile, now: DateTime.Utc) =>
-  `- ${oneLine(tile.label, 40)}: ${oneLine(tile.value, 80)} [${tile.state}]${tile.by === "server" ? " (Upkeep's own)" : ""}${isStale(tile, now) ? `, STALE: set ${ageOf(tile.setAt, now)} ago and lasts ${ageOf(tile.setAt, DateTime.add(tile.setAt, { seconds: tile.ttl }))}` : ""}`;
+const tileLine = (tile: Tile) =>
+  `- ${oneLine(tile.label, 40)}: ${oneLine(tile.value, tile.by === "server" ? budgets.line : 80)} [${tile.state}]${tile.by === "server" ? " (filled by Upkeep)" : tile.kind === "running" ? " (running)" : ""}`;
 
-const statusSection = (brief: Unrendered, now: DateTime.Utc) => {
+const statusSection = (brief: Unrendered) => {
   const mine = (brief.status ?? []).filter((tile) => tile.by === "coordinator");
 
-  return section("Status tiles", [
-    "These show beside your chat in the dashboard. Keep them current with coordinators.status when a fact changes, a few at most, each with a ttl.",
-    ...(brief.status ?? []).map((tile) => tileLine(tile, now)),
-    ...(mine.length === 0 ? ["- none of yours yet"] : []),
+  return section("Status and notes", [
+    'These show beside your chat in the dashboard. Upkeep fills Session, Model, Version, CI on main and Running itself. Yours, set with coordinators.status, are rare one-line notes, plus `kind: "running"` for something running that isn\'t a worker; each goes away after its ttl (four hours when left out). No note per piece of work, and never what Upkeep already shows.',
+    ...(brief.status ?? []).map(tileLine),
+    ...(mine.length === 0 ? ["- none of yours"] : []),
   ]);
 };
 
@@ -210,7 +209,7 @@ const render = (
     ...remitLine("Topics", coordinator.remit.topics),
     "",
     ...stateSection(brief),
-    ...statusSection(brief, now),
+    ...statusSection(brief),
     ...decisionsSection(brief),
     ...section(
       "Other coordinators",

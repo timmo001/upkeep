@@ -13,6 +13,15 @@ export interface Bridge {
   readonly home: Effect.Effect<Home>;
   /** An entity's state, or none when Home Assistant can't be asked. */
   readonly state: (entity: string) => Effect.Effect<Option.Option<string>>;
+  /** An update entity's installed and latest versions, or none when Home Assistant can't say. */
+  readonly update: (entity: string) => Effect.Effect<
+    Option.Option<{
+      readonly version: string;
+      readonly latest: string;
+      /** Whether it says there's an update to take. */
+      readonly behind: boolean;
+    }>
+  >;
   /** The names of the people at home, or none when Home Assistant can't say. */
   readonly atHome: Effect.Effect<Option.Option<ReadonlyArray<string>>>;
   /** Whether the satellites took the message. */
@@ -28,6 +37,7 @@ export class HomeAssistant extends Context.Reference<Bridge>(
     defaultValue: () => ({
       home: Effect.succeed({ people: [], speakers: [] }),
       state: () => Effect.succeed(Option.none()),
+      update: () => Effect.succeedNone,
       atHome: Effect.succeed(Option.none()),
       announce: () => Effect.succeed(false),
     }),
@@ -56,6 +66,23 @@ const States = Schema.fromJsonString(
 );
 
 const decodeStates = Schema.decodeUnknownEffect(States);
+
+const Updates = Schema.fromJsonString(
+  Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      state: Schema.Struct({
+        state: Schema.String,
+        attributes: Schema.Struct({
+          installed_version: Schema.NonEmptyString,
+          latest_version: Schema.NonEmptyString,
+        }),
+      }),
+    }),
+  ),
+);
+
+const decodeUpdates = Schema.decodeUnknownEffect(Updates);
 
 class BridgeFailed extends Schema.TaggedError<BridgeFailed>()("BridgeFailed", {
   message: Schema.String,
@@ -141,6 +168,24 @@ export const layerBridge = Layer.effect(
         run(["get", entity, "--field", "state"]).pipe(
           Effect.map((state) =>
             state === "" ? Option.none() : Option.some(state),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Home Assistant couldn't be read", cause).pipe(
+              Effect.as(Option.none()),
+            ),
+          ),
+        ),
+      update: (entity) =>
+        run(["get", entity, "--json"]).pipe(
+          Effect.flatMap(decodeUpdates),
+          Effect.map((found) =>
+            Option.fromNullishOr(found[entity]).pipe(
+              Option.map(({ state }) => ({
+                version: state.attributes.installed_version,
+                latest: state.attributes.latest_version,
+                behind: state.state === "on",
+              })),
+            ),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning("Home Assistant couldn't be read", cause).pipe(

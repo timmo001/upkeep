@@ -7,7 +7,7 @@
  * lists, open the menu on Ctrl+K, tell the page the server runs another build
  * (its Reload prompt must then stay pressable over any open sheet and clear of
  * the header), type a query, pick an option, tap a
- * column's button, resize, and (on the server) hold and answer items. It
+ * column's button, open or shut the right column's notes, resize, and (on the server) hold and answer items. It
  * checks that every shortcut opens its sheet over a chat that stays mounted,
  * that the manifest lists exactly the four shortcuts, that `/jobs` and
  * `/attention` are a 404, that the menu offers each seeded item and opens it
@@ -15,7 +15,9 @@
  * column or closes and opens a drawer and says which is showing, that the
  * header is one row across the window (the column buttons at its ends, no logo,
  * no header in the chat) whose theme button opens the modes and themes, and that the
- * header's held count is the server's and Decisions'.
+ * header's held count is the server's and Decisions'. The right column shows
+ * General's standard Status rows and its own note, open unless it was shut,
+ * after a reload too.
  *
  * Loading a shortcut starts a fresh document, which brings the page's streams
  * back, so the count checks hold again after it; they hold while `inputs` is 0.
@@ -96,6 +98,22 @@ const seed = Effect.gen(function* () {
       from: general,
       to: CoordinatorId.make("upkeep"),
       body: "A handover for the count",
+    }),
+  );
+
+  // General's chat is the one the page opens on, so the right column shows these
+  yield* Coordinators.Service.use((service) =>
+    service.status({
+      coordinator: general,
+      tiles: [
+        { label: "Zebra deploy", value: "held", state: "warn" },
+        {
+          label: "Zebra sweep",
+          value: "going",
+          state: "ok",
+          kind: "running",
+        },
+      ],
     }),
   );
 }).pipe(Effect.orDie);
@@ -238,6 +256,16 @@ const ViewSchema = Schema.Struct({
     chatHeader: Schema.Boolean,
     pickerLayout: Schema.NullOr(Schema.String),
   }),
+  /** The right column's Status rows and Notes fold, once it has read them; and whether the fold should be open, after any press. */
+  column: Schema.NullOr(
+    Schema.Struct({
+      status: Schema.Array(Schema.String),
+      running: Schema.NullOr(Schema.String),
+      notes: Schema.Array(Schema.String),
+      open: Schema.NullOr(Schema.Boolean),
+      wanted: Schema.Boolean,
+    }),
+  ),
   /** The Reload prompt once the page has been told the server runs another build; null before. */
   reload: Schema.NullOr(
     Schema.Struct({
@@ -258,7 +286,8 @@ type DriveAct =
   | { readonly kind: "hit"; readonly value: string }
   | { readonly kind: "count" }
   | { readonly kind: "theme" }
-  | { readonly kind: "drawer"; readonly side: "left" | "right" };
+  | { readonly kind: "drawer"; readonly side: "left" | "right" }
+  | { readonly kind: "fold" };
 
 const queries = [zebra, "kestrel", "nothing-matches-this"];
 
@@ -497,6 +526,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           };
         })(),
         reload,
+        column: (() => {
+          const root = app?.querySelector("upkeep-needs")?.shadowRoot;
+          const status = root?.querySelector("gw-card[data-status]");
+
+          if (status == null) return null;
+
+          const fold = root?.querySelector("gw-expansion[data-notes]");
+
+          const labels = (within: Element | null | undefined) =>
+            [...(within?.querySelectorAll("dd[data-tile]") ?? [])].map(
+              (row) => row.getAttribute("data-tile") ?? "",
+            );
+
+          return {
+            status: labels(status),
+            running: text(status.querySelector('dd[data-tile="Running"]')),
+            notes: labels(fold),
+            open: fold?.shadowRoot?.querySelector("details")?.open ?? null,
+            // It starts open, and keeps what was last pressed over a reload
+            wanted: localStorage.getItem("tearFold") !== "false",
+          };
+        })(),
       };
     }),
   drive: async (page, action) => {
@@ -660,6 +711,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .then(() => page.keyboard.press("Escape"))
         );
 
+      case "fold":
+        return page.evaluate(() => {
+          const fold = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-needs")
+            ?.shadowRoot?.querySelector("gw-expansion[data-notes]")?.shadowRoot;
+
+          const details = fold?.querySelector("details");
+          const summary = fold?.querySelector("summary");
+
+          if (details == null || !(summary instanceof HTMLElement)) return;
+
+          localStorage.setItem("tearFold", String(!details.open));
+          summary.click();
+        });
+
       case "drawer":
         return page.evaluate(async (side) => {
           const app = document.querySelector("upkeep-app");
@@ -745,6 +812,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     ];
 
     if (!view.present) return out;
+
+    if (view.column !== null)
+      out.push(step(drive<DriveAct, Act>({ kind: "fold" })));
 
     for (const value of view.options)
       if (/^(coordinator|session|work|wiki|log):/.test(value))
@@ -938,6 +1008,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.options.filter((value) => value.startsWith("log:")),
         "the-menu-finds-no-log-row-for-nothing",
       ).toEqual([]);
+
+    // General's column, the one the page opens on: its standard rows, then its own note, open until pressed shut
+    if (
+      view.column !== null &&
+      (view.url.coordinator === null || view.url.coordinator === "general")
+    ) {
+      expect(
+        view.column.status,
+        "the-status-rows-are-the-standard-ones",
+      ).toEqual(["Session", "Model", "Running"]);
+      expect(
+        view.column.running?.includes("Zebra sweep: going"),
+        "whats-marked-running-is-in-the-running-row",
+      ).toEqual(true);
+      expect(view.column.notes, "the-notes-are-the-coordinators-own").toEqual([
+        "Zebra deploy",
+      ]);
+      expect(
+        view.column.open,
+        "the-notes-start-open-and-stay-as-they-were-left",
+      ).toEqual(view.column.wanted);
+    }
 
     if (snap.inputs > 0) return;
 

@@ -2424,7 +2424,11 @@ export class SettingsSheet extends Sheet implements Guard {
     if (form.description !== found.description)
       patch = patched(patch, { description: form.description });
 
-    if (!sameRemit(remit, found.remit)) patch = patched(patch, { remit });
+    // The form edits the five lists, and the rest of the remit stays as it was
+    if (!sameRemit(remit, found.remit))
+      patch = patched(patch, {
+        remit: Object.assign({}, found.remit, remit),
+      });
 
     const update = patch;
 

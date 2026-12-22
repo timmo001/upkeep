@@ -43,6 +43,7 @@ export const recordSessions = Effect.gen(function* () {
   >([]);
 
   yield* hooks.registerSessions({
+    cooled: Effect.succeed(new Set<string>()),
     wake: (wake) =>
       Effect.gen(function* () {
         if ((yield* Ref.get(general)) !== "running") return false;

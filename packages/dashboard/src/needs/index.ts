@@ -5,18 +5,21 @@
  * the row (`<upkeep-permissions>`); the coordinator's name with a Here / All
  * switch; what needs the user on one line, with the first of it and how many
  * are elsewhere, opening Decisions; since the user last pressed Caught up, what
- * landed, in one line; the status tiles the coordinator sets itself; the
- * commits, folded, each naming its repository when the coordinator has more
- * than one, with how many aren't live yet and an All commits button that
- * opens the Commits sheet for the coordinator; and the work, folded. A panel
- * that is cut short (the Needs-you card with more than its first line, the
- * work past the few listed) ends in a Show all button, which opens its sheet
- * filtered to the coordinator; a panel that shows everything has none.
+ * landed, in one line; the Status rows Upkeep fills for the coordinator
+ * (session, model, version, CI on main, running) and its own notes, open
+ * unless closed; the commits, folded, each naming its repository when the
+ * coordinator has more than one, with how many aren't live yet and an All
+ * commits button that opens the Commits sheet for the coordinator; and the
+ * work, folded. A panel that is cut short (the Needs-you card with more than
+ * its first line, the work past the few listed) ends in a Show all button,
+ * which opens its sheet filtered to the coordinator; a panel that shows
+ * everything has none.
  *
  * The held items come from the page's one feed (`heldContext`); the
  * handovers, the names and the coordinator's work and workers are followed one
- * row at a time on the page's runtime, and the commits and the catch-up are
- * plain HTTP (`client.ts`), read again every minute (the server keeps the
+ * row at a time on the page's runtime, the status is read again each minute
+ * and when a session or run changes state, and the commits and the catch-up
+ * are plain HTTP (`client.ts`), read again every minute (the server keeps the
  * commits until a push webhook lands, so a read costs GitHub nothing).
  */
 import { ContextConsumer } from "@lit/context";
@@ -26,23 +29,23 @@ import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { isStale } from "@upkeep/api/coordinators/tiles";
 import { CoordinatorId, type RepoSlug, type WorkId } from "@upkeep/api/ids";
-import { LiveItem } from "@upkeep/api/live/Schema";
+import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import type { CatchUp, Commit, CommitList } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
 import type { Work as WorkItem } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { DateTime, Effect, Fiber, Schedule, Stream } from "effect";
+import { DateTime, Effect, Fiber, Queue, Stream } from "effect";
 import { css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { Roster } from "../decisions/roster.ts";
-import { applyChange } from "../live/apply.ts";
-import { Clock, follow, type Following, since, stop } from "../live/support.ts";
+import { applyChange, keyOf } from "../live/apply.ts";
+import { Clock, follow, type Following, stop } from "../live/support.ts";
 import "../permission/list.ts";
 import { Sheet } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
@@ -53,6 +56,7 @@ import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
 import {
   catchUpText,
+  columnOf,
   commitsShown,
   type Need,
   lineOf,
@@ -60,7 +64,7 @@ import {
   type Scope,
   scopes,
   shortSha,
-  tileTone,
+  tileTones,
   webLink,
 } from "./view.ts";
 
@@ -163,59 +167,29 @@ export class Needs extends Sheet {
       font-weight: normal;
     }
 
-    .caption {
-      margin: 0 0 var(--gw-space-1, 0.25rem);
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
+    /* The status and notes rows: labels kept narrow so values have room */
+    gw-facts {
+      --gw-facts-label-width: 5.5rem;
     }
 
-    .tiles {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: var(--gw-space-2, 0.5rem);
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    .tile {
-      --gw-card-padding: var(--gw-space-1-5, 0.375rem) var(--gw-space-2, 0.5rem);
-      --gw-card-gap: 0;
-      --gw-card-shadow: none;
-      --gw-card-radius: var(--gw-radius-control, 0.5rem);
-    }
-
-    .tile::part(heading) {
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
-      font-weight: normal;
-    }
-
-    .tile[data-stale] {
-      opacity: 0.55;
-    }
-
-    .value {
+    gw-facts dd {
       display: flex;
-      align-items: baseline;
+      align-items: flex-start;
       gap: var(--gw-space-1-5, 0.375rem);
-      min-width: 0;
-      overflow-wrap: anywhere;
-      color: var(--gw-color-text-strong);
     }
 
-    .value gw-dot {
-      align-self: center;
+    /* On the first line's middle, so a value that wraps stays clear of it */
+    gw-facts gw-dot {
+      margin-block-start: calc(0.5lh - var(--gw-dot-size, 0.5rem) / 2);
     }
 
-    .age {
-      flex: none;
-      margin-inline-start: auto;
-      white-space: nowrap;
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-xs, 0.75rem);
+    /* A note's link is pressable on touch */
+    @media (pointer: coarse) {
+      gw-facts a {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: var(--gw-target-min, 2.75rem);
+      }
     }
 
     ul.rows {
@@ -461,13 +435,22 @@ export class Needs extends Sheet {
       const work = yield* WorkService.Service;
       const coordinators = yield* Coordinators.Service;
 
+      const pokes = yield* Queue.sliding<void>(1);
+      const states = new Map<string, string>();
+
       const liveFollow = yield* Effect.forkScoped(
         live.changes({ coordinator }).pipe(
           Stream.runForEach((change) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               this.sessions = applyChange(this.sessions, change).filter(
                 isWorker,
               );
+
+              // The status rows are read again when a session or run moves
+              // to another state, not on every step it takes
+              return moved(states, change)
+                ? Queue.offer(pokes, undefined)
+                : Effect.void;
             }),
           ),
         ),
@@ -494,14 +477,19 @@ export class Needs extends Sheet {
         ]),
       );
 
-      const tiles = coordinators.status({ coordinator }).pipe(
-        Effect.tap((found) =>
-          Effect.sync(() => {
-            this.tiles = found;
-          }),
+      const tiles = Stream.merge(
+        Stream.tick("1 minute"),
+        Stream.fromQueue(pokes),
+      ).pipe(
+        Stream.runForEach(() =>
+          coordinators.status({ coordinator }).pipe(
+            Effect.tap((found) =>
+              Effect.sync(() => {
+                this.tiles = found;
+              }),
+            ),
+          ),
         ),
-        Effect.repeat(Schedule.spaced("1 minute")),
-        Effect.asVoid,
       );
 
       yield* Effect.all(
@@ -635,55 +623,63 @@ export class Needs extends Sheet {
     </gw-card>`;
   }
 
-  private tile(tile: Tile, now: DateTime.Utc) {
-    const stale = isStale(tile, now);
-    const age = since(DateTime.toEpochMillis(tile.setAt), Date.now());
-    const link = webLink(tile.link);
+  private statusRows(status: ReadonlyArray<Tile>) {
+    if (status.length === 0) return nothing;
 
-    const body = html`<span class="value">
-      <gw-dot
-        tone=${tileTone(tile, now)}
-        label=${stale ? "Stale" : tile.state}
-      ></gw-dot>
-      <span>${tile.value}</span>
-      ${stale ? html`<span class="age">${age}</span>` : nothing}
-    </span>`;
-
-    return html`<gw-card
-      class="tile"
-      level="3"
-      heading=${link === undefined ? tile.label : ""}
-      title=${stale ? `Stale: set ${age} ago` : ""}
-      data-tile=${tile.label}
-      data-state=${tile.state}
-      ?data-stale=${stale}
-    >
-      ${
-        link === undefined
-          ? nothing
-          : html`<a slot="heading" href=${link} target="_blank" rel="noopener"
-              >${tile.label}</a
-            >`
-      }
-      ${body}
+    return html`<gw-card class="line" level="3" heading="Status" data-status>
+      <gw-facts>
+        ${repeat(
+          status,
+          (tile) => tile.label,
+          // The text says the state, so the dot needs no label
+          (tile) =>
+            html`<dt>${tile.label}</dt>
+              <dd data-tile=${tile.label} data-state=${tile.state}>
+                <gw-dot tone=${tileTones[tile.state]}></gw-dot>
+                ${tile.value}
+              </dd>`,
+        )}
+      </gw-facts>
     </gw-card>`;
   }
 
-  private tilesSection() {
-    if (this.tiles.length === 0) return nothing;
+  private notesFold(notes: ReadonlyArray<Tile>) {
+    if (notes.length === 0) return nothing;
 
-    const now = DateTime.makeUnsafe(Date.now());
-
-    return html`<section data-status>
-      <p class="caption">Status</p>
-      <ul class="tiles">
+    return html`<gw-expansion
+      open
+      data-notes
+      heading="Notes"
+      description=${`${notes.length} ${notes.length === 1 ? "note" : "notes"}`}
+      storage-key="upkeep.needs-notes"
+    >
+      <gw-facts>
         ${repeat(
-          this.tiles,
-          (tile) => tile.label,
-          (tile) => html`<li>${this.tile(tile, now)}</li>`,
+          notes,
+          (note) => note.label,
+          (note) => {
+            const link = webLink(note.link);
+
+            return html`<dt>
+                ${
+                  link === undefined
+                    ? note.label
+                    : html`<a href=${link} target="_blank" rel="noopener"
+                        >${note.label}</a
+                      >`
+                }
+              </dt>
+              <dd data-tile=${note.label} data-state=${note.state}>
+                <gw-dot
+                  tone=${tileTones[note.state]}
+                  label=${note.state === "warn" ? "Warning" : ""}
+                ></gw-dot>
+                ${note.value}
+              </dd>`;
+          },
         )}
-      </ul>
-    </section>`;
+      </gw-facts>
+    </gw-expansion>`;
   }
 
   /** A commit's row; with several repositories, a quiet line under its subject names its own, beside the machines behind it. */
@@ -821,6 +817,7 @@ export class Needs extends Sheet {
   override render() {
     const coordinator = this.selected.value?.coordinator;
     const permissions = this.permissions();
+    const column = columnOf(this.tiles, DateTime.makeUnsafe(Date.now()));
 
     return html`${
         permissions.length === 0
@@ -844,10 +841,36 @@ export class Needs extends Sheet {
           @change=${(event: Event) => this.chooseScope(event)}
         ></gw-segmented>
       </header>
-      ${this.needsCard()} ${this.catchUpCard()} ${this.tilesSection()}
+      ${this.needsCard()} ${this.catchUpCard()}
+      ${this.statusRows(column.status)} ${this.notesFold(column.notes)}
       ${this.commitsSection()} ${this.workSection()}`;
   }
 }
+
+/**
+ * Whether a change takes a session or run to another state than `states` has
+ * it in, keeping `states` current.
+ */
+const moved = (states: Map<string, string>, change: LiveChange) =>
+  LiveChange.match(change, {
+    Upsert: ({ item }) => {
+      const key = keyOf(item);
+
+      const state = LiveItem.match(item, {
+        Session: (found) => found.state,
+        Run: (found) => found.until ?? "",
+        Check: () => "",
+      });
+
+      if (LiveItem.guards.Check(item) || states.get(key) === state)
+        return false;
+
+      states.set(key, state);
+
+      return true;
+    },
+    Remove: ({ key }) => states.delete(key),
+  });
 
 /** A session that works for the coordinator, not the coordinator's own. */
 const isWorker = (item: LiveItem) =>

@@ -78,9 +78,10 @@ export interface Interface {
     input: CoordinatorRef,
   ) => Effect.Effect<Brief, CoordinatorNotFound>;
   /**
-   * The coordinator's status tiles: with `tiles` they replace its whole set,
-   * without they only read. Either way the answer is the grid the dashboard
-   * shows, the server's own tiles for the coordinator first.
+   * The coordinator's status: with `tiles` they replace its whole set,
+   * without they only read. Either way the answer is what the dashboard
+   * shows: the rows Upkeep fills first, then the coordinator's own that
+   * still last.
    */
   readonly status: (
     input: SetStatus,

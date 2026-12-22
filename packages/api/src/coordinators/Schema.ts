@@ -25,6 +25,32 @@ import { Stage, State as WorkState } from "../work/Schema.ts";
 export const workCoordinator = CoordinatorId.make("home-assistant");
 
 /**
+ * Where the server reads what's installed of what a coordinator looks after,
+ * all on its own machine: Upkeep's build and each worker's, the version a
+ * server on a loopback address reports as `field` of its JSON, a pacman
+ * package, or a Home Assistant update entity, which names the latest too.
+ */
+export const Installed = Schema.TaggedUnion({
+  UpkeepMachines: {},
+  HttpJson: {
+    url: Schema.String.check(
+      Schema.isPattern(/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S*$/),
+    ),
+    field: Schema.NonEmptyString,
+  },
+  Pacman: {
+    package: Schema.String.check(
+      Schema.isPattern(/^[a-z0-9@_+][a-z0-9@._+-]*$/),
+    ),
+  },
+  HaUpdate: {
+    entity: Schema.String.check(Schema.isPattern(/^update\.[a-z0-9_]+$/)),
+  },
+});
+
+export type Installed = typeof Installed.Type;
+
+/**
  * What a coordinator owns. Repositories and owner globs (`home-assistant/*`)
  * are the usual entries; a path entry owns one folder of a repository, as
  * System Bridge does Home Assistant Core's integration, and ranks above
@@ -38,6 +64,10 @@ export const Remit = Schema.Struct({
   ),
   machines: Schema.Array(MachineId),
   topics: Schema.Array(Schema.NonEmptyString),
+  /** The repository the status rows report on; the first of `repos` when left out. */
+  mainRepo: Schema.optionalKey(RepoSlug),
+  /** How the Version row learns what's installed; without it, it names the latest release only. */
+  installed: Schema.optionalKey(Installed),
 });
 
 export interface Remit extends Schema.Schema.Type<typeof Remit> {}
@@ -186,10 +216,17 @@ const TileLink = Schema.NonEmptyString.check(
 );
 
 /**
- * A status tile as a coordinator sets it: one fact about its area, in the grid
- * beside its chat. `ttl` is how many seconds it stays current; past that it
- * reads as stale, so a "running" nobody refreshed doesn't mislead. Left out it
- * is a day.
+ * A `note` shows in the Notes list; a `running` tile is something running that
+ * Upkeep doesn't see as a worker or a run, and joins the Running row.
+ */
+export const TileKind = Schema.Literals(["note", "running"]);
+
+export type TileKind = typeof TileKind.Type;
+
+/**
+ * A status tile as a coordinator sets it: one short fact about its area,
+ * beside its chat. `ttl` is how many seconds it lasts; past that it goes away,
+ * so a "running" nobody refreshed doesn't mislead. Left out it is four hours.
  */
 export const NewTile = Schema.Struct({
   label: Schema.Trim.pipe(
@@ -201,6 +238,8 @@ export const NewTile = Schema.Struct({
   state: TileState,
   link: Schema.optionalKey(TileLink),
   ttl: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  /** A note when left out. */
+  kind: Schema.optionalKey(TileKind),
 });
 
 export interface NewTile extends Schema.Schema.Type<typeof NewTile> {}
@@ -213,16 +252,17 @@ export const Tile = Schema.Struct({
   link: Schema.optionalKey(Schema.NonEmptyString),
   ttl: Schema.Int,
   setAt: Instant,
-  /** Upkeep fills some of its own coordinator's tiles itself; the coordinator can't replace those. */
+  /** Upkeep fills the standard status rows itself for every coordinator; the coordinator can't replace those. */
   by: Schema.Literals(["coordinator", "server"]),
+  kind: Schema.optionalKey(TileKind),
 });
 
 export interface Tile extends Schema.Schema.Type<typeof Tile> {}
 
 /**
  * Replaces a coordinator's whole set of tiles with `tiles`, or, left out,
- * only reads them. Either way the answer is the grid as the dashboard shows
- * it: the server's tiles for the coordinator first, then its own.
+ * only reads them. Either way the answer is what the dashboard shows: the
+ * server's rows for the coordinator first, then its own that still last.
  */
 export const SetStatus = Schema.Struct({
   coordinator: CoordinatorId,
@@ -320,7 +360,7 @@ export const Brief = Schema.Struct({
     Schema.Struct({ repo: RepoSlug, commits: Schema.Int }),
   ),
   lastCheckpointAt: Schema.optionalKey(Instant),
-  /** The status tiles on the coordinator's dashboard, its own and the server's, and how stale each is is worked out when the brief renders. */
+  /** The status rows on the coordinator's dashboard, the server's and the ones it set itself that still last. */
   status: Schema.optionalKey(Schema.Array(Tile)),
   othersOnRepos: Schema.Array(
     Schema.Struct({ work: WorkId, coordinator: CoordinatorId, repo: RepoSlug }),

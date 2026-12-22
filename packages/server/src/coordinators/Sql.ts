@@ -43,7 +43,7 @@ import { renderBrief, type Unrendered } from "@upkeep/api/coordinators/brief";
 import { checkpointExpiry } from "@upkeep/api/coordinators/checkpoint";
 import { route } from "@upkeep/api/coordinators/route";
 import { remitRepos } from "@upkeep/api/coordinators/repos";
-import { gridOf, keptOf } from "@upkeep/api/coordinators/tiles";
+import { gridOf, keptOf, liveOf } from "@upkeep/api/coordinators/tiles";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import {
@@ -380,15 +380,23 @@ export const layerSql = Layer.effect(
       )
       .pipe(Effect.catchTag("SqlError", Effect.die));
 
-    /** The grid for a coordinator: the server's own tiles, then the ones it set. */
-    const tilesOf = Effect.fnUntraced(function* (id: CoordinatorId) {
+    /** The grid for a coordinator: the server's status rows, then the ones it set that still last. */
+    const tilesOf = Effect.fnUntraced(function* (coordinator: Coordinator) {
       const rows = yield* sql<{
         readonly tiles: string;
-      }>`SELECT tiles FROM coordinator_tiles WHERE coordinator = ${id}`;
+      }>`SELECT tiles FROM coordinator_tiles WHERE coordinator = ${coordinator.id}`;
+
+      const own = liveOf(
+        rows[0] === undefined ? [] : decodeTiles(rows[0].tiles),
+        yield* DateTime.now,
+      );
 
       return gridOf(
-        yield* hooks.serverTiles(id),
-        rows[0] === undefined ? [] : decodeTiles(rows[0].tiles),
+        yield* hooks.serverTiles(
+          coordinator,
+          own.filter((tile) => tile.kind === "running"),
+        ),
+        own,
       );
     });
 
@@ -865,7 +873,9 @@ export const layerSql = Layer.effect(
     const status = Effect.fn("Coordinators.status")(function* (
       input: SetStatus,
     ) {
-      yield* requireCoordinator(input.coordinator);
+      const coordinator = coordinatorOf(
+        yield* requireCoordinator(input.coordinator),
+      );
 
       if (input.tiles !== undefined) {
         const kept = encodeTiles(keptOf(input.tiles, yield* DateTime.now));
@@ -875,7 +885,7 @@ export const layerSql = Layer.effect(
           ON CONFLICT (coordinator) DO UPDATE SET tiles = excluded.tiles`;
       }
 
-      return yield* tilesOf(input.coordinator);
+      return yield* tilesOf(coordinator);
     });
 
     const brief = Effect.fn("Coordinators.brief")(function* (
@@ -929,7 +939,7 @@ export const layerSql = Layer.effect(
           .filter((c) => c.id !== self.id)
           .map((c) => ({ id: c.id, name: c.name, description: c.description })),
         ...more,
-        status: yield* tilesOf(self.id),
+        status: yield* tilesOf(self),
         openWork: own.map((item) => ({
           id: item.id,
           title: item.title,

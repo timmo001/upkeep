@@ -34,6 +34,7 @@ import {
   type Scope,
   Stream,
 } from "effect";
+import { TestClock } from "effect/testing";
 import { CoordinatorHooks, noMore } from "./Hooks.ts";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
@@ -1449,7 +1450,7 @@ test("status tiles are replaced whole by the call that sets them, read by the on
         set.map((tile) => [tile.label, tile.state, tile.ttl, tile.by]),
       ).toEqual([
         ["Cameras", "ok", 600, "coordinator"],
-        ["Storage", "warn", 86400, "coordinator"],
+        ["Storage", "warn", 14400, "coordinator"],
       ]);
 
       const replaced = yield* coordinators.status({
@@ -1493,5 +1494,46 @@ test("status tiles are replaced whole by the call that sets them, read by the on
 
       expect(unknown._tag).toBe("CoordinatorNotFound");
     }),
+  );
+});
+
+test("a note past its ttl is gone, and what's marked running reaches the server's rows until its own passes", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+      let marked: ReadonlyArray<string> = [];
+
+      yield* hooks.registerTiles((_, running) =>
+        Effect.sync(() => {
+          marked = running.map((tile) => tile.label);
+
+          return [];
+        }),
+      );
+
+      const labels = coordinators
+        .status({ coordinator: id("kestrel") })
+        .pipe(Effect.map((tiles) => tiles.map((tile) => tile.label)));
+
+      yield* coordinators.status({
+        coordinator: id("kestrel"),
+        tiles: [
+          { label: "Deploy", value: "held", state: "warn", ttl: 60 },
+          { label: "Sweep", value: "going", state: "ok", kind: "running" },
+        ],
+      });
+
+      expect(marked).toEqual(["Sweep"]);
+
+      yield* TestClock.adjust("2 minutes");
+
+      expect(yield* labels).toEqual(["Sweep"]);
+
+      yield* TestClock.adjust("4 hours");
+
+      expect(yield* labels).toEqual([]);
+      expect(marked).toEqual([]);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 });
