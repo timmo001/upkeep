@@ -7,6 +7,7 @@
 import { connectPwa } from "@timmo001/groundwork-pwa/view";
 import config from "../pwa.config.ts";
 import "./shell/start.ts";
+import "./shell/App.ts";
 
 export const pwa = connectPwa(config, {
   embedded: new URL(location.href).searchParams.has("server"),

@@ -600,6 +600,7 @@ const settingEdits: ReadonlyArray<Edit> = [
   ["repos", ["timmo001/upkeep", "timmo001/upkeep\ntimmo001/skills"]],
   ["push-first", ["", "timmo001/upkeep"]],
   ["interests", ["", "Home Assistant news"]],
+  ["owner", ["", "Sam"]],
   ["space-general", ["", "general-space"]],
   ["batch-entries", ["abc"]],
 ];
@@ -720,6 +721,8 @@ const settingsFields = (
   repos: lines(settings.repos),
   "push-first": lines(settings.pushFirst),
   interests: lines(settings.interests),
+  owner: settings.ownerName ?? "",
+  speakers: lines(settings.speakers ?? []),
   ...Object.fromEntries(
     coordinators.flatMap((found) =>
       found.state === "active"

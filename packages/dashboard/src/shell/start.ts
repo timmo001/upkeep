@@ -1,8 +1,10 @@
 /**
- * Which page this token gets. A light one draws only its own thread
- * (`light/`), so it never fetches the full dashboard; the rest get the shell
- * (`App`). The answer is kept on the device: a full dashboard starts without
- * waiting for it, and reloads once if its token has been made light since.
+ * Which page this token gets, settled before `App.ts`, imported next, defines
+ * the shell. A light one draws only its own thread (`light/`): the shell's
+ * element is out of the page until the server has said, so the full dashboard
+ * never runs for it. The answer is kept on the device: a full dashboard starts
+ * without waiting for it, and reloads once if its token has been made light
+ * since.
  */
 import * as Infra from "@upkeep/api/infra/Rpc";
 import * as InfraService from "@upkeep/api/infra/Service";
@@ -32,27 +34,28 @@ const token = storedToken(localStorage.getItem(tokenKey));
 const kept = localStorage.getItem(scopeKey);
 const asked = token === undefined ? Promise.resolve(undefined) : scopeOf(token);
 
-const light =
-  token !== undefined &&
-  (kept === null || kept === "light") &&
-  ((await asked) ?? kept) === "light";
+/** Not known to be a full dashboard's token, so the page waits for the answer. */
+const unsure = token !== undefined && (kept === null || kept === "light");
+const shell = document.querySelector("upkeep-app");
+const place = document.createComment("upkeep-app");
 
-void asked.then((scope) => {
-  if (scope === undefined) return;
+if (unsure) shell?.replaceWith(place);
 
-  localStorage.setItem(scopeKey, scope);
+const draw = async (scope: string | undefined) => {
+  if (scope !== undefined) localStorage.setItem(scopeKey, scope);
 
-  // Made light since the last load, so this has drawn the full dashboard
-  if (!light && scope === "light") location.reload();
-});
+  if (!unsure) {
+    // Made light since the last load, so this has drawn the full dashboard
+    if (scope === "light") location.reload();
+  } else if ((scope ?? kept) !== "light") {
+    if (shell !== null) place.replaceWith(shell);
+  } else {
+    await import("../light/light.ts");
+    place.replaceWith(document.createElement("upkeep-light"));
+    // The launcher's shortcuts open sheets this page hasn't got
+    void androidApp?.setShortcuts([]).catch(() => 0);
+  }
+};
 
-if (light) {
-  await import("../light/index.ts");
-  document
-    .querySelector("upkeep-app")
-    ?.replaceWith(document.createElement("upkeep-light"));
-  // The launcher's shortcuts open sheets this page hasn't got
-  void androidApp?.setShortcuts([]).catch(() => 0);
-} else {
-  await import("./App.ts");
-}
+// Not awaited: the shell is defined by the next import, which this would hold back
+void asked.then(draw);
