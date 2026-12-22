@@ -260,7 +260,8 @@ export const filesOf = (patch: string): ReadonlyArray<FileChange> => {
   for (const segment of patch.split(boundary)) {
     if (!isFile(segment)) continue;
 
-    const text = segment.replace(signature, "\n").trimEnd();
+    // Only newlines: a trailing " " is the hunk's last, blank, context line
+    const text = segment.replace(signature, "\n").replace(/\n+$/, "");
     const paths = pathsOf(text);
 
     const path =

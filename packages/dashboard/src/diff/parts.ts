@@ -132,7 +132,7 @@ export const partsOf = (
       additions,
       deletions,
       open: isOpen(name, additions + deletions),
-      patch: `${lines.join("\n").trimEnd()}\n`,
+      patch: `${lines.join("\n").replace(/\n+$/, "")}\n`,
     };
   });
 };

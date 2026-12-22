@@ -102,6 +102,16 @@ test("a renamed file is named old to new and found by its new path", () => {
   expect(kept?.path).toBe("kept.ts");
 });
 
+test("a hunk's last, blank, context line is kept", () => {
+  const ending = ["@@ -1,2 +1,2 @@", "-a", "+b", " ", ""].join("\n");
+
+  for (const headers of ["diff --git a/a.md b/a.md\n", ""]) {
+    const [part] = partsOf(`${headers}--- a/a.md\n+++ b/a.md\n${ending}`);
+
+    expect(part?.patch.endsWith("+b\n \n")).toBe(true);
+  }
+});
+
 propTest(
   "a diff with no name in it is called what it's told",
   property(gen.int(0, 9), gen.int(0, 9), (added, removed) => {
