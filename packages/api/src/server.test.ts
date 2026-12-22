@@ -15,6 +15,7 @@ import { Rpcs as Log } from "./log/Rpc.ts";
 import { Rpcs as Machines } from "./machines/Rpc.ts";
 import { Rpcs as Moves } from "./moves/Rpc.ts";
 import { Rpcs as Notifier } from "./notifier/Rpc.ts";
+import { Rpcs as Requests } from "./requests/Rpc.ts";
 import { Rpcs as Runs } from "./runs/Rpc.ts";
 import { ServerRpcs } from "./server.ts";
 import { Rpcs as Sessions } from "./sessions/Rpc.ts";
@@ -34,6 +35,7 @@ const groups = {
   machines: Machines,
   moves: Moves,
   notifier: Notifier,
+  requests: Requests,
   runs: Runs,
   sessions: Sessions,
   wiki: Wiki,

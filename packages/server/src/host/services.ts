@@ -51,6 +51,7 @@ import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
 import * as PullRequests from "../pull-requests/Sql.ts";
 import * as Repositories from "../repositories/Repositories.ts";
+import * as Requests from "../requests/Sql.ts";
 import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
 import * as Sessions from "../sessions/Sql.ts";
@@ -113,9 +114,11 @@ const base = Layer.mergeAll(
   Layer.provideMerge(Log.layerSql),
 );
 
-/** Built last: the brief's enrichment reads Sessions, the Wiki, Machines and GitHub, all above Coordinators; the right column's service reads them and GitHub as the user. */
-const services = Layer.mergeAll(Enrich.layer, Sidebar.layerSql).pipe(
-  Layer.provideMerge(base),
-);
+/** Built last: the brief's enrichment reads Sessions, the Wiki, Machines and GitHub, all above Coordinators; the right column's service reads them and GitHub as the user; requests from home wake General and push through the Notifier. */
+const services = Layer.mergeAll(
+  Enrich.layer,
+  Sidebar.layerSql,
+  Requests.layerSql,
+).pipe(Layer.provideMerge(base));
 
 export const layer = Rpc.handlers.pipe(Layer.provideMerge(services));

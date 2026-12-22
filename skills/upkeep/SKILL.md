@@ -107,6 +107,12 @@ parked automation is refused and the answer says why. Don't work around a
 refusal. `upkeep_automations_list` finds them, and `upkeep_automations_tryIt`
 runs one with every output held.
 
+## Answer a request from home
+
+General is woken with a light user's request from the dashboard.
+`upkeep_requests_reply` answers it, with the `request` id from that message;
+"Requests from home" in `coordinator-agent` says how.
+
 ## Read what's happening
 
 `upkeep_live_snapshot` and `upkeep_live_explain` say what's running and why.

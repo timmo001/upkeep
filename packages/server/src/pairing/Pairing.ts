@@ -1,7 +1,8 @@
 /**
  * Pairing: a short code a new device trades for a token of the scope it was
- * started for. A code lasts 10 minutes and works once; completing it issues
- * the token and deletes the pairing in one transaction.
+ * started for, and for a light user, their name and person. A code lasts 10
+ * minutes and works once; completing it issues the token and deletes the
+ * pairing in one transaction.
  */
 import {
   type CompletePairing,
@@ -31,6 +32,8 @@ const lifetime = Duration.minutes(10);
 interface Row {
   readonly scope: string;
   readonly machine: string | null;
+  readonly name: string | null;
+  readonly person: string | null;
   readonly expires_at: string;
 }
 
@@ -66,8 +69,10 @@ export const make = (
         orDieSql,
       );
 
-      yield* sql`INSERT INTO pairings (code, scope, machine, expires_at)
-        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${DateTime.formatIso(expiresAt)})`.pipe(
+      const light = input.scope === "light" ? input : undefined;
+
+      yield* sql`INSERT INTO pairings (code, scope, machine, name, person, expires_at)
+        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${light?.name ?? null}, ${light?.person ?? null}, ${DateTime.formatIso(expiresAt)})`.pipe(
         orDieSql,
       );
 
@@ -84,7 +89,8 @@ export const make = (
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const rows = yield* sql<Row>`SELECT scope, machine, expires_at
+            const rows =
+              yield* sql<Row>`SELECT scope, machine, name, person, expires_at
               FROM pairings WHERE code = ${code}`;
 
             const row = rows[0];
@@ -94,10 +100,12 @@ export const make = (
 
             yield* sql`DELETE FROM pairings WHERE code = ${code}`;
 
-            const fields =
-              row.machine === null
-                ? { name: input.name, scope: row.scope }
-                : { name: input.name, scope: row.scope, machine: row.machine };
+            const fields = {
+              name: row.name ?? input.name,
+              scope: row.scope,
+              ...(row.machine !== null && { machine: row.machine }),
+              ...(row.person !== null && { person: row.person }),
+            };
 
             return yield* decodeNewToken(fields).pipe(
               Effect.orDie,

@@ -33,7 +33,10 @@ dropped. By hand, `--json` also takes the input as its argument.
 | `runs`         | `queue`                                                                                                                                       |
 | `github`       | `shepherdList`, `shepherdAdd`, `shepherdStop`                                                                                                 |
 | `inbox`        | `send`, `withdraw`                                                                                                                            |
+| `requests`     | `reply`                                                                                                                                       |
 
+`upkeep_requests_reply` answers [a request from home](/dashboard#the-light-view),
+which General is woken with.
 `upkeep_held_answer` always answers as the session, whatever the agent says,
 and records an answer you gave in chat: everywhere it shows as `Answered in
 chat, recorded by <session>`, never as yours, and a session can't answer a

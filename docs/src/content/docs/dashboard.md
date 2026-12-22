@@ -12,7 +12,8 @@ a phone or browser opens the chat, where it can be sent on.
 It calls the server over the same operations as the CLI. The page reads a
 `dashboard` token from the browser's local storage under `upkeep.token`, so set
 that once for the server's address (see [Running it](/running#tokens-and-pairing)).
-The [Android app](/android) signs in with the token it paired with.
+The [Android app](/android) signs in with the token it paired with. A `light`
+token gets [the light view](#the-light-view) instead of this page.
 
 ## The page
 
@@ -227,3 +228,27 @@ once, each group showing as its answer arrives, and matches coordinators by
 name. A result opens where it lives: a wiki page in its own sheet, work in
 Work, a session in the chat, a log row in the Log. Pages also open from links
 and the knowledge lists.
+
+## The light view
+
+A `light` token is for someone who only needs to ask for something, such as
+others at home. The same address, and the same [Android app](/android), then
+draws one page: their name, the theme and sign out, their own thread, and a box
+with **Send**, with a few things worth asking to start from. It has no columns,
+sheets, model picker, Stop or Steer, and the server refuses the token anything
+else.
+
+A request is kept in that person's thread and wakes General with it. General
+looks, does everyday fixes, holds any change to code, config or a Home Assistant
+automation for you, and answers in the thread. You get one short message per
+request in the Inbox thread "Requests from home". The answer also goes to their
+phone as a push, and, when their Home Assistant person is home between 08:00 and
+21:00, is announced on the speakers **Settings** names. A light phone never gets
+your own notifications.
+
+**Settings**, then **Times and rules**, holds **Requests from home**: your name,
+which a light user is told will check a change first, and the speakers. To set
+one up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
+access** beside a light token in **Tokens and pairing** turns it into a
+`dashboard` token, and **Make light** turns it back; the page follows on its
+next load.

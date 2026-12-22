@@ -43,6 +43,7 @@ const answerSource = {
   cli: "cli",
   worker: "cli",
   plugin: "session",
+  light: undefined,
 } as const;
 
 const hold = ServerRpcs.toLayerHandler(

@@ -436,7 +436,7 @@ export interface AttachSession extends Schema.Schema.Type<
 export const FreshSession = Schema.Struct({
   coordinator: CoordinatorId,
   handover: Schema.optionalKey(Schema.NonEmptyString),
-  reason: Schema.Literals(["work-done", "age", "switch", "by-hand"]),
+  reason: Schema.Literals(["work-done", "age", "switch", "by-hand", "request"]),
 });
 
 export interface FreshSession extends Schema.Schema.Type<typeof FreshSession> {}

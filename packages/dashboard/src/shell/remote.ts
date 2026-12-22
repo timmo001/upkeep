@@ -29,6 +29,7 @@ import {
   rpcSocketPath,
   rpcSocketProtocol,
 } from "@upkeep/api/protocol";
+import * as Requests from "@upkeep/api/requests/Rpc";
 import * as Runs from "@upkeep/api/runs/Rpc";
 import * as Sessions from "@upkeep/api/sessions/Rpc";
 import * as Wiki from "@upkeep/api/wiki/Rpc";
@@ -45,6 +46,9 @@ import { keepWorkerSession } from "./worker-session.ts";
 /** Where the page keeps its token once it's paired. */
 export const tokenKey = "upkeep.token";
 
+/** Where the page keeps what kind of token that is, so it knows which page to draw. */
+export const scopeKey = "upkeep.scope";
+
 const services = Layer.mergeAll(
   Automations.layerRemote,
   Checks.layerRemote,
@@ -58,6 +62,7 @@ const services = Layer.mergeAll(
   Machines.layerRemote,
   Moves.layerRemote,
   Notifier.layerRemote,
+  Requests.layerRemote,
   Runs.layerRemote,
   Sessions.layerRemote,
   Wiki.layerRemote,

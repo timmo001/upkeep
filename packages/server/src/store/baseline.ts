@@ -24,6 +24,7 @@ import * as machines from "../machines/schema.ts";
 import * as moves from "../moves/schema.ts";
 import * as notifier from "../notifier/schema.ts";
 import * as pairing from "../pairing/schema.ts";
+import * as requests from "../requests/schema.ts";
 import * as runs from "../runs/schema.ts";
 import * as sessions from "../sessions/schema.ts";
 import * as settings from "../settings/schema.ts";
@@ -54,6 +55,7 @@ export const order = [
   ["wiki", wiki],
   ["inbox", inbox],
   ["sidebar", sidebar],
+  ["requests", requests],
 ] as const;
 
 /** Where the generation marker lives. Every other table belongs to a service. */

@@ -57,6 +57,8 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
+import type { Home } from "@upkeep/api/requests/Schema";
+import * as Requests from "@upkeep/api/requests/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import type { ModelInfo, Role } from "@upkeep/api/sessions/Schema";
@@ -103,6 +105,7 @@ import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import type { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
+import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
 import { memoised, since } from "../live/support.ts";
@@ -228,6 +231,13 @@ type Preview =
 interface Scoped {
   readonly scope: string;
   readonly machine: string;
+  /** A light user's Home Assistant person, or blank. */
+  readonly person: string;
+}
+
+/** A pairing names a light user before their phone redeems the code. */
+interface Pairs extends Scoped {
+  readonly name: string;
 }
 
 /** A confirmation open at a button: what it asks, its confirming button's label, and what that does. */
@@ -271,6 +281,7 @@ const scopes: ReadonlyArray<TokenScope> = [
   "cli",
   "plugin",
   "worker",
+  "light",
 ];
 
 const decodeSettings = Schema.decodeUnknownOption(SettingsSchema);
@@ -347,6 +358,8 @@ export class SettingsSheet extends Sheet implements Guard {
     coordForms: { state: true },
     previews: { state: true },
     tokens: { state: true },
+    home: { state: true },
+    me: { state: true },
     backups: { state: true },
     machines: { state: true },
     subscriptions: { state: true },
@@ -860,6 +873,10 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private coordForms: ReadonlyMap<CoordinatorId, CoordForm>;
   declare private previews: ReadonlyMap<CoordinatorId, Preview>;
   declare private tokens: ReadonlyArray<AccessToken>;
+  /** Home Assistant's people and satellites, to pick from. */
+  declare private home: Home;
+  /** The token this page is using, which can't make itself light. */
+  declare private me: string | undefined;
   declare private backups: ReadonlyArray<Backup>;
   declare private machines: ReadonlyArray<Machine>;
   declare private subscriptions: ReadonlyArray<Subscribed>;
@@ -869,7 +886,7 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private pairing: Pairing | undefined;
   declare private tokenForm: Scoped;
   declare private tokenName: string;
-  declare private pairForm: Scoped;
+  declare private pairForm: Pairs;
   declare private notes: ReadonlyMap<string, Note>;
   declare private asking: Asking | undefined;
   /** Where the Android app says this phone's pushes stand; unknown outside the app and until it answers. */
@@ -974,6 +991,8 @@ export class SettingsSheet extends Sheet implements Guard {
     this.coordForms = new Map();
     this.previews = new Map();
     this.tokens = [];
+    this.home = { people: [], speakers: [] };
+    this.me = undefined;
     this.backups = [];
     this.machines = [];
     this.subscriptions = [];
@@ -981,9 +1000,9 @@ export class SettingsSheet extends Sheet implements Guard {
     this.deviceName = "";
     this.issued = undefined;
     this.pairing = undefined;
-    this.tokenForm = { scope: "cli", machine: "" };
+    this.tokenForm = { scope: "cli", machine: "", person: "" };
     this.tokenName = "";
-    this.pairForm = { scope: "dashboard", machine: "" };
+    this.pairForm = { scope: "dashboard", machine: "", name: "", person: "" };
     this.notes = new Map();
     this.asking = undefined;
     this.phonePush = undefined;
@@ -1087,6 +1106,18 @@ export class SettingsSheet extends Sheet implements Guard {
             Effect.flatMap(Infra.Service, (service) => service.tokens()),
             (tokens) => {
               this.tokens = tokens;
+            },
+          ),
+          part(
+            Effect.flatMap(Infra.Service, (service) => service.whoami()),
+            (me) => {
+              this.me = me.token;
+            },
+          ),
+          part(
+            Effect.flatMap(Requests.Service, (service) => service.home()),
+            (home) => {
+              this.home = home;
             },
           ),
           part(
@@ -1377,7 +1408,45 @@ export class SettingsSheet extends Sheet implements Guard {
           ${this.field("interests", form.interests, (interests) => this.edit({ interests }), { multiline: true })}
         </div>
       </div>
+      <div class="group">
+        <h3>Requests from home</h3>
+        <div class="fields">
+          ${this.field("owner", form.owner, (owner) => this.edit({ owner }))}
+          ${this.speakersField(form)}
+        </div>
+      </div>
     </section>`;
+  }
+
+  private speakersField(form: SettingsForm) {
+    const { label, help } = this.about("speakers");
+    const named = this.home.speakers;
+
+    // One Home Assistant no longer names stays listed, so it can be taken off
+    const gone = form.speakers.filter(
+      (entity) => !named.some((speaker) => speaker.entity === entity),
+    );
+
+    return html`<gw-select
+      multiple
+      label=${label}
+      hint=${help}
+      data-field="speakers"
+      data-find="speakers"
+      placeholder="None"
+      .values=${form.speakers}
+      .options=${[
+        ...named.map((speaker) => ({
+          value: speaker.entity,
+          label: speaker.name,
+        })),
+        ...gone.map((entity) => ({ value: entity, label: entity })),
+      ]}
+      @change=${(event: Event) => {
+        if (event.target instanceof GwSelect)
+          this.edit({ speakers: event.target.values });
+      }}
+    ></gw-select>`;
   }
 
   private editModels(part: Partial<ProfilesForm>) {
@@ -2622,19 +2691,24 @@ export class SettingsSheet extends Sheet implements Guard {
     return html`<gw-dot tone="accent" label="Unsaved changes"></gw-dot>`;
   }
 
-  private tokenBody(scope: string, name: string, machine: string) {
-    return scope === "worker"
-      ? { name, scope, machine: machine.trim() }
-      : { name, scope };
+  private tokenBody(form: Scoped, name: string) {
+    switch (form.scope) {
+      case "worker":
+        return { name, scope: form.scope, machine: form.machine.trim() };
+      case "light":
+        return {
+          name,
+          scope: form.scope,
+          ...(form.person !== "" && { person: form.person }),
+        };
+      default:
+        return { name, scope: form.scope };
+    }
   }
 
   private issue() {
     const decoded = decodeToken(
-      this.tokenBody(
-        this.tokenForm.scope,
-        this.tokenName.trim(),
-        this.tokenForm.machine,
-      ),
+      this.tokenBody(this.tokenForm, this.tokenName.trim()),
     );
 
     if (Option.isNone(decoded)) {
@@ -2685,17 +2759,75 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  private setScope(token: AccessToken, scope: "light" | "dashboard") {
+    this.call(
+      "tokens",
+      Effect.flatMap(Infra.Service, (service) =>
+        service.setTokenScope({ id: token.id, scope }),
+      ),
+      (changed) => {
+        this.tokens = this.tokens.map((each) =>
+          each.id === changed.id ? changed : each,
+        );
+
+        return `${changed.name} is ${scope === "light" ? "light" : "full"} from their next load`;
+      },
+      () => `${token.name} is gone.`,
+    );
+  }
+
+  private scopeButton(token: AccessToken) {
+    if (token.scope !== "light" && token.scope !== "dashboard") return nothing;
+
+    if (token.id === this.me) return nothing;
+
+    const light = token.scope === "light";
+
+    return html`<gw-button
+      size="xs"
+      appearance="outlined"
+      variant="neutral"
+      data-switch-scope
+      @click=${(event: Event) =>
+        this.confirm(event, {
+          heading: light
+            ? `Give ${token.name} the full dashboard?`
+            : `Make ${token.name} light?`,
+          text: light
+            ? "They'll see everything and can do anything you can."
+            : "They'll only be able to send requests and read their own replies.",
+          label: light ? "Give full access" : "Make light",
+          run: () => this.setScope(token, light ? "dashboard" : "light"),
+        })}
+      >${light ? "Give full access" : "Make light"}</gw-button
+    >`;
+  }
+
   private pair() {
+    const form = this.pairForm;
+
     const decoded = decodePairing(
-      this.pairForm.scope === "worker"
-        ? { scope: "worker", machine: this.pairForm.machine.trim() }
-        : { scope: this.pairForm.scope },
+      Match.value(form.scope).pipe(
+        Match.when("light", (scope) => ({
+          scope,
+          name: form.name.trim(),
+          ...(form.person !== "" && { person: form.person }),
+        })),
+        Match.when("worker", (scope) => ({
+          scope,
+          machine: form.machine.trim(),
+        })),
+        Match.orElse((scope) => ({ scope })),
+      ),
     );
 
     if (Option.isNone(decoded)) {
       this.say("pairing", {
         tone: "bad",
-        text: "Pairing a worker needs the machine it is for.",
+        text:
+          form.scope === "light"
+            ? "Pairing a light user needs their name."
+            : "Pairing a worker needs the machine it is for.",
       });
 
       return;
@@ -2753,6 +2885,27 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  private personField(
+    name: string,
+    value: string,
+    set: (person: string) => void,
+  ) {
+    return html`<gw-select
+      label="Home Assistant person"
+      hint="Optional. Tells Upkeep whether they're home."
+      data-field=${name}
+      .value=${value}
+      .options=${[
+        { value: "", label: "Nobody" },
+        ...this.home.people.map((person) => ({
+          value: person.entity,
+          label: person.name,
+        })),
+      ]}
+      @change=${(event: Event) => set(valueOf(event))}
+    ></gw-select>`;
+  }
+
   private accessSection() {
     const token = this.tokenForm;
     const pair = this.pairForm;
@@ -2796,6 +2949,14 @@ export class SettingsSheet extends Sheet implements Guard {
                         >${this.machines.find((machine) => machine.id === each.machine)?.name ?? each.machine}</span
                       >`
                 }
+                ${
+                  each.person === undefined
+                    ? nothing
+                    : html`<span class="muted"
+                        >${this.home.people.find((person) => person.entity === each.person)?.name ?? each.person}</span
+                      >`
+                }
+                ${this.scopeButton(each)}
                 <gw-button
                   size="xs"
                   appearance="outlined"
@@ -2843,6 +3004,13 @@ export class SettingsSheet extends Sheet implements Guard {
                 )
               : nothing
           }
+          ${
+            token.scope === "light"
+              ? this.personField("token-person", token.person, (person) => {
+                  this.tokenForm = { ...token, person };
+                })
+              : nothing
+          }
         </div>
         <div class="row">
           <gw-button size="small" data-issue @click=${() => this.issue()}
@@ -2852,7 +3020,7 @@ export class SettingsSheet extends Sheet implements Guard {
         </div>
       </div>
       <div class="group">
-        <h3>Pair a phone or machine</h3>
+        <h3>Pair a phone, machine or light user</h3>
         <div class="fields">
           <gw-select
             label="Scope"
@@ -2874,6 +3042,18 @@ export class SettingsSheet extends Sheet implements Guard {
                     this.pairForm = { ...pair, machine };
                   },
                 )
+              : nothing
+          }
+          ${
+            pair.scope === "light"
+              ? [
+                  this.text("pair-name", "Their name", pair.name, (name) => {
+                    this.pairForm = { ...this.pairForm, name };
+                  }),
+                  this.personField("pair-person", pair.person, (person) => {
+                    this.pairForm = { ...this.pairForm, person };
+                  }),
+                ]
               : nothing
           }
         </div>

@@ -3,6 +3,8 @@
  * its fixed order; only Infra reads or writes them. Only a token secret's
  * SHA-256 is stored.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS tokens (
     id TEXT PRIMARY KEY,
@@ -13,4 +15,9 @@ export const statements: ReadonlyArray<string> = [
     created_at TEXT NOT NULL,
     last_used TEXT
   ) STRICT`,
+];
+
+/** A light token's Home Assistant person entity. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "tokens", name: "person", type: "TEXT" },
 ];

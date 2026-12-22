@@ -25,6 +25,7 @@ const byHandFrom: Readonly<
   cli: "cli",
   plugin: "session",
   worker: undefined,
+  light: undefined,
 };
 
 const isFirstParty = (automation: string) =>

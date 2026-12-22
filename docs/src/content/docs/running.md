@@ -74,6 +74,14 @@ Every caller has a token with a scope:
 | `cli`       | The CLI                                                                        |
 | `plugin`    | The OpenCode plugin, so agents can call Upkeep                                 |
 | `worker`    | A worker, and the `upkeep` command on its machine. The token names its machine |
+| `light`     | Someone who only asks for things, through [the light view](/dashboard)         |
+
+A `light` token carries the person's name and, if you pick one, their Home
+Assistant person. It may only ask who it is, read and write its own requests,
+and manage its own push subscription: every other operation and HTTP route
+refuses it. People and speakers are read from Home Assistant with the
+`ha-bridge` command on the server's machine; without it there's nobody to pick
+and nothing is announced.
 
 A worker token may call everything a `cli` token may, so the `upkeep` command on
 a paired machine can do what you can. The plugin's token, which the `upkeep`
@@ -101,7 +109,8 @@ UPKEEP_STATE_DIR=/var/lib/upkeep upkeep token issue --scope dashboard --name fir
 It prints the secret once. Give it to the dashboard by setting `upkeep.token` in
 the browser's local storage for the server's address. After that,
 pair everything else from **Settings**, in **Tokens and pairing**: choose a
-scope (and a machine, for a worker) and press **Start pairing**. A code
+scope (and a machine, for a worker, or a name and Home Assistant person, for a
+light user) and press **Start pairing**. A code
 lasts 10 minutes and works once.
 
 ```bash
@@ -301,6 +310,8 @@ They apply at once.
 | Herdr spaces            | The Herdr workspace each coordinator's visible sessions open in                                                                                                                                |
 | Terminal opener         | The command the Herdr connector opens a terminal with                                                                                                                                          |
 | Models                  | An ordered list of models for each role, and the lists a coordinator or a repository sets for itself                                                                                           |
+| Your name               | The name a light user is told will check a change first                                                                                                                                        |
+| Speakers for replies    | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
 
 Nothing picks a model for another: each role's models come from the models
 setting, and a session starts on the first of its list. Settings also holds each coordinator's description and remit, the

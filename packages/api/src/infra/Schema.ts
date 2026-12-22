@@ -59,6 +59,14 @@ export const Settings = Schema.Struct({
   pushFirst: Schema.Array(RepoSlug),
   /** What catch-up reads for him beyond his repositories, in plain words. */
   interests: Schema.Array(Schema.NonEmptyString),
+  /** The name a light user is told will check a change before it's made. */
+  ownerName: Schema.optionalKey(Schema.NonEmptyString),
+  /** The Home Assistant satellites a reply to a light user is announced on; none, and nothing is. */
+  speakers: Schema.optionalKey(
+    Schema.Array(
+      Schema.String.check(Schema.isPattern(/^assist_satellite\.[a-z0-9_]+$/)),
+    ),
+  ),
 });
 
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
@@ -121,20 +129,31 @@ export const Profiles = Schema.Struct({
 
 export interface Profiles extends Schema.Schema.Type<typeof Profiles> {}
 
+/**
+ * `light` is for someone at home who only asks for things: the server lets it
+ * reach its own thread of requests and its own pushes, and nothing else.
+ */
 export const TokenScope = Schema.Literals([
   "dashboard",
   "cli",
   "plugin",
   "worker",
+  "light",
 ]);
 
 export type TokenScope = typeof TokenScope.Type;
+
+/** A Home Assistant person entity, so Upkeep can tell whether they're home. */
+export const Person = Schema.String.check(
+  Schema.isPattern(/^person\.[a-z0-9_]+$/),
+);
 
 export const AccessToken = Schema.Struct({
   id: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
   scope: TokenScope,
   machine: Schema.optionalKey(MachineId),
+  person: Schema.optionalKey(Person),
   createdAt: Instant,
   lastUsed: Schema.optionalKey(Instant),
 });
@@ -149,7 +168,7 @@ export const IssuedToken = Schema.Struct({
 
 export interface IssuedToken extends Schema.Schema.Type<typeof IssuedToken> {}
 
-/** A worker token names its machine; no other scope does. */
+/** A worker token names its machine, and a light one may name its person; no other scope does either. */
 export const NewToken = Schema.Union([
   Schema.Struct({
     name: Schema.NonEmptyString,
@@ -159,6 +178,11 @@ export const NewToken = Schema.Union([
     name: Schema.NonEmptyString,
     scope: Schema.Literal("worker"),
     machine: MachineId,
+  }),
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    scope: Schema.Literal("light"),
+    person: Schema.optionalKey(Person),
   }),
 ]);
 
@@ -181,6 +205,26 @@ export const Caller = Schema.Struct({
 
 export interface Caller extends Schema.Schema.Type<typeof Caller> {}
 
+/** The caller's own token, which tells the dashboard which page to draw. */
+export const Whoami = Schema.Struct({
+  token: Schema.NonEmptyString,
+  scope: TokenScope,
+  name: Schema.NonEmptyString,
+  person: Schema.optionalKey(Person),
+});
+
+export interface Whoami extends Schema.Schema.Type<typeof Whoami> {}
+
+/** Makes a light token a full one, or back again. */
+export const SetTokenScope = Schema.Struct({
+  id: Schema.NonEmptyString,
+  scope: Schema.Literals(["light", "dashboard"]),
+});
+
+export interface SetTokenScope extends Schema.Schema.Type<
+  typeof SetTokenScope
+> {}
+
 export const Pairing = Schema.Struct({
   code: Schema.NonEmptyString,
   scope: TokenScope,
@@ -189,10 +233,19 @@ export const Pairing = Schema.Struct({
 
 export interface Pairing extends Schema.Schema.Type<typeof Pairing> {}
 
-/** As for `NewToken`: pairing a worker names its machine. */
+/**
+ * As for `NewToken`: pairing a worker names its machine. Pairing a light user
+ * names them here, and that name is the token's, whatever the device calls
+ * itself.
+ */
 export const StartPairing = Schema.Union([
   Schema.Struct({ scope: Schema.Literals(["dashboard", "cli", "plugin"]) }),
   Schema.Struct({ scope: Schema.Literal("worker"), machine: MachineId }),
+  Schema.Struct({
+    scope: Schema.Literal("light"),
+    name: Schema.NonEmptyString,
+    person: Schema.optionalKey(Person),
+  }),
 ]);
 
 export type StartPairing = typeof StartPairing.Type;

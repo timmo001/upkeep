@@ -5,6 +5,10 @@
  * middleware for a connection that was verified when it upgraded, such as a
  * worker's channel. `authenticate` is for the plain HTTP routes, which
  * check the token the same way.
+ *
+ * A light token is refused here, for every call but its own page's, so a new
+ * call is closed to it until it's listed. The plain HTTP routes name the
+ * scopes they take, and none of them takes `light`.
  */
 import { Authenticated, CurrentCaller } from "@upkeep/api/auth";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -18,6 +22,25 @@ import { Effect, Layer, Option, Redacted } from "effect";
 import { Headers } from "effect/http";
 
 const bearerPattern = /^Bearer (\S+)$/i;
+
+/**
+ * All a light token may call. Each handler still checks its scopes, and the
+ * requests and pushes are held to the caller's own.
+ */
+export const lightCalls: ReadonlySet<string> = new Set([
+  "infra.whoami",
+  "requests.list",
+  "requests.changes",
+  "requests.send",
+  "notifier.publicKey",
+  "notifier.subscribe",
+  "notifier.unsubscribe",
+]);
+
+const admit = (caller: Caller, tag: string) =>
+  caller.scope === "light" && !lightCalls.has(tag)
+    ? Effect.fail(new Unauthorized({ message: "A light token can't do this" }))
+    : Effect.succeed(caller);
 
 /** The caller a request's `authorization` header names, or `Unauthorized`. */
 export const authenticate = Effect.fn("Authenticated.authenticate")(function* (
@@ -36,13 +59,13 @@ export const authenticate = Effect.fn("Authenticated.authenticate")(function* (
 /** The caller of a plain HTTP request, when its token's scope is one of these. */
 export const authorize = Effect.fn("Authenticated.authorize")(function* (
   headers: Headers.Headers,
-  ...scopes: ReadonlyArray<TokenScope>
+  ...scopes: ReadonlyArray<Exclude<TokenScope, "light">>
 ) {
   const caller = yield* authenticate(
     Option.getOrUndefined(Headers.get(headers, authHeader)),
   );
 
-  if (!scopes.includes(caller.scope))
+  if (!scopes.some((scope) => scope === caller.scope))
     return yield* new Unauthorized({
       message: `A ${caller.scope} token can't do this`,
     });
@@ -60,6 +83,7 @@ export const layer = Layer.effect(
         Option.getOrUndefined(Headers.get(options.headers, authHeader)),
       ).pipe(
         Effect.provideService(Infra.Service, infra),
+        Effect.flatMap((caller) => admit(caller, options.rpc._tag)),
         Effect.flatMap((caller) =>
           Effect.provideService(effect, CurrentCaller, caller),
         ),
@@ -71,7 +95,9 @@ export const layer = Layer.effect(
 export const forCaller = (caller: Caller) =>
   Layer.succeed(
     Authenticated,
-    Authenticated.of((effect) =>
-      Effect.provideService(effect, CurrentCaller, caller),
+    Authenticated.of((effect, options) =>
+      admit(caller, options.rpc._tag).pipe(
+        Effect.andThen(Effect.provideService(effect, CurrentCaller, caller)),
+      ),
     ),
   );

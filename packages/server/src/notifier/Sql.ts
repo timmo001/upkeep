@@ -16,9 +16,15 @@
  * back, from the devices it was sent to and no others. A device that opted
  * into `live` also gets one Live Update while work runs (from Live), at most
  * once in a while, taken back from those devices when it's idle.
+ *
+ * A subscription keeps the token that made it. A light token's phone, or a
+ * revoked token's, gets none of the above, only what `TokenPush` sends to
+ * that one token.
  */
+import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Live } from "@upkeep/api/live/Service";
 import type { LiveItem } from "@upkeep/api/live/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
@@ -37,6 +43,7 @@ import {
 } from "@upkeep/api/notifier/Schema";
 import { Service } from "@upkeep/api/notifier/Service";
 import {
+  Context,
   DateTime,
   Duration,
   Effect,
@@ -75,6 +82,7 @@ import {
   PushSender,
   type Vapid,
 } from "./Push.ts";
+import { TokenPush } from "./TokenPush.ts";
 
 interface SubscriptionRow {
   readonly id: string;
@@ -84,6 +92,7 @@ interface SubscriptionRow {
   readonly label: string;
   readonly at: string;
   readonly categories: string | null;
+  readonly token: string | null;
 }
 
 const decodeCategories = Schema.decodeUnknownOption(
@@ -168,11 +177,11 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
   };
 };
 
-export const layerSql = Layer.effect(
-  Service,
+export const layerSql = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const held = yield* Held;
+    const infra = yield* Infra;
     const live = yield* Live;
     const log = yield* Log;
     const machines = yield* Machines;
@@ -186,6 +195,20 @@ export const layerSql = Layer.effect(
     const subscriptionRows =
       sql<SubscriptionRow>`SELECT * FROM push_subscriptions
       ORDER BY at DESC, id DESC`.pipe(Effect.orDie);
+
+    /** The devices Upkeep's own alerts may go to: those of a token that's still there and isn't light. */
+    const alertRows = Effect.gen(function* () {
+      const rows = yield* subscriptionRows;
+
+      const full = new Set(
+        (yield* infra.tokens()).flatMap((token) =>
+          token.scope === "light" ? [] : [token.id],
+        ),
+      );
+
+      // A subscription made before tokens were recorded is a full one's
+      return rows.filter((row) => row.token === null || full.has(row.token));
+    });
 
     const vapid = Effect.fn("Notifier.vapid")(function* () {
       const found = yield* sql<{
@@ -332,7 +355,7 @@ export const layerSql = Layer.effect(
 
       const now = yield* DateTime.now;
 
-      const phones = (yield* subscriptionRows).filter((row) =>
+      const phones = (yield* alertRows).filter((row) =>
         wants(categoriesOf(row), notification.category),
       );
 
@@ -458,7 +481,9 @@ export const layerSql = Layer.effect(
       const targets =
         running === undefined
           ? []
-          : phones.filter((row) => wants(categoriesOf(row), "live"));
+          : (yield* alertRows).filter((row) =>
+              wants(categoriesOf(row), "live"),
+            );
 
       const stale = phones.filter(
         (row) =>
@@ -489,13 +514,15 @@ export const layerSql = Layer.effect(
           ? null
           : JSON.stringify(input.categories);
 
-      yield* sql`INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, label, at, categories)
-        VALUES (${id}, ${input.endpoint}, ${input.keys.p256dh}, ${input.keys.auth}, ${input.label}, ${at}, ${categories})
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+      const token = Option.isSome(caller) ? caller.value.token : null;
+
+      yield* sql`INSERT INTO push_subscriptions (id, endpoint, p256dh, auth, label, at, categories, token)
+        VALUES (${id}, ${input.endpoint}, ${input.keys.p256dh}, ${input.keys.auth}, ${input.label}, ${at}, ${categories}, ${token})
         ON CONFLICT (endpoint) DO UPDATE SET
           p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label,
-          categories = COALESCE(excluded.categories, push_subscriptions.categories)`.pipe(
-        Effect.orDie,
-      );
+          categories = COALESCE(excluded.categories, push_subscriptions.categories),
+          token = excluded.token`.pipe(Effect.orDie);
 
       const rows = yield* sql<SubscriptionRow>`SELECT * FROM push_subscriptions
         WHERE endpoint = ${input.endpoint}`.pipe(Effect.orDie);
@@ -515,11 +542,18 @@ export const layerSql = Layer.effect(
     const unsubscribe = Effect.fn("Notifier.unsubscribe")(function* (
       input: SubscriptionRef,
     ) {
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+
+      // A light token takes away only what it subscribed itself
+      const own =
+        Option.isSome(caller) && caller.value.scope === "light"
+          ? caller.value.token
+          : null;
+
       const removed = yield* sql<{
         readonly id: string;
-      }>`DELETE FROM push_subscriptions WHERE id = ${input.id} RETURNING id`.pipe(
-        Effect.orDie,
-      );
+      }>`DELETE FROM push_subscriptions WHERE id = ${input.id}
+        AND (${own} IS NULL OR token = ${own}) RETURNING id`.pipe(Effect.orDie);
 
       if (removed.length === 0)
         return yield* new SubscriptionNotFound({ id: input.id });
@@ -657,13 +691,35 @@ export const layerSql = Layer.effect(
       Effect.forkScoped,
     );
 
-    return Service.of({
-      notify,
-      subscribe,
-      unsubscribe,
-      subscriptions,
-      setCategories,
-      publicKey,
+    const tokenPush = TokenPush.of({
+      send: Effect.fn("Notifier.sendToToken")(function* ({
+        token,
+        notification,
+      }) {
+        const phones = (yield* subscriptionRows).filter(
+          (row) => row.token === token,
+        );
+
+        if (phones.length > 0)
+          yield* deliverAll(phones, payloadOf(notification), {
+            ttlSeconds: ttlSeconds(notification, yield* DateTime.now),
+            urgent: notification.urgent,
+          });
+
+        return phones.length;
+      }),
     });
+
+    return Context.make(
+      Service,
+      Service.of({
+        notify,
+        subscribe,
+        unsubscribe,
+        subscriptions,
+        setCategories,
+        publicKey,
+      }),
+    ).pipe(Context.add(TokenPush, tokenPush));
   }),
 );

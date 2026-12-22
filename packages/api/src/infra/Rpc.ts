@@ -23,11 +23,13 @@ import {
   RestoreCheck,
   RestoreRefused,
   Settings,
+  SetTokenScope,
   StartPairing,
   TokenNotFound,
   TokenRef,
   Unauthorized,
   Verify,
+  Whoami,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -44,6 +46,12 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("infra.tokens", { success: Schema.Array(AccessToken) }),
   Rpc.make("infra.issueToken", { payload: NewToken, success: IssuedToken }),
   Rpc.make("infra.revokeToken", { payload: TokenRef, error: TokenNotFound }),
+  Rpc.make("infra.setTokenScope", {
+    payload: SetTokenScope,
+    success: AccessToken,
+    error: TokenNotFound,
+  }),
+  Rpc.make("infra.whoami", { success: Whoami }),
   Rpc.make("infra.verify", {
     payload: Verify,
     success: Caller,
@@ -80,6 +88,8 @@ export const layerRemote = Layer.effect(
       tokens: () => call(client["infra.tokens"]()),
       issueToken: (input) => call(client["infra.issueToken"](input)),
       revokeToken: (input) => call(client["infra.revokeToken"](input)),
+      setTokenScope: (input) => call(client["infra.setTokenScope"](input)),
+      whoami: () => call(client["infra.whoami"]()),
       verify: (input) => callKeepingUnauthorized(client["infra.verify"](input)),
       startPairing: (input) => call(client["infra.startPairing"](input)),
       completePairing: (input) => call(client["infra.completePairing"](input)),

@@ -22,11 +22,13 @@ import type {
   RestoreCheck,
   RestoreRefused,
   Settings,
+  SetTokenScope,
   StartPairing,
   TokenNotFound,
   TokenRef,
   Unauthorized,
   Verify,
+  Whoami,
 } from "./Schema.ts";
 
 export interface Interface {
@@ -42,6 +44,12 @@ export interface Interface {
   readonly tokens: () => Effect.Effect<ReadonlyArray<AccessToken>>;
   readonly issueToken: (input: NewToken) => Effect.Effect<IssuedToken>;
   readonly revokeToken: (input: TokenRef) => Effect.Effect<void, TokenNotFound>;
+  /** Only a light or dashboard token changes, between those two. */
+  readonly setTokenScope: (
+    input: SetTokenScope,
+  ) => Effect.Effect<AccessToken, TokenNotFound>;
+  /** The token of whoever is calling. */
+  readonly whoami: () => Effect.Effect<Whoami>;
   /** Used by the RPC middleware and the HTTP host on every request. */
   readonly verify: (input: Verify) => Effect.Effect<Caller, Unauthorized>;
   readonly startPairing: (input: StartPairing) => Effect.Effect<Pairing>;

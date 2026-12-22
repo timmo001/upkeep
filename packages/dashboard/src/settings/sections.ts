@@ -42,7 +42,7 @@ export interface Section {
 export const sections: Readonly<Record<SectionId, Section>> = {
   times: {
     title: "Times and rules",
-    hint: "Daily summary, work time and what Upkeep follows",
+    hint: "Daily summary, work time, what Upkeep follows and requests from home",
     icon: phClock,
   },
   models: {
@@ -62,7 +62,7 @@ export const sections: Readonly<Record<SectionId, Section>> = {
   },
   access: {
     title: "Tokens and pairing",
-    hint: "Issue or revoke a token, pair a phone or machine",
+    hint: "Issue or revoke a token, pair a phone, machine or light user",
     icon: phLink,
   },
   machines: {
@@ -198,6 +198,16 @@ export const settingsOf = (
     "Catch-up interests",
     "One per line. What catch-up reads for you beyond your repositories.",
   ),
+  entry(
+    "owner",
+    "Your name, for light users",
+    "A light user is told that this name will check a change before it's made.",
+  ),
+  entry(
+    "speakers",
+    "Speakers for replies",
+    "Replies to a light user who is home are announced on these, from 08:00 to 21:00. None, and nothing is announced.",
+  ),
   ...coordinators.map((found) =>
     entry(
       `space-${found.id}`,
@@ -279,7 +289,7 @@ export const settingsOf = (
   entry("tokens", "Revoke a token", "Stop a token from working.", "access"),
   entry(
     "pair-scope",
-    "Pair a phone or machine",
+    "Pair a phone, machine or light user",
     "Start pairing: a code and a QR code to scan or type on the other device.",
     "access",
   ),

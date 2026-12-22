@@ -1,0 +1,29 @@
+/**
+ * The Requests service: a light user's thread and their words going to
+ * General. The server implements it in `server/src/requests/`.
+ */
+import { Context, type Effect, type Stream } from "effect";
+import type {
+  Home,
+  Message,
+  NotDelivered,
+  Replied,
+  Reply,
+  RequestNotFound,
+  Send,
+  Thread,
+} from "./Schema.ts";
+
+export interface Interface {
+  readonly list: (input: Thread) => Effect.Effect<ReadonlyArray<Message>>;
+  /** The thread as it is, then each message as it arrives. */
+  readonly changes: (input: Thread) => Stream.Stream<Message>;
+  /** Keeps the caller's words and wakes General with them. */
+  readonly send: (input: Send) => Effect.Effect<Message, NotDelivered>;
+  readonly reply: (input: Reply) => Effect.Effect<Replied, RequestNotFound>;
+  readonly home: () => Effect.Effect<Home>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/requests/Service",
+) {}

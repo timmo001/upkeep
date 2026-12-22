@@ -53,6 +53,8 @@ import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import * as Notifier from "@upkeep/api/notifier/Rpc";
 import { Subscription } from "@upkeep/api/notifier/Schema";
 import { Service as NotifierService } from "@upkeep/api/notifier/Service";
+import * as Requests from "@upkeep/api/requests/Rpc";
+import { Service as RequestsService } from "@upkeep/api/requests/Service";
 import {
   authHeader,
   bearer,
@@ -158,6 +160,7 @@ const remote = (
     Log.layerRemote,
     Machines.layerRemote,
     Notifier.layerRemote,
+    Requests.layerRemote,
     Runs.layerRemote,
     Sessions.layerRemote,
     Wiki.layerRemote,
@@ -464,6 +467,101 @@ test("a missing or unknown token is refused as Unauthorized through layerRemote"
     none: "Unauthorized: Missing bearer token",
     unknown: "Unauthorized: Unknown token",
     known: "ok",
+  });
+});
+
+test("a light user's request wakes General, its reply comes back, and no other light token reads it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { plugin, dashboard, worker } = yield* tokens;
+      const infra = yield* InfraService;
+      const general = CoordinatorId.make("general");
+      const session = SessionId.make("ses_general_host");
+
+      const sam = yield* infra.issueToken({ name: "Sam", scope: "light" });
+      const alex = yield* infra.issueToken({ name: "Alex", scope: "light" });
+      const theirs = Redacted.value(sam.secret);
+
+      // `box` is known but away, so a wake for General's session is stored
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session }),
+      );
+
+      const list = (thread?: string) =>
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.list(thread === undefined ? {} : { thread }),
+        );
+
+      const as = <A, E>(token: string, call: Effect.Effect<A, E, Remote>) =>
+        HttpServer.addressFormattedWith((address) =>
+          call.pipe(Effect.provide(remote(address, token))),
+        );
+
+      const sent = yield* as(
+        theirs,
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.send({ text: "Kestrel is down" }),
+        ),
+      );
+
+      const woken = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{
+            readonly message: string;
+          }>`SELECT message FROM session_wakes WHERE session = ${session}`,
+      );
+
+      const replied = yield* as(
+        plugin,
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.reply({ request: sent.id, text: "It's back" }),
+        ),
+      );
+
+      return {
+        woken: woken.map(({ message }) =>
+          [`Request: ${sent.id}`, "From: Sam", "> Kestrel is down"].every(
+            (part) => message.includes(part),
+          ),
+        ),
+        own: (yield* as(theirs, list())).map((each) => each.text),
+        admin: (yield* as(dashboard, list(sam.token.id))).length,
+        another: yield* as(Redacted.value(alex.secret), list()),
+        peeking: yield* outcome(
+          list(sam.token.id),
+          Redacted.value(alex.secret),
+        ),
+        replying: yield* outcome(
+          Effect.flatMap(RequestsService, (requests) =>
+            requests.reply({ request: sent.id, text: "Not me" }),
+          ),
+          theirs,
+        ),
+        announced: replied.announced,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    woken: [true],
+    own: ["Kestrel is down", "It's back"],
+    admin: 2,
+    another: [],
+    peeking: "Unauthorized: A light token reads only its own thread",
+    replying: "Unauthorized: A light token can't do this",
+    announced: "no-person",
   });
 });
 

@@ -1,19 +1,23 @@
 /**
  * Access tokens: issue, verify, revoke and list. A secret is `upk_` and 32
  * random bytes in base64url, shown once; only its SHA-256 is stored. `verify`
- * records when a token was last used, but writes at most once a minute.
+ * records when a token was last used, but writes at most once a minute. A
+ * light token can be made a full one and back, keeping its secret.
  */
+import { CurrentCaller } from "@upkeep/api/auth";
 import {
   AccessToken,
   Caller,
   type IssuedToken,
   type NewToken,
+  type SetTokenScope,
   type TokenRef,
   TokenNotFound,
   Unauthorized,
   type Verify,
+  type Whoami,
 } from "@upkeep/api/infra/Schema";
-import { DateTime, Effect, Redacted, Schema } from "effect";
+import { DateTime, Effect, Option, Redacted, Schema } from "effect";
 import { Base64Url } from "effect/encoding";
 import { SqlClient } from "effect/sql";
 import { newId } from "../store/ids.ts";
@@ -29,6 +33,7 @@ interface Row {
   readonly name: string;
   readonly scope: string;
   readonly machine: string | null;
+  readonly person: string | null;
   readonly created_at: string;
   readonly last_used: string | null;
 }
@@ -42,27 +47,29 @@ const present = (fields: Readonly<Record<string, string | null>>) =>
     Object.entries(fields).filter(([, value]) => value !== null),
   );
 
+const tokenOf = (row: Row) =>
+  decodeToken(
+    present({
+      id: row.id,
+      name: row.name,
+      scope: row.scope,
+      createdAt: row.created_at,
+      machine: row.machine,
+      person: row.person,
+      lastUsed: row.last_used,
+    }),
+  ).pipe(Effect.orDie);
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const secrets = yield* Secrets;
 
   const tokens = Effect.fn("Tokens.tokens")(function* () {
     const rows =
-      yield* sql<Row>`SELECT id, name, scope, machine, created_at, last_used
+      yield* sql<Row>`SELECT id, name, scope, machine, person, created_at, last_used
       FROM tokens ORDER BY created_at DESC, id DESC`.pipe(orDieSql);
 
-    return yield* Effect.forEach(rows, (row) =>
-      decodeToken(
-        present({
-          id: row.id,
-          name: row.name,
-          scope: row.scope,
-          createdAt: row.created_at,
-          machine: row.machine,
-          lastUsed: row.last_used,
-        }),
-      ),
-    ).pipe(Effect.orDie);
+    return yield* Effect.forEach(rows, tokenOf);
   });
 
   const issueToken = Effect.fn("Tokens.issueToken")(function* (
@@ -73,16 +80,21 @@ export const make = Effect.gen(function* () {
     const hash = yield* sha256HexText(secret);
     const createdAt = yield* DateTime.now;
     const machine = input.scope === "worker" ? input.machine : undefined;
+    const person = input.scope === "light" ? input.person : undefined;
 
-    yield* sql`INSERT INTO tokens (id, name, scope, machine, secret_hash, created_at)
-      VALUES (${id}, ${input.name}, ${input.scope}, ${machine ?? null}, ${hash}, ${DateTime.formatIso(createdAt)})`.pipe(
+    yield* sql`INSERT INTO tokens (id, name, scope, machine, person, secret_hash, created_at)
+      VALUES (${id}, ${input.name}, ${input.scope}, ${machine ?? null}, ${person ?? null}, ${hash}, ${DateTime.formatIso(createdAt)})`.pipe(
       orDieSql,
     );
 
-    const token: IssuedToken["token"] =
-      machine === undefined
-        ? { id, name: input.name, scope: input.scope, createdAt }
-        : { id, name: input.name, scope: input.scope, machine, createdAt };
+    const token: IssuedToken["token"] = {
+      id,
+      name: input.name,
+      scope: input.scope,
+      ...(machine !== undefined && { machine }),
+      ...(person !== undefined && { person }),
+      createdAt,
+    };
 
     return { token, secret: Redacted.make(secret) } satisfies IssuedToken;
   });
@@ -95,6 +107,47 @@ export const make = Effect.gen(function* () {
     }>`DELETE FROM tokens WHERE id = ${input.id} RETURNING id`.pipe(orDieSql);
 
     if (deleted.length === 0) return yield* new TokenNotFound({ id: input.id });
+  });
+
+  const setTokenScope = Effect.fn("Tokens.setTokenScope")(function* (
+    input: SetTokenScope,
+  ) {
+    const rows = yield* sql<Row>`UPDATE tokens SET scope = ${input.scope}
+      WHERE id = ${input.id} AND scope IN ('light', 'dashboard')
+      RETURNING id, name, scope, machine, person, created_at, last_used`.pipe(
+      orDieSql,
+    );
+
+    const row = rows[0];
+
+    if (row === undefined) return yield* new TokenNotFound({ id: input.id });
+
+    return yield* tokenOf(row);
+  });
+
+  const whoami = Effect.fn("Tokens.whoami")(function* () {
+    const caller = yield* Effect.serviceOption(CurrentCaller);
+
+    if (Option.isNone(caller))
+      return yield* Effect.die("Nobody is calling to be named");
+
+    const rows =
+      yield* sql<Row>`SELECT id, name, scope, machine, person, created_at, last_used
+      FROM tokens WHERE id = ${caller.value.token}`.pipe(orDieSql);
+
+    const row = rows[0];
+
+    if (row === undefined)
+      return yield* Effect.die("The caller's token is gone");
+
+    const token = yield* tokenOf(row);
+
+    return {
+      token: token.id,
+      scope: token.scope,
+      name: token.name,
+      ...(token.person !== undefined && { person: token.person }),
+    } satisfies Whoami;
   });
 
   const verify = Effect.fn("Tokens.verify")(function* (input: Verify) {
@@ -126,5 +179,5 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.orDie);
   });
 
-  return { tokens, issueToken, revokeToken, verify };
+  return { tokens, issueToken, revokeToken, setTokenScope, whoami, verify };
 });

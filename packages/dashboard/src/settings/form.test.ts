@@ -54,6 +54,8 @@ const settings = gen.record({
   repos: some(slugs),
   pushFirst: some(slugs),
   interests: some(words),
+  owner: gen.option(gen.constantFrom("Sam", "Alex")),
+  speakers: some(["assist_satellite.kitchen", "assist_satellite.hall"]),
 });
 
 propTest(
@@ -77,6 +79,10 @@ propTest(
       repos: [...new Set(value.repos)],
       pushFirst: [...new Set(value.pushFirst)],
       interests: [...new Set(value.interests)],
+      ...(value.owner !== null && { ownerName: value.owner }),
+      ...(value.speakers.length > 0 && {
+        speakers: [...new Set(value.speakers)],
+      }),
     };
 
     const held = decodeSettings(

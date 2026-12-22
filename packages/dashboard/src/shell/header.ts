@@ -30,14 +30,12 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { clearAppToken } from "../android-app.ts";
 import { phSidebar, phSignOut } from "../icons.ts";
 import "../search/index.ts";
 import { columnKeys, openContext, runningContext } from "./contexts.ts";
 import { handoverContext, heldContext, needCount } from "./held.ts";
-import { tokenKey } from "./remote.ts";
+import { signOut } from "./sign-out.ts";
 import { bindTheme } from "./theme.ts";
-import { forgetWorkerSession } from "./worker-session.ts";
 
 /** Where Groundwork's popups become sheets: a phone, upright or on its side. */
 const phone = unsafeCSS(sheetQuery());
@@ -183,14 +181,9 @@ export class Header extends LitElement {
     this.signOutPopover = element instanceof GwPopover ? element : undefined;
   };
 
-  /** Signs out once the confirmation's Sign out closed it: the token goes, with the copy the service worker answers notifications from and the one the Android app keeps, and the page starts again unpaired. */
+  /** Signs out once the confirmation's Sign out closed it. */
   private readonly signOut = () => {
-    if (this.signOutPopover?.returnValue !== "sign-out") return;
-
-    localStorage.removeItem(tokenKey);
-    void Promise.all([clearAppToken(), forgetWorkerSession()]).then(() =>
-      location.reload(),
-    );
+    if (this.signOutPopover?.returnValue === "sign-out") signOut();
   };
 
   /**

@@ -17,6 +17,7 @@ import { Rpcs as Log } from "./log/Rpc.ts";
 import { Rpcs as Machines } from "./machines/Rpc.ts";
 import { Rpcs as Moves } from "./moves/Rpc.ts";
 import { Rpcs as Notifier } from "./notifier/Rpc.ts";
+import { Rpcs as Requests } from "./requests/Rpc.ts";
 import { Rpcs as Runs } from "./runs/Rpc.ts";
 import { Rpcs as Sessions } from "./sessions/Rpc.ts";
 import { Rpcs as Wiki } from "./wiki/Rpc.ts";
@@ -40,5 +41,6 @@ export class ServerRpcs extends RpcGroup.make()
     GitHub,
     Notifier,
     Infra,
+    Requests,
   )
   .middleware(Authenticated) {}

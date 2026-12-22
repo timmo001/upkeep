@@ -29,6 +29,11 @@ export const builtInCoordinators = [
   "system-bridge",
 ] as const;
 
+/** A message in a light user's thread; their own is what General replies to. */
+export const RequestId = Schema.NonEmptyString.pipe(Schema.brand("RequestId"));
+
+export type RequestId = typeof RequestId.Type;
+
 /** A GitHub repository, `owner/name`. */
 export const RepoSlug = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),

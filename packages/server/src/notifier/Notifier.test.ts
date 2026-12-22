@@ -38,6 +38,8 @@ import { TestClock } from "effect/testing";
 import { layer as heldLayer } from "../held/testing.ts";
 import { Channel } from "../machines/Channel.ts";
 import * as Machines from "../machines/Sql.ts";
+import { layerSql as infraLayer } from "../settings/Sql.ts";
+import * as Secrets from "../tokens/Secrets.ts";
 import { layerWebPushWith, type PushSender } from "./Push.ts";
 import { layerSql } from "./Sql.ts";
 import {
@@ -91,6 +93,12 @@ const run = <A, E>(
               Machines.layerChannel.pipe(
                 Layer.provideMerge(Machines.layerService),
               ),
+          ),
+          Layer.provideMerge(
+            infraLayer.pipe(
+              Layer.provide(Secrets.layerRandom),
+              Layer.provide(BunServices.layer),
+            ),
           ),
           Layer.provideMerge(heldLayer()),
           Layer.provideMerge(clock),

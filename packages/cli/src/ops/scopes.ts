@@ -22,6 +22,7 @@ const all = ["dashboard", "cli", "plugin", "worker"] as const;
 const operators = ["dashboard", "cli", "worker"] as const;
 const writers = ["worker", "plugin", "cli"] as const;
 const workerAndCli = ["worker", "cli"] as const;
+const fullPages = ["dashboard", "cli"] as const;
 
 export const restricted: Readonly<
   Record<string, ReadonlyArray<TokenScope> | undefined>
@@ -31,6 +32,13 @@ export const restricted: Readonly<
   "infra.issueToken": operators,
   "infra.revokeToken": operators,
   "infra.startPairing": operators,
+  "infra.setTokenScope": fullPages,
+  // A light token may call these too, for its own thread
+  "requests.list": fullPages,
+  "requests.changes": fullPages,
+  "requests.send": fullPages,
+  "requests.reply": ["plugin"],
+  "requests.home": fullPages,
   "coordinators.send": all,
   "coordinators.create": operators,
   "coordinators.update": operators,

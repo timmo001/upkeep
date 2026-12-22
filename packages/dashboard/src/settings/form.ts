@@ -46,6 +46,10 @@ export interface SettingsForm {
   readonly repos: string;
   readonly pushFirst: string;
   readonly interests: string;
+  /** The name a light user is told will check a change. */
+  readonly owner: string;
+  /** The satellites a reply to a light user is announced on. */
+  readonly speakers: ReadonlyArray<string>;
 }
 
 export const toForm = (settings: Settings): SettingsForm => ({
@@ -65,6 +69,8 @@ export const toForm = (settings: Settings): SettingsForm => ({
   repos: settings.repos.join("\n"),
   pushFirst: settings.pushFirst.join("\n"),
   interests: settings.interests.join("\n"),
+  owner: settings.ownerName ?? "",
+  speakers: settings.speakers ?? [],
 });
 
 /** A field's number: blank is `NaN`, not `0`, so clearing it fails validation. */
@@ -95,6 +101,8 @@ export const candidate = (form: SettingsForm) => {
     repos: lines(form.repos),
     pushFirst: lines(form.pushFirst),
     interests: lines(form.interests),
+    ...(form.owner.trim() !== "" && { ownerName: form.owner.trim() }),
+    ...(form.speakers.length > 0 && { speakers: form.speakers }),
   };
 
   return form.opener.trim() === ""

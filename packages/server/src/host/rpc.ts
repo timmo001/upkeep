@@ -19,6 +19,7 @@ import * as MachinesHandlers from "../machines/Handlers.ts";
 import * as MovesHandlers from "../moves/Handlers.ts";
 import * as NotifierHandlers from "../notifier/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
+import * as RequestsHandlers from "../requests/Handlers.ts";
 import * as RunsHandlers from "../runs/Handlers.ts";
 import * as SessionsHandlers from "../sessions/Handlers.ts";
 import * as SettingsHandlers from "../settings/Handlers.ts";
@@ -47,5 +48,6 @@ export const handlers = Layer.mergeAll(
   LiveHandlers.layer,
   InboxHandlers.layer,
   WikiHandlers.layer,
+  RequestsHandlers.layer,
   Authenticate.layer,
 );

@@ -1,9 +1,9 @@
 /**
  * The Notifier tags' handlers on the server's one RPC group: each checks the
- * caller's scope, then calls the service. The VAPID key and the subscription
- * list are readable by every scope; subscribing is the dashboard's (and the
- * Android app's, which holds a dashboard token); sending is for the
- * dashboard, CLI, plugin and workers.
+ * caller's scope, then calls the service. The VAPID key is readable by every
+ * scope, and the subscription list by every full one; subscribing is the
+ * dashboard's (and the Android app's, which holds a dashboard or light
+ * token); sending is for the dashboard, CLI, plugin and workers.
  */
 import { Service } from "@upkeep/api/notifier/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -11,6 +11,9 @@ import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
 const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
+
+/** A page of its own with pushes: the dashboard, or a light user's. */
+const pages = ["dashboard", "light"] as const;
 
 export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
@@ -30,7 +33,7 @@ export const layer = Layer.mergeAll(
       const notifier = yield* Service;
 
       return (input) =>
-        requireScope("dashboard").pipe(
+        requireScope(...pages).pipe(
           Effect.andThen(() => notifier.subscribe(input)),
         );
     }),
@@ -41,7 +44,7 @@ export const layer = Layer.mergeAll(
       const notifier = yield* Service;
 
       return (input) =>
-        requireScope("dashboard").pipe(
+        requireScope(...pages).pipe(
           Effect.andThen(() => notifier.unsubscribe(input)),
         );
     }),
@@ -74,7 +77,7 @@ export const layer = Layer.mergeAll(
       const notifier = yield* Service;
 
       return () =>
-        requireScope(...anyScope).pipe(
+        requireScope(...anyScope, "light").pipe(
           Effect.andThen(() => notifier.publicKey()),
         );
     }),

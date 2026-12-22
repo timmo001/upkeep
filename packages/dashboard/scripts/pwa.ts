@@ -6,9 +6,10 @@
  * Apple touch icon. Runs after the page is built.
  *
  * The build is split, so the diff viewer's highlighter, with a chunk per
- * language and theme, only loads when a diff shows. Only what the page loads
- * up front is kept for offline starts: the files the page names and what
- * they import, not the chunks loaded on demand.
+ * language and theme, only loads when a diff shows. Only what a page loads
+ * up front is kept for offline starts: the files the page names, what they
+ * import and the two pages the entry picks between, not the chunks loaded on
+ * demand.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -19,7 +20,11 @@ const root = resolve(import.meta.dir, "..");
 const outDir = resolve(process.env.DASHBOARD_OUT ?? "dist");
 const page = join(outDir, "index.html");
 
-/** The built files the page names, and those their scripts import, by name. */
+/**
+ * The built files the page names, and those their scripts import, by name. The
+ * entry's own `import(...)`s count too: they're the two pages `shell/start.ts`
+ * picks between, and either has to start offline.
+ */
 const upFront = async () => {
   const html = await readFile(page, "utf8");
 
@@ -39,12 +44,19 @@ const upFront = async () => {
 
     if (!name.endsWith(".js")) continue;
 
-    // Static imports only; an `import(...)` chunk loads on demand
+    // Past the entry, static imports only; an `import(...)` chunk loads on demand
     const script = await readFile(join(outDir, name), "utf8");
 
-    for (const match of script.matchAll(
-      /(?:^|[;}\s])(?:import|export)\s*(?:[^"'()]*?\sfrom\s*)?["']\.\/([^"']+\.js)["']/g,
-    )) {
+    const imports = [
+      ...script.matchAll(
+        /(?:^|[;}\s])(?:import|export)\s*(?:[^"'()]*?\sfrom\s*)?["']\.\/([^"']+\.js)["']/g,
+      ),
+      ...(named.includes(name)
+        ? script.matchAll(/\bimport\(\s*["']\.\/([^"']+\.js)["']\s*\)/g)
+        : []),
+    ];
+
+    for (const match of imports) {
       if (match[1] !== undefined) queue.push(match[1]);
     }
   }

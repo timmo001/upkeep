@@ -35,6 +35,9 @@
  * textarea is the app's own: Groundwork's `gw-input` is a labelled, bordered
  * field that doesn't grow, so a composer card with one inside it would carry
  * two borders (see `groundwork-gaps.md`).
+ *
+ * `plain` cuts it to a box and Send, for a light user's page: no files, no
+ * one named, nothing to stop or steer, and `prompt` as its hint.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -160,6 +163,8 @@ export class Composer extends LitElement {
     since: { type: Number },
     until: {},
     announce: {},
+    plain: { type: Boolean },
+    prompt: {},
     text: { state: true },
     attached: { state: true },
     problem: { state: true },
@@ -265,6 +270,10 @@ export class Composer extends LitElement {
       gap: var(--gw-space-2, 0.5rem);
       padding: 0 var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem)
         var(--gw-space-3, 0.75rem);
+    }
+
+    .toolbar.end {
+      justify-content: flex-end;
     }
 
     .who {
@@ -505,6 +514,10 @@ export class Composer extends LitElement {
   declare until: string | undefined;
   /** What the outbox says for assistive technology: sent, sending, failed. */
   declare announce: string;
+  /** Only a box and Send. */
+  declare plain: boolean;
+  /** The plain box's hint. */
+  declare prompt: string;
   declare private text: string;
   /** The files that will go with the message, read and ready. */
   declare private attached: ReadonlyArray<Attached>;
@@ -542,6 +555,8 @@ export class Composer extends LitElement {
     this.since = undefined;
     this.until = undefined;
     this.announce = "";
+    this.plain = false;
+    this.prompt = "";
     this.text = "";
     this.attached = [];
     this.problem = undefined;
@@ -735,7 +750,7 @@ export class Composer extends LitElement {
 
   /** Reads files and holds the ones that fit under the caps; says why for the rest. */
   private async attach(files: ReadonlyArray<File>) {
-    if (files.length === 0 || this.blocked !== undefined) return;
+    if (files.length === 0 || this.blocked !== undefined || this.plain) return;
 
     // A message that starts a session is its handover, text only
     if (this.starts) {
@@ -833,7 +848,7 @@ export class Composer extends LitElement {
     const files = [...(event.clipboardData?.files ?? [])];
 
     // Pasted text is the box's own; only files and images are taken
-    if (files.length === 0) return;
+    if (files.length === 0 || this.plain) return;
 
     event.preventDefault();
     void this.attach(files);
@@ -1062,7 +1077,49 @@ export class Composer extends LitElement {
     </ul>`;
   }
 
+  private plainView() {
+    const touch = touchFirst();
+    const unsendable = this.blank || this.blocked !== undefined;
+
+    return html`<form
+      class="composer"
+      ?data-blocked=${this.blocked !== undefined}
+      @submit=${this.onSubmit}
+    >
+      ${this.noteView()}
+      <textarea
+        data-composer
+        rows="2"
+        maxlength="4000"
+        enterkeyhint=${touch ? "enter" : "send"}
+        aria-label="Your message"
+        aria-describedby="how"
+        placeholder=${this.prompt}
+        ?disabled=${this.blocked !== undefined}
+        .value=${live(this.text)}
+        @input=${this.onInput}
+        @keydown=${this.onKey}
+        ${ref(this.box)}
+      ></textarea>
+      <div class="toolbar end">
+        <gw-button
+          type="submit"
+          data-send
+          appearance="accent"
+          icon=${phArrowUp}
+          ?disabled=${unsendable}
+          >Send</gw-button
+        >
+      </div>
+      <span class="sr" id="how"
+        >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.</span
+      >
+    </form>`;
+  }
+
   override render() {
+    if (this.plain) return this.plainView();
+
     const empty = this.blank;
     const touch = touchFirst();
     const who = this.name === "" ? "the coordinator" : this.name;

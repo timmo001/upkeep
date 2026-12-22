@@ -34,4 +34,6 @@ export const statements: ReadonlyArray<string> = [
 export const columns: ReadonlyArray<Column> = [
   { table: "push_subscriptions", name: "categories", type: "TEXT" },
   { table: "notify_keys", name: "phones", type: "TEXT" },
+  // The token that subscribed, so a light one's phone gets only its own replies
+  { table: "push_subscriptions", name: "token", type: "TEXT" },
 ];
