@@ -330,6 +330,10 @@ export class Composer extends LitElement {
       background: var(--gw-color-surface-lower, Canvas);
     }
 
+    form[data-blocked] .toolbar {
+      background: transparent;
+    }
+
     .toolbar.plain {
       justify-content: space-between;
     }
