@@ -30,7 +30,6 @@ export const weekdays = [
 
 export interface SettingsForm {
   readonly summaryOn: boolean;
-  readonly summaryAt: string;
   readonly checkOn: boolean;
   readonly checkCron: string;
   readonly batchEntries: string;
@@ -51,7 +50,6 @@ export interface SettingsForm {
 
 export const toForm = (settings: Settings): SettingsForm => ({
   summaryOn: settings.dailySummary.enabled,
-  summaryAt: settings.dailySummary.at,
   checkOn: settings.decisionCheck.enabled,
   checkCron: settings.decisionCheck.cron,
   batchEntries: String(settings.wikiBatch.entries),
@@ -75,7 +73,7 @@ const int = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
 /** What to decode as `Settings`: numbers that aren't numbers come out as `NaN`, which fails. */
 export const candidate = (form: SettingsForm) => {
   const base = {
-    dailySummary: { enabled: form.summaryOn, at: form.summaryAt.trim() },
+    dailySummary: { enabled: form.summaryOn },
     decisionCheck: { enabled: form.checkOn, cron: form.checkCron.trim() },
     wikiBatch: {
       entries: int(form.batchEntries),

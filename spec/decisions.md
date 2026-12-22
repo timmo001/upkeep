@@ -147,7 +147,7 @@ These choices were answered differently from the report's recommendation, or a D
 - It reads like release notes: changed behaviour on top, patch updates and fixes folded. (interview)
 - Visual, not a wall of text: pictures by default, videos only if he asks; not a copy of the OHF daily. (interview)
 - A Decision check automation recaps decisions over a day or week and checks for regressions, changes and lost decisions. (interview)
-- Daily summary at 21:30 on days with something to say; Decision check Mondays 08:00 and on demand. Both are settings. (report)
+- Daily summary at 07:00 every day, covering the day before, on days with something to say; its time is the automation's own schedule. Decision check Mondays 08:00 and on demand, a setting. (report)
 - Time-away handling stays fluid: settings, not hard-coded rules. (interview)
 - Home Assistant catch-up is its own report, run by Coordinator: Home Assistant, shown as a folded card in the Daily summary; it starts switched off. Reports link to and build on each other. (report, interview)
 - The catch-up is grouped by area across codebases (Core, frontend, docs, bots and so on), covering every area he follows; frontend first. (interview)

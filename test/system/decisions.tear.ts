@@ -25,9 +25,10 @@
  *   Inbox, which sends each once, except the permission, which blocks a
  *   session and goes by itself; an urgent one goes by itself.
  * - `busyDay`: after he answered a decision, the same run finds something,
- *   so the quiet day wasn't quiet by accident. The server's clock starts a
- *   day behind the workers' so that the rows the workers make connecting
- *   aren't today's, and `busyDay` catches it up first.
+ *   so the quiet day wasn't quiet by accident. The summary reads the day
+ *   before, and the server's clock starts two days behind the workers', so
+ *   that the rows the workers make connecting are older than that, and
+ *   `busyDay` catches it up to the day before first.
  *
  * Across the trial: every answer reaches its session at most once, and no
  * Inbox question is withdrawn twice.
@@ -171,19 +172,20 @@ interface Expected {
 interface Decisions extends App {
   last: Reply | undefined;
   readonly expected: Array<Expected>;
-  /** Whether the server's clock has caught up with the day the workers' do. */
+  /** Whether the server's clock has caught up to the day the workers' summary reads. */
   caughtUp: boolean;
 }
 
 /**
- * The server's clock starts a day behind the workers', so the rows the
- * connecting workers make are yesterday's and the day the summary reads is
- * empty. `busyDay` catches the clock up before it answers a decision.
+ * The server's clock starts two days behind the workers', so the rows the
+ * connecting workers make are older than the day the summary reads and that
+ * day is empty. `busyDay` catches the clock up to it before it answers a
+ * decision.
  */
 const open = async (ctx: { readonly seed: bigint }): Promise<Decisions> => {
   const app = await openApp(ctx, {
     automations: ["daily-summary"],
-    clockOffset: -day,
+    clockOffset: -2 * day,
     pages: { "coordinators/kestrel.md": "# Kestrel coordinator\n\nNotes.\n" },
   });
 
@@ -614,7 +616,7 @@ const judge = (reply: Reply) => {
       expect(reply.delivered, "session-answer-woke-once").toEqual(1);
       expect(reply.question, "session-question-withdrawn").toEqual("replaced");
       expect(reply.notes, "session-withdrawn-once").toEqual([
-        "Answered in session",
+        "Answered in chat, recorded by an agent",
       ]);
 
       return;

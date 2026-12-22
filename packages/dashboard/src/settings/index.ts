@@ -1276,7 +1276,6 @@ export class SettingsSheet extends Sheet implements Guard {
           ${this.check("summary-on", form.summaryOn, (summaryOn) =>
             this.edit({ summaryOn }),
           )}
-          ${this.field("summary-at", form.summaryAt, (summaryAt) => this.edit({ summaryAt }), { type: "time" })}
           ${this.check("check-on", form.checkOn, (checkOn) =>
             this.edit({ checkOn }),
           )}

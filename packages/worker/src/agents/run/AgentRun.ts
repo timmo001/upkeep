@@ -66,7 +66,7 @@ import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
 import { diffOf, patchOf, savedDiff, storedPatch } from "./Patch.ts";
 import * as Rebase from "./Rebase.ts";
 import { semanticOf } from "./Semantic.ts";
-import { compose } from "./Prompt.ts";
+import { compose, fit } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
 import { standingNotes } from "./Standing.ts";
 import { expiry, graceMinutes, minutesFor, Phase } from "./timebox.ts";
@@ -526,6 +526,25 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+      // What the prompt cuts is still the agent's to read, where the file
+      // can't end up in a commit
+      const all =
+        workspace.kind === "scratch" && fit(spec.findings).left > 0
+          ? `${workspace.path}/findings.jsonl`
+          : undefined;
+
+      if (all !== undefined)
+        yield* fs
+          .writeFileString(
+            all,
+            spec.findings.map((each) => JSON.stringify(each)).join("\n"),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              failed(`Couldn't write ${all}: ${error.message}`),
+            ),
+          );
+
       const prompt = compose({
         role: spec.role,
         run: current.run.id,
@@ -533,6 +552,7 @@ export const make = Effect.gen(function* () {
         coordinator: coordinator.name,
         prompt: spec.prompt,
         findings: spec.findings,
+        ...(all !== undefined && { all }),
         workspace: { kind: workspace.kind, path: workspace.path },
         edits: spec.edits,
         contract: spec.contract,

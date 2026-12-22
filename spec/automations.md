@@ -46,7 +46,7 @@ An agent session a run starts (`owner.run`) ends when the run finishes, with any
 | `wiki-filing`                | `upkeep`         | `true`  | `any-time`  | `none`          | `schedule` (`10 * * * *`), `upkeep` (`wiki.proposed`), `by-hand`                                   | `wiki-filing` (`batch: 10`)                                                                                         |
 | `wiki-check`                 | `upkeep`         | `true`  | `work-time` | `none`          | `schedule` (`0 10 * * 1-5`), `by-hand`                                                             | `wiki-check`                                                                                                        |
 | `model-check`                | `upkeep`         | `true`  | `work-time` | `none`          | `schedule` (`0 9 * * *`), `by-hand`                                                                | `model-check`, `agent` (`researcher`, `findings`)                                                                   |
-| `daily-summary`              | `general`        | `true`  | `any-time`  | `none`          | `schedule` (`30 21 * * *`), `by-hand`                                                              | `daily-summary`, `agent` (`builder`, `report`)                                                                      |
+| `daily-summary`              | `general`        | `true`  | `any-time`  | `none`          | `schedule` (`0 7 * * *`), `by-hand`                                                                | `daily-summary`, `agent` (`builder`, `report`)                                                                      |
 | `decision-check`             | `general`        | `true`  | `work-time` | `none`          | `schedule` (`0 8 * * 1`), `by-hand`                                                                | `decision-check` (`week`), `agent` (`investigator`, `report`)                                                       |
 | `ha-frontend-hass-migration` | `home-assistant` | `true`  | `work-time` | `repo`          | `upkeep` (`release.found` for `home-assistant/frontend`), `schedule` (`0 9 * * 1`), `by-hand`      | `hass-scan` (`home-assistant/frontend`)                                                                             |
 | `ha-catch-up`                | `home-assistant` | `false` | `work-time` | `none`          | `schedule` (`0 8 * * 1-5`), `by-hand`                                                              | `catch-up` (`home-assistant`), `agent` (`researcher`, `report`)                                                     |
@@ -739,14 +739,14 @@ Research real-world coding, review and reasoning performance for each finding ag
 ---
 id: daily-summary
 title: Daily summary
-description: "Write the day as release notes: changed behaviour first, fixes folded, what was asked for, and what waits"
+description: "Write the day before as release notes: changed behaviour first, fixes folded, what was asked for, and what waits"
 coordinator: general
 enabled: true
 when: any-time
 coalesce: none
 triggers:
   - schedule:
-      cron: "30 21 * * *"
+      cron: "0 7 * * *"
   - by-hand: {}
 steps:
   - daily-summary: {}
@@ -757,22 +757,22 @@ steps:
       timeBox: 15
 ---
 
-Runs at 21:30 daily (`when: any-time` so weekend runs are not deferred to Monday morning). `daily-summary` skips quiet days with no notable entries, answered decisions or pushes so no agent starts.
+Runs at 07:00 daily and covers the day before (`when: any-time` so weekend runs are not deferred to Monday morning). `daily-summary` skips quiet days with no notable entries, answered decisions or pushes so no agent starts.
 
 ## Prompt: write-summary
 
-Write today's Daily summary as release notes, using only the gathered findings. Leave out anything without a link or evidence in the findings.
+Write the Daily summary as release notes for the day the findings name (`data.day`, the day before this run), using only the gathered findings. Leave out anything without a link or evidence in the findings. Title it `Daily summary: <that date>`, such as `Daily summary: 21 December 2026`.
 
 Structure the report in this order:
 
 1. Lead with a two-line overview. Keep everything before the folds under 400 words.
 2. **Without your say-so** (`section: "unasked"`): put items that change behaviour (`kind: "behaviour"`) on top with links and screenshots where available. Put fixes and dependency patches (`kind: "fix"`, `kind: "patch"`) in one `<details>` fold, one line each.
-3. **What you asked for** (`section: "asked"`): one short section per piece of work that moved today (what was asked, what landed, current state, review verdict, screenshots where helpful). Behaviour changes first, fixes folded.
+3. **What you asked for** (`section: "asked"`): one short section per piece of work that moved that day (what was asked, what landed, current state, review verdict, screenshots where helpful). Behaviour changes first, fixes folded.
 4. **Home Assistant catch-up**: if a `kind: "catch-up"` finding is present, include it as one folded `<details>` card linking to its report.
 5. **Waiting on you**: counts and links to open held items and decisions. Do not re-ask questions here.
 6. **Repeats** (`section: "repeats"`, `kind: "repeat"`): one line per automation and repository that failed more than once in the last 7 days, with the count, the latest failure and what the coordinator is doing about it. Leave the section out when there are none.
 
-Include pictures from the findings where they help; never include videos unless explicitly requested. Link back to yesterday's summary if provided in the findings.
+Include pictures from the findings where they help; never include videos unless explicitly requested. Link back to the previous summary if provided in the findings.
 ```
 
 ### 22. `automations/decision-check.md`
@@ -1414,7 +1414,7 @@ Cross-checking the definitions against `packages/api/src/automations/Schema.ts`,
 
 1. **`section:<name>` in `agent.prompts`:** S6 replaces `section:<name>` only in `agent.prompt`, not in the values of `agent.prompts`. The definitions above use `agent.prompt` alone; S6 should resolve `agent.prompts` values the same way.
 2. **`wiki.proposed` isn't emitted:** S10 never calls `runs.emit({ event: "wiki.proposed" })`. `wiki-filing` works on its hourly schedule and by hand, and keeps the `upkeep` trigger so filing is immediate once S10 emits it.
-3. **Settings times and definition crons:** the scheduler reads `Schedule` triggers from the definitions, not `Settings.dailySummary.at` or `Settings.decisionCheck.cron`, while the `daily-summary` and `decision-check` steps read only `Settings.*.enabled`. Changing the time in Settings won't move the schedule unless Settings rewrites the definition or the scheduler reads those fields.
+3. **Settings times and definition crons:** the scheduler reads `Schedule` triggers from the definitions, not `Settings.decisionCheck.cron`, while the `daily-summary` and `decision-check` steps read only `Settings.*.enabled`. Changing the cron in Settings won't move the schedule unless Settings rewrites the definition or the scheduler reads that field.
 4. **`shepherdAdd` queues every automation with a `shepherd` step:** with `shepherd` (`watch`, `fix`) and `shepherd-sweep` (`sweep`, `fix`) split, `github.shepherdAdd` queues both. S12 should queue only those whose `shepherd` step is `mode: watch`.
 5. **`decision-check`'s `range` is fixed:** `range` isn't bindable, so a by-hand run uses the definition's `week` unless `range` becomes bindable or a daily definition is added.
 6. **`bump` on followed releases:** `release.found` covers the tools a repository follows as well as its own releases. `bump` looks for consumers of the released package among tracked repositories, so a followed tool's release only bumps something when a tracked repository depends on it, which overlaps `deps`.

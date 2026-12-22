@@ -126,9 +126,8 @@ export const settingsOf = (
   entry(
     "summary-on",
     "Daily summary",
-    "Post the day's summary at the summary time.",
+    "Post a summary of the day before, on the Daily summary automation's schedule.",
   ),
-  entry("summary-at", "Summary time", "Local time the daily summary is made."),
   entry(
     "check-on",
     "Decision check",

@@ -359,6 +359,24 @@ test("a group whose repository is gone runs again in a scratch folder and is tol
   expect(outcome).toBe("done");
 });
 
+test("findings with no repository of their own get one agent, whose report takes the id they name", async () => {
+  const report = "daily-summary:2026-12-21";
+
+  const { requests } = await run(
+    ["acme/a", "acme/b"].map((name): Finding => ({
+      key: name,
+      summary: name,
+      data: { repo: name, reportId: report },
+    })),
+    input("findings"),
+    ok,
+  );
+
+  expect(requests.map((each) => [each.workspace, each.reportId])).toEqual([
+    ["scratch", report],
+  ]);
+});
+
 test("a transient failure fails the whole step", async () => {
   const { stepFailed } = await run(
     [{ key: "a", summary: "a" }],

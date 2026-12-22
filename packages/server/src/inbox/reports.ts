@@ -1,7 +1,8 @@
 /**
  * The Inbox line for a report: when a run ends with a Daily summary or a
- * landing report, one short message goes through the Inbox's door with the
- * report's link, which opens its sheet on the dashboard. It follows the Log's
+ * landing report, one short message per report id goes through the Inbox's
+ * door with the report's link, which opens its sheet on the dashboard; of
+ * outputs sharing an id, the last is the one kept. It follows the Log's
  * run entries rather than the run, so Runs needn't know the Inbox, and a
  * report whose line can't be sent (the door is down) is just left in the Log.
  */
@@ -20,7 +21,11 @@ export const layer = Layer.effectDiscard(
     yield* log.tail({ kinds: ["run"], limit: 1 }).pipe(
       Stream.runForEach((entry) =>
         Effect.forEach(
-          reportsIn(entry.data).filter((report) => reachesInbox(report.id)),
+          new Map(
+            reportsIn(entry.data)
+              .filter((report) => reachesInbox(report.id))
+              .map((report) => [report.id, report]),
+          ).values(),
           (report) =>
             inbox
               .send({

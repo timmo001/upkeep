@@ -3,8 +3,9 @@
  * the same text. In order: the role in one line, whose run it works for, the
  * step's own prompt, the coordinator's standing notes for the repository when
  * it has any, the findings as one JSON block (cut at 40 KB, with how
- * many were left out), where the workspace is and what it may do there, and
- * the output contract's instructions with an example block.
+ * many were left out and the file holding all of them, when there is one),
+ * where the workspace is and what it may do there, and the output contract's
+ * instructions with an example block.
  */
 import type { Finding, OutputContract } from "@upkeep/api/steps";
 import type { Role } from "@upkeep/api/sessions/Schema";
@@ -32,6 +33,8 @@ export interface PromptInput {
   readonly coordinator: string;
   readonly prompt: string;
   readonly findings: ReadonlyArray<Finding>;
+  /** The file in the workspace holding every finding, for when they don't all fit. */
+  readonly all?: string;
   readonly workspace: {
     readonly kind: "checkout" | "scratch";
     readonly path: string;
@@ -62,7 +65,10 @@ export const fit = (findings: ReadonlyArray<Finding>) => {
   return { kept, left: findings.length - kept.length };
 };
 
-const findingsBlock = (findings: ReadonlyArray<Finding>) => {
+const findingsBlock = (
+  findings: ReadonlyArray<Finding>,
+  all: string | undefined,
+) => {
   if (findings.length === 0) return "There are no findings.";
 
   const { kept, left } = fit(findings);
@@ -74,6 +80,11 @@ const findingsBlock = (findings: ReadonlyArray<Finding>) => {
     "```",
     ...(left > 0
       ? [`${left} more findings were left out because they didn't fit.`]
+      : []),
+    ...(left > 0 && all !== undefined
+      ? [
+          `All ${findings.length} are in ${all}, one JSON object a line. Cover all of them, not only those above.`,
+        ]
       : []),
   ].join("\n");
 };
@@ -99,7 +110,7 @@ export const compose = (input: PromptInput) => {
       : [
           `Standing notes the owner keeps for this repository on ${input.coordinator}'s page. Follow them:\n\n${input.standing}`,
         ]),
-    findingsBlock(input.findings),
+    findingsBlock(input.findings, input.all),
     workspaceLine(input),
     contract.instructions,
     `Example:\n${contract.example}`,

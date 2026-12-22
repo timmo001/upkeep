@@ -40,6 +40,8 @@ const Hints = Schema.Struct({
   rewrite: Schema.optionalKey(Schema.Boolean),
   /** The branch a rebase puts the finding's branch on. */
   parent: Schema.optionalKey(Schema.NonEmptyString),
+  /** The id of the report the agent writes, when the step before names it. */
+  reportId: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 const decodeHints = Schema.decodeUnknownOption(Hints);
@@ -209,6 +211,10 @@ export const act = Effect.fn("agent.act")(function* (
 
     const onto = ontoOf(group.findings);
 
+    const reportId = group.findings.flatMap(
+      (finding) => hintsOf(finding).reportId ?? [],
+    )[0];
+
     const request: AgentRequest = {
       key: `${context.run}:${current.index}:${group.repo ?? ""}@${group.ref ?? ""}${group.kind === undefined ? "" : `:${group.kind}`}`,
       subject,
@@ -227,6 +233,7 @@ export const act = Effect.fn("agent.act")(function* (
       ...(input.timeBox !== undefined && { minutes: input.timeBox }),
       force: group.findings.some(rewrites),
       ...(onto !== undefined && { onto }),
+      ...(reportId !== undefined && { reportId }),
     };
 
     const outcome = yield* Effect.scoped(agentRun.run(request)).pipe(

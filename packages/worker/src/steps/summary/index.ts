@@ -1,15 +1,19 @@
 /**
  * The `daily-summary` step: the script half of the Daily summary, which
- * gathers what the day was; the agent step after it writes the report, with
- * the id `daily-summary:<day>`. `check` finds nothing when the summary is off
- * or the day had nothing important (`important.ts`), so no agent starts;
- * otherwise one finding per thing that happened, what happened unasked first.
- * `act` hands them on and remembers the day, so tomorrow's can point back.
+ * gathers what the previous local day was; the agent step after it writes the
+ * report, with the id `daily-summary:<day>`. `check` finds nothing when the
+ * summary is off, the day had nothing important (`important.ts`) or a
+ * scheduled run's day is already summarised, so no agent starts; otherwise one
+ * finding per thing that happened, what happened unasked first. A finding's
+ * repository is in its data, not on it, so the agent step starts one agent for
+ * the whole day. `act` hands them on and remembers the day, so the next can
+ * point back.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
-import { RepoSlug } from "@upkeep/api/ids";
+import { RunId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
 import {
   defineStep,
   type Finding,
@@ -18,16 +22,18 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { DateTime, Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Option, Schema, Struct } from "effect";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { lastWeek, repeatFinding } from "../repeats.ts";
+import { repeatFinding, weekTo } from "../repeats.ts";
 import { type Answered, gather, outputsOf, type Row } from "./important.ts";
 
-const Last = Schema.Struct({ day: Schema.String });
-
-const isRepo = Schema.is(RepoSlug);
+const Last = Schema.Struct({
+  day: Schema.String,
+  /** The run that gathered it, so a later attempt of that run gathers it again. */
+  run: Schema.optionalKey(RunId),
+});
 
 const lastKey = "last";
 
@@ -38,18 +44,21 @@ const decodeChange = Schema.decodeUnknownOption(Change);
 const failed = (message: string) =>
   new StepFailed({ step: "daily-summary", message, transient: false });
 
-const localDay = (at: DateTime.Utc) =>
-  DateTime.formatIsoDate(DateTime.setZone(at, DateTime.zoneMakeLocal()));
+const local = (at: DateTime.DateTime) =>
+  DateTime.setZone(at, DateTime.zoneMakeLocal());
+
+const localDay = (at: DateTime.DateTime) => DateTime.formatIsoDate(local(at));
 
 export const check = Effect.fn("daily-summary.check")(function* (
   _input: StepInput<"daily-summary">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const infra = yield* Infra;
   const log = yield* Log;
   const held = yield* Held;
   const runLog = yield* RunLog;
   const state = yield* StepState;
+  const current = yield* CurrentRun;
 
   const settings = yield* infra.settings();
 
@@ -59,12 +68,30 @@ export const check = Effect.fn("daily-summary.check")(function* (
     return [];
   }
 
-  const today = localDay(yield* DateTime.now);
-  const feed = yield* log.day({ day: today });
+  // The last instant before today's local midnight, so the day is the previous one, whole
+  const end = DateTime.subtract(
+    DateTime.startOf(local(yield* DateTime.now), "day"),
+    { milliseconds: 1 },
+  );
+
+  const day = localDay(end);
+  const last = Option.getOrUndefined(yield* state.get(lastKey, Last));
+
+  if (
+    Fired.guards.Schedule(current.fired) &&
+    last?.day === day &&
+    last.run !== context.run
+  ) {
+    yield* runLog.info(`${day} is already summarised`);
+
+    return [];
+  }
+
+  const feed = yield* log.day({ day });
 
   const answered = (yield* held.list({ states: ["answered"] })).flatMap(
     (item): ReadonlyArray<Answered> =>
-      item.answer !== undefined && localDay(item.answer.at) === today
+      item.answer !== undefined && localDay(item.answer.at) === day
         ? [
             {
               id: item.id,
@@ -88,38 +115,44 @@ export const check = Effect.fn("daily-summary.check")(function* (
     outputs: outputsOf(entry.data),
   }));
 
-  const items = gather({ day: today, notable, answered });
+  const items = gather({ day, notable, answered });
 
   if (items.length === 0) {
-    yield* runLog.info(`${today}: nothing important, so no summary`);
+    yield* runLog.info(`${day}: nothing important, so no summary`);
 
     return [];
   }
 
-  const last = Option.getOrUndefined(yield* state.get(lastKey, Last));
+  const shared = {
+    day,
+    reportId: `daily-summary:${day}`,
+    ...(last !== undefined &&
+      last.day !== day && { previous: `daily-summary:${last.day}` }),
+  };
 
-  const previous =
-    last !== undefined && last.day !== today
-      ? { previous: `daily-summary:${last.day}` }
-      : {};
-
-  const repeats = (yield* lastWeek).map((each) =>
-    repeatFinding(each, { day: today, ...previous }),
+  const repeats = (yield* weekTo(DateTime.toEpochMillis(end))).map(
+    (each): Finding =>
+      Struct.omit(
+        repeatFinding(each, {
+          ...shared,
+          ...(each.repo !== undefined && { repo: each.repo }),
+        }),
+        ["repo"],
+      ),
   );
 
   return [
-    ...items.map((item): Finding => {
-      const found: Finding = {
-        key: item.key,
-        kind: item.kind,
-        summary: item.summary,
-        data: { section: item.section, day: today, ...item.data, ...previous },
-      };
-
-      return item.repo !== undefined && isRepo(item.repo)
-        ? Object.assign(found, { repo: item.repo })
-        : found;
-    }),
+    ...items.map((item): Finding => ({
+      key: item.key,
+      kind: item.kind,
+      summary: item.summary,
+      data: {
+        section: item.section,
+        ...item.data,
+        ...shared,
+        ...(item.repo !== undefined && { repo: item.repo }),
+      },
+    })),
     ...repeats,
   ];
 });
@@ -143,7 +176,7 @@ export const act = Effect.fn("daily-summary.act")(function* (
 
   if (day === undefined) return yield* failed("The summary check left no day");
 
-  if (!context.hold) yield* state.set(lastKey, Last, { day });
+  if (!context.hold) yield* state.set(lastKey, Last, { day, run: context.run });
 
   const count = (kind: string) =>
     findings.filter((finding) => finding.kind === kind).length;

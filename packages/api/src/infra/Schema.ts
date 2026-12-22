@@ -25,11 +25,8 @@ export type Weekday = typeof Weekday.Type;
 
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
-  dailySummary: Schema.Struct({
-    enabled: Schema.Boolean,
-    /** Local time, such as `21:30`. */
-    at: Schema.NonEmptyString,
-  }),
+  /** When it runs is its automation's own schedule. */
+  dailySummary: Schema.Struct({ enabled: Schema.Boolean }),
   decisionCheck: Schema.Struct({
     enabled: Schema.Boolean,
     cron: Schema.NonEmptyString,

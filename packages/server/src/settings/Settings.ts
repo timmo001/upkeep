@@ -24,7 +24,7 @@ import { defaultProfiles } from "./profiles.ts";
 
 /** The defaults `settings()` answers with no row. */
 export const defaultSettings: Settings = {
-  dailySummary: { enabled: true, at: "21:30" },
+  dailySummary: { enabled: true },
   decisionCheck: { enabled: true, cron: "0 8 * * 1" },
   wikiBatch: { entries: 10, hours: 24 },
   quietFollowsWorkTime: true,

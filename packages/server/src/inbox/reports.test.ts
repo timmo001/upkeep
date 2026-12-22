@@ -19,18 +19,20 @@ const flush = Effect.forEach(
   { discard: true },
 );
 
-const runEnd = (id: string, title: string) => ({
+const runEnd = (id: string, title: string, times = 1) => ({
   kind: "run" as const,
   text: `${title} done`,
   notable: true,
   level: "info" as const,
   run: RunId.make(`run_${id}`),
   data: {
-    outputs: [Output.cases.Report.make({ id, title, markdown: "# Hi" })],
+    outputs: Array.from({ length: times }, () =>
+      Output.cases.Report.make({ id, title, markdown: "# Hi" }),
+    ),
   },
 });
 
-test("a Daily summary report sends one Inbox line with its sheet's link, and another report sends none", async () => {
+test("a Daily summary report sends one Inbox line per report id with its sheet's link, and another report sends none", async () => {
   const sends = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -46,7 +48,7 @@ test("a Daily summary report sends one Inbox line with its sheet's link, and ano
           yield* log.append(runEnd("review:a/b:main:abc", "Review of a/b"));
 
           yield* log.append(
-            runEnd("daily-summary:2026-12-20", "Daily summary"),
+            runEnd("daily-summary:2026-12-20", "Daily summary", 3),
           );
 
           yield* flush;

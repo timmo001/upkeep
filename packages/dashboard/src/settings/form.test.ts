@@ -39,7 +39,6 @@ const some = <T>(pool: ReadonlyArray<T>) =>
 
 const settings = gen.record({
   summaryOn: gen.bool(),
-  summaryAt: gen.constantFrom(...times),
   checkOn: gen.bool(),
   checkCron: gen.constantFrom("0 8 * * 1", "*/5 * * * *"),
   entries: gen.int({ min: 1, max: 50 }),
@@ -61,7 +60,7 @@ propTest(
   "every settings field round-trips through the form",
   property(settings, (value) => {
     const base = {
-      dailySummary: { enabled: value.summaryOn, at: value.summaryAt },
+      dailySummary: { enabled: value.summaryOn },
       decisionCheck: { enabled: value.checkOn, cron: value.checkCron },
       wikiBatch: { entries: value.entries, hours: value.hours },
       quietFollowsWorkTime: value.follows,
@@ -244,7 +243,7 @@ propTest(
 );
 
 const fixed = decodeSettings({
-  dailySummary: { enabled: true, at: "07:00" },
+  dailySummary: { enabled: true },
   decisionCheck: { enabled: true, cron: "0 8 * * 1" },
   wikiBatch: { entries: 5, hours: 4 },
   quietFollowsWorkTime: false,

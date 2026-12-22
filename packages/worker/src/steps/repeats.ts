@@ -3,8 +3,8 @@
  * failures and error log rows from the last seven days, grouped by automation
  * and repository, so a problem that keeps coming back reads as one line with a
  * count rather than as separate failures. `repeatsOf` is the pure part, over
- * plain rows with times in epoch milliseconds; `lastWeek` reads them from
- * Held and the Log.
+ * plain rows with times in epoch milliseconds; `weekTo` and `lastWeek` read
+ * them from Held and the Log.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import { type Json, RepoSlug } from "@upkeep/api/ids";
@@ -141,11 +141,10 @@ const decodeRepo = Schema.decodeUnknownOption(
 const repoOf = (data: Json | undefined) =>
   Option.getOrUndefined(Option.map(decodeRepo(data), (found) => found.repo));
 
-/** The repeats of the last seven days, from Held's failures and the Log's error rows. */
-export const lastWeek = Effect.gen(function* () {
+/** The repeats of the seven days up to `now`, from Held's failures and the Log's error rows. */
+export const weekTo = Effect.fnUntraced(function* (now: number) {
   const held = yield* Held;
   const log = yield* Log;
-  const now = yield* Clock.currentTimeMillis;
 
   const items = yield* held.list({
     kinds: ["failure"],
@@ -195,3 +194,6 @@ export const lastWeek = Effect.gen(function* () {
     })),
   ]);
 });
+
+/** The repeats of the last seven days. */
+export const lastWeek = Effect.flatMap(Clock.currentTimeMillis, weekTo);

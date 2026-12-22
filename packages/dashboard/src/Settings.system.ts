@@ -547,7 +547,6 @@ type Edit = readonly [field: string, values: ReadonlyArray<string>];
 
 const settingEdits: ReadonlyArray<Edit> = [
   ["summary-on", ["true", "false"]],
-  ["summary-at", ["07:30", "21:30"]],
   ["check-on", ["true", "false"]],
   ["check-cron", ["0 9 * * *", "*/15 * * * *"]],
   ["batch-entries", ["5", "12"]],
@@ -564,7 +563,6 @@ const settingEdits: ReadonlyArray<Edit> = [
   ["interests", ["", "Home Assistant news"]],
   ["space-general", ["", "general-space"]],
   ["batch-entries", ["abc"]],
-  ["summary-at", [""]],
 ];
 
 const modelEdits: ReadonlyArray<Edit> = [
@@ -664,7 +662,6 @@ const settingsFields = (
   coordinators: ReadonlyArray<typeof Coordinator.Type>,
 ) => ({
   "summary-on": String(settings.dailySummary.enabled),
-  "summary-at": settings.dailySummary.at,
   "check-on": String(settings.decisionCheck.enabled),
   "check-cron": settings.decisionCheck.cron,
   "batch-entries": String(settings.wikiBatch.entries),

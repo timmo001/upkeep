@@ -288,7 +288,7 @@ They apply at once.
 
 | Setting                 | Is, by default                                                                                       |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
-| Daily summary           | On, at 21:30                                                                                         |
+| Daily summary           | On. It runs when its automation's schedule says, 07:00 daily, and covers the day before              |
 | Decision check          | On, Mondays at 08:00                                                                                 |
 | Wiki batch              | Decision changes reach you at 10 entries or after 24 hours                                           |
 | Work time               | Weekdays, 07:00 to 22:00                                                                             |

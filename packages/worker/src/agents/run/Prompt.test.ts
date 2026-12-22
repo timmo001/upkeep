@@ -84,20 +84,24 @@ propTest(
       new TextEncoder().encode(JSON.stringify(kept)).length,
     ).toBeLessThanOrEqual(findingsLimit);
 
-    if (left > 0)
-      expect(
-        compose({
-          role: "researcher",
-          run: "r",
-          automation: "a",
-          coordinator: "c",
-          prompt: "p",
-          findings,
-          workspace: { kind: "scratch", path: "/s" },
-          edits: false,
-          contract: "findings",
-          hold: false,
-        }),
-      ).toContain(`${left} more findings were left out`);
+    if (left > 0) {
+      const input: PromptInput = {
+        role: "researcher",
+        run: "r",
+        automation: "a",
+        coordinator: "c",
+        prompt: "p",
+        findings,
+        workspace: { kind: "scratch", path: "/s" },
+        edits: false,
+        contract: "findings",
+        hold: false,
+      };
+
+      expect(compose(input)).toContain(`${left} more findings were left out`);
+      expect(compose({ ...input, all: "/s/findings.jsonl" })).toContain(
+        `All ${count} are in /s/findings.jsonl`,
+      );
+    }
   }),
 );
