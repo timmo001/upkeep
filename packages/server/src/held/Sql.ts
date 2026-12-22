@@ -296,6 +296,7 @@ export const layerSql = Layer.effect(
                     // its open item says what it's called now
                     if (
                       input.kind !== "unowned-session" ||
+                      first.kind !== "unowned-session" ||
                       first.state !== "open" ||
                       first.title === input.title
                     )
