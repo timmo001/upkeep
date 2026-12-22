@@ -11,7 +11,8 @@
  * shortcut leads, which the page shows without a reload (`routeDeepLink`),
  * keeping the chat that's open when the link names none, and what was shared
  * with the app (`shell/share.ts`);
- * the page gives the launcher its shortcuts (`setLauncherShortcuts`); and the
+ * the page gives the launcher its shortcuts (`setLauncherShortcuts`) and asks
+ * it to pin a coordinator's to the home screen (`pinCoordinator`); and the
  * app subscribes this phone to pushes itself, with its own token, which
  * Settings only reads and switches. Where the phone has a speech app, the
  * chat box takes what's said from its prompt (`appSpeech`). The shell keeps
@@ -152,6 +153,20 @@ export const setLauncherShortcuts = (
     )
     .catch(() => 0);
 };
+
+/**
+ * Asks the launcher to pin a coordinator's chat to the home screen, which it
+ * confirms itself. False where it can't: the launcher or an older app refuses.
+ */
+export const pinCoordinator = async (coordinator: Coordinator) =>
+  (await androidApp
+    ?.pinShortcut({
+      id: `coordinator-${coordinator.id}`,
+      label: coordinator.name,
+      url: new URL(`./?coordinator=${coordinator.id}`, document.baseURI).href,
+      icon: phChatCircle,
+    })
+    .catch(() => false)) === true;
 
 /** Opens an address elsewhere: in a tab of its own, or in the app through the phone's browser. */
 export const openOutside = (url: string) => {

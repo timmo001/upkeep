@@ -63,6 +63,7 @@ import * as WorkService from "@upkeep/api/work/Service";
 import { type Cause, Effect, Fiber, Option, Predicate, Stream } from "effect";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
+import { androidApp } from "../android-app.ts";
 import { Clock, memoised } from "../live/support.ts";
 import {
   handoverContext,
@@ -130,6 +131,7 @@ import {
   menuItems,
   olderThan,
   openItem,
+  pinItem,
   type Preset,
   presetIds,
   presetOf,
@@ -1019,12 +1021,15 @@ export class Sessions extends LitElement {
 
     const moving = this.movingConsumer.value;
 
+    const pin = own && androidApp !== undefined;
+
     return row === undefined
-      ? [openItem]
+      ? [openItem, ...(pin ? [pinItem] : [])]
       : menuItems(row.id, {
           title: row.title,
           state: row.state,
           coordinator: own,
+          pin,
           machine: row.machine,
           ...(moving !== undefined && {
             move: holding(moving.moves, row.id),
@@ -1066,6 +1071,12 @@ export class Sessions extends LitElement {
     if (action === "open") {
       if (own || row === undefined) selected?.select(coordinator.id);
       else this.openRow(row);
+
+      return;
+    }
+
+    if (action === "pin") {
+      void Actions.pin(coordinator);
 
       return;
     }

@@ -12,6 +12,8 @@ import { MachineId, type SessionId } from "@upkeep/api/ids";
 import type { MoveId } from "@upkeep/api/moves/Schema";
 import * as MovesService from "@upkeep/api/moves/Service";
 import * as SessionsService from "@upkeep/api/sessions/Service";
+import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import { pinCoordinator } from "../android-app.ts";
 import { announce } from "../decisions/toast.ts";
 import type { Moving } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -252,6 +254,12 @@ export const cancelMove = (remote: Remote, move: MoveId, name: string) =>
       ),
     ),
   );
+
+/** Puts a coordinator on the home screen. The launcher asks the person itself, so only a refusal is said. */
+export const pin = async (coordinator: Coordinator) => {
+  if (!(await pinCoordinator(coordinator)))
+    announce(`Couldn't add ${coordinator.name} to the home screen`, "warning");
+};
 
 /** Stops the turn a session is on and leaves it open; says what came of it. */
 export const stop = (remote: Remote, session: SessionId, name: string) =>

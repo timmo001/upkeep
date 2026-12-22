@@ -8,10 +8,13 @@
  *
  * Actions: resize, Sign out (which the page confirms and then reloads on),
  * a deep link (the app telling the page where a tapped notification or
- * shortcut leads), pressing Settings' Change address and its switch for this
- * phone's notifications (which the app can also refuse), switching the
- * page's light or dark mode, and pressing the chat box's way between typing
- * and voice or its Tap to speak, with words heard or none.
+ * shortcut leads), a cold start at a coordinator's shortcut, pressing Add to
+ * home screen in a coordinator's ⋮ (its row's in the left column, or the
+ * chat header's; the app can also refuse or fail), pressing Settings' Change
+ * address and its switch for this phone's notifications (which the app can
+ * also refuse), switching the page's light or dark mode, and pressing the
+ * chat box's way between typing and voice or its Tap to speak, with words
+ * heard or none.
  * Invariants: the page asked the app for its token; until signed out the
  * token is in the page's storage, the server answers it (`page-authenticated`)
  * and the chat is loaded, with no skeleton and no pairing note, and the
@@ -20,9 +23,13 @@
  * token and no worker copy, and its chat says so rather than showing skeleton
  * bars forever. The
  * launcher was given the manifest's four shortcuts, and once the chat has
- * loaded, one more sharing with each coordinator. A deep link lands in the
- * same document, on the sheet and coordinator it names, and one that names no
- * chat leaves the open one. Settings, inside the
+ * loaded, one more sharing with each coordinator, after a cold start too. A
+ * deep link lands in the same document, on the sheet and coordinator it names,
+ * and one that names no chat leaves the open one. A cold start opens the
+ * coordinator its address names. A coordinator's menus offer Add to home
+ * screen and a worker's don't; pressing it asks the app to pin that
+ * coordinator's chat at its absolute address, and only a refusal is said, in a
+ * toast. Settings, inside the
  * app, shows Change address with the app's address and a notifications
  * switch that follows what the app reports, keeps its note when the app
  * refuses, and not the browser's subscribe
@@ -32,6 +39,9 @@
  */
 import { expect } from "@anomaly/tear/mbt";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import * as SessionsService from "@upkeep/api/sessions/Service";
+import * as WorkService from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import {
@@ -44,6 +54,41 @@ import {
   signOutStage,
   VoicePress,
 } from "./system-harness.ts";
+
+/** The one worker, under Upkeep, and the session Kestrel's coordinator is, so a menu has both kinds to show. */
+const worker = { id: "ses_app_worker", title: "Build the camera list" };
+
+const seed = Effect.gen(function* () {
+  const work = yield* (yield* WorkService.Service).create({
+    kind: "task",
+    title: "Camera list",
+    stages: ["build"],
+    coordinator: CoordinatorId.make("upkeep"),
+  });
+
+  const sessions = yield* SessionsService.Service;
+
+  const link = {
+    machine: MachineId.make("stand-in"),
+    runner: "headless",
+    directory: "/work",
+  } as const;
+
+  yield* sessions.link({
+    ...link,
+    session: SessionId.make(worker.id),
+    title: worker.title,
+    role: "builder",
+    work: work.id,
+  });
+  yield* sessions.link({
+    ...link,
+    session: SessionId.make("ses_app_kestrel"),
+    title: "Kestrel coordinator",
+    role: "coordinator",
+    coordinator: CoordinatorId.make("kestrel"),
+  });
+});
 
 const ServerView = Schema.Struct({
   /** The active coordinators' names by id, which their chat is titled with. */
@@ -60,6 +105,25 @@ const observe = Effect.gen(function* () {
       ),
     ),
   };
+});
+
+/** A press of Add to home screen: whether the menu was there to open, whether it offered it, what the app was asked and what was said. */
+const HomeScreen = Schema.Struct({
+  worker: Schema.Boolean,
+  answer: Schema.String,
+  opened: Schema.Boolean,
+  offered: Schema.Boolean,
+  asked: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      url: Schema.String,
+      icon: Schema.optional(Schema.String),
+    }),
+  ),
+  /** The coordinator's chat as an absolute address on this page's server. */
+  url: Schema.String,
+  toast: Schema.NullOr(Schema.String),
 });
 
 const ViewSchema = Schema.Struct({
@@ -81,8 +145,17 @@ const ViewSchema = Schema.Struct({
       before: Schema.optional(Schema.String),
       /** Whether the app's stand-in refused the press the action made. */
       refused: Schema.optional(Schema.Boolean),
+      /** Whether a deep link named a worker's chat. */
+      worker: Schema.optional(Schema.Boolean),
+      /** The left column row whose menu was opened; null for the header's ⋮. */
+      row: Schema.optional(Schema.NullOr(Schema.String)),
+      homeScreen: Schema.optional(HomeScreen),
     }),
   ),
+  /** The coordinator the page was last cold started at, until another action. */
+  cold: Schema.NullOr(Schema.String),
+  /** The coordinator the address names. */
+  chatAddressed: Schema.NullOr(Schema.String),
   /** Whether the document the last deep link was sent to is still the one showing. */
   sameDocument: Schema.Boolean,
   /** The page's own `color-scheme`. */
@@ -124,6 +197,13 @@ type Action =
       readonly sheet: string | null;
       readonly coordinator: string | null;
     }
+  | { readonly kind: "cold-start"; readonly coordinator: string }
+  | {
+      readonly kind: "home-screen";
+      /** The coordinator's row or the worker's in the left column, or the header's ⋮ for the open chat. */
+      readonly row: string | null;
+      readonly answer: "pinned" | "refused" | "failed";
+    }
   | { readonly kind: "change-address" }
   | { readonly kind: "phone-push" }
   | { readonly kind: "phone-push-refused" }
@@ -143,12 +223,14 @@ const links: ReadonlyArray<{
   { to: "./?sheet=work", sheet: "work" },
   { to: "./?sheet=settings", sheet: "settings" },
   { to: "./?sheet=settings&section=notifications", sheet: "settings" },
+  { to: `./?coordinator=upkeep&session=${worker.id}`, sheet: null },
 ];
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "app",
   maxSteps: 8,
   initScript: `${appInitScript}\n  document.startViewTransition = undefined;\n`,
+  seed,
   observe,
   view: ViewSchema,
   settling: (view) => view.listening,
@@ -172,6 +254,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         coordinator: string | null;
         before?: string;
         refused?: boolean;
+        worker?: boolean;
+        row?: string | null;
+        homeScreen?: typeof HomeScreen.Type;
       } | null = JSON.parse(root.dataset["tearHit"] ?? "null");
 
       const push = settings?.querySelector("[data-phone-push]");
@@ -186,6 +271,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         voice: composer?.querySelector("[data-speak]") != null,
         listening: composer?.querySelector("[data-speak][loading]") != null,
         press,
+        cold: sessionStorage.getItem("tear.cold"),
+        chatAddressed: new URL(location.href).searchParams.get("coordinator"),
         title:
           app?.querySelector("[data-session-bar] h2")?.textContent?.trim() ??
           "",
@@ -245,7 +332,146 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
+    // A cold start is remembered only until the next thing done to the page
+    await page.evaluate(() => sessionStorage.removeItem("tear.cold"));
+
     switch (action.kind) {
+      // The app opening the page at a pinned shortcut's address, with the launcher's list emptied first so only this load can fill it
+      case "cold-start": {
+        const url = await page.evaluate((coordinator) => {
+          const bridge = JSON.parse(
+            sessionStorage.getItem("tear.bridge") ?? "{}",
+          );
+
+          sessionStorage.setItem(
+            "tear.bridge",
+            JSON.stringify({ ...bridge, shortcuts: [] }),
+          );
+          sessionStorage.setItem("tear.cold", coordinator);
+
+          const here = new URL(location.href);
+          const target = new URL("./", here);
+
+          for (const name of ["server", "rpc"])
+            target.searchParams.set(name, here.searchParams.get(name) ?? "");
+
+          target.searchParams.set("coordinator", coordinator);
+
+          return target.href;
+        }, action.coordinator);
+
+        await page.goto(url);
+
+        return;
+      }
+
+      // Opening a ⋮ and pressing Add to home screen in it, as a person does
+      case "home-screen":
+        return page.evaluate(
+          async ({ row, answer }) => {
+            const app = document.querySelector("upkeep-app")?.shadowRoot;
+            const column = app?.querySelector("upkeep-sessions")?.shadowRoot;
+
+            const header = app?.querySelector(
+              "[data-session-bar] upkeep-session-menu",
+            );
+
+            const drawn = async (element: Element | null | undefined) => {
+              if (element != null && "updateComplete" in element)
+                await element.updateComplete;
+            };
+
+            const opened = new URL(location.href).searchParams;
+
+            const link = column
+              ?.querySelector("gw-nav-list")
+              ?.shadowRoot?.querySelector(`button.link[data-key="${row}"]`);
+
+            const menu =
+              row === null
+                ? header?.shadowRoot?.querySelector("gw-menu-button")
+                : column?.querySelector("gw-context-menu");
+
+            const worker =
+              row === null ? opened.has("session") : row.startsWith("session:");
+
+            const coordinator =
+              row?.replace(/^coordinator:/, "") ??
+              opened.get("coordinator") ??
+              "general";
+
+            sessionStorage.setItem("tear.pin", answer);
+            document.querySelector("gw-toaster[data-held-toaster]")?.remove();
+
+            const asked = () =>
+              JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}").pinned;
+
+            const before = asked().length;
+
+            if (row === null)
+              menu?.shadowRoot?.querySelector("button")?.click();
+            else
+              link?.dispatchEvent(
+                new MouseEvent("contextmenu", {
+                  bubbles: true,
+                  cancelable: true,
+                  composed: true,
+                }),
+              );
+
+            await drawn(menu);
+            await drawn(menu);
+
+            const items = [
+              ...(menu?.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+            ];
+
+            const item = items.find(
+              (each) => each.getAttribute("value") === "pin",
+            );
+
+            if (item instanceof HTMLElement) item.click();
+
+            // The app answers in a microtask, and the toast draws after it
+            for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+
+            if (menu != null && "close" in menu) menu.close();
+
+            await drawn(menu);
+
+            const toaster = document.querySelector(
+              "gw-toaster[data-held-toaster]",
+            );
+
+            await drawn(toaster);
+
+            const url = new URL(
+              `./?coordinator=${coordinator}`,
+              document.baseURI,
+            );
+
+            document.documentElement.dataset["tearHit"] = JSON.stringify({
+              kind: "home-screen",
+              sheet: null,
+              coordinator,
+              row,
+              homeScreen: {
+                worker,
+                answer,
+                opened: items.length > 0,
+                offered: item !== undefined,
+                asked: asked().slice(before),
+                url: url.href,
+                toast:
+                  toaster?.shadowRoot
+                    ?.querySelector(".toast")
+                    ?.textContent?.trim() ?? null,
+              },
+            });
+          },
+          { row: action.row, answer: action.answer },
+        );
+
       // Pressing the header's Sign out, then the popover's, as a person does
       case "sign-out":
         return page.evaluate(() => {
@@ -278,6 +504,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
             kind: "deep-link",
             sheet: link.sheet,
             coordinator: link.coordinator,
+            worker: target.searchParams.has("session"),
             before:
               document
                 .querySelector("upkeep-app")
@@ -400,6 +627,24 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
                 }),
               ),
             ),
+            step(
+              drive<Action, never>({
+                kind: "cold-start",
+                coordinator: "kestrel",
+              }),
+            ),
+            ...(["pinned", "refused", "failed"] as const).flatMap((answer) =>
+              [
+                null,
+                "coordinator:upkeep",
+                "coordinator:kestrel",
+                `session:${worker.id}`,
+              ].map((row) =>
+                step(
+                  drive<Action, never>({ kind: "home-screen", row, answer }),
+                ),
+              ),
+            ),
           ]
         : []),
     ];
@@ -463,11 +708,63 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         expect(view.title, "a-deep-link-shows-the-coordinators-chat").toEqual(
           server.names[view.did.coordinator] ?? "",
         );
+      else if (view.did.worker === true)
+        expect(view.title, "a-deep-link-shows-the-workers-chat").toEqual(
+          worker.title,
+        );
       else if (view.did.before)
         expect(
           view.title,
           "a-deep-link-naming-no-chat-keeps-the-open-one",
         ).toEqual(view.did.before);
+    }
+
+    if (view.cold !== null) {
+      expect(view.title, "a-cold-start-opens-the-coordinator").toEqual(
+        server.names[view.cold] ?? "",
+      );
+      expect(view.chatAddressed, "a-cold-start-keeps-its-address").toEqual(
+        view.cold,
+      );
+    }
+
+    const press = view.did?.homeScreen;
+    const pinned = view.did?.coordinator ?? "";
+
+    // The header's ⋮ is there for a coordinator whether or not it has a session; a row may be folded away
+    if (press !== undefined && view.did?.row === null && !press.worker)
+      expect(press.opened, "the-coordinators-chat-has-a-menu").toEqual(true);
+
+    if (press?.opened === true) {
+      const name = server.names[pinned] ?? "";
+
+      expect(
+        press.offered,
+        "only-a-coordinators-menu-offers-the-home-screen",
+      ).toEqual(!press.worker);
+      expect(
+        press.asked.map(({ icon, ...shortcut }) => ({
+          ...shortcut,
+          drawn: icon !== undefined,
+        })),
+        "the-app-is-asked-to-pin-that-coordinators-chat",
+      ).toEqual(
+        press.worker || press.answer === "failed"
+          ? []
+          : [
+              {
+                id: `coordinator-${pinned}`,
+                label: name,
+                url: press.url,
+                drawn: true,
+              },
+            ],
+      );
+      expect(press.toast, "only-a-refusal-to-pin-is-said").toEqual(
+        press.worker || press.answer === "pinned"
+          ? null
+          : `Couldn't add ${name} to the home screen`,
+      );
     }
 
     // Pressed with Settings open; with it closed there is nothing to press

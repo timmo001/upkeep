@@ -16,6 +16,7 @@ import {
   phChatCircle,
   phChecks,
   phCopy,
+  phHouse,
   phPencilSimple,
   phStop,
   phTerminal,
@@ -36,6 +37,7 @@ export const idleFoldAfter = 6 * hour;
 export type RowAction =
   | "open"
   | "rename"
+  | "pin"
   | "focus"
   | "move"
   | "cancel-move"
@@ -49,6 +51,7 @@ export const rowActionOf = (value: string): RowAction | undefined => {
   switch (value) {
     case "open":
     case "rename":
+    case "pin":
     case "focus":
     case "move":
     case "cancel-move":
@@ -77,7 +80,9 @@ const busy = (state: string) =>
 
 /**
  * What a menu is for. A coordinator's is its own session's: it can't be
- * ticked, and archiving it asks first. `machine` is where it runs, when known;
+ * ticked, and archiving it asks first. `pin` is whether the coordinator can go
+ * on the home screen, which only the app can do. `machine` is where it runs,
+ * when known;
  * `move` the open move that holds it, and `where` what the page knows of the
  * machines, which decide what Move offers.
  */
@@ -85,6 +90,7 @@ export interface MenuTarget {
   readonly title: string;
   readonly state: string;
   readonly coordinator: boolean;
+  readonly pin?: boolean;
   readonly machine?: string | undefined;
   readonly move?: Move | undefined;
   readonly where?: Elsewhere;
@@ -96,6 +102,13 @@ export const openItem: MenuItem = {
   label: "Open",
   description: "Open this session in the chat",
   icon: phChatCircle,
+};
+
+/** The coordinator's shortcut on the home screen: in its menu inside the app, whether or not it has a session. */
+export const pinItem: MenuItem = {
+  value: "pin",
+  label: "Add to home screen",
+  icon: phHouse,
 };
 
 /**
@@ -223,13 +236,14 @@ const focusItem = (target: MenuTarget): MenuItem => {
   return item;
 };
 
-/** The items of a session's menu, in the order they show: Open, Rename, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
+/** The items of a session's menu, in the order they show: Open, Rename, a coordinator's Add to home screen in the app, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
 export const menuItems = (
   session: SessionId,
   target: MenuTarget,
 ): ReadonlyArray<MenuItem> => [
   openItem,
   renameItem(target),
+  ...(target.coordinator && target.pin === true ? [pinItem] : []),
   focusItem(target),
   ...moveItems(target),
   ...(inTurn(target.state)

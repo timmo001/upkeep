@@ -60,6 +60,16 @@ On a phone with a speech app, [the composer](/dashboard#the-composer) has a
 button that opens the phone's speech prompt. The speech app does the listening,
 so Upkeep asks for no microphone permission.
 
+## Home screen shortcuts
+
+A long press on the app's icon has shortcuts to the chat, Decisions, Work and
+Automations. To put one coordinator on the home screen, open its ⋮ (on its row
+in the left column, or at the top of its chat) and pick **Add to home screen**.
+The launcher asks you to confirm, and the shortcut opens that coordinator's
+chat. If your launcher can't pin shortcuts, or the app is too old to ask it,
+Upkeep says it couldn't add it. Renaming the coordinator doesn't rename a
+shortcut you've already pinned.
+
 ## Pushes
 
 The app gets pushes through UnifiedPush, with an embedded FCM distributor for a

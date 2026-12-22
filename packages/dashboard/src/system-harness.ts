@@ -184,8 +184,9 @@ export const appAddress = "https://upkeep.test/";
  * app's preferences outlive one) and gives it for `token` until `clearToken`
  * forgets it. The page's own `localStorage` starts empty. The requests it
  * has seen are kept for `observe` (`bridgeCalls`), with what it was told by
- * `systemBars` (`bars`, the page's scheme each time) and `setShortcuts`
- * (`shortcuts`), and this phone's push state, which `subscribePush` and
+ * `systemBars` (`bars`, the page's scheme each time), `setShortcuts`
+ * (`shortcuts`) and `pinShortcut` (`pinned`, which answers false or fails
+ * when `tear.pin` is `refused` or `failed`), and this phone's push state, which `subscribePush` and
  * `unsubscribePush` change, unless the next of them is to be refused
  * (`tear.refuse`), as the app does when it can't change the phone's pushes.
  * Its speech prompt hears what `tear.heard` holds, or nothing, and keeps
@@ -227,6 +228,7 @@ export const appInitScript = `
         calls: [],
         bars: [],
         shortcuts: [],
+        pinned: [],
         push: "default",
         refused: 0,
         prompts: [],
@@ -254,6 +256,12 @@ export const appInitScript = `
     setShortcuts: (params) => {
       bridge.shortcuts = params.shortcuts.map(({ label, url }) => ({ label, url }));
       return params.shortcuts.length;
+    },
+    pinShortcut: (params) => {
+      const answer = sessionStorage.getItem("tear.pin");
+      if (answer === "failed") throw new Error("The app refused.");
+      bridge.pinned.push(params);
+      return answer !== "refused";
     },
     pushState: () => bridge.push,
     subscribePush: () => {

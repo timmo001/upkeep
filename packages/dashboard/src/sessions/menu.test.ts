@@ -113,6 +113,20 @@ propTest(
   }),
 );
 
+propTest(
+  "only a coordinator's menu offers the home screen, after Rename, and only where it can be pinned",
+  property(state, gen.bool(), gen.bool(), (each, own, pin) => {
+    const values = menuOf({ coordinator: own, pin }, each).map(
+      (item) => item.value,
+    );
+
+    expect(values.includes("pin")).toBe(own && pin);
+
+    if (own && pin)
+      expect(values.indexOf("pin")).toBe(values.indexOf("rename") + 1);
+  }),
+);
+
 const moveOf = (state: Move["state"]): Move => ({
   id: MoveId.make("move_1"),
   session: SessionId.make("ses_1"),
