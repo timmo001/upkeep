@@ -12,21 +12,17 @@ import {
 } from "@upkeep/api/held/Schema";
 import { html, nothing } from "lit";
 import { linkOf } from "../pull-requests/model.ts";
+import { segmentsOf } from "./segments.ts";
 
 /** One file of a change that comes explained. */
 export type ExplainedFile =
   ReviewExplanation["chapters"][number]["files"][number];
 
-/** Plain text with what it puts in backticks drawn as code. */
-const coded = (text: string) => {
-  const parts = text.split("`");
-
-  return parts.length % 2 === 0
-    ? text
-    : parts.map((part, at) =>
-        at % 2 === 1 ? html`<code>${part}</code>` : part,
-      );
-};
+/** Plain text with its code spans drawn as code. */
+const coded = (text: string) =>
+  segmentsOf(text).map((segment) =>
+    segment.code ? html`<code>${segment.text}</code>` : segment.text,
+  );
 
 const linesOf = ({ lineStart, lineEnd, side }: ReviewNote) =>
   `${lineStart === lineEnd ? `Line ${lineStart}` : `Lines ${lineStart}-${lineEnd}`}${side === "old" ? " before the change" : ""}`;
