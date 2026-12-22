@@ -151,7 +151,7 @@ These choices were answered differently from the report's recommendation, or a D
 - Time-away handling stays fluid: settings, not hard-coded rules. (interview)
 - Home Assistant catch-up is its own report, run by Coordinator: Home Assistant, shown as a folded card in the Daily summary; it starts switched off. Reports link to and build on each other. (report, interview)
 - The catch-up is grouped by area across codebases (Core, frontend, docs, bots and so on), covering every area he follows; frontend first. (interview)
-- Off Friday means every other Friday; time away comes from `dot work-time`, with a range version if the catch-up needs one. (interview)
+- Time away comes from `dot work-time`, with a range version if the catch-up needs one. (interview)
 - His interest areas move to one private wiki page, his answers marked as his, replacing the three config copies. (report)
 - Anything assigned to him becomes an interest, with the area around it; when he dabbles in a new area, the agent asks "interested, or one-off?". (interview)
 - `read:project` is added to the gh token when the catch-up is built, as a one-step action for him then. (report)

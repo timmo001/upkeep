@@ -433,7 +433,7 @@ propTest(
             one,
             codeOne,
             `2026-12-${String(day).padStart(2, "0")}T01:02:03Z`,
-            "/home/aidan/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
+            "/home/me/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
           ),
         ),
       ).toBe(
@@ -468,7 +468,7 @@ propTest(
 test("a signature drops ids, paths, hashes and numbers and the step's wrapper", () => {
   expect(
     signatureOf(
-      "releases: Couldn't read /home/aidan/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
+      "releases: Couldn't read /home/me/repos/upkeep/run_01MA9VSPDMJ771C0JBWRGH5VBR.json",
     ),
   ).toBe("couldn't read <path>");
 

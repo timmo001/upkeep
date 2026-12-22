@@ -890,7 +890,7 @@ export class FakeInbox {
   /** What the Inbox's window routes (`/api/inbox/projects`, `/api/inbox/threads`) answer with; when they don't give an answer the door can use, it asks the command. */
   routes: "answer" | "missing" | "malformed" | "wrong shape" = "answer";
   /** The port the Inbox's registry names, which the HTTP side answers on. */
-  port = 43007;
+  port = 41234;
   /** Whether `plannotator inbox --background` brings a stopped Inbox up. */
   startable = false;
   /** How many times the door started the Inbox. */

@@ -400,7 +400,7 @@ Revert the merge on `main` and push (a downgrade alone would be reinstalled by `
 - **Day 14:** delete `server.db.legacy*`, the three old backups, old worker caches and `packages/migrate/`. The pinned NAS snapshot and the export stay until he unpins them. **Needs you:** OK the deletion, since it can't be undone.
 - **Herdr spaces:** `upkeep spaces open|close|restore|ls`, one space per coordinator on the server machine, following the coordinators table; a closed one stays closed until restore. Machines fixes the dotfiles daemon to look for the Dotfiles space by name, or it stops coming back once coordinator spaces exist.
 - **Catch-up:** Coordinator: Home Assistant's catch-up, grouped by area across codebases, frontend first, with time away from `dot work-time` (Machines adds the range version if needed). **Needs you:** add `read:project` to the gh token (one step), then switch it on.
-- **Grok Build imports:** already there, switched off; he turns each on when he wants. A reminder a week before the subscription ends on 23 Mar 2027.
+- **Grok Build imports:** already there, switched off; he turns each on when he wants. A reminder a week before the subscription ends.
 - **Next:** agents signing off their own CI checks, timmo001/groundwork#154, as its own work.
 
 ---

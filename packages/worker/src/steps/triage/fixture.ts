@@ -1,11 +1,9 @@
 /**
- * Triage's issues for the Caddy `connection refused` flood of 19 December
- * 2026, as `list_issues` gave them: fourteen issues, one per request, of one
- * cause (the upkeep server restarting behind the proxy), each with a
- * fingerprint of its own because the request's headers and `err_id` differ.
- * Their ids, states, counts and scores are the live ones; the request
- * headers are cut to the two shapes seen. Beside them, two unrelated issues
- * from the same list.
+ * Triage issues for a Caddy `connection refused` flood, in the shape
+ * `list_issues` gives them: fourteen issues, one per request, of one cause
+ * (the upkeep server restarting behind the proxy), each with a fingerprint of
+ * its own because the request's headers and `err_id` differ. The request
+ * headers are cut to two shapes. Beside them, two unrelated issues.
  */
 import type { Issue } from "./select.ts";
 
@@ -16,7 +14,7 @@ const fetched =
   '"uri":"<path>","headers":{"Accept":["*<path>"],"X-Upkeep-Version":["<n>.<n>.r1456.g5c2831c"],"B3":["<id>-<hex><n>"],"Traceparent":["<n>-<id>-<hex><n>"],"Authorization":["REDACTED"],"Cookie":["REDACTED"]}';
 
 const caddy = (request: string, errId: string) =>
-  `log|caddy|{"level":"error","ts":<n>,"logger":"http.log.error","msg":"dial tcp <ip>:<n>: connect: connection refused","request":{"remote_ip":"<ip>","remote_port":"<n>","client_ip":"<ip>","proto":"HTTP/<n>","method":"GET","host":"dash.upkeep.timmo.dev",${request},"tls":{"resumed":true,"version":<n>,"cipher_suite":<n>,"proto":"h2","server_name":"dash.upkeep.timmo.dev","ech":false}},"duration":<n>,"status":<n>,"err_id":"${errId}","err_trace":"reverseproxy.statusError (reverseproxy.go:<n>)"}`;
+  `log|caddy|{"level":"error","ts":<n>,"logger":"http.log.error","msg":"dial tcp <ip>:<n>: connect: connection refused","request":{"remote_ip":"<ip>","remote_port":"<n>","client_ip":"<ip>","proto":"HTTP/<n>","method":"GET","host":"upkeep.example.com",${request},"tls":{"resumed":true,"version":<n>,"cipher_suite":<n>,"proto":"h2","server_name":"upkeep.example.com","ech":false}},"duration":<n>,"status":<n>,"err_id":"${errId}","err_trace":"reverseproxy.statusError (reverseproxy.go:<n>)"}`;
 
 export interface Listed extends Issue {
   readonly hosts: ReadonlyArray<string>;

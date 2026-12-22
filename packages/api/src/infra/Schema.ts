@@ -36,7 +36,7 @@ export const Settings = Schema.Struct({
   /** The personal/work split's default follows work time. */
   quietFollowsWorkTime: Schema.Boolean,
   /**
-   * His working hours, in the server's zone: weekdays 07:00 to 22:00 by
+   * The working hours, in the server's zone: weekdays 07:00 to 22:00 by
    * default. Leave comes from the work-time command, not from here.
    */
   workTime: Schema.Struct({

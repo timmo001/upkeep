@@ -652,7 +652,7 @@ test("a pull request in an archived repository is never held", async () => {
               ? []
               : [
                   searchItem({
-                    repo: "timmo001/ha-casita-overlay",
+                    repo: "acme/overlay",
                     number: 24,
                     assigned: false,
                   }),

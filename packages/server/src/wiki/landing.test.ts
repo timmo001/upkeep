@@ -136,12 +136,12 @@ const ofHook = [
   "markdownlint: MD033/no-inline-html: <platform>",
   "hk: pre-push failed",
   "wiki/repos/timmo001/timmo.dev.md:12:5 MD033",
-  "check:wiki: repos/timmo001/files has no front matter",
+  "check:wiki: repos/acme/files has no front matter",
 ];
 
 const ofGit = [
   "fatal: Could not read from remote repository.",
-  "To git@github.com:timmo001/obsidian-notes.git",
+  "To git@github.com:acme/notes.git",
   " ! [remote rejected] main -> main (pre-receive hook declined)",
   "! [rejected]        main -> main (fetch first)",
   "error: could not lock config file .git/config",

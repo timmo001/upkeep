@@ -20,8 +20,8 @@ import { attachArgs } from "./Herdr.ts";
 const added = [
   {
     name: "Laptop",
-    host: "omarchy-xps",
-    target: "me@omarchy-xps.local",
+    host: "box-laptop",
+    target: "me@box-laptop.local",
     state: "connected",
   },
   {
@@ -44,7 +44,7 @@ test("hc's machine is found by name ignoring case, then by host, and a refusal s
     "Laptop",
   );
 
-  expect(Result.getOrUndefined(hcMachineFor("omarchy-xps", added))?.name).toBe(
+  expect(Result.getOrUndefined(hcMachineFor("box-laptop", added))?.name).toBe(
     "Laptop",
   );
 

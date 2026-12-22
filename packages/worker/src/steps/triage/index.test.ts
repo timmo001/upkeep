@@ -63,7 +63,7 @@ const initial = (): Array<Issue> => [
     count: 581,
     state: "ongoing",
     worth: 0.9456,
-    hosts: ["laptop", "nas", "station"],
+    hosts: ["mobile", "nas", "station"],
   },
   {
     id: disk,
@@ -86,7 +86,7 @@ const initial = (): Array<Issue> => [
     state: "new",
     worth: 0.97,
     label: "noise",
-    hosts: ["desktop"],
+    hosts: ["tower"],
   },
   {
     id: "unsure",
@@ -97,7 +97,7 @@ const initial = (): Array<Issue> => [
     count: 2,
     state: "regressed",
     worth: 0.3,
-    hosts: ["desktop"],
+    hosts: ["tower"],
   },
 ];
 
@@ -128,7 +128,7 @@ const layer = Layer.mergeAll(
       triage: {
         url: "http://triage.test",
         token: "secret",
-        hosts: { desktop: "arch-omarchy", laptop: "omarchy-xps" },
+        hosts: { tower: "box-desktop", mobile: "box-laptop" },
       },
     },
   }),
@@ -184,13 +184,13 @@ const setup = Effect.gen(function* () {
   );
 
   // Upkeep's machines, as Machines names them; Triage calls them by host
-  for (const id of ["arch-omarchy", "arch-station", "nas", "omarchy-xps"])
+  for (const id of ["box-desktop", "box-station", "nas", "box-laptop"])
     yield* fixture.connect(id);
 
   if (machines !== undefined)
     yield* coordinators.update({
       coordinator: machines.id,
-      remit: { ...machines.remit, machines: [machineId("arch-station")] },
+      remit: { ...machines.remit, machines: [machineId("box-station")] },
     });
 });
 
@@ -415,8 +415,8 @@ test("Triage's hosts are Upkeep's machines, and the Home Assistant host goes to 
         issues.length,
         scored("on-station", "log|systemd|probe failed", ["station"]),
         scored("on-nas", "log|jellyfin|probe failed", ["nas"]),
-        scored("on-desktop", "log|pipewire|probe failed", ["desktop"]),
-        scored("on-laptop", "log|bluez|probe failed", ["laptop"]),
+        scored("on-desktop", "log|pipewire|probe failed", ["tower"]),
+        scored("on-laptop", "log|bluez|probe failed", ["mobile"]),
       );
 
       const machines = yield* step.check(input, context(true));
@@ -457,7 +457,7 @@ test("Triage's hosts are Upkeep's machines, and the Home Assistant host goes to 
 
   expect(of("on-station")).toEqual({
     coordinator: "machines",
-    route: { machine: "arch-station", topic: "host issues" },
+    route: { machine: "box-station", topic: "host issues" },
   });
 
   expect(of("on-nas")).toEqual({
@@ -467,12 +467,12 @@ test("Triage's hosts are Upkeep's machines, and the Home Assistant host goes to 
 
   expect(of("on-desktop")).toEqual({
     coordinator: "machines",
-    route: { machine: "arch-omarchy", topic: "host issues" },
+    route: { machine: "box-desktop", topic: "host issues" },
   });
 
   expect(of("on-laptop")).toEqual({
     coordinator: "machines",
-    route: { machine: "omarchy-xps", topic: "host issues" },
+    route: { machine: "box-laptop", topic: "host issues" },
   });
 
   expect(of("on-home-assistant")).toEqual({

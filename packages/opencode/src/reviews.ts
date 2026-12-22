@@ -91,7 +91,7 @@ export const tailscaleHost = Effect.promise(async () => {
  * This machine's tailnet host from the plugin's options when `tailscale` can't
  * say: the one whose public name is one of this machine's names (its short
  * name, such as `station`), or whose own name is that host name or starts with
- * it (`arch-station` for `arch-station.<tailnet>.ts.net`).
+ * it (`box-station` for `box-station.<tailnet>.ts.net`).
  */
 export const optionsHost = (
   settings: ReviewLinks,

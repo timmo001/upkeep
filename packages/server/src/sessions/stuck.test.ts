@@ -241,7 +241,7 @@ const rowSeven = [
   "Still outstanding:",
   "- **Groundwork badge:** waiting on your wake with the Groundwork version that adds `badge`/`badgeTone`. I'll then bump `@timmo001/groundwork-ui`, draw the repository name as that badge, and remove the first-line label and its `pre-line` CSS.",
   "- **Repository row:** waiting on the stage 4 popover landing on origin/main, then I apply `about-repository-row.patch`.",
-  "- **Worktree:** `/home/aidan/repos/upkeep-wt-reponames` stays until both are pushed; I'll remove it without `--force` then.",
+  "- **Worktree:** `/home/me/repos/upkeep-wt-reponames` stays until both are pushed; I'll remove it without `--force` then.",
 ].join("\n");
 
 const questionThenTail = [

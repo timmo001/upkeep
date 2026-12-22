@@ -146,7 +146,7 @@ propTest(
 
 const machine = gen
   .tuple(
-    gen.constantFrom("alpha", "arch-station", "nas", "omarchy-xps", "zed"),
+    gen.constantFrom("alpha", "box-station", "nas", "box-laptop", "zed"),
     gen.constantFrom(true, false),
     gen.constantFrom(true, false),
   )

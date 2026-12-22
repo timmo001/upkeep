@@ -91,9 +91,9 @@ test("only a change held for a branch makes that branch quiet, not one for anoth
     };
   };
 
-  const open = [itemFor("distro/arch-station")];
+  const open = [itemFor("distro/box-station")];
 
-  expect(heldFor(open[0] ?? itemFor(""), repo, "distro/arch-station")).toBe(
+  expect(heldFor(open[0] ?? itemFor(""), repo, "distro/box-station")).toBe(
     true,
   );
 
@@ -106,8 +106,8 @@ test("only a change held for a branch makes that branch quiet, not one for anoth
       now: 1,
     })[0]?.[1].kind;
 
-  expect(quiet("distro/arch-station")).toBe("quiet");
-  expect(quiet("distro/ubuntu-server")).toBe("behind");
+  expect(quiet("distro/box-station")).toBe("quiet");
+  expect(quiet("distro/box-desktop")).toBe("behind");
   expect(
     standings([{ branch: "distro/cloud", parent: "main", ignore: [] }], {
       behind: () => 3,
@@ -119,12 +119,12 @@ test("only a change held for a branch makes that branch quiet, not one for anoth
   ).toBe("undone");
   expect(
     heldFor(
-      itemFor("distro/arch-station", RepoSlug.make("timmo001/other")),
+      itemFor("distro/box-station", RepoSlug.make("timmo001/other")),
       repo,
-      "distro/arch-station",
+      "distro/box-station",
     ),
   ).toBe(false);
-  expect(heldFor({ about: { repo } }, repo, "distro/arch-station")).toBe(false);
+  expect(heldFor({ about: { repo } }, repo, "distro/box-station")).toBe(false);
 });
 
 propTest(

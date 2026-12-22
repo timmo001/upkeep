@@ -125,7 +125,7 @@ test("a session with no terminal opens a space named for it, in the nearest fold
 
 test("a session on another machine is reached through hc's name for it, in its own folder", async () => {
   answer("machine_ls_--json", {
-    machines: [{ name: "Laptop", host: "omarchy-xps", state: "connected" }],
+    machines: [{ name: "Laptop", host: "box-laptop", state: "connected" }],
   });
   answer("ls_--json", {
     terminals: [{ address: "t1", agent: "opencode", state: "live" }],

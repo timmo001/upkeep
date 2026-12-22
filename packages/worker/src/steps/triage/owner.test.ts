@@ -35,14 +35,14 @@ test("the two live fingerprints: the worker unit is Upkeep's, a systemd log erro
   expect(
     placeOf({
       fingerprint: "unit|upkeep-worker.service|exit-code",
-      hosts: ["station", "laptop", "nas"],
+      hosts: ["station", "mobile", "nas"],
       tracked,
       machines,
       aliases,
     }),
   ).toEqual({
     repo: repo("timmo001/upkeep"),
-    machine: "omarchy-xps",
+    machine: "box-laptop",
     topics: [hostTopic],
   });
 
@@ -53,27 +53,29 @@ test("the two live fingerprints: the worker unit is Upkeep's, a systemd log erro
       tracked,
       machines,
     }),
-  ).toEqual({ machine: "arch-station", topics: [hostTopic] });
+  ).toEqual({ machine: "box-station", topics: [hostTopic] });
 });
 
-const machines = ["arch-omarchy", "arch-station", "nas", "omarchy-xps"];
+const machines = ["box-desktop", "box-station", "nas", "box-laptop"];
 
-const aliases = { desktop: "arch-omarchy", laptop: "omarchy-xps" };
+const aliases = { tower: "box-desktop", mobile: "box-laptop" };
 
 test("Triage's host names are Upkeep's machines: by id, by the id's last word, or by the config's map", () => {
-  expect(machineOf("station", machines)).toBe("arch-station");
+  expect(machineOf("station", machines)).toBe("box-station");
   expect(machineOf("nas", machines)).toBe("nas");
   expect(machineOf("NAS", machines)).toBe("nas");
-  expect(machineOf("desktop", machines, aliases)).toBe("arch-omarchy");
-  expect(machineOf("laptop", machines, aliases)).toBe("omarchy-xps");
+  expect(machineOf("tower", machines, aliases)).toBe("box-desktop");
+  expect(machineOf("mobile", machines, aliases)).toBe("box-laptop");
 
   // Without the map, a name no id says is no machine
-  expect(machineOf("desktop", machines)).toBeUndefined();
+  expect(machineOf("tower", machines)).toBeUndefined();
   expect(machineOf("home-assistant", machines, aliases)).toBeUndefined();
 
   // A map to a machine that isn't there, or a last word two machines share, places nothing
-  expect(machineOf("desktop", ["nas"], aliases)).toBeUndefined();
-  expect(machineOf("omarchy", ["arch-omarchy", "xps-omarchy"])).toBeUndefined();
+  expect(machineOf("tower", ["nas"], aliases)).toBeUndefined();
+  expect(
+    machineOf("desktop", ["box-desktop", "spare-desktop"]),
+  ).toBeUndefined();
 });
 
 test("the Home Assistant host is no machine: it is routed by a topic of its own name, then host issues", () => {

@@ -183,15 +183,15 @@ test("without tailscale's answer, this machine's tailnet host comes from the opt
     ports: settings.ports,
     hosts: {
       "desktop.tailnet.ts.net": "desktop",
-      "arch-station.tailnet.ts.net": "station",
+      "box-station.tailnet.ts.net": "station",
     },
   };
 
   expect(Reviews.optionsHost(station, ["station"])).toBe(
-    "arch-station.tailnet.ts.net",
+    "box-station.tailnet.ts.net",
   );
-  expect(Reviews.optionsHost(station, ["laptop", "arch-station"])).toBe(
-    "arch-station.tailnet.ts.net",
+  expect(Reviews.optionsHost(station, ["laptop", "box-station"])).toBe(
+    "box-station.tailnet.ts.net",
   );
   expect(Reviews.optionsHost(station, ["desktop"])).toBe(
     "desktop.tailnet.ts.net",

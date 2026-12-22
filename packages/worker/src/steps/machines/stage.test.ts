@@ -173,7 +173,7 @@ test("shell metacharacters and option-looking names aren't names", () => {
   ])
     expect(isIdentifier(text)).toBe(false);
 
-  for (const text of ["first-party", "skills", "A1", "9-lives", "omarchy-xps"])
+  for (const text of ["first-party", "skills", "A1", "9-lives", "box-laptop"])
     expect(isIdentifier(text)).toBe(true);
 });
 
