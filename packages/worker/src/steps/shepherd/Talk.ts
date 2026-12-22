@@ -28,11 +28,20 @@ export const instructions = [
   "Fix a Copilot finding only when it's a real bug in this pull request's own code. Turn the rest down with a reply line and a resolve line for the same item, so its thread closes.",
 ].join("\n");
 
-/** An item the agent was given, in the order it was numbered. */
+/** An item the agent was given, in the order it was numbered, and what a review's explanation says of it. */
 export interface Item {
   readonly key: string;
   readonly title: string;
   readonly author: string | null;
+  /** Who raised it, as the review names them. */
+  readonly by?: string;
+  /** A short quote of what was asked, which is GitHub's text. */
+  readonly quote?: string;
+  /** Where what was asked was written. */
+  readonly url?: string;
+  /** The file and line of a review thread, in the pull request's head. */
+  readonly path?: string;
+  readonly line?: number;
 }
 
 /** What one line of the agent's talk asks for. */
@@ -50,7 +59,8 @@ const written = (kind: EventKind | undefined) =>
   kind !== "feedback";
 
 // Each part stays on its own line, so a bare "resolve" never takes the next
-const lineOf = /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply)\b[ \t:-]*(.*)$/gim;
+const lineOf =
+  /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply|leave)\b[ \t:-]*(.*)$/gim;
 
 /**
  * The talk in what the agent said last, for the items it was given in order.
@@ -76,6 +86,25 @@ export const parse = (
 
     return [];
   });
+
+/** The keys of the items the agent gave any line, a `leave` too: what it says now replaces what it said before. */
+export const named = (
+  said: string | null,
+  items: ReadonlyArray<Item>,
+): ReadonlySet<string> =>
+  new Set(
+    [...(said ?? "").matchAll(lineOf)].flatMap((match) => {
+      const item = items[Number(match[1]) - 1];
+
+      return item === undefined ? [] : [item.key];
+    }),
+  );
+
+/** A reply as it's posted: in its thread, or as a comment addressed to who it answers. */
+export const replyBody = (item: Item, text: string) =>
+  threadOf(item.key) !== null || item.author === null
+    ? text
+    : `@${item.author} ${text}`;
 
 /** A review thread's node ID, from its event's key, `<repo>#<n>:thread:<id>:<comment id>`. */
 export const threadOf = (key: string) => {
@@ -127,9 +156,7 @@ export const perform = Effect.fnUntraced(function* (
           {
             endpoint: `repos/${repo}/issues/${number}/comments`,
             method: "POST",
-            body: {
-              body: item.author === null ? text : `@${item.author} ${text}`,
-            },
+            body: { body: replyBody(item, text) },
           },
           PostedComment,
         );

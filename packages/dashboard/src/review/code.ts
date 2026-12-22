@@ -18,6 +18,7 @@ import type { Held, ReviewDetail, ReviewRebase } from "@upkeep/api/held/Schema";
 import { type FileChange, filesOf } from "@upkeep/api/held/patch";
 import { html, nothing } from "lit";
 import "../diff/index.ts";
+import type { ExplainedFile } from "../diff/notes.ts";
 import type { Link } from "../decisions/view.ts";
 import type { Names } from "../sessions/moves.ts";
 
@@ -200,6 +201,9 @@ const facts = (
 /** No semantic diffs, one array, so a review without them doesn't draw its files again on every render. */
 const unread: ReadonlyArray<never> = [];
 
+/** No explanation, one array, for the same reason. */
+const unexplained: ReadonlyArray<never> = [];
+
 /** What the list of files above the diff is headed with: a rebase's are the commits it changed, so one that changed nothing says so. */
 export const filesHeading = (detail: ReviewDetail, count: number) => {
   if (detail.rebase === undefined)
@@ -210,14 +214,37 @@ export const filesHeading = (detail: ReviewDetail, count: number) => {
     : `${count} ${count === 1 ? "commit" : "commits"} changed`;
 };
 
+/** What the diff is drawn from: the one the line notes count, for a change that comes explained. */
+const shownOf = (detail: ReviewDetail) =>
+  detail.explained === undefined ? detail.patch : (detail.diff ?? detail.patch);
+
+/** An explained change's files and their notes, split once per change. */
+const explainedOf = new WeakMap<ReviewDetail, ReadonlyArray<ExplainedFile>>();
+
+const explainedFiles = (detail: ReviewDetail) => {
+  if (detail.explained === undefined || detail.diff === undefined)
+    return unexplained;
+
+  const known = explainedOf.get(detail);
+
+  if (known !== undefined) return known;
+
+  const files = detail.explained.chapters.flatMap((chapter) => chapter.files);
+
+  explainedOf.set(detail, files);
+
+  return files;
+};
+
 /** The change's diff, every file in a fold of its own, with the Semantic / Plain switch above, Semantic when the worker saved sem-jiff's read of it. */
 export const changeDiff = (detail: ReviewDetail) =>
   html`<upkeep-diff
     data-diff
     controls
     copy
-    .patch=${detail.patch}
+    .patch=${shownOf(detail)}
     .semantic=${detail.semantic ?? unread}
+    .explained=${explainedFiles(detail)}
   ></upkeep-diff>`;
 
 /** The row of one file in the list: its path and what it changes. */
@@ -236,7 +263,7 @@ export const filesOfChange = (detail: ReviewDetail) => {
 
   if (known !== undefined) return known;
 
-  const files = filesOf(detail.patch);
+  const files = filesOf(shownOf(detail));
 
   drawn.set(detail, files);
 

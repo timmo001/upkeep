@@ -671,7 +671,25 @@ export interface Noticed {
   readonly author: string | null;
   readonly trusted: boolean;
   readonly at: number;
+  /** The comment that asks, which in a thread isn't the last reply: its words, and whether they're his own. */
+  readonly asked?: {
+    readonly author: string | null;
+    readonly body: string;
+    readonly url: string;
+    readonly mine: boolean;
+  };
+  /** A review thread's file and line, in the pull request's head. */
+  readonly path?: string;
+  readonly line?: number;
 }
+
+/** A login as a review names who raised something: Copilot's several logins are one name. */
+export const displayName = (login: string | null) =>
+  login === null
+    ? "Someone"
+    : copilot.has(login.toLowerCase())
+      ? "Copilot"
+      : login;
 
 const isKind = (text: string): text is EventKind =>
   text === "check" ||
@@ -815,6 +833,12 @@ export const eventsOf = Effect.fnUntraced(function* (
         author,
         trusted: yield* trusted(author, review.authorAssociation),
         at: timeOf(review.submittedAt, now),
+        asked: {
+          author,
+          body: review.body,
+          url: review.url,
+          mine: false,
+        },
       } satisfies Noticed;
     }),
   );
@@ -832,6 +856,12 @@ export const eventsOf = Effect.fnUntraced(function* (
     Effect.fnUntraced(function* ({ thread, last }) {
       const author = last.author?.login ?? null;
 
+      // The thread's first comment by anyone else is what was asked
+      const asked =
+        thread.comments.nodes.find(
+          (comment) => comment.author?.login !== full.viewer,
+        ) ?? last;
+
       return {
         key: key("thread", `${thread.id}:${last.id}`),
         kind: "thread",
@@ -840,6 +870,14 @@ export const eventsOf = Effect.fnUntraced(function* (
         author,
         trusted: yield* trusted(author, last.authorAssociation),
         at: timeOf(last.createdAt, now),
+        asked: {
+          author: asked.author?.login ?? null,
+          body: asked.body,
+          url: asked.url,
+          mine: asked.author?.login === full.viewer,
+        },
+        path: thread.path,
+        ...(thread.line !== null && { line: thread.line }),
       } satisfies Noticed;
     }),
   );
@@ -857,6 +895,12 @@ export const eventsOf = Effect.fnUntraced(function* (
         author,
         trusted: yield* trusted(author, comment.authorAssociation),
         at: timeOf(comment.createdAt, now),
+        asked: {
+          author,
+          body: comment.body,
+          url: comment.url,
+          mine: author === full.viewer,
+        },
       } satisfies Noticed;
     }),
   );

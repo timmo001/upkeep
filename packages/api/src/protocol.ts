@@ -5,7 +5,7 @@
  * and a release ships in the same rollout so mise-installed workers can
  * catch up.
  */
-export const protocol = 29;
+export const protocol = 30;
 
 /**
  * The dashboard's build version on every request, and the running server's on

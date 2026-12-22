@@ -12,6 +12,10 @@
  * The library loads on first use. It is drawn in Groundwork's colours and
  * type, in the page's light or dark scheme, and wraps at any width.
  *
+ * `explained` gives a change its line notes: each is drawn under its last
+ * line, or above the file when the view doesn't draw that line, and a file
+ * with notes starts open.
+ *
  * `reveal(name)` opens a file's fold and scrolls to it, for a list of the
  * files beside it. `copy` puts a Copy button above the files, for the whole
  * patch. There is no find of its own: the browser's finds in every file
@@ -20,6 +24,7 @@
 import { getStorage } from "@timmo001/groundwork-ui";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import {
   CopyFeedback,
@@ -27,8 +32,17 @@ import {
   copyIcon,
 } from "@timmo001/groundwork-ui/copy.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import type { ReviewNote } from "@upkeep/api/held/Schema";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  render,
+} from "lit";
 import { page } from "../shell/theme.ts";
+import { type ExplainedFile, noteCard } from "./notes.ts";
 import { type Part, partsOf } from "./parts.ts";
 
 /** Where this browser keeps which way diffs draw. */
@@ -106,11 +120,18 @@ interface Drawn {
 /** A file taken to be drawn, which nothing has drawn yet. */
 const undrawn: Drawn = { cleanUp: () => {}, setThemeType: () => {} };
 
+/** Where the library slots a note: its side as the library names it, and its last line. */
+const annotationOf = (note: ReviewNote) => ({
+  side: note.side === "new" ? ("additions" as const) : ("deletions" as const),
+  lineNumber: note.lineEnd,
+});
+
 export class UpkeepDiff extends LitElement {
   static override readonly properties = {
     patch: {},
     name: {},
     semantic: { attribute: false },
+    explained: { attribute: false },
     controls: { type: Boolean },
     copy: { type: Boolean },
     view: { state: true },
@@ -212,6 +233,49 @@ export class UpkeepDiff extends LitElement {
     .kept {
       color: var(--gw-color-text-secondary);
     }
+
+    .about {
+      padding: var(--gw-space-2) var(--gw-space-3);
+      border-block-start: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+      font-size: var(--gw-font-size-s);
+    }
+
+    .unplaced:empty {
+      display: none;
+    }
+
+    .unplaced {
+      border-block-start: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    /* Slotted into the library's lines, which are set in monospace */
+    gw-alert[data-note] {
+      margin: var(--gw-space-1) var(--gw-space-2);
+      font-family: var(--gw-font-sans);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    gw-alert[data-note] p {
+      margin: 0;
+    }
+
+    gw-alert[data-note] p + p {
+      margin-block-start: var(--gw-space-1);
+    }
+
+    gw-alert[data-note] .at,
+    gw-alert[data-note] .source {
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-xs);
+    }
+
+    gw-alert[data-note] a {
+      color: var(--gw-color-text-link, var(--gw-color-accent));
+    }
   `;
 
   /** The unified diff, as `git diff`, `git format-patch` or an edit tool gives it. */
@@ -222,6 +286,9 @@ export class UpkeepDiff extends LitElement {
 
   /** sem-jiff's semantic diff of each file it read, by path. */
   declare semantic: ReadonlyArray<SemanticFile>;
+
+  /** What each file of a change that comes explained says, and its line notes. */
+  declare explained: ReadonlyArray<ExplainedFile>;
 
   /** Puts the Semantic / Plain switch above the files. */
   declare controls: boolean;
@@ -239,6 +306,7 @@ export class UpkeepDiff extends LitElement {
     this.patch = "";
     this.name = "the change";
     this.semantic = [];
+    this.explained = [];
     this.controls = false;
     this.copy = false;
     this.view = storage.get(viewKey) === "plain" ? "plain" : "semantic";
@@ -303,12 +371,18 @@ export class UpkeepDiff extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues) {
-    if (changed.has("patch") || changed.has("name")) {
+    if (
+      changed.has("patch") ||
+      changed.has("name") ||
+      changed.has("explained")
+    ) {
       this.#clear();
       this.#parts = partsOf(this.patch, this.name);
 
       this.opened = new Set(
-        this.#parts.flatMap((part, at) => (part.open ? [at] : [])),
+        this.#parts.flatMap((part, at) =>
+          part.open || this.#notesOf(part).length > 0 ? [at] : [],
+        ),
       );
     }
 
@@ -404,6 +478,25 @@ export class UpkeepDiff extends LitElement {
       : undefined;
   }
 
+  #explainedOf(part: Part) {
+    return this.explained.find((each) => each.file === part.path);
+  }
+
+  #notesOf(part: Part) {
+    return this.#explainedOf(part)?.notes ?? [];
+  }
+
+  /** The notes drawn above a file, whose lines its view doesn't draw. */
+  #above(at: number, notes: ReadonlyArray<ReviewNote>) {
+    const place = this.renderRoot.querySelector(`.unplaced[data-at="${at}"]`);
+
+    if (place instanceof HTMLElement)
+      render(
+        notes.map((note) => noteCard(note, false)),
+        place,
+      );
+  }
+
   /**
    * Draws one file's diff into its fold, loading the library the first time:
    * the semantic diff over both whole texts when there is one, as Plannotator
@@ -456,20 +549,53 @@ export class UpkeepDiff extends LitElement {
 
       if (files.length === 0) throw new Error("No files in the diff");
 
+      const notes = this.#notesOf(part);
+
       const diffs = files.map((file) => {
         const holder = document.createElement("div");
 
         target.append(holder);
 
-        const diff = new FileDiff({
+        const diff = new FileDiff<ReviewNote>({
           diffStyle: "unified",
           overflow: "wrap",
           disableFileHeader: true,
           themeType: schemeOf(this),
           unsafeCSS: groundwork,
+          renderAnnotation: ({ metadata }) => {
+            const card = document.createElement("div");
+
+            render(noteCard(metadata, true), card);
+
+            return card;
+          },
+          // A line folded or left out of this view has no slot, so its note goes above the file
+          onPostRender: (container, _, phase) => {
+            if (phase === "unmount" || generation !== this.#generation) return;
+
+            this.#above(
+              at,
+              notes.filter((note) => {
+                const { side, lineNumber } = annotationOf(note);
+
+                return (
+                  container.shadowRoot?.querySelector(
+                    `slot[name="annotation-${side}-${lineNumber}"]`,
+                  ) == null
+                );
+              }),
+            );
+          },
         });
 
-        diff.render({ fileDiff: file, containerWrapper: holder });
+        diff.render({
+          fileDiff: file,
+          containerWrapper: holder,
+          lineAnnotations: notes.map((note) => ({
+            ...annotationOf(note),
+            metadata: note,
+          })),
+        });
 
         return diff;
       });
@@ -477,6 +603,7 @@ export class UpkeepDiff extends LitElement {
       this.#drawn.set(at, {
         cleanUp: () => {
           for (const each of diffs) each.cleanUp();
+          this.#above(at, []);
         },
         setThemeType: (scheme) => {
           for (const each of diffs) each.setThemeType(scheme);
@@ -490,6 +617,7 @@ export class UpkeepDiff extends LitElement {
       raw.className = "raw";
       raw.textContent = part.patch;
       target.replaceChildren(raw);
+      this.#above(at, this.#notesOf(part));
     }
   }
 
@@ -582,6 +710,9 @@ export class UpkeepDiff extends LitElement {
   }
 
   #fold(part: Part, at: number) {
+    const explained = this.#explainedOf(part);
+    const count = explained?.notes.length ?? 0;
+
     return html`<details
       data-at=${at}
       data-name=${part.name}
@@ -604,6 +735,13 @@ export class UpkeepDiff extends LitElement {
       <summary>
         <span class="name" title=${part.name}>${part.name}</span>
         ${this.#found(part)}
+        ${
+          count === 0
+            ? nothing
+            : html`<span class="found" data-note-count
+                >${count} ${count === 1 ? "note" : "notes"}</span
+              >`
+        }
         <span class="added">+${part.additions}</span>
         <span class="removed">−${part.deletions}</span>
       </summary>
@@ -615,8 +753,16 @@ export class UpkeepDiff extends LitElement {
             >`
       }
       ${
+        explained === undefined
+          ? nothing
+          : html`<div class="about" data-about>
+              <gw-markdown .content=${explained.summary}></gw-markdown>
+            </div>`
+      }
+      ${
         part.note === undefined
-          ? html`<div class="code" data-at=${at}></div>`
+          ? html`<div class="unplaced" data-at=${at}></div>
+              <div class="code" data-at=${at}></div>`
           : html`<p class="kept" data-kept-none>
               Upkeep kept none of this file: ${part.note}. It lands from the
               kept worktree.

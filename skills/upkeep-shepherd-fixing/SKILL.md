@@ -38,6 +38,43 @@ Then either fix it, turn it down or set it aside, as below.
 
 Each fix lands in a row of the table Upkeep gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Upkeep measures the size against what it checked out for you (for a fix the author sent back, the whole fix since it started, not only your latest commits), runs the repository's check on the result and can only make the row stricter: a failing check or a `Stop:` line always holds the fix for the author.
 
+## The guide block
+
+When Shepherd holds your fix, the author reads it as a guided review: chapters over the files you changed, with a note on the lines that answer each item. Send it in a fenced block whose info string is `guide`, after your lines and before the outcome block:
+
+```guide
+{
+  "chapters": [
+    {
+      "title": "Reject a base the script can't find",
+      "overview": "Two or three plain sentences: what changed, why, and what it means.",
+      "files": [
+        {
+          "file": "scripts/check.ts",
+          "summary": "One line on what this file's change does.",
+          "notes": [
+            {
+              "lineStart": 41,
+              "lineEnd": 47,
+              "side": "new",
+              "item": 2,
+              "text": "Why these lines are there, in a sentence or two."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "unchanged": [{ "item": 4, "why": "Why nothing changed for this item." }]
+}
+```
+
+- Put the heart of the change in the first chapter and config or housekeeping last. Name every file you changed once.
+- Give each item you fixed at least one note, on the lines that answer it, with `item` set to its number. Add a note without one only where a change's reason isn't obvious.
+- Read line numbers off the hunk headers of the diff Upkeep names, after your last commit. `side` is `new` for the file as it is now, `old` for removed lines. A note sits inside one hunk.
+- List under `unchanged` each item you changed nothing for, with why. Upkeep adds who asked, their words and the link, so don't repeat them.
+- Plain words throughout: the author reads this cold.
+
 ## What to end with
 
 A short summary of what you found and did for each item, for someone reading it cold, then:
@@ -49,6 +86,8 @@ Stop: <why> (only when Shepherd should stop and ask the author)
 Item <n>: resolve
 Item <n>: reply <a sentence or two>
 ```
+
+then the `guide` block, then the outcome block, last.
 
 One `Item` line for each review, thread or comment you took up:
 

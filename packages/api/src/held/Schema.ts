@@ -185,6 +185,92 @@ export const maxSemanticFiles = 40;
  */
 export const maxSemanticBytes = 4 * 1024 * 1024;
 
+/** What a line note answers, in words Upkeep wrote: who raised it, a short quote of it and where. The quote is GitHub's text, so it's shown as text, never as markup. */
+export const ReviewSource = Schema.Struct({
+  /** Such as `wendevlin`, `Copilot` or `You`. */
+  author: Schema.String,
+  what: Schema.Literals([
+    "comment",
+    "review",
+    "failed check",
+    "conflict",
+    "feedback",
+  ]),
+  quote: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+});
+
+export interface ReviewSource extends Schema.Schema.Type<typeof ReviewSource> {}
+
+/** How a note says who raised what it answers. */
+export const sourceLead = (source: ReviewSource) => {
+  switch (source.what) {
+    case "comment":
+      return `${source.author} commented`;
+    case "review":
+      return `${source.author} reviewed`;
+    case "failed check":
+      return "A check failed";
+    case "conflict":
+      return "It conflicted with its base branch";
+    case "feedback":
+      return "You sent it back";
+  }
+};
+
+/** What the link to each kind of source is called. */
+export const sourceLinkWords = {
+  comment: "comment",
+  review: "review",
+  "failed check": "run",
+  conflict: "pull request",
+  feedback: "note",
+} as const satisfies Record<ReviewSource["what"], string>;
+
+/** A note on lines of one file of `diff`: `new` counts the file after the change, `old` before it. */
+export const ReviewNote = Schema.Struct({
+  lineStart: Schema.Int,
+  lineEnd: Schema.Int,
+  side: Schema.Literals(["new", "old"]),
+  /** Why the lines changed, in plain text; empty when nobody said. */
+  text: Schema.String,
+  sources: Schema.Array(ReviewSource),
+});
+
+export interface ReviewNote extends Schema.Schema.Type<typeof ReviewNote> {}
+
+/**
+ * A change explained for its review: chapters over the files of `diff`, each
+ * file once, with notes on the lines that answer what was asked. The Inbox's
+ * guided review and the sheet both draw it. Everything but the notes is
+ * markdown, with anyone else's words in it already made harmless.
+ */
+export const ReviewExplanation = Schema.Struct({
+  title: Schema.NonEmptyString,
+  intent: Schema.String,
+  /** The checks run and what's left unchecked. */
+  checks: Schema.String,
+  /** The Inbox message the review is sent with, ending in what Approve does. */
+  message: Schema.String,
+  chapters: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      overview: Schema.String,
+      files: Schema.Array(
+        Schema.Struct({
+          file: Schema.String,
+          summary: Schema.String,
+          notes: Schema.Array(ReviewNote),
+        }),
+      ),
+    }),
+  ),
+});
+
+export interface ReviewExplanation extends Schema.Schema.Type<
+  typeof ReviewExplanation
+> {}
+
 /**
  * What a `review` item shows and lands: the change as `git format-patch`
  * output, and where it came from. It's stored apart from the item, so
@@ -219,6 +305,12 @@ export const ReviewDetail = Schema.Struct({
    * that held it doesn't make it: the sheet then draws the plain line diff.
    */
   semantic: Schema.optionalKey(Schema.Array(SemanticFile)),
+  /**
+   * The change explained, chapter by chapter with line notes on `diff`,
+   * which the sheet then draws instead of `patch`. Absent for a change
+   * nothing explains: the guide is one chapter and the sheet draws `patch`.
+   */
+  explained: Schema.optionalKey(ReviewExplanation),
   /**
    * Set when the change is a rebase of a followed branch that isn't clean:
    * `patch` and `diff` then hold only the range-diff of each commit it

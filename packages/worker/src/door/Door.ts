@@ -223,7 +223,9 @@ export const layer = Layer.effect(
           ? undefined
           : {
               ...made,
-              body: `${item.summary}\n\n${guideNote}`.trim(),
+              body:
+                detail.explained?.message ??
+                `${item.summary}\n\n${guideNote}`.trim(),
             };
       }).pipe(Effect.orElseSucceed(() => undefined));
 

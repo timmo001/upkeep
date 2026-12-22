@@ -48,6 +48,7 @@ import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { explain, itemOf, noNote } from "./Explain.ts";
 import * as PullRequests from "./PullRequests.ts";
 import * as Rebuild from "./Rebuild.ts";
 import * as Restack from "./Restack.ts";
@@ -181,12 +182,18 @@ const movable = (stack: PullRequests.Stack, shepherded: ReadonlySet<number>) =>
 const itemLine = (event: PullRequests.Noticed, index: number) =>
   `${index + 1}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`;
 
+/** What Upkeep asks a fixing agent to send again when it's sent back to its work. */
+const closing =
+  "Before the outcome block, send your summary's `Row`, `Evidence`, `Stop` and `Item` lines and your `guide` block again, brought up to date with what you changed: line numbers move when you commit.";
+
 /** What the agent is told: where it is, what came in, what code already did and the table. */
 export const promptFor = (input: {
   readonly repo: RepoSlug;
   readonly pull: PullRequests.Glance;
   readonly setting: ShepherdSetting;
   readonly events: ReadonlyArray<PullRequests.Noticed>;
+  /** What a fix the user sent back had dealt with, numbered before what's new. */
+  readonly earlier?: ReadonlyArray<Talk.Item>;
   readonly done: ReadonlyArray<string>;
   readonly conflicted: boolean;
   readonly stack: PullRequests.Stack;
@@ -197,6 +204,7 @@ export const promptFor = (input: {
   readonly minutes: number | null;
 }) => {
   const { pull } = input;
+  const earlier = input.earlier ?? [];
 
   return [
     `You're Shepherd, looking after ${input.repo}#${pull.number}, "${pull.title}" (${pull.url}), on its branch \`${pull.branch}\` into \`${pull.base}\`.`,
@@ -226,11 +234,24 @@ export const promptFor = (input: {
           "",
         ]
       : []),
+    ...(earlier.length === 0
+      ? []
+      : [
+          "What your earlier fix dealt with, still in this checkout and not pushed, numbered so you can explain it:",
+          "",
+          ...earlier.map(
+            (item, index) =>
+              `${index + 1}. ${item.author === null ? "" : `by ${item.author}: `}${item.title}${item.url === undefined ? "" : ` (${item.url})`}`,
+          ),
+          "",
+        ]),
     "What came in, for you to deal with:",
     "",
     ...(input.events.length === 0
       ? ["Nothing new from the pull request itself."]
-      : input.events.map(itemLine)),
+      : input.events.map((event, index) =>
+          itemLine(event, earlier.length + index),
+        )),
     "",
     `The pull request's setting is ${input.setting}. Each fix lands in a row of this table, and that row's outcome decides what happens to it: ship pushes it, show pushes it and marks it out for the person, ask holds it for their approval, and follow-up leaves it for an issue of its own.`,
     "",
@@ -247,6 +268,13 @@ export const promptFor = (input: {
     "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again; never because the fix needs approval, which its row already decides)",
     "",
     Talk.instructions,
+    ...(earlier.length === 0
+      ? []
+      : [
+          "For an item your earlier fix dealt with, an `Item <n>` line replaces what you said then, `Item <n>: leave` says nothing and resolves nothing, and with no line it stands.",
+        ]),
+    "",
+    `Then the \`guide\` block the skill describes, explaining your whole fix, with the line numbers of \`git diff --no-renames ${pull.head} HEAD\`, read off its hunk headers. Put the outcome block last, after it.`,
   ].join("\n");
 };
 
@@ -675,24 +703,38 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       );
 
       // Sent back with no note is still a fix to do again, not nothing to do
-      const feedback: ReadonlyArray<PullRequests.Noticed> =
-        heldFix !== undefined && decision?.choice === "send-back"
-          ? [
-              {
-                key: PullRequests.keyOf(repo, number, "feedback", heldFix.held),
-                kind: "feedback",
-                title:
-                  decision.text?.trim() ||
-                  "Sent back with no note: look at the fix again and improve it",
-                url: null,
-                author: null,
-                trusted: true,
-                at: now,
-              },
-            ]
-          : [];
+      const sentBack =
+        heldFix !== undefined && decision?.choice === "send-back";
+
+      const feedback: ReadonlyArray<PullRequests.Noticed> = sentBack
+        ? [
+            {
+              key: PullRequests.keyOf(repo, number, "feedback", heldFix.held),
+              kind: "feedback",
+              title: decision.text?.trim() || noNote,
+              url: null,
+              author: null,
+              trusted: true,
+              at: now,
+            },
+          ]
+        : [];
 
       const events = [...PullRequests.forFix(noticed, [...taken]), ...feedback];
+
+      // What the fix sent back dealt with stays part of this one, unless something newer in its thread replaces it
+      const threads = new Set(events.map((event) => Talk.threadOf(event.key)));
+
+      const earlier: ReadonlyArray<Talk.Item> = sentBack
+        ? (heldFix.items ?? []).filter((item) => {
+            const thread = Talk.threadOf(item.key);
+
+            return (
+              !events.some((event) => event.key === item.key) &&
+              (thread === null || !threads.has(thread))
+            );
+          })
+        : [];
 
       // What `check` found that a fresh read no longer shows has settled by itself
       const showing = new Set(noticed.map((event) => event.key));
@@ -706,7 +748,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const stack = yield* read(PullRequests.stackOf(repo, pull));
       const done: Array<string> = [];
-      const handled = new Set<string>();
+      /** The events code dealt with before the agent, and how, in words for the review. */
+      const handled = new Map<string, string>();
       let conflicted = false;
 
       const judged: Array<{
@@ -768,7 +811,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           }
 
           for (const event of events)
-            if (event.kind === "conflict") handled.add(event.key);
+            if (event.kind === "conflict")
+              handled.set(
+                event.key,
+                result.moved
+                  ? "moved the stack onto its new base"
+                  : "the stack was already in step",
+              );
         } else {
           yield* Restack.abort(ctx);
           yield* Restack.checkout(ctx, base.base).pipe(
@@ -820,7 +869,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           }
 
           for (const event of events)
-            if (event.kind === "conflict") handled.add(event.key);
+            if (event.kind === "conflict")
+              handled.set(
+                event.key,
+                merging
+                  ? `merged \`${pull.base}\` into the branch`
+                  : "the branch already had its base",
+              );
         }
       }
 
@@ -848,7 +903,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             if (Option.isSome(committed)) {
               done.push("ran the formatter");
 
-              for (const event of formatting) handled.add(event.key);
+              for (const event of formatting)
+                handled.set(event.key, "ran the formatter");
             }
           }
         }
@@ -878,6 +934,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               pull,
               setting: tracked.setting,
               events: remaining,
+              earlier,
               done,
               conflicted,
               stack,
@@ -895,6 +952,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             push: "caller",
             review: true,
             standing: true,
+            closing,
           })
         : undefined;
 
@@ -975,11 +1033,21 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const keys = [...events.map((event) => event.key), ...stale];
 
-      const items: ReadonlyArray<Talk.Item> = remaining.map((event) => ({
-        key: event.key,
-        title: event.title,
-        author: event.author,
-      }));
+      const items: ReadonlyArray<Talk.Item> = [
+        ...earlier,
+        ...remaining.map(itemOf),
+      ];
+
+      // What an earlier fix said to do on GitHub stands for what it dealt with, unless this one said otherwise
+      const spoken = Talk.named(said, items);
+      const carried = new Set(earlier.map((item) => item.key));
+
+      const talk: ReadonlyArray<Talk.Say> = [
+        ...(heldFix?.talk ?? []).filter(
+          (say) => carried.has(say.key) && !spoken.has(say.key),
+        ),
+        ...Talk.parse(said, items),
+      ];
 
       const summary = [
         ran?.outcome.summary ??
@@ -1006,7 +1074,10 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       // Hold the fix for him, with its worktree kept, or a proposal for a follow-up
 
       // The fix's commits on top of the pull request's head, kept with the item for his review; Shepherd's own settle lands it
-      const changeOf = Effect.fnUntraced(function* (text: string) {
+      const changeOf = Effect.fnUntraced(function* (
+        text: string,
+        blocked: string | undefined,
+      ) {
         const patch = yield* patchOf(git, landing, pull.head).pipe(
           Effect.mapError(failure),
         );
@@ -1022,21 +1093,72 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           )
           .pipe(Effect.mapError(failure));
 
+        const commits = listed
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => {
+            const [sha = "", ...subject] = line.split("\t");
+
+            return { sha, subject: subject.join("\t") };
+          });
+
+        // What changed since he sent it back, for the review to mark
+        const after =
+          feedback.length === 0
+            ? undefined
+            : (yield* diffOf(git, landing, startRef)).diff;
+
+        const explained =
+          diff.diff === undefined
+            ? undefined
+            : explain({
+                repo,
+                number,
+                url: pull.url,
+                branch,
+                diff: diff.diff,
+                subjects: commits.map((commit) => commit.subject),
+                summary: ran?.outcome.summary ?? text,
+                said,
+                items,
+                handled: events.flatMap((event) => {
+                  const how = handled.get(event.key);
+
+                  return how === undefined
+                    ? []
+                    : [{ item: itemOf(event), how }];
+                }),
+                talk,
+                after,
+                waits: {
+                  row: decided.row,
+                  setting: tracked.setting,
+                  stop,
+                  failedCheck: checked?.passed === false,
+                  openPoints: reviewOpen,
+                  ...(blocked !== undefined && { blocked }),
+                },
+                evidence: lineOf(said, "Evidence"),
+                ...(Option.isSome(command) &&
+                  checked !== undefined && {
+                    check: {
+                      command: command.value,
+                      passed: checked.passed,
+                      summary: checked.summary,
+                    },
+                  }),
+                review: ran?.review,
+              });
+
         return {
           repo,
           branch,
           base: pull.head,
-          commits: listed
-            .split("\n")
-            .filter((line) => line !== "")
-            .map((line) => {
-              const [sha = "", ...subject] = line.split("\t");
-
-              return { sha, subject: subject.join("\t") };
-            }),
+          commits,
           ...storedPatch(patch),
           ...diff,
           ...semantic,
+          ...(explained !== undefined && { explained }),
           reason: decided.row,
           agentSummary: ran?.outcome.summary ?? text,
           ...(ran?.review !== undefined && { reviewNotes: ran.review.notes }),
@@ -1050,6 +1172,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const holdFix = Effect.fnUntraced(function* (
         kind: "ask" | "follow-up",
         text: string,
+        blocked?: string,
       ) {
         const keeping = commits.length > 0 || done.length > 0;
 
@@ -1063,7 +1186,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
         const detail: ReviewDetail | undefined =
           kind === "ask" && keeping && !context.hold
-            ? yield* changeOf(text)
+            ? yield* changeOf(text, blocked)
             : undefined;
 
         const made = yield* holdItem({
@@ -1102,7 +1225,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 outcome: kind,
                 events: keys,
                 items,
-                talk: Talk.parse(said, items),
+                talk,
               }
             : undefined;
 
@@ -1133,7 +1256,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       if (nothingToPush) {
         const posted = context.hold
           ? []
-          : yield* Talk.perform(repo, number, items, Talk.parse(said, items));
+          : yield* Talk.perform(repo, number, items, talk);
 
         yield* record(
           "skipped",
@@ -1239,6 +1362,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         return yield* holdFix(
           "ask",
           `${summary}\n\nThe layers above can't be restacked onto this fix, so nothing was pushed.`,
+          "the layers above can't be restacked onto this fix, so nothing was pushed",
         );
 
       if (pushes === undefined) {
@@ -1253,12 +1377,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         } satisfies Fixed;
       }
 
-      const posted = yield* Talk.perform(
-        repo,
-        number,
-        items,
-        Talk.parse(said, items),
-      );
+      const posted = yield* Talk.perform(repo, number, items, talk);
 
       if (outcome === "show")
         yield* log

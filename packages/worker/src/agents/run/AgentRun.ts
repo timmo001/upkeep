@@ -135,6 +135,12 @@ export interface AgentRequest {
   /** Hold the change for review whatever the repository's push policy says. */
   readonly reviewFirst?: boolean;
   /**
+   * With `review`, what to tell a builder to send again with its outcome
+   * block when it's sent back to its work, for a caller that reads more than
+   * the block.
+   */
+  readonly closing?: string;
+  /**
    * With `push: "caller"`, review the change and send the reviewer's points
    * back to the builder once before returning, as a policy run does, and say
    * what came of it on the result's `review`.
@@ -306,6 +312,7 @@ interface Spec {
   readonly minutes: number;
   /** What the coordinator's page keeps about the repository, for the prompt. */
   readonly standing?: string;
+  readonly closing?: string;
 }
 
 interface Conversation {
@@ -467,6 +474,7 @@ export const make = Effect.gen(function* () {
   const readConversation = Effect.fnUntraced(function* (
     session: SessionId,
     contract: OutputContract,
+    closing?: string,
   ) {
     const read = () =>
       opencode.lastAssistantText(session).pipe(
@@ -491,7 +499,7 @@ export const make = Effect.gen(function* () {
     yield* opencode
       .prompt(
         session,
-        `Your last message didn't end with a valid outcome block: ${issue}. Reply with only the block.`,
+        `Your last message didn't end with a valid outcome block: ${issue}. ${closing === undefined ? "Reply with only the block." : `Reply with the block. ${closing}`}`,
       )
       .pipe(Effect.mapError(problem));
 
@@ -586,7 +594,9 @@ export const make = Effect.gen(function* () {
             session,
             Math.max(1, spec.minutes - spent),
           ).pipe(
-            Effect.andThen(readConversation(session, spec.contract)),
+            Effect.andThen(
+              readConversation(session, spec.contract, spec.closing),
+            ),
             Effect.onError((cause) =>
               endConversation(spec.key, session, cause),
             ),
@@ -660,7 +670,9 @@ export const make = Effect.gen(function* () {
         yield* runLog.info(`Waiting on session ${session.id}`);
 
         const read = yield* awaitIdle(session.id, spec.minutes).pipe(
-          Effect.andThen(readConversation(session.id, spec.contract)),
+          Effect.andThen(
+            readConversation(session.id, spec.contract, spec.closing),
+          ),
           Effect.onError((cause) =>
             endConversation(spec.key, session.id, cause),
           ),
@@ -716,7 +728,9 @@ export const make = Effect.gen(function* () {
       awaitIdle(session, minutesFor(request.role, request.minutes)),
     );
 
-    const read = yield* toFailed(readConversation(session, request.output));
+    const read = yield* toFailed(
+      readConversation(session, request.output, request.closing),
+    );
 
     return {
       session,
@@ -919,7 +933,7 @@ export const make = Effect.gen(function* () {
     yield* opencode
       .prompt(
         conversation.session,
-        `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
+        `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.${request.closing === undefined ? "" : ` ${request.closing}`}`,
       )
       .pipe(
         Effect.mapError((error) =>
@@ -939,6 +953,7 @@ export const make = Effect.gen(function* () {
     const reworked = yield* readConversation(
       conversation.session,
       "change",
+      request.closing,
     ).pipe(
       Effect.catchTag("Unavailable", (error) =>
         Effect.fail(failed(error.message, error.transient)),
@@ -1826,6 +1841,9 @@ export const make = Effect.gen(function* () {
                     edits: request.edits,
                     minutes: minutesFor(request.role, request.minutes),
                     standing,
+                    ...(request.closing !== undefined && {
+                      closing: request.closing,
+                    }),
                   },
                   workspace,
                 )

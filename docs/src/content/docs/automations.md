@@ -240,6 +240,17 @@ in a looser row. By the row's outcome a fix is **shipped** (pushed), **shown**
 (pushed and pointed out), **asked** (held until you approve, in
 [Decisions](/dashboard#decisions)) or left for a **follow-up**.
 
+A held fix says why each change was made. The agent groups the files it changed
+into chapters and marks the lines that answer each comment, failed check or
+note of yours; Upkeep adds who asked, a short quote and the link. The same
+notes show on the diff in the guided review and on the review's sheet in
+Decisions. Upkeep checks every file and line against the real diff: a note that
+doesn't fit moves to its file's text, and when the agent sends nothing usable
+the review threads' own lines are marked. The review's message lists where each
+comment landed, what was checked, why the fix waits and what Approve does,
+including the exact text of every reply it posts. Sent back, the new fix
+explains the whole change again and marks what changed after your feedback.
+
 The three modes:
 
 - `watch`, on a pull request, review or check event: reads the pull request,
