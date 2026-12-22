@@ -4,7 +4,7 @@
  * and the plugin's tools accept is exactly what the server's schema decodes.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof -- the codecs are generic over every operation's schema, and JSON in and out is untyped until decoded */
-import { Effect, Schema, Stdio, Stream } from "effect";
+import { Effect, Predicate, Result, Schema, Stdio, Stream } from "effect";
 import type { Operation } from "./table.ts";
 
 export class InputInvalid extends Schema.TaggedError<InputInvalid>()(
@@ -74,17 +74,63 @@ export const parseJson = Effect.fnUntraced(function* (
   );
 });
 
-/** The value the contract's payload takes, from its JSON form. */
-export const decodeInput = (op: Operation, json: unknown) =>
-  Schema.decodeUnknownEffect(codecOf(op.payload))(json).pipe(
-    Effect.mapError(
-      (error) =>
-        new InputInvalid({
-          op: op.tag,
-          message: firstIssue(error.message),
-        }),
-    ),
+/** The path of each field of `input` that `kept` lacks, such as `said.when`. */
+const lost = (
+  input: unknown,
+  kept: unknown,
+  path: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  if (Array.isArray(input))
+    return Array.isArray(kept)
+      ? input.flatMap((each, at) => lost(each, kept[at], [...path, `${at}`]))
+      : [];
+
+  if (!Predicate.isObject(input) || !Predicate.isObject(kept)) return [];
+
+  return Object.entries(input).flatMap(([key, value]) =>
+    Object.hasOwn(kept, key)
+      ? lost(value, kept[key], [...path, key])
+      : [[...path, key].join(".")],
   );
+};
+
+/**
+ * The value the contract's payload takes, from its JSON form. A field the
+ * contract doesn't know is refused by name, never dropped: a binary older than
+ * the field would otherwise send the call without it.
+ */
+export const decodeInput = Effect.fnUntraced(function* (
+  op: Operation,
+  json: unknown,
+) {
+  const codec = codecOf(op.payload);
+
+  const invalid = (message: string) =>
+    new InputInvalid({ op: op.tag, message });
+
+  const exact = yield* Schema.decodeUnknownEffect(codec)(json, {
+    onExcessProperty: "error",
+  }).pipe(Effect.result);
+
+  if (Result.isSuccess(exact)) return exact.success;
+
+  const value = yield* Schema.decodeUnknownEffect(codec)(json).pipe(
+    Effect.mapError((error) => invalid(firstIssue(error.message))),
+  );
+
+  // What the contract keeps of the input, to name what it would have dropped
+  const kept = yield* Schema.encodeUnknownEffect(codec)(value).pipe(
+    Effect.orDie,
+  );
+
+  const unknown = lost(json, kept, []);
+
+  if (unknown.length === 0) return value;
+
+  return yield* invalid(
+    `${op.tag} takes no ${unknown.length === 1 ? "field" : "fields"} ${unknown.map((each) => JSON.stringify(each)).join(", ")} here, so nothing was sent: check the name, or leave it out`,
+  );
+});
 
 /** A success, or one item of a stream, in its JSON form. */
 export const encodeOutput = (op: Operation, value: unknown) =>

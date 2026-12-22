@@ -1,9 +1,9 @@
 /**
  * The ops table and the agent tools as properties: every tag of `ServerRpcs`
  * is in the table exactly once, every tool and every scope row names a tag
- * that exists, and the CLI's `--json` path decodes any text exactly as the
- * contract's own schema decodes the value (and a filled `key` changes
- * nothing else).
+ * that exists, and the CLI's `--json` path decodes any text as the contract's
+ * own schema decodes the value (and a filled `key` changes nothing else),
+ * except that a field the schema would drop is refused by name.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop/no-unknown-parameters -- the tests drive the generic table with plain-data payloads and failures */
 import { type Gen, gen, property } from "@anomaly/tear/pbt";
@@ -135,13 +135,19 @@ test("--json - reads the input from standard input, however large, and any other
 });
 
 propTest(
-  "the CLI's --json decode equals the schema's decode, for any value",
+  "the CLI's --json decode equals the schema's decode, for any value, but refuses what the schema would drop",
   { maxRuns: 300 },
   property(gen.constantFrom(...tags), json, (tag, value) => {
     const viaCli = decodeText(tag, JSON.stringify(value));
     const viaSchema = direct(tag, value);
 
-    expect(Exit.isSuccess(viaCli)).toBe(Exit.isSuccess(viaSchema));
+    const exact = Schema.decodeUnknownExit(codec(tag).schema)(value, {
+      onExcessProperty: "error",
+    });
+
+    if (Exit.isSuccess(viaCli)) expect(Exit.isSuccess(viaSchema)).toBe(true);
+
+    if (Exit.isSuccess(exact)) expect(Exit.isSuccess(viaCli)).toBe(true);
 
     if (Exit.isSuccess(viaCli) && Exit.isSuccess(viaSchema))
       expect(viaCli.value).toEqual(viaSchema.value);
@@ -149,21 +155,24 @@ propTest(
 );
 
 propTest(
-  "a valid input decodes the same through the CLI as through the schema, with extra fields",
+  "a valid input with a field the contract doesn't know is refused, naming the field",
   { maxRuns: 100 },
   property(
     gen.constantFrom(...objects),
-    gen.dictionary(gen.string({ maxLength: 5 }), json, { maxLength: 2 }),
-    ([tag, input], extra) => {
-      const value = { ...extra, ...input };
-      const viaCli = decodeText(tag, JSON.stringify(value));
-      const viaSchema = direct(tag, value);
+    gen.string({ minLength: 1, maxLength: 5 }),
+    json,
+    ([tag, input], name, extra) => {
+      const field = `unknown-${name}`;
 
-      expect(Exit.isSuccess(viaCli)).toBe(true);
-      expect(Exit.isSuccess(viaSchema)).toBe(true);
+      const viaCli = decodeText(
+        tag,
+        JSON.stringify({ ...input, [field]: extra }),
+      );
 
-      if (Exit.isSuccess(viaCli) && Exit.isSuccess(viaSchema))
-        expect(viaCli.value).toEqual(viaSchema.value);
+      expect(Exit.isFailure(viaCli)).toBe(true);
+      expect(String(Exit.isFailure(viaCli) && viaCli.cause)).toContain(
+        JSON.stringify(field).slice(1, -1),
+      );
     },
   ),
 );
