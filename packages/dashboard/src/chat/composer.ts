@@ -257,8 +257,8 @@ export class Composer extends LitElement {
       display: block;
       box-sizing: border-box;
       inline-size: 100%;
-      /* Two lines, always */
-      min-block-size: calc(3em + 1.25rem);
+      /* Two lines, always, and as tall as the voice box that can stand in its place */
+      min-block-size: calc(3em + 2 * var(--gw-space-2, 0.5rem) + 0.25rem);
       max-block-size: min(14rem, 40dvh);
       padding: 0.625rem var(--gw-space-3, 0.75rem);
       border: 0;
@@ -283,7 +283,7 @@ export class Composer extends LitElement {
 
     /* By voice, the draft and Tap to speak stand where the box does, at its height until there are words */
     .voice {
-      padding: 0.5rem var(--gw-space-3, 0.75rem);
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
     }
 
     .heard {
@@ -297,6 +297,10 @@ export class Composer extends LitElement {
 
     .heard[data-blank] {
       margin: 0;
+    }
+
+    form[data-blocked] .heard {
+      color: var(--gw-color-text-disabled, GrayText);
     }
 
     .words {
@@ -505,11 +509,11 @@ export class Composer extends LitElement {
       textarea {
         max-block-size: 6rem;
         padding-block: var(--gw-space-1, 0.25rem);
-        min-block-size: calc(3em + 0.5rem);
+        min-block-size: calc(3em + 2 * var(--gw-space-1, 0.25rem));
       }
 
       .voice {
-        padding-block: 0.25rem;
+        padding-block: var(--gw-space-1, 0.25rem);
       }
 
       .heard {
