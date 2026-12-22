@@ -265,7 +265,7 @@ export class Composer extends LitElement {
       color: var(--gw-color-text-disabled, GrayText);
     }
 
-    /* A line sets the bar of buttons apart from the place to type */
+    /* The bar of buttons stands on a lower strip at the card's foot, apart from the place to type */
     .toolbar {
       display: flex;
       align-items: center;
@@ -274,6 +274,14 @@ export class Composer extends LitElement {
         var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-block-start: var(--gw-border-width, 1px) solid
         var(--gw-color-border-quiet, GrayText);
+      /* Inside the card's border, so its corners follow the card's */
+      border-end-start-radius: calc(
+        var(--gw-radius-panel, 0.5rem) - var(--gw-border-width, 1px)
+      );
+      border-end-end-radius: calc(
+        var(--gw-radius-panel, 0.5rem) - var(--gw-border-width, 1px)
+      );
+      background: var(--gw-color-surface-lower, Canvas);
     }
 
     .toolbar.plain {
