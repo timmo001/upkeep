@@ -1,8 +1,8 @@
 /**
- * What the Commits sheet works out, as properties: a commit is one row keyed by
- * its repository and sha, the next page joins the rows without repeating or
+ * What the Commits sheet works out, as properties: a commit is named by its
+ * repository and sha, the next page joins the rows without repeating or
  * reordering any, times read as how long ago until a commit is over a month
- * old, and the Repository column shows only when there's more than one to
+ * old, and a row names its repository only when there's more than one to
  * show.
  */
 import { expect, test } from "bun:test";
@@ -10,7 +10,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { RepoSlug } from "@upkeep/api/ids";
 import type { Commit } from "@upkeep/api/sidebar";
-import { appended, rowOf, showsRepository, timeText } from "./view.ts";
+import { appended, keyOf, refOf, showsRepository, timeText } from "./view.ts";
 
 const commit = (
   sha: string,
@@ -27,27 +27,48 @@ const commit = (
   ...extra,
 });
 
-const keys = gen.array(
-  gen
-    .constantFrom("a", "b", "c", "d", "e", "f")
-    .map((sha) => rowOf(commit(sha))),
+const commits = gen.array(
+  gen.constantFrom("a", "b", "c", "d", "e", "f").map((sha) => commit(sha)),
   { maxLength: 12 },
 );
 
 propTest(
   "the next page joins the rows without repeating one or moving one that is there",
-  property(gen.record({ rows: keys, page: keys }), ({ rows, page }) => {
+  property(gen.record({ rows: commits, page: commits }), ({ rows, page }) => {
     const joined = appended(rows, page);
 
     expect(joined.slice(0, rows.length)).toEqual(rows);
-    expect(new Set(joined.map((row) => row.key)).size).toBe(
-      new Set([...rows, ...page].map((row) => row.key)).size,
+    expect(new Set(joined.map(keyOf)).size).toBe(
+      new Set([...rows, ...page].map(keyOf)).size,
     );
   }),
 );
 
 propTest(
-  "the Repository column shows only with several repositories and none picked",
+  "a commit's name reads back as its repository and sha",
+  property(
+    gen.record({
+      repo: gen.constantFrom("timmo001/upkeep", "home-assistant/core"),
+      digits: gen.array(gen.constantFrom(..."0123456789abcdef".split("")), {
+        minLength: 7,
+        maxLength: 40,
+      }),
+    }),
+    ({ repo, digits }) => {
+      const ref = { repo: RepoSlug.make(repo), sha: digits.join("") };
+
+      expect(refOf(keyOf(ref))).toEqual(ref);
+    },
+  ),
+);
+
+test("a name with no repository, or no sha, is no commit", () => {
+  for (const bad of ["", "abc1234", "timmo001/upkeep@", "upkeep@abc1234"])
+    expect(refOf(bad)).toBeUndefined();
+});
+
+propTest(
+  "a row names its repository only with several repositories and none picked",
   property(
     gen.record({
       repos: gen.uniqueArray(gen.constantFrom("a/a", "a/b", "b/a", "b/b"), {
@@ -65,20 +86,6 @@ propTest(
     },
   ),
 );
-
-test("a row is keyed by repository and sha, shows the short sha, and names the machines behind", () => {
-  const row = rowOf(
-    commit("0123456789abcdef", "timmo001/upkeep", {
-      standing: "live",
-      behind: ["Laptop", "Station"],
-    }),
-  );
-
-  expect(row.key).toBe("timmo001/upkeep@0123456789abcdef");
-  expect(row.sha).toBe("0123456");
-  expect(row.behind).toBe("Laptop, Station");
-  expect(rowOf(commit("abcdef0")).behind).toBe("");
-});
 
 test("a commit's time is how long ago, or its date once it is over a month old", () => {
   const now = Date.parse("2026-12-21T12:00:00Z");

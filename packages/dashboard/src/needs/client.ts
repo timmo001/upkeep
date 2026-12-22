@@ -1,13 +1,16 @@
 /**
  * The right column's and the Commits sheet's plain HTTP calls: commits (a
  * coordinator's, every coordinator's, or one repository's, a page at a time),
- * and a coordinator's catch-up (read, and moved to now). Plain HTTP beside the
- * RPC, as the Pull requests sheet's are, so the protocol doesn't change.
+ * one commit with its diff, and a coordinator's catch-up (read, and moved to
+ * now). Plain HTTP beside the RPC, as the Pull requests sheet's are, so the
+ * protocol doesn't change.
  */
 import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import {
   CatchUp,
   catchUpPath,
+  CommitDetail,
+  commitDetailPath,
   CommitList,
   commitsPath,
 } from "@upkeep/api/sidebar";
@@ -38,6 +41,20 @@ export const fetchCommits = async (
     await send(server, `${commitsPath}?${asked}`, {}, signal),
   );
 };
+
+export const fetchCommit = async (
+  server: Server,
+  commit: { readonly repo: RepoSlug; readonly sha: string },
+  signal?: AbortSignal,
+) =>
+  Schema.decodeUnknownSync(CommitDetail)(
+    await send(
+      server,
+      `${commitDetailPath}?${new URLSearchParams({ repo: commit.repo, sha: commit.sha })}`,
+      {},
+      signal,
+    ),
+  );
 
 export const fetchCatchUp = async (
   server: Server,

@@ -134,6 +134,7 @@ export class UpkeepDiff extends LitElement {
     explained: { attribute: false },
     controls: { type: Boolean },
     copy: { type: Boolean },
+    fromGithub: { type: Boolean, attribute: "from-github" },
     view: { state: true },
     opened: { state: true },
   };
@@ -296,6 +297,9 @@ export class UpkeepDiff extends LitElement {
   /** Puts a Copy button above the files, which copies the whole patch. */
   declare copy: boolean;
 
+  /** The diff is read from GitHub, not held by Upkeep, so a file left out of it has no worktree to land from. */
+  declare fromGithub: boolean;
+
   declare private view: View;
 
   /** The folds open now, by their place in the diff; what is drawn stays drawn when its fold is closed. */
@@ -309,6 +313,7 @@ export class UpkeepDiff extends LitElement {
     this.explained = [];
     this.controls = false;
     this.copy = false;
+    this.fromGithub = false;
     this.view = storage.get(viewKey) === "plain" ? "plain" : "semantic";
     this.opened = new Set();
   }
@@ -764,8 +769,11 @@ export class UpkeepDiff extends LitElement {
           ? html`<div class="unplaced" data-at=${at}></div>
               <div class="code" data-at=${at}></div>`
           : html`<p class="kept" data-kept-none>
-              Upkeep kept none of this file: ${part.note}. It lands from the
-              kept worktree.
+              ${
+                this.fromGithub
+                  ? `Not shown: ${part.note}.`
+                  : `Upkeep kept none of this file: ${part.note}. It lands from the kept worktree.`
+              }
             </p>`
       }
     </details>`;

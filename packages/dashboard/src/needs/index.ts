@@ -686,6 +686,31 @@ export class Needs extends Sheet {
     </gw-expansion>`;
   }
 
+  /** A commit pressed in the column opens in the Commits sheet; with a modifier or the middle button it is still a link to GitHub. */
+  private openCommit(event: MouseEvent, commit: Commit) {
+    const open = this.open.value;
+
+    if (
+      open === undefined ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+
+    event.preventDefault();
+
+    const coordinator = this.followed;
+    const params = { commit: { repo: commit.repo, sha: commit.sha } };
+
+    open.open({
+      area: "commits",
+      params: coordinator === undefined ? params : { ...params, coordinator },
+    });
+  }
+
   /** A commit's row; with several repositories, a quiet line under its subject names its own, beside the machines behind it. */
   private commitRow(commit: Commit, repos: ReadonlyArray<RepoSlug>) {
     const repo = repoLabel(commit.repo, repos);
@@ -704,6 +729,7 @@ export class Needs extends Sheet {
         data-commit=${commit.sha}
         data-standing=${commit.standing}
         title=${repo === undefined ? commit.subject : `${commit.repo}\n${commit.subject}`}
+        @click=${(event: MouseEvent) => this.openCommit(event, commit)}
       >
         <code>${shortSha(commit)}</code>
         <span class="subject">${commit.subject}</span>

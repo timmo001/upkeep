@@ -1,57 +1,50 @@
 /**
  * What the Commits sheet works out before it draws, as pure functions so they
- * can be property-tested: a commit as a table row, the time and status
- * columns' words, and the next page joined to the rows already drawn.
+ * can be property-tested: a commit's name in the list and the address, the
+ * time and status words, and the next page joined to the rows already drawn.
  */
-import type { RepoSlug } from "@upkeep/api/ids";
+import { RepoSlug } from "@upkeep/api/ids";
 import type { Commit } from "@upkeep/api/sidebar";
+import { Option, Schema } from "effect";
 import { since } from "../live/support.ts";
 
-/** A commit as a `gw-table` row: plain values only, keyed by repository and sha. */
-export interface CommitRow {
-  readonly [column: string]: string | number | boolean | null | undefined;
-  readonly key: string;
-  readonly repo: string;
+/** A commit of a repository, whose sha may be a short one. */
+export interface CommitRef {
+  readonly repo: RepoSlug;
   readonly sha: string;
-  readonly url: string;
-  readonly subject: string;
-  readonly author: string;
-  readonly at: number;
-  readonly standing: Commit["standing"];
-  /** The connected machines still behind it, as one string; empty when none are. */
-  readonly behind: string;
 }
 
-export const rowOf = (commit: Commit): CommitRow => ({
-  key: `${commit.repo}@${commit.sha}`,
-  repo: commit.repo,
-  sha: commit.sha.slice(0, 7),
-  url: commit.url,
-  subject: commit.subject,
-  author: commit.author,
-  at: commit.at,
-  standing: commit.standing,
-  behind: (commit.behind ?? []).join(", "),
-});
+/** A commit's name in the list and in `?commit=`: `owner/repo@sha`, apart from `?repo=`, which filters the list. */
+export const keyOf = (commit: CommitRef) => `${commit.repo}@${commit.sha}`;
+
+const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
+
+/** The commit a name is of, when it reads as one. */
+export const refOf = (key: string): CommitRef | undefined => {
+  const [, name, sha] = /^([^@]+)@([0-9a-f]{7,40})$/.exec(key) ?? [];
+  const repo = Option.getOrUndefined(decodeRepo(name));
+
+  return repo === undefined || sha === undefined ? undefined : { repo, sha };
+};
 
 /**
- * Whether the table has a Repository column: only with more than one to show,
- * the list being of several (`repos`) and the filter (`chosen`) not narrowing
- * it to one.
+ * Whether a row names its repository: only with more than one to show, the
+ * list being of several (`repos`) and the filter (`chosen`) not narrowing it
+ * to one.
  */
 export const showsRepository = (
   repos: ReadonlyArray<RepoSlug>,
   chosen: RepoSlug | undefined,
 ) => chosen === undefined && repos.length > 1;
 
-/** The rows with the next page after them; a commit already drawn keeps its place. */
+/** The commits with the next page after them; one already listed keeps its place. */
 export const appended = (
-  rows: ReadonlyArray<CommitRow>,
-  page: ReadonlyArray<CommitRow>,
-): ReadonlyArray<CommitRow> => {
-  const known = new Set(rows.map((row) => row.key));
+  commits: ReadonlyArray<Commit>,
+  page: ReadonlyArray<Commit>,
+): ReadonlyArray<Commit> => {
+  const known = new Set(commits.map(keyOf));
 
-  return [...rows, ...page.filter((row) => !known.has(row.key))];
+  return [...commits, ...page.filter((commit) => !known.has(keyOf(commit)))];
 };
 
 const monthMs = 30 * 24 * 60 * 60 * 1000;

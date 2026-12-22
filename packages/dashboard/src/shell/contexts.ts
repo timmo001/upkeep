@@ -111,6 +111,8 @@ export interface Params {
   readonly commits: {
     readonly coordinator?: CoordinatorId;
     readonly repo?: RepoSlug;
+    /** The commit to show. */
+    readonly commit?: { readonly repo: RepoSlug; readonly sha: string };
   };
   readonly work: {
     readonly work?: WorkId;
