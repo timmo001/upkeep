@@ -8,7 +8,8 @@
  *
  * A light token is refused here, for every call but its own page's, so a new
  * call is closed to it until it's listed. The plain HTTP routes name the
- * scopes they take, and none of them takes `light`.
+ * scopes they take, and only the requests from home ones (`requests/Http.ts`)
+ * take `light`.
  */
 import { Authenticated, CurrentCaller } from "@upkeep/api/auth";
 import * as Infra from "@upkeep/api/infra/Service";

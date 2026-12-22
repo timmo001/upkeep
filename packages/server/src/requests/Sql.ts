@@ -2,13 +2,16 @@
  * The Requests service over SQL: a thread of messages per token, General
  * woken with each new request, and each reply sent back to the person's
  * thread and phones. A reply is also announced on the speakers Settings names
- * when the person is home between 08:00 and 21:00 in the server's zone.
- * Starting from scratch marks what's in a thread as cleared: it's kept, but
- * neither the page nor General is given it again.
+ * when the person is home between 08:00 and 21:00 in the server's zone. A
+ * request spoken to a speaker is different: that speaker waits for the reply
+ * and says it, so it's announced there, and only there, when it comes too
+ * late for that, in the same hours. Starting from scratch marks what's in a
+ * thread as cleared: it's kept, but neither the page nor General is given it
+ * again.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
-import { CoordinatorId, RequestId, type WorkId } from "@upkeep/api/ids";
+import { CoordinatorId, RequestId } from "@upkeep/api/ids";
 import type { AccessToken } from "@upkeep/api/infra/Schema";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import {
@@ -23,6 +26,7 @@ import {
 import { Service } from "@upkeep/api/requests/Service";
 import {
   DateTime,
+  Duration,
   Effect,
   Layer,
   Option,
@@ -49,6 +53,11 @@ interface Row {
   readonly at: string;
   readonly work: string | null;
   readonly suggestions: string | null;
+  readonly reply_to: string | null;
+  readonly interim: number;
+  readonly satellite: string | null;
+  readonly area: string | null;
+  readonly conversation: string | null;
 }
 
 const decodeMessage = Schema.decodeUnknownEffect(Message);
@@ -71,12 +80,20 @@ const messageOf = Effect.fnUntraced(function* (row: Row) {
     at: row.at,
     ...(row.work !== null && { work: row.work }),
     ...(suggestions !== undefined && { suggestions }),
+    ...(row.reply_to !== null && { replyTo: row.reply_to }),
+    ...(row.interim === 1 && { interim: true }),
+    ...(row.satellite !== null && { satellite: row.satellite }),
+    ...(row.area !== null && { area: row.area }),
+    ...(row.conversation !== null && { conversation: row.conversation }),
   });
 }, Effect.orDie);
 
 /** Replies are announced from this hour, up to but not from `quietFrom`. */
 const quietUntil = 8;
 const quietFrom = 21;
+
+/** How long a speaker's integration waits for a reply and says it itself. */
+const speakerWaits = Duration.minutes(10);
 
 const pushLimit = 240;
 
@@ -146,33 +163,25 @@ export const layerSql = Layer.effect(
         Effect.flatMap(Effect.forEach(messageOf)),
       );
 
-    const write = Effect.fnUntraced(function* (input: {
-      readonly thread: string;
-      readonly from: Message["from"];
-      readonly text: string;
-      readonly work?: WorkId;
-      readonly suggestions?: ReadonlyArray<string>;
-    }) {
+    const write = Effect.fnUntraced(function* (
+      input: Omit<Message, "id" | "at">,
+    ) {
       const id = RequestId.make(yield* newId("req"));
       const at = yield* DateTime.now;
+      const { suggestions: given, ...rest } = input;
 
       const suggestions =
-        input.suggestions === undefined || input.suggestions.length === 0
-          ? undefined
-          : input.suggestions;
+        given === undefined || given.length === 0 ? undefined : given;
 
-      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions)
-        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)})`.pipe(
+      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions, reply_to, interim, satellite, area, conversation)
+        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)}, ${input.replyTo ?? null}, ${input.interim === true ? 1 : 0}, ${input.satellite ?? null}, ${input.area ?? null}, ${input.conversation ?? null})`.pipe(
         orDieSql,
       );
 
       return {
+        ...rest,
         id,
-        thread: input.thread,
-        from: input.from,
-        text: input.text,
         at,
-        ...(input.work !== undefined && { work: input.work }),
         ...(suggestions !== undefined && { suggestions }),
       } satisfies Message;
     });
@@ -236,6 +245,11 @@ export const layerSql = Layer.effect(
         thread,
         from: "person",
         text: input.text,
+        ...(input.satellite !== undefined && { satellite: input.satellite }),
+        ...(input.area !== undefined && { area: input.area }),
+        ...(input.conversation !== undefined && {
+          conversation: input.conversation,
+        }),
       });
 
       const state =
@@ -243,10 +257,28 @@ export const layerSql = Layer.effect(
           ? Option.none<string>()
           : yield* home.state(token.person);
 
+      const speaker =
+        input.satellite === undefined
+          ? undefined
+          : {
+              satellite: input.satellite,
+              area: input.area,
+              atHome: yield* home.atHome,
+            };
+
       const { ownerName: owner } = yield* infra.settings();
 
+      // Speakers share one thread, so only their own conversation counts
+      const apart = speaker !== undefined || input.conversation !== undefined;
+
       const earlier = (yield* read(thread))
-        .filter((each) => each.id !== message.id)
+        .filter(
+          (each) =>
+            each.id !== message.id &&
+            (!apart ||
+              (input.conversation !== undefined &&
+                each.conversation === input.conversation)),
+        )
         .slice(-earlierLimit);
 
       const delivered = yield* waking.withPermits(1)(
@@ -258,6 +290,7 @@ export const layerSql = Layer.effect(
             text: input.text,
             owner,
             earlier,
+            speaker,
           }),
         ),
       );
@@ -289,11 +322,39 @@ export const layerSql = Layer.effect(
       yield* PubSub.publish(changed, { thread, message: Option.none() });
     });
 
+    const quiet = Effect.map(DateTime.now, (now) => {
+      const { hour } = DateTime.toParts(DateTime.setZone(now, config.zone));
+
+      return hour < quietUntil || hour >= quietFrom;
+    });
+
+    /** A spoken request's reply: the speaker that's still waiting says it, a later one is announced on it. */
+    const announceThere = Effect.fnUntraced(function* (
+      satellite: string,
+      asked: Message,
+      reply: Message,
+    ) {
+      const waited = DateTime.distance(asked.at, reply.at);
+
+      if (Duration.isLessThanOrEqualTo(waited, speakerWaits))
+        return "announced";
+
+      if (yield* quiet) return "night";
+
+      return (yield* home.announce(reply.text, [satellite]))
+        ? "announced"
+        : "failed";
+    });
+
     const announce = Effect.fnUntraced(function* (
       token: AccessToken,
-      input: Reply,
+      asked: Message,
+      reply: Message,
     ) {
-      if (input.announce === false) return "not-asked";
+      if (reply.interim === true) return "not-asked";
+
+      if (asked.satellite !== undefined)
+        return yield* announceThere(asked.satellite, asked, reply);
 
       if (token.person === undefined) return "no-person";
 
@@ -301,39 +362,44 @@ export const layerSql = Layer.effect(
 
       if (speakers.length === 0) return "no-speaker";
 
-      const { hour } = DateTime.toParts(
-        DateTime.setZone(yield* DateTime.now, config.zone),
-      );
-
-      if (hour < quietUntil || hour >= quietFrom) return "night";
+      if (yield* quiet) return "night";
 
       if (Option.getOrUndefined(yield* home.state(token.person)) !== "home")
         return "away";
 
-      return (yield* home.announce(spoken(token.name, input.text), speakers))
+      return (yield* home.announce(spoken(token.name, reply.text), speakers))
         ? "announced"
         : "failed";
     });
 
     const reply = Effect.fn("Requests.reply")(function* (input: Reply) {
-      const asked = yield* sql<Row>`SELECT * FROM requests
+      const rows = yield* sql<Row>`SELECT * FROM requests
         WHERE id = ${input.request} AND author = 'person'`.pipe(orDieSql);
 
-      const thread = asked[0]?.thread;
+      const asked =
+        rows[0] === undefined ? undefined : yield* messageOf(rows[0]);
 
-      const token = thread === undefined ? undefined : yield* tokenOf(thread);
+      const token =
+        asked === undefined ? undefined : yield* tokenOf(asked.thread);
 
       // A revoked token has nobody left to answer
-      if (token === undefined)
+      if (asked === undefined || token === undefined)
         return yield* new RequestNotFound({ request: input.request });
 
       const message = yield* write({
         thread: token.id,
         from: "general",
         text: input.text,
+        replyTo: asked.id,
+        ...(input.announce === false && { interim: true }),
         ...(input.work !== undefined && { work: input.work }),
         ...(input.suggestions !== undefined && {
           suggestions: input.suggestions,
+        }),
+        ...(asked.satellite !== undefined && { satellite: asked.satellite }),
+        ...(asked.area !== undefined && { area: asked.area }),
+        ...(asked.conversation !== undefined && {
+          conversation: asked.conversation,
         }),
       });
 
@@ -351,7 +417,11 @@ export const layerSql = Layer.effect(
         },
       });
 
-      const announced: Replied["announced"] = yield* announce(token, input);
+      const announced: Replied["announced"] = yield* announce(
+        token,
+        asked,
+        message,
+      );
 
       return { message, phones, announced } satisfies Replied;
     });

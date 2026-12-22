@@ -10,7 +10,8 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer, Stream } from "effect";
 import { requireScope } from "../tokens/scope.ts";
 
-const askers = ["light", "dashboard", "cli"] as const;
+/** Who may send and read requests, here and on the plain HTTP routes. */
+export const askers = ["light", "dashboard", "cli"] as const;
 
 /** A caller who may read the thread: a light one only its own. */
 const reader = (input: Thread) =>

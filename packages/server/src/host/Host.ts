@@ -1,6 +1,6 @@
 /**
  * The server's front door: HTTP for the dashboard, health, backup download,
- * the repositories `dot` lists, the Pull requests sheet's routes (`/api/pull-requests`), the right column's (`/api/commits` and `/api/catch-up/seen`), a move's pack (`moves/Http.ts`) and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * the repositories `dot` lists, the Pull requests sheet's routes (`/api/pull-requests`), the right column's (`/api/commits` and `/api/catch-up/seen`), a move's pack (`moves/Http.ts`), pairing and requests from the home speakers (`/api/requests`), and RPC for everything else: `ServerRpcs` at `rpcPath`, the
  * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
  * channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
@@ -27,6 +27,7 @@ import * as MovesHttp from "../moves/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import * as PullRequestsHttp from "../pull-requests/Http.ts";
 import * as RepositoriesHttp from "../repositories/Http.ts";
+import * as RequestsHttp from "../requests/Http.ts";
 import * as SidebarHttp from "../sidebar/Http.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Guard from "./guard.ts";
@@ -80,6 +81,7 @@ export const layer = HttpRouter.serve(
     RepositoriesHttp.route,
     PullRequestsHttp.routes,
     SidebarHttp.routes,
+    RequestsHttp.routes,
     ChannelHttp.route(ServerRpcs),
     MovesHttp.route,
     dashboard,

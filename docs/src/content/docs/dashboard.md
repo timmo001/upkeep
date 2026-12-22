@@ -273,3 +273,14 @@ one up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
 access** beside a light token in **Tokens and pairing** turns it into a
 `dashboard` token, and **Make light** turns it back; the page follows on its
 next load.
+
+### Home speakers
+
+Home Assistant's speakers ask the same way, over
+[two plain HTTP routes](/running#what-it-serves) with one light token of their
+own, paired like a phone, with no person. Each request says which speaker it
+was spoken to, the room and the Assist conversation. General is told the room
+and who's home, is given only that conversation, and treats whoever spoke as a
+light user, since a speaker can't say who it was. The speaker that asked says
+the answer itself. An answer that comes more than 10 minutes after the request
+is announced on that speaker, from 08:00 to 21:00, and on no other.

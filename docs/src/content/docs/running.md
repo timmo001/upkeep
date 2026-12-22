@@ -43,16 +43,18 @@ covered in [GitHub events](/events).
 
 ### What it serves
 
-| Route                        | Is                                                        |
-| ---------------------------- | --------------------------------------------------------- |
-| `GET /api/health`            | Health, with no token                                     |
-| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers          |
-| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket       |
-| `GET /api/channel`           | The worker channel                                        |
-| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                  |
-| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none   |
-| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token |
-| `GET /*`                     | The dashboard's files, else 404                           |
+| Route                        | Is                                                                      |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `GET /api/health`            | Health, with no token                                                   |
+| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers                        |
+| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket                     |
+| `GET /api/channel`           | The worker channel                                                      |
+| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                                |
+| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none                 |
+| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token               |
+| `POST /api/requests`         | Sends a request from home, with a light, dashboard or CLI token         |
+| `GET /api/requests/events`   | Streams that token's new messages, or those after `?after=<id>`, as SSE |
+| `GET /*`                     | The dashboard's files, else 404                                         |
 
 Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
 

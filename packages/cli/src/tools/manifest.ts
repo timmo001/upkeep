@@ -107,7 +107,7 @@ const notes: Readonly<Record<string, string>> = {
   "wiki.propose":
     "heading names the ### entry text writes, and text leaves that heading line out: a decision needs it, and so does a fix unless text is the whole page below its title, sent with no section either. section, the ## section a new entry goes in, never stands in for heading. A new-page also takes indexLine, its line in index.md as one list item that names the page first, such as '- [[sources/hex]]: what it covers.'; landing adds it under the ## section of the page's first path segment in sorted place, so don't propose index.md. It is required when the wiki's check would refuse the page for not being listed there. said is { quote, where } when the user said or picked what text writes: it lands without asking, a decision as theirs. Without it a decision goes in as proposed by an agent, a change that would overturn or remove a decision of theirs (or any under automations/) waits for them, and marking a decision theirs is refused",
   "requests.reply":
-    "The result's announced says whether the speakers took it: 'away', 'night', 'no-person' and 'no-speaker' are expected, not failures",
+    "The result's announced says whether the speakers took it: 'away', 'night', 'no-person' and 'no-speaker' are expected, not failures. For a request spoken to a speaker, 'announced' means that speaker says it, whether it was still waiting or had it announced later",
   "runs.queue": 'fired.by must be "session" for a session',
   "held.answer":
     "Records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>', never as theirs; a permission can't be answered by a session",

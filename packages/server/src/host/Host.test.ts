@@ -36,6 +36,7 @@ import {
   type HeldId,
   MachineId,
   RepoSlug,
+  RequestId,
   RunId,
   SessionId,
   WikiPath,
@@ -54,6 +55,7 @@ import * as Notifier from "@upkeep/api/notifier/Rpc";
 import { Subscription } from "@upkeep/api/notifier/Schema";
 import { Service as NotifierService } from "@upkeep/api/notifier/Service";
 import * as Requests from "@upkeep/api/requests/Rpc";
+import { Message } from "@upkeep/api/requests/Schema";
 import { Service as RequestsService } from "@upkeep/api/requests/Service";
 import {
   authHeader,
@@ -104,6 +106,7 @@ import { Socket } from "effect/socket";
 import { SqlClient } from "effect/sql";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
+import { requestEventsPath, requestsPath } from "../requests/Http.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
@@ -276,6 +279,9 @@ const start = Schema.decodeUnknownSync(StartCheck)({
 });
 
 const sent = Schema.decodeUnknownSync(MarkSent);
+
+const decodeMessage = Schema.decodeUnknownOption(Message);
+const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(Message));
 
 const claim = Schema.decodeUnknownSync(ClaimForRun)({
   repo: "timmo001/upkeep",
@@ -636,6 +642,148 @@ test("a light user's request wakes General, its reply comes back, and no other l
     cleared: { own: [], admin: [], replayed: [], kept: 2 },
     startedFresh: true,
   });
+});
+
+test("the speakers' HTTP routes take a light token, refuse every other scope and none, and stream a reply that names its request", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { plugin, worker } = yield* tokens;
+      const infra = yield* InfraService;
+      const general = CoordinatorId.make("general");
+      const session = SessionId.make("ses_general_host");
+
+      const speakers = yield* infra.issueToken({
+        name: "Home speakers",
+        scope: "light",
+      });
+
+      const token = Redacted.value(speakers.secret);
+
+      // `box` is known but away, so a wake for General's session is stored
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session }),
+      );
+
+      const post = (body: { text: string; satellite: string }, as?: string) =>
+        Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+
+          const response = yield* http.execute(
+            HttpClientRequest.post(requestsPath).pipe(
+              HttpClientRequest.bodyJsonUnsafe(body),
+              as === undefined
+                ? (each) => each
+                : HttpClientRequest.bearerToken(as),
+            ),
+          );
+
+          return {
+            status: response.status,
+            message: Option.getOrUndefined(decodeMessage(yield* response.json)),
+          };
+        });
+
+      const spoken = (text: string) => ({
+        text,
+        satellite: "assist_satellite.kitchen",
+        area: "Kitchen",
+        conversation: "talk_1",
+      });
+
+      const refused = {
+        send: [
+          (yield* post(spoken("No token"))).status,
+          (yield* post(spoken("Plugin"), plugin)).status,
+          (yield* post(spoken("Worker"), worker)).status,
+          (yield* post({ text: "Bad", satellite: "light.kitchen" }, token))
+            .status,
+        ],
+        events: [
+          (yield* get(requestEventsPath)).status,
+          (yield* get(requestEventsPath, plugin)).status,
+        ],
+      };
+
+      const before = yield* post(spoken("Before the stream"), token);
+
+      /** The first `count` events of the stream at `path`, once it's open. */
+      const follow = (path: string, count: number) =>
+        Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+
+          const response = yield* http.execute(
+            HttpClientRequest.get(path).pipe(
+              HttpClientRequest.bearerToken(token),
+            ),
+          );
+
+          return yield* response.stream.pipe(
+            Stream.decodeText,
+            Stream.splitLines,
+            Stream.filter((line) => line.startsWith("data: ")),
+            Stream.mapEffect((line) => decodeEvent(line.slice(6))),
+            Stream.take(count),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+        });
+
+      const live = yield* follow(requestEventsPath, 2);
+      const sent = yield* post(spoken("What's the weather?"), token);
+      const request = sent.message?.id ?? RequestId.make("req_none");
+
+      yield* HttpServer.addressFormattedWith((address) =>
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.reply({ request, text: "Dry all day" }),
+        ).pipe(Effect.provide(remote(address, plugin))),
+      );
+
+      const streamed = yield* Fiber.join(live);
+
+      const after = yield* Fiber.join(
+        yield* follow(
+          `${requestEventsPath}?after=${before.message?.id ?? ""}`,
+          2,
+        ),
+      );
+
+      return {
+        refused,
+        sent,
+        streamed: streamed.map((each) => [each.text, each.replyTo]),
+        after: after.map((each) => each.text),
+      };
+    }),
+  );
+
+  expect(result.refused).toEqual({
+    send: [401, 403, 403, 400],
+    events: [401, 403],
+  });
+  expect(result.sent.status).toBe(200);
+  expect(result.sent.message).toMatchObject({
+    from: "person",
+    text: "What's the weather?",
+    satellite: "assist_satellite.kitchen",
+    area: "Kitchen",
+    conversation: "talk_1",
+  });
+  expect(result.streamed).toEqual([
+    ["What's the weather?", undefined],
+    ["Dry all day", result.sent.message?.id],
+  ]);
+  expect(result.after).toEqual(["What's the weather?", "Dry all day"]);
 });
 
 test("the dashboard's socket takes its token as a subprotocol and carries many streams at once", async () => {

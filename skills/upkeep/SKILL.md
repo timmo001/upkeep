@@ -109,7 +109,8 @@ runs one with every output held.
 
 ## Answer a request from home
 
-General is woken with a light user's request from the dashboard.
+General is woken with a light user's request from the dashboard or a home
+speaker.
 `upkeep_requests_reply` answers it, with the `request` id from that message and,
 when a choice or a yes or no follows, up to four short `suggestions` for what
 they might say next; "Requests from home" in `coordinator-agent` says how.

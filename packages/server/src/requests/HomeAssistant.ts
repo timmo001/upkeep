@@ -13,6 +13,8 @@ export interface Bridge {
   readonly home: Effect.Effect<Home>;
   /** An entity's state, or none when Home Assistant can't be asked. */
   readonly state: (entity: string) => Effect.Effect<Option.Option<string>>;
+  /** The names of the people at home, or none when Home Assistant can't say. */
+  readonly atHome: Effect.Effect<Option.Option<ReadonlyArray<string>>>;
   /** Whether the satellites took the message. */
   readonly announce: (
     message: string,
@@ -26,6 +28,7 @@ export class HomeAssistant extends Context.Reference<Bridge>(
     defaultValue: () => ({
       home: Effect.succeed({ people: [], speakers: [] }),
       state: () => Effect.succeed(Option.none()),
+      atHome: Effect.succeed(Option.none()),
       announce: () => Effect.succeed(false),
     }),
   },
@@ -40,6 +43,19 @@ const Found = Schema.fromJsonString(
 );
 
 const decodeFound = Schema.decodeUnknownEffect(Found);
+
+/** `ha-bridge get --json`: each entity's state and name, by its id. */
+const States = Schema.fromJsonString(
+  Schema.Record(
+    Schema.String,
+    Schema.Struct({
+      state: Schema.Struct({ state: Schema.String }),
+      name: Schema.String,
+    }),
+  ),
+);
+
+const decodeStates = Schema.decodeUnknownEffect(States);
 
 class BridgeFailed extends Schema.TaggedError<BridgeFailed>()("BridgeFailed", {
   message: Schema.String,
@@ -74,9 +90,36 @@ export const layerBridge = Layer.effect(
         }),
       ).pipe(Effect.timeout("30 seconds"));
 
-    const named = (domain: string) =>
+    const search = (domain: string) =>
       run(["search", "--domain", domain, "--kind", "entity", "--json"]).pipe(
         Effect.flatMap(decodeFound),
+      );
+
+    const atHome = search("person").pipe(
+      Effect.flatMap(({ results }) =>
+        results.length === 0
+          ? Effect.succeed(Option.none<ReadonlyArray<string>>())
+          : run(["get", ...results.map(({ id }) => id), "--json"]).pipe(
+              Effect.flatMap(decodeStates),
+              Effect.map((found) =>
+                Option.some<ReadonlyArray<string>>(
+                  Object.values(found)
+                    .filter(({ state }) => state.state === "home")
+                    .map(({ name }) => name)
+                    .toSorted((a, b) => a.localeCompare(b)),
+                ),
+              ),
+            ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Home Assistant couldn't say who's home", cause).pipe(
+          Effect.as(Option.none<ReadonlyArray<string>>()),
+        ),
+      ),
+    );
+
+    const named = (domain: string) =>
+      search(domain).pipe(
         Effect.map(({ results }) =>
           results
             .map(({ id, name }): Named => ({ entity: id, name }))
@@ -105,6 +148,7 @@ export const layerBridge = Layer.effect(
             ),
           ),
         ),
+      atHome,
       announce: (message, satellites) =>
         run([
           "assist_satellite",
