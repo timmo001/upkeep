@@ -13,7 +13,7 @@ import {
 } from "@upkeep/api/pull-requests";
 import { Effect, Option, Schema } from "effect";
 import { Author } from "./graphql.ts";
-import * as SemanticDiff from "./SemanticDiff.ts";
+import { readable, semanticFiles } from "./semantic-files.ts";
 
 type Client = GitHub["Service"];
 
@@ -268,26 +268,12 @@ const Compare = Schema.Struct({
   merge_base_commit: Schema.Struct({ sha: Schema.String }),
 });
 
-/** A file's text at a commit, or undefined when it can't be read. */
-const textAt = (client: Client, repo: string, path: string, ref: string) =>
-  client
-    .send({
-      method: "GET",
-      endpoint: `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`,
-      query: { ref },
-      headers: { accept: "application/vnd.github.raw" },
-    })
-    .pipe(
-      Effect.map((response) => response.text),
-      Effect.orElseSucceed(() => undefined),
-    );
-
 /**
- * sem-jiff's semantic diff of each changed file it reads, against the commit
- * the pull request's diff is taken from: where its branch left the base. None
- * when the commits can't be read; a file that fails is left out.
+ * The semantic diff of a pull request's changed files, against the commit its
+ * diff is taken from: where its branch left the base. None when the commits
+ * can't be read.
  */
-const semanticFiles = Effect.fn("PullRequests.semanticFiles")(function* (
+const semanticOfPull = Effect.fn("PullRequests.semanticFiles")(function* (
   client: Client,
   repo: string,
   patch: string,
@@ -296,9 +282,7 @@ const semanticFiles = Effect.fn("PullRequests.semanticFiles")(function* (
 ) {
   if (base === undefined || head === undefined) return [];
 
-  const files = changedFilesOf(patch)
-    .filter((file) => file.bothSides && SemanticDiff.reads(file.path))
-    .slice(0, maxSemanticFiles);
+  const files = readable(changedFilesOf(patch), maxSemanticFiles);
 
   if (files.length === 0) return [];
 
@@ -311,38 +295,13 @@ const semanticFiles = Effect.fn("PullRequests.semanticFiles")(function* (
 
   if (Option.isNone(compare)) return [];
 
-  const from = compare.value.merge_base_commit.sha;
-
-  const found = yield* Effect.forEach(
+  return yield* semanticFiles(
+    client,
+    repo,
     files,
-    Effect.fn(function* (file) {
-      const oldText = yield* textAt(client, repo, file.oldPath, from);
-      const newText = yield* textAt(client, repo, file.path, head);
-
-      if (oldText === undefined || newText === undefined) return [];
-
-      const semantic = yield* SemanticDiff.semanticOf(
-        file.path,
-        oldText,
-        newText,
-      );
-
-      return semantic === undefined
-        ? []
-        : [
-            {
-              ...semantic,
-              path: file.path,
-              oldPath: file.oldPath,
-              oldText,
-              newText,
-            },
-          ];
-    }),
-    { concurrency: 4 },
+    compare.value.merge_base_commit.sha,
+    head,
   );
-
-  return found.flat();
 });
 
 /** An item's detail as it was read, with the state of the item it was read for. */
@@ -453,7 +412,7 @@ export const readDetail = Effect.fn("PullRequests.readDetail")(function* (
   const semantic =
     diff === null
       ? []
-      : yield* semanticFiles(
+      : yield* semanticOfPull(
           client,
           page.repo,
           diff,
