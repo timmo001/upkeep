@@ -12,6 +12,12 @@ const Text = Schema.String.check(
   Schema.isMaxLength(4000),
 );
 
+/** A short next reply their chat offers as a button: one line. */
+const Suggestion = Schema.String.check(
+  Schema.isPattern(/^.*\S.*$/),
+  Schema.isMaxLength(80),
+);
+
 export const Message = Schema.Struct({
   id: RequestId,
   /** The token whose thread it is. */
@@ -20,6 +26,7 @@ export const Message = Schema.Struct({
   text: Schema.String,
   at: Instant,
   work: Schema.optionalKey(WorkId),
+  suggestions: Schema.optionalKey(Schema.Array(Suggestion)),
 });
 
 export interface Message extends Schema.Schema.Type<typeof Message> {}
@@ -42,9 +49,13 @@ export const Reply = Schema.Struct({
   work: Schema.optionalKey(WorkId),
   /** `false` keeps this one off the speakers, such as a note that you're looking. */
   announce: Schema.optionalKey(Schema.Boolean),
+  /** What they might say next, such as the answers to your question. */
+  suggestions: Schema.optionalKey(
+    Schema.Array(Suggestion).check(Schema.isMaxLength(4)),
+  ),
 }).annotate({
   description:
-    "Answers a light user's request from home, in plain words. It shows in their chat, is pushed to their phone and, when they're home in the daytime, announced on the speakers",
+    "Answers a light user's request from home, in plain words. It shows in their chat, is pushed to their phone and, when they're home in the daytime, announced on the speakers. suggestions are up to 4 short next replies, in their words, offered as buttons in their chat",
 });
 
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}

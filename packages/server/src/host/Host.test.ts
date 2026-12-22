@@ -81,6 +81,7 @@ import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
 import {
   Cause,
+  Deferred,
   Effect,
   Exit,
   Fiber,
@@ -515,28 +516,38 @@ test("a light user's request wakes General, its reply comes back, and no other l
         ),
       );
 
-      const woken = yield* Effect.flatMap(
+      const wakes = Effect.flatMap(
         SqlClient.SqlClient,
         (sql) =>
           sql<{
             readonly message: string;
-          }>`SELECT message FROM session_wakes WHERE session = ${session}`,
+          }>`SELECT message FROM session_wakes WHERE session = ${session}
+            ORDER BY rowid`,
       );
+
+      const woken = yield* wakes;
 
       const replied = yield* as(
         plugin,
         Effect.flatMap(RequestsService, (requests) =>
-          requests.reply({ request: sent.id, text: "It's back" }),
+          requests.reply({
+            request: sent.id,
+            text: "It's back",
+            suggestions: ["Thanks", "It's down again"],
+          }),
         ),
       );
 
-      return {
+      const before = {
         woken: woken.map(({ message }) =>
           [`Request: ${sent.id}`, "From: Sam", "> Kestrel is down"].every(
             (part) => message.includes(part),
           ),
         ),
-        own: (yield* as(theirs, list())).map((each) => each.text),
+        own: (yield* as(theirs, list())).map((each) => ({
+          text: each.text,
+          suggestions: each.suggestions,
+        })),
         admin: (yield* as(dashboard, list(sam.token.id))).length,
         another: yield* as(Redacted.value(alex.secret), list()),
         peeking: yield* outcome(
@@ -551,17 +562,79 @@ test("a light user's request wakes General, its reply comes back, and no other l
         ),
         announced: replied.announced,
       };
+
+      // The stream is the thread as it is until it starts from scratch
+      const reading = yield* Deferred.make<void>();
+
+      const followed = yield* as(
+        theirs,
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.changes({}).pipe(
+            Stream.tap(() => Deferred.succeed(reading, undefined)),
+            Stream.runCollect,
+          ),
+        ),
+      ).pipe(Effect.forkChild);
+
+      yield* Deferred.await(reading);
+      yield* as(
+        theirs,
+        Effect.flatMap(RequestsService, (requests) => requests.fresh()),
+      );
+
+      const streamed = (yield* Fiber.join(followed)).length;
+
+      const cleared = {
+        own: yield* as(theirs, list()),
+        admin: yield* as(dashboard, list(sam.token.id)),
+        replayed: yield* as(
+          theirs,
+          Effect.flatMap(RequestsService, (requests) =>
+            requests
+              .changes({})
+              .pipe(Stream.timeout("200 millis"), Stream.runCollect),
+          ),
+        ),
+        kept: (yield* Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql`SELECT id FROM requests WHERE thread = ${sam.token.id}`,
+        )).length,
+      };
+
+      yield* as(
+        theirs,
+        Effect.flatMap(RequestsService, (requests) =>
+          requests.send({ text: "Do it again" }),
+        ),
+      );
+
+      const next = (yield* wakes).at(-1)?.message ?? "";
+
+      return {
+        ...before,
+        streamed,
+        cleared,
+        startedFresh:
+          next.includes("This is a fresh conversation") &&
+          !next.includes("Kestrel is down"),
+      };
     }),
   );
 
   expect(result).toEqual({
     woken: [true],
-    own: ["Kestrel is down", "It's back"],
+    own: [
+      { text: "Kestrel is down", suggestions: undefined },
+      { text: "It's back", suggestions: ["Thanks", "It's down again"] },
+    ],
     admin: 2,
     another: [],
     peeking: "Unauthorized: A light token reads only its own thread",
     replying: "Unauthorized: A light token can't do this",
     announced: "no-person",
+    streamed: 2,
+    cleared: { own: [], admin: [], replayed: [], kept: 2 },
+    startedFresh: true,
   });
 });
 

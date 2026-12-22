@@ -36,7 +36,7 @@ dropped. By hand, `--json` also takes the input as its argument.
 | `requests`     | `reply`                                                                                                                                       |
 
 `upkeep_requests_reply` answers [a request from home](/dashboard#the-light-view),
-which General is woken with.
+which General is woken with, and can offer short next replies with it.
 `upkeep_held_answer` always answers as the session, whatever the agent says,
 and records an answer you gave in chat: everywhere it shows as `Answered in
 chat, recorded by <session>`, never as yours, and a session can't answer a

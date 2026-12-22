@@ -116,6 +116,32 @@ export const call = (service: string, op: string, input: object | null) =>
         : Effect.fail(new Tool.Error({ message: failureMessage(run.stderr) })),
   );
 
+/**
+ * A tool call. An installed binary older than a reply's `suggestions` refuses
+ * the whole reply, and the plugin's checkout can be ahead of it, so it's sent
+ * again without them.
+ */
+export const callTool = (
+  service: string,
+  op: string,
+  input: object | null,
+  send = call,
+) =>
+  send(service, op, input).pipe(
+    Effect.catch((error) => {
+      if (
+        input === null ||
+        !("suggestions" in input) ||
+        !error.message.includes('takes no field "suggestions"')
+      )
+        return Effect.fail(error);
+
+      const { suggestions: _, ...rest } = input;
+
+      return send(service, op, rest);
+    }),
+  );
+
 const decodeManifest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Manifest),
 );

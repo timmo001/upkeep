@@ -6,12 +6,13 @@
  * argument too long for the binary to start with.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the test stands in for the binary with a script on disk */
+import { Tool } from "@opencode/schema/tool";
 import { afterEach, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { call, inputOf } from "./upkeep";
+import { call, callTool, inputOf } from "./upkeep";
 
 const folders: Array<string> = [];
 const bin = process.env.UPKEEP_BIN;
@@ -38,6 +39,38 @@ test("a 300 KB input reaches the binary on standard input, where as an argument 
   expect(await Effect.runPromise(call("wiki", "propose", input))).toBe(
     JSON.stringify(input).length,
   );
+});
+
+test("a binary that doesn't know a reply's suggestions still sends the reply, without them; another refusal stands", async () => {
+  const sent: Array<object | null> = [];
+
+  const older: typeof call = (_service, _op, input) =>
+    Effect.suspend(() => {
+      sent.push(input);
+
+      return input !== null && "suggestions" in input
+        ? Effect.fail(
+            new Tool.Error({
+              message: 'requests.reply takes no field "suggestions" here',
+            }),
+          )
+        : Effect.succeed("sent");
+    });
+
+  const input = { request: "req_1", text: "Done", suggestions: ["Thanks"] };
+
+  expect(
+    await Effect.runPromise(callTool("requests", "reply", input, older)),
+  ).toBe("sent");
+  expect(sent).toEqual([input, { request: "req_1", text: "Done" }]);
+
+  const gone = await Effect.runPromise(
+    callTool("requests", "reply", input, () =>
+      Effect.fail(new Tool.Error({ message: "RequestNotFound" })),
+    ).pipe(Effect.flip),
+  );
+
+  expect(gone.message).toBe("RequestNotFound");
 });
 
 const send = { tag: "coordinators.send", empty: false, fixed: {} };

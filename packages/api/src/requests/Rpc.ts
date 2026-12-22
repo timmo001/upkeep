@@ -38,6 +38,7 @@ export class Rpcs extends RpcGroup.make(
     success: Replied,
     error: RequestNotFound,
   }),
+  Rpc.make("requests.fresh"),
   Rpc.make("requests.home", { success: Home }),
 ) {}
 
@@ -51,6 +52,7 @@ export const layerRemote = Layer.effect(
       changes: (input) => stream(client["requests.changes"](input)),
       send: (input) => call(client["requests.send"](input)),
       reply: (input) => call(client["requests.reply"](input)),
+      fresh: () => call(client["requests.fresh"]()),
       home: () => call(client["requests.home"]()),
     });
   }),

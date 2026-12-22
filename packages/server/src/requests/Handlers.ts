@@ -1,7 +1,7 @@
 /**
- * The requests tags' handlers. A light user sends and reads their own thread;
- * the dashboard and CLI may read any, and pick from Home Assistant; only an
- * agent replies.
+ * The requests tags' handlers. A light user sends and reads their own thread
+ * and starts it from scratch; the dashboard and CLI may read any, and pick
+ * from Home Assistant; only an agent replies.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service } from "@upkeep/api/requests/Service";
@@ -59,6 +59,14 @@ export const layer = Layer.mergeAll(
       Effect.service(Service),
       (requests) => (input) =>
         requireScope("plugin").pipe(Effect.andThen(requests.reply(input))),
+    ),
+  ),
+  ServerRpcs.toLayerHandler(
+    "requests.fresh",
+    Effect.map(
+      Effect.service(Service),
+      (requests) => () =>
+        requireScope(...askers).pipe(Effect.andThen(requests.fresh())),
     ),
   ),
   ServerRpcs.toLayerHandler(

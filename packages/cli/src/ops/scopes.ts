@@ -38,6 +38,7 @@ export const restricted: Readonly<
   "requests.changes": fullPages,
   "requests.send": fullPages,
   "requests.reply": ["plugin"],
+  "requests.fresh": fullPages,
   "requests.home": fullPages,
   "coordinators.send": all,
   "coordinators.create": operators,

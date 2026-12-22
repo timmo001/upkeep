@@ -24,7 +24,7 @@ import * as Inbox from "./inbox";
 import * as Reviews from "./reviews";
 import { make } from "./sessions";
 import { missingNotice, pluginToken } from "./token";
-import { call, inputOf, loadManifest, usable } from "./upkeep";
+import { call, callTool, inputOf, loadManifest, usable } from "./upkeep";
 
 /** Tool input as JSON, read for the Inbox calls it adds to. */
 const decodeInput = Schema.decodeUnknownOption(
@@ -67,7 +67,7 @@ export default Plugin.define({
               input: tool.input,
               output: Schema.Unknown,
               execute: (input: unknown, toolContext: Tool.Context) =>
-                call(
+                callTool(
                   tool.service,
                   tool.op,
                   inputOf(tool, input, toolContext.sessionID),

@@ -3,6 +3,8 @@
  * woken with each new request, and each reply sent back to the person's
  * thread and phones. A reply is also announced on the speakers Settings names
  * when the person is home between 08:00 and 21:00 in the server's zone.
+ * Starting from scratch marks what's in a thread as cleared: it's kept, but
+ * neither the page nor General is given it again.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -46,19 +48,31 @@ interface Row {
   readonly text: string;
   readonly at: string;
   readonly work: string | null;
+  readonly suggestions: string | null;
 }
 
 const decodeMessage = Schema.decodeUnknownEffect(Message);
 
-const messageOf = (row: Row) =>
-  decodeMessage({
+const Suggestions = Schema.fromJsonString(Schema.Array(Schema.String));
+const decodeSuggestions = Schema.decodeUnknownEffect(Suggestions);
+const encodeSuggestions = Schema.encodeSync(Suggestions);
+
+const messageOf = Effect.fnUntraced(function* (row: Row) {
+  const suggestions =
+    row.suggestions === null
+      ? undefined
+      : yield* decodeSuggestions(row.suggestions);
+
+  return yield* decodeMessage({
     id: row.id,
     thread: row.thread,
     from: row.author,
     text: row.text,
     at: row.at,
     ...(row.work !== null && { work: row.work }),
-  }).pipe(Effect.orDie);
+    ...(suggestions !== undefined && { suggestions }),
+  });
+}, Effect.orDie);
 
 /** Replies are announced from this hour, up to but not from `quietFrom`. */
 const quietUntil = 8;
@@ -70,6 +84,15 @@ const clipped = (text: string) =>
   text.length <= pushLimit ? text : `${text.slice(0, pushLimit - 1)}…`;
 
 const general = CoordinatorId.make("general");
+
+/** How much of the thread General is given with a new request. */
+const earlierLimit = 10;
+
+/** A thread's new message, or none when it has started from scratch. */
+interface Change {
+  readonly thread: string;
+  readonly message: Option.Option<Message>;
+}
 
 export const layerSql = Layer.effect(
   Service,
@@ -85,10 +108,16 @@ export const layerSql = Layer.effect(
     // Two requests at once must not each start General a session
     const waking = yield* Semaphore.make(1);
 
-    const arrived = yield* Effect.acquireRelease(
-      PubSub.unbounded<Message>(),
+    const changed = yield* Effect.acquireRelease(
+      PubSub.unbounded<Change>(),
       PubSub.shutdown,
     );
+
+    const arrived = (message: Message) =>
+      PubSub.publish(changed, {
+        thread: message.thread,
+        message: Option.some(message),
+      });
 
     const caller = Effect.serviceOption(CurrentCaller).pipe(
       Effect.flatMap(
@@ -109,8 +138,10 @@ export const layerSql = Layer.effect(
         tokens.find((token) => token.id === id),
       );
 
+    /** The thread since it last started from scratch. */
     const read = (thread: string) =>
-      sql<Row>`SELECT * FROM requests WHERE thread = ${thread} ORDER BY id`.pipe(
+      sql<Row>`SELECT * FROM requests
+        WHERE thread = ${thread} AND cleared = 0 ORDER BY id`.pipe(
         orDieSql,
         Effect.flatMap(Effect.forEach(messageOf)),
       );
@@ -120,12 +151,18 @@ export const layerSql = Layer.effect(
       readonly from: Message["from"];
       readonly text: string;
       readonly work?: WorkId;
+      readonly suggestions?: ReadonlyArray<string>;
     }) {
       const id = RequestId.make(yield* newId("req"));
       const at = yield* DateTime.now;
 
-      yield* sql`INSERT INTO requests (id, thread, author, text, at, work)
-        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null})`.pipe(
+      const suggestions =
+        input.suggestions === undefined || input.suggestions.length === 0
+          ? undefined
+          : input.suggestions;
+
+      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions)
+        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)})`.pipe(
         orDieSql,
       );
 
@@ -136,6 +173,7 @@ export const layerSql = Layer.effect(
         text: input.text,
         at,
         ...(input.work !== undefined && { work: input.work }),
+        ...(suggestions !== undefined && { suggestions }),
       } satisfies Message;
     });
 
@@ -169,13 +207,18 @@ export const layerSql = Layer.effect(
         Effect.gen(function* () {
           const thread = yield* threadOf(input.thread);
           // Subscribed before the read, so nothing falls between them
-          const next = yield* PubSub.subscribe(arrived);
+          const next = yield* PubSub.subscribe(changed);
           const held = yield* read(thread);
 
           return Stream.fromIterable(held).pipe(
             Stream.concat(
+              // A start from scratch ends the stream, so the page reads the
+              // thread again as it is now
               Stream.fromSubscription(next).pipe(
-                Stream.filter((message) => message.thread === thread),
+                Stream.filter((change) => change.thread === thread),
+                Stream.map((change) => change.message),
+                Stream.takeWhile(Option.isSome),
+                Stream.map((message) => message.value),
               ),
             ),
           );
@@ -202,6 +245,10 @@ export const layerSql = Layer.effect(
 
       const { ownerName: owner } = yield* infra.settings();
 
+      const earlier = (yield* read(thread))
+        .filter((each) => each.id !== message.id)
+        .slice(-earlierLimit);
+
       const delivered = yield* waking.withPermits(1)(
         deliver(
           envelope({
@@ -210,6 +257,7 @@ export const layerSql = Layer.effect(
             state,
             text: input.text,
             owner,
+            earlier,
           }),
         ),
       );
@@ -225,9 +273,20 @@ export const layerSql = Layer.effect(
         });
       }
 
-      yield* PubSub.publish(arrived, message);
+      // Not onto a screen started from scratch while General was being woken
+      if ((yield* read(thread)).some((each) => each.id === message.id))
+        yield* arrived(message);
 
       return message;
+    });
+
+    const fresh = Effect.fn("Requests.fresh")(function* () {
+      const { token: thread } = yield* caller;
+
+      yield* sql`UPDATE requests SET cleared = 1
+        WHERE thread = ${thread} AND cleared = 0`.pipe(orDieSql);
+
+      yield* PubSub.publish(changed, { thread, message: Option.none() });
     });
 
     const announce = Effect.fnUntraced(function* (
@@ -273,9 +332,12 @@ export const layerSql = Layer.effect(
         from: "general",
         text: input.text,
         ...(input.work !== undefined && { work: input.work }),
+        ...(input.suggestions !== undefined && {
+          suggestions: input.suggestions,
+        }),
       });
 
-      yield* PubSub.publish(arrived, message);
+      yield* arrived(message);
 
       const phones = yield* push.send({
         token: token.id,
@@ -299,6 +361,7 @@ export const layerSql = Layer.effect(
       changes,
       send,
       reply,
+      fresh,
       home: () => home.home,
     });
   }),

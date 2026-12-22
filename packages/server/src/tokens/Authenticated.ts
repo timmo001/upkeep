@@ -32,6 +32,7 @@ export const lightCalls: ReadonlySet<string> = new Set([
   "requests.list",
   "requests.changes",
   "requests.send",
+  "requests.fresh",
   "notifier.publicKey",
   "notifier.subscribe",
   "notifier.unsubscribe",
