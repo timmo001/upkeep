@@ -80,6 +80,13 @@ const connectAndroidApp = async (): Promise<Mobile | undefined> => {
 /** The connection to the app, or `undefined` outside it. */
 export const androidApp = await connectAndroidApp();
 
+/** Opens an address elsewhere: in a tab of its own, or in the app through the phone's browser. */
+export const openOutside = (url: string) => {
+  if (androidApp === undefined)
+    window.open(url, "_blank", "noopener,noreferrer");
+  else void androidApp.openExternal(url).catch(() => undefined);
+};
+
 /** Has the app forget its token, so a reload doesn't bring it back. */
 export const clearAppToken = async () => {
   await androidApp?.call("clearToken", Schema.Boolean).catch(() => false);

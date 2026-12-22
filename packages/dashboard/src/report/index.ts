@@ -14,9 +14,10 @@
  * page outside the dashboard.
  *
  * The frame is sandboxed and loaded from a `blob:` address, where a link to the
- * dashboard goes nowhere, so the frame posts a press on one to the sheet: a
- * report opens here, and any other address takes the page there. Every other
- * link is the frame's own.
+ * dashboard goes nowhere and a site that refuses frames leaves a broken page,
+ * so the frame posts a press on a web link to the sheet: a report opens here,
+ * any other address of the dashboard's takes the page there, and one elsewhere
+ * opens outside. Every other link is the frame's own.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Report, ReportListing } from "@upkeep/api/log/Schema";
@@ -29,6 +30,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
+import { openOutside } from "../android-app.ts";
 import { phCaretLeft } from "../icons.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import { Picked, within } from "../shell/picked.ts";
@@ -59,7 +61,7 @@ type Shown =
   | { readonly kind: "missing"; readonly id: string }
   | { readonly kind: "failed" };
 
-/** What the frame posts when a link to the dashboard is pressed in it. */
+/** What the frame posts when a web link is pressed in it. */
 const Followed = Schema.Struct({
   upkeepReportLink: Schema.String,
   /** The key of the frame's page. */
@@ -68,18 +70,31 @@ const Followed = Schema.Struct({
 
 const decodeFollowed = Schema.decodeUnknownOption(Followed);
 
-/** Added to the frame's page: posts a plain press on a link to `origin` rather than following it. */
+/**
+ * Added to the frame's page: posts a press on a web link rather than following
+ * it. A modified or middle press on a link to `origin` stays the frame's.
+ */
 const linkScript = (origin: string, key: string) => `<script>
-addEventListener("click", (event) => {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+// A middle press arrives as \`auxclick\`, and so does a right one, which is the menu's
+for (const type of ["click", "auxclick"])
+  addEventListener(type, (event) => {
+    if (event.defaultPrevented || event.button > 1) return;
 
-  const href = event.target.closest?.("a[href]")?.getAttribute("href");
+    const href = event.target.closest?.("a[href]")?.getAttribute("href");
 
-  if (!href || href.startsWith("#") || URL.parse(href, ${JSON.stringify(origin)})?.origin !== ${JSON.stringify(origin)}) return;
+    if (!href || href.startsWith("#")) return;
 
-  event.preventDefault();
-  parent.postMessage({ upkeepReportLink: href, key: ${JSON.stringify(key)} }, "*");
-});
+    const url = URL.parse(href, ${JSON.stringify(origin)});
+
+    if (url?.protocol !== "http:" && url?.protocol !== "https:") return;
+
+    const plain = event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+
+    if (url.origin === ${JSON.stringify(origin)} && !plain) return;
+
+    event.preventDefault();
+    parent.postMessage({ upkeepReportLink: href, key: ${JSON.stringify(key)} }, "*");
+  });
 </script>`;
 
 /** How many reports the list adds at a time. */
@@ -448,7 +463,7 @@ export class ReportSheet extends LitElement {
     );
   }
 
-  /** A link to the dashboard pressed in the report's frame, and nothing from anywhere else. */
+  /** A link pressed in the report's frame, and nothing from anywhere else. */
   private readonly onMessage = (event: MessageEvent) => {
     const shown = this.shown;
     const frame = within(this, "iframe");
@@ -466,7 +481,14 @@ export class ReportSheet extends LitElement {
 
     const url = URL.parse(followed.value.upkeepReportLink, location.origin);
 
-    if (url?.origin !== location.origin) return;
+    // Only a web address is followed, whatever the frame posts
+    if (url?.protocol !== "http:" && url?.protocol !== "https:") return;
+
+    if (url.origin !== location.origin) {
+      openOutside(url.href);
+
+      return;
+    }
 
     const id = url.searchParams.get("id");
 

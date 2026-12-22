@@ -11,12 +11,14 @@
  * Invariants: the address names the sheet, and names the report only while
  * one is open; a report link opens that report, a link to another of the
  * dashboard's addresses takes the page there without taking up a server it
- * names, a link elsewhere is left to the frame, and a message that isn't the
- * frame's own, or names another site, changes nothing; an open report's frame
- * is titled with it and carries its Markdown; on a narrow screen its page
- * offers Back to the list; the list counts every report and shows 20 at a
- * time, never more than it has asked for, with Load more exactly while some
- * are unshown; its times are local,
+ * names, a link elsewhere (pressed plainly, with a modifier or with the middle
+ * button) opens in a tab of its own and leaves the report open, a right press
+ * and a modified one on a dashboard link are left to the frame, and a message
+ * that isn't the frame's own, or names no web address, does nothing; an open
+ * report's frame is titled with it and carries its Markdown; on a narrow
+ * screen its page offers Back to the list; the list counts every report and
+ * shows 20 at a time, never more than it has asked for, with Load more exactly
+ * while some are unshown; its times are local,
  * not the stored UTC form; no raw `<button>` sits in the sheet; the browser's
  * Back returns from a report opened from the list to that list, and the
  * control does too.
@@ -89,6 +91,9 @@ const ViewSchema = Schema.Struct({
   picked: Schema.NullOr(Schema.String),
   /** What the last link pressed in the frame should have led to. */
   followed: Schema.NullOr(Schema.String),
+  /** The tabs the page has opened since the last press, and those it should have. */
+  opened: Schema.String,
+  outside: Schema.String,
   /** The server the address names. */
   server: Schema.NullOr(Schema.String),
 });
@@ -101,13 +106,26 @@ type Action =
   | { readonly kind: "browser-back" }
   | {
       readonly kind: "follow";
-      readonly link: "report" | "dashboard" | "elsewhere" | "forged";
+      readonly link: (typeof follows)[number];
     };
+
+const follows = [
+  "report",
+  "dashboard",
+  "elsewhere",
+  "elsewhere-modified",
+  "elsewhere-middle",
+  "kept",
+  "forged",
+] as const;
+
+const github = "https://github.com/timmo001/upkeep";
+const githubLink = `a[href="${github}"]`;
 
 /** Presses a link in the report's frame, or posts what only that frame may, and notes where the page should be after. */
 const follow = async (
   page: Parameters<SheetSuite<Action, never, unknown>["look"]>[0],
-  link: Extract<Action, { kind: "follow" }>["link"],
+  link: (typeof follows)[number],
 ) => {
   const note = (followed: string) =>
     page.evaluate((to) => {
@@ -133,6 +151,63 @@ const follow = async (
   const open = await page.evaluate(
     () => new URL(location.href).searchParams.get("id") ?? "",
   );
+
+  // Tabs are recorded rather than opened
+  await page.evaluate(() => {
+    const { dataset } = document.documentElement;
+
+    delete dataset["reportOpened"];
+    delete dataset["reportOutside"];
+    window.open = (url, target, features) => {
+      dataset["reportOpened"] =
+        `${dataset["reportOpened"] ?? ""}${String(url)} ${target} ${features};`;
+
+      return null;
+    };
+  });
+
+  /** Presses a link of the frame's and says whether its script took the press; stopped after, so nothing is followed. */
+  const press = (
+    selector: string,
+    type: "click" | "auxclick",
+    init: { readonly button?: number; readonly ctrlKey?: boolean },
+  ) =>
+    frame.evaluate(
+      (given) => {
+        let taken: boolean | undefined;
+
+        window.addEventListener(
+          given.type,
+          (event) => {
+            taken = event.defaultPrevented;
+            event.preventDefault();
+          },
+          { once: true },
+        );
+        document.querySelector(given.selector)?.dispatchEvent(
+          new MouseEvent(given.type, {
+            bubbles: true,
+            cancelable: true,
+            ...given.init,
+          }),
+        );
+
+        return taken;
+      },
+      { selector, type, init },
+    );
+
+  const opensOutside = async (
+    type: "click" | "auxclick",
+    init: { readonly button?: number; readonly ctrlKey?: boolean },
+  ) => {
+    await note(open);
+    await page.evaluate((to) => {
+      document.documentElement.dataset["reportOutside"] =
+        `${to} _blank noopener,noreferrer;`;
+    }, github);
+    await press(githubLink, type, init);
+  };
 
   switch (link) {
     case "report":
@@ -166,30 +241,30 @@ const follow = async (
 
       return;
     case "elsewhere":
-      // Heard after the frame's own listener, which must have left the press alone; then stopped, so nothing is fetched
+      return opensOutside("click", {});
+    case "elsewhere-modified":
+      return opensOutside("click", { ctrlKey: true });
+    case "elsewhere-middle":
+      return opensOutside("auxclick", { button: 1 });
+    case "kept": {
+      // A right press is the menu's, and a modified one on a dashboard link stays the frame's
+      const right = await press(githubLink, "auxclick", { button: 2 });
+
+      const modified = await press(
+        '.upkeep-report a[href^="/?sheet=report"]',
+        "click",
+        { ctrlKey: true },
+      );
+
       await note(
-        await frame.evaluate((here) => {
-          let left: string | undefined;
-
-          window.addEventListener(
-            "click",
-            (event) => {
-              left = event.defaultPrevented ? "taken-from-the-frame" : here;
-              event.preventDefault();
-            },
-            { once: true },
-          );
-          const found = document.querySelector('a[href^="https://github.com"]');
-
-          if (found instanceof HTMLElement) found.click();
-
-          return left ?? "no-link";
-        }, open),
+        right === false && modified === false ? open : "taken-from-the-frame",
       );
 
       return;
+    }
+
     case "forged": {
-      // Each would open another report if the sheet heeded it
+      // Each would open another report, or a tab, if the sheet heeded it
       const other = reportLink("", open === ids[6] ? linked : (ids[6] ?? ""));
 
       const key = await frame.evaluate(
@@ -198,10 +273,13 @@ const follow = async (
 
       await note(key === undefined ? "no-key" : open);
       await page.evaluate(
-        (message) => {
-          window.postMessage(message, "*");
+        (messages) => {
+          for (const message of messages) window.postMessage(message, "*");
         },
-        { upkeepReportLink: other, key },
+        [
+          { upkeepReportLink: other, key },
+          { upkeepReportLink: github, key },
+        ],
       );
       await frame.evaluate(
         (messages) => {
@@ -209,7 +287,9 @@ const follow = async (
         },
         [
           { upkeepReportLink: other, key: "elsewhere" },
-          { upkeepReportLink: elsewhere + other, key },
+          { upkeepReportLink: github, key: "elsewhere" },
+          { upkeepReportLink: "javascript:void 0", key },
+          { upkeepReportLink: "data:text/html,elsewhere", key },
         ],
       );
     }
@@ -278,6 +358,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
             ?.querySelector("[data-report-row][aria-current=true]")
             ?.getAttribute("data-report-row") ?? null,
         followed: document.documentElement.dataset["reportFollowed"] ?? null,
+        opened: document.documentElement.dataset["reportOpened"] ?? "",
+        outside: document.documentElement.dataset["reportOutside"] ?? "",
         server: url.searchParams.get("server"),
       };
     }, body),
@@ -286,8 +368,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
     // Starts the press and returns: the answer arrives for `look` to read
     await page.evaluate((what) => {
-      if (what.kind !== "look")
+      if (what.kind !== "look") {
         delete document.documentElement.dataset["reportFollowed"];
+        delete document.documentElement.dataset["reportOpened"];
+        delete document.documentElement.dataset["reportOutside"];
+      }
 
       const root = document
         .querySelector("upkeep-app")
@@ -333,7 +418,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
   choices: (_w, _snap, view) => [
     step(drive<Action, never>({ kind: "look" })),
     ...(view.mode === "report"
-      ? (["report", "dashboard", "elsewhere", "forged"] as const).map((link) =>
+      ? follows.map((link) =>
           step(drive<Action, never>({ kind: "follow", link })),
         )
       : []),
@@ -359,6 +444,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       view.server === elsewhere,
       "a-report's-link-cannot-name-the-server",
     ).toEqual(false);
+    expect(view.opened, "a-link-elsewhere-opens-in-a-tab-of-its-own").toEqual(
+      view.outside,
+    );
 
     // A link to another of the dashboard's addresses has taken the page there
     if (view.followed === "decisions") {
@@ -371,7 +459,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
     expect(view.sheet, "the-address-names-the-report-sheet").toEqual("report");
 
-    // A report link opens that report; a link elsewhere and a forged message leave the open one
+    // A report link opens that report; a link elsewhere, a press the frame keeps and a forged message leave the open one
     if (view.followed !== null)
       expect(view.id, "a-link-leaves-its-report-open").toEqual(view.followed);
 
