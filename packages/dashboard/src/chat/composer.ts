@@ -307,8 +307,9 @@ export class Composer extends LitElement {
       white-space: pre-wrap;
     }
 
+    /* A grid, or the button sits on a line of text and stands taller than the box */
     .speak {
-      display: block;
+      display: grid;
     }
 
     .speak::part(button) {
