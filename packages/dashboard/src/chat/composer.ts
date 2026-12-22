@@ -15,16 +15,16 @@
  * session, a box at least two lines tall that grows to a cap, the files
  * attached (chips with a remove button, a thumbnail for an image), and a
  * toolbar under it. The toolbar has Attach at its start (files also arrive by
- * paste and by drop on the card, under the contract's caps), says who it goes
- * to, with the session's state and clock (and why, when it's waiting) and how
- * many messages are queued behind each other, and has Send at its end. A
- * `model` slot between them holds the chat's model button, which the chat owns.
- * While the session works Stop sits beside Send (Escape in an empty box does
- * the same), and Send has a menu, opened by right-click, a long press or its
- * chevron: Queue, which is Send, and Steer, which interrupts the turn and
- * sends at once. It never wraps: the name gives way first, then the state
- * from its end, and nothing on the card appears or goes away with the state
- * but Stop and the chevron, so it never moves the transcript.
+ * paste and by drop on the card, under the contract's caps), then how many
+ * messages are queued behind each other, the `model` slot for the chat's
+ * model button (which the chat owns) and Send at its end. While the session
+ * works Stop sits beside Send (Escape in an empty box does the same), and
+ * Send has a menu, opened by right-click, a long press or its chevron: Queue,
+ * which is Send, and Steer, which interrupts the turn and sends at once. It
+ * never wraps: the model button gives way first, and a phone shows the queued
+ * count as a number by a stack icon. The card doesn't name the coordinator
+ * (the header, the box's hint and Send's label do) or show the session's
+ * state, which is said to assistive technology as it changes.
  *
  * In the Android app, where the phone has a speech prompt, a button beside
  * Send swaps the box for Tap to speak, and switching opens the prompt at once.
