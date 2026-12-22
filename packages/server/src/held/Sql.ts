@@ -151,6 +151,8 @@ interface Outcome {
   readonly created: boolean;
   readonly superseded: ReadonlyArray<Held>;
   readonly skipped: ReadonlyArray<string>;
+  /** A repeated key renamed the open item. */
+  readonly retitled?: boolean;
 }
 
 /** A hold that repeated a key: the item already there, and nothing new. */
@@ -289,7 +291,25 @@ export const layerSql = Layer.effect(
 
                   const first = rows[0];
 
-                  if (first !== undefined) return outcomeOf(toHeld(first));
+                  if (first !== undefined) {
+                    // A session nobody owns can be renamed while it waits:
+                    // its open item says what it's called now
+                    if (
+                      input.kind !== "unowned-session" ||
+                      first.state !== "open" ||
+                      first.title === input.title
+                    )
+                      return outcomeOf(toHeld(first));
+
+                    const renamed =
+                      yield* sql<Row>`UPDATE held SET title = ${input.title}
+                        WHERE id = ${first.id} RETURNING *`;
+
+                    return {
+                      ...outcomeOf(toHeld(renamed[0] ?? first)),
+                      retitled: true,
+                    };
+                  }
                 }
 
                 const id = decodeId(yield* newId("held"));
@@ -384,12 +404,11 @@ export const layerSql = Layer.effect(
               }),
             );
 
-            if (result.created) {
+            if (result.created || result.retitled)
               yield* PubSub.publish(changes, result.held);
 
-              for (const each of result.superseded)
-                yield* PubSub.publish(changes, each);
-            }
+            for (const each of result.superseded)
+              yield* PubSub.publish(changes, each);
 
             return result;
           }),

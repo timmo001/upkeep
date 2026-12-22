@@ -66,8 +66,13 @@ Every session has an owner:
 
 - A session another session started inherits its work and coordinator.
 - Otherwise it has the coordinator of its work.
-- Otherwise it has General's, marked as unowned, and the item shows in
-  Decisions.
+- Otherwise a linked session has the coordinator whose remit claims its
+  folder's repository, read from the checkout's `origin` on its own machine.
+  The Log says which coordinator and why.
+- Otherwise it has General's, marked as unowned, and Decisions asks who looks
+  after it: which session, the machine, the folder and when it started. The
+  item takes the session's new name when it's renamed, and is withdrawn when
+  the session ends.
 
 Nothing ever falls back to the newest coordinator. A session that can't be
 placed fails loudly with `LinkFailed`, and its session sees a notice about it.

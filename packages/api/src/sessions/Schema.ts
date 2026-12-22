@@ -11,6 +11,7 @@ import {
   Instant,
   Json,
   MachineId,
+  RepoSlug,
   RunId,
   SessionId,
   WorkId,
@@ -269,6 +270,8 @@ export const Link = Schema.Struct({
   runner: Runner,
   directory: Schema.String,
   title: Schema.optionalKey(Schema.String),
+  /** The folder's GitHub repository, which places a session nothing else owns. */
+  repo: Schema.optionalKey(RepoSlug),
 });
 
 export interface Link extends Schema.Schema.Type<typeof Link> {}

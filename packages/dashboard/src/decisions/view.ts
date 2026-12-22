@@ -33,7 +33,7 @@ export const kindLabel: Readonly<Record<HeldKind, string>> = {
   failure: "Failure",
   output: "Output",
   "wiki-change": "Wiki change",
-  "unowned-session": "Unowned session",
+  "unowned-session": "Needs an owner",
   "asks-you": "Asks you",
   landing: "Landing",
 };
@@ -171,7 +171,7 @@ export const categories: ReadonlyArray<{
   { id: "review", heading: "Reviews and decisions", short: "Reviews" },
   { id: "wiki", heading: "Wiki changes", short: "Wiki" },
   { id: "asks", heading: "GitHub asks you", short: "GitHub" },
-  { id: "session", heading: "Unowned sessions", short: "Sessions" },
+  { id: "session", heading: "Sessions needing an owner", short: "Sessions" },
   { id: "handover", heading: "Handovers", short: "Handovers" },
 ];
 

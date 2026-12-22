@@ -99,17 +99,22 @@ const facts = gen.record({
   work: optional(coordinator),
   run: optional(coordinator),
   coordinatorActive: optional(gen.bool()),
+  repo: optional(coordinator),
 });
 
 propTest(
-  "a request naming no parent, work, run or coordinator is General, flagged, whatever the facts",
+  "a request naming no parent, work, run or coordinator goes to the coordinator claiming its repository, else General, flagged",
   property(role, facts, (asRole, found) => {
     const chosen = success(
       chooseOwner({ role: asRole }, found),
       "an anonymous request always has an owner",
     );
 
-    expect(chosen).toEqual({ coordinator: general, flagged: "unowned" });
+    expect(chosen).toEqual(
+      found.repo === undefined
+        ? { coordinator: general, flagged: "unowned" }
+        : { coordinator: found.repo },
+    );
   }),
 );
 
@@ -133,6 +138,7 @@ propTest(
       found.work,
       found.run,
       asked.coordinator,
+      found.repo,
       general,
     ];
 

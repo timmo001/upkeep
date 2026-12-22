@@ -14,9 +14,11 @@ import {
   coordinatorSession,
   fromHomeAssistant,
   linkInput,
+  placedByFolder,
   startedByUpkeep,
   type Where,
 } from "./link";
+import { originRepo } from "./repo";
 
 /** One call of the binary, as `upkeep <service> <op> --json -` with the input on standard input. */
 export type Call = (
@@ -33,7 +35,7 @@ const Linked = Schema.Struct({
 
 const decodeLinked = Schema.decodeUnknownOption(Linked);
 
-export const make = (call: Call, where: Where) => {
+export const make = (call: Call, where: Where, repoOf = originRepo) => {
   // The coordinator's sessions, by the coordinator they belong to
   const coordinators = new Map<string, string>();
   const pending = new Map<string, Array<string>>();
@@ -81,11 +83,25 @@ export const make = (call: Call, where: Where) => {
 
       if (fromHomeAssistant(created)) return;
 
-      const result = yield* call(
-        "sessions",
-        "link",
-        linkInput(created, where),
-      ).pipe(Effect.result);
+      const input = linkInput(created, where);
+
+      const repo = placedByFolder(input)
+        ? yield* repoOf(input.directory)
+        : undefined;
+
+      const send = (sent: object) =>
+        call("sessions", "link", sent).pipe(Effect.result);
+
+      let result = yield* send(repo === undefined ? input : { ...input, repo });
+
+      // An installed binary older than `repo` refuses the whole link, and the
+      // plugin's checkout can be ahead of it
+      if (
+        repo !== undefined &&
+        Result.isFailure(result) &&
+        result.failure.message.includes('takes no field "repo"')
+      )
+        result = yield* send(input);
 
       if (Result.isFailure(result)) {
         yield* Effect.logWarning(

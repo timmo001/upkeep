@@ -262,7 +262,7 @@ test("a session starts under each owner path, and nothing unowned goes anywhere 
   expect(result.unowned).toHaveLength(1);
   expect(result.unowned[0]).toMatchObject({
     coordinator: general,
-    title: "Unowned session: Nobody's",
+    title: `Who looks after "Nobody's"?`,
     recommendation: general,
     about: { session: result.nobody.id },
   });
@@ -413,7 +413,7 @@ test("link returns a known session as it is, refuses another owner and a worker'
   );
 
   expect(result.first).toMatchObject({
-    title: "Linked session",
+    title: "Session in work",
     role: "builder",
     why: "Linked from OpenCode",
     profile: "unknown/unknown",
@@ -438,6 +438,115 @@ test("link returns a known session as it is, refuses another owner and a worker'
     coordinator: general,
     flagged: "unowned",
   });
+});
+
+test("a linked session nothing else places goes to the coordinator whose remit claims its folder's repository; one nothing claims is asked about in plain words, under its current name, until it ends", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const log = yield* Log.Service;
+
+      const link = (id: string, directory: string, repo?: string) =>
+        sessions.link({
+          session: SessionId.make(id),
+          machine: alpha,
+          runner: "headless",
+          directory,
+          ...(repo !== undefined && { repo: RepoSlug.make(repo) }),
+        });
+
+      const items = held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      const claimed = yield* link(
+        "ses_claimed",
+        "/home/me/repos/kestrel",
+        "timmo001/kestrel",
+      );
+
+      const placed = yield* items;
+
+      const rows = (yield* log.read({ kinds: ["session"], limit: 10 })).entries;
+
+      const home = yield* link("ses_home", "/home/me");
+
+      const strange = yield* link(
+        "ses_strange",
+        "/home/me/repos/thing/",
+        "someone/thing",
+      );
+
+      const asked = yield* items;
+
+      yield* sessions.observe({
+        session: home.id,
+        state: "running",
+        title: "Wall art",
+      });
+      const observed = yield* items;
+
+      yield* fixture.adopt("alpha", home.id);
+      yield* sessions.rename({ session: home.id, title: "Wall art, again" });
+      const renamed = yield* items;
+
+      yield* sessions.observe({ session: home.id, state: "ended" });
+      yield* sessions.end({ session: strange.id });
+      const left = yield* items;
+
+      return {
+        claimed,
+        placed,
+        rows,
+        home,
+        strange,
+        asked,
+        observed,
+        renamed,
+        left,
+      };
+    }),
+  );
+
+  expect(result.claimed.owner).toEqual({ coordinator: kestrel });
+  expect(result.placed).toEqual([]);
+  expect(result.rows.map((row) => row.text)).toContain(
+    "Linked builder Session in kestrel for Kestrel: its folder is timmo001/kestrel",
+  );
+
+  const unowned = { coordinator: general, flagged: "unowned" } as const;
+
+  expect(result.home.owner).toEqual(unowned);
+  expect(result.strange.owner).toEqual(unowned);
+
+  const asked = result.asked.find(
+    (item) => item.about.session === result.home.id,
+  );
+
+  expect(asked).toMatchObject({
+    title: `Who looks after "Session in your home folder"?`,
+    summary:
+      "Started in OpenCode on alpha in ~, at 12:00 on Mon 14 Dec. No coordinator's work or repository claims it, so your choice decides which coordinator watches it and gets its reports.",
+    recommendation: general,
+  });
+  expect(result.asked.map((item) => item.title)).toContain(
+    `Who looks after "Session in thing"?`,
+  );
+
+  for (const [list, title] of [
+    [result.observed, "Wall art"],
+    [result.renamed, "Wall art, again"],
+  ] as const)
+    expect(list.find((item) => item.id === asked?.id)?.title).toBe(
+      `Who looks after "${title}"?`,
+    );
+
+  expect(result.observed).toHaveLength(2);
+  expect(result.left).toEqual([]);
 });
 
 test("an ownerless link to a session that has an owner is refused, whether it's live or ended, and only Moves' relocation re-points a live one", async () => {

@@ -118,6 +118,7 @@ import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import {
   capacityOf,
@@ -149,6 +150,7 @@ import {
   stallOf,
   stuckText,
 } from "./stuck.ts";
+import { folderTitle, unownedSummary, unownedTitle } from "./unowned.ts";
 
 interface Row {
   readonly id: string;
@@ -330,6 +332,7 @@ export const layerSql = Layer.effectContext(
     const machines = yield* Machines.Service;
     const channel = yield* Channel;
     const infra = yield* Infra.Service;
+    const config = yield* ServerConfig;
 
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Session>(),
@@ -558,7 +561,29 @@ export const layerSql = Layer.effectContext(
             )
           : undefined;
 
-      return { parent, work, run, coordinatorActive } satisfies OwnerFacts;
+      const lookedUpRepo =
+        request.parent === undefined &&
+        request.work === undefined &&
+        request.run === undefined &&
+        request.coordinator === undefined &&
+        request.repo !== undefined;
+
+      const claimed = lookedUpRepo
+        ? yield* coordinators.route({ repo: request.repo })
+        : undefined;
+
+      const repo =
+        claimed === undefined || claimed.by === "general"
+          ? undefined
+          : claimed.coordinator;
+
+      return {
+        parent,
+        work,
+        run,
+        coordinatorActive,
+        repo,
+      } satisfies OwnerFacts;
     });
 
     const chooseFor = Effect.fnUntraced(function* (request: OwnerRequest) {
@@ -584,21 +609,54 @@ export const layerSql = Layer.effectContext(
       return yield* new LinkFailed({ reason, message: refusalText[reason] });
     });
 
+    /** Asks who looks after a session nobody owns; asked again after a rename, the open item takes the new name. */
     const holdUnowned = Effect.fnUntraced(function* (session: Session) {
       const active = (yield* coordinators.list()).filter(
         (found) => found.state === "active",
+      );
+
+      const machine = yield* machines.get({ machine: session.machine }).pipe(
+        Effect.map((found) => found.name ?? found.id),
+        Effect.catchTag("MachineNotFound", () =>
+          Effect.succeed(session.machine),
+        ),
       );
 
       yield* held.hold({
         key: `unowned:${session.id}`,
         kind: "unowned-session",
         coordinator: general,
-        title: `Unowned session: ${session.title}`,
-        summary: session.why,
+        title: unownedTitle(session.title),
+        summary: unownedSummary({
+          machine,
+          directory: session.directory,
+          startedAt: session.startedAt,
+          zone: config.zone,
+        }),
         recommendation: general,
         choices: active.map((found) => ({ id: found.id, label: found.name })),
         about: { session: session.id },
       });
+    });
+
+    const renameUnowned = Effect.fnUntraced(function* (row: Row) {
+      if (toOwner(row).flagged !== undefined)
+        yield* holdUnowned(toSession(row));
+    });
+
+    /** An ended session has nothing left to look after, so its open question is taken back. */
+    const withdrawUnowned = Effect.fnUntraced(function* (row: Row) {
+      if (toOwner(row).flagged === undefined) return;
+
+      const open = yield* held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      for (const item of open)
+        if (item.about.session === row.id)
+          yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
     });
 
     // ---- profiles -------------------------------------------------------
@@ -746,6 +804,7 @@ export const layerSql = Layer.effectContext(
 
       yield* publish(row.id);
       yield* moveEndedWakes(after);
+      yield* withdrawUnowned(after);
 
       if (row.state !== "ended" && after.role !== "coordinator")
         yield* checkpointCheck(
@@ -1232,6 +1291,7 @@ export const layerSql = Layer.effectContext(
         parent: input.parent,
         work: input.work,
         coordinator: input.coordinator,
+        repo: input.repo,
       });
 
       const known = yield* rowOf(input.session);
@@ -1259,7 +1319,7 @@ export const layerSql = Layer.effectContext(
 
       const session: Session = {
         id: input.session,
-        title: input.title ?? "Linked session",
+        title: input.title ?? folderTitle(input.directory),
         role,
         owner,
         why: input.why ?? "Linked from OpenCode",
@@ -1275,11 +1335,25 @@ export const layerSql = Layer.effectContext(
 
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
-      yield* note(
-        `Linked ${role} ${session.title} for ${owner.coordinator}: ${session.why}`,
-        row,
-        owner.flagged === undefined ? "info" : "warn",
-      );
+      // Placed by its folder: the row says which coordinator and why
+      const byRepo =
+        input.parent === undefined &&
+        input.work === undefined &&
+        input.coordinator === undefined &&
+        owner.flagged === undefined;
+
+      const linked = byRepo
+        ? `Linked ${role} ${session.title} for ${yield* coordinators
+            .get({ coordinator: owner.coordinator })
+            .pipe(
+              Effect.map((found) => found.name),
+              Effect.catchTag("CoordinatorNotFound", () =>
+                Effect.succeed(owner.coordinator),
+              ),
+            )}: its folder is ${input.repo}`
+        : `Linked ${role} ${session.title} for ${owner.coordinator}: ${session.why}`;
+
+      yield* note(linked, row, owner.flagged === undefined ? "info" : "warn");
 
       if (owner.flagged !== undefined) yield* holdUnowned(session);
 
@@ -1674,6 +1748,7 @@ export const layerSql = Layer.effectContext(
       const after = yield* requireRow(input.session);
 
       yield* publish(after.id);
+      yield* renameUnowned(after);
       yield* note(`Renamed ${row.title} to ${input.title}`, row, "info", false);
 
       return toSession(after);
@@ -2560,8 +2635,12 @@ export const layerSql = Layer.effectContext(
         if (after.state === "running") recovering.delete(after.id);
       }
 
-      if (input.state === "ended" && before.state !== "ended")
+      if (input.state === "ended" && before.state !== "ended") {
         yield* moveEndedWakes(after);
+        yield* withdrawUnowned(after);
+      }
+
+      if (title !== before.title) yield* renameUnowned(after);
 
       if (input.state === "idle" || input.state === "running")
         yield* deliverStored(after.id);

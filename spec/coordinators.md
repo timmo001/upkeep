@@ -65,6 +65,7 @@ Every session has an owner (decisions.md, "Every session has an owner chain"):
 
 - A session started by another session inherits its work and coordinator.
 - Otherwise the work's coordinator.
+- Otherwise the coordinator whose remit claims the repository of a linked session's folder.
 - Otherwise General, flagged `unowned`, shown in Decisions. Nothing ever falls back to the newest coordinator, and a link that can't be placed fails loudly (`LinkFailed`).
 
 ## Messages between coordinators

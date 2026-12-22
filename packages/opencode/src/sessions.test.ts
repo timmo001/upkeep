@@ -169,6 +169,71 @@ test("a session Upkeep didn't start is linked", async () => {
   expect(calls).toEqual(["sessions.link"]);
 });
 
+test("a link nothing else places carries its folder's repository; one with a parent, work or coordinator, or in no checkout, doesn't", async () => {
+  const sent: Array<object | null> = [];
+
+  const sessions = make(
+    (_service, _op, input) =>
+      Effect.sync(() => {
+        sent.push(input);
+      }),
+    where,
+    (directory) =>
+      Effect.succeed(
+        directory === "/work/printbed" ? "timmo001/printbed" : undefined,
+      ),
+  );
+
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        { sessionID: "ses_checkout", directory: "/work/printbed" },
+        { sessionID: "ses_scratch", directory: "/tmp/scratch" },
+        {
+          sessionID: "ses_child",
+          directory: "/work/printbed",
+          parentID: "ses_checkout",
+        },
+      ],
+      sessions.onCreated,
+      { discard: true },
+    ),
+  );
+
+  expect(sent).toMatchObject([
+    { session: "ses_checkout", repo: "timmo001/printbed" },
+    { session: "ses_scratch" },
+    { session: "ses_child", parent: "ses_checkout" },
+  ]);
+  expect(sent[1]).not.toHaveProperty("repo");
+  expect(sent[2]).not.toHaveProperty("repo");
+});
+
+test("a binary that doesn't know `repo` still links the session, without it", async () => {
+  const sent: Array<object | null> = [];
+
+  const sessions = make(
+    (_service, _op, input) =>
+      Effect.suspend(() => {
+        sent.push(input);
+
+        return input !== null && "repo" in input
+          ? Effect.fail({ message: 'sessions.link takes no field "repo" here' })
+          : Effect.succeed({ role: "builder", owner: coordinator.owner });
+      }),
+    where,
+    () => Effect.succeed("timmo001/printbed"),
+  );
+
+  await Effect.runPromise(
+    sessions.onCreated({ sessionID: "ses_behind", directory: "/work" }),
+  );
+
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).not.toHaveProperty("repo");
+  expect(sessions.drain("ses_behind")).toEqual([]);
+});
+
 test("a Home Assistant conversation or AI task isn't linked", async () => {
   const calls: Array<string> = [];
   const sessions = make(binary({}, calls), where);

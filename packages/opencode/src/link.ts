@@ -65,6 +65,7 @@ export interface LinkInput {
   readonly runner: "headless" | "herdr";
   readonly directory: string;
   readonly title?: string;
+  readonly repo?: string;
 }
 
 /**
@@ -117,6 +118,12 @@ export const linkInput = (created: Created, where: Where): LinkInput => {
     ...(created.title === undefined ? {} : { title: created.title }),
   };
 };
+
+/** Whether only the folder's repository can place the link: no parent, work or coordinator does. */
+export const placedByFolder = (link: LinkInput) =>
+  link.parent === undefined &&
+  link.work === undefined &&
+  link.coordinator === undefined;
 
 /**
  * A session Upkeep's worker started and registered itself: it marks it with a

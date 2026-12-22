@@ -79,11 +79,14 @@ work. For any other session the link says:
   named;
 - its **work**, **coordinator** and **role**, only from what Upkeep set on it;
 - the machine, whether it runs headless or in a Herdr pane, its directory and
-  title.
+  title;
+- its folder's GitHub **repository**, from git's `origin` with no network, when
+  nothing above places it.
 
 The server places the session by its **owner chain**: a session another session
 started inherits its work and coordinator, else it takes the work's
-coordinator, else it belongs to General and is marked unowned. A link that
+coordinator, else the coordinator whose remit claims the folder's repository,
+else it belongs to General and is marked unowned. A link that
 can't be placed fails with `LinkFailed`, and the session sees a notice on its
 first step saying so. Nothing falls back to a coordinator.
 
