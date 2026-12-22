@@ -30,6 +30,8 @@ export interface Wake {
   readonly coordinator: CoordinatorId;
   readonly reason: "handover" | "ask" | "reply" | "check";
   readonly message: string;
+  /** Request files that go with it, by id, read as it's delivered. */
+  readonly files?: ReadonlyArray<string> | undefined;
 }
 
 export interface StartFresh {

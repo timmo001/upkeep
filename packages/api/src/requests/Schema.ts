@@ -7,6 +7,34 @@ import { Schema } from "effect";
 import { Instant, RequestId, WorkId } from "../ids.ts";
 import { Person } from "../infra/Schema.ts";
 
+/**
+ * Where a page's files go, over plain HTTP since they're too big for a message
+ * on the socket: `POST ?name=` with the file as the body, and `GET /<id>`.
+ */
+export const requestFilesPath = "/api/requests/files";
+
+/** The types shown as pictures; every other file is downloaded. */
+export const pictureTypes: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+
+/** A file's id, as the store makes them; anything else never names a file. */
+export const RequestFileId = Schema.String.check(
+  Schema.isPattern(/^file_[0-9A-Z]{26}$/),
+);
+
+export const RequestFile = Schema.Struct({
+  id: RequestFileId,
+  name: Schema.NonEmptyString,
+  mime: Schema.NonEmptyString,
+  bytes: Schema.Int,
+});
+
+export interface RequestFile extends Schema.Schema.Type<typeof RequestFile> {}
+
 const Text = Schema.String.check(
   Schema.isPattern(/\S/),
   Schema.isMaxLength(4000),
@@ -44,6 +72,7 @@ export const Message = Schema.Struct({
   replyTo: Schema.optionalKey(RequestId),
   /** A reply that only says General is looking: the answer follows. */
   interim: Schema.optionalKey(Schema.Boolean),
+  files: Schema.optionalKey(Schema.Array(RequestFile)),
   ...Spoken,
 });
 
@@ -56,7 +85,19 @@ export const Thread = Schema.Struct({
 
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
-export const Send = Schema.Struct({ text: Text, ...Spoken });
+export const Send = Schema.Struct({
+  /** Empty only when files come with it. */
+  text: Schema.String.check(Schema.isMaxLength(4000)),
+  /** Files already sent to `requestFilesPath`, to go with these words. */
+  files: Schema.optionalKey(Schema.Array(RequestFileId)),
+  ...Spoken,
+}).check(
+  Schema.makeFilter((send) =>
+    /\S/.test(send.text) || (send.files ?? []).length > 0
+      ? undefined
+      : "Say something, or attach a file",
+  ),
+);
 
 export interface Send extends Schema.Schema.Type<typeof Send> {}
 
@@ -116,8 +157,14 @@ export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()(
   { request: RequestId },
 ) {}
 
-/** General couldn't be reached, so nothing was kept: send it again. */
+/**
+ * Nothing was kept, so send it again: General couldn't be reached, or, when
+ * `refused` says so, the files couldn't go. Their uploads are still there.
+ */
 export class NotDelivered extends Schema.TaggedError<NotDelivered>()(
   "NotDelivered",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    refused: Schema.optionalKey(Schema.Literals(["no-file", "too-big"])),
+  },
 ) {}

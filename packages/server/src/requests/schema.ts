@@ -1,6 +1,7 @@
 /**
- * Requests from home: one table of messages, a thread per token. Only the
- * Requests service reads or writes it.
+ * Requests from home: one table of messages, a thread per token, and one of
+ * the files that came with them (`Files.ts`), each bound to its message's
+ * `request_id` once sent. Only the Requests service reads or writes them.
  */
 import type { Column } from "../store/baseline.ts";
 
@@ -14,6 +15,17 @@ export const statements: ReadonlyArray<string> = [
     work TEXT
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS requests_thread ON requests (thread, id)`,
+  `CREATE TABLE IF NOT EXISTS request_files (
+    id TEXT PRIMARY KEY,
+    thread TEXT NOT NULL,
+    request_id TEXT,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS request_files_thread ON request_files (thread)`,
+  `CREATE INDEX IF NOT EXISTS request_files_request ON request_files (request_id)`,
 ];
 
 /**

@@ -8,6 +8,7 @@ import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
+import { Files } from "../requests/Files.ts";
 import { requireScope } from "./scope.ts";
 
 export const layer = Layer.mergeAll(
@@ -34,11 +35,14 @@ export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
     "infra.revokeToken",
     Effect.map(
-      Effect.service(Infra.Service),
-      (infra) => (ref) =>
-        requireScope("dashboard", "cli", "worker").pipe(
-          Effect.andThen(infra.revokeToken(ref)),
-        ),
+      Effect.all([Effect.service(Infra.Service), Effect.service(Files)]),
+      ([infra, files]) =>
+        (ref) =>
+          requireScope("dashboard", "cli", "worker").pipe(
+            Effect.andThen(infra.revokeToken(ref)),
+            // What it attached to requests from home goes with it
+            Effect.andThen(files.remove(ref.id)),
+          ),
     ),
   ),
   ServerRpcs.toLayerHandler(

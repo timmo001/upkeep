@@ -46,6 +46,8 @@ import {
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
+import { Files } from "../requests/Files.ts";
 import { Fixture, layer, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 import { Relocation } from "./Relocation.ts";
@@ -1164,6 +1166,59 @@ test("a wake is delivered once, retried under one key when the link drops, and s
   );
   expect(result.left).toEqual([]);
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a coordinator's wake carries its request files, sent at once or kept for the machine to come back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const hooks = yield* CoordinatorHooks;
+      const files = yield* Files;
+
+      yield* coordinatorOf(general);
+
+      const file = yield* files.write(
+        { thread: "tok_1", name: "bill.pdf", mime: "application/pdf" },
+        Stream.make(new TextEncoder().encode("%PDF")),
+      );
+
+      const wake = (message: string) =>
+        hooks.wake({
+          coordinator: general,
+          reason: "ask",
+          message,
+          files: [file.id],
+        });
+
+      yield* wake("now");
+      yield* fixture.disconnect("alpha");
+      yield* wake("later");
+
+      const away = yield* fixture.delivered;
+
+      yield* fixture.connect("alpha");
+      yield* settle;
+
+      return { away: away.length, delivered: yield* fixture.delivered };
+    }),
+  );
+
+  const bill = {
+    name: "bill.pdf",
+    mime: "application/pdf",
+    data: "JVBERg==",
+  };
+
+  expect(result.away).toBe(1);
+  expect(
+    result.delivered.map((delivery) => [
+      delivery.message,
+      delivery.attachments,
+    ]),
+  ).toEqual([
+    ["now", [bill]],
+    ["later", [bill]],
+  ]);
 });
 
 test("a wake for a forgotten machine is NoRunner, and one the worker no longer runs marks the session ended", async () => {

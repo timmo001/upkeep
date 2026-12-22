@@ -118,6 +118,7 @@ import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { Files } from "../requests/Files.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import {
@@ -186,7 +187,15 @@ interface WakeRow {
   readonly reason: string;
   readonly message: string;
   readonly at: string;
+  readonly files: string | null;
 }
+
+/** A wake as the server sends one: a coordinator's may carry request files, which only the server can add. */
+type Sent = Wake & { readonly files?: ReadonlyArray<string> | undefined };
+
+const FileIds = Schema.fromJsonString(Schema.Array(Schema.String));
+const decodeFileIds = Schema.decodeUnknownSync(FileIds);
+const encodeFileIds = Schema.encodeSync(FileIds);
 
 interface Watched {
   readonly state: string;
@@ -333,6 +342,7 @@ export const layerSql = Layer.effectContext(
     const channel = yield* Channel;
     const infra = yield* Infra.Service;
     const config = yield* ServerConfig;
+    const requestFiles = yield* Files;
 
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Session>(),
@@ -820,15 +830,27 @@ export const layerSql = Layer.effectContext(
     const storeWake = Effect.fnUntraced(function* (
       id: string,
       session: string,
-      reason: string,
-      message: string,
+      input: Pick<Sent, "reason" | "message" | "files">,
     ) {
       const at = yield* nowIso;
 
-      yield* sql`INSERT INTO session_wakes (id, session, reason, message, at)
-        VALUES (${id}, ${session}, ${reason}, ${message}, ${at}) ON CONFLICT (id) DO NOTHING`.pipe(
+      const files =
+        input.files === undefined ? null : encodeFileIds(input.files);
+
+      yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, files)
+        VALUES (${id}, ${session}, ${input.reason}, ${input.message}, ${at}, ${files}) ON CONFLICT (id) DO NOTHING`.pipe(
         Effect.orDie,
       );
+    });
+
+    /** The `attachments` a wake's message goes with, read from its files as it's sent. */
+    const attached = Effect.fnUntraced(function* (
+      ids: ReadonlyArray<string> | undefined,
+    ) {
+      const attachments =
+        ids === undefined ? [] : yield* requestFiles.attachments(ids);
+
+      return attachments.length === 0 ? {} : { attachments };
     });
 
     /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
@@ -851,6 +873,9 @@ export const layerSql = Layer.effectContext(
           key: wake.id,
           session: decodeSessionId(id),
           message: wake.message,
+          ...(yield* attached(
+            wake.files === null ? undefined : decodeFileIds(wake.files),
+          )),
         }).pipe(Effect.result);
 
         if (Result.isFailure(sent)) {
@@ -935,7 +960,7 @@ export const layerSql = Layer.effectContext(
      */
     const wakeLive = Effect.fnUntraced(function* (
       row: Row,
-      input: Wake,
+      input: Sent,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
       const key = yield* newId("wake");
 
@@ -955,7 +980,7 @@ export const layerSql = Layer.effectContext(
           if (current === undefined || current.state === "ended")
             return "ended" as const;
 
-          const store = storeWake(key, row.id, input.reason, input.message);
+          const store = storeWake(key, row.id, input);
 
           if (current.state === "compacting") {
             yield* store;
@@ -977,11 +1002,14 @@ export const layerSql = Layer.effectContext(
             return "queued" as const;
           }
 
+          const attachments = yield* attached(input.files);
+
           const sent = yield* viaWorker(row.machine, (worker) =>
             worker["worker.message"]({
               key,
               session: decodeSessionId(row.id),
               message: input.message,
+              ...attachments,
             }),
           ).pipe(Effect.result);
 
@@ -1010,7 +1038,7 @@ export const layerSql = Layer.effectContext(
     /** An ended session's wake goes to its newest successor, or fails `SessionEnded`. */
     const wakeEnded = Effect.fnUntraced(function* (
       row: Row,
-      input: Wake,
+      input: Sent,
     ): Effect.fn.Return<void, SessionEnded | NoRunner> {
       const successor = yield* liveSuccessor(row);
 
@@ -1021,10 +1049,11 @@ export const layerSql = Layer.effectContext(
         session: decodeSessionId(successor.id),
         reason: input.reason,
         message: input.message,
+        files: input.files,
       });
     });
 
-    const wake = Effect.fn("Sessions.wake")(function* (input: Wake) {
+    const wake = Effect.fn("Sessions.wake")(function* (input: Sent) {
       const row = yield* requireRow(input.session);
 
       return yield* row.state === "ended"
@@ -1037,6 +1066,7 @@ export const layerSql = Layer.effectContext(
       coordinator: CoordinatorId,
       reason: Wake["reason"],
       message: string,
+      files?: ReadonlyArray<string>,
     ) {
       const session = yield* currentSessionOf(coordinator);
 
@@ -1049,7 +1079,7 @@ export const layerSql = Layer.effectContext(
         return false;
       }
 
-      return yield* wake({ session, reason, message }).pipe(
+      return yield* wake({ session, reason, message, files }).pipe(
         Effect.as(true),
         Effect.catch((error) =>
           warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator).pipe(
@@ -3596,7 +3626,12 @@ export const layerSql = Layer.effectContext(
 
     yield* hooks.registerSessions({
       wake: (input) =>
-        tryWakeCoordinator(input.coordinator, input.reason, input.message).pipe(
+        tryWakeCoordinator(
+          input.coordinator,
+          input.reason,
+          input.message,
+          input.files,
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.logError(
               "Sessions: waking a coordinator failed",

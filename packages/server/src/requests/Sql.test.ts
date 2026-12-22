@@ -3,19 +3,22 @@
  * a test clock and a stand-in Home Assistant: the reply names the request and
  * says where it was spoken, General is given only that conversation, and a
  * reply is announced only when the speaker has stopped waiting, on that
- * speaker alone and in the daytime.
+ * speaker alone and in the daytime. And the files a request takes, over
+ * `Files` in memory.
  */
 import { expect, test } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
 import { CurrentCaller } from "@upkeep/api/auth";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Service } from "@upkeep/api/requests/Service";
-import { Effect, Layer, Option, Ref } from "effect";
+import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
+import { Effect, Layer, Option, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { recordSessions, testLayer } from "../coordinators/testing.ts";
 import { TokenPush } from "../notifier/TokenPush.ts";
 import { layerSql as infraSql } from "../settings/Sql.ts";
 import * as Secrets from "../tokens/Secrets.ts";
+import { Files, layerMemory } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
 import { layerSql } from "./Sql.ts";
 
@@ -36,6 +39,7 @@ const layer = layerSql.pipe(
         }),
     }),
   ),
+  Layer.provideMerge(layerMemory),
   Layer.provideMerge(infraSql.pipe(Layer.provide(Secrets.layerRandom))),
   Layer.provideMerge(testLayer),
   Layer.provide(BunFileSystem.layer),
@@ -151,4 +155,118 @@ test("a spoken request's reply names it, keeps to its conversation and is announ
   expect(result.followUp).toContain("> Is the bin out?");
   expect(result.followUp).toContain("> Yes, it's out");
   expect(result.followUp).not.toContain("Play the radio");
+});
+
+test("a request takes only the sender's unbound files, wakes General with them, sends them after a fresh start, keeps them for another try when it doesn't go, and sweeps what nothing took", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const requests = yield* Service;
+      const files = yield* Files;
+      const { wakes, started, general } = yield* recordSessions;
+
+      const issue = (name: string) =>
+        infra
+          .issueToken({ name, scope: "light" })
+          .pipe(Effect.map((issued) => issued.token.id));
+
+      const sam = yield* issue("Sam");
+      const alex = yield* issue("Alex");
+
+      const upload = (thread: string, name: string, size = 3) =>
+        files.write(
+          { thread, name, mime: "image/png" },
+          Stream.make(new Uint8Array(size)),
+        );
+
+      const send = (ids: ReadonlyArray<string>, text = "") =>
+        requests.send({ text, files: ids }).pipe(
+          Effect.provideService(CurrentCaller, {
+            token: sam,
+            scope: "light",
+          }),
+          Effect.map((message) => message.files?.map((file) => file.name)),
+          Effect.catchTag("NotDelivered", (error) =>
+            Effect.succeed(error.refused ?? "unreachable"),
+          ),
+        );
+
+      const hers = yield* upload(alex, "hers.png");
+      const mine = yield* upload(sam, "mine.png");
+
+      const theirs = yield* send([mine.id, hers.id]);
+
+      const big = yield* Effect.forEach(["a", "b", "c"], (name) =>
+        upload(sam, name, maxAttachmentBytes),
+      );
+
+      const tooBig = yield* send(big.map((file) => file.id));
+
+      const oversize = yield* upload(sam, "d", maxAttachmentBytes + 1).pipe(
+        Effect.as("kept"),
+        Effect.catchTag("FileTooLarge", () => Effect.succeed("refused")),
+      );
+
+      yield* Ref.set(general, "unreachable");
+
+      const unreachable = yield* send([mine.id]);
+
+      yield* Ref.set(general, "none");
+
+      const cold = yield* send([mine.id]);
+      const again = yield* send([mine.id]);
+      const woken = yield* Ref.get(wakes);
+
+      yield* TestClock.adjust("61 minutes");
+      yield* files.sweep();
+
+      return {
+        theirs,
+        tooBig,
+        oversize,
+        unreachable,
+        cold,
+        again,
+        handovers: (yield* Ref.get(started)).map(
+          (spec) =>
+            spec.handover.includes("(no words; files attached)") &&
+            spec.handover.includes("> mine.png (image/png, 3 B)"),
+        ),
+        woken: woken.map((wake) => ({
+          files: wake.files?.map((id) => id === mine.id),
+          first: wake.message.split("\n")[0],
+        })),
+        read: (yield* requests.list({ thread: sam })).map((message) =>
+          message.files?.map((file) => file.id === mine.id),
+        ),
+        kept: Option.isSome(yield* files.read(mine.id)),
+        swept: yield* Effect.forEach([hers, ...big], (file) =>
+          files.read(file.id).pipe(Effect.map(Option.isNone)),
+        ),
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      Effect.provide(TestClock.layer()),
+    ),
+  );
+
+  expect(result).toEqual({
+    theirs: "no-file",
+    tooBig: "too-big",
+    oversize: "refused",
+    unreachable: "unreachable",
+    cold: ["mine.png"],
+    again: "no-file",
+    handovers: [true],
+    woken: [
+      {
+        files: [true],
+        first: expect.stringMatching(/^The files for request req_/),
+      },
+    ],
+    read: [[true]],
+    kept: true,
+    swept: [true, true, true, true],
+  });
 });

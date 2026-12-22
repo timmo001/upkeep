@@ -14,7 +14,8 @@
  * so a caller's `HttpClient` is never replaced), and last the brief's
  * enrichment, which fills in the coordinator hooks' brief from Sessions, the
  * Wiki, Machines and GitHub. Moves keeps its packs as
- * files under the state folder (`Packs`). The
+ * files under the state folder (`Packs`), as requests from home keep what's
+ * attached to them (`Files`). The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
  * and each worker's channel take them from this layer.
  *
@@ -51,6 +52,7 @@ import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
 import * as PullRequests from "../pull-requests/Sql.ts";
 import * as Repositories from "../repositories/Repositories.ts";
+import * as Files from "../requests/Files.ts";
 import * as Requests from "../requests/Sql.ts";
 import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
@@ -89,7 +91,7 @@ const base = Layer.mergeAll(
     Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql, Moves.layerSql),
   ),
   Layer.provideMerge(Sessions.layerSql),
-  Layer.provideMerge(Packs.layer),
+  Layer.provideMerge(Layer.mergeAll(Packs.layer, Files.layer)),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(
     Layer.mergeAll(

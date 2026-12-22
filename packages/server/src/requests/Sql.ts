@@ -1,13 +1,13 @@
 /**
  * The Requests service over SQL: a thread of messages per token, General
- * woken with each new request, and each reply sent back to the person's
- * thread and phones. A reply is also announced on the speakers Settings names
- * when the person is home between 08:00 and 21:00 in the server's zone. A
- * request spoken to a speaker is different: that speaker waits for the reply
- * and says it, so it's announced there, and only there, when it comes too
- * late for that, in the same hours. Starting from scratch marks what's in a
- * thread as cleared: it's kept, but neither the page nor General is given it
- * again.
+ * woken with each new request and the files attached to it (`Files.ts`), and
+ * each reply sent back to the person's thread and phones. A reply is also
+ * announced on the speakers Settings names when the person is home between
+ * 08:00 and 21:00 in the server's zone. A request spoken to a speaker is
+ * different: that speaker waits for the reply and says it, so it's announced
+ * there, and only there, when it comes too late for that, in the same hours.
+ * Starting from scratch marks what's in a thread as cleared: it's kept, but
+ * neither the page nor General is given it again.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -19,11 +19,13 @@ import {
   NotDelivered,
   type Replied,
   type Reply,
+  type RequestFile,
   RequestNotFound,
   type Send,
   type Thread,
 } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/requests/Service";
+import { maxAttachmentsBytes } from "@upkeep/api/sessions/Schema";
 import {
   DateTime,
   Duration,
@@ -41,7 +43,8 @@ import { TokenPush } from "../notifier/TokenPush.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
-import { envelope } from "./envelope.ts";
+import { envelope, filesFollow } from "./envelope.ts";
+import { Files } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
 import { spoken } from "./spoken.ts";
 
@@ -66,7 +69,10 @@ const Suggestions = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeSuggestions = Schema.decodeUnknownEffect(Suggestions);
 const encodeSuggestions = Schema.encodeSync(Suggestions);
 
-const messageOf = Effect.fnUntraced(function* (row: Row) {
+const messageOf = Effect.fnUntraced(function* (
+  row: Row,
+  files?: ReadonlyArray<RequestFile>,
+) {
   const suggestions =
     row.suggestions === null
       ? undefined
@@ -82,6 +88,7 @@ const messageOf = Effect.fnUntraced(function* (row: Row) {
     ...(suggestions !== undefined && { suggestions }),
     ...(row.reply_to !== null && { replyTo: row.reply_to }),
     ...(row.interim === 1 && { interim: true }),
+    ...(files !== undefined && { files }),
     ...(row.satellite !== null && { satellite: row.satellite }),
     ...(row.area !== null && { area: row.area }),
     ...(row.conversation !== null && { conversation: row.conversation }),
@@ -121,6 +128,7 @@ export const layerSql = Layer.effect(
     const push = yield* TokenPush;
     const config = yield* ServerConfig;
     const home = yield* HomeAssistant;
+    const files = yield* Files;
 
     // Two requests at once must not each start General a session
     const waking = yield* Semaphore.make(1);
@@ -157,11 +165,16 @@ export const layerSql = Layer.effect(
 
     /** The thread since it last started from scratch. */
     const read = (thread: string) =>
-      sql<Row>`SELECT * FROM requests
-        WHERE thread = ${thread} AND cleared = 0 ORDER BY id`.pipe(
-        orDieSql,
-        Effect.flatMap(Effect.forEach(messageOf)),
-      );
+      Effect.gen(function* () {
+        const rows = yield* sql<Row>`SELECT * FROM requests
+          WHERE thread = ${thread} AND cleared = 0 ORDER BY id`.pipe(orDieSql);
+
+        const attached = yield* files.byRequest(thread);
+
+        return yield* Effect.forEach(rows, (row) =>
+          messageOf(row, attached.get(row.id)),
+        );
+      });
 
     const write = Effect.fnUntraced(function* (
       input: Omit<Message, "id" | "at">,
@@ -186,9 +199,23 @@ export const layerSql = Layer.effect(
       } satisfies Message;
     });
 
-    /** General's session gets the message, started for it when none can take it. */
-    const deliver = (message: string) =>
-      hooks.wake({ coordinator: general, reason: "ask", message }).pipe(
+    /** General's session gets the message and its files, started for it when none can take it. */
+    const deliver = (
+      request: RequestId,
+      message: string,
+      sent: ReadonlyArray<RequestFile>,
+    ) => {
+      const ids = sent.length === 0 ? undefined : sent.map((file) => file.id);
+
+      const wake = (text: string) =>
+        hooks.wake({
+          coordinator: general,
+          reason: "ask",
+          message: text,
+          ...(ids !== undefined && { files: ids }),
+        });
+
+      return wake(message).pipe(
         Effect.flatMap((woken) =>
           woken
             ? Effect.succeed(true)
@@ -198,7 +225,15 @@ export const layerSql = Layer.effect(
                   reason: "request",
                   handover: message,
                 })
-                .pipe(Effect.as(true)),
+                .pipe(
+                  // A start takes only words, so the files follow it
+                  Effect.andThen(
+                    ids === undefined
+                      ? Effect.void
+                      : wake(filesFollow(request, sent)),
+                  ),
+                  Effect.as(true),
+                ),
         ),
         Effect.catchCause((cause) =>
           Effect.logWarning("A request didn't reach General", cause).pipe(
@@ -206,6 +241,49 @@ export const layerSql = Layer.effect(
           ),
         ),
       );
+    };
+
+    /** Forgets a message that didn't go, leaving its files to go with another. */
+    const withdraw = Effect.fnUntraced(function* (request: RequestId) {
+      yield* files.unbind(request);
+      yield* sql`DELETE FROM requests WHERE id = ${request}`.pipe(orDieSql);
+    });
+
+    /** Gives the message the sender's uploads it names, or withdraws it. */
+    const bind = Effect.fnUntraced(function* (
+      message: Message,
+      ids: ReadonlyArray<string>,
+    ) {
+      if (ids.length === 0) return [];
+
+      const bound = yield* files.bind({
+        thread: message.thread,
+        request: message.id,
+        files: ids,
+      });
+
+      if (Option.isNone(bound)) {
+        yield* withdraw(message.id);
+
+        return yield* new NotDelivered({
+          refused: "no-file",
+          message: "A file isn't here any more. Attach it again.",
+        });
+      }
+
+      const bytes = bound.value.reduce((total, file) => total + file.bytes, 0);
+
+      if (bytes > maxAttachmentsBytes) {
+        yield* withdraw(message.id);
+
+        return yield* new NotDelivered({
+          refused: "too-big",
+          message: `The files are over ${maxAttachmentsBytes / 1024 / 1024} MiB together`,
+        });
+      }
+
+      return bound.value;
+    });
 
     const list = Effect.fn("Requests.list")(function* (input: Thread) {
       return yield* read(yield* threadOf(input.thread));
@@ -241,7 +319,7 @@ export const layerSql = Layer.effect(
       if (token === undefined)
         return yield* Effect.die("The caller's token is gone");
 
-      const message = yield* write({
+      const written = yield* write({
         thread,
         from: "person",
         text: input.text,
@@ -251,6 +329,11 @@ export const layerSql = Layer.effect(
           conversation: input.conversation,
         }),
       });
+
+      const attached = yield* bind(written, input.files ?? []);
+
+      const message: Message =
+        attached.length === 0 ? written : { ...written, files: attached };
 
       const state =
         token.person === undefined
@@ -283,22 +366,23 @@ export const layerSql = Layer.effect(
 
       const delivered = yield* waking.withPermits(1)(
         deliver(
+          message.id,
           envelope({
             request: message.id,
             token,
             state,
             text: input.text,
+            files: attached,
             owner,
             earlier,
             speaker,
           }),
+          attached,
         ),
       );
 
       if (!delivered) {
-        yield* sql`DELETE FROM requests WHERE id = ${message.id}`.pipe(
-          orDieSql,
-        );
+        yield* withdraw(message.id);
 
         return yield* new NotDelivered({
           message:

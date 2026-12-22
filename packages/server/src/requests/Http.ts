@@ -6,12 +6,25 @@
  * each message from the moment it opens, or each after `?after=<message id>`.
  * A missing or unknown token is a 401, another scope's a 403, a malformed
  * body a 400, and General out of reach a 503.
+ *
+ * Files attached to a request go over plain HTTP too, too big for the page's
+ * socket: `POST requestFilesPath?name=` keeps the body as the caller's own,
+ * for `send` to name, and `GET` of `<id>` reads one back, for who sent it,
+ * the dashboard, the CLI and agents. Another light token's file is a 404, and
+ * one over the cap a 413.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import type { Caller } from "@upkeep/api/infra/Schema";
 import { authHeader } from "@upkeep/api/protocol";
-import { Message, Send } from "@upkeep/api/requests/Schema";
+import {
+  Message,
+  pictureTypes,
+  RequestFile,
+  requestFilesPath,
+  Send,
+} from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/requests/Service";
+import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
 import { Effect, Option, Schedule, Schema, Stream, Layer } from "effect";
 import {
   Headers,
@@ -20,6 +33,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { authenticate } from "../tokens/Authenticated.ts";
+import { Files, isFileId, type Kept } from "./Files.ts";
 import { askers } from "./Handlers.ts";
 
 export const requestsPath = "/api/requests";
@@ -43,6 +57,9 @@ const asker = Effect.gen(function* () {
 
 const wrongScope = refused(403, "This token can't send requests");
 
+/** The status for a request that wasn't kept, by why. */
+const notDelivered = { "no-file": 404, "too-big": 413, unreachable: 503 };
+
 const send = HttpRouter.add(
   "POST",
   requestsPath,
@@ -65,7 +82,10 @@ const send = HttpRouter.add(
       SchemaError: () => Effect.succeed(refused(400, "Invalid request body")),
       HttpServerError: () =>
         Effect.succeed(refused(400, "Invalid request body")),
-      NotDelivered: (error) => Effect.succeed(refused(503, error.message)),
+      NotDelivered: (error) =>
+        Effect.succeed(
+          refused(notDelivered[error.refused ?? "unreachable"], error.message),
+        ),
     }),
     Effect.orDie,
   ),
@@ -136,4 +156,108 @@ const events = HttpRouter.add(
   ),
 );
 
-export const routes = Layer.mergeAll(send, events);
+const uploaded = HttpRouter.add(
+  "POST",
+  requestFilesPath,
+  Effect.gen(function* () {
+    const caller = yield* asker;
+
+    if (Option.isNone(caller)) return wrongScope;
+
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const files = yield* Files;
+
+    const name =
+      new URL(request.url, "http://upkeep").searchParams.get("name") ?? "";
+
+    if (
+      Number(
+        Option.getOrElse(
+          Headers.get(request.headers, "content-length"),
+          () => "0",
+        ),
+      ) > maxAttachmentBytes
+    )
+      return refused(413, "A file holds at most 10 MiB");
+
+    return yield* HttpServerResponse.schemaJson(RequestFile)(
+      yield* files.write(
+        {
+          thread: caller.value.token,
+          name,
+          mime: Option.getOrElse(
+            Headers.get(request.headers, "content-type"),
+            () => "",
+          ),
+        },
+        request.stream,
+      ),
+    );
+  }).pipe(
+    Effect.catchTags({
+      Unauthorized: (error) => Effect.succeed(refused(401, error.message)),
+      FileTooLarge: (error) => Effect.succeed(refused(413, error.message)),
+      HttpServerError: () => Effect.succeed(refused(400, "Invalid file")),
+    }),
+    Effect.orDie,
+  ),
+);
+
+/** A name for `Content-Disposition`, plain ASCII with the real one after it. */
+const disposition = (name: string) => {
+  const plain = name.replace(/[^ !#-[\]-~]/g, "_");
+
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (found) => `%${found.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+  return `attachment; filename="${plain}"; filename*=UTF-8''${encoded}`;
+};
+
+const downloaded = HttpRouter.add(
+  "GET",
+  `${requestFilesPath}/:id`,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const { id = "" } = yield* HttpRouter.params;
+
+    const caller = yield* authenticate(
+      Option.getOrUndefined(Headers.get(request.headers, authHeader)),
+    );
+
+    if (![...askers, "plugin"].some((scope) => scope === caller.scope))
+      return wrongScope;
+
+    const kept = isFileId(id)
+      ? yield* (yield* Files).read(id)
+      : Option.none<Kept>();
+
+    // Another's file reads as none at all, so its id says nothing
+    if (
+      Option.isNone(kept) ||
+      (caller.scope === "light" && kept.value.thread !== caller.token)
+    )
+      return refused(404, "No such file");
+
+    const { file, body } = kept.value;
+    const picture = pictureTypes.has(file.mime);
+
+    return HttpServerResponse.stream(body, {
+      // Anything else is only ever downloaded, never shown as a page
+      contentType: picture ? file.mime : "application/octet-stream",
+      headers: {
+        "x-content-type-options": "nosniff",
+        "cache-control": "private, no-store",
+        ...(!picture && { "content-disposition": disposition(file.name) }),
+      },
+    });
+  }).pipe(
+    Effect.catchTags({
+      Unauthorized: (error) => Effect.succeed(refused(401, error.message)),
+    }),
+    Effect.orDie,
+  ),
+);
+
+export const routes = Layer.mergeAll(send, events, uploaded, downloaded);

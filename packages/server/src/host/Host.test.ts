@@ -55,7 +55,12 @@ import * as Notifier from "@upkeep/api/notifier/Rpc";
 import { Subscription } from "@upkeep/api/notifier/Schema";
 import { Service as NotifierService } from "@upkeep/api/notifier/Service";
 import * as Requests from "@upkeep/api/requests/Rpc";
-import { Message } from "@upkeep/api/requests/Schema";
+import {
+  Message,
+  RequestFile,
+  requestFilesPath,
+} from "@upkeep/api/requests/Schema";
+import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
 import { Service as RequestsService } from "@upkeep/api/requests/Service";
 import {
   authHeader,
@@ -281,6 +286,7 @@ const start = Schema.decodeUnknownSync(StartCheck)({
 const sent = Schema.decodeUnknownSync(MarkSent);
 
 const decodeMessage = Schema.decodeUnknownOption(Message);
+const decodeFile = Schema.decodeUnknownEffect(RequestFile);
 const decodeEvent = Schema.decodeUnknownEffect(Schema.fromJsonString(Message));
 
 const claim = Schema.decodeUnknownSync(ClaimForRun)({
@@ -784,6 +790,191 @@ test("the speakers' HTTP routes take a light token, refuse every other scope and
     ["Dry all day", result.sent.message?.id],
   ]);
   expect(result.after).toEqual(["What's the weather?", "Dry all day"]);
+});
+
+test("attached files are read back only by their sender and the server's own callers, go with a request, and are gone with their token", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard, plugin, worker } = yield* tokens;
+      const infra = yield* InfraService;
+      const fs = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* Config.ServerConfig;
+      const general = CoordinatorId.make("general");
+      const session = SessionId.make("ses_general_host");
+
+      const sam = yield* infra.issueToken({ name: "Sam", scope: "light" });
+      const alex = yield* infra.issueToken({ name: "Alex", scope: "light" });
+      const theirs = Redacted.value(sam.secret);
+      const another = Redacted.value(alex.secret);
+
+      // `box` is known but away, so a wake for General's session is stored
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session }),
+      );
+
+      const post = (
+        path: string,
+        as: string,
+        body: (
+          request: HttpClientRequest.HttpClientRequest,
+        ) => HttpClientRequest.HttpClientRequest,
+      ) =>
+        Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+
+          const response = yield* http.execute(
+            HttpClientRequest.post(path).pipe(
+              body,
+              HttpClientRequest.bearerToken(as),
+            ),
+          );
+
+          return { status: response.status, body: yield* response.json };
+        });
+
+      const upload = (as: string, name: string, mime: string, size?: number) =>
+        post(
+          `${requestFilesPath}?name=${encodeURIComponent(name)}`,
+          as,
+          HttpClientRequest.bodyUint8Array(
+            size === undefined
+              ? new TextEncoder().encode("<svg/>")
+              : new Uint8Array(size),
+            mime,
+          ),
+        );
+
+      const fileOf = (uploaded: { readonly body: unknown }) =>
+        decodeFile(uploaded.body);
+
+      const picture = yield* fileOf(
+        yield* upload(theirs, "bin day.png", "image/png"),
+      );
+
+      const drawing = yield* fileOf(
+        yield* upload(theirs, "plan – <1>.svg", "image/svg+xml"),
+      );
+
+      const read = (id: string, as: string) =>
+        Effect.gen(function* () {
+          const http = yield* HttpClient.HttpClient;
+
+          const response = yield* http.execute(
+            HttpClientRequest.get(`${requestFilesPath}/${id}`).pipe(
+              HttpClientRequest.bearerToken(as),
+            ),
+          );
+
+          return {
+            status: response.status,
+            type: response.headers["content-type"],
+            sniff: response.headers["x-content-type-options"],
+            disposition: response.headers["content-disposition"],
+            text: yield* response.text,
+          };
+        });
+
+      const send = (as: string, text: string, files: ReadonlyArray<string>) =>
+        post(
+          requestsPath,
+          as,
+          HttpClientRequest.bodyJsonUnsafe({ text, files }),
+        );
+
+      const taken = (yield* send(another, "Mine now", [picture.id])).status;
+      const empty = (yield* send(theirs, "  ", [])).status;
+      const sent = yield* send(theirs, "", [picture.id, drawing.id]);
+
+      const wakes = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{ readonly files: string | null }>`SELECT files FROM session_wakes
+            WHERE session = ${session}`,
+      );
+
+      const before = {
+        picture: yield* read(picture.id, theirs),
+        drawing: yield* read(drawing.id, theirs),
+        readers: [
+          (yield* read(picture.id, another)).status,
+          (yield* read(picture.id, plugin)).status,
+          (yield* read(picture.id, dashboard)).status,
+          (yield* read(picture.id, worker)).status,
+          (yield* read(picture.id, "upk_nothing")).status,
+          (yield* read("file_..%2F..%2Fupkeep.db", dashboard)).status,
+        ],
+        uploads: [
+          (yield* upload(plugin, "no.png", "image/png")).status,
+          (yield* upload(theirs, "big.bin", "", maxAttachmentBytes + 1)).status,
+          (yield* upload(theirs, "full.bin", "", maxAttachmentBytes)).status,
+        ],
+      };
+
+      const folder = `${stateDir}/requests`;
+      const onDisk = (yield* fs.readDirectory(folder)).length;
+      const mode = Number((yield* fs.stat(`${folder}/${picture.id}`)).mode);
+
+      yield* HttpServer.addressFormattedWith((address) =>
+        Effect.flatMap(InfraService, (remoteInfra) =>
+          remoteInfra.revokeToken({ id: sam.token.id }),
+        ).pipe(Effect.provide(remote(address, dashboard))),
+      );
+
+      return {
+        taken,
+        empty,
+        sent: sent.status,
+        message: Option.getOrUndefined(decodeMessage(sent.body)),
+        woken: wakes.map((wake) => wake.files),
+        ids: [picture.id, drawing.id],
+        ...before,
+        mode: mode & 0o777,
+        onDisk,
+        left: yield* fs.readDirectory(folder),
+        gone: (yield* read(picture.id, dashboard)).status,
+      };
+    }),
+  );
+
+  expect(result.taken).toBe(404);
+  expect(result.empty).toBe(400);
+  expect(result.sent).toBe(200);
+  expect(result.message?.files?.map((file) => file.name)).toEqual([
+    "bin day.png",
+    "plan – <1>.svg",
+  ]);
+  expect(result.woken).toEqual([JSON.stringify(result.ids)]);
+  expect(result.picture).toMatchObject({
+    status: 200,
+    type: "image/png",
+    sniff: "nosniff",
+    text: "<svg/>",
+  });
+  expect(result.picture.disposition).toBeUndefined();
+  expect(result.drawing).toMatchObject({
+    status: 200,
+    type: "application/octet-stream",
+    sniff: "nosniff",
+    disposition:
+      "attachment; filename=\"plan _ <1>.svg\"; filename*=UTF-8''plan%20%E2%80%93%20%3C1%3E.svg",
+  });
+  expect(result.readers).toEqual([404, 200, 200, 403, 401, 404]);
+  expect(result.uploads).toEqual([403, 413, 200]);
+  expect(result.mode).toBe(0o600);
+  expect(result.onDisk).toBe(3);
+  expect(result.left).toEqual([]);
+  expect(result.gone).toBe(404);
 });
 
 test("the dashboard's socket takes its token as a subprotocol and carries many streams at once", async () => {

@@ -6,7 +6,7 @@
  */
 import * as Held from "@upkeep/api/held/Service";
 import { MachineId, SessionId } from "@upkeep/api/ids";
-import { Profile, type Session } from "@upkeep/api/sessions/Schema";
+import { NoRunner, Profile, type Session } from "@upkeep/api/sessions/Schema";
 import { DateTime, Effect, Layer, Ref } from "effect";
 import * as HeldSql from "../held/Sql.ts";
 import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
@@ -21,11 +21,19 @@ import {
   type Wake,
 } from "./Hooks.ts";
 
-/** Sessions' side of `CoordinatorHooks`, recording what it was asked. */
+/**
+ * Sessions' side of `CoordinatorHooks`, recording what it was asked. Set
+ * `general` to `none` for a wake that finds no session until one is started,
+ * or `unreachable` for one that can't be started either.
+ */
 export const recordSessions = Effect.gen(function* () {
   const hooks = yield* CoordinatorHooks;
   const wakes = yield* Ref.make<ReadonlyArray<Wake>>([]);
   const started = yield* Ref.make<ReadonlyArray<StartFresh>>([]);
+
+  const general = yield* Ref.make<"running" | "none" | "unreachable">(
+    "running",
+  );
 
   const settled = yield* Ref.make<
     ReadonlyArray<{
@@ -36,10 +44,21 @@ export const recordSessions = Effect.gen(function* () {
 
   yield* hooks.registerSessions({
     wake: (wake) =>
-      Ref.update(wakes, (all) => [...all, wake]).pipe(Effect.as(true)),
+      Effect.gen(function* () {
+        if ((yield* Ref.get(general)) !== "running") return false;
+
+        yield* Ref.update(wakes, (all) => [...all, wake]);
+
+        return true;
+      }),
     settleFresh: (input) => Ref.update(settled, (all) => [...all, input]),
     startFresh: (spec) =>
       Effect.gen(function* () {
+        if ((yield* Ref.get(general)) === "unreachable")
+          return yield* new NoRunner({});
+
+        yield* Ref.set(general, "running");
+
         const count = (yield* Ref.get(started)).length + 1;
 
         yield* Ref.update(started, (all) => [...all, spec]);
@@ -64,7 +83,7 @@ export const recordSessions = Effect.gen(function* () {
       }),
   });
 
-  return { wakes, started, settled };
+  return { wakes, started, settled, general };
 });
 
 /** Everything Held holds, in any state or area. */
