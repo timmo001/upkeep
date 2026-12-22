@@ -28,6 +28,26 @@ export interface Placed {
 export const sectionOf = (change: Placed) =>
   change.section ?? (change.kind === "decision" ? "Decisions" : undefined);
 
+/**
+ * Why a change means one entry but, with no heading, would replace its whole
+ * page, and what to pass instead; `undefined` when it wouldn't. `rewrite`
+ * ignores the section without a heading, so only a fix with neither means the
+ * whole page, and a new page is one.
+ */
+export const headingProblem = (
+  change: Placed & { readonly heading?: string | null | undefined },
+) => {
+  if (change.kind === "new-page" || (change.heading ?? undefined) !== undefined)
+    return undefined;
+
+  if (change.kind === "decision")
+    return "A decision with no heading would replace the whole page: pass heading, the name of the `###` entry it writes (section is the `##` it goes in when it's new, `Decisions` unless you say). To rewrite the whole page, propose a fix with neither heading nor section.";
+
+  return (change.section ?? undefined) === undefined
+    ? undefined
+    : "A fix with a section but no heading would replace the whole page: pass heading, the name of the `###` entry it writes in that section, or leave section out too when the text is the whole page.";
+};
+
 /** The page with `text` as its `### <heading>` entry, or as its body when there's no heading. */
 export const rewrite = (
   markdown: string,

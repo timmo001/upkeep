@@ -28,11 +28,13 @@
  * least one the page didn't already have at `HEAD`, is rejected with the
  * finding in the Log (a notable warning) and one held failure to its
  * coordinator carrying everything needed to fix and propose it again, and the
- * rest land. A failure that isn't a row's (the pull, the remote, or a finding
- * about another file or none, as a vault-wide breakage gives) fails the
- * landing at once and sets nothing more aside. A row whose page already fails
- * without it stays queued and fails the landing too, once the rows behind it
- * have been tried.
+ * rest land. A decision with no heading, or a fix with a section and none, is
+ * refused by `propose`, and one stored from before is set aside the same way
+ * instead of landing. A failure that isn't a row's (the pull, the remote, or
+ * a finding about another file or none, as a vault-wide breakage gives) fails
+ * the landing at once and sets nothing more aside. A row whose page already
+ * fails without it stays queued and fails the landing too, once the rows
+ * behind it have been tried.
  */
 import {
   CoordinatorId,
@@ -78,7 +80,7 @@ import {
 import { Service } from "@upkeep/api/wiki/Service";
 import { entryText } from "@upkeep/api/wiki/sections";
 import { nextLanding, named } from "@upkeep/api/wiki/landing";
-import { rewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
+import { headingProblem, rewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
   Clock,
@@ -106,8 +108,8 @@ import { lineProblems, listed, withLine } from "./indexLine.ts";
 import {
   broughtFindings,
   CheckFailed,
+  failedCheck,
   type Finding,
-  findingOf,
   findingsOf,
   isCheckFailure,
   newFindings,
@@ -910,6 +912,10 @@ export const layerSql = Layer.effect(
               "page exists: propose a fix or decision",
             ]);
 
+          const unplaced = headingProblem(raw);
+
+          if (unplaced !== undefined) return yield* refusal(path, [unplaced]);
+
           // An import says `<platform>` and means a placeholder: escape what
           // the lint would refuse rather than refusing the note
           const input: NewProposal =
@@ -1482,7 +1488,14 @@ export const layerSql = Layer.effect(
 
         if (own === undefined)
           return {
-            failure: excerpt(findingOf(failure.message), 600),
+            failure: excerpt(
+              failedCheck(
+                failure.command,
+                findingsOf(failure.message),
+                failure.message,
+              ),
+              600,
+            ),
           } satisfies Answer;
 
         const fresh =
@@ -1494,7 +1507,7 @@ export const layerSql = Layer.effect(
           ? ({ fresh } satisfies Answer)
           : ({
               already: excerpt(
-                `${row.path} fails the wiki's checks without this change too: ${own.map((found) => found.text).join("; ")}`,
+                `${failedCheck(failure.command, own)}: ${row.path} fails the wiki's checks without this change too`,
                 600,
               ),
             } satisfies Answer);
@@ -1509,15 +1522,21 @@ export const layerSql = Layer.effect(
      * Log, and one held failure goes to its coordinator, whose summary (the
      * item has no other text field) carries what its proposer needs to fix
      * the text and propose again: the entry, kind, proposer, why, the reason
-     * and the full text. Either the checks refuse it on its own, with
-     * findings the page didn't have, or its entry changed since its proposer
-     * read it, and landing would overwrite what it never saw; then the held
-     * item shows the entry as it is now beside the proposed text.
+     * and the full text. The checks refuse it on its own, with findings the
+     * page didn't have; or it has no heading and would replace its whole page
+     * (`headingProblem`, on a row stored before `propose` refused one); or
+     * its entry changed since its proposer read it, and landing would
+     * overwrite what it never saw, so the held item shows the entry as it is
+     * now beside the proposed text.
      */
     const setAside = Effect.fnUntraced(function* (
       row: ProposalRow,
       reason:
-        | { readonly findings: ReadonlyArray<Finding> }
+        | {
+            readonly check: string;
+            readonly findings: ReadonlyArray<Finding>;
+          }
+        | { readonly unplaced: string }
         | { readonly current: string },
     ) {
       const flipped =
@@ -1537,15 +1556,23 @@ export const layerSql = Layer.effect(
       const aside =
         "findings" in reason
           ? (() => {
+              const failed = excerpt(
+                failedCheck(reason.check, reason.findings),
+                600,
+              );
+
               const found = reason.findings.map((each) => each.text).join("; ");
 
               return {
-                log: `the wiki's checks refused it: ${excerpt(found, 600)}`,
+                log: failed,
                 title: `A wiki change to ${entry} was set aside`,
                 lines: [
-                  `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, failed the wiki's checks on its own, so it was rejected and nothing of it landed.`,
+                  failed,
+                  `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, failed that check on its own, so it was rejected and nothing of it landed.`,
                   `Why it was proposed: ${proposal.why}`,
-                  `The finding: ${excerpt(found, 2000)}`,
+                  ...(reason.findings.length > 1
+                    ? [`Every finding: ${excerpt(found, 2000)}`]
+                    : []),
                   `Its full text, to fix and propose again:\n\n${proposal.text}`,
                   ...(proposal.indexLine === undefined
                     ? []
@@ -1553,27 +1580,38 @@ export const layerSql = Layer.effect(
                 ],
               };
             })()
-          : row.kind === "new-page"
+          : "unplaced" in reason
             ? {
-                log: `${entry} was already a page when it landed, so landing it as a new page would overwrite it`,
-                title: `A new wiki page at ${entry} was set aside`,
+                log: `the heading check failed: ${reason.unplaced}`,
+                title: `A wiki change to ${entry} was set aside`,
                 lines: [
-                  `${proposal.id}, a new page at ${entry} proposed by ${by}, was rejected and nothing of it landed: the page exists now, and landing it would have overwritten text its proposer never read.`,
+                  `The heading check failed: ${reason.unplaced}`,
+                  `${proposal.id}, a ${proposal.kind} to ${entry}${proposal.section === undefined ? "" : ` (section ${proposal.section})`} proposed by ${by}, was rejected and nothing of it landed.`,
                   `Why it was proposed: ${proposal.why}`,
-                  `The page as it is now:\n\n${reason.current}`,
-                  `The proposed text, to merge into it and propose as a fix:\n\n${proposal.text}`,
+                  `Its full text, to propose again with a heading:\n\n${proposal.text}`,
                 ],
               }
-            : {
-                log: `${entry} changed after it was proposed, so landing it would overwrite what its proposer never read`,
-                title: `A wiki change to ${entry} conflicts with the page`,
-                lines: [
-                  `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, was rejected and nothing of it landed: the entry changed after it was proposed, so landing it would have overwritten text its proposer never read.`,
-                  `Why it was proposed: ${proposal.why}`,
-                  `The entry as the page has it now:\n\n${reason.current === "" ? "(the entry isn't on the page)" : reason.current}`,
-                  `The proposed text, to merge into it and propose again:\n\n${proposal.text}`,
-                ],
-              };
+            : row.kind === "new-page"
+              ? {
+                  log: `${entry} was already a page when it landed, so landing it as a new page would overwrite it`,
+                  title: `A new wiki page at ${entry} was set aside`,
+                  lines: [
+                    `${proposal.id}, a new page at ${entry} proposed by ${by}, was rejected and nothing of it landed: the page exists now, and landing it would have overwritten text its proposer never read.`,
+                    `Why it was proposed: ${proposal.why}`,
+                    `The page as it is now:\n\n${reason.current}`,
+                    `The proposed text, to merge into it and propose as a fix:\n\n${proposal.text}`,
+                  ],
+                }
+              : {
+                  log: `${entry} changed after it was proposed, so landing it would overwrite what its proposer never read`,
+                  title: `A wiki change to ${entry} conflicts with the page`,
+                  lines: [
+                    `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, was rejected and nothing of it landed: the entry changed after it was proposed, so landing it would have overwritten text its proposer never read.`,
+                    `Why it was proposed: ${proposal.why}`,
+                    `The entry as the page has it now:\n\n${reason.current === "" ? "(the entry isn't on the page)" : reason.current}`,
+                    `The proposed text, to merge into it and propose again:\n\n${proposal.text}`,
+                  ],
+                };
 
       yield* note(`Set aside ${proposal.kind} to ${entry}: ${aside.log}`, {
         path: proposal.path,
@@ -1615,8 +1653,13 @@ export const layerSql = Layer.effect(
           const approved: Array<ProposalRow> = [];
 
           for (const row of limited) {
-            if (row.held === null || (yield* approvedBy(row)))
-              approved.push(row);
+            if (row.held !== null && !(yield* approvedBy(row))) continue;
+
+            // Stored before `propose` refused it, and approval doesn't make it safe
+            const unplaced = headingProblem(row);
+
+            if (unplaced === undefined) approved.push(row);
+            else yield* setAside(row, { unplaced });
           }
 
           const rows = nextLanding(approved);
@@ -1666,7 +1709,10 @@ export const layerSql = Layer.effect(
                 const answer = yield* answerFor(row, alone.failure);
 
                 if ("fresh" in answer) {
-                  yield* setAside(row, { findings: answer.fresh });
+                  yield* setAside(row, {
+                    check: alone.failure.command,
+                    findings: answer.fresh,
+                  });
                   asideCount += 1;
                 } else if ("already" in answer) {
                   // Its page was broken before it: the row stays queued and

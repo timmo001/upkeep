@@ -51,13 +51,28 @@ export const findingsOf = (output: string): ReadonlyArray<Finding> =>
       : [{ file: found[1], what: found[2], text }];
   });
 
-/** What to say about a check's refusal: its findings, or the end of its output when it has none. */
-export const findingOf = (output: string) => {
-  const findings = findingsOf(output);
+/**
+ * A check's refusal in a line: which check failed, then its first finding (or
+ * the end of its output when it has none), so what holds it says both however
+ * short it's cut. A markdownlint rule names the linter; any other check is
+ * named by the command it ran in.
+ */
+export const failedCheck = (
+  command: string,
+  findings: ReadonlyArray<Finding>,
+  output = "",
+) => {
+  const [first, ...more] = findings;
 
-  return findings.length > 0
-    ? findings.map((found) => found.text).join("; ")
-    : output.replaceAll(/\s+/g, " ").trim().slice(-300);
+  const check =
+    first !== undefined && /\bMD\d{3}\b/.test(first.what)
+      ? "markdownlint"
+      : command.split(" ").slice(0, 2).join(" ");
+
+  const found =
+    first?.text ?? output.replaceAll(/\s+/g, " ").trim().slice(-300);
+
+  return `${check} failed: ${found}${more.length === 0 ? "" : ` (and ${more.length} more)`}`;
 };
 
 /**

@@ -518,6 +518,7 @@ test("an imported decision change writes no row, and is held at the next batchin
           key: "import/notes/1",
           path: path("interests"),
           kind: "decision",
+          heading: "Call",
           text: "Decision from before the switch",
           at: DateTime.subtract(yield* DateTime.now, { days: 3 }),
         }),
@@ -841,6 +842,7 @@ test("one proposal of a batch is approved on its own while its item is open: it 
           proposal({
             path: path(`notes/${name}`),
             kind: "decision",
+            heading: "Call",
             text: `Decision for ${name}.`,
           }),
         );
@@ -1562,6 +1564,7 @@ test("the landing commit names only the rows that landed, in its subject and its
         proposal({
           path: path("notes/kept"),
           kind: "decision",
+          heading: "Call",
           text: decision,
           urgent: true,
         }),
@@ -1599,6 +1602,7 @@ test("approving a proposal that is rejected between the read and the flip fails,
         proposal({
           path: path("notes/race"),
           kind: "decision",
+          heading: "Call",
           text: "Decision made.",
           urgent: true,
         }),
@@ -1817,6 +1821,7 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
             {
               path: path(`notes/decision-${by}-${index}`),
               kind: "decision",
+              heading: "Call",
               text: `Decision ${index}`,
               ...more,
             },
@@ -1851,7 +1856,7 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
       ]);
       expect(item?.summary.split("\n")).toHaveLength(10);
       expect(item?.summary.split("\n")[0]).toBe(
-        "notes/decision-machines-0: Decision 0",
+        "notes/decision-machines-0 Call: Decision 0",
       );
       expect(item?.about.wiki).toBeUndefined();
 
@@ -2108,6 +2113,7 @@ test("rejecting every proposal in an item withdraws it, and Reject all rejects t
           proposal({
             path: path(`notes/reject-${index}`),
             kind: "decision",
+            heading: "Call",
             text: `Text ${index}`,
             urgent,
           }),
@@ -2295,6 +2301,143 @@ test("a change that would alter a page's design decisions is held, however it's 
   );
 });
 
+test("propose refuses a change that means one entry but has no heading, and takes a whole-page fix", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const page = path("coordinators/upkeep");
+
+      const decision = yield* Effect.flip(
+        wiki.propose(
+          proposal(
+            { path: page, kind: "decision", text: "Says: One entry." },
+            "upkeep",
+          ),
+        ),
+      );
+
+      const sectioned = yield* Effect.flip(
+        wiki.propose(
+          proposal(
+            {
+              path: page,
+              kind: "fix",
+              section: "Standing notes",
+              text: "Says: One entry.",
+            },
+            "upkeep",
+          ),
+        ),
+      );
+
+      for (const refused of [decision, sectioned]) {
+        expect(refused).toBeInstanceOf(ProposalInvalid);
+        expect(refused.message).toContain("pass heading");
+      }
+
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const whole = yield* wiki.propose(
+        proposal(
+          { path: page, kind: "fix", text: "## Summary\n\nThe whole page." },
+          "upkeep",
+        ),
+      );
+
+      expect((yield* wiki.land({})).proposals.map((p) => p.id)).toEqual([
+        whole.id,
+      ]);
+      expect(yield* read("coordinators/upkeep.md")).toBe(
+        "# Upkeep coordinator\n\n## Summary\n\nThe whole page.\n",
+      );
+    }),
+  );
+});
+
+test("an approved row stored without its heading never lands: its page stays as it was, it's held once, and the rest of its batch lands", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const sql = yield* SqlClient.SqlClient;
+      const before = yield* read("coordinators/upkeep.md");
+
+      const make = (fields: Parameters<typeof proposal>[0]) =>
+        wiki.propose(proposal(fields, "upkeep"));
+
+      const decision = yield* make({
+        path: path("coordinators/upkeep"),
+        kind: "decision",
+        heading: "Lost",
+        text: "Says: One entry.",
+      });
+
+      const sectioned = yield* make({
+        path: path("coordinators/upkeep"),
+        kind: "fix",
+        heading: "Also lost",
+        section: "Standing notes",
+        text: "Says: Another entry.",
+      });
+
+      const good = yield* make({
+        path: path("sources/bun"),
+        kind: "decision",
+        heading: "Kept",
+        text: "Says: Keep this.",
+        urgent: true,
+      });
+
+      // As rows proposed before `propose` refused them are stored
+      yield* sql`UPDATE wiki_proposals SET heading = NULL, base_hash = NULL
+        WHERE id IN (${decision.id}, ${sectioned.id})`;
+
+      // The fix isn't a decision change, so it was queued without an item
+      const item = (yield* wiki.proposals()).find(
+        (p) => p.id === good.id,
+      )?.held;
+
+      expect(item).toBeDefined();
+
+      if (item === undefined) return;
+
+      yield* held.answer({
+        held: item,
+        choice: "approve",
+        from: "dashboard",
+      });
+
+      yield* until(wiki.proposals(), (all) =>
+        all.every((p) => p.state === "queued"),
+      );
+
+      expect((yield* wiki.land({})).proposals.map((p) => p.id)).toEqual([
+        good.id,
+      ]);
+      expect(yield* read("coordinators/upkeep.md")).toBe(before);
+      expect(yield* read("sources/bun.md")).toContain("Keep this.");
+      expect(yield* wiki.proposals()).toEqual([]);
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+
+      const failures = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(failures.map((each) => String(each.coordinator))).toEqual([
+        "upkeep",
+        "upkeep",
+      ]);
+
+      for (const failure of failures) {
+        expect(failure.summary).toStartWith("The heading check failed: ");
+        expect(failure.summary).toContain("pass heading");
+      }
+    }),
+  );
+});
+
 /** Every open `wiki-change` item has a proposal still waiting in it. */
 const noOrphanedItems = Effect.gen(function* () {
   const wiki = yield* Wiki;
@@ -2321,6 +2464,7 @@ test("rejecting a proposal as it is batched leaves no open item with nothing in 
           proposal({
             path: path(`notes/race-${round}`),
             kind: "decision",
+            heading: "Call",
             text: `Decision ${round}`,
           }),
         );
@@ -2361,6 +2505,7 @@ test("rejecting the last proposal of a batched item withdraws it", async () => {
         proposal({
           path: path("notes/stale"),
           kind: "decision",
+          heading: "Call",
           text: "Decision made.",
         }),
       );

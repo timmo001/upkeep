@@ -5,7 +5,8 @@
  * another row for its page inside a batch; and a failed commit or push is
  * told as a check's (a row can fix it) or as git's or the remote's (none can)
  * by what it prints; a refusal is a row's to answer for only when every
- * finding in it names exactly that row's own page file; and a finding the page
+ * finding in it names exactly that row's own page file, and is told with the
+ * check that failed and its first finding; and a finding the page
  * already had, wherever its line has moved to, isn't new with the row, and
  * likewise for the whole vault's check, by the page each finding names.
  */
@@ -16,7 +17,7 @@ import { rewrite } from "@upkeep/api/wiki/rewrite";
 import { expect } from "bun:test";
 import {
   broughtFindings,
-  findingOf,
+  failedCheck,
   findingsOf,
   isCheckFailure,
   newFindings,
@@ -257,9 +258,21 @@ propTest(
 
       expect(ownFindings(lines.join("\n"), file) !== undefined).toBe(owned);
 
-      if (files.length > 0)
-        for (const line of quiet)
-          expect(findingOf(lines.join("\n"))).not.toContain(line);
+      const output = lines.join("\n");
+      const told = failedCheck("git push", findingsOf(output), output);
+
+      if (files.length > 0) {
+        expect(told).toContain(
+          printed(files[0] ?? "", found[0]?.[2] ?? false, found[0]?.[3] ?? 1),
+        );
+        expect(told).toStartWith(
+          found[0]?.[2] === true
+            ? "git push failed: "
+            : "markdownlint failed: ",
+        );
+
+        for (const line of quiet) expect(told).not.toContain(line);
+      }
     },
   ).cover("own", 5),
 );
