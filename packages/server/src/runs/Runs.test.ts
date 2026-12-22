@@ -29,7 +29,7 @@ import {
   signatureOf,
   signatureSubject,
 } from "@upkeep/api/runs/heal";
-import { Fired, type Finished } from "@upkeep/api/runs/Schema";
+import { Fired, type Finished, RunChange } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
 import {
   DateTime,
@@ -528,12 +528,31 @@ const answerDeferredFix = (choice: string) =>
       if (queued.run === undefined || failure === undefined)
         throw new Error("nothing was deferred");
 
+      const { id } = queued.run;
+
+      // Start now is taken up by a follower of Held, so wait for what it does
+      // to the run rather than for a time
+      const freed = yield* runs.changes().pipe(
+        Stream.filter(
+          (change) =>
+            RunChange.guards.Changed(change) &&
+            change.run.id === id &&
+            change.run.state === "queued",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+
+      yield* Effect.yieldNow;
       yield* held.answer({ held: failure.id, choice, from: "cli" });
-      yield* TestClock.adjust(minutes(1));
+
+      if (choice === "start-now") yield* Fiber.join(freed);
+      else yield* TestClock.adjust(minutes(1));
 
       return {
         choices: failure.choices.map((each) => each.id),
-        state: (yield* runs.get({ run: queued.run.id })).state,
+        state: (yield* runs.get({ run: id })).state,
       };
     }),
   );
