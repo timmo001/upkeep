@@ -37,6 +37,7 @@ import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 import { envelope } from "./envelope.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
+import { spoken } from "./spoken.ts";
 
 interface Row {
   readonly id: string;
@@ -250,7 +251,7 @@ export const layerSql = Layer.effect(
       if (Option.getOrUndefined(yield* home.state(token.person)) !== "home")
         return "away";
 
-      return (yield* home.announce(`${token.name}, ${input.text}`, speakers))
+      return (yield* home.announce(spoken(token.name, input.text), speakers))
         ? "announced"
         : "failed";
     });
