@@ -745,7 +745,7 @@ export class Chat extends LitElement {
   declare private stopping: SessionId | undefined;
   /** The header action waiting on its confirmation popover. */
   declare private confirming: Asking | undefined;
-  /** Whether the window is too narrow for the header's buttons, so About, Start fresh and Compact are in its menu. */
+  /** Whether the window is too narrow for the header's buttons, so Expand all, About, Start fresh and Compact are in its menu. */
   declare private narrow: boolean;
   /** Where the page's header holds the chat's controls, once it has drawn it. */
   declare private bar: HTMLElement | undefined;
@@ -758,7 +758,7 @@ export class Chat extends LitElement {
   declare private cancelling: boolean;
   /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
   private readonly toggled = new Map<string, boolean>();
-  /** Expand all or Collapse all, pressed for one session: it stands over the setting until he leaves it. */
+  /** Expand all or Collapse all, pressed for one session: it stands over the setting until the session is left or the setting changes. */
   declare private folding:
     { readonly session: SessionId; readonly open: boolean } | undefined;
   /** The long messages he has opened in full. */
@@ -977,6 +977,7 @@ export class Chat extends LitElement {
     this.display = readDisplay();
     this.stopDisplay = watchDisplay(() => {
       this.display = readDisplay();
+      this.folding = undefined;
     });
     this.stopStreaming = watchStreaming(this.restream);
 
@@ -2434,25 +2435,34 @@ export class Chat extends LitElement {
     this.hold = place && { ...place, until: performance.now() + holdFor };
     this.clearFolds();
     this.folding =
-      open || this.display === "expanded" ? { session, open } : undefined;
+      open === (this.display === "expanded") ? undefined : { session, open };
     // What he'd opened by hand may be all that changed
     this.requestUpdate();
   }
 
   /** Expand all while anything in the loaded transcript is folded, Collapse all once it's all open. */
-  private foldButton() {
-    if (this.following === undefined) return nothing;
-
+  private foldToggle() {
     const groups = this.groups();
 
     const open =
       groups.length === 0
-        ? this.folding?.open === true
+        ? this.shown === "expanded"
         : groups.every(({ group, live }) =>
             allOpen(group, this.workView(live)),
           );
 
-    const label = open ? "Collapse all" : "Expand all";
+    return {
+      open,
+      label: open ? "Collapse all" : "Expand all",
+      icon: open ? phArrowsInLineVertical : phArrowsOutLineVertical,
+    };
+  }
+
+  /** The header's button for it; a narrow window has it in the menu instead. */
+  private foldButton() {
+    if (this.narrow || this.following === undefined) return nothing;
+
+    const { open, label, icon } = this.foldToggle();
 
     return html`<gw-button
       size="small"
@@ -2462,7 +2472,7 @@ export class Chat extends LitElement {
       toggle
       ?pressed=${open}
       label=${label}
-      icon=${open ? phArrowsInLineVertical : phArrowsOutLineVertical}
+      icon=${icon}
       data-fold-all
       @click=${() => this.foldAll(!open)}
       >${label}</gw-button
@@ -2738,11 +2748,15 @@ export class Chat extends LitElement {
     });
   }
 
-  /** What a narrow window's menu offers in place of the buttons: About, and for a coordinator with a live session Start fresh and Compact. */
+  /** What a narrow window's menu offers in place of the buttons: Expand all, About, and for a coordinator with a live session Start fresh and Compact. */
   private moreItems(coordinator: Coordinator, live: boolean) {
     const pending = coordinator.checkpoint?.pending !== undefined;
+    const fold = this.following === undefined ? undefined : this.foldToggle();
 
     return [
+      ...(fold === undefined
+        ? []
+        : [{ value: "fold-all", label: fold.label, icon: fold.icon }]),
       { value: "about", label: "About", icon: phInfo },
       ...(live
         ? [
@@ -2769,7 +2783,8 @@ export class Chat extends LitElement {
 
     if (coordinator === undefined) return;
 
-    if (value === "about") this.aboutRef.value?.showAt(anchor);
+    if (value === "fold-all") this.foldAll(!this.foldToggle().open);
+    else if (value === "about") this.aboutRef.value?.showAt(anchor);
     else if (value === "start-fresh")
       this.askStartFresh(coordinator, anchor ?? null);
     else if (value === "compact") this.askCompact(coordinator, anchor ?? null);

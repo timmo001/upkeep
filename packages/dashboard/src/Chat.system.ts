@@ -928,6 +928,17 @@ export default areaTest<Server>({
 
     expect(chat.header.oneRow, "the-header-stays-one-row").toEqual(true);
 
+    if (chat.view !== "" && chat.session !== "") {
+      expect(
+        chat.header.foldButton,
+        "expand-all-is-a-header-button-only-in-a-wide-window",
+      ).toEqual(!chat.header.narrow);
+      expect(
+        chat.header.foldItem,
+        "expand-all-is-in-the-menu-only-in-a-narrow-window",
+      ).toEqual(chat.header.narrow);
+    }
+
     if (chat.view !== "coordinator")
       expect(
         chat.header.startFresh,

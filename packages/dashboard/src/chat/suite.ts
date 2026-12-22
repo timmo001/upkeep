@@ -181,6 +181,10 @@ const ChatView = Schema.Struct({
     /** Whether everything in the header sits on one line, at the page's width. */
     oneRow: Schema.Boolean,
     asked: Schema.NullOr(Schema.String),
+    /** Whether the window is too narrow for the header's buttons, and where Expand all is: its button in the header, or its item in the ⋮ menu. */
+    narrow: Schema.Boolean,
+    foldButton: Schema.Boolean,
+    foldItem: Schema.Boolean,
   }),
   /** Whether the page's setting for streaming replies is on. */
   streaming: Schema.Boolean,
@@ -1347,6 +1351,13 @@ const extra = (page: Page) =>
               : Math.max(...middles) - Math.min(...middles) < 4;
           })(),
           asked: document.documentElement.dataset["tearAsked"] ?? null,
+          narrow: window.matchMedia("(width < 56rem)").matches,
+          foldButton: bar?.querySelector("[data-fold-all]") != null,
+          foldItem:
+            bar
+              ?.querySelector("upkeep-session-menu")
+              ?.shadowRoot?.querySelector("gw-menu-button")
+              ?.items.some((item) => item.value === "more:fold-all") ?? false,
         },
         streaming: localStorage.getItem("upkeep.chat.stream") === '"on"',
         menu: composerRoot?.querySelector("[data-send-menu]") != null,

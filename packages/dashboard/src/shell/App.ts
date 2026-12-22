@@ -216,8 +216,10 @@ export class App extends LitElement {
       flex: none;
     }
 
-    /* About is an item of the menu on a phone, with nothing of its own to draw
-       but its popover: out of the flow, so it adds no gap to the row */
+    /* About as an item of the menu on a phone, and the header actions'
+       confirmation, draw nothing but a popover: out of the flow, so they add no
+       gap to the row */
+    [data-session-bar] > gw-popover,
     [data-session-bar] upkeep-about[inmenu] {
       position: absolute;
     }
