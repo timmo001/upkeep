@@ -2,11 +2,12 @@
  * What the right column works out before it draws, as pure functions so they
  * can be property-tested: which needs are for the selected coordinator and
  * which are elsewhere, the catch-up in words, the commits shown before the
- * fold is opened, and a tile's tone and age.
+ * fold is opened and what each calls its repository, and a tile's tone and
+ * age.
  */
 import type { Tile, TileState } from "@upkeep/api/coordinators/Schema";
 import { isStale } from "@upkeep/api/coordinators/tiles";
-import type { CoordinatorId } from "@upkeep/api/ids";
+import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { CatchUp, Commit } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
 import type { DateTime } from "effect";
@@ -74,6 +75,25 @@ export const webLink = (link: string | undefined) => {
 };
 
 export const shortSha = (commit: Pick<Commit, "sha">) => commit.sha.slice(0, 7);
+
+const nameOf = (repo: RepoSlug) => repo.slice(repo.indexOf("/") + 1);
+
+/**
+ * What a commit's row calls its repository, `repos` being every one the list
+ * is of: nothing when there's only one, else its name without the owner, or
+ * the whole `owner/name` when another of them has the same name.
+ */
+export const repoLabel = (repo: RepoSlug, repos: ReadonlyArray<RepoSlug>) => {
+  if (repos.length < 2) return undefined;
+
+  const name = nameOf(repo).toLowerCase();
+
+  return repos.some(
+    (other) => other !== repo && nameOf(other).toLowerCase() === name,
+  )
+    ? repo
+    : nameOf(repo);
+};
 
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;

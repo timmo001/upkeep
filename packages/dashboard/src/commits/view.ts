@@ -3,6 +3,7 @@
  * can be property-tested: a commit as a table row, the time and status
  * columns' words, and the next page joined to the rows already drawn.
  */
+import type { RepoSlug } from "@upkeep/api/ids";
 import type { Commit } from "@upkeep/api/sidebar";
 import { since } from "../live/support.ts";
 
@@ -32,6 +33,16 @@ export const rowOf = (commit: Commit): CommitRow => ({
   standing: commit.standing,
   behind: (commit.behind ?? []).join(", "),
 });
+
+/**
+ * Whether the table has a Repository column: only with more than one to show,
+ * the list being of several (`repos`) and the filter (`chosen`) not narrowing
+ * it to one.
+ */
+export const showsRepository = (
+  repos: ReadonlyArray<RepoSlug>,
+  chosen: RepoSlug | undefined,
+) => chosen === undefined && repos.length > 1;
 
 /** The rows with the next page after them; a commit already drawn keeps its place. */
 export const appended = (

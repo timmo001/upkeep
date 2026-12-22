@@ -1,16 +1,16 @@
 /**
  * The Commits sheet, `<upkeep-commits>`: every commit on the default branch of
  * a coordinator's repositories, or of every coordinator's, in one Groundwork
- * table with its repository, short sha (a link to GitHub), message, author,
- * how long ago, and whether it is live (with the connected machines still
- * behind it, when there are any) or only pushed. A coordinator and a
- * repository narrow it; the right column's All commits button opens it for
- * the coordinator it follows, and `?repo=` in the address opens it on one
- * repository (across every coordinator unless `?coordinator=` picks one), the
- * address following the filter as it changes. The server pages the commits
- * (plain HTTP, as the column's are, `client.ts`): the table asks for the next
- * page as its last rows come into view, and the older commits are read from
- * GitHub as they are asked for.
+ * table with its repository (when there's more than one to show), short sha
+ * (a link to GitHub), message, author, how long ago, and whether it is live
+ * (with the connected machines still behind it, when there are any) or only
+ * pushed. A coordinator and a repository narrow it; the right column's All
+ * commits button opens it for the coordinator it follows, and `?repo=` in the
+ * address opens it on one repository (across every coordinator unless
+ * `?coordinator=` picks one), the address following the filter as it changes.
+ * The server pages the commits (plain HTTP, as the column's are,
+ * `client.ts`): the table asks for the next page as its last rows come into
+ * view, and the older commits are read from GitHub as they are asked for.
  */
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -41,6 +41,7 @@ import {
   appended,
   type CommitRow,
   rowOf,
+  showsRepository,
   standingLabel,
   standingTone,
   timeText,
@@ -344,7 +345,9 @@ export class CommitsSheet extends Sheet {
 
   private columns(now: number): ReadonlyArray<TableColumn<CommitRow>> {
     return [
-      { id: "repo", header: "Repository", sortable: false },
+      ...(showsRepository(this.repos, this.repo)
+        ? [{ id: "repo", header: "Repository", sortable: false }]
+        : []),
       {
         id: "sha",
         header: "Commit",

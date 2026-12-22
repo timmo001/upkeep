@@ -6,11 +6,12 @@
  * switch; what needs the user on one line, with the first of it and how many
  * are elsewhere, opening Decisions; since the user last pressed Caught up, what
  * landed, in one line; the status tiles the coordinator sets itself; the
- * commits, folded, with how many aren't live yet and an All commits button
- * that opens the Commits sheet for the coordinator; and the work, folded. A
- * panel that is cut short (the Needs-you card with more than its first line,
- * the work past the few listed) ends in a Show all button, which opens its
- * sheet filtered to the coordinator; a panel that shows everything has none.
+ * commits, folded, each naming its repository when the coordinator has more
+ * than one, with how many aren't live yet and an All commits button that
+ * opens the Commits sheet for the coordinator; and the work, folded. A panel
+ * that is cut short (the Needs-you card with more than its first line, the
+ * work past the few listed) ends in a Show all button, which opens its sheet
+ * filtered to the coordinator; a panel that shows everything has none.
  *
  * The held items come from the page's one feed (`heldContext`); the
  * handovers, the names and the coordinator's work and workers are followed one
@@ -29,10 +30,10 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { isStale } from "@upkeep/api/coordinators/tiles";
-import { CoordinatorId, type WorkId } from "@upkeep/api/ids";
+import { CoordinatorId, type RepoSlug, type WorkId } from "@upkeep/api/ids";
 import { LiveItem } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
-import type { CatchUp, CommitList } from "@upkeep/api/sidebar";
+import type { CatchUp, Commit, CommitList } from "@upkeep/api/sidebar";
 import { isQuiet } from "@upkeep/api/sidebar";
 import type { Work as WorkItem } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
@@ -55,6 +56,7 @@ import {
   commitsShown,
   type Need,
   lineOf,
+  repoLabel,
   type Scope,
   scopes,
   shortSha,
@@ -226,12 +228,29 @@ export class Needs extends Sheet {
     }
 
     .commit {
-      display: flex;
-      gap: var(--gw-space-2, 0.5rem);
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      column-gap: var(--gw-space-2, 0.5rem);
       align-items: baseline;
       min-width: 0;
       color: inherit;
       text-decoration: none;
+    }
+
+    .under {
+      grid-column: 2;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    /* The whole owner/name, for a screen reader in place of the short one */
+    .spoken {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
 
     .commit:hover .subject {
@@ -667,6 +686,45 @@ export class Needs extends Sheet {
     </section>`;
   }
 
+  /** A commit's row; with several repositories, a quiet line under its subject names its own, beside the machines behind it. */
+  private commitRow(commit: Commit, repos: ReadonlyArray<RepoSlug>) {
+    const repo = repoLabel(commit.repo, repos);
+
+    const behind =
+      commit.behind === undefined
+        ? undefined
+        : `${commit.behind.join(", ")} behind`;
+
+    return html`<li>
+      <a
+        class="commit"
+        href=${commit.url}
+        target="_blank"
+        rel="noopener"
+        data-commit=${commit.sha}
+        data-standing=${commit.standing}
+        title=${repo === undefined ? commit.subject : `${commit.repo}\n${commit.subject}`}
+      >
+        <code>${shortSha(commit)}</code>
+        <span class="subject">${commit.subject}</span>
+        ${
+          repo === undefined
+            ? nothing
+            : html`<span class="behind under" data-repo=${commit.repo}
+                ><span aria-hidden="true">${repo}</span
+                ><span class="spoken">${commit.repo}</span
+                >${behind === undefined ? nothing : ` · ${behind}`}</span
+              >`
+        }
+      </a>
+      ${
+        repo !== undefined || behind === undefined
+          ? nothing
+          : html`<span class="behind">${behind}</span>`
+      }
+    </li>`;
+  }
+
   private commitsSection() {
     const list = this.commits;
 
@@ -705,28 +763,7 @@ export class Needs extends Sheet {
               ${repeat(
                 shown,
                 (commit) => `${commit.repo}@${commit.sha}`,
-                (commit) =>
-                  html`<li>
-                    <a
-                      class="commit"
-                      href=${commit.url}
-                      target="_blank"
-                      rel="noopener"
-                      data-commit=${commit.sha}
-                      data-standing=${commit.standing}
-                      title=${commit.subject}
-                    >
-                      <code>${shortSha(commit)}</code>
-                      <span class="subject">${commit.subject}</span>
-                    </a>
-                    ${
-                      commit.behind === undefined
-                        ? nothing
-                        : html`<span class="behind"
-                            >${commit.behind.join(", ")} behind</span
-                          >`
-                    }
-                  </li>`,
+                (commit) => this.commitRow(commit, list?.repos ?? []),
               )}
             </ul>`
       }

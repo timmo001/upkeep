@@ -4,7 +4,8 @@
  * elsewhere, the first is the first in the order given; not-live commits are
  * all shown, before at most a few of the rest in the order given; a stale tile
  * is never drawn as a state it was; the catch-up says nothing new when it is
- * quiet and counts what it has otherwise.
+ * quiet and counts what it has otherwise; a commit names its repository only
+ * when the list is of several, and no two of them read alike.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -17,6 +18,7 @@ import {
   commitsShown,
   lineOf,
   recentLive,
+  repoLabel,
   tileTone,
   webLink,
 } from "./view.ts";
@@ -84,6 +86,45 @@ propTest(
       expect(shown.slice(notLive.length)).toEqual(rest.slice(0, recentLive));
     },
   ),
+);
+
+// GitHub reads `acme/upkeep` and `acme/Upkeep` as one repository
+const slugs = gen.uniqueArray(
+  gen
+    .record({
+      owner: gen.constantFrom("acme", "globex", "timmo001"),
+      name: gen.constantFrom("upkeep", "Upkeep", "kestrel", "docs"),
+    })
+    .map(({ owner, name }) => RepoSlug.make(`${owner}/${name}`)),
+  { minLength: 1, maxLength: 6, by: (repo) => repo.toLowerCase() },
+);
+
+propTest(
+  "a commit names its repository only among several, short unless another has the same name",
+  property(slugs, (repos) => {
+    const labels = repos.map((repo) => repoLabel(repo, repos));
+
+    if (repos.length === 1) {
+      expect(labels).toEqual([undefined]);
+
+      return;
+    }
+
+    // Two repositories never read the same, whatever their names share
+    expect(new Set(labels.map((label) => label?.toLowerCase())).size).toBe(
+      repos.length,
+    );
+
+    for (const [index, repo] of repos.entries()) {
+      const [, name = ""] = repo.split("/");
+
+      const shared = repos.filter(
+        (each) => each.split("/")[1]?.toLowerCase() === name.toLowerCase(),
+      ).length;
+
+      expect(labels[index]).toBe(shared > 1 ? repo : name);
+    }
+  }),
 );
 
 const now = DateTime.makeUnsafe("2026-12-18T14:00:00.000Z");

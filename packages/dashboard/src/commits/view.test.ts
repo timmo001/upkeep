@@ -1,15 +1,16 @@
 /**
  * What the Commits sheet works out, as properties: a commit is one row keyed by
  * its repository and sha, the next page joins the rows without repeating or
- * reordering any, and times read as how long ago until a commit is over a
- * month old.
+ * reordering any, times read as how long ago until a commit is over a month
+ * old, and the Repository column shows only when there's more than one to
+ * show.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { RepoSlug } from "@upkeep/api/ids";
 import type { Commit } from "@upkeep/api/sidebar";
-import { appended, rowOf, timeText } from "./view.ts";
+import { appended, rowOf, showsRepository, timeText } from "./view.ts";
 
 const commit = (
   sha: string,
@@ -43,6 +44,26 @@ propTest(
       new Set([...rows, ...page].map((row) => row.key)).size,
     );
   }),
+);
+
+propTest(
+  "the Repository column shows only with several repositories and none picked",
+  property(
+    gen.record({
+      repos: gen.uniqueArray(gen.constantFrom("a/a", "a/b", "b/a", "b/b"), {
+        maxLength: 4,
+      }),
+      chosen: gen.constantFrom(undefined, "a/a", "b/b"),
+    }),
+    ({ repos, chosen }) => {
+      expect(
+        showsRepository(
+          repos.map((repo) => RepoSlug.make(repo)),
+          chosen === undefined ? undefined : RepoSlug.make(chosen),
+        ),
+      ).toBe(chosen === undefined && new Set(repos).size > 1);
+    },
+  ),
 );
 
 test("a row is keyed by repository and sha, shows the short sha, and names the machines behind", () => {
