@@ -63,6 +63,35 @@ export interface WorkView {
 const startsOpen = (view: WorkView, group: boolean) =>
   view.display === "expanded" || (group && view.live);
 
+/** The rows of a group, each by the key the chat keeps it open or shut under, with the one thought or call it shows. A group that is one thought is that thought's own row. */
+const rowsOf = (group: Group) => {
+  const key = `work:${group.key}`;
+  const [only] = group.items;
+
+  if (group.items.length === 1 && only?.kind === "thought")
+    return [{ key, outer: true, work: only }];
+
+  return [
+    { key, outer: true, work: undefined },
+    ...group.items.map((work) => ({
+      key: `${work.kind}:${work.key}`,
+      outer: false,
+      work,
+    })),
+  ];
+};
+
+export const foldKeys = (group: Group) => rowsOf(group).map((row) => row.key);
+
+/** Whether everything in a group that can open is open. Hidden work doesn't open, and nor does a row with nothing to show. */
+export const allOpen = (group: Group, view: WorkView) =>
+  view.display !== "hidden" &&
+  rowsOf(group).every(
+    ({ key, outer, work }) =>
+      view.open(key, startsOpen(view, outer)) ||
+      (work !== undefined && !hasDetail(work)),
+  );
+
 const icons: Record<ToolKind, string> = {
   shell: phTerminalWindow,
   read: phFileText,

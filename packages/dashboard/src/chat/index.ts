@@ -114,6 +114,7 @@ import {
   phArrowClockwise,
   phArrowDown,
   phArrowsInLineVertical,
+  phArrowsOutLineVertical,
   phCaretDown,
   phCaretLeft,
   phCaretUp,
@@ -180,7 +181,13 @@ import {
   spoken,
   type Turn,
 } from "./turns.ts";
-import { workGroup, workStyles, type WorkView } from "./work.ts";
+import {
+  allOpen,
+  foldKeys,
+  workGroup,
+  workStyles,
+  type WorkView,
+} from "./work.ts";
 
 type Status = "none" | "loading" | "live" | "ended" | "missing" | "unreachable";
 
@@ -364,6 +371,7 @@ export class Chat extends LitElement {
     held: { state: true },
     repositories: { state: true },
     cancelling: { state: true },
+    folding: { state: true },
   };
 
   static override readonly styles = css`
@@ -750,6 +758,9 @@ export class Chat extends LitElement {
   declare private cancelling: boolean;
   /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
   private readonly toggled = new Map<string, boolean>();
+  /** Expand all or Collapse all, pressed for one session: it stands over the setting until he leaves it. */
+  declare private folding:
+    { readonly session: SessionId; readonly open: boolean } | undefined;
   /** The long messages he has opened in full. */
   private readonly unfolded = new Set<string>();
   private readonly copying = new CopyFeedback((state) => {
@@ -918,6 +929,7 @@ export class Chat extends LitElement {
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     this.cancelling = false;
+    this.folding = undefined;
     // The agents' elapsed times move on once a minute, as the left column's do
     new Clock(this);
 
@@ -1176,6 +1188,12 @@ export class Chat extends LitElement {
       );
 
     this.hold = undefined;
+
+    // Leaving the session Expand all was pressed for puts it back to the setting
+    if (this.folding !== undefined && this.folding.session !== wanted) {
+      this.clearFolds();
+      this.folding = undefined;
+    }
 
     if (this.sessionFiber !== undefined)
       void Effect.runFork(Fiber.interrupt(this.sessionFiber));
@@ -2355,18 +2373,100 @@ export class Chat extends LitElement {
     if (open === fallback) this.toggled.delete(key);
     else this.toggled.set(key, open);
 
+    // The header's toggle says whether anything is still folded
+    this.requestUpdate();
+
     // `pinned` is left as it is: at the bottom the view follows the row
     // as it glides, and anywhere else nothing moves it
   }
 
-  /** What the work rows need from the chat: the setting, whether it's going on now, and what he has opened. */
+  /** How much of the open session's work shows: the setting, unless the header's toggle says otherwise. */
+  private get shown(): Display {
+    if (this.folding === undefined) return this.display;
+
+    if (this.folding.open) return "expanded";
+
+    return this.display === "expanded" ? "collapsed" : this.display;
+  }
+
+  /** What the work rows need from the chat: how much to show, whether it's going on now, and what he has opened. */
   private workView(live: boolean): WorkView {
     return {
-      display: this.display,
+      display: this.shown,
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
       toggled: (key, open, fallback) => this.remember(key, open, fallback),
     };
+  }
+
+  /** The loaded transcript's groups of work, each with whether its turn is still at it. */
+  private groups() {
+    return this.items.flatMap((item) => {
+      if (!("turn" in item)) return [];
+
+      const live = this.live(item.key);
+
+      return item.turn.blocks.flatMap((block) =>
+        block.kind === "work" ? [{ group: block, live }] : [],
+      );
+    });
+  }
+
+  /** Forgets what he opened or shut in the loaded transcript. */
+  private clearFolds() {
+    for (const { group } of this.groups())
+      for (const key of foldKeys(group)) this.toggled.delete(key);
+  }
+
+  /**
+   * Opens every row of the session's work, or goes back to the setting. With
+   * the setting on Expanded that would shut nothing, so Collapse all folds
+   * them as Collapsed does.
+   */
+  private foldAll(open: boolean) {
+    const session = this.following;
+
+    if (session === undefined) return;
+
+    // The row he's reading stays put as those above it grow or shrink
+    const place = this.pinned ? undefined : this.placeAt();
+
+    this.hold = place && { ...place, until: performance.now() + holdFor };
+    this.clearFolds();
+    this.folding =
+      open || this.display === "expanded" ? { session, open } : undefined;
+    // What he'd opened by hand may be all that changed
+    this.requestUpdate();
+  }
+
+  /** Expand all while anything in the loaded transcript is folded, Collapse all once it's all open. */
+  private foldButton() {
+    if (this.following === undefined) return nothing;
+
+    const groups = this.groups();
+
+    const open =
+      groups.length === 0
+        ? this.folding?.open === true
+        : groups.every(({ group, live }) =>
+            allOpen(group, this.workView(live)),
+          );
+
+    const label = open ? "Collapse all" : "Expand all";
+
+    return html`<gw-button
+      size="small"
+      appearance="plain"
+      variant="neutral"
+      labels="hide"
+      toggle
+      ?pressed=${open}
+      label=${label}
+      icon=${open ? phArrowsInLineVertical : phArrowsOutLineVertical}
+      data-fold-all
+      @click=${() => this.foldAll(!open)}
+      >${label}</gw-button
+    >`;
   }
 
   /** The agents the session started where one of them did: a card each, or a fold when there are many. */
@@ -2694,6 +2794,7 @@ export class Chat extends LitElement {
 
     if (selected?.session === undefined)
       return html`<h2 class="name">${coordinator.name}</h2>
+        ${this.foldButton()}
         <upkeep-about
           .coordinator=${coordinator}
           .profile=${session?.profile}
@@ -2723,6 +2824,7 @@ export class Chat extends LitElement {
       <h2 class="title">
         ${session === undefined ? "Worker" : capitalised(session.title)}
       </h2>
+      ${this.foldButton()}
       <upkeep-about
         .coordinator=${coordinator}
         .session=${session}
