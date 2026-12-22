@@ -61,6 +61,8 @@ const json = (
 
 interface Answers {
   readonly pull?: { readonly base: string; readonly head: string };
+  /** The repository the pull request's branch is on, the reviewed one by default. */
+  readonly from?: string | null;
   readonly commits?: number;
   readonly status?: number;
   readonly tokenFails?: boolean;
@@ -87,14 +89,23 @@ const run = async (call: StepInput<"review">, answers: Answers = {}) => {
 
     const path = url.pathname;
 
-    if (/\/pulls\/\d+$/.test(path))
+    if (/\/pulls\/\d+$/.test(path)) {
+      const from = answers.from === undefined ? repo : answers.from;
+
       return json(request, 200, {
-        base: { sha: answers.pull?.base ?? base },
-        head: { sha: answers.pull?.head ?? head },
+        base: { sha: answers.pull?.base ?? base, repo: { full_name: repo } },
+        head: {
+          sha: answers.pull?.head ?? head,
+          repo: from === null ? null : { full_name: from },
+        },
       });
+    }
 
     if (/\/commits\/[^/]+$/.test(path))
       return json(request, 200, { sha: resolved });
+
+    if (path === `/repos/${repo}`)
+      return json(request, 200, { default_branch: "main" });
 
     if (path.includes("/compare/"))
       return json(request, 200, {
@@ -202,6 +213,23 @@ test("a `to` that isn't a full SHA is resolved to one for the checkout, and a fu
 
   expect(full.findings[0]?.data).toMatchObject({ ref: head });
   expect(full.urls.some((url) => url.includes("/commits/"))).toBe(false);
+});
+
+test("only the repository's own branch is checked out as its own code", async () => {
+  const foreign = async (answers: Answers, call = input({ pr: 7 })) =>
+    (await run(call, answers)).findings[0]?.data;
+
+  expect(await foreign({})).toMatchObject({ foreign: false });
+  expect(await foreign({ from: "someone/widgets" })).toMatchObject({
+    foreign: true,
+  });
+  expect(await foreign({ from: null })).toMatchObject({ foreign: true });
+  expect(await foreign({}, input({ branch: "feature" }))).toMatchObject({
+    foreign: false,
+  });
+  expect(await foreign({}, input({ from: "main", to: head }))).toMatchObject({
+    foreign: true,
+  });
 });
 
 test("an empty range finds nothing", async () => {

@@ -39,10 +39,13 @@ const Compare = Schema.Struct({
   merge_base_commit: Schema.Struct({ sha: Schema.String }),
 });
 
-const Pull = Schema.Struct({
-  base: Schema.Struct({ sha: Schema.String }),
-  head: Schema.Struct({ sha: Schema.String }),
+/** A branch's repository is null once a fork is deleted. */
+const Side = Schema.Struct({
+  sha: Schema.String,
+  repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })),
 });
+
+const Pull = Schema.Struct({ base: Side, head: Side });
 
 const Commit = Schema.Struct({ sha: Schema.String });
 
@@ -56,6 +59,8 @@ const Range = Schema.Struct({
   /** Where the checkout is made: a branch, a pull request's head or a SHA. */
   ref: Schema.String,
   label: Schema.String,
+  /** The head isn't known to be the repository's own code. */
+  foreign: Schema.Boolean,
 });
 
 type Range = typeof Range.Type;
@@ -98,6 +103,7 @@ export const check = Effect.fn("review.check")(function* (
         base: pull.base.sha,
         head: pull.head.sha,
         ref: `refs/pull/${target.pr}/head`,
+        foreign: pull.head.repo?.full_name !== pull.base.repo?.full_name,
       };
     }
 
@@ -110,6 +116,7 @@ export const check = Effect.fn("review.check")(function* (
         base: found.default_branch,
         head: target.branch,
         ref: target.branch,
+        foreign: false,
       };
     }
 
@@ -125,7 +132,8 @@ export const check = Effect.fn("review.check")(function* (
           ),
         )).sha;
 
-    return { base: target.from, head: target.to, ref: to };
+    // A bare commit can be one a fork's pull request brought
+    return { base: target.from, head: target.to, ref: to, foreign: true };
   });
 
   const compared = yield* read(
@@ -149,6 +157,7 @@ export const check = Effect.fn("review.check")(function* (
     base: compared.merge_base_commit.sha,
     ref: ends.ref,
     label: label(target),
+    foreign: ends.foreign,
   };
 
   return [
@@ -204,6 +213,7 @@ export const act = Effect.fn("review.act")(function* (
       findings: [],
       workspace: "checkout",
       ref: range.ref,
+      foreign: range.foreign,
       edits: false,
       ...(input.timeBox !== undefined && { minutes: input.timeBox }),
     }),

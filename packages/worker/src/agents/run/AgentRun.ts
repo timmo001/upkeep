@@ -127,6 +127,11 @@ export interface AgentRequest {
    * one. It lives until the caller's scope closes, unless the run ends held.
    */
   readonly on?: Worktree;
+  /**
+   * The checkout's code isn't known to be the repository's own, such as a
+   * fork's pull request: mise is told to ignore its config, never to trust it.
+   */
+  readonly foreign?: boolean;
   /** Hold the change for review whatever the repository's push policy says. */
   readonly reviewFirst?: boolean;
   /**
@@ -1702,6 +1707,25 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * A session runs in OpenCode's service, where mise refuses a new worktree's
+   * config until it's trusted or ignored: a `claude` that's a mise shim exits
+   * before its first turn. Trusting lets the config run code, so a foreign
+   * checkout is ignored instead.
+   */
+  const settleMise = (directory: string, foreign: boolean) =>
+    Effect.gen(function* () {
+      if (foreign)
+        yield* git.exec("mise", ["trust", "--ignore", directory], {
+          cwd: directory,
+        });
+      else if (
+        (yield* fs.exists(`${directory}/mise.toml`)) ||
+        (yield* fs.exists(`${directory}/.mise.toml`))
+      )
+        yield* git.exec("mise", ["trust"], { cwd: directory });
+    }).pipe(Effect.ignore);
+
   const run = Effect.fn("AgentRun.run")(function* (request: AgentRequest) {
     const current = yield* CurrentRun;
 
@@ -1747,6 +1771,9 @@ export const make = Effect.gen(function* () {
                   name: request.key,
                   run: current.run.id,
                 });
+
+      if (workspace.worktree !== undefined)
+        yield* settleMise(workspace.path, request.foreign === true);
 
       const ledger = pickable
         ? yield* handoffs.ledger(
