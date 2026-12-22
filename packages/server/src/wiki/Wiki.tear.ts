@@ -3,7 +3,7 @@
  * seeded, overlapping proposals of every kind (fixes, decisions, new pages,
  * with and without the user's words, some naming a decision of theirs so
  * they're held, some urgent, some repeating a key), answers to the held items
- * from his side (approve and reject),
+ * from the user's side (approve and reject),
  * `approve` and `reject` calls, `land` (all, a batch of one, or one named
  * proposal) and a remote that refuses pushes now and then. Every proposal's
  * text carries a token of its own, so it can be found in the checkout.
@@ -17,7 +17,7 @@
  * snapshots hold no commit ids, paths or times.
  *
  * It checks that a decision of the user's never changes or goes without their
- * words or approval; that a held change never reaches the checkout without his
+ * words or approval; that a held change never reaches the checkout without an
  * `approve` answer (no unlanded text is in any file; a landed held proposal's
  * item was answered approve and its commit says so); that a landed section
  * always equals the latest landed text for it, with no heading twice and no

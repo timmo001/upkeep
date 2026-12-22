@@ -46,7 +46,7 @@ const seed = Effect.gen(function* () {
       path,
       title: path,
       kind,
-      // Each entry proposed is already his decision, so changing it is held
+      // Each entry proposed is already the user's decision, so changing it is held
       markdown: `---\ntitle: ${path}\n---\n\n## Decisions\n\n${[
         ...new Set(
           proposals.flatMap(([page, heading]) =>
@@ -56,7 +56,7 @@ const seed = Effect.gen(function* () {
       ]
         .map(
           (heading) =>
-            `### ${heading}\n\nKind: design decision, set by him\nSays: What the page already held.\n`,
+            `### ${heading}\n\nKind: design decision, set by the user\nSays: What the page already held.\n`,
         )
         .join("\n")}`,
     });
