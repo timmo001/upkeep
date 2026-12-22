@@ -37,6 +37,7 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { WorkerConfig, layerOf, type File } from "../../runtime/Config.ts";
 import { Identity } from "../../runtime/Hello.ts";
+import * as Attachments from "./Attachments.ts";
 
 export const start = Date.parse("2026-03-10T12:00:00Z");
 
@@ -216,6 +217,7 @@ export const layer = (
     coordinatorsLayer,
     Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
     layerOf(options.file ?? {}),
+    Attachments.layerNone,
   ).pipe(
     Layer.provideMerge(BunServices.layer),
     Layer.provideMerge(layerConfig(root, options.path)),

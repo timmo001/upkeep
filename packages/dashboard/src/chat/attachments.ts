@@ -1,19 +1,14 @@
 /**
  * What the composer holds to send beside its text, kept apart from the
  * element so it can be property-tested: which files fit under the caps the
- * contract sets (10 MiB each, 25 MiB together), what a file with no type is
- * called, and how a size reads. The bytes themselves stay in memory only: a
- * message's files are too big for the browser's storage, so the outbox keeps
- * them for as long as the page is open, through a failed send and a retry,
- * and not after it closes.
+ * contract sets (100 MiB each, 250 MiB together), what a file with no type is
+ * called, and how a size reads. A file is held as the browser gave it, never
+ * read into memory or stored: the outbox keeps it for as long as the page is
+ * open, through a failed send and a retry, and not after it closes.
  */
-import {
-  type Attachment,
-  maxAttachmentBytes,
-  maxAttachmentsBytes,
-} from "@upkeep/api/sessions/Schema";
+import { maxAttachmentBytes, maxAttachmentsBytes } from "@upkeep/api/files";
 
-/** A file chosen, pasted or dropped, read and ready to send. */
+/** A file chosen, pasted or dropped, ready to send. */
 export interface Attached {
   /** Tells it apart from another of the same name while it's held. */
   readonly id: string;
@@ -21,8 +16,8 @@ export interface Attached {
   readonly mime: string;
   /** Its size in bytes, which is what the caps count. */
   readonly bytes: number;
-  /** Its bytes, base64. */
-  readonly data: string;
+  /** The file itself, sent as it is. */
+  readonly file: Blob;
   /** A temporary address to show an image from, when it is one. */
   readonly preview: string | undefined;
 }
@@ -131,8 +126,11 @@ export const nameOf = (name: string, type: string, count: number) => {
   return `pasted-image-${count}.${extension}`;
 };
 
-/** What goes over the wire for the files held. */
-export const toWire = (
-  held: ReadonlyArray<Attached>,
-): ReadonlyArray<Attachment> =>
-  held.map((each) => ({ name: each.name, mime: each.mime, data: each.data }));
+/** The size of files whose upload is long enough to wait for. */
+const slowFrom = 1024 * 1024;
+
+/** `Sending`, with how far its files have got when they're big enough to wait for. */
+export const sendingLabel = (sent: number | undefined, total: number) =>
+  sent === undefined || total < slowFrom || sent >= total
+    ? "Sending"
+    : `Sending · ${Math.floor((sent / total) * 100)}%`;

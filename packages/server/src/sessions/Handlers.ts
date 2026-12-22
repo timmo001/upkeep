@@ -18,6 +18,7 @@ import type { SessionRef, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { DateTime, Effect, Layer } from "effect";
+import { claiming, Files } from "../requests/Files.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
 const editors = ["dashboard", "cli", "plugin", "worker"] as const;
@@ -26,6 +27,8 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const sessions = yield* Service;
     const runs = yield* Runs;
+    const files = yield* Files;
+    const provideFiles = Effect.provideService(Files, files);
 
     const refuse = (message: string) => new Unauthorized({ message });
 
@@ -155,7 +158,14 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("sessions.say", (input) =>
         requireScope("dashboard", "cli", "worker").pipe(
-          Effect.andThen(sessions.say(input)),
+          Effect.flatMap((caller) =>
+            sessions
+              .say(input)
+              .pipe(
+                claiming(caller.token, input.files, input.key),
+                provideFiles,
+              ),
+          ),
         ),
       ),
       ServerRpcs.toLayerHandler("sessions.observe", (input) =>

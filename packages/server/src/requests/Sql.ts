@@ -11,6 +11,7 @@
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import type { RequestFile } from "@upkeep/api/files";
 import { CoordinatorId, RequestId } from "@upkeep/api/ids";
 import type { AccessToken } from "@upkeep/api/infra/Schema";
 import { Service as Infra } from "@upkeep/api/infra/Service";
@@ -19,13 +20,11 @@ import {
   NotDelivered,
   type Replied,
   type Reply,
-  type RequestFile,
   RequestNotFound,
   type Send,
   type Thread,
 } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/requests/Service";
-import { maxAttachmentsBytes } from "@upkeep/api/sessions/Schema";
 import {
   DateTime,
   Duration,
@@ -43,7 +42,7 @@ import { TokenPush } from "../notifier/TokenPush.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
-import { envelope, filesFollow } from "./envelope.ts";
+import { envelope } from "./envelope.ts";
 import { Files } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
 import { spoken } from "./spoken.ts";
@@ -200,89 +199,37 @@ export const layerSql = Layer.effect(
     });
 
     /** General's session gets the message and its files, started for it when none can take it. */
-    const deliver = (
-      request: RequestId,
-      message: string,
-      sent: ReadonlyArray<RequestFile>,
-    ) => {
-      const ids = sent.length === 0 ? undefined : sent.map((file) => file.id);
+    const deliver = (message: string, sent: ReadonlyArray<RequestFile>) => {
+      const files =
+        sent.length === 0 ? {} : { files: sent.map((file) => file.id) };
 
-      const wake = (text: string) =>
-        hooks.wake({
-          coordinator: general,
-          reason: "ask",
-          message: text,
-          ...(ids !== undefined && { files: ids }),
-        });
-
-      return wake(message).pipe(
-        Effect.flatMap((woken) =>
-          woken
-            ? Effect.succeed(true)
-            : coordinators
-                .freshSession({
-                  coordinator: general,
-                  reason: "request",
-                  handover: message,
-                })
-                .pipe(
-                  // A start takes only words, so the files follow it
-                  Effect.andThen(
-                    ids === undefined
-                      ? Effect.void
-                      : wake(filesFollow(request, sent)),
-                  ),
-                  Effect.as(true),
-                ),
-        ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("A request didn't reach General", cause).pipe(
-            Effect.as(false),
+      return hooks
+        .wake({ coordinator: general, reason: "ask", message, ...files })
+        .pipe(
+          Effect.flatMap((woken) =>
+            woken
+              ? Effect.succeed(true)
+              : coordinators
+                  .freshSession({
+                    coordinator: general,
+                    reason: "request",
+                    handover: message,
+                    ...files,
+                  })
+                  .pipe(Effect.as(true)),
           ),
-        ),
-      );
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A request didn't reach General", cause).pipe(
+              Effect.as(false),
+            ),
+          ),
+        );
     };
 
     /** Forgets a message that didn't go, leaving its files to go with another. */
     const withdraw = Effect.fnUntraced(function* (request: RequestId) {
       yield* files.unbind(request);
       yield* sql`DELETE FROM requests WHERE id = ${request}`.pipe(orDieSql);
-    });
-
-    /** Gives the message the sender's uploads it names, or withdraws it. */
-    const bind = Effect.fnUntraced(function* (
-      message: Message,
-      ids: ReadonlyArray<string>,
-    ) {
-      if (ids.length === 0) return [];
-
-      const bound = yield* files.bind({
-        thread: message.thread,
-        request: message.id,
-        files: ids,
-      });
-
-      if (Option.isNone(bound)) {
-        yield* withdraw(message.id);
-
-        return yield* new NotDelivered({
-          refused: "no-file",
-          message: "A file isn't here any more. Attach it again.",
-        });
-      }
-
-      const bytes = bound.value.reduce((total, file) => total + file.bytes, 0);
-
-      if (bytes > maxAttachmentsBytes) {
-        yield* withdraw(message.id);
-
-        return yield* new NotDelivered({
-          refused: "too-big",
-          message: `The files are over ${maxAttachmentsBytes / 1024 / 1024} MiB together`,
-        });
-      }
-
-      return bound.value;
     });
 
     const list = Effect.fn("Requests.list")(function* (input: Thread) {
@@ -330,7 +277,9 @@ export const layerSql = Layer.effect(
         }),
       });
 
-      const attached = yield* bind(written, input.files ?? []);
+      const attached = yield* files
+        .bind({ thread, to: written.id, files: input.files ?? [] })
+        .pipe(Effect.tapError(() => withdraw(written.id)));
 
       const message: Message =
         attached.length === 0 ? written : { ...written, files: attached };
@@ -366,7 +315,6 @@ export const layerSql = Layer.effect(
 
       const delivered = yield* waking.withPermits(1)(
         deliver(
-          message.id,
           envelope({
             request: message.id,
             token,

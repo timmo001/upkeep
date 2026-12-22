@@ -7,7 +7,7 @@
  * ignores it, the plugin retries without it on an older binary, and a bump
  * would strand machines not yet upgraded.
  */
-export const protocol = 31;
+export const protocol = 32;
 
 /**
  * The dashboard's build version on every request, and the running server's on

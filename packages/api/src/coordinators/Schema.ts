@@ -5,6 +5,7 @@
  * with a reason, after which it goes to General.
  */
 import { Schema } from "effect";
+import { RequestFileId } from "../files.ts";
 import { HeldKind } from "../held/Schema.ts";
 import {
   CoordinatorId,
@@ -477,6 +478,8 @@ export const FreshSession = Schema.Struct({
   coordinator: CoordinatorId,
   handover: Schema.optionalKey(Schema.NonEmptyString),
   reason: Schema.Literals(["work-done", "age", "switch", "by-hand", "request"]),
+  /** Files the caller already uploaded, to go with the session's first message. */
+  files: Schema.optionalKey(Schema.Array(RequestFileId)),
 });
 
 export interface FreshSession extends Schema.Schema.Type<typeof FreshSession> {}

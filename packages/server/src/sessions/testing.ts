@@ -93,7 +93,8 @@ export interface Delivery {
   readonly key: string;
   readonly session: string;
   readonly message: string;
-  readonly attachments?: ReadonlyArray<{ readonly name: string }> | undefined;
+  /** The names of the files that came with it. */
+  readonly files?: ReadonlyArray<{ readonly name: string }> | undefined;
   readonly steer?: boolean | undefined;
 }
 
@@ -344,7 +345,7 @@ export const standIns = Layer.effectContext(
 
             return session;
           }),
-        "worker.message": ({ key, session, message, attachments, steer }) =>
+        "worker.message": ({ key, session, message, files, steer }) =>
           Effect.gen(function* () {
             yield* Ref.update(attempts, (all) => [...all, key]);
             yield* hereOrGone(machine, session);
@@ -355,7 +356,7 @@ export const standIns = Layer.effectContext(
 
             yield* Ref.set(delivered, [
               ...sent,
-              { machine, key, session, message, attachments, steer },
+              { machine, key, session, message, files, steer },
             ]);
           }),
         "worker.transcript": ({ session }) =>

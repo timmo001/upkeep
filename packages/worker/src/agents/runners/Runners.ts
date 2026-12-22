@@ -35,6 +35,7 @@ import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
 import { Identity } from "../../runtime/Hello.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { SessionRunner } from "../../runtime/Ports.ts";
+import { Attachments, type Prompt } from "./Attachments.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
@@ -59,8 +60,21 @@ export const layer = Layer.effect(
     const messageLock = yield* Semaphore.make(1);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const attachments = yield* Attachments;
     const started = new Map<string, Session>();
     const sent = new Set<string>();
+
+    /** Prompts with the pictures; one OpenCode can't read is left to its listed path. */
+    const send = (session: string, prompt: Prompt) =>
+      oc
+        .prompt(session, prompt.text, prompt.files)
+        .pipe(
+          Effect.catchTag("OpenCodeRejected", (error) =>
+            prompt.files.length === 0
+              ? Effect.fail(error)
+              : oc.prompt(session, prompt.text),
+          ),
+        );
 
     const remember = (key: string) => {
       sent.add(key);
@@ -120,6 +134,12 @@ export const layer = Layer.effect(
           ),
         ));
 
+      // Before the session is made, so a file that can't be got leaves none
+      const prompt = yield* attachments.prompt(
+        Headless.promptText(input),
+        input.files ?? [],
+      );
+
       // From the moment the session exists until it's prompted (and has its
       // terminal), anything but success, an interruption included, gives it
       // up: archived and with its key stripped, so a retry makes a new one
@@ -145,7 +165,7 @@ export const layer = Layer.effect(
 
           yield* restore(
             Effect.gen(function* () {
-              yield* oc.prompt(info.id, Headless.promptText(input)).pipe(
+              yield* send(info.id, prompt).pipe(
                 onSession(id),
                 Effect.mapError((error) =>
                   Predicate.isTagged(error, "NotRunningHere")
@@ -204,7 +224,7 @@ export const layer = Layer.effect(
           Effect.orElseSucceed((): ReadonlyArray<SessionId> => []),
         ),
       start: (input) => lock.withPermits(1)(begin(input)),
-      message: ({ key, session, message, attachments, steer }) =>
+      message: ({ key, session, message, files, steer }) =>
         // Under the lock, so a steer's interrupt and its prompt are one step:
         // no other message lands between them
         messageLock.withPermits(1)(
@@ -212,14 +232,20 @@ export const layer = Layer.effect(
             sent.has(key)
               ? Effect.void
               : Effect.gen(function* () {
-                  // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
-                  if (steer === true) yield* oc.interrupt(session);
+                  const prompt = yield* attachments.prompt(
+                    message,
+                    files ?? [],
+                  );
 
-                  yield* oc.prompt(session, message, attachments);
-                }).pipe(
-                  onSession(session),
-                  Effect.tap(() => Effect.sync(() => remember(key))),
-                ),
+                  yield* Effect.gen(function* () {
+                    // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
+                    if (steer === true) yield* oc.interrupt(session);
+
+                    yield* send(session, prompt);
+                  }).pipe(onSession(session));
+
+                  remember(key);
+                }),
           ),
         ),
       transcript: (input) =>

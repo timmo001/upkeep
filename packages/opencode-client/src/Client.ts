@@ -8,7 +8,6 @@
  * or a body missing a required field). Unknown fields are ignored.
  */
 import { SessionId } from "@upkeep/api/ids";
-import type { Attachment } from "@upkeep/api/sessions/Schema";
 import {
   Context,
   Effect,
@@ -58,6 +57,12 @@ export interface ListInput {
   readonly archived?: boolean | undefined;
 }
 
+/** A file that goes with a prompt: where OpenCode reads it, and the name it shows. */
+export interface PromptFile {
+  readonly uri: string;
+  readonly name: string;
+}
+
 export interface MessagesInput {
   readonly limit?: number | undefined;
   readonly order?: "asc" | "desc" | undefined;
@@ -98,11 +103,11 @@ export class OpenCode extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Wire.SessionInfo>, CallError>;
     /** The ids of the sessions running a turn now. */
     readonly active: () => Effect.Effect<ReadonlyArray<string>, CallError>;
-    /** Returns when queued, not when the turn ends. The attachments go as files in the prompt. */
+    /** Returns when queued, not when the turn ends. The files go with the prompt, each a `file:` or `data:` URI. */
     readonly prompt: (
       session: string,
       text: string,
-      attachments?: ReadonlyArray<Attachment>,
+      files?: ReadonlyArray<PromptFile>,
     ) => Effect.Effect<void, SessionError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
@@ -490,17 +495,14 @@ export class OpenCode extends Context.Service<
           plain(decoded(Wire.Active, "GET", "/api/session/active")).pipe(
             Effect.map((active) => Object.keys(active.data)),
           ),
-        prompt: (session, text, attachments = []) =>
+        prompt: (session, text, files = []) =>
           done(
             send("POST", sessionPath(session, "prompt"), {
               session,
               body: {
                 text,
-                ...(attachments.length > 0 && {
-                  files: attachments.map((attachment) => ({
-                    uri: `data:${attachment.mime};base64,${attachment.data}`,
-                    name: attachment.name,
-                  })),
+                ...(files.length > 0 && {
+                  files: files.map(({ uri, name }) => ({ uri, name })),
                 }),
               },
             }),

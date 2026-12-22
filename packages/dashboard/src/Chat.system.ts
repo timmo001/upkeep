@@ -1005,18 +1005,9 @@ export default areaTest<Server>({
       ).toEqual(0);
     }
 
-    // Files are held until they're sent, and only a running session takes them
-    if (chat.last === "attach" || chat.last === "paste") {
-      const refused = chat.noSession || (chat.status === "ended" && !asking);
-
-      if (refused)
-        expect(
-          chat.problem !== null,
-          "a-file-a-session-cannot-take-says-so",
-        ).toEqual(true);
-      else
-        expect(chat.files.length > 0, "an-attached-file-is-held").toEqual(true);
-    }
+    // Files are held until they're sent, whether or not a session is running
+    if (chat.last === "attach" || chat.last === "paste")
+      expect(chat.files.length > 0, "an-attached-file-is-held").toEqual(true);
 
     if (chat.last === "paste")
       expect(

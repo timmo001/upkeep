@@ -1,15 +1,28 @@
 /**
- * The pictures a person's message carried. The worker sends each one as an
- * `image` part holding its bytes, and where its `[Image N]` stands in the
- * text; here they become thumbnails, and each `[Image N]` becomes a link that
- * opens its picture.
+ * What a person's message carried beside its words. A picture OpenCode was
+ * given by hand comes as an `image` part holding its bytes, and where its
+ * `[Image N]` stands in the text; here they become thumbnails, and each
+ * `[Image N]` becomes a link that opens its picture. A file attached in a chat
+ * comes as a `file` part naming it on the server.
  */
-import { ImagePart, type TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import {
+  FilePart,
+  ImagePart,
+  type TranscriptMessage,
+} from "@upkeep/api/sessions/Schema";
 import { Option, Schema } from "effect";
 
 const decode = Schema.decodeUnknownOption(ImagePart);
 
+const decodeFile = Schema.decodeUnknownOption(FilePart);
+
 const rasterOrVector = /^image\/[a-z0-9.+-]+$/i;
+
+/** The files a message listed, in order, each kept on the server under its id. */
+export const filesOf = (message: TranscriptMessage): ReadonlyArray<FilePart> =>
+  Array.isArray(message.parts)
+    ? message.parts.flatMap((part) => Option.toArray(decodeFile(part)))
+    : [];
 
 /** The images a message carries, in order; none for one that carries none. */
 export const imagesOf = (

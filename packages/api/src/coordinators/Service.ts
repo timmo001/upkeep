@@ -36,6 +36,7 @@ import type {
   UpdateCoordinator,
 } from "./Schema.ts";
 import type { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
+import type { NotDelivered } from "../requests/Schema.ts";
 
 export interface Interface {
   readonly list: () => Effect.Effect<ReadonlyArray<Coordinator>>;
@@ -99,7 +100,11 @@ export interface Interface {
     input: FreshSession,
   ) => Effect.Effect<
     Session,
-    CoordinatorNotFound | CoordinatorRetired | NoRunner | LinkFailed
+    | CoordinatorNotFound
+    | CoordinatorRetired
+    | NoRunner
+    | LinkFailed
+    | NotDelivered
   >;
   /**
    * Asks the coordinator to save its state and start fresh: it's woken with

@@ -10,6 +10,7 @@ import { ServerRpcs } from "@upkeep/api/server";
 import { Service } from "@upkeep/api/coordinators/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Stream } from "effect";
+import { claiming, Files } from "../requests/Files.ts";
 import { requireScope } from "../tokens/scope.ts";
 import { guardSend } from "./messaging.ts";
 
@@ -169,10 +170,18 @@ export const layer = Layer.mergeAll(
     "coordinators.freshSession",
     Effect.gen(function* () {
       const coordinators = yield* Service;
+      const files = yield* Files;
 
       return (input) =>
         requireScope(...messaging).pipe(
-          Effect.andThen(() => coordinators.freshSession(input)),
+          Effect.flatMap((caller) =>
+            coordinators
+              .freshSession(input)
+              .pipe(
+                claiming(caller.token, input.files),
+                Effect.provideService(Files, files),
+              ),
+          ),
         );
     }),
   ),

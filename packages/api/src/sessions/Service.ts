@@ -11,6 +11,7 @@
  */
 import { Context, type Effect, type Stream } from "effect";
 import type { CoordinatorNotFound } from "../coordinators/Schema.ts";
+import type { NotDelivered } from "../requests/Schema.ts";
 import type { SearchQuery } from "../search.ts";
 import type { WorkNotFound } from "../work/Schema.ts";
 import type {
@@ -104,7 +105,10 @@ export interface Interface {
   /** Sends the session his message, through its machine to its runner. */
   readonly say: (
     input: Say,
-  ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  ) => Effect.Effect<
+    void,
+    SessionNotFound | SessionEnded | NoRunner | NotDelivered
+  >;
   /** The models a machine's OpenCode offers, favourites first, then recents, then by provider; from a session's machine or one named. */
   readonly models: (
     input: ModelSource,

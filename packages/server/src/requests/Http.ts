@@ -7,24 +7,25 @@
  * A missing or unknown token is a 401, another scope's a 403, a malformed
  * body a 400, and General out of reach a 503.
  *
- * Files attached to a request go over plain HTTP too, too big for the page's
- * socket: `POST requestFilesPath?name=` keeps the body as the caller's own,
- * for `send` to name, and `GET` of `<id>` reads one back, for who sent it,
- * the dashboard, the CLI and agents. Another light token's file is a 404, and
- * one over the cap a 413.
+ * Files attached to a message, to General from home or to a session from the
+ * chat, go over plain HTTP too, too big for the page's socket:
+ * `POST requestFilesPath?name=` keeps the body as the caller's own, for
+ * `send`, `sessions.say` or `coordinators.freshSession` to name, and `GET` of
+ * `<id>` reads one back, for who sent it, the dashboard, the CLI, agents and
+ * the workers that put it where a session reads it. Another light token's
+ * file is a 404, and one over the cap a 413.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import type { Caller } from "@upkeep/api/infra/Schema";
-import { authHeader } from "@upkeep/api/protocol";
 import {
-  Message,
+  maxAttachmentBytes,
   pictureTypes,
   RequestFile,
   requestFilesPath,
-  Send,
-} from "@upkeep/api/requests/Schema";
+} from "@upkeep/api/files";
+import { authHeader } from "@upkeep/api/protocol";
+import { Message, Send } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/requests/Service";
-import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
 import { Effect, Option, Schedule, Schema, Stream, Layer } from "effect";
 import {
   Headers,
@@ -178,7 +179,10 @@ const uploaded = HttpRouter.add(
         ),
       ) > maxAttachmentBytes
     )
-      return refused(413, "A file holds at most 10 MiB");
+      return refused(
+        413,
+        `A file holds at most ${maxAttachmentBytes / 1024 / 1024} MiB`,
+      );
 
     return yield* HttpServerResponse.schemaJson(RequestFile)(
       yield* files.write(
@@ -226,7 +230,9 @@ const downloaded = HttpRouter.add(
       Option.getOrUndefined(Headers.get(request.headers, authHeader)),
     );
 
-    if (![...askers, "plugin"].some((scope) => scope === caller.scope))
+    if (
+      ![...askers, "plugin", "worker"].some((scope) => scope === caller.scope)
+    )
       return wrongScope;
 
     const kept = isFileId(id)

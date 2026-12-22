@@ -4,36 +4,9 @@
  * session, so nobody reads another's conversation.
  */
 import { Schema } from "effect";
+import { RequestFile, RequestFileId } from "../files.ts";
 import { Instant, RequestId, WorkId } from "../ids.ts";
 import { Person } from "../infra/Schema.ts";
-
-/**
- * Where a page's files go, over plain HTTP since they're too big for a message
- * on the socket: `POST ?name=` with the file as the body, and `GET /<id>`.
- */
-export const requestFilesPath = "/api/requests/files";
-
-/** The types shown as pictures; every other file is downloaded. */
-export const pictureTypes: ReadonlySet<string> = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-
-/** A file's id, as the store makes them; anything else never names a file. */
-export const RequestFileId = Schema.String.check(
-  Schema.isPattern(/^file_[0-9A-Z]{26}$/),
-);
-
-export const RequestFile = Schema.Struct({
-  id: RequestFileId,
-  name: Schema.NonEmptyString,
-  mime: Schema.NonEmptyString,
-  bytes: Schema.Int,
-});
-
-export interface RequestFile extends Schema.Schema.Type<typeof RequestFile> {}
 
 const Text = Schema.String.check(
   Schema.isPattern(/\S/),
@@ -88,7 +61,7 @@ export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 export const Send = Schema.Struct({
   /** Empty only when files come with it. */
   text: Schema.String.check(Schema.isMaxLength(4000)),
-  /** Files already sent to `requestFilesPath`, to go with these words. */
+  /** Files already sent to `requestFilesPath` (`files.ts`), to go with these words. */
   files: Schema.optionalKey(Schema.Array(RequestFileId)),
   ...Spoken,
 }).check(
@@ -159,7 +132,8 @@ export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()(
 
 /**
  * Nothing was kept, so send it again: General couldn't be reached, or, when
- * `refused` says so, the files couldn't go. Their uploads are still there.
+ * `refused` says so, the files couldn't go, for a request or for a message to
+ * a session. Their uploads are still there.
  */
 export class NotDelivered extends Schema.TaggedError<NotDelivered>()(
   "NotDelivered",

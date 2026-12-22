@@ -95,3 +95,61 @@ export const send = async (
   init: RequestInit = {},
   signal?: AbortSignal,
 ) => (await call(server, path, init, signal)).json();
+
+/** How long a file being sent may go without moving before it's given up. */
+const stalled = 120_000;
+
+export interface Sending {
+  readonly type: string;
+  readonly signal?: AbortSignal | undefined;
+  /** How many of the file's bytes have gone so far. */
+  readonly progress?: ((sent: number) => void) | undefined;
+}
+
+/** `send` for a file as it is, saying how much has gone: over `XMLHttpRequest`, since `fetch` can't say. */
+export const sendFile = async (
+  server: Server,
+  path: string,
+  file: Blob,
+  { type, signal, progress }: Sending,
+) => {
+  const reply = await new Promise<Response>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const abort = () => request.abort();
+    let timer = window.setTimeout(abort, stalled);
+
+    const settled = () => {
+      window.clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+
+    const failed = () => {
+      settled();
+      reject(new Refused(0, "The server didn't answer."));
+    };
+
+    request.open("POST", new URL(path, server.base));
+    request.setRequestHeader("authorization", bearer(server.token));
+    request.setRequestHeader("content-type", type);
+
+    request.upload.onprogress = (event) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(abort, stalled);
+      progress?.(event.loaded);
+    };
+
+    request.onload = () => {
+      settled();
+      resolve(new Response(request.responseText, { status: request.status }));
+    };
+
+    request.onerror = failed;
+    request.onabort = failed;
+    signal?.addEventListener("abort", abort);
+    request.send(file);
+  });
+
+  if (!reply.ok) throw new Refused(reply.status, await reasonOf(reply));
+
+  return reply.json();
+};

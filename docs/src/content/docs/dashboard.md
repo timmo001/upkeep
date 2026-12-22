@@ -109,6 +109,24 @@ reaches every sheet (**Activity**, **Decisions**, **Pull requests**,
 page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
 
+### Attached files
+
+Pick files with **Attach**, or paste or drop them on the card: any type, up to
+100 MiB each and 250 MiB a message, with words or without, to a running session
+or as the first message of a new one. A bigger one is refused before it's sent.
+Each goes to the server as it is, ahead of the message, and the pending bubble
+says how far a large one has got.
+
+The machine the session runs on fetches each file into
+`~/.cache/upkeep/attachments/`, under an id of its own, and the message the
+session reads lists every file's name, type, size and path there. Up to four
+pictures (PNG, JPEG, WebP or GIF, 20 MiB each) are shown to the model as well.
+Allow your agents to read that folder, or they ask before opening each file.
+
+The server keeps a file for 30 days, as each machine does its copy, sweeps away
+one that no message took within an hour, and deletes a token's files when the
+token is revoked.
+
 ### The chat
 
 The chat shows the coordinator's session, with the newest page read first and
@@ -278,14 +296,11 @@ else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
 its push. In the Android app, a long press on the icon has one shortcut, **Ask
 for help**, though the app's own name and icon are the same for everyone.
 
-Photos and files go with a request: pick them with **Attach**, paste them or
-drop them on the box, up to 10 MiB each and 25 MiB a message, of any type,
-with words or without. General gets them with the request. The thread shows
-pictures (PNG, JPEG, WebP and GIF) as thumbnails that open full size, and
-anything else as its name and size, which saves it. The server keeps them with
-the message, sweeps away a file that no message took within an hour, and
-deletes a token's files when the token is revoked. Only the token that sent a
-file, your own pages and General can read it.
+Photos and files go with a request, as [Attached files](#attached-files) says.
+General gets them with the request. The thread shows pictures (PNG, JPEG, WebP
+and GIF) as thumbnails that open full size, and anything else as its name and
+size, which saves it. Only the token that sent a file, your own pages, General
+and the workers that fetch it for a session can read it.
 
 A link or text shared to it goes into the box, unsent, with no picker, and the
 share sheet lists only the app itself.

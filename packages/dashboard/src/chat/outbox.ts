@@ -10,8 +10,9 @@
  * replaced, counts as failed. A message that steers goes ahead of the ones
  * waiting rather than behind them. Files that go with a message are held by
  * the page, in memory, for as long as the entry is, so a retry sends them
- * again. What is still here when the page closes comes back
- * as unsent, since the server has no way to say whether it went.
+ * again, ahead of the message and under their own limit on standing still,
+ * which `sendTimeout` doesn't count. What is still here when the page closes
+ * comes back as unsent, since the server has no way to say whether it went.
  */
 import { Option, Schema } from "effect";
 import type { Json } from "@upkeep/api/ids";

@@ -843,14 +843,13 @@ export const layerSql = Layer.effectContext(
       );
     });
 
-    /** The `attachments` a wake's message goes with, read from its files as it's sent. */
+    /** The `files` a wake's message goes with, named as it's sent; the worker fetches them. */
     const attached = Effect.fnUntraced(function* (
       ids: ReadonlyArray<string> | undefined,
     ) {
-      const attachments =
-        ids === undefined ? [] : yield* requestFiles.attachments(ids);
+      const files = ids === undefined ? [] : yield* requestFiles.refs(ids);
 
-      return attachments.length === 0 ? {} : { attachments };
+      return files.length === 0 ? {} : { files };
     });
 
     /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
@@ -1002,14 +1001,14 @@ export const layerSql = Layer.effectContext(
             return "queued" as const;
           }
 
-          const attachments = yield* attached(input.files);
+          const files = yield* attached(input.files);
 
           const sent = yield* viaWorker(row.machine, (worker) =>
             worker["worker.message"]({
               key,
               session: decodeSessionId(row.id),
               message: input.message,
-              ...attachments,
+              ...files,
             }),
           ).pipe(Effect.result);
 
@@ -1139,7 +1138,10 @@ export const layerSql = Layer.effectContext(
       models: Models,
       brief: string | undefined,
       coordinator: CoordinatorId,
+      fileIds: ReadonlyArray<string> | undefined,
     ) {
+      const files = yield* attached(fileIds);
+
       const placed = yield* machines
         .place({
           kind: "session",
@@ -1191,6 +1193,7 @@ export const layerSql = Layer.effectContext(
             spec: Object.assign({}, spec, { machine: placed }),
             profile: pick.profile,
             ...(brief !== undefined && { brief }),
+            ...files,
           }),
         ).pipe(Effect.result);
 
@@ -1250,7 +1253,11 @@ export const layerSql = Layer.effectContext(
       return (yield* coordinators.brief({ coordinator })).text;
     });
 
-    const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
+    /** `start`, with files to go with the prompt. */
+    const startWith = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      fileIds: ReadonlyArray<string> | undefined,
+    ) {
       const owner = yield* ownerForStart({
         role: spec.role,
         parent: spec.parent,
@@ -1267,6 +1274,7 @@ export const layerSql = Layer.effectContext(
         models,
         brief,
         owner.coordinator,
+        fileIds,
       );
 
       const session: Session = {
@@ -1298,6 +1306,10 @@ export const layerSql = Layer.effectContext(
       if (owner.flagged !== undefined) yield* holdUnowned(session);
 
       return toSession(row);
+    });
+
+    const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
+      return yield* startWith(spec, undefined);
     });
 
     const link = Effect.fn("Sessions.link")(function* (input: Link) {
@@ -1393,6 +1405,7 @@ export const layerSql = Layer.effectContext(
     const freshFrom = Effect.fnUntraced(function* (
       input: Fresh,
       attach: boolean,
+      fileIds?: ReadonlyArray<string>,
     ) {
       const old = yield* requireRow(input.session);
       const session = toSession(old);
@@ -1424,6 +1437,7 @@ export const layerSql = Layer.effectContext(
         models,
         brief,
         coordinator,
+        fileIds,
       );
 
       const successor: Session = {
@@ -2731,14 +2745,14 @@ export const layerSql = Layer.effectContext(
 
       if (said.length > 0) return;
 
+      const files = yield* attached(input.files);
+
       yield* viaWorker(row.machine, (worker) =>
         worker["worker.message"]({
           key: input.key,
           session: input.session,
           message: input.text,
-          ...(input.attachments !== undefined && {
-            attachments: input.attachments,
-          }),
+          ...files,
           ...(input.steer !== undefined && { steer: input.steer }),
         }),
       ).pipe(
@@ -3650,6 +3664,7 @@ export const layerSql = Layer.effectContext(
               : yield* freshFrom(
                   { session: input.replaces, handover: input.handover },
                   false,
+                  input.files,
                 ).pipe(
                   Effect.catchTag("SessionNotFound", () =>
                     Effect.succeed(undefined),
@@ -3667,13 +3682,16 @@ export const layerSql = Layer.effectContext(
               ),
             );
 
-          return yield* start({
-            title: `Coordinator: ${name}`,
-            role: "coordinator",
-            why: `Fresh session (${input.reason})`,
-            prompt: input.handover,
-            coordinator: input.coordinator,
-          }).pipe(
+          return yield* startWith(
+            {
+              title: `Coordinator: ${name}`,
+              role: "coordinator",
+              why: `Fresh session (${input.reason})`,
+              prompt: input.handover,
+              coordinator: input.coordinator,
+            },
+            input.files,
+          ).pipe(
             Effect.catchTags({
               WorkNotFound: (error) =>
                 Effect.fail(

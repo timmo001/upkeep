@@ -1107,7 +1107,8 @@ export const layerSql = Layer.effect(
         saved === undefined
           ? ""
           : `Your saved state, coordinators/${input.coordinator}/state:\n\n${saved.trim()}`,
-        input.handover ?? "",
+        input.handover ??
+          (input.files === undefined ? "" : "(no words; files attached)"),
       ]
         .filter((part) => part !== "")
         .join("\n\n---\n\n");
@@ -1119,6 +1120,7 @@ export const layerSql = Layer.effect(
             ? "No state page was saved: carry on from your brief."
             : handover,
         reason: input.reason,
+        ...(input.files !== undefined && { files: input.files }),
       };
 
       const started = yield* hooks.startFresh(

@@ -71,13 +71,18 @@ export const MessageInfo = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
   /** An assistant message's text, reasoning and tool parts. */
   content: Schema.optionalKey(Schema.Array(Schema.Json)),
-  /** What a user message attached: `data` is the file's bytes in base64 when OpenCode keeps them inline, and `mention` where its `[Image N]` stands in the text. */
+  /** What a user message attached: `data` is the file's bytes in base64 when OpenCode keeps them inline, `source` where they came from, and `mention` where its `[Image N]` stands in the text. */
   files: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         name: Schema.optionalKey(Schema.NullOr(Schema.String)),
         mime: Schema.optionalKey(Schema.NullOr(Schema.String)),
         data: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        source: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Struct({ uri: Schema.optionalKey(Schema.String) }),
+          ),
+        ),
         mention: Schema.optionalKey(
           Schema.NullOr(
             Schema.Struct({

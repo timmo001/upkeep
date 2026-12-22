@@ -6,6 +6,7 @@
  * as unowned, never guessed.
  */
 import { Schema } from "effect";
+import { RequestFileId } from "../files.ts";
 import {
   CoordinatorId,
   Instant,
@@ -321,6 +322,18 @@ export const ImagePart = Schema.Struct({
 
 export interface ImagePart extends Schema.Schema.Type<typeof ImagePart> {}
 
+/** A file a user message carried, as one of its `parts`; the server has it under `id`. */
+export const FilePart = Schema.Struct({
+  type: Schema.Literal("file"),
+  id: RequestFileId,
+  name: Schema.String,
+  mime: Schema.String,
+  /** Its size as the message says it, such as `2.1 MiB`. */
+  size: Schema.String,
+});
+
+export interface FilePart extends Schema.Schema.Type<typeof FilePart> {}
+
 /** One message in a session's transcript, as OpenCode keeps it. */
 export const TranscriptMessage = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -360,58 +373,20 @@ export const Transcript = Schema.Struct({
 
 export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
 
-/** The most one attached file holds, decoded: 10 MiB. */
-export const maxAttachmentBytes = 10 * 1024 * 1024;
-
-/** The most one message's attachments hold together, decoded: 25 MiB. */
-export const maxAttachmentsBytes = 25 * 1024 * 1024;
-
-const base64 = /^[A-Za-z0-9+/]*={0,2}$/;
-
-/** The bytes base64 text decodes to, without decoding it. */
-export const base64Bytes = (data: string) =>
-  Math.floor((data.length * 3) / 4) -
-  (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
-
-/** A file or image attached to a message, its bytes base64 (release-17: 2a). */
-export const Attachment = Schema.Struct({
-  name: Schema.NonEmptyString,
-  mime: Schema.NonEmptyString,
-  data: Schema.String.check(
-    Schema.makeFilter((data) =>
-      data.length % 4 !== 0 || !base64.test(data)
-        ? "An attachment's data is base64"
-        : base64Bytes(data) > maxAttachmentBytes
-          ? `An attachment holds at most ${maxAttachmentBytes} bytes`
-          : undefined,
-    ),
-  ),
-});
-
-export interface Attachment extends Schema.Schema.Type<typeof Attachment> {}
-
-export const Attachments = Schema.Array(Attachment).check(
-  Schema.makeFilter((attachments) =>
-    attachments.reduce((total, each) => total + base64Bytes(each.data), 0) >
-    maxAttachmentsBytes
-      ? `A message's attachments hold at most ${maxAttachmentsBytes} bytes together`
-      : undefined,
-  ),
-);
-
 /** A message he sends a session from the dashboard or CLI. */
 export const Say = Schema.Struct({
   /** Repeating a key sends nothing new. */
   key: Schema.NonEmptyString,
   session: SessionId,
-  /** Empty only when attachments come with it. */
+  /** Empty only when files come with it. */
   text: Schema.String,
-  attachments: Schema.optionalKey(Attachments),
+  /** Files the caller already sent to `requestFilesPath` (`files.ts`). */
+  files: Schema.optionalKey(Schema.Array(RequestFileId)),
   /** Interrupt the turn that's running and send this now, rather than after it (release-17: 2c). */
   steer: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter((say) =>
-    say.text === "" && (say.attachments ?? []).length === 0
+    say.text === "" && (say.files ?? []).length === 0
       ? "Say something, or attach a file"
       : undefined,
   ),

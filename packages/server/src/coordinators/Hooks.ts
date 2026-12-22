@@ -39,6 +39,8 @@ export interface StartFresh {
   readonly handover: string;
   readonly reason: FreshSession["reason"];
   readonly replaces?: SessionId;
+  /** Files that go with the handover, by id. */
+  readonly files?: ReadonlyArray<string> | undefined;
 }
 
 interface SessionsImpl {

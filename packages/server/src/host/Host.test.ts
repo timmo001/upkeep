@@ -55,12 +55,12 @@ import * as Notifier from "@upkeep/api/notifier/Rpc";
 import { Subscription } from "@upkeep/api/notifier/Schema";
 import { Service as NotifierService } from "@upkeep/api/notifier/Service";
 import * as Requests from "@upkeep/api/requests/Rpc";
+import { Message } from "@upkeep/api/requests/Schema";
 import {
-  Message,
+  maxAttachmentBytes,
   RequestFile,
   requestFilesPath,
-} from "@upkeep/api/requests/Schema";
-import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
+} from "@upkeep/api/files";
 import { Service as RequestsService } from "@upkeep/api/requests/Service";
 import {
   authHeader,
@@ -969,7 +969,7 @@ test("attached files are read back only by their sender and the server's own cal
     disposition:
       "attachment; filename=\"plan _ <1>.svg\"; filename*=UTF-8''plan%20%E2%80%93%20%3C1%3E.svg",
   });
-  expect(result.readers).toEqual([404, 200, 200, 403, 401, 404]);
+  expect(result.readers).toEqual([404, 200, 200, 200, 401, 404]);
   expect(result.uploads).toEqual([403, 413, 200]);
   expect(result.mode).toBe(0o600);
   expect(result.onDisk).toBe(3);

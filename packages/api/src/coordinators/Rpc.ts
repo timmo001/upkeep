@@ -6,6 +6,7 @@ import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { Authenticated } from "../auth.ts";
 import { call, stream } from "../remote.ts";
+import { NotDelivered } from "../requests/Schema.ts";
 import { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
 import {
   AlreadyDeclined,
@@ -109,6 +110,7 @@ export class Rpcs extends RpcGroup.make(
       CoordinatorRetired,
       NoRunner,
       LinkFailed,
+      NotDelivered,
     ]),
   }),
   Rpc.make("coordinators.checkpoint", {

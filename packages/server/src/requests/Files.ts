@@ -1,19 +1,21 @@
 /**
- * The files people attach to requests from home: a row each in
- * `request_files` and the bytes in a file of their own under the state
- * folder's `requests`, readable by the server's user alone (0600 in a 0700
- * folder). An upload is written to a part file and renamed once it's whole,
- * and belongs to its token's thread until a request binds it. It's part of
- * Requests, but a service of its own, since Sessions reads a wake's files as
- * it delivers it and a revoked token's files go with it, both below Requests.
- * Uploads no request bound within an hour are swept away.
+ * The files attached to messages, to General from home or to a session from
+ * the chat: a row each in `request_files` and the bytes in a file of their
+ * own under the state folder's `requests`, readable by the server's user
+ * alone (0600 in a 0700 folder). An upload is written to a part file and
+ * renamed once it's whole, and belongs to its token's thread until a message
+ * binds it, so one token can't send another's. It's a service of its own,
+ * since Sessions reads a message's files as it delivers it and a revoked
+ * token's files go with it, both below Requests. Uploads nothing bound within
+ * an hour are swept away, and every file 30 days after it arrived.
  */
-import { RequestId } from "@upkeep/api/ids";
-import { RequestFile, RequestFileId } from "@upkeep/api/requests/Schema";
 import {
-  type Attachment,
   maxAttachmentBytes,
-} from "@upkeep/api/sessions/Schema";
+  maxAttachmentsBytes,
+  RequestFile,
+  RequestFileId,
+} from "@upkeep/api/files";
+import { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
   Context,
   DateTime,
@@ -26,15 +28,17 @@ import {
   Schema,
   Stream,
 } from "effect";
-import { Base64 } from "effect/encoding";
 import type { PlatformError } from "effect/PlatformError";
 import { SqlClient } from "effect/sql";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 
-/** How long an upload waits for a request to bind it. */
+/** How long an upload waits for a message to bind it. */
 const unboundFor = Duration.hours(1);
+
+/** How long a file is kept. */
+const keptFor = Duration.days(30);
 
 export const isFileId = Schema.is(RequestFileId);
 
@@ -65,28 +69,55 @@ export class Files extends Context.Service<
       body: Stream.Stream<Uint8Array, E>,
     ) => Effect.Effect<RequestFile, E | FileTooLarge | PlatformError>;
     readonly read: (id: string) => Effect.Effect<Option.Option<Kept>>;
-    /** Gives the request these files, or none of them when any isn't an unbound one of the thread's. */
+    /**
+     * Binds these files to what they go with (a request, or a message to a
+     * session), or none of them: each must be an unbound one of the thread's,
+     * and together they hold at most a message's cap.
+     */
     readonly bind: (input: {
       readonly thread: string;
-      readonly request: RequestId;
+      readonly to: string;
       readonly files: ReadonlyArray<string>;
-    }) => Effect.Effect<Option.Option<ReadonlyArray<RequestFile>>>;
-    /** Sets a request's files free for another to bind. */
-    readonly unbind: (request: RequestId) => Effect.Effect<void>;
-    /** The thread's files by the request that has them. */
+    }) => Effect.Effect<ReadonlyArray<RequestFile>, NotDelivered>;
+    /** Sets the files bound to `to` free for another to bind. */
+    readonly unbind: (to: string) => Effect.Effect<void>;
+    /** The thread's files by what has them. */
     readonly byRequest: (
       thread: string,
     ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<RequestFile>>>;
-    /** These files as a session is sent them; one that's gone is left out. */
-    readonly attachments: (
+    /** These files as a message names them, in order; one that's gone is left out. */
+    readonly refs: (
       ids: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<Attachment>>;
+    ) => Effect.Effect<ReadonlyArray<RequestFile>>;
     /** Deletes every file of the thread's. */
     readonly remove: (thread: string) => Effect.Effect<void>;
-    /** Deletes the uploads no request has bound in an hour. */
+    /** Deletes the uploads nothing has bound in an hour, and files 30 days old. */
     readonly sweep: () => Effect.Effect<void>;
   }
 >()("@upkeep/server/requests/Files") {}
+
+/**
+ * Runs `use` with the files it names bound to a claim, so nobody sends another
+ * token's; a failure sets them free to send again. A message with a key of its
+ * own claims under it, so sending it again with the same files still works.
+ */
+export const claiming =
+  (thread: string, files: ReadonlyArray<string> | undefined, key?: string) =>
+  <A, E, R>(use: Effect.Effect<A, E, R>) =>
+    files === undefined
+      ? use
+      : Effect.gen(function* () {
+          const store = yield* Files;
+
+          const to =
+            key === undefined
+              ? yield* newId("claim")
+              : `claim:${thread}:${key}`;
+
+          yield* store.bind({ thread, to, files });
+
+          return yield* use.pipe(Effect.tapError(() => store.unbind(to)));
+        });
 
 /** Where the bytes go: the state folder, or memory in the tests. */
 interface Disk {
@@ -300,35 +331,50 @@ const make = (disk: Disk) =>
       });
     });
 
-    const unbind = Effect.fn("Files.unbind")(function* (request: RequestId) {
+    const unbind = Effect.fn("Files.unbind")(function* (to: string) {
       yield* sql`UPDATE request_files SET request_id = NULL
-        WHERE request_id = ${request}`.pipe(orDieSql);
+        WHERE request_id = ${to}`.pipe(orDieSql);
     });
 
     const bind = Effect.fn("Files.bind")(function* (input: {
       readonly thread: string;
-      readonly request: RequestId;
+      readonly to: string;
       readonly files: ReadonlyArray<string>;
     }) {
+      if (input.files.length === 0) return [];
+
       const rows = yield* sql<Row>`UPDATE request_files
-        SET request_id = ${input.request}
-        WHERE thread = ${input.thread} AND request_id IS NULL
+        SET request_id = ${input.to}
+        WHERE thread = ${input.thread}
+          AND (request_id IS NULL OR request_id = ${input.to})
           AND ${sql.in("id", input.files)}
         RETURNING *`.pipe(orDieSql);
 
       if (rows.length !== input.files.length) {
-        yield* unbind(input.request);
+        yield* unbind(input.to);
 
-        return Option.none<ReadonlyArray<RequestFile>>();
+        return yield* new NotDelivered({
+          refused: "no-file",
+          message: "A file isn't here any more. Attach it again.",
+        });
+      }
+
+      const total = rows.reduce((sum, row) => sum + row.bytes, 0);
+
+      if (total > maxAttachmentsBytes) {
+        yield* unbind(input.to);
+
+        return yield* new NotDelivered({
+          refused: "too-big",
+          message: `The files are over ${maxAttachmentsBytes / 1024 / 1024} MiB together`,
+        });
       }
 
       const found = new Map(rows.map((row) => [row.id, row]));
 
-      return Option.some(
-        yield* Effect.forEach(
-          input.files.flatMap((id) => found.get(id) ?? []),
-          fileOfRow,
-        ),
+      return yield* Effect.forEach(
+        input.files.flatMap((id) => found.get(id) ?? []),
+        fileOfRow,
       );
     });
 
@@ -352,19 +398,14 @@ const make = (disk: Disk) =>
       return files;
     });
 
-    const attachments = Effect.fn("Files.attachments")(function* (
+    const refs = Effect.fn("Files.refs")(function* (
       ids: ReadonlyArray<string>,
     ) {
       const found = yield* Effect.forEach(ids, (id) =>
         Effect.gen(function* () {
-          const kept = yield* read(id);
+          const row = yield* rowOf(id);
 
-          if (Option.isNone(kept)) return [];
-
-          const { file, body } = kept.value;
-          const data = Base64.encode(joined(yield* Stream.runCollect(body)));
-
-          return [{ name: file.name, mime: file.mime, data }];
+          return Option.isNone(row) ? [] : [yield* fileOfRow(row.value)];
         }),
       );
 
@@ -382,17 +423,20 @@ const make = (disk: Disk) =>
     });
 
     const sweep = Effect.fn("Files.sweep")(function* () {
-      const before = DateTime.formatIso(
-        DateTime.subtractDuration(yield* DateTime.now, unboundFor),
+      const now = yield* DateTime.now;
+
+      const unbound = DateTime.formatIso(
+        DateTime.subtractDuration(now, unboundFor),
       );
+
+      const old = DateTime.formatIso(DateTime.subtractDuration(now, keptFor));
 
       yield* discard(
         yield* sql<{
           readonly id: string;
         }>`DELETE FROM request_files
-          WHERE request_id IS NULL AND at < ${before} RETURNING id`.pipe(
-          orDieSql,
-        ),
+          WHERE (request_id IS NULL AND at < ${unbound}) OR at < ${old}
+          RETURNING id`.pipe(orDieSql),
       );
     });
 
@@ -402,7 +446,7 @@ const make = (disk: Disk) =>
       bind,
       unbind,
       byRequest,
-      attachments,
+      refs,
       remove,
       sweep,
     });
@@ -413,7 +457,7 @@ export const layerMemory = Layer.effect(
   Effect.suspend(() => make(memory())),
 );
 
-/** The state folder's files, with uploads nothing bound swept at the start and hourly. */
+/** The state folder's files, swept at the start and hourly. */
 export const layer = Layer.effect(
   Files,
   Effect.gen(function* () {
@@ -421,7 +465,7 @@ export const layer = Layer.effect(
 
     yield* files.sweep().pipe(
       Effect.catchCause((cause) =>
-        Effect.logWarning("Sweeping request files failed", cause),
+        Effect.logWarning("Sweeping attached files failed", cause),
       ),
       Effect.repeat(Schedule.spaced("1 hour")),
       Effect.forkScoped,

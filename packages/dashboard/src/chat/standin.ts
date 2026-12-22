@@ -195,7 +195,7 @@ export const connect = Effect.fnUntraced(function* (
     "worker.cancelRun": unused,
     "worker.followRun": () => Stream.die("not used by the chat suite"),
     "worker.startSession": unused,
-    "worker.message": ({ key, session, message, attachments, steer }) =>
+    "worker.message": ({ key, session, message, files, steer }) =>
       Effect.gen(function* () {
         yield* known(session);
 
@@ -209,7 +209,7 @@ export const connect = Effect.fnUntraced(function* (
               session,
               key,
               text: message,
-              files: (attachments ?? []).map((each) => each.name),
+              files: (files ?? []).map((each) => each.name),
               steer: steer === true,
             },
           ]);
@@ -218,6 +218,16 @@ export const connect = Effect.fnUntraced(function* (
           id: output?.id ?? `said-${key}`,
           role: output?.role ?? "user",
           text: message,
+          // As the worker lists the files that came with a message
+          ...(files !== undefined && {
+            parts: files.map((each) => ({
+              type: "file",
+              id: each.id,
+              name: each.name,
+              mime: each.mime,
+              size: `${each.bytes} B`,
+            })),
+          }),
           at,
         });
       }),

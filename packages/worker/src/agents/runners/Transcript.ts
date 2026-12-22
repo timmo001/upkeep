@@ -32,6 +32,7 @@ import {
   Stream,
 } from "effect";
 import * as Delta from "./Delta.ts";
+import { splitFiles } from "./Attachments.ts";
 
 const pageSize = 50;
 const maxPages = 100;
@@ -73,6 +74,9 @@ const roleOf = (type: string) => {
 /** The biggest image, in base64 characters, a message carries to the dashboard; a bigger one is only named. */
 const maxImageData = 1_500_000;
 
+/** Where `Attachments.ts` puts a message's files, so OpenCode's copy of one is told apart. */
+const listed = /\/upkeep\/attachments\/file_[0-9A-Z]{26}\//;
+
 type WireFile = NonNullable<Wire.MessageInfo["files"]>[number];
 
 /** The image a file is, when its bytes came with it and it isn't too big to send. */
@@ -104,11 +108,13 @@ const imageOf = (file: WireFile, text: string): Option.Option<ImagePart> => {
   });
 };
 
-/** What a user message says, with a line naming the files it carried that its images don't show. */
-const userText = (message: Wire.MessageInfo) => {
-  const text = message.text ?? "";
+/** A user's files that aren't the ones their message lists: those are shown from the server. */
+const otherFiles = (message: Wire.MessageInfo) =>
+  (message.files ?? []).filter((file) => !listed.test(file.source?.uri ?? ""));
 
-  const names = (message.files ?? [])
+/** What a user message says, with a line naming the files it carried that neither its images nor its listed files show. */
+const userText = (message: Wire.MessageInfo, text: string) => {
+  const names = otherFiles(message)
     .filter((file) => Option.isNone(imageOf(file, text)))
     .map((file) => `\`${file.name ?? file.mime ?? "file"}\``);
 
@@ -121,7 +127,7 @@ const userText = (message: Wire.MessageInfo) => {
 
 /** A user message's images, in the order it carried them. */
 const userImages = (message: Wire.MessageInfo) =>
-  (message.files ?? []).flatMap((file) =>
+  otherFiles(message).flatMap((file) =>
     Option.toArray(imageOf(file, message.text ?? "")),
   );
 
@@ -131,9 +137,12 @@ export const toTranscript = (
 ): Option.Option<TranscriptMessage> =>
   Option.flatMap(roleOf(message.type), (role) => {
     const content = (message.content ?? []).filter((part) => !isText(part));
+    const said = splitFiles(role === "user" ? (message.text ?? "") : "");
 
     const others: ReadonlyArray<Schema.Json> =
-      role === "user" ? [...content, ...userImages(message)] : content;
+      role === "user"
+        ? [...content, ...userImages(message), ...said.files]
+        : content;
 
     const children = childrenOf(others);
 
@@ -141,7 +150,12 @@ export const toTranscript = (
       id: message.id,
       role,
       text:
-        role === "assistant" ? textOfParts(message.content) : userText(message),
+        role === "assistant"
+          ? textOfParts(message.content)
+          : userText(
+              message,
+              role === "user" ? said.text : (message.text ?? ""),
+            ),
       ...(others.length > 0 && { parts: others }),
       ...(children.length > 0 && { children }),
       at: DateTime.formatIso(DateTime.makeUnsafe(message.time.created)),

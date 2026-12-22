@@ -18,13 +18,9 @@ import { type Share, shareText } from "@timmo001/groundwork-pwa";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
+import { pictureTypes, type RequestFile } from "@upkeep/api/files";
 import { unauthorized } from "@upkeep/api/remote";
-import {
-  type Message,
-  pictureTypes,
-  RequestFile,
-  requestFilesPath,
-} from "@upkeep/api/requests/Schema";
+import type { Message } from "@upkeep/api/requests/Schema";
 import * as RequestsService from "@upkeep/api/requests/Service";
 import {
   type Cause,
@@ -33,26 +29,25 @@ import {
   Fiber,
   Option,
   Schedule,
-  Schema,
   Stream,
 } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
-import { androidApp } from "../android-app.ts";
-import { type Attached, sizeLabel } from "../chat/attachments.ts";
+import { type Attached, sendingLabel, sizeLabel } from "../chat/attachments.ts";
 import {
   type Composer,
   type ComposerSend,
   readDraft,
   writeDraft,
 } from "../chat/composer.ts";
+import { save, stored, upload } from "../chat/files.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
 import { phFile, phNotePencil, phSignOut } from "../icons.ts";
 import { serverUrl, transportOf } from "../shell/contexts.ts";
-import { call, Refused, send, type Server } from "../shell/plain-http.ts";
+import { Refused, type Server } from "../shell/plain-http.ts";
 import "../shell/reload.ts";
 import { type Remote, remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { takePendingShares } from "../shell/share.ts";
@@ -83,57 +78,15 @@ interface Pending {
   readonly key: number;
   readonly text: string;
   readonly files: ReadonlyArray<Attached>;
+  /** How many of its files' bytes have gone. */
+  readonly sent?: number;
 }
 
 const offline = "Couldn't send that. Check you're on the home network.";
 
-const decodeFile = Schema.decodeUnknownPromise(RequestFile);
-
-const bytesOf = ({ data }: Attached) => {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-
-  for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at);
-
-  return bytes;
-};
-
-/** Sends one file ahead of its message, and answers the id to send with it. */
-const upload = async (server: Server, file: Attached, signal: AbortSignal) => {
-  const reply = await send(
-    server,
-    `${requestFilesPath}?name=${encodeURIComponent(file.name)}`,
-    {
-      method: "POST",
-      headers: { "content-type": file.mime },
-      body: new Blob([bytesOf(file)]),
-    },
-    signal,
-  );
-
-  return (await decodeFile(reply)).id;
-};
-
 const revoke = (files: ReadonlyArray<Attached>) => {
   for (const file of files)
     if (file.preview !== undefined) URL.revokeObjectURL(file.preview);
-};
-
-/** Saves a file under its name: the app's own way in the app, which drops a blob's download link. */
-const save = async (file: RequestFile, contents: Blob) => {
-  if (androidApp !== undefined) {
-    await androidApp.saveFile({ name: file.name, type: file.mime, contents });
-
-    return;
-  }
-
-  const url = URL.createObjectURL(contents);
-  const link = document.createElement("a");
-
-  link.href = url;
-  link.download = file.name;
-  link.click();
-  URL.revokeObjectURL(url);
 };
 
 export class Light extends LitElement {
@@ -419,10 +372,7 @@ export class Light extends LitElement {
       this.uploaded.delete(file.id);
 
       if (pictureTypes.has(file.mime))
-        this.keep(
-          file.id,
-          URL.createObjectURL(new Blob([bytesOf(own)], { type: file.mime })),
-        );
+        this.keep(file.id, URL.createObjectURL(own.file));
     }
 
     if (this.messages.some((each) => each.id === message.id)) return;
@@ -453,9 +403,15 @@ export class Light extends LitElement {
 
     const ids: Array<string> = [];
 
-    const sending = (id: string, file: Attached) => {
+    const kept = (id: string, file: Attached) => {
       ids.push(id);
       this.uploaded.set(id, file);
+    };
+
+    const progress = (sent: number) => {
+      this.pending = this.pending.map((each) =>
+        each.key === key ? { ...each, sent } : each,
+      );
     };
 
     const done = () => {
@@ -474,19 +430,16 @@ export class Light extends LitElement {
 
     connected.runFork(
       Effect.gen(function* () {
-        const files = yield* Effect.forEach(attachments, (file) =>
-          Effect.tryPromise({
-            try: (signal) => upload(server, file, signal),
-            // What the server said of the file, or that it never answered
-            catch: (error) =>
-              error instanceof Refused && error.status !== 0
-                ? error
-                : new Refused(0, offline),
-          }).pipe(
-            // Before the send: its message can arrive ahead of the reply
-            Effect.tap((id) => Effect.sync(() => sending(id, file))),
-          ),
-        );
+        // Ahead of the send: its message can arrive ahead of the reply
+        const files = yield* Effect.tryPromise({
+          try: (signal) =>
+            upload(server, attachments, { signal, progress, kept }),
+          // What the server said of a file, or that it never answered
+          catch: (error) =>
+            error instanceof Refused && error.status !== 0
+              ? error
+              : new Refused(0, offline),
+        });
 
         const requests = yield* RequestsService.Service;
 
@@ -525,13 +478,6 @@ export class Light extends LitElement {
     this.cleared += 1;
   }
 
-  /** A stored file's bytes, asked for with the token in its header, never its address. */
-  private async fetched(server: Server, file: RequestFile) {
-    const reply = await call(server, `${requestFilesPath}/${file.id}`);
-
-    return new Blob([await reply.arrayBuffer()], { type: file.mime });
-  }
-
   /** Fetches the thread's pictures, and lets go of those no longer on it. */
   private showPictures() {
     const server = this.server;
@@ -561,7 +507,7 @@ export class Light extends LitElement {
 
       this.fetching.add(file.id);
 
-      void this.fetched(server, file)
+      void stored(server, file)
         .then((blob) => {
           if (cleared === this.cleared)
             this.keep(file.id, URL.createObjectURL(blob));
@@ -580,7 +526,7 @@ export class Light extends LitElement {
     this.problem = undefined;
 
     try {
-      await save(file, await this.fetched(server, file));
+      await save(file, await stored(server, file));
     } catch {
       this.problem =
         "Couldn't get that file. Check you're on the home network.";
@@ -879,7 +825,13 @@ export class Light extends LitElement {
               (each) =>
                 html`<li class="message" data-from="person" data-pending>
                   <header>
-                    <strong>You</strong><span class="quiet">Sending</span>
+                    <strong>You</strong
+                    ><span class="quiet"
+                      >${sendingLabel(
+                        each.sent,
+                        each.files.reduce((sum, file) => sum + file.bytes, 0),
+                      )}</span
+                    >
                   </header>
                   ${
                     each.text === ""

@@ -236,11 +236,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         root.tearRefetched = String(Number(root.tearRefetched ?? "0") + 1);
       files(1);
       reply
-        .then(async (response) => {
-          if (args[1]?.method !== "POST") return response.clone().arrayBuffer();
-          const file = await response.clone().json();
-          if (file.mime.startsWith("image/")) uploaded.add(file.id);
-        })
+        .then((response) => response.clone().arrayBuffer())
         .catch(() => undefined)
         .finally(() => files(-1));
     }
@@ -252,6 +248,24 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         .finally(() => delete document.documentElement.dataset.tearAsking);
     }
     return reply;
+  };
+  // A file is sent by XMLHttpRequest, which says how much has gone
+  const opened = XMLHttpRequest.prototype.open;
+  const sends = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (...args) {
+    this.tearFile = String(args[1]).includes("/api/requests/files");
+    return opened.apply(this, args);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    if (this.tearFile) {
+      files(1);
+      this.addEventListener("load", () => {
+        const file = JSON.parse(this.responseText);
+        if (file.mime?.startsWith("image/")) uploaded.add(file.id);
+      });
+      this.addEventListener("loadend", () => files(-1));
+    }
+    return sends.apply(this, args);
   };
 `,
   settling: (view) => view.asking || view.busy,

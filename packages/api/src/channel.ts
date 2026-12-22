@@ -20,6 +20,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { BriefCommit, ScannedCheckout } from "./coordinators/Schema.ts";
+import { RequestFile } from "./files.ts";
 import {
   InboxMessageId,
   InboxThreadId,
@@ -41,7 +42,6 @@ import {
 } from "./moves/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
 import {
-  Attachments,
   FollowSession,
   ModelInfo,
   ModelRef,
@@ -73,6 +73,8 @@ export const RunSession = Schema.Struct({
   spec: StartSpec,
   profile: Profile,
   brief: Schema.optionalKey(Schema.String),
+  /** Files that come with the prompt; the worker fetches them from the server. */
+  files: Schema.optionalKey(Schema.Array(RequestFile)),
 });
 
 export interface RunSession extends Schema.Schema.Type<typeof RunSession> {}
@@ -82,8 +84,8 @@ export const SessionMessage = Schema.Struct({
   key: Schema.NonEmptyString,
   session: SessionId,
   message: Schema.String,
-  /** Files or images that come with it (release-17: 2a). */
-  attachments: Schema.optionalKey(Attachments),
+  /** Files that come with it; the worker fetches them from the server. */
+  files: Schema.optionalKey(Schema.Array(RequestFile)),
   /** Interrupt the running turn first, then send (release-17: 2c). */
   steer: Schema.optionalKey(Schema.Boolean),
 });

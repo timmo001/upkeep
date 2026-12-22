@@ -280,31 +280,6 @@ test("a steered message interrupts the turn before it prompts, and a queued one 
   await runtime.dispose();
 });
 
-test("attachments go to OpenCode as the prompt's files", async () => {
-  const runtime = open();
-
-  const started = await runtime.runPromise(
-    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
-  );
-
-  await runtime.runPromise(
-    Effect.flatMap(SessionRunner, (runner) =>
-      runner.message({
-        key: "m",
-        session: decodeSession(started.id),
-        message: "",
-        attachments: [{ name: "notes.txt", mime: "text/plain", data: "aGk=" }],
-      }),
-    ),
-  );
-
-  expect(fake.prompts.at(-1)?.files).toEqual([
-    { uri: "data:text/plain;base64,aGk=", name: "notes.txt" },
-  ]);
-
-  await runtime.dispose();
-});
-
 test("an interrupt stops the turn and leaves the session open", async () => {
   const runtime = open();
 

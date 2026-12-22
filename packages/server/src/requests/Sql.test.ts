@@ -9,10 +9,11 @@
 import { expect, test } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
 import { CurrentCaller } from "@upkeep/api/auth";
+import { maxAttachmentBytes } from "@upkeep/api/files";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Service } from "@upkeep/api/requests/Service";
-import { maxAttachmentBytes } from "@upkeep/api/sessions/Schema";
 import { Effect, Layer, Option, Ref, Stream } from "effect";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { recordSessions, testLayer } from "../coordinators/testing.ts";
 import { TokenPush } from "../notifier/TokenPush.ts";
@@ -158,7 +159,7 @@ test("a spoken request's reply names it, keeps to its conversation and is announ
   expect(result.followUp).not.toContain("Play the radio");
 });
 
-test("a request takes only the sender's unbound files, wakes General with them, sends them after a fresh start, keeps them for another try when it doesn't go, and sweeps what nothing took", async () => {
+test("a request takes only the sender's unbound files, starts or wakes General with them, keeps them for another try when it doesn't go, and sweeps what nothing took, then what it took", async () => {
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
@@ -198,15 +199,36 @@ test("a request takes only the sender's unbound files, wakes General with them, 
       const theirs = yield* send([mine.id, hers.id]);
 
       const big = yield* Effect.forEach(["a", "b", "c"], (name) =>
-        upload(sam, name, maxAttachmentBytes),
+        upload(sam, name),
       );
+
+      // Three full files, without holding three in memory
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`UPDATE request_files SET bytes = ${maxAttachmentBytes}
+        WHERE ${sql.in(
+          "id",
+          big.map((file) => file.id),
+        )}`;
 
       const tooBig = yield* send(big.map((file) => file.id));
 
-      const oversize = yield* upload(sam, "d", maxAttachmentBytes + 1).pipe(
-        Effect.as("kept"),
-        Effect.catchTag("FileTooLarge", () => Effect.succeed("refused")),
-      );
+      const megabyte = new Uint8Array(1024 * 1024);
+
+      const oversize = yield* files
+        .write(
+          { thread: sam, name: "d", mime: "image/png" },
+          Stream.fromIterable(
+            Array.from(
+              { length: maxAttachmentBytes / megabyte.length + 1 },
+              () => megabyte,
+            ),
+          ),
+        )
+        .pipe(
+          Effect.as("kept"),
+          Effect.catchTag("FileTooLarge", () => Effect.succeed("refused")),
+        );
 
       yield* Ref.set(general, "unreachable");
 
@@ -216,9 +238,18 @@ test("a request takes only the sender's unbound files, wakes General with them, 
 
       const cold = yield* send([mine.id]);
       const again = yield* send([mine.id]);
-      const woken = yield* Ref.get(wakes);
+      const before = yield* requests.list({ thread: sam });
 
       yield* TestClock.adjust("61 minutes");
+      yield* files.sweep();
+
+      const swept = yield* Effect.forEach([hers, ...big], (file) =>
+        files.read(file.id).pipe(Effect.map(Option.isNone)),
+      );
+
+      const kept = Option.isSome(yield* files.read(mine.id));
+
+      yield* TestClock.adjust("30 days");
       yield* files.sweep();
 
       return {
@@ -228,22 +259,19 @@ test("a request takes only the sender's unbound files, wakes General with them, 
         unreachable,
         cold,
         again,
-        handovers: (yield* Ref.get(started)).map(
-          (spec) =>
+        handovers: (yield* Ref.get(started)).map((spec) => ({
+          files: spec.files?.map((id) => id === mine.id),
+          words:
             spec.handover.includes("(no words; files attached)") &&
             spec.handover.includes("> mine.png (image/png, 3 B)"),
-        ),
-        woken: woken.map((wake) => ({
-          files: wake.files?.map((id) => id === mine.id),
-          first: wake.message.split("\n")[0],
         })),
-        read: (yield* requests.list({ thread: sam })).map((message) =>
+        woken: (yield* Ref.get(wakes)).length,
+        read: before.map((message) =>
           message.files?.map((file) => file.id === mine.id),
         ),
-        kept: Option.isSome(yield* files.read(mine.id)),
-        swept: yield* Effect.forEach([hers, ...big], (file) =>
-          files.read(file.id).pipe(Effect.map(Option.isNone)),
-        ),
+        kept,
+        swept,
+        expired: Option.isNone(yield* files.read(mine.id)),
       };
     }).pipe(
       Effect.scoped,
@@ -259,15 +287,12 @@ test("a request takes only the sender's unbound files, wakes General with them, 
     unreachable: "unreachable",
     cold: ["mine.png"],
     again: "no-file",
-    handovers: [true],
-    woken: [
-      {
-        files: [true],
-        first: expect.stringMatching(/^The files for request req_/),
-      },
-    ],
+    handovers: [{ files: [true], words: true }],
+    woken: 0,
     read: [[true]],
     kept: true,
     swept: [true, true, true, true],
+    expired: true,
   });
-});
+  // It writes a whole over-limit file, which takes a while on a busy machine
+}, 30_000);

@@ -50,6 +50,7 @@ import * as AgentRun from "../agents/run/AgentRun.ts";
 import * as CheckRunner from "../agents/run/Checks.ts";
 import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
 import * as Outages from "../agents/run/Outages.ts";
+import * as Attachments from "../agents/runners/Attachments.ts";
 import * as Runners from "../agents/runners/Runners.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
 import * as Checkouts from "../checkouts/Checkouts.ts";
@@ -153,6 +154,14 @@ export const layerOn = <E, EL>(
       const runner = tools.includes("opencode")
         ? Layer.merge(Runners.layer, RunnersWatcher.layer).pipe(
             Layer.provide(OpenCode.layer),
+            Layer.provide(
+              options.server === undefined
+                ? Attachments.layerNone
+                : Attachments.layer({
+                    server: options.server,
+                    token: options.token,
+                  }),
+            ),
           )
         : SessionRunner.layerNone;
 

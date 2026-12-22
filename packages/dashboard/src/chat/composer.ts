@@ -130,7 +130,7 @@ const touchFirst = () => window.matchMedia(touchQuery).matches;
 
 export interface ComposerSend {
   readonly text: string;
-  /** The files that go with it, with their bytes. */
+  /** The files that go with it. */
   readonly attachments: ReadonlyArray<Attached>;
   /** Interrupt the turn that's running and send this now, rather than queueing it. */
   readonly steer: boolean;
@@ -153,19 +153,6 @@ const sendItems = (blank: boolean) => [
     disabled: blank,
   },
 ];
-
-/** Reads a file as base64, a slice at a time so a large one doesn't overflow the call stack. */
-const readBase64 = async (file: Blob) => {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const slice = 0x8000;
-
-  let binary = "";
-
-  for (let at = 0; at < bytes.length; at += slice)
-    binary += String.fromCharCode(...bytes.subarray(at, at + slice));
-
-  return btoa(binary);
-};
 
 export class Composer extends LitElement {
   static override readonly properties = {
@@ -571,7 +558,6 @@ export class Composer extends LitElement {
   private unsubscribe: (() => void) | undefined;
   private noteShown = false;
   private pasted = 0;
-  private reading = 0;
   // Each coordinator's files, while another's chat is open
   private readonly kept = new Map<string, ReadonlyArray<Attached>>();
 
@@ -738,7 +724,7 @@ export class Composer extends LitElement {
   private send(steer = false) {
     const text = this.text.trim();
 
-    if (this.blocked !== undefined || this.blank || this.reading > 0) return;
+    if (this.blocked !== undefined || this.blank) return;
 
     const attachments = this.attached;
     const draft = this.text;
@@ -789,16 +775,9 @@ export class Composer extends LitElement {
     this.attached = [...files, ...this.attached];
   }
 
-  /** Reads files and holds the ones that fit under the caps; says why for the rest. */
-  private async attach(files: ReadonlyArray<File>) {
+  /** Holds the files that fit under the caps; says why for the rest. */
+  private attach(files: ReadonlyArray<File>) {
     if (files.length === 0 || this.blocked !== undefined) return;
-
-    // A message that starts a session is its handover, text only
-    if (this.starts) {
-      this.problem = "Files can only go to a session that is running";
-
-      return;
-    }
 
     const verdict = admit(
       this.attached,
@@ -810,58 +789,31 @@ export class Composer extends LitElement {
         ? undefined
         : verdict.refused.map((each) => each.why).join(". ");
 
-    this.reading += 1;
-    this.requestUpdate();
+    this.attached = [
+      ...this.attached,
+      ...verdict.fits.flatMap((index): ReadonlyArray<Attached> => {
+        const file = files[index];
 
-    try {
-      const read = await Promise.all(
-        verdict.fits.map(async (index): Promise<Attached | undefined> => {
-          const file = files[index];
+        if (file === undefined) return [];
 
-          if (file === undefined) return undefined;
+        this.pasted += 1;
 
-          this.pasted += 1;
+        const mime = mimeOf(file.name, file.type);
 
-          const mime = mimeOf(file.name, file.type);
-
-          return {
+        return [
+          {
             id: `${Date.now()}-${this.pasted}`,
             name: nameOf(file.name, mime, this.pasted),
             mime,
             bytes: file.size,
-            data: await readBase64(file),
+            file,
             preview: mime.startsWith("image/")
               ? URL.createObjectURL(file)
               : undefined,
-          };
-        }),
-      );
-
-      // Another read may have landed first: the caps are counted again on what's held now
-      const added = read.filter((each) => each !== undefined);
-      const again = admit(this.attached, added);
-
-      this.attached = [
-        ...this.attached,
-        ...again.fits.flatMap((index) => {
-          const each = added[index];
-
-          return each === undefined ? [] : [each];
-        }),
-      ];
-
-      for (const [index, each] of added.entries())
-        if (!again.fits.includes(index) && each.preview !== undefined)
-          URL.revokeObjectURL(each.preview);
-
-      if (again.refused.length > 0)
-        this.problem = again.refused.map((each) => each.why).join(". ");
-    } catch {
-      this.problem = "A file couldn't be read, so it wasn't attached";
-    } finally {
-      this.reading -= 1;
-      this.requestUpdate();
-    }
+          },
+        ];
+      }),
+    ];
   }
 
   private drop(id: string) {
@@ -883,7 +835,7 @@ export class Composer extends LitElement {
 
     // The same file chosen twice in a row still fires
     input.value = "";
-    void this.attach(files);
+    this.attach(files);
   };
 
   private readonly onPaste = (event: ClipboardEvent) => {
@@ -893,7 +845,7 @@ export class Composer extends LitElement {
     if (files.length === 0) return;
 
     event.preventDefault();
-    void this.attach(files);
+    this.attach(files);
   };
 
   private readonly carriesFiles = (event: DragEvent) =>
@@ -922,7 +874,7 @@ export class Composer extends LitElement {
 
     event.preventDefault();
     this.dragging = false;
-    void this.attach([...(event.dataTransfer?.files ?? [])]);
+    this.attach([...(event.dataTransfer?.files ?? [])]);
   };
 
   /** The Send menu's pick: Queue is today's send, Steer interrupts first. */
@@ -1164,7 +1116,7 @@ export class Composer extends LitElement {
         labels="hide"
         label="Attach files"
         title="Attach files, or paste or drop them here"
-        ?disabled=${this.blocked !== undefined || this.starts}
+        ?disabled=${this.blocked !== undefined}
         @click=${() => this.picker.value?.click()}
         >Attach</gw-button
       >
@@ -1235,8 +1187,7 @@ export class Composer extends LitElement {
   private plainView() {
     const touch = touchFirst();
 
-    const unsendable =
-      this.blank || this.blocked !== undefined || this.reading > 0;
+    const unsendable = this.blank || this.blocked !== undefined;
 
     return html`<form
       class="composer"
@@ -1304,7 +1255,7 @@ export class Composer extends LitElement {
       ? `Start ${who} with this message`
       : `Send to ${who}`;
 
-    const unsendable = empty || this.blocked !== undefined || this.reading > 0;
+    const unsendable = empty || this.blocked !== undefined;
 
     return html`<form
       class="composer"

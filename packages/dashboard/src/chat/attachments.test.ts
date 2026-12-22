@@ -7,10 +7,7 @@
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import {
-  maxAttachmentBytes,
-  maxAttachmentsBytes,
-} from "@upkeep/api/sessions/Schema";
+import { maxAttachmentBytes, maxAttachmentsBytes } from "@upkeep/api/files";
 import { admit, mimeOf, nameOf, sizeLabel } from "./attachments.ts";
 import { enqueue, type Entry, mark, next } from "./outbox.ts";
 

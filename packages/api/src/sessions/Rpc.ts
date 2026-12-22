@@ -7,6 +7,7 @@ import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { CoordinatorNotFound } from "../coordinators/Schema.ts";
 import { Authenticated } from "../auth.ts";
 import { call, stream } from "../remote.ts";
+import { NotDelivered } from "../requests/Schema.ts";
 import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
@@ -151,7 +152,12 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("sessions.say", {
     payload: Say,
-    error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
+    error: Schema.Union([
+      SessionNotFound,
+      SessionEnded,
+      NoRunner,
+      NotDelivered,
+    ]),
   }),
   Rpc.make("sessions.search", {
     payload: SearchQuery,

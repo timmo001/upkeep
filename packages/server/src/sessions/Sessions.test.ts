@@ -622,18 +622,24 @@ test("an ownerless link to a session that has an owner is refused, whether it's 
   expect(result.moved.owner.coordinator).toBe(kestrel);
 });
 
-test("say passes attachments and steer to the worker, and an interrupt stops a running turn, leaving the session idle and open", async () => {
+test("say passes files and steer to the worker, and an interrupt stops a running turn, leaving the session idle and open", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const sessions = yield* Service;
+      const files = yield* Files;
       const worker = yield* begin();
+
+      const notes = yield* files.write(
+        { thread: "tok_1", name: "notes.txt", mime: "text/plain" },
+        Stream.make(new TextEncoder().encode("hi")),
+      );
 
       yield* sessions.say({
         key: "say-files",
         session: worker.id,
         text: "",
-        attachments: [{ name: "notes.txt", mime: "text/plain", data: "aGk=" }],
+        files: [notes.id],
         steer: true,
       });
 
@@ -662,7 +668,7 @@ test("say passes attachments and steer to the worker, and an interrupt stops a r
   );
 
   expect(result.delivered).toMatchObject([
-    { key: "say-files", attachments: [{ name: "notes.txt" }], steer: true },
+    { key: "say-files", files: [{ name: "notes.txt" }], steer: true },
   ]);
   expect(result.before.state).toBe("running");
   expect(result.after.state).toBe("idle");
@@ -1200,25 +1206,20 @@ test("a coordinator's wake carries its request files, sent at once or kept for t
       yield* fixture.connect("alpha");
       yield* settle;
 
-      return { away: away.length, delivered: yield* fixture.delivered };
+      return {
+        file,
+        away: away.length,
+        delivered: yield* fixture.delivered,
+      };
     }),
   );
 
-  const bill = {
-    name: "bill.pdf",
-    mime: "application/pdf",
-    data: "JVBERg==",
-  };
-
   expect(result.away).toBe(1);
   expect(
-    result.delivered.map((delivery) => [
-      delivery.message,
-      delivery.attachments,
-    ]),
+    result.delivered.map((delivery) => [delivery.message, delivery.files]),
   ).toEqual([
-    ["now", [bill]],
-    ["later", [bill]],
+    ["now", [result.file]],
+    ["later", [result.file]],
   ]);
 });
 

@@ -53,6 +53,7 @@ import type {
   CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { pictureTypes } from "@upkeep/api/files";
 import {
   type CoordinatorId,
   type SessionId,
@@ -61,7 +62,9 @@ import {
 import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
+import type { NotDelivered } from "@upkeep/api/requests/Schema";
 import type {
+  FilePart,
   ImagePart,
   LinkFailed,
   NoRunner,
@@ -125,6 +128,7 @@ import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
 import { setLauncherShortcuts } from "../android-app.ts";
+import { Refused, serverOf } from "../shell/plain-http.ts";
 import {
   phArrowClockwise,
   phArrowDown,
@@ -135,6 +139,7 @@ import {
   phCaretUp,
   phCheck,
   phCopy,
+  phFile,
   phInfo,
   phPencilSimple,
   phX,
@@ -143,7 +148,8 @@ import type { About } from "./about.ts";
 import type { MoreSelected } from "./menu.ts";
 import type { ShareDialog } from "./share.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
-import { type Attached, sizeLabel, toWire } from "./attachments.ts";
+import { type Attached, sendingLabel, sizeLabel } from "./attachments.ts";
+import { save, stored, upload } from "./files.ts";
 import {
   askingUnder,
   cardOf,
@@ -164,7 +170,7 @@ import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
+import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
 import type { ImageViewer } from "./viewer.ts";
 import {
   abandoned,
@@ -323,7 +329,9 @@ type SendError =
   | NoRunner
   | CoordinatorNotFound
   | CoordinatorRetired
-  | LinkFailed;
+  | LinkFailed
+  | NotDelivered
+  | Refused;
 
 const outboxKey = "upkeep.chat.outbox";
 
@@ -334,18 +342,22 @@ const refusal = (name: string, error: SendError | undefined) =>
   Option.match(Option.fromNullishOr(error), {
     onNone: () => "Couldn't reach the server.",
     onSome: (known) =>
-      Match.value(known).pipe(
-        Match.tags({
-          NoRunner: () => `${name}'s machine isn't reachable.`,
-          SessionEnded: () => `${name}'s session has ended.`,
-          SessionNotFound: () => `${name}'s session isn't there.`,
-          CoordinatorNotFound: () => `${name} isn't there any more.`,
-          CoordinatorRetired: () => `${name} has been retired.`,
-          LinkFailed: (failed) =>
-            `${name}'s session couldn't be started: ${failed.message}`,
-        }),
-        Match.exhaustive,
-      ),
+      // A file the server wouldn't take, or never heard
+      known instanceof Refused
+        ? known.message
+        : Match.value(known).pipe(
+            Match.tags({
+              NoRunner: () => `${name}'s machine isn't reachable.`,
+              SessionEnded: () => `${name}'s session has ended.`,
+              SessionNotFound: () => `${name}'s session isn't there.`,
+              CoordinatorNotFound: () => `${name} isn't there any more.`,
+              CoordinatorRetired: () => `${name} has been retired.`,
+              LinkFailed: (failed) =>
+                `${name}'s session couldn't be started: ${failed.message}`,
+              NotDelivered: (failed) => failed.message,
+            }),
+            Match.exhaustive,
+          ),
   });
 
 /** The line the worker adds to a user message that carried files. */
@@ -814,6 +826,12 @@ export class Chat extends LitElement {
   private announced = 0;
   /** The files of the messages in the outbox, by key: in memory only, so a retry sends them again. */
   private readonly attached = new Map<string, ReadonlyArray<Attached>>();
+  /** How many bytes of a message's files have gone, by its key, while they're going. */
+  private readonly uploading = new Map<string, number>();
+  /** The listed pictures' object URLs by file id; unset while one is being fetched. */
+  private readonly pictures = new Map<string, string | undefined>();
+  /** The listed files that couldn't be fetched when asked for. */
+  private readonly unfetched = new Set<string>();
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
@@ -1012,6 +1030,11 @@ export class Chat extends LitElement {
     // The header outlives the chat's controls drawn in it
     if (this.bar !== undefined) render(nothing, this.bar);
     this.stop();
+
+    for (const url of this.pictures.values())
+      if (url !== undefined) URL.revokeObjectURL(url);
+
+    this.pictures.clear();
   }
 
   /**
@@ -1821,49 +1844,81 @@ export class Chat extends LitElement {
 
     const { key, text } = entry;
     const steer = entry.steer === true;
-    const attachments = toWire(this.attached.get(key) ?? []);
+    const files = this.attached.get(key) ?? [];
+    const server = serverOf(this.serverConsumer.value);
     const session = coordinator.session;
 
-    const start = (id: CoordinatorId) =>
+    // Ahead of the message, which names them by id; a retry sends them again
+    const uploading = Effect.tryPromise({
+      try: async (signal): Promise<{ files?: ReadonlyArray<string> }> => {
+        if (files.length === 0) return {};
+
+        if (server === undefined)
+          throw new Refused(0, "Not connected to the server.");
+
+        const ids = await upload(server, files, {
+          signal,
+          progress: (bytes) => {
+            this.uploading.set(key, bytes);
+            this.requestUpdate();
+          },
+        });
+
+        return { files: ids };
+      },
+      catch: (error) =>
+        error instanceof Refused
+          ? error
+          : new Refused(0, "The files didn't send."),
+    });
+
+    const start = (
+      id: CoordinatorId,
+      attached: { readonly files?: ReadonlyArray<string> },
+    ) =>
       Effect.gen(function* () {
         const coordinators = yield* Coordinators.Service;
 
         yield* coordinators.freshSession({
           coordinator: id,
-          handover: text,
+          ...(text !== "" && { handover: text }),
           reason: "by-hand",
+          ...attached,
         });
+
+        return "started" as const;
       });
 
-    // With no session to say it to, or one that is over, the message starts one; files can't start it, so they stay unsent
-    const sent = Effect.gen(function* () {
-      if (session === undefined)
-        return yield* start(coordinator.id).pipe(Effect.as("started" as const));
+    // With no session to say it to, or one that is over, the message starts one
+    const deliver = (attached: { readonly files?: ReadonlyArray<string> }) =>
+      Effect.gen(function* () {
+        if (session === undefined)
+          return yield* start(coordinator.id, attached);
 
-      const sessions = yield* SessionsService.Service;
+        const sessions = yield* SessionsService.Service;
 
-      const said = sessions
-        .say({
-          key,
-          session,
-          text,
-          ...(attachments.length > 0 && { attachments }),
-          ...(steer && { steer: true }),
-        })
-        .pipe(Effect.as("said" as const));
-
-      return yield* attachments.length > 0
-        ? said
-        : said.pipe(
+        return yield* sessions
+          .say({
+            key,
+            session,
+            text,
+            ...attached,
+            ...(steer && { steer: true }),
+          })
+          .pipe(
+            Effect.as("said" as const),
             Effect.catchTags({
-              SessionEnded: () =>
-                start(coordinator.id).pipe(Effect.as("started" as const)),
-              SessionNotFound: () =>
-                start(coordinator.id).pipe(Effect.as("started" as const)),
+              SessionEnded: () => start(coordinator.id, attached),
+              SessionNotFound: () => start(coordinator.id, attached),
             }),
           );
-    }).pipe(
-      Effect.timeoutOption(sendTimeout),
+      });
+
+    const sent = uploading.pipe(
+      // The files have their own limit on standing still; this one is for the answer
+      Effect.flatMap((attached) =>
+        deliver(attached).pipe(Effect.timeoutOption(sendTimeout)),
+      ),
       Effect.matchCause({
         onSuccess: (how) => {
           if (this.remote !== remote) return;
@@ -1911,6 +1966,8 @@ export class Chat extends LitElement {
       }),
       Effect.ensuring(
         Effect.sync(() => {
+          this.uploading.delete(key);
+
           if (this.remote !== remote) return;
 
           this.pump(scope);
@@ -2268,6 +2325,72 @@ export class Chat extends LitElement {
       });
   }
 
+  /** A listed picture's address, fetched the first time it's drawn. */
+  private picture(file: FilePart) {
+    const server = serverOf(this.serverConsumer.value);
+
+    if (this.pictures.has(file.id) || server === undefined)
+      return this.pictures.get(file.id);
+
+    this.pictures.set(file.id, undefined);
+
+    void stored(server, file).then(
+      (contents) => {
+        this.pictures.set(file.id, URL.createObjectURL(contents));
+        this.requestUpdate();
+      },
+      // It stays a button naming it
+      () => undefined,
+    );
+
+    return undefined;
+  }
+
+  private async download(file: FilePart) {
+    const server = serverOf(this.serverConsumer.value);
+
+    if (server === undefined) return;
+
+    this.unfetched.delete(file.id);
+
+    try {
+      await save(file, await stored(server, file));
+    } catch {
+      this.unfetched.add(file.id);
+    }
+
+    this.requestUpdate();
+  }
+
+  /** A file a message carried: a picture as a thumbnail, anything else to save. */
+  private fileView(file: FilePart) {
+    const picture = pictureTypes.has(file.mime)
+      ? this.picture(file)
+      : undefined;
+
+    return picture === undefined
+      ? html`<gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phFile}
+          data-download
+          title=${`Save ${file.name}`}
+          @click=${() => void this.download(file)}
+          >${file.name} ·
+          ${this.unfetched.has(file.id) ? "couldn't get it" : file.size}</gw-button
+        >`
+      : html`<button
+          type="button"
+          class="thumb"
+          aria-label=${`Open ${file.name} full size`}
+          @click=${() =>
+            void this.viewer.value?.show({ src: picture, name: file.name })}
+        >
+          <img src=${picture} alt=${file.name} />
+        </button>`;
+  }
+
   /** What was said in one message: its Markdown, folded when it's long, and a link to Decisions when it asked him something. */
   private said(message: TranscriptMessage) {
     const { html: body, renders } = this.markup(message);
@@ -2276,6 +2399,7 @@ export class Chat extends LitElement {
     const long = isLong(message.text);
     const folded = long && !this.unfolded.has(message.id);
     const images = imagesOf(message);
+    const files = filesOf(message);
 
     return html`<div class="said" ?data-clamped=${folded}>
       <div
@@ -2304,6 +2428,13 @@ export class Chat extends LitElement {
                     </button>
                   </li>`,
               )}
+            </ul>`
+      }
+      ${
+        files.length === 0
+          ? nothing
+          : html`<ul class="images" data-attached>
+              ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
             </ul>`
       }
       ${
@@ -2560,7 +2691,12 @@ export class Chat extends LitElement {
 
     const status = Match.value(entry.status).pipe(
       Match.when("queued", () => "Waiting to send"),
-      Match.when("sending", () => "Sending"),
+      Match.when("sending", () =>
+        sendingLabel(
+          this.uploading.get(entry.key),
+          entry.files?.reduce((sum, file) => sum + file.bytes, 0) ?? 0,
+        ),
+      ),
       Match.when("sent", () => "Sent"),
       Match.when("failed", () => "Not sent"),
       Match.exhaustive,
