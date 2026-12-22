@@ -98,10 +98,12 @@ same rollout. Releases are part of this repository's rollout and need no go-ahea
 2. Write the notes with the `groundwork-release-notes` skill, from
    `git log <last tag>..HEAD`. For Upkeep:
    - A raised `protocol` always goes under `### Breaking`: the server refuses
-     workers on the old one, so say that mise-installed workers need
-     `upkeep self-update` and `upkeep-git` ones the new package. So does a
-     renamed or removed CLI command or flag, setting, automation field or
-     plugin variable, with how to move to its replacement.
+     workers on the old one and the OpenCode plugin refuses a binary on
+     another, so say that mise-installed workers need `upkeep self-update`,
+     `upkeep-git` ones the new package, and running OpenCode sessions a reload
+     once the plugin updates.
+   - A renamed or removed CLI command or flag, setting, automation field or
+     plugin variable goes there too, with how to move to its replacement.
    - In `### Other changes`, group what the sections above don't already
      explain by part: `**Dashboard**:`, `**Server**:`, `**Worker**:`,
      `**Automations**:`, `**CLI**:`, `**OpenCode plugin**:` and
