@@ -12,8 +12,8 @@
     },
     "packages/android/android/shell/src/main/AndroidManifest.xml": {
       "item": "android-shell",
-      "sha": "123e98950418b59c6fc19ae587fc7c0a382f5f1e",
-      "hash": "f5c39e5a3c6ec352c420101ecc229e31da0efb7db3aec7bb0695367ff78420f9"
+      "sha": "b6c5b100bed0d24559108e505fc81dd9b1ef8adb",
+      "hash": "83afeed8f28f41b2049bf9cc36bb96604670bb2c10e972539e6ae1a0c8383a4a"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/AndroidTheme.kt": {
       "item": "android-shell",
@@ -37,8 +37,8 @@
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/Push.kt": {
       "item": "android-shell",
-      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
-      "hash": "09a011350f39166ba5d59563f522a23bd8e1d937054d91923b49d9c9834f5852"
+      "sha": "b6c5b100bed0d24559108e505fc81dd9b1ef8adb",
+      "hash": "0eb3d2502b20df1a2b359cdb342d87423dccf820e0ceb26d35fd7b122f2ee9bf"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/PushActionReceiver.kt": {
       "item": "android-shell",
@@ -57,13 +57,13 @@
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellActivity.kt": {
       "item": "android-shell",
-      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
-      "hash": "9edb5b91ef989f83f43aa3cf72c791b6ce23a8a7850b3707a1ec7ff1b9a2e032"
+      "sha": "b6c5b100bed0d24559108e505fc81dd9b1ef8adb",
+      "hash": "06d9e4e9421703a0a6a1e93144887549a50d5fa7e3a288d6c0d1bc5474fcf6dd"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellConfig.kt": {
       "item": "android-shell",
-      "sha": "2bc8d72934c6251a983922fe2dde296ab436319f",
-      "hash": "711c4211f52c565b0677f3758b795b8f3dd5d407d8bd537c191c00d2fcaefcfe"
+      "sha": "b6c5b100bed0d24559108e505fc81dd9b1ef8adb",
+      "hash": "4a8e2d0272487214547b11c6c7a9e440981172656e30bdc5fdbdde9afd69c620"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellTileService.kt": {
       "item": "android-shell",
@@ -74,6 +74,11 @@
       "item": "android-shell",
       "sha": "123e98950418b59c6fc19ae587fc7c0a382f5f1e",
       "hash": "82f68f1957cf00930959d10e2520cfffca190adbdebaf75a6cade1bb43f2dc10"
+    },
+    "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/Speech.kt": {
+      "item": "android-shell",
+      "sha": "b6c5b100bed0d24559108e505fc81dd9b1ef8adb",
+      "hash": "b2af32a38a590cd246957dc7de6daa4e87226daf607c793f1bc519e94a42fa84"
     },
     "packages/android/android/shell/src/main/res/drawable/gw_notification_icon.xml": {
       "item": "android-shell",

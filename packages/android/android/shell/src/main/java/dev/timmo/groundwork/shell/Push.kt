@@ -264,6 +264,9 @@ object Push {
       connection.requestMethod = method
       connection.connectTimeout = 15_000
       connection.readTimeout = 15_000
+      // A redirected write is sent again as a GET, so an expired sign-in's
+      // login page would read as the service taking it
+      connection.instanceFollowRedirects = method == "GET"
       headers.keys().forEach { connection.setRequestProperty(it, headers.getString(it)) }
 
       if (body != null) {
