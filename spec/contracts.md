@@ -192,7 +192,7 @@ over it. The worker calls `ServerRpcs`; the server calls `WorkerRpcs`
 | `worker.followSession` | A session's new messages as the runner writes them (stream), for `sessions.follow` |
 | `worker.compact`       | Compacts a session                                                                 |
 | `worker.stopSession`   | Stops a session                                                                    |
-| `worker.notify`        | A desktop notification on this machine                                             |
+| `worker.notify`        | A desktop notification on this machine, or its take-back                           |
 | `worker.inboxSend`     | Sends through this machine's Inbox door, keyed                                     |
 | `worker.inboxWithdraw` | Withdraws a message through this machine's door                                    |
 | `worker.selfUpdate`    | Updates the worker to a version                                                    |

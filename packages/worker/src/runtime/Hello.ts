@@ -83,6 +83,8 @@ export const probed = [
   "mise",
   "opencode",
   "notify-send",
+  // What takes a desktop notification back
+  "gdbus",
   "herdr-app",
 ] as const;
 
@@ -90,15 +92,45 @@ const osOf = Schema.decodeUnknownOption(Capabilities.fields.os);
 
 const archOf = Schema.decodeUnknownOption(Capabilities.fields.arch);
 
-/** Which of the tools are on `PATH`. */
+const variable = (name: string) =>
+  Config.String(name).pipe(Config.withDefault(""));
+
+/**
+ * Whether there's a display a desktop notification could show on: without
+ * one, as on a server, `notify-send` waits a minute or more and fails.
+ */
+const hasDisplay = Effect.gen(function* () {
+  if (process.platform !== "linux") return true;
+
+  if (
+    (yield* variable("WAYLAND_DISPLAY")) !== "" ||
+    (yield* variable("DISPLAY")) !== ""
+  )
+    return true;
+
+  // A service started before the session has neither, so look for its socket
+  const fs = yield* FileSystem.FileSystem;
+  const runtime = yield* variable("XDG_RUNTIME_DIR");
+
+  if (runtime === "") return false;
+
+  const files = yield* fs
+    .readDirectory(runtime)
+    .pipe(Effect.orElseSucceed((): Array<string> => []));
+
+  return files.some((name) => /^wayland-\d+$/.test(name));
+});
+
+/** Which of the tools are on `PATH`; `notify-send` only with a display. */
 const findTools = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const paths = yield* Config.String("PATH").pipe(Config.withDefault(""));
+  const paths = yield* variable("PATH");
   const dirs = paths.split(":").filter((dir) => dir !== "");
+  const display = yield* hasDisplay;
 
   return yield* Effect.filter(
-    probed,
+    probed.filter((name) => display || name !== "notify-send"),
     (name) =>
       Effect.findFirst(dirs, (dir) =>
         fs.exists(path.join(dir, name)).pipe(Effect.orElseSucceed(() => false)),
@@ -143,7 +175,7 @@ export const layer = Layer.effect(
       onSome: Effect.succeed,
     });
 
-    const tools = yield* toolsOf(config);
+    const tools = yield* Ref.make(yield* toolsOf(config));
 
     // An empty list tells the server every step, so a worker with none to
     // offer still says none but never claims (`Lanes`).
@@ -185,7 +217,7 @@ export const layer = Layer.effect(
         os,
         arch,
         runners: yield* runner.runners(),
-        tools,
+        tools: yield* Ref.get(tools),
         steps,
       } satisfies Capabilities;
     });
@@ -259,6 +291,39 @@ export const layer = Layer.effect(
       Effect.forkScoped,
     );
 
+    // On the link that's up, so a failed or refused hello changes nothing
+    // there; the next link says it again
+    const sayAgain = (what: string) =>
+      SubscriptionRef.get(state).pipe(
+        Effect.flatMap((now) =>
+          State.$is("Connected")(now)
+            ? say().pipe(
+                Effect.asVoid,
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    `Couldn't tell the server ${what}: ${error._tag}`,
+                  ),
+                ),
+              )
+            : Effect.void,
+        ),
+      );
+
+    // A desktop's worker can start before its session does: it says hello
+    // again once there's a display, or it'd offer no notifications until a
+    // restart
+    if (Option.isNone(config.tools) && !(yield* hasDisplay))
+      yield* hasDisplay.pipe(
+        Effect.repeat({
+          until: (display) => display,
+          schedule: Schedule.spaced("30 seconds"),
+        }),
+        Effect.andThen(findTools),
+        Effect.flatMap((found) => Ref.set(tools, found)),
+        Effect.andThen(sayAgain("there's a display now")),
+        Effect.forkScoped,
+      );
+
     return Hello.of({
       state,
       steps,
@@ -266,23 +331,9 @@ export const layer = Layer.effect(
         SubscriptionRef.update(state, (now): State =>
           State.$is("Connected")(now) ? State.Connected({ placement }) : now,
         ),
-      // On the link that's up, so a failed or refused hello changes nothing
-      // there; the next link says it again
       restarting: (installed, reason) =>
         Ref.set(restart, Option.some({ installed, reason })).pipe(
-          Effect.andThen(SubscriptionRef.get(state)),
-          Effect.flatMap((now) =>
-            State.$is("Connected")(now)
-              ? say().pipe(
-                  Effect.asVoid,
-                  Effect.catch((error) =>
-                    Effect.logWarning(
-                      `Couldn't tell the server a restart is pending: ${error._tag}`,
-                    ),
-                  ),
-                )
-              : Effect.void,
-          ),
+          Effect.andThen(sayAgain("a restart is pending")),
         ),
     });
   }),
