@@ -62,7 +62,10 @@ const bringForward = (target: string) =>
 
 serveShell(self, config, {
   routes: [
+    // Only reads: what's sent goes to the network anyway, and a browser says
+    // nothing of an upload's progress once the worker takes the request
     ({ request }) =>
+      request.method === "GET" &&
       live.some((prefix) => request.url.startsWith(prefix))
         ? fetch(request)
         : undefined,
