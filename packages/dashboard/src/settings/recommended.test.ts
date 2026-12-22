@@ -9,8 +9,10 @@ import { expect, test } from "bun:test";
 import {
   appliedText,
   contextText,
+  orderText,
   places,
   scoreText,
+  unorderedText,
   withModelAt,
 } from "./recommended.ts";
 
@@ -83,6 +85,35 @@ test("a figure says what it is for, where it places and the effort it was for", 
       of: 173,
     }),
   ).toBe("1771 (22nd of 173)");
+});
+
+test("what orders a role is said, with places when two sources set it", () => {
+  expect(orderText(["coding"])).toBe("Ordered by FrontierCode on coding.");
+  expect(orderText(["long-agentic", "reasoning"])).toBe(
+    "Ordered by LiveBench on long agentic and reasoning.",
+  );
+  expect(orderText(["coding", "long-agentic"])).toBe(
+    "Ordered by the mean of each model's places: coding on FrontierCode, long agentic on LiveBench.",
+  );
+});
+
+test("a model without the ordering source's figure says so, whatever else it has", () => {
+  const scores = [
+    {
+      task: "coding",
+      source: "livebench",
+      value: 80,
+      rank: 1,
+      of: 9,
+    },
+  ] as const;
+
+  expect(unorderedText(["coding"], scores)).toBe(
+    "Not ordered: no FrontierCode coding score",
+  );
+  expect(
+    unorderedText(["coding"], [{ ...scores[0], source: "frontiercode" }]),
+  ).toBeUndefined();
 });
 
 test("a context window is said as the picker says it", () => {

@@ -11,8 +11,8 @@
  * to the definition's research agent, which never picks a model.
  *
  * It also keeps the recommendations record the dashboard shows under Settings
- * > Models: weekly it reads LiveBench 2.0 and Arena's agent and web
- * development leaderboards (by hand and on Try it, at once), daily it reads
+ * > Models: weekly it reads LiveBench 2.0, FrontierCode and Arena's agent and
+ * web development leaderboards (by hand and on Try it, at once), daily it reads
  * context sizes and retirements from OpenCode's model list, and it files the
  * rankings under the wiki's Model choices page when the numbers change. The
  * record never changes a list: applying a recommendation is the user's. No
@@ -77,8 +77,10 @@ import { recommend, type Served } from "./recommend.ts";
 import { Rankings, type Board } from "./rankings.ts";
 import {
   arenaUrl,
+  frontierCodeUrl,
   livebenchUrl,
   readArena,
+  readFrontierCode,
   readLivebench,
   type Read,
 } from "./sources.ts";
@@ -280,6 +282,7 @@ const listsOf = (
 };
 
 const sources: ReadonlyArray<Pick<Source, "id" | "label" | "url">> = [
+  { id: "frontiercode", label: "FrontierCode 2.0", url: frontierCodeUrl },
   { id: "livebench", label: "LiveBench 2.0", url: livebenchUrl },
   { id: "arena-agent", label: "Arena agent leaderboard", url: arenaUrl },
   {
@@ -291,8 +294,9 @@ const sources: ReadonlyArray<Pick<Source, "id" | "label" | "url">> = [
 
 /**
  * The rankings as last read, read again when it's been a week, when a source
- * failed last time, or when asked by hand or by Try it. A source that can't
- * be read keeps its last boards and says why; the others are unaffected.
+ * failed last time or hasn't been read at all, or when asked by hand or by Try
+ * it. A source that can't be read keeps its last boards and says why; the
+ * others are unaffected.
  */
 const rankingsOf = Effect.fn("model-check.rankings")(function* (
   now: number,
@@ -310,17 +314,19 @@ const rankingsOf = Effect.fn("model-check.rankings")(function* (
     stored === undefined ||
     asked ||
     now - stored.fetchedAt >= week ||
-    stored.sources.some((source) => source.error !== undefined);
+    stored.sources.some((source) => source.error !== undefined) ||
+    sources.some((each) => !stored.sources.some((read) => read.id === each.id));
 
   if (!due) return stored;
 
   const reads = yield* Effect.all(
     {
+      frontiercode: Effect.result(readFrontierCode()),
       livebench: Effect.result(readLivebench()),
       "arena-agent": Effect.result(readArena("agent")),
       "arena-webdev": Effect.result(readArena("webdev")),
     },
-    { concurrency: 3 },
+    { concurrency: 4 },
   );
 
   const checkedAt = DateTime.makeUnsafe(now);

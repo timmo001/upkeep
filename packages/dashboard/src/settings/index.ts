@@ -34,6 +34,7 @@ import { AutomationId } from "@upkeep/api/ids";
 import type {
   Ranked,
   Recommendations,
+  Task,
 } from "@upkeep/api/infra/Recommendations";
 import type {
   AccessToken,
@@ -150,11 +151,12 @@ import {
   appliedText,
   contextText,
   modelOf,
+  orderText,
   places,
   scoreLines,
   sourceName,
   sourceText,
-  taskName,
+  unorderedText,
   withModelAt,
 } from "./recommended.ts";
 import {
@@ -1655,10 +1657,12 @@ export class SettingsSheet extends Sheet implements Guard {
   private rankedRow(
     role: Role,
     ranked: Ranked,
+    tasks: ReadonlyArray<Task>,
     list: ReadonlyArray<string> | undefined,
   ) {
     const key = `${role}:${ranked.name}`;
     const lines = scoreLines(ranked.scores);
+    const unordered = unorderedText(tasks, ranked.scores);
     const choices = places(list ?? []);
     const model = this.applyModel.get(key) ?? ranked.models[0];
 
@@ -1691,6 +1695,11 @@ export class SettingsSheet extends Sheet implements Guard {
                   </li>`,
               )}
             </ul>`
+      }
+      ${
+        lines.length === 0 || unordered === undefined
+          ? nothing
+          : html`<span class="pick-hint" data-unordered>${unordered}</span>`
       }
       ${
         list === undefined
@@ -1758,8 +1767,8 @@ export class SettingsSheet extends Sheet implements Guard {
         </span>
       </summary>
       <div class="recommended-body">
-        <p class="pick-hint">
-          Ranked on ${entry.tasks.map(taskName).join(" and ")}.
+        <p class="pick-hint" data-recommended-order>
+          ${orderText(entry.tasks)}
         </p>
         ${
           entry.note === undefined
@@ -1768,14 +1777,18 @@ export class SettingsSheet extends Sheet implements Guard {
         }
         <span class="pick-label">In a list</span>
         <ul class="ranked-list">
-          ${entry.listed.map((each) => this.rankedRow(role, each, undefined))}
+          ${entry.listed.map((each) =>
+            this.rankedRow(role, each, entry.tasks, undefined),
+          )}
         </ul>
         <span class="pick-label">Outside the lists</span>
         ${
           others.length === 0
             ? html`<span class="pick-hint">None to suggest.</span>`
             : html`<ul class="ranked-list">
-                ${others.map((each) => this.rankedRow(role, each, list))}
+                ${others.map((each) =>
+                  this.rankedRow(role, each, entry.tasks, list),
+                )}
               </ul>`
         }
       </div>

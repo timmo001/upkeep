@@ -21,6 +21,7 @@ export type Task = typeof Task.Type;
 
 export const SourceId = Schema.Literals([
   "livebench",
+  "frontiercode",
   "arena-agent",
   "arena-webdev",
 ]);

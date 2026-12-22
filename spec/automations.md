@@ -724,11 +724,11 @@ steps:
       timeBox: 45
 ---
 
-No model picks another model (`spec/decisions.md`, Models). A model in a profile that is retired or no longer served is held at once by script, and so is a place that contradicts a profile; new served models wait 14 days before reaching `candidate-ready`. The step also reads LiveBench and Arena weekly and writes what they say per role to Settings > Models > Recommended; that is read-only, and only the user's Apply puts a model into a list.
+No model picks another model (`spec/decisions.md`, Models). A model in a profile that is retired or no longer served is held at once by script, and so is a place that contradicts a profile; new served models wait 14 days before reaching `candidate-ready`. The step also reads FrontierCode, LiveBench and Arena weekly and writes what they say per role to Settings > Models > Recommended, with coding ordered by FrontierCode; that is read-only, and only the user's Apply puts a model into a list.
 
 ## Prompt: model-check
 
-The `model-check` step flagged served model changes, candidate models that have passed the 14-day window, missing models, or the monthly review pass. It has already read the public rankings (LiveBench, Arena) into Settings > Models > Recommended and filed them with the wiki's model-choices page, so don't repeat that; look beyond them.
+The `model-check` step flagged served model changes, candidate models that have passed the 14-day window, missing models, or the monthly review pass. It has already read the public rankings (FrontierCode, which orders coding, LiveBench and Arena) into Settings > Models > Recommended and filed them with the wiki's model-choices page, so don't repeat that; look beyond them.
 
 Research real-world coding, review and reasoning performance for each finding against the current role table in `spec/models.md` and the wiki's model-choices page. Never switch a model or edit config. Return concise, evidence-backed findings. Raise a `question` with a recommendation only when a model in use is going away or a `candidate-ready` model clearly warrants updating a role's profile.
 ```

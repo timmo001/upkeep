@@ -68,6 +68,13 @@ const recommended = Schema.decodeUnknownSync(Recommendations)({
   checkedAt: "2026-12-21T09:00:00.000Z",
   sources: [
     {
+      id: "frontiercode",
+      label: "FrontierCode 2.0",
+      url: "https://cognition.com/frontiercode",
+      date: "2026-12-20",
+      checkedAt: "2026-12-21T09:00:00.000Z",
+    },
+    {
       id: "livebench",
       label: "LiveBench 2.0",
       url: "https://livebench.ai",
@@ -79,7 +86,7 @@ const recommended = Schema.decodeUnknownSync(Recommendations)({
     role,
     tasks: ["coding"],
     ...(role === "reviewer" && {
-      note: "No independent ranking for code review exists. Coding is shown as a stand-in.",
+      note: "No independent ranking for code review exists. Coding is shown as a stand-in, ordered by FrontierCode.",
     }),
     listed: [
       {
@@ -87,6 +94,7 @@ const recommended = Schema.decodeUnknownSync(Recommendations)({
         models: [profile],
         listed: [profile],
         scores: [
+          { task: "coding", source: "frontiercode", value: 40, rank: 3, of: 9 },
           { task: "coding", source: "livebench", value: 70, rank: 3, of: 9 },
         ],
         context: 200_000,
@@ -98,6 +106,7 @@ const recommended = Schema.decodeUnknownSync(Recommendations)({
         models: ["github-copilot/model-two", "claude-agent/model-two"],
         listed: [],
         scores: [
+          { task: "coding", source: "frontiercode", value: 50, rank: 1, of: 9 },
           { task: "coding", source: "livebench", value: 80, rank: 1, of: 9 },
         ],
         context: 1_000_000,

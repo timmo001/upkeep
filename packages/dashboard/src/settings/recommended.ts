@@ -23,16 +23,50 @@ const taskNames: Readonly<Record<Task, string>> = {
 
 const sourceNames: Readonly<Record<SourceId, string>> = {
   livebench: "LiveBench",
+  frontiercode: "FrontierCode",
   "arena-agent": "Arena agent",
   "arena-webdev": "Arena web development",
 };
 
-export const taskName = (task: Task) => taskNames[task];
-
 export const sourceName = (source: SourceId) => sourceNames[source];
+
+/** The source whose figures model-check orders a task by. */
+const orderedBy = (task: Task): SourceId =>
+  task === "coding" ? "frontiercode" : "livebench";
+
+/** What sets the order of a role's models, given the tasks it is ranked on. */
+export const orderText = (tasks: ReadonlyArray<Task>) => {
+  const sources = new Set(tasks.map(orderedBy));
+
+  if (sources.size > 1)
+    return `Ordered by the mean of each model's places: ${tasks
+      .map((task) => `${taskNames[task]} on ${sourceNames[orderedBy(task)]}`)
+      .join(", ")}.`;
+
+  return `Ordered by ${[...sources].map(sourceName).join("")} on ${tasks.map((task) => taskNames[task]).join(" and ")}.`;
+};
+
+/** Why a model has no place in the order, when a task's ordering source has no figure for it. */
+export const unorderedText = (
+  tasks: ReadonlyArray<Task>,
+  scores: ReadonlyArray<Score>,
+) => {
+  const missing = tasks.flatMap((task) =>
+    scores.some(
+      (score) => score.task === task && score.source === orderedBy(task),
+    )
+      ? []
+      : [`${sourceNames[orderedBy(task)]} ${taskNames[task]}`],
+  );
+
+  return missing.length === 0
+    ? undefined
+    : `Not ordered: no ${missing.join(" or ")} score`;
+};
 
 const figures: Readonly<Record<SourceId, (value: number) => string>> = {
   livebench: (value) => value.toFixed(1),
+  frontiercode: (value) => value.toFixed(1),
   "arena-agent": (value) => value.toFixed(2),
   "arena-webdev": (value) => Math.round(value).toString(),
 };

@@ -1,10 +1,64 @@
 /**
  * Fixtures for the model check's tests: the rankings as the sources publish
- * them (a trimmed copy of LiveBench's 16 December 2026 release and of Arena's
- * 18 December leaderboards), and the models OpenCode serves on a machine that
- * runs the default profiles.
+ * them (a trimmed copy of LiveBench's 16 December 2026 release, of Arena's
+ * 18 December leaderboards and of FrontierCode's 22 December page), and the
+ * models OpenCode serves on a machine that runs the default profiles.
  */
 import type { Served } from "./recommend.ts";
+
+type Scores = Readonly<Record<string, Readonly<Record<string, number>>>>;
+
+/** Each model's score at some of the efforts FrontierCode ran it at. */
+export const frontierCodeScores = {
+  "Claude Opus 5.6": { medium: 0.5599, xhigh: 0.576, max: 0.5604 },
+  "Claude Sonnet 5.6": { xhigh: 0.5206, max: 0.5201 },
+  "Claude Fable 5.2": { xhigh: 0.5018, max: 0.4823 },
+  "Claude Opus 5.5": { xhigh: 0.4472, max: 0.4734 },
+  "Gemini 4 Neon": { high: 0.4624, xhigh: 0.4483 },
+  "GPT-6.2 Astra": { max: 0.4419 },
+  "GPT-6.3 Astra": { xhigh: 0.439, max: 0.4412 },
+  "GPT-6.2 Sol": { max: 0.4376 },
+  "Gemini 4 Carbon": { high: 0.4262 },
+  "Claude Sonnet 5.5": { max: 0.4224 },
+  "Gemini 4 Hydrogen": { xhigh: 0.3887 },
+  "Gemini Helium": { xhigh: 0.3696 },
+  "Claude Haiku 5.5": { max: 0.2893 },
+  "Grok 4.7": { xhigh: 0.289 },
+  "SWE-1.6": { na: 0.0134 },
+} satisfies Scores;
+
+/** The page as React Server Components: the leaderboard's data, then its changelog. */
+export const frontierCodePage = (
+  scores: Scores = frontierCodeScores,
+  changed: ReadonlyArray<string> = ["Dec 20, 2026", "Dec 18, 2026"],
+) => {
+  const data = Object.fromEntries(
+    Object.entries(scores).map(([model, efforts]) => [
+      model,
+      Object.fromEntries(
+        Object.entries(efforts).map(([effort, score]) => [
+          effort,
+          { main: { new_score: score, flagged_rate: 0 } },
+        ]),
+      ),
+    ]),
+  );
+
+  const payload = JSON.stringify({
+    models: Object.keys(scores),
+    colors: { "a {brace} in a string": "#000" },
+    data,
+    subsets: { main: 132 },
+  });
+
+  const entries = changed
+    .map((date) => `["$","div","${date}",{"children":"Added a model."}]`)
+    .join(",");
+
+  return `38:["$","section",null,{"children":["$","$L56",null,{"payload":${payload}}]}]
+44:["$","section",null,{"children":[${entries}]}]
+`;
+};
 
 export const livebenchCsv = `model,long_agentic,reasoning,coding,browser,data_analysis,research,design
 claude-fable-5.2,82.9,88.8,79.2,86.9,81.5,94.5,86.5

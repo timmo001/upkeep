@@ -52,6 +52,7 @@ import {
   arenaAgent,
   arenaPage,
   arenaWebdev,
+  frontierCodePage,
   livebenchCategories,
   livebenchCsv,
   served,
@@ -71,6 +72,7 @@ const list = (
 interface World {
   requests: Array<string>;
   release: string;
+  frontierCode: string;
   webdevStatus: number;
   catalog: ReadonlyArray<ModelEntry>;
   filed: Array<{ readonly path: string; readonly text: string }>;
@@ -80,6 +82,7 @@ interface World {
 const world: World = {
   requests: [],
   release: "20261210",
+  frontierCode: "",
   webdevStatus: 200,
   catalog: [],
   filed: [],
@@ -114,6 +117,15 @@ const network = Layer.succeed(
 
     const reply = (response: Response) =>
       Effect.succeed(HttpClientResponse.fromWeb(request, response));
+
+    // The page's data is only in its server components answer
+    if (url.host === "cognition.com")
+      return reply(
+        new Response(
+          request.headers["rsc"] === "1" ? world.frontierCode : "<html></html>",
+          { status: 200 },
+        ),
+      );
 
     if (url.host === "livebench.ai") {
       const [, , date, file] = url.pathname.split("/");
@@ -270,6 +282,7 @@ const withRuntime = async (body: (runtime: Runtime) => Promise<void>) => {
 
   world.requests = [];
   world.release = "20261210";
+  world.frontierCode = frontierCodePage();
   world.webdevStatus = 200;
   world.catalog = entries();
   world.filed = [];
@@ -317,6 +330,7 @@ test("the first run reads each source, records the figures with their dates, and
     expect(
       record.sources.map((source) => [source.id, source.date, source.error]),
     ).toEqual([
+      ["frontiercode", "2026-12-20", undefined],
       ["livebench", "2026-12-10", undefined],
       ["arena-agent", "2026-12-18", undefined],
       ["arena-webdev", "2026-12-18", undefined],
@@ -324,22 +338,50 @@ test("the first run reads each source, records the figures with their dates, and
 
     const builder = record.roles.find((entry) => entry.role === "builder");
 
-    // The seed's Sonnet 5.6 isn't in the fixtures' rankings, so it's listed with no figures
+    // The seed's Sonnet 5.6 isn't in LiveBench's fixture, so it has no place in the order
     expect(builder?.listed.map((each) => each.name)).toEqual([
       "Claude Opus 5.5",
       "Claude Sonnet 5.6",
     ]);
     expect(builder?.others.map((each) => each.name)).toEqual([
-      "GPT-6.3 Astra",
       "Claude Fable 5.2",
       "Gemini 4 Neon",
+      "GPT-6.3 Astra",
     ]);
 
     expect(world.filed).toHaveLength(1);
     expect(world.filed[0]?.path).toBe("sources/model-choices");
     expect(world.filed[0]?.text).toContain("LiveBench 2.0 as of 2026-12-10");
-    expect(world.filed[0]?.text).toContain("Claude Sonnet 5.6 (no figures)");
+    expect(world.filed[0]?.text).toContain(
+      "Claude Sonnet 5.6 (FrontierCode 52.1 at xhigh; not ordered, no LiveBench long agentic score)",
+    );
   }));
+
+test(
+  "a FrontierCode page that changes shape says so and keeps coding's last figures",
+  () =>
+    withRuntime(async (runtime) => {
+      await run(runtime);
+
+      world.frontierCode = "<html>Something else</html>";
+      await later(runtime, "8 days");
+      await run(runtime);
+
+      const record = await recommendations(runtime);
+
+      const source = record.sources.find((each) => each.id === "frontiercode");
+
+      expect(source?.date).toBe("2026-12-20");
+      expect(source?.error).toContain("FrontierCode");
+
+      expect(
+        record.roles
+          .find((entry) => entry.role === "quick")
+          ?.listed[0]?.scores.some((score) => score.source === "frontiercode"),
+      ).toBe(true);
+    }),
+  30_000,
+);
 
 test(
   "the next day reads no ranking, a week on it does, and the wiki hears of numbers only when they change",

@@ -2,16 +2,18 @@
  * What model-check recommends, as a pure function of the rankings, the models
  * in the role's lists and what OpenCode serves: for each role, how its
  * listed models score on the role's tasks, and the best few it doesn't list
- * that OpenCode can run. The order is by the mean of LiveBench's figures for
- * the role's tasks, the one source that covers every task; Arena's figures sit
- * beside them. Nothing here picks a model: a list changes only when its owner
- * presses Apply.
+ * that OpenCode can run. Coding is ordered by FrontierCode, which asks whether
+ * a change would be merged, and the other tasks by LiveBench; a role that mixes
+ * them goes by the mean of the model's places on each, as their scales differ.
+ * LiveBench's coding figure and Arena's sit beside them. Nothing here picks a
+ * model: a list changes only when its owner presses Apply.
  */
 import {
   type Ranked,
   type Recommendations,
   type RoleRecommendation,
   type Score,
+  type SourceId,
   type Task,
   type Unmapped,
 } from "@upkeep/api/infra/Recommendations";
@@ -37,8 +39,12 @@ export const roleTasks: Readonly<Record<Role, ReadonlyArray<Task>>> = {
 
 export const roleNotes: Readonly<Partial<Record<Role, string>>> = {
   reviewer:
-    "No independent ranking for code review exists. Coding is shown as a stand-in.",
+    "No independent ranking for code review exists. Coding is shown as a stand-in, ordered by FrontierCode.",
 };
+
+/** The source whose figures set the order on a task. */
+export const orderedBy = (task: Task): SourceId =>
+  task === "coding" ? "frontiercode" : "livebench";
 
 const roles: ReadonlyArray<Role> = [
   "coordinator",
@@ -97,23 +103,37 @@ const scoresOf = (
       }),
   );
 
-/** The mean of LiveBench's figures over the tasks, or nothing when it lacks one of them. */
+/**
+ * What a model is ordered by, higher first, or nothing when a task's ordering
+ * source has no figure for it. Tasks from one source take the mean of its
+ * figures; a mix of sources takes the mean of the places, negated.
+ */
 const standing = (scores: ReadonlyArray<Score>, tasks: ReadonlyArray<Task>) => {
-  const figures = tasks.flatMap((task) => {
-    const found = scores.find(
-      (score) => score.source === "livebench" && score.task === task,
-    );
+  const found = tasks.flatMap((task) =>
+    scores.filter(
+      (score) => score.task === task && score.source === orderedBy(task),
+    ),
+  );
 
-    return found === undefined ? [] : [found.value];
-  });
+  if (found.length < tasks.length) return undefined;
 
-  return figures.length === tasks.length
-    ? figures.reduce((sum, figure) => sum + figure, 0) / figures.length
-    : undefined;
+  const mixed = new Set(found.map((score) => score.source)).size > 1;
+
+  return (
+    found.reduce((sum, score) => sum + (mixed ? -score.rank : score.value), 0) /
+    found.length
+  );
 };
 
+/** The model's place on FrontierCode, which splits two on the same standing. */
+const codingPlace = (ranked: Ranked) =>
+  ranked.scores.find((score) => score.source === "frontiercode")?.rank ??
+  Number.MAX_SAFE_INTEGER;
+
 const byStanding = (a: Placed, b: Placed) =>
-  (b.standing ?? -1) - (a.standing ?? -1) ||
+  (b.standing ?? Number.MIN_SAFE_INTEGER) -
+    (a.standing ?? Number.MIN_SAFE_INTEGER) ||
+  codingPlace(a.ranked) - codingPlace(b.ranked) ||
   a.ranked.name.localeCompare(b.ranked.name);
 
 const problemOf = (

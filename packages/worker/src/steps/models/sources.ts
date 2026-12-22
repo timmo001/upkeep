@@ -1,23 +1,29 @@
 /**
- * Reading the rankings over HTTP: LiveBench 2.0's latest release and Arena's
- * leaderboard dataset. Each read answers a board list and the date the data is
- * from, or a plain sentence saying what went wrong, so one source being down or
- * changing shape never stops the others or the daily check.
+ * Reading the rankings over HTTP: LiveBench 2.0's latest release, FrontierCode's
+ * leaderboard and Arena's leaderboard dataset. Each read answers a board list
+ * and the date the data is from, or a plain sentence saying what went wrong, so
+ * one source being down or changing shape never stops the others or the daily
+ * check.
  *
  * LiveBench publishes no index of its releases (their dates are in its
  * page's script), so the latest is found by asking for each day's
- * `categories.json` from today backwards until one answers.
+ * `categories.json` from today backwards until one answers. Cognition publishes
+ * no JSON or CSV of FrontierCode, so its page is asked for as React Server
+ * Components, which carries the leaderboard's data as plain JSON.
  */
 import { Clock, Effect, Result, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
   arenaBoard,
+  frontierCodeBoard,
   livebenchBoards,
   type ArenaRow,
   type Board,
 } from "./rankings.ts";
 
 export const livebenchUrl = "https://livebench.ai";
+
+export const frontierCodeUrl = "https://cognition.com/frontiercode";
 
 export const arenaUrl =
   "https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset";
@@ -111,6 +117,35 @@ export const readLivebench = Effect.fn("model-check.livebench")(function* () {
 
   return { date, boards: boards.success } satisfies Read;
 });
+
+export const readFrontierCode = Effect.fn("model-check.frontiercode")(
+  function* () {
+    const http = yield* HttpClient.HttpClient;
+
+    const page = yield* http
+      .execute(
+        HttpClientRequest.get(frontierCodeUrl).pipe(
+          HttpClientRequest.setHeader("rsc", "1"),
+        ),
+      )
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.text),
+        Effect.timeout(timeout),
+        Effect.mapError(described("FrontierCode")),
+      );
+
+    const read = frontierCodeBoard(page);
+
+    if (Result.isFailure(read))
+      return yield* Effect.fail(`FrontierCode: ${read.failure}`);
+
+    return {
+      date: read.success.date,
+      boards: [read.success.board],
+    } satisfies Read;
+  },
+);
 
 const Page = Schema.Struct({
   rows: Schema.Array(

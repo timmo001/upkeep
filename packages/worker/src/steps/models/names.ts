@@ -6,7 +6,8 @@
  * many providers serve it (Opus is on Copilot and on the Claude subscription).
  *
  * Add a row when a ranking names a model Upkeep can run, and read its names
- * off the source: LiveBench's `table.csv` model column, and Arena's
+ * off the source: LiveBench's `table.csv` model column, FrontierCode's model in
+ * its page's data (the table it shows drops "Claude"), and Arena's
  * `model_name` without its trailing effort in brackets.
  */
 import type { SourceId } from "@upkeep/api/infra/Recommendations";
@@ -16,6 +17,8 @@ export interface KnownModel {
   readonly name: string;
   /** LiveBench's name for it. */
   readonly livebench?: string;
+  /** FrontierCode's name for it. */
+  readonly frontiercode?: string;
   /** Arena's name for it, before the effort in brackets. */
   readonly arena?: string;
   /** Every OpenCode model that serves it, as `provider/id`, in the order to offer them. */
@@ -26,85 +29,100 @@ export const known: ReadonlyArray<KnownModel> = [
   {
     name: "Claude Fable 5.2",
     livebench: "claude-fable-5.2",
+    frontiercode: "Claude Fable 5.2",
     arena: "Claude Fable 5.2",
     models: ["claude-agent/claude-fable-5-2"],
   },
   {
     name: "Claude Fable 5.1",
+    frontiercode: "Claude Fable 5.1",
     arena: "Claude Fable 5.1",
     models: ["claude-agent/claude-fable-5-1"],
   },
   {
     name: "Claude Opus 5.6",
     livebench: "claude-opus-5.6",
+    frontiercode: "Claude Opus 5.6",
     models: ["claude-agent/opus"],
   },
   {
     name: "Claude Opus 5.5",
     livebench: "claude-opus-5.5",
+    frontiercode: "Claude Opus 5.5",
     arena: "Claude Opus 5.5",
     models: ["github-copilot/claude-opus-5.5"],
   },
   {
     name: "Claude Sonnet 5.6",
     livebench: "claude-sonnet-5.6",
+    frontiercode: "Claude Sonnet 5.6",
     models: ["github-copilot/claude-sonnet-5.6", "claude-agent/sonnet"],
   },
   {
     name: "Claude Sonnet 5.5",
     livebench: "claude-sonnet-5.5",
+    frontiercode: "Claude Sonnet 5.5",
     arena: "Claude Sonnet 5.5",
     models: ["github-copilot/claude-sonnet-5.5"],
   },
   {
     name: "Claude Haiku 5.5",
     livebench: "claude-haiku-5.5",
+    frontiercode: "Claude Haiku 5.5",
     arena: "Claude Haiku 5.5",
     models: ["github-copilot/claude-haiku-5.5", "claude-agent/haiku"],
   },
   {
     name: "Gemini 4 Neon",
     livebench: "gemini-4-neon",
+    frontiercode: "Gemini 4 Neon",
     arena: "Gemini 4 Neon",
     models: ["github-copilot/gemini-4-neon"],
   },
   {
     name: "Gemini 4 Carbon",
     livebench: "gemini-4-carbon",
+    frontiercode: "Gemini 4 Carbon",
     arena: "Gemini 4 Carbon",
     models: ["github-copilot/gemini-4-carbon"],
   },
   {
     name: "Gemini 4 Hydrogen",
     livebench: "gemini-4-hydrogen",
+    frontiercode: "Gemini 4 Hydrogen",
     arena: "Gemini 4 Hydrogen",
     models: ["github-copilot/gemini-4-hydrogen"],
   },
   {
     name: "Gemini Helium",
     livebench: "gemini-helium",
+    frontiercode: "Gemini Helium",
     arena: "Gemini Helium",
     models: ["github-copilot/gemini-helium"],
   },
   {
     name: "GPT-6.3 Astra",
     livebench: "gpt-6.3-astra",
+    frontiercode: "GPT-6.3 Astra",
     arena: "GPT-6.3 Astra",
     models: ["github-copilot/gpt-6.3-astra"],
   },
   {
     name: "GPT-6.2 Astra",
+    frontiercode: "GPT-6.2 Astra",
     arena: "GPT-6.2 Astra",
     models: ["github-copilot/gpt-6.2-astra"],
   },
   {
     name: "GPT-6 Astra",
+    frontiercode: "GPT-6 Astra",
     arena: "GPT-6 Astra",
     models: ["github-copilot/gpt-6-astra"],
   },
   {
     name: "Grok 4.7",
     livebench: "grok-4.7",
+    frontiercode: "Grok 4.7",
     arena: "Grok 4.7",
     models: ["github-copilot/grok-4.7"],
   },
@@ -128,7 +146,7 @@ export const splitArena = (raw: string) => {
 
 /** The name a source uses for a model in the table, when it ranks it. */
 export const nameFor = (source: SourceId, row: KnownModel) =>
-  source === "livebench" ? row.livebench : row.arena;
+  source === "livebench" || source === "frontiercode" ? row[source] : row.arena;
 
 /** The row a ranking's name is for, when the table has it. */
 export const knownFor = (source: SourceId, name: string) =>

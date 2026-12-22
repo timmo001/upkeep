@@ -1,8 +1,10 @@
 /**
  * What model-check recommends: each role's tasks, the models in its lists
- * scored with the source and rank of every figure, the best few outside them
- * that OpenCode serves (never a retired or unserved one), a listed model the
- * table doesn't know shown with no figures, the stand-in note on review, a
+ * scored with the source and rank of every figure, coding ordered by
+ * FrontierCode and the other tasks by LiveBench (mixed by places), a model the
+ * ordering source doesn't list left out of the order, the best few outside
+ * them that OpenCode serves (never a retired or unserved one), a listed model
+ * the table doesn't know shown with no figures, the stand-in note on review, a
  * retired or unserved listed model marked, and the names near the top of a
  * ranking the table doesn't map. Plus the name table's own rules: names match
  * exactly, never fuzzily.
@@ -12,11 +14,24 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect, test } from "bun:test";
 import { Result } from "effect";
 import { known, knownFor, splitArena } from "./names.ts";
-import { recommend, othersShown, roleTasks, type Input } from "./recommend.ts";
-import { arenaBoard, livebenchBoards, type Board } from "./rankings.ts";
+import {
+  orderedBy,
+  othersShown,
+  recommend,
+  roleTasks,
+  type Input,
+} from "./recommend.ts";
+import {
+  arenaBoard,
+  frontierCodeBoard,
+  livebenchBoards,
+  type Board,
+} from "./rankings.ts";
 import {
   arenaAgent,
   arenaWebdev,
+  frontierCodePage,
+  frontierCodeScores,
   livebenchCategories,
   livebenchCsv,
   served,
@@ -24,11 +39,21 @@ import {
 
 const live = livebenchBoards(livebenchCsv, livebenchCategories);
 
-const boards: ReadonlyArray<Board> = [
+const coding = (
+  scores: Parameters<typeof frontierCodePage>[0] = frontierCodeScores,
+): ReadonlyArray<Board> => {
+  const found = frontierCodeBoard(frontierCodePage(scores));
+
+  return Result.isSuccess(found) ? [found.success.board] : [];
+};
+
+const others: ReadonlyArray<Board> = [
   ...(Result.isSuccess(live) ? live.success : []),
   arenaBoard("arena-agent", arenaAgent),
   arenaBoard("arena-webdev", arenaWebdev),
 ];
+
+const boards: ReadonlyArray<Board> = [...coding(), ...others];
 
 const defaults: Input["lists"] = {
   coordinator: ["github-copilot/claude-opus-5.5"],
@@ -67,7 +92,7 @@ test("every role gets its tasks, and review says it has no ranking of its own", 
   ).toEqual(["reviewer"]);
 
   expect(of("reviewer").note).toBe(
-    "No independent ranking for code review exists. Coding is shown as a stand-in.",
+    "No independent ranking for code review exists. Coding is shown as a stand-in, ordered by FrontierCode.",
   );
 });
 
@@ -97,6 +122,7 @@ test("a listed model carries each figure with its source, task and rank, and the
       score.detail,
     ]),
   ).toEqual([
+    ["coding", "frontiercode", 42.24, 10, 15, "max"],
     ["coding", "livebench", 68.7, 9, 13, undefined],
     ["coding", "arena-webdev", 1771.1, 5, 7, "xHigh"],
     ["long-agentic", "livebench", 62.5, 8, 13, undefined],
@@ -104,11 +130,115 @@ test("a listed model carries each figure with its source, task and rank, and the
   ]);
 });
 
-test("the best few outside the lists are the top of LiveBench's mean on the role's tasks, among what's served", () => {
-  expect(of("builder").others.map((each) => each.name)).toEqual([
+/** The user's Quick list on 22 December. */
+const quickList = [
+  "github-copilot/claude-haiku-5.5",
+  "github-copilot/gemini-helium",
+  "github-copilot/gpt-6.3-astra",
+  "github-copilot/claude-sonnet-5.6",
+  "github-copilot/gemini-4-carbon",
+  "github-copilot/gemini-4-neon",
+  "github-copilot/claude-opus-5.5",
+  "claude-agent/claude-fable-5-2",
+];
+
+const quickNames = (input: ReadonlyArray<Board>) =>
+  recommend({
+    boards: input,
+    lists: { ...defaults, quick: quickList },
+    served,
+  }).roles.find((entry) => entry.role === "quick")?.listed;
+
+test("coding is ordered by FrontierCode, not by LiveBench", () => {
+  expect(quickNames(boards)?.map((each) => each.name)).toEqual([
+    "Claude Sonnet 5.6",
+    "Claude Fable 5.2",
+    "Claude Opus 5.5",
+    "Gemini 4 Neon",
     "GPT-6.3 Astra",
+    "Gemini 4 Carbon",
+    "Gemini Helium",
+    "Claude Haiku 5.5",
+  ]);
+});
+
+test("a model FrontierCode doesn't list has no place in the order, however LiveBench scores it", () => {
+  const { "GPT-6.3 Astra": _unlisted, ...rest } = frontierCodeScores;
+  const listed = quickNames([...coding(rest), ...others]);
+
+  expect(listed?.at(-1)?.name).toBe("GPT-6.3 Astra");
+  expect(listed?.at(-1)?.scores.map((score) => score.source)).toEqual([
+    "livebench",
+    "arena-webdev",
+  ]);
+});
+
+test("without FrontierCode's board, coding isn't ordered by LiveBench instead, and nothing outside a list is offered", () => {
+  const found = recommend({
+    boards: others,
+    lists: { ...defaults, quick: quickList },
+    served,
+  }).roles.find((entry) => entry.role === "quick");
+
+  const names = found?.listed.map((each) => each.name) ?? [];
+
+  expect(names).toEqual(names.toSorted((a, b) => a.localeCompare(b)));
+  expect(found?.others).toEqual([]);
+});
+
+test("a role that mixes sources goes by the mean of the places, and a tie by the coding place", () => {
+  // Neon: 5th on coding, 2nd on long agentic. Opus 5.5: 4th on each. Fable: 3rd and 1st.
+  const builder = of("builder", {
+    ...defaults,
+    builder: [
+      "github-copilot/claude-opus-5.5",
+      "github-copilot/gemini-4-neon",
+      "claude-agent/claude-fable-5-2",
+    ],
+  });
+
+  expect(builder.listed.map((each) => each.name)).toEqual([
     "Claude Fable 5.2",
     "Gemini 4 Neon",
+    "Claude Opus 5.5",
+  ]);
+
+  // With Opus 5.5 a place up on coding, both average 3.5 and its better coding place decides
+  const tied = recommend({
+    boards: [
+      ...coding({
+        ...frontierCodeScores,
+        "Claude Opus 5.5": { max: 0.51 },
+      }),
+      ...others,
+    ],
+    lists: {
+      ...defaults,
+      builder: [
+        "github-copilot/gemini-4-neon",
+        "github-copilot/claude-opus-5.5",
+      ],
+    },
+    served,
+  }).roles.find((entry) => entry.role === "builder");
+
+  expect(tied?.listed.map((each) => each.name)).toEqual([
+    "Claude Opus 5.5",
+    "Gemini 4 Neon",
+  ]);
+});
+
+test("the best few outside the lists are the top of the ordering sources on the role's tasks, among what's served", () => {
+  expect(of("builder").others.map((each) => each.name)).toEqual([
+    "Claude Fable 5.2",
+    "Gemini 4 Neon",
+    "Claude Opus 5.5",
+  ]);
+
+  expect(of("quick").others.map((each) => each.name)).toEqual([
+    "Claude Opus 5.6",
+    "Claude Sonnet 5.6",
+    "Claude Fable 5.2",
   ]);
 
   // Fable and Neon share first place on research, so the order beyond them is the figures'
@@ -279,18 +409,22 @@ propTest(
         );
       }
 
-      const means = entry.others.map((other) => {
-        const figures = entry.tasks.map(
-          (task) =>
-            other.scores.find(
-              (score) => score.source === "livebench" && score.task === task,
-            )?.value ?? 0,
-        );
+      // Best first: by the ordering source's figures, or by places where a role mixes two
+      const sources = new Set(entry.tasks.map(orderedBy));
+
+      const standings = entry.others.map((other) => {
+        const figures = entry.tasks.map((task) => {
+          const found = other.scores.find(
+            (score) => score.task === task && score.source === orderedBy(task),
+          );
+
+          return sources.size > 1 ? -(found?.rank ?? 0) : (found?.value ?? 0);
+        });
 
         return figures.reduce((sum, value) => sum + value, 0) / figures.length;
       });
 
-      expect(means).toEqual(means.toSorted((a, b) => b - a));
+      expect(standings).toEqual(standings.toSorted((a, b) => b - a));
 
       // Every model asked for is shown, whether the table knows it or not
       expect<ReadonlyArray<string>>(

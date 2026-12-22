@@ -2,12 +2,14 @@
  * Reading the rankings: a CSV with quoted fields, LiveBench's boards from its
  * table and categories (ranked on each task, models on one figure sharing a
  * rank, a file that isn't the shape it should be refused with what's wrong),
- * and Arena's rows collapsed to a model's best effort.
+ * FrontierCode's board from its page's data (each model's best effort, dated
+ * by the changelog), and Arena's rows collapsed to a model's best effort.
  */
 import { expect, test } from "bun:test";
 import { Result } from "effect";
 import {
   arenaBoard,
+  frontierCodeBoard,
   livebenchBoards,
   parseCsv,
   type Json,
@@ -15,6 +17,8 @@ import {
 import {
   arenaAgent,
   arenaWebdev,
+  frontierCodePage,
+  frontierCodeScores,
   livebenchCategories,
   livebenchCsv,
 } from "./testing.ts";
@@ -139,6 +143,59 @@ test("a table or categories that aren't the shape they should be are refused, sa
   expect(refusal(livebenchCsv, "nope")).toBe(
     "categories.json isn't a map of categories",
   );
+});
+
+test("FrontierCode gives a coding board of each model's best effort, out of 100, dated by its newest change", () => {
+  const found = frontierCodeBoard(
+    frontierCodePage(frontierCodeScores, ["Sep 30, 2026", "Dec 20, 2026"]),
+  );
+
+  expect(Result.isSuccess(found)).toBe(true);
+
+  if (Result.isFailure(found)) return;
+
+  const { date, board } = found.success;
+
+  expect(date).toBe("2026-12-20");
+  expect([board.source, board.task, board.of]).toEqual([
+    "frontiercode",
+    "coding",
+    Object.keys(frontierCodeScores).length,
+  ]);
+  expect(board.rows.slice(0, 2)).toEqual([
+    { name: "Claude Opus 5.6", value: 57.6, rank: 1, detail: "xhigh" },
+    { name: "Claude Sonnet 5.6", value: 52.06, rank: 2, detail: "xhigh" },
+  ]);
+
+  // A model run at no effort says none
+  expect(board.rows.at(-1)).toEqual({
+    name: "SWE-1.6",
+    value: 1.34,
+    rank: board.of,
+  });
+});
+
+test("a FrontierCode page that isn't the shape it should be is refused, saying what's wrong", () => {
+  const refusal = (page: string) => {
+    const found = frontierCodeBoard(page);
+
+    return Result.isFailure(found) ? found.failure : "accepted";
+  };
+
+  expect(refusal("<html>Page not found</html>")).toBe(
+    "the page doesn't carry its leaderboard's data",
+  );
+
+  // Scores out of 100 would be another measure than the one read
+  expect(refusal(frontierCodePage({ a: { max: 57.6 } }))).toBe(
+    "the leaderboard's data isn't a score per model and effort",
+  );
+
+  expect(refusal(frontierCodePage(frontierCodeScores, []))).toBe(
+    "the page has no dated changelog",
+  );
+
+  expect(refusal(frontierCodePage({}))).toBe("the leaderboard has no scores");
 });
 
 test("an Arena model's rows for each effort collapse to its best, saying which", () => {
