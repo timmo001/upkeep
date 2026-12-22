@@ -173,6 +173,7 @@ export class Composer extends LitElement {
     scope: {},
     starts: { type: Boolean },
     blocked: {},
+    sessionState: {},
     working: { type: Boolean },
     stopping: { type: Boolean },
     queued: { type: Number },
@@ -534,6 +535,8 @@ export class Composer extends LitElement {
   declare starts: boolean;
   /** Why nothing can be sent, when that's so. */
   declare blocked: string | undefined;
+  /** The session's state in words, said to assistive technology as it changes. */
+  declare sessionState: string;
   /** The session is at work, so there is a turn to stop, and Send has a menu. */
   declare working: boolean;
   /** A stop has been asked for and not yet answered. */
@@ -580,6 +583,7 @@ export class Composer extends LitElement {
     this.scope = "";
     this.starts = false;
     this.blocked = undefined;
+    this.sessionState = "";
     this.working = false;
     this.stopping = false;
     this.queued = 0;
@@ -1407,6 +1411,9 @@ export class Composer extends LitElement {
         running turn; Ctrl+Z or Up arrow brings cleared text back. Paste or drop
         files to attach them. Right-click or hold Send to choose Queue or
         Steer.</span
+      >
+      <span class="sr" role="status" data-state
+        >${this.blocked === undefined ? this.sessionState : ""}</span
       >
       <span class="sr" aria-live="polite" data-announce>${this.announce}</span>
     </form>`;

@@ -1,7 +1,24 @@
 /**
- * The elapsed clock an agent's card shows and the composer's room over the
- * keyboard, kept apart from the elements so they can be property-tested.
+ * What the composer and the chat say of a session, kept apart from the
+ * elements so it can be property-tested: a state in words, the elapsed clock
+ * an agent's card shows, and the composer's room over the keyboard.
  */
+import type { SessionState } from "@upkeep/api/sessions/Schema";
+
+const words: Record<SessionState, string> = {
+  starting: "Starting",
+  running: "Working",
+  compacting: "Compacting",
+  waiting: "Waiting",
+  idle: "Idle",
+  ended: "Not running",
+};
+
+/** A session's state in words, with why when it's still under way and says. */
+export const stateWords = (state: SessionState, until: string | undefined) =>
+  until === undefined || until === "" || state === "idle" || state === "ended"
+    ? words[state]
+    : `${words[state]}, ${until}`;
 
 /** Elapsed time as `45s`, `3m 05s`, `1h 02m`. */
 export const clock = (ms: number) => {

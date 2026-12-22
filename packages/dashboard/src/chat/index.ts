@@ -162,6 +162,7 @@ import {
 } from "./composer.ts";
 import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
+import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
 import type { ImageViewer } from "./viewer.ts";
@@ -3124,6 +3125,14 @@ export class Chat extends LitElement {
       coordinator.session === undefined ||
       (session?.id === coordinator.session && status === "ended");
 
+    // The card shows only Stop, so assistive technology is told the rest
+    const sessionState =
+      own && session !== undefined
+        ? stateWords(session.state, session.until)
+        : starts
+          ? "Not running"
+          : "";
+
     const model =
       starts || coordinator.session === undefined
         ? undefined
@@ -3139,6 +3148,7 @@ export class Chat extends LitElement {
           ? `${coordinator.name} has been retired, so it can't be written to.`
           : undefined
       }
+      .sessionState=${sessionState}
       .working=${own && session?.state === "running"}
       .stopping=${this.stopping !== undefined && this.stopping === coordinator.session}
       .queued=${

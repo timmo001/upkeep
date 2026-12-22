@@ -837,6 +837,10 @@ export default areaTest<Server>({
       "the-box-names-who-it-goes-to",
     ).toEqual(true);
 
+    // Where there's no session to ask, assistive technology is told
+    if (owned?.session === null)
+      expect(chat.card.state, "it-says-it-isnt-running").toEqual("Not running");
+
     if (chat.typed !== null && chat.draft !== null)
       expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
 
