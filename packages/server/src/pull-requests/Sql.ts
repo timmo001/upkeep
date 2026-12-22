@@ -22,10 +22,12 @@ import { workCoordinator } from "@upkeep/api/coordinators/Schema";
 import { RepoSlug } from "@upkeep/api/ids";
 import { Service as GitHub } from "@upkeep/api/github/Service";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
 import {
   type ActionResult,
   type CommentRequest,
   defaultPullRequestSettings,
+  defaultScope,
   type HideRequest,
   type MarkReadRequest,
   type MergeRequest,
@@ -142,6 +144,7 @@ export const layerSql = Layer.effect(
     const github = yield* GitHub;
     const coordinators = yield* Coordinators;
     const calendar = yield* WorkTimeCalendar;
+    const infra = yield* Infra.Service;
     const scope = yield* Effect.scope;
 
     const changes = yield* PubSub.unbounded<PullRequestChange>();
@@ -285,6 +288,7 @@ export const layerSql = Layer.effect(
       const refreshed = (yield* getMeta("refreshed")).pipe(Option.map(Number));
       const error = yield* getMeta("error");
       const status = yield* calendar.status;
+      const { quietFollowsWorkTime } = yield* infra.settings();
 
       return {
         items: yield* items(),
@@ -294,7 +298,7 @@ export const layerSql = Layer.effect(
           onSome: (at) => Math.max(at + refreshEveryMs, now),
         }),
         collecting: yield* isCollecting,
-        workTime: status.workTime,
+        opensOn: defaultScope(quietFollowsWorkTime, status),
         staleDays,
         login: yield* loginOrNull,
         available: yield* user.available,

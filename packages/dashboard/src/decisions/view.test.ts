@@ -10,6 +10,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { heldOrder } from "@upkeep/api/held/order";
 import type { Held, HeldKind, HeldState } from "@upkeep/api/held/Schema";
 import { CoordinatorId, HeldId } from "@upkeep/api/ids";
+import { defaultScope, type Scope } from "@upkeep/api/pull-requests";
 import { pushNowSubject, skillsSubject } from "@upkeep/api/runs/heal";
 import { DateTime, Schema } from "effect";
 import { patched } from "../search/patched.ts";
@@ -22,7 +23,6 @@ import {
   chipOf,
   choicesOf,
   countsOf,
-  defaultSplit,
   Entry,
   entriesOf,
   type EntryFilter,
@@ -34,9 +34,7 @@ import {
   settleOf,
   shortTitle,
   shownEntries,
-  type Split,
   visible,
-  type WorkTime,
 } from "./view.ts";
 
 const kinds: ReadonlyArray<HeldKind> = [
@@ -66,7 +64,7 @@ const coordinators = [
   Schema.decodeUnknownSync(CoordinatorId)("kestrel"),
 ];
 
-const splits: ReadonlyArray<Split> = ["personal", "work", "all"];
+const splits: ReadonlyArray<Scope> = ["personal", "work", "all"];
 
 interface Row {
   readonly id: number;
@@ -140,21 +138,15 @@ propTest(
   "no superseded, withdrawn or answered item is ever visible, under any filter",
   property(
     gen.array(item, { minLength: 0, maxLength: 12 }),
-    gen.constantFrom<Split | undefined>(undefined, ...splits),
+    gen.constantFrom<Scope | undefined>(undefined, ...splits),
     gen.option(gen.int({ min: 0, max: coordinators.length - 1 })),
-    gen.bool(),
-    gen.bool(),
-    (items, split, only, follows, working) => {
+    gen.constantFrom(...splits),
+    (items, split, only, opensOn) => {
       const coordinator =
         only === null ? undefined : (coordinators[only] ?? general);
 
-      const shown = visible(
-        items,
-        { split, coordinator },
-        { follows, working },
-      );
-
-      const wanted = split ?? defaultSplit({ follows, working });
+      const shown = visible(items, { split, coordinator }, opensOn);
+      const wanted = split ?? opensOn;
 
       for (const held of shown) {
         expect(held.state).toBe("open");
@@ -166,6 +158,15 @@ propTest(
       }
     },
   ),
+);
+
+propTest(
+  "a view opens on All, or with the split following work time on work's in work time and not away, personal otherwise",
+  property(gen.bool(), gen.bool(), gen.bool(), (follows, workTime, away) => {
+    expect(defaultScope(follows, { workTime, away })).toBe(
+      !follows ? "all" : workTime && !away ? "work" : "personal",
+    );
+  }),
 );
 
 propTest(
@@ -192,16 +193,13 @@ const listed = gen.array(open, { minLength: 1, maxLength: 10 }).map((list) =>
 );
 
 const nameOf = (id: CoordinatorId) => id;
-const quiet: WorkTime = { follows: false, working: false };
-const following: WorkTime = { follows: true, working: true };
-const away: WorkTime = { follows: true, working: false };
 
 propTest(
   "opening the list for an entry always shows it, whatever the filter was",
   property(
     listed,
     gen.int({ min: 0, max: 9 }),
-    gen.constantFrom<Split | undefined>(undefined, ...splits),
+    gen.constantFrom<Scope | undefined>(undefined, ...splits),
     gen.int({ min: 0, max: coordinators.length - 1 }),
     gen.constantFrom<Category | undefined>(
       undefined,
@@ -220,12 +218,12 @@ propTest(
         query,
       };
 
-      const next = revealing(filter, entries, wanted.id, quiet, nameOf);
+      const next = revealing(filter, entries, wanted.id, "all", nameOf);
 
-      // Whatever his work time turns out to be when it arrives after the sheet opens
-      for (const time of [quiet, following, away]) {
+      // Whatever the default turns out to be when work time arrives after the sheet opens
+      for (const opensOn of splits) {
         expect(
-          shownEntries(entries, next, time, nameOf).map((entry) => entry.id),
+          shownEntries(entries, next, opensOn, nameOf).map((entry) => entry.id),
         ).toContain(wanted.id);
       }
     },

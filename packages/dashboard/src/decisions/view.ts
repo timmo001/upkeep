@@ -23,6 +23,7 @@ import type {
   WikiPath,
   WorkId,
 } from "@upkeep/api/ids";
+import type { Scope } from "@upkeep/api/pull-requests";
 import { Data, DateTime } from "effect";
 
 export const kindLabel: Readonly<Record<HeldKind, string>> = {
@@ -100,36 +101,23 @@ export const ageText = (nowMs: number, thenMs: number) => {
   return hours < 24 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
 };
 
-export type Split = "personal" | "work" | "all";
-
 export interface Filter {
   /** His own pick of the split; unset follows the default. */
-  readonly split: Split | undefined;
+  readonly split: Scope | undefined;
   /** Only this coordinator's items, when he asks for it. */
   readonly coordinator: CoordinatorId | undefined;
 }
 
-export interface WorkTime {
-  /** `Settings.quietFollowsWorkTime`. */
-  readonly follows: boolean;
-  /** `runs.workTime`: work time now, and he isn't away. */
-  readonly working: boolean;
-}
-
-/** The split Decisions opens on: work time's, or All when it doesn't follow it. */
-export const defaultSplit = (workTime: WorkTime): Split =>
-  workTime.follows ? (workTime.working ? "work" : "personal") : "all";
-
-export const splitOf = (filter: Filter, workTime: WorkTime): Split =>
-  filter.split ?? defaultSplit(workTime);
+export const splitOf = (filter: Filter, opensOn: Scope): Scope =>
+  filter.split ?? opensOn;
 
 /** The open items under the filter, in `HeldOrder`. Nothing closed ever shows. */
 export const visible = (
   items: ReadonlyArray<Held>,
   filter: Filter,
-  workTime: WorkTime,
+  opensOn: Scope,
 ): ReadonlyArray<Held> => {
-  const split = splitOf(filter, workTime);
+  const split = splitOf(filter, opensOn);
 
   return heldOrder(
     items.filter(
@@ -436,7 +424,7 @@ export const linksOf = (about: Held["about"]): ReadonlyArray<Link> => {
 
 export interface EntryFilter {
   /** His own pick of the split; unset follows the default. */
-  readonly split: Split | undefined;
+  readonly split: Scope | undefined;
   readonly coordinator: CoordinatorId | undefined;
   readonly category: Category | undefined;
   readonly query: string;
@@ -470,7 +458,7 @@ const mentions = (
   return text.some((part) => part.toLowerCase().includes(needle));
 };
 
-const inSplit = (entry: Entry, split: Split) =>
+const inSplit = (entry: Entry, split: Scope) =>
   split === "all" || (heldOf(entry)?.area ?? split) === split;
 
 const forCoordinator = (entry: Entry, coordinator: CoordinatorId | undefined) =>
@@ -483,11 +471,11 @@ const forCoordinator = (entry: Entry, coordinator: CoordinatorId | undefined) =>
 export const shownEntries = (
   entries: ReadonlyArray<Entry>,
   filter: EntryFilter,
-  workTime: WorkTime,
+  opensOn: Scope,
   nameOf: (id: CoordinatorId) => string,
   options: { readonly ignoreCategory?: boolean } = {},
 ): ReadonlyArray<Entry> => {
-  const split = splitOf(filter, workTime);
+  const split = splitOf(filter, opensOn);
 
   return entries.filter(
     (entry) =>
@@ -541,11 +529,11 @@ export const revealing = (
   filter: EntryFilter,
   entries: ReadonlyArray<Entry>,
   wanted: string,
-  workTime: WorkTime,
+  opensOn: Scope,
   nameOf: (id: CoordinatorId) => string,
 ): EntryFilter =>
   filter.split !== undefined &&
-  shownEntries(entries, filter, workTime, nameOf).some(
+  shownEntries(entries, filter, opensOn, nameOf).some(
     (entry) => entry.id === wanted,
   )
     ? filter

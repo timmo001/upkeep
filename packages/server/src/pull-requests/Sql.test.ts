@@ -12,6 +12,7 @@
  */
 import { expect, test } from "bun:test";
 import { Service as GitHub } from "@upkeep/api/github/Service";
+import * as Infra from "@upkeep/api/infra/Service";
 import type {
   PullRequestChange,
   PullRequestItem,
@@ -421,7 +422,7 @@ const github = (state: World, seen: Array<Seen>) => {
 const run = <A, E>(
   state: World,
   seen: Array<Seen>,
-  body: Effect.Effect<A, E, PullRequests | GitHub>,
+  body: Effect.Effect<A, E, PullRequests | GitHub | Infra.Service>,
 ) =>
   Effect.runPromise(
     body.pipe(
@@ -975,6 +976,28 @@ test("the settings are kept and read back", async () => {
   expect(result.before.staleDays).toBe(14);
   expect(result.after.staleDays).toBe(30);
   expect(result.after.priorityLabels).toEqual(["priority: 1"]);
+});
+
+test("the sheet opens on work's scope in work time, and on All when the split doesn't follow it", async () => {
+  const opened = await run(
+    world(),
+    [],
+    Effect.gen(function* () {
+      const sheet = yield* PullRequests;
+      const infra = yield* Infra.Service;
+      const following = (yield* sheet.list).opensOn;
+
+      yield* infra.setSettings(
+        Object.assign({}, yield* infra.settings(), {
+          quietFollowsWorkTime: false,
+        }),
+      );
+
+      return [following, (yield* sheet.list).opensOn];
+    }),
+  );
+
+  expect(opened).toEqual(["work", "all"]);
 });
 
 test("a pull request the user has reviewed is no longer one asking for their review", async () => {

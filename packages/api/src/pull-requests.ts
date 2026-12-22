@@ -27,6 +27,7 @@
  */
 import { Schema } from "effect";
 import { RepoSlug } from "./ids.ts";
+import type { WorkTimeStatus } from "./runs/Schema.ts";
 
 export const pullRequestsPath = "/api/pull-requests";
 export const refreshPath = `${pullRequestsPath}/refresh`;
@@ -296,14 +297,21 @@ export const order = (
   return (a, b) => newest(a, b) || byUrl(a, b);
 };
 
-/** Whether it is work time now, which picks the scope the sheet opens on. */
+/** Which areas a view shows: work's, personal or both. */
 export const Scope = Schema.Literals(["work", "personal", "all"]);
 
 export type Scope = typeof Scope.Type;
 
-/** The scope the sheet opens on: work in work time, personal outside it. */
-export const defaultScope = (workTime: boolean): Scope =>
-  workTime ? "work" : "personal";
+/**
+ * The scope Decisions and the sheet open on. All, unless the split follows work
+ * time (`Settings.quietFollowsWorkTime`): then work's in work time, and
+ * personal outside it or while the user is away.
+ */
+export const defaultScope = (
+  follows: boolean,
+  time: Pick<WorkTimeStatus, "workTime" | "away">,
+): Scope =>
+  follows ? (time.workTime && !time.away ? "work" : "personal") : "all";
 
 export const PullRequestList = Schema.Struct({
   /** Sorted by section, and within each by its `order`. */
@@ -314,8 +322,8 @@ export const PullRequestList = Schema.Struct({
   refreshAt: Schema.NullOr(Schema.Finite),
   /** A collection is running now. */
   collecting: Schema.Boolean,
-  /** Work time now, which picks the scope the sheet opens on (`defaultScope`). */
-  workTime: Schema.Boolean,
+  /** The scope the sheet opens on (`defaultScope`). */
+  opensOn: Scope,
   /** Days without activity before an item is going stale. */
   staleDays: Schema.Int,
   /** The login the token belongs to; `null` with no token. */

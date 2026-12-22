@@ -8,8 +8,8 @@
  * entry, the keys and the focus).
  *
  * The list is under a filter bar: the kinds as chips with how many each would
- * show, one menu for the area (Personal, Work and All areas, defaulting as
- * the work time says) and the coordinator, and a search. Under it the items
+ * show, one menu for the area (Personal, Work and All areas, opening on
+ * `defaultScope`) and the coordinator, and a search. Under it the items
  * are grouped by kind in the server's own held order (urgent and permissions
  * first), a heading for each, one compact row per item. A row carries the one
  * press an item needs: a permission's own Allow and Deny buttons, else its
@@ -45,6 +45,7 @@ import * as Infra from "@upkeep/api/infra/Service";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { HeldId } from "@upkeep/api/ids";
+import { defaultScope, type Scope } from "@upkeep/api/pull-requests";
 import * as Runs from "@upkeep/api/runs/Service";
 import { Clock, DateTime, Duration, Effect } from "effect";
 import { css, html, nothing } from "lit";
@@ -85,12 +86,10 @@ import {
   neighbour,
   quickChoiceOf,
   revealing,
-  type Split,
   shownEntries,
   shortTitle,
   splitOf,
   titleOfEntry,
-  type WorkTime,
 } from "./view.ts";
 
 const problems: Partial<Record<OpenHeld["connection"], string>> = {
@@ -103,7 +102,7 @@ const untilChange = (changesAtMs: number, nowMs: number) =>
   Duration.millis(Math.min(Math.max(changesAtMs - nowMs, 60_000), 2 ** 31 - 1));
 
 const splitLabels: ReadonlyArray<{
-  readonly id: Split;
+  readonly id: Scope;
   readonly label: string;
 }> = [
   { id: "personal", label: "Personal" },
@@ -114,7 +113,7 @@ const splitLabels: ReadonlyArray<{
 export class Decisions extends Sheet implements AnswerHost {
   static override readonly properties = {
     needing: { state: true },
-    workTime: { state: true },
+    opensOn: { state: true },
     filter: { state: true },
     targeted: { state: true },
     focused: { state: true },
@@ -386,7 +385,7 @@ export class Decisions extends Sheet implements AnswerHost {
   ];
 
   declare private needing: OpenHeld;
-  declare private workTime: WorkTime;
+  declare private opensOn: Scope;
   declare private filter: EntryFilter;
   declare private targeted: string | undefined;
   /** The row the keys last reached, which a Tab into the list lands on. */
@@ -429,15 +428,15 @@ export class Decisions extends Sheet implements AnswerHost {
     (
       entries: ReadonlyArray<Entry>,
       filter: EntryFilter,
-      workTime: WorkTime,
+      opensOn: Scope,
       _names: Roster["names"],
-    ) => shownEntries(entries, filter, workTime, this.roster.nameOf, {}),
+    ) => shownEntries(entries, filter, opensOn, this.roster.nameOf, {}),
   );
 
   constructor() {
     super();
     this.needing = { items: [], connection: "unpaired" };
-    this.workTime = { follows: false, working: false };
+    this.opensOn = "all";
     this.filter = everything;
     this.targeted = undefined;
     this.focused = undefined;
@@ -492,7 +491,7 @@ export class Decisions extends Sheet implements AnswerHost {
     );
   }
 
-  /** Whether it's work time, read now and again when it next changes. */
+  /** The split it opens on, read now and again when work time next changes. */
   private watchWorkTime() {
     return Effect.gen({ self: this }, function* () {
       const settings = yield* (yield* Infra.Service).settings();
@@ -502,10 +501,7 @@ export class Decisions extends Sheet implements AnswerHost {
         const status = yield* runs.workTime();
         const now = yield* Clock.currentTimeMillis;
 
-        this.workTime = {
-          follows: settings.quietFollowsWorkTime,
-          working: status.workTime && !status.away,
-        };
+        this.opensOn = defaultScope(settings.quietFollowsWorkTime, status);
 
         yield* Effect.sleep(
           untilChange(DateTime.toEpochMillis(status.changesAt), now),
@@ -523,12 +519,7 @@ export class Decisions extends Sheet implements AnswerHost {
   }
 
   private visibleNow() {
-    return this.shown(
-      this.all(),
-      this.filter,
-      this.workTime,
-      this.roster.names,
-    );
+    return this.shown(this.all(), this.filter, this.opensOn, this.roster.names);
   }
 
   /** The ids in the order they're drawn. */
@@ -954,7 +945,7 @@ export class Decisions extends Sheet implements AnswerHost {
           this.filter,
           everyone,
           wanted,
-          this.workTime,
+          this.opensOn,
           this.roster.nameOf,
         );
 
@@ -1031,18 +1022,18 @@ export class Decisions extends Sheet implements AnswerHost {
       shownEntries(
         entries,
         { ...this.filter, ...change },
-        this.workTime,
+        this.opensOn,
         this.roster.nameOf,
       ).length;
 
     const byKind = countsOf(
-      shownEntries(entries, this.filter, this.workTime, this.roster.nameOf, {
+      shownEntries(entries, this.filter, this.opensOn, this.roster.nameOf, {
         ignoreCategory: true,
       }),
     );
 
     const total = [...byKind.values()].reduce((sum, count) => sum + count, 0);
-    const split = splitOf(this.filter, this.workTime);
+    const split = splitOf(this.filter, this.opensOn);
 
     const coordinators = [
       ...new Set([
@@ -1147,7 +1138,7 @@ export class Decisions extends Sheet implements AnswerHost {
           label=${choices.areaLabel}
           ?active=${this.filter.coordinator !== undefined}
           data-area-menu
-          data-split=${splitOf(this.filter, this.workTime)}
+          data-split=${splitOf(this.filter, this.opensOn)}
           .items=${choices.area}
           @select=${(event: CustomEvent<{ value: string }>) =>
             this.pick(event.detail.value)}

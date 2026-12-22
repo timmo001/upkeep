@@ -42,7 +42,7 @@ const empty = {
   refreshedAt: null,
   refreshAt: null,
   collecting: false,
-  workTime: true,
+  opensOn: "all" as const,
   staleDays: 14,
   login: "someone",
   available: true,

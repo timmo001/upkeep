@@ -50,7 +50,6 @@ import type {
 import type { Held } from "@upkeep/api/held/Schema";
 import type { Repository } from "@upkeep/api/repositories";
 import {
-  defaultScope,
   type MergeMethod,
   PullRequestChange,
   type PullRequestDetailState,
@@ -206,7 +205,7 @@ interface Meta {
   readonly refreshedAt: number | null;
   readonly refreshAt: number | null;
   readonly collecting: boolean;
-  readonly workTime: boolean;
+  readonly opensOn: Scope;
   readonly staleDays: number;
   readonly login: string | null;
   readonly available: boolean;
@@ -217,7 +216,7 @@ const emptyMeta: Meta = {
   refreshedAt: null,
   refreshAt: null,
   collecting: false,
-  workTime: false,
+  opensOn: "all",
   staleDays: 14,
   login: null,
   available: true,
@@ -228,7 +227,7 @@ const metaOf = (list: PullRequestList): Meta => ({
   refreshedAt: list.refreshedAt,
   refreshAt: list.refreshAt,
   collecting: list.collecting,
-  workTime: list.workTime,
+  opensOn: list.opensOn,
   staleDays: list.staleDays,
   login: list.login,
   available: list.available,
@@ -468,7 +467,7 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private get scope(): Scope {
-    return this.scopeChoice ?? defaultScope(this.meta.workTime);
+    return this.scopeChoice ?? this.meta.opensOn;
   }
 
   // The list and its change feed

@@ -2,7 +2,8 @@
  * The Pull requests sheet's browser suite (named `GitHub` for the area it
  * covers). The server starts with a store of kept items, as a collection
  * leaves it: work and personal ones, a crossover one, an issue, a
- * notification and one hidden for good. GitHub itself is out of reach, so a
+ * notification and one hidden for good, with the work-time split off, so the
+ * sheet opens on All. GitHub itself is out of reach, so a
  * detail is never readable; the list, its filters, picking, stepping, hiding
  * and the approval's Undo are what the trial drives, at three widths, with a
  * link with `?repo=` that opens the sheet on one repository (with the empty
@@ -22,6 +23,7 @@
  * most one detail read for each item).
  */
 import { RepoSlug } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
 import { PullRequestFound, type SignalKind } from "@upkeep/api/pull-requests";
 import { DateTime, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -189,7 +191,12 @@ const encode = Schema.encodeSync(PullRequestFound);
 
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const infra = yield* Infra.Service;
   const now = (yield* DateTime.now).epochMilliseconds;
+
+  yield* infra.setSettings(
+    Object.assign({}, yield* infra.settings(), { quietFollowsWorkTime: false }),
+  );
 
   for (const item of seeded) {
     const url = urlOf(item);
@@ -463,7 +470,7 @@ export default rightTest({
 
     const all = rowsOf(snap, area);
     const detail = all.find((row) => row.row.startsWith("detail:"));
-    const scope = host["scope"] ?? "work";
+    const scope = host["scope"] ?? "all";
     const query = words(host["query"] ?? "");
     const repo = host["repo"] ?? "";
 

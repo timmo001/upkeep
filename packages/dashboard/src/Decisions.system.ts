@@ -1814,7 +1814,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               split: splits.find((each) => each === view.split),
               coordinator: undefined,
             },
-            { follows: false, working: false },
+            "all",
           ),
           [],
         ),
