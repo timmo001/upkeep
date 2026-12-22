@@ -265,12 +265,15 @@ export class Composer extends LitElement {
       color: var(--gw-color-text-disabled, GrayText);
     }
 
+    /* A line sets the bar of buttons apart from the place to type */
     .toolbar {
       display: flex;
       align-items: center;
       gap: var(--gw-space-2, 0.5rem);
-      padding: 0 var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem)
-        var(--gw-space-3, 0.75rem);
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-2, 0.5rem)
+        var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      border-block-start: var(--gw-border-width, 1px) solid
+        var(--gw-color-border-quiet, GrayText);
     }
 
     .toolbar.plain {
@@ -486,7 +489,7 @@ export class Composer extends LitElement {
       }
 
       .toolbar {
-        padding-block-end: var(--gw-space-1, 0.25rem);
+        padding-block: var(--gw-space-1, 0.25rem);
       }
     }
   `;
