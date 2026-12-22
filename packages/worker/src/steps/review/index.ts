@@ -103,7 +103,10 @@ export const check = Effect.fn("review.check")(function* (
         base: pull.base.sha,
         head: pull.head.sha,
         ref: `refs/pull/${target.pr}/head`,
-        foreign: pull.head.repo?.full_name !== pull.base.repo?.full_name,
+        foreign:
+          pull.head.repo === null ||
+          pull.base.repo === null ||
+          pull.head.repo.full_name !== pull.base.repo.full_name,
       };
     }
 
