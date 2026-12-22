@@ -33,6 +33,7 @@ const names = [
   "caret-right",
   "caret-up",
   "chat-circle",
+  "chat-teardrop-dots",
   "check",
   "check-circle",
   "checks",

@@ -1,6 +1,6 @@
 /**
- * The Light suite: the page a light token gets, opened as the Android app
- * opens it, while its token is switched between light and full.
+ * The Light suite: Just ask, the page a light token gets, opened as the
+ * Android app opens it, while its token is switched between light and full.
  *
  * Actions: switch the token's kind, reload (the only one offered until the
  * page has followed a switch), resize, store a request and its reply for this
@@ -9,20 +9,24 @@
  * changed, share a link with it: to the app (with and without a sharing
  * shortcut's id) or through the web app's share target, press the box's way
  * between typing and voice or its Tap to speak, with words heard or none, and
- * reload in an app built before speech or since.
+ * reload in an app built before speech or since; with a full token, follow the
+ * Just ask shortcut and press its way back to the dashboard.
  * Invariants: a reload draws the page the token now gets, and until one the
  * light page is the one drawn; a light page never has the full shell defined
  * around it, never names Upkeep, General or Assistant (its title, its thread,
- * its box, its speech prompt and its reload prompt), labels a reply `Reply`
- * and gives the launcher the one `Ask for help` shortcut; a connected one
- * always has its row of suggestions, and each link shared with it once in its
- * box until sent, shows what was sent with a message as a picture and a name
- * with its size, after a reload too, saves a file through the app, and once
- * started from scratch never shows the stored thread again; its box is by
- * voice or typed as last chosen, after a reload too, words heard join the
- * draft and nothing is sent by them, and an app built before speech has
- * neither button; a full page keeps Upkeep's title and the manifest's four
- * shortcuts, followed only by the ones that share with a coordinator.
+ * its box, its speech prompt and its reload prompt), labels a reply `Reply`,
+ * has no way to the dashboard and gives the launcher the one `Just ask`
+ * shortcut; a connected one always has its row of suggestions, and each link
+ * shared with it once in its box until sent, shows what was sent with a
+ * message as a picture and a name with its size, after a reload too, saves a
+ * file through the app, and once started from scratch never shows the stored
+ * thread again; its box is by voice or typed as last chosen, after a reload
+ * too, words heard join the draft and nothing is sent by them, and an app
+ * built before speech has neither button; a full token's Just ask is a page of
+ * its own on a phone, with Dashboard and no Sign out, and a sheet over the
+ * dashboard on a wider screen; its dashboard keeps Upkeep's title, and it keeps
+ * the manifest's four shortcuts, followed only by the ones that share with a
+ * coordinator.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -90,6 +94,20 @@ const ViewSchema = Schema.Struct({
   shortcuts: Schema.Array(
     Schema.Struct({ label: Schema.String, path: Schema.String }),
   ),
+  /** Whether a full token's Just ask is drawn as a page of its own, and whether its box's page is still loading. */
+  simple: Schema.Boolean,
+  drawing: Schema.Boolean,
+  /** The address's `view` and `sheet`, and whether the dashboard's Just ask sheet is open. */
+  addressed: Schema.Struct({
+    view: Schema.NullOr(Schema.String),
+    sheet: Schema.NullOr(Schema.String),
+  }),
+  sheetOpen: Schema.Boolean,
+  /** Whether the page on its own has the way back to the dashboard, and Sign out. */
+  toDashboard: Schema.Boolean,
+  signOut: Schema.Boolean,
+  /** The box's hint, while it's typed in. */
+  prompt: Schema.NullOr(Schema.String),
 });
 
 type Action =
@@ -108,6 +126,8 @@ type Action =
   | { readonly kind: "save" }
   | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" }
+  | { readonly kind: "just-ask" }
+  | { readonly kind: "to-dashboard" }
   | {
       readonly kind: "share";
       readonly shortcutId?: string;
@@ -200,14 +220,14 @@ const act = (action: Act) =>
 
 const fullShortcuts = [
   { label: "Chat", path: "/" },
+  { label: "Just ask", path: "/?view=simple" },
   { label: "Decisions", path: "/?sheet=decisions" },
   { label: "Work", path: "/?sheet=work" },
-  { label: "Automations", path: "/?sheet=automations" },
 ];
 
 export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   id: "light",
-  maxSteps: 10,
+  maxSteps: 12,
   initScript: `${appInitScript}
   document.startViewTransition = undefined;
   const define = customElements.define.bind(customElements);
@@ -292,12 +312,21 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         prompts?: Array<string>;
       } = JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}");
 
+      const simple =
+        document.querySelector("upkeep-light")?.hasAttribute("full") === true;
+
       const shown: "light" | "dashboard" | null =
-        light != null
+        light != null && !simple
           ? "light"
-          : document.querySelector("upkeep-app") === null
+          : light == null && document.querySelector("upkeep-app") === null
             ? null
             : "dashboard";
+
+      const address = new URL(location.href);
+
+      const sheet = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("gw-sheet[data-sheet=just-ask]");
 
       const reloadedAs: "light" | "dashboard" | null = JSON.parse(
         sessionStorage.getItem("tear.reloaded") ?? "null",
@@ -381,6 +410,16 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
 
           return { label, path: address.pathname + address.search };
         }),
+        simple,
+        drawing: document.querySelector("upkeep-app:not(:defined)") !== null,
+        addressed: {
+          view: address.searchParams.get("view"),
+          sheet: address.searchParams.get("sheet"),
+        },
+        sheetOpen: sheet != null && "open" in sheet && sheet.open === true,
+        toDashboard: light?.querySelector("[data-dashboard]") != null,
+        signOut: light?.querySelector("[data-sign-out]") != null,
+        prompt: textarea?.placeholder ?? null,
       };
     }),
   drive: async (page, action) => {
@@ -448,6 +487,55 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         { as: action.as, oldApp: action.oldApp },
       );
       await page.reload({ waitUntil: "load" });
+
+      return;
+    }
+
+    if (action.kind === "just-ask" || action.kind === "to-dashboard") {
+      await page.evaluate(async (kind) => {
+        const phone = matchMedia("(width < 600px), (height < 500px)").matches;
+
+        if (kind === "just-ask") {
+          // As the launcher's shortcut is followed with the app open
+          const address = new URL(location.href);
+
+          address.searchParams.set("view", "simple");
+          history.pushState(null, "", address);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        } else {
+          const back = document
+            .querySelector("upkeep-light")
+            ?.shadowRoot?.querySelector("[data-dashboard]");
+
+          if (back instanceof HTMLElement) back.click();
+        }
+
+        const wanted =
+          kind === "just-ask" && phone ? "upkeep-light[full]" : "upkeep-app";
+
+        // The page it swaps to loads on demand
+        await new Promise<void>((resolve) => {
+          const there = () =>
+            document.querySelector(wanted)?.matches(":defined") === true;
+
+          if (there()) {
+            resolve();
+
+            return;
+          }
+
+          new MutationObserver((_changes, observer) => {
+            if (!there()) return;
+
+            observer.disconnect();
+            resolve();
+          }).observe(document.body, { childList: true });
+        });
+
+        const page = document.querySelector(wanted);
+
+        if (page != null && "updateComplete" in page) await page.updateComplete;
+      }, action.kind);
 
       return;
     }
@@ -597,8 +685,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       step<Action, Act>({ page: { kind: "resize", to: "wide" } }),
     ];
 
-    // Something to do while the server's answer is on its way
-    if (view.asking || view.busy) return resize;
+    // Something to do while the server's answer, or the page, is on its way
+    if (view.asking || view.busy || view.drawing) return resize;
 
     if (view.shown !== scope) return [reload];
 
@@ -660,7 +748,14 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                 ]
               : []),
           ]
-        : []),
+        : [
+            choice(
+              drive<Action, Act>({
+                kind: view.simple ? "to-dashboard" : "just-ask",
+              }),
+              3,
+            ),
+          ]),
     ];
   },
   check: (_w, _snap, view) => {
@@ -675,9 +770,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.shellDrawn, "a-light-page-never-draws-the-shell").toEqual(
         false,
       );
-      expect(view.title, "a-light-page-has-its-own-title").toEqual(
-        "Ask for help",
-      );
+      expect(view.title, "a-light-page-has-its-own-title").toEqual("Just ask");
       // "Home Assistant" is the product a suggestion asks about, not who answers
       expect(
         view.text.match(
@@ -700,8 +793,17 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         "a-reply-is-labelled-plainly",
       ).toEqual(true);
       expect(view.shortcuts, "a-light-app-has-one-shortcut").toEqual([
-        { label: "Ask for help", path: "/" },
+        { label: "Just ask", path: "/" },
       ]);
+      expect(
+        { toDashboard: view.toDashboard, signOut: view.signOut },
+        "a-light-page-has-no-way-to-the-dashboard",
+      ).toEqual({ toDashboard: false, signOut: true });
+
+      if (view.prompt !== null)
+        expect(view.prompt, "a-light-pages-hint-is-its-own").toEqual(
+          "What's wrong, or what would you like?",
+        );
 
       if (view.connected)
         expect(
@@ -734,7 +836,37 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       return;
     }
 
-    expect(view.title, "a-full-page-keeps-its-title").toEqual("Upkeep");
+    expect(view.title, "a-full-page-is-titled-for-what-it-shows").toEqual(
+      view.simple ? "Just ask" : "Upkeep",
+    );
+
+    if (view.simple) {
+      expect(view.addressed.view, "just-ask-is-at-its-own-address").toEqual(
+        "simple",
+      );
+      expect(
+        { toDashboard: view.toDashboard, signOut: view.signOut },
+        "a-full-tokens-just-ask-leads-back-and-signs-nothing-out",
+      ).toEqual({ toDashboard: true, signOut: false });
+
+      if (view.prompt !== null)
+        expect(view.prompt, "a-full-tokens-hint-is-its-own").toEqual(
+          "Something to fix, add or remember?",
+        );
+    } else {
+      // Asked for on a wider screen, it's the dashboard's sheet instead
+      expect(
+        view.addressed.view,
+        "the-dashboard-is-not-at-just-asks-address",
+      ).toEqual(null);
+
+      if (view.addressed.sheet === "just-ask")
+        expect(
+          view.sheetOpen,
+          "just-ask-is-a-sheet-over-the-dashboard",
+        ).toEqual(true);
+    }
+
     expect(
       view.shortcuts.slice(0, fullShortcuts.length),
       "a-full-app-has-the-manifests-shortcuts",

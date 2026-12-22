@@ -44,7 +44,7 @@ import {
 } from "@upkeep/system-test/harness";
 import { Schema } from "effect";
 import { areas } from "./shell/registry.ts";
-import { tokenKey } from "./shell/remote.ts";
+import { tokenKey } from "./shell/token.ts";
 
 /** The built dashboard: the run's own build folder when `test:tear:dashboard` set DASHBOARD_OUT. */
 export const distDir =

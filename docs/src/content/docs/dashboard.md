@@ -14,7 +14,7 @@ It calls the server over the same operations as the CLI. The page reads a
 `dashboard` token from the browser's local storage under `upkeep.token`, so set
 that once for the server's address (see [Running it](/running#tokens-and-pairing)).
 The [Android app](/android) signs in with the token it paired with. A `light`
-token gets [the light view](#the-light-view) instead of this page.
+token gets only [Just ask](#just-ask) instead of this page.
 
 ## The page
 
@@ -107,11 +107,11 @@ closed and stays as you left it on that device. Opening one of its sheets some
 other way leaves it closed.
 
 Activity also opens from the Activity card at the foot of the Needs you column
-(inside the Needs you sheet on a phone). The header has the command menu's jump
-button, which carries a count of what's waiting and
-reaches every sheet (**Activity**, **Decisions**, **Pull requests**,
-**Commits**, **Work**, **Automations**,
-**Settings**), the agents, the wiki and a few themes. A sheet slides over the
+(inside the Needs you sheet on a phone). The header has
+[Just ask](#just-ask)'s button and the command menu's jump button, which carries
+a count of what's waiting and reaches every sheet (**Activity**, **Decisions**,
+**Pull requests**, **Commits**, **Work**, **Automations**, **Settings**), the
+agents, the wiki and a few themes. A sheet slides over the
 page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
 
@@ -130,8 +130,8 @@ pictures (PNG, JPEG, WebP or GIF, 20 MiB each) are shown to the model as well.
 Allow your agents to read that folder, or they ask before opening each file.
 
 The server keeps a file for 30 days, as each machine does its copy, sweeps away
-one that no message took within an hour, and deletes a token's files when the
-token is revoked.
+one that no message took within an hour, and deletes a light token's files when
+the token is revoked.
 
 ### The chat
 
@@ -290,26 +290,38 @@ The Android app also lists each coordinator in the share sheet's own row,
 General first, once the dashboard has been opened. Picking one there skips the
 picker. Photos and files can't be shared to Upkeep, only text and links.
 
-## The light view
+## Just ask
 
-A `light` token is for someone who only needs to ask for something, such as
-others at home. The same address, and the same [Android app](/android), then
-draws one page: their name, **Start from scratch**, the theme and sign out,
-their own thread, and a box with **Attach** and **Send**, which takes speech in
-the app as [the composer](#the-composer) does. It has no columns,
-sheets, model picker, Stop or Steer, and the server refuses the token anything
-else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
-its push. In the Android app, a long press on the icon has one shortcut, **Ask
-for help**, though the app's own name and icon are the same for everyone.
+Just ask is the simple page: a thread, and a box to ask for something in your
+own words, with **Attach** and **Send**, which takes speech in the app as
+[the composer](#the-composer) does. Everyone who signs in has it.
+
+For someone who only needs to ask for something, such as others at home, a
+`light` token makes it the only page: the same address, and the same
+[Android app](/android), draws their name, **Start from scratch**, the theme and
+sign out, their own thread and the box. It has no columns, sheets, model picker,
+Stop or Steer, the server refuses the token anything else, and their phone
+doesn't download the dashboard. Nothing on it says Upkeep: a reply is just
+**Reply**, on the page and in its push. In the Android app, a long press on the
+icon has one shortcut, **Just ask**, though the app's own name and icon are the
+same for everyone.
+
+With any other token it sits beside the dashboard. **Just ask** in the header,
+or in the command menu, opens it in a sheet over the page, with
+**Start from scratch** in the sheet's header. A long press on the app's icon has
+a **Just ask** shortcut too, which opens `?view=simple`: on a phone a page of
+its own, with **Dashboard** to go back, and on a wider screen the same sheet. A
+link or text shared from another app while the page of its own shows goes into
+its box, unless it was shared to a coordinator, which opens that chat.
 
 Photos and files go with a request, as [Attached files](#attached-files) says.
 General gets them with the request. The thread shows pictures (PNG, JPEG, WebP
 and GIF) as thumbnails that open full size, and anything else as its name and
-size, which saves it. Only the token that sent a file, your own pages, General
-and the workers that fetch it for a session can read it.
+size, which saves it. Only who sent a file, your own pages, General and the
+workers that fetch it for a session can read it.
 
-A link or text shared to it goes into the box, unsent, with no picker, and the
-share sheet lists only the app itself.
+For a light user, a link or text shared to it goes into the box, unsent, with no
+picker, and the share sheet lists only the app itself.
 
 Above the box, a row of suggestions scrolls sideways, as a keyboard's does:
 pressing one puts its words in the box to send or change. It holds up to four
@@ -317,18 +329,26 @@ next replies General offered with its latest answer, when nothing has been said
 since, then a few things worth asking.
 
 **Start from scratch**, once confirmed, takes the earlier messages off every
-page of that token. They stay stored. The next request starts a new
+page of that thread. They stay stored. The next request starts a new
 conversation: General is told nothing asked before counts, still knows the
-system, and asks what's meant when a request is vague.
+system, and asks what's meant when a request is vague. It clears Just ask only,
+never a coordinator's chat.
 
-A request is kept in that person's thread and wakes General with it, along
-with the last 10 messages since the latest start from scratch, quoted. General
-looks, does everyday fixes, holds any change to code, config or a Home Assistant
-automation for you, and answers in the thread. You get one short message per
-request in the Inbox thread "Requests from home". The answer also goes to their
-phone as a push, and, when their Home Assistant person is home between 08:00 and
-21:00, is announced on the speakers **Settings** names. A light phone never gets
-your own notifications.
+A request is kept in its thread and wakes General with it, along with the last
+10 messages since the latest start from scratch, quoted. The answer comes back
+in the thread and as a push to the phones of whoever asked.
+
+A light user has a thread of their own. General looks, does everyday fixes,
+holds any change to code, config or a Home Assistant automation for you, and you
+get one short message per request in the Inbox thread "Requests from home". Their
+answer is also announced on the speakers **Settings** names, when their Home
+Assistant person is home between 08:00 and 21:00. A light phone never gets your
+own notifications.
+
+Yours is one thread, shared by every device you sign in on with a full token.
+What you write there is from you: General treats it as it would in its chat,
+holds nothing on its account and posts nothing to "Requests from home". Its
+reply is never announced, and its push opens Just ask.
 
 **Settings**, then **Times and rules**, holds **Requests from home**: your name,
 which a light user is told will check a change first, and the speakers. To set

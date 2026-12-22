@@ -6,7 +6,7 @@
  */
 import { bearer } from "@upkeep/api/protocol";
 import { Option, Schema } from "effect";
-import { storedToken, tokenKey } from "./remote.ts";
+import { storedToken, tokenKey } from "./token.ts";
 
 export interface Server {
   readonly base: string;

@@ -57,6 +57,7 @@ import {
   serverContext,
   serverUrl,
   sessionBarContext,
+  sheetActionsContext,
   transportOf,
   type Target,
 } from "./contexts.ts";
@@ -79,7 +80,8 @@ import {
   sheet,
   type SheetId,
 } from "./registry.ts";
-import { type Remote, remote, storedToken, tokenKey } from "./remote.ts";
+import { type Remote, remote } from "./remote.ts";
+import { storedToken, tokenKey } from "./token.ts";
 import { syncWorkerSession } from "./worker-session.ts";
 
 const element = (area: Area) =>
@@ -387,6 +389,28 @@ export class App extends LitElement {
     gw-sheet[data-wide]::part(body) {
       padding: 0;
     }
+
+    /* Just ask is a chat of its own: a column that scrolls its own thread */
+    gw-sheet[data-sheet="just-ask"] {
+      --gw-sheet-width: 30rem;
+      --gw-sheet-height: 92dvh;
+    }
+
+    gw-sheet[data-sheet="just-ask"]::part(body) {
+      gap: 0;
+      padding: 0;
+      overflow: hidden;
+    }
+
+    [data-sheet-actions] {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-2);
+    }
+
+    [data-sheet-actions]:empty {
+      display: none;
+    }
   `;
 
   declare private sheetId: SheetId | undefined;
@@ -428,6 +452,9 @@ export class App extends LitElement {
   private readonly handoverProvider: ContextProvider<typeof handoverContext>;
   private readonly sessionBarProvider: ContextProvider<
     typeof sessionBarContext
+  >;
+  private readonly sheetActionsProvider: ContextProvider<
+    typeof sheetActionsContext
   >;
   /** The unread handovers, for the count the header shows. */
   private readonly roster = new Roster(this);
@@ -508,6 +535,10 @@ export class App extends LitElement {
     });
     this.sessionBarProvider = new ContextProvider(this, {
       context: sessionBarContext,
+      initialValue: undefined,
+    });
+    this.sheetActionsProvider = new ContextProvider(this, {
+      context: sheetActionsContext,
       initialValue: undefined,
     });
 
@@ -1014,6 +1045,9 @@ export class App extends LitElement {
   /** The header's slot for the open chat's controls, which the chat draws into. */
   private readonly sessionBar = createRef<HTMLDivElement>();
 
+  /** The sheet header's slot for the open sheet's own controls, which it draws into. */
+  private readonly sheetActions = createRef<HTMLDivElement>();
+
   private readonly reload = createRef<Reload>();
   private keepSheet(name: string) {
     return (element: Element | undefined) => {
@@ -1065,6 +1099,7 @@ export class App extends LitElement {
 
     // The chat draws its controls into the header once there is somewhere to draw them
     this.sessionBarProvider.setValue(this.sessionBar.value);
+    this.sheetActionsProvider.setValue(this.sheetActions.value);
   }
 
   /** A column's width, and the range its handle moves in, with the chat kept its room. */
@@ -1237,8 +1272,9 @@ export class App extends LitElement {
         heading=${shown?.title ?? ""}
         wide-side="end"
         @close=${this.sheetClosed}
-        >${shown === undefined ? nothing : element(shown)}</gw-sheet
-      >
+        >${shown === undefined ? nothing : element(shown)}
+        <div slot="actions" data-sheet-actions ${ref(this.sheetActions)}></div
+      ></gw-sheet>
       <div class="parking" hidden ${ref(this.parking)}></div>
     `;
   }

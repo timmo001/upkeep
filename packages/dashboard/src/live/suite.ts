@@ -34,7 +34,7 @@ import {
 import { Schema } from "effect";
 import { tabKey } from "../activity/key.ts";
 import { areas } from "../shell/registry.ts";
-import { tokenKey } from "../shell/remote.ts";
+import { tokenKey } from "../shell/token.ts";
 import {
   checkEverywhere,
   decodeSnap,

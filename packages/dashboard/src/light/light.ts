@@ -1,10 +1,14 @@
 /**
- * The page a light token gets, `<upkeep-light>`: their name, Start from
- * scratch, the theme and sign out, their thread, a row of things to say and a
- * box to ask for something. It draws nothing else of the dashboard, and the
- * server would refuse anything else it asked. A reply arrives on the thread's
- * stream, which reconnects by itself; starting from scratch ends it, so every
- * page of this token reads the thread again.
+ * Just ask, the simple page: what a light token gets, `<upkeep-light>`, and
+ * what every other token has beside its dashboard, `<upkeep-just-ask>` in a
+ * sheet or `<upkeep-light full>` as a page of its own (`?view=simple`). It
+ * shows the thread, a row of things to say and a box to ask for something,
+ * with Start from scratch. A light token's page has their name, the theme and
+ * sign out, and draws nothing else of the dashboard, which the server would
+ * refuse it anyway. A full token's page has the theme and Dashboard, the way
+ * back. A reply arrives on the thread's stream, which reconnects by itself;
+ * starting from scratch ends it, so every page of this token reads the thread
+ * again.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
@@ -14,7 +18,9 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
+import { ContextConsumer } from "@lit/context";
 import { type Share, shareText } from "@timmo001/groundwork-pwa";
+import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
@@ -31,7 +37,14 @@ import {
   Schedule,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  render,
+} from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -45,14 +58,20 @@ import {
 import { save, stored, upload } from "../chat/files.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
-import { phFile, phNotePencil, phSignOut } from "../icons.ts";
-import { serverUrl, transportOf } from "../shell/contexts.ts";
+import { phFile, phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
+import {
+  serverUrl,
+  sheetActionsContext,
+  transportOf,
+} from "../shell/contexts.ts";
 import { Refused, type Server } from "../shell/plain-http.ts";
 import "../shell/reload.ts";
-import { type Remote, remote, storedToken, tokenKey } from "../shell/remote.ts";
-import { takePendingShares } from "../shell/share.ts";
+import { followAddress } from "../shell/route.ts";
+import { passOn, takePendingShares } from "../shell/share.ts";
 import { signOut } from "../shell/sign-out.ts";
 import { bindTheme } from "../shell/theme.ts";
+import { storedToken, tokenKey } from "../shell/token.ts";
+import { type Remote, remote } from "./remote.ts";
 
 /** What the composer's draft is kept under. */
 const draft = "light";
@@ -91,6 +110,7 @@ const revoke = (files: ReadonlyArray<Attached>) => {
 
 export class Light extends LitElement {
   static override readonly properties = {
+    full: { type: Boolean },
     name: { state: true },
     messages: { state: true },
     pending: { state: true },
@@ -105,6 +125,14 @@ export class Light extends LitElement {
       grid-template-rows: auto minmax(0, 1fr) auto auto auto;
       height: 100dvh;
       overflow: hidden;
+    }
+
+    /* In the dashboard's sheet: no header of its own, filling the sheet */
+    :host([sheet]) {
+      grid-template-rows: minmax(0, 1fr) auto auto auto;
+      flex: 1 1 100dvh;
+      height: auto;
+      min-height: 0;
     }
 
     h1 {
@@ -252,6 +280,8 @@ export class Light extends LitElement {
     }
   `;
 
+  /** A full token's page, with the way back to the dashboard. */
+  declare full: boolean;
   declare private name: string;
   declare private messages: ReadonlyArray<Message>;
   declare private pending: ReadonlyArray<Pending>;
@@ -260,10 +290,15 @@ export class Light extends LitElement {
   /** The stored pictures fetched so far, by file id, each at an object URL. */
   declare private pictures: ReadonlyMap<string, string>;
 
+  /** Drawn in the dashboard's sheet, which has its own header. */
+  protected readonly sheet: boolean = false;
+
   private remote: Remote | undefined;
   private server: Server | undefined;
   private watching: Fiber.Fiber<void> | undefined;
   private sent = 0;
+  /** Messages on their way, which finish even if the page is put away. */
+  private readonly sending = new Set<Promise<void>>();
   private readonly fetching = new Set<string>();
   /** Pictures uploaded whose message isn't on the thread yet, by file id. */
   private readonly uploaded = new Map<string, Attached>();
@@ -275,6 +310,8 @@ export class Light extends LitElement {
   private freshPopover: GwPopover | undefined;
   private bound = false;
   private stopShares: (() => void) | undefined;
+  /** The page's title before this took it over. */
+  private titled: string | undefined;
 
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
@@ -282,6 +319,7 @@ export class Light extends LitElement {
 
   constructor() {
     super();
+    this.full = false;
     this.name = "";
     this.messages = [];
     this.pending = [];
@@ -292,8 +330,13 @@ export class Light extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
-    document.title = "Ask for help";
-    this.stopShares = takePendingShares((share) => this.takeShare(share));
+
+    // In the sheet, the dashboard keeps its title and takes its own shares
+    if (!this.sheet) {
+      this.titled = document.title;
+      document.title = "Just ask";
+      this.stopShares = takePendingShares((share) => this.onShare(share));
+    }
 
     const token = storedToken(localStorage.getItem(tokenKey));
 
@@ -313,10 +356,16 @@ export class Light extends LitElement {
     this.stopShares?.();
     this.stopShares = undefined;
 
+    if (this.titled !== undefined) document.title = this.titled;
+
+    this.titled = undefined;
+
     if (this.watching !== undefined)
       void Effect.runFork(Fiber.interrupt(this.watching));
 
-    void this.remote?.dispose();
+    const connected = this.remote;
+
+    void Promise.allSettled(this.sending).then(() => connected?.dispose());
     this.watching = undefined;
     this.remote = undefined;
     this.dropPictures();
@@ -428,7 +477,7 @@ export class Light extends LitElement {
       this.composer.value?.restore(attachments);
     };
 
-    connected.runFork(
+    const sending = connected.runPromise(
       Effect.gen(function* () {
         // Ahead of the send: its message can arrive ahead of the reply
         const files = yield* Effect.tryPromise({
@@ -449,8 +498,9 @@ export class Light extends LitElement {
       }).pipe(
         Effect.match({
           onSuccess: (message) => {
-            // Sent before a start from scratch, it's not on this screen
-            const shown = this.pending.some((each) => each.key === key);
+            // Sent before a start from scratch, or since put away, it's not on this screen
+            const shown =
+              this.isConnected && this.pending.some((each) => each.key === key);
 
             done();
             revoke(attachments);
@@ -462,6 +512,8 @@ export class Light extends LitElement {
         Effect.catchCause(() => Effect.sync(() => back(offline))),
       ),
     );
+
+    this.finishing(sending);
   };
 
   /** Holds a stored picture's object URL; a second one for the same file is let go. */
@@ -538,6 +590,18 @@ export class Light extends LitElement {
     this.composer.value?.focus();
   }
 
+  /** A share sent to a coordinator's chat is the dashboard's, so a full token's page goes there. */
+  private onShare(share: ShellShare) {
+    if (!this.full || share.shortcutId === undefined) {
+      this.takeShare(share);
+
+      return;
+    }
+
+    passOn(share);
+    queueMicrotask(() => followAddress(new URL("./", document.baseURI)));
+  }
+
   /** A share from another app lands unsent in the box, after what's there. */
   private takeShare(share: Share) {
     const text = shareText(share);
@@ -559,20 +623,32 @@ export class Light extends LitElement {
 
     this.problem = undefined;
 
-    this.remote?.runFork(
-      Effect.flatMap(RequestsService.Service, (requests) =>
-        requests.fresh(),
-      ).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            this.messages = [];
-            this.pending = [];
-            this.dropPictures();
-          }),
+    const connected = this.remote;
+
+    if (connected === undefined) return;
+
+    this.finishing(
+      connected.runPromise(
+        Effect.flatMap(RequestsService.Service, (requests) =>
+          requests.fresh(),
+        ).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              this.messages = [];
+              this.pending = [];
+              this.dropPictures();
+            }),
+          ),
+          Effect.catchCause(() => failed),
         ),
-        Effect.catchCause(() => failed),
       ),
     );
+  }
+
+  /** Holds the connection open until `work` is done, though the page is put away. */
+  private finishing(work: Promise<void>) {
+    this.sending.add(work);
+    void work.finally(() => this.sending.delete(work));
   }
 
   private readonly onScroll = () => {
@@ -740,6 +816,97 @@ export class Light extends LitElement {
     );
   }
 
+  private readonly toDashboard = () => {
+    followAddress(new URL("./", document.baseURI));
+  };
+
+  protected reconnectingView() {
+    return this.connection === "unreachable"
+      ? html`<span class="quiet" role="status">Reconnecting</span>`
+      : nothing;
+  }
+
+  /** Start from scratch, with its words where `labels` shows them. */
+  protected freshView(labels: "auto" | "hide") {
+    return html`<gw-button
+      data-fresh
+      appearance="plain"
+      variant="neutral"
+      labels=${labels}
+      label="Start from scratch"
+      title="Start from scratch"
+      icon=${phNotePencil}
+      ?disabled=${this.connection !== "connected"}
+      @click=${(event: Event) =>
+        this.freshPopover?.show(
+          event.currentTarget instanceof Element
+            ? event.currentTarget
+            : undefined,
+        )}
+      >Start from scratch</gw-button
+    >`;
+  }
+
+  private barView() {
+    return html`<gw-app-bar size="full">
+      <h1 slot="brand">
+        ${this.full || this.name === "" ? "Just ask" : this.name}
+      </h1>
+      <div slot="actions" class="end">
+        ${this.reconnectingView()}
+        ${
+          this.full
+            ? html`<gw-button
+                data-dashboard
+                appearance="plain"
+                variant="neutral"
+                labels="auto"
+                label="Dashboard"
+                icon=${phSquaresFour}
+                @click=${this.toDashboard}
+                >Dashboard</gw-button
+              >`
+            : nothing
+        }
+        ${this.freshView("auto")}
+        <gw-theme-picker
+          layout="popover"
+          no-import
+          no-reset
+          ${ref(this.bindPicker)}
+        ></gw-theme-picker>
+        ${
+          this.full
+            ? nothing
+            : html`<gw-button
+                data-sign-out
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Sign out"
+                icon=${phSignOut}
+                @click=${(event: Event) =>
+                  this.signOutPopover?.show(
+                    event.currentTarget instanceof Element
+                      ? event.currentTarget
+                      : undefined,
+                  )}
+                >Sign out</gw-button
+              >`
+        }
+      </div>
+    </gw-app-bar>`;
+  }
+
+  /** Why nothing can be sent, when this device's token is refused. */
+  private blockedBecause() {
+    if (this.connection !== "refused") return undefined;
+
+    return this.full
+      ? "This device isn't paired any more. Pair it again from the dashboard."
+      : "This device isn't paired any more. Sign out, then pair it again.";
+  }
+
   override render() {
     const empty = this.messages.length === 0 && this.pending.length === 0;
 
@@ -751,53 +918,7 @@ export class Light extends LitElement {
       this.connection === "connected" || this.connection === "unreachable";
 
     return html`
-      <gw-app-bar size="full">
-        <h1 slot="brand">${this.name === "" ? "Ask for help" : this.name}</h1>
-        <div slot="actions" class="end">
-          ${
-            this.connection === "unreachable"
-              ? html`<span class="quiet" role="status">Reconnecting</span>`
-              : nothing
-          }
-          <gw-button
-            data-fresh
-            appearance="plain"
-            variant="neutral"
-            labels="auto"
-            label="Start from scratch"
-            icon=${phNotePencil}
-            ?disabled=${this.connection !== "connected"}
-            @click=${(event: Event) =>
-              this.freshPopover?.show(
-                event.currentTarget instanceof Element
-                  ? event.currentTarget
-                  : undefined,
-              )}
-            >Start from scratch</gw-button
-          >
-          <gw-theme-picker
-            layout="popover"
-            no-import
-            no-reset
-            ${ref(this.bindPicker)}
-          ></gw-theme-picker>
-          <gw-button
-            data-sign-out
-            appearance="plain"
-            variant="neutral"
-            labels="hide"
-            label="Sign out"
-            icon=${phSignOut}
-            @click=${(event: Event) =>
-              this.signOutPopover?.show(
-                event.currentTarget instanceof Element
-                  ? event.currentTarget
-                  : undefined,
-              )}
-            >Sign out</gw-button
-          >
-        </div>
-      </gw-app-bar>
+      ${this.sheet ? nothing : this.barView()}
       <div
         class="thread"
         tabindex="0"
@@ -873,18 +994,22 @@ export class Light extends LitElement {
       <upkeep-composer
         plain
         scope=${draft}
-        prompt="Say what's wrong, such as: Kestrel is down"
-        .blocked=${
-          this.connection === "refused"
-            ? "This device isn't paired any more. Sign out, then pair it again."
-            : undefined
+        prompt=${
+          this.full
+            ? "Something to fix, add or remember?"
+            : "What's wrong, or what would you like?"
         }
+        .blocked=${this.blockedBecause()}
         @composer-send=${this.onSend}
         ${ref(this.composer)}
       ></upkeep-composer>
-      <upkeep-reload
-        message="There's a new version. Reload to get it."
-      ></upkeep-reload>
+      ${
+        this.sheet
+          ? nothing
+          : html`<upkeep-reload
+              message="There's a new version. Reload to get it."
+            ></upkeep-reload>`
+      }
       <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
       <gw-popover
         heading="Start from scratch?"
@@ -906,24 +1031,67 @@ export class Light extends LitElement {
           >Start from scratch</gw-button
         >
       </gw-popover>
-      <gw-popover
-        heading="Sign out?"
-        confirm
-        ${ref(this.keepPopover)}
-        @close=${this.onSignOut}
-      >
-        <p>You'll need to pair this device again to sign back in.</p>
-        <gw-button
-          slot="actions"
-          size="small"
-          variant="danger"
-          value="sign-out"
-          icon=${phSignOut}
-          >Sign out</gw-button
-        >
-      </gw-popover>
+      ${
+        this.full
+          ? nothing
+          : html`<gw-popover
+              heading="Sign out?"
+              confirm
+              ${ref(this.keepPopover)}
+              @close=${this.onSignOut}
+            >
+              <p>You'll need to pair this device again to sign back in.</p>
+              <gw-button
+                slot="actions"
+                size="small"
+                variant="danger"
+                value="sign-out"
+                icon=${phSignOut}
+                >Sign out</gw-button
+              >
+            </gw-popover>`
+      }
     `;
   }
 }
 
+/** Just ask in the dashboard's sheet, whose header holds its Start from scratch. */
+export class JustAsk extends Light {
+  private readonly actions = new ContextConsumer(this, {
+    context: sheetActionsContext,
+    subscribe: true,
+  });
+
+  protected override readonly sheet = true;
+
+  constructor() {
+    super();
+    this.full = true;
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.toggleAttribute("sheet", true);
+  }
+
+  override updated(changed: PropertyValues) {
+    super.updated(changed);
+
+    const bar = this.actions.value;
+
+    if (bar !== undefined)
+      render(html`${this.reconnectingView()}${this.freshView("hide")}`, bar, {
+        host: this,
+      });
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+
+    if (this.actions.value !== undefined) render(nothing, this.actions.value);
+  }
+}
+
 customElements.define("upkeep-light", Light);
+
+customElements.define("upkeep-just-ask", JustAsk);

@@ -62,6 +62,9 @@ import { type Services, Sheet } from "./sheet.ts";
 /** Where Groundwork's popups become sheets: a phone, upright or on its side. */
 const phone = unsafeCSS(sheetQuery());
 
+/** The menu's Sheets: Just ask first, then the launchers. */
+const sheets = [{ id: "just-ask", title: "Just ask" }, ...launchers];
+
 /** The part of the index the server's lists fill. */
 type Loaded = Pick<
   SearchData,
@@ -483,7 +486,7 @@ export class SearchMenu extends Sheet {
     const here = open?.sheet === undefined ? undefined : sheetOf(open.sheet);
 
     const data: SearchData = {
-      sheets: launchers,
+      sheets,
       here: { sheet: open?.sheet, coordinator: selected },
       needs: this.held,
       ...this.loaded,

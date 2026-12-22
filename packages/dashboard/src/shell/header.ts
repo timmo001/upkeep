@@ -6,12 +6,12 @@
  * menu's jump button, which names where you are and is the way to every sheet
  * (`<upkeep-search>`), and the chat's own controls, which the chat draws into
  * the `session` slot (About, Start fresh, Compact and its menu). From the
- * end: the app's group, the theme button (one button, its picker in a
- * popover), the note that the server is being reconnected to, and Sign out,
- * which asks first, then a divider and the button that collapses the docked
- * Needs-you column, or opens it where it's a drawer. The two column buttons
- * sit above their columns' sides at every width, so neither moves as its
- * column opens and closes.
+ * end: the app's group, Just ask (the simple page, as a sheet over this one),
+ * the theme button (one button, its picker in a popover), the note that the
+ * server is being reconnected to, and Sign out, which asks first, then a
+ * divider and the button that collapses the docked Needs-you column, or opens
+ * it where it's a drawer. The two column buttons sit above their columns'
+ * sides at every width, so neither moves as its column opens and closes.
  *
  * The held count and `data-remote` come from the page's one held feed
  * (`heldContext`, `shell/held.ts`): `data-remote` says whether the server
@@ -30,7 +30,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { phSidebar, phSignOut } from "../icons.ts";
+import { phChatTeardropDots, phSidebar, phSignOut } from "../icons.ts";
 import "../search/index.ts";
 import { columnKeys, openContext, runningContext } from "./contexts.ts";
 import { handoverContext, heldContext, needCount } from "./held.ts";
@@ -255,6 +255,17 @@ export class Header extends LitElement {
                 >`
               : nothing
           }
+          <gw-button
+            data-just-ask
+            appearance="plain"
+            variant="neutral"
+            labels="auto"
+            label="Just ask"
+            title="Just ask"
+            icon=${phChatTeardropDots}
+            @click=${() => this.openConsumer.value?.open("just-ask")}
+            >Just ask</gw-button
+          >
           <gw-theme-picker
             layout="popover"
             no-import

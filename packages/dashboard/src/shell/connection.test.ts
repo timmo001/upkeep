@@ -8,7 +8,8 @@ import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { bearerProtocol, rpcSocketProtocol } from "@upkeep/api/protocol";
-import { offeredProtocols, storedToken } from "./remote.ts";
+import { offeredProtocols } from "./connection.ts";
+import { storedToken } from "./token.ts";
 
 const subprotocol = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 

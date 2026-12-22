@@ -48,7 +48,8 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
-import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
+import { fadeIn, motionDuration } from "@timmo001/groundwork-ui/motion.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";

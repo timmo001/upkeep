@@ -15,11 +15,12 @@ export default definePwaConfig({
   mode: "dark",
   shortcuts: [
     // Launchers show the first four on a long press, so the daily ones lead.
-    // Sheets open over the one page from `?sheet=`; there are no other routes
+    // Sheets open over the one page from `?sheet=`; `?view=simple` is Just
+    // ask, the simple page. There are no other routes
     { name: "Chat", url: "./" },
+    { name: "Just ask", url: "./?view=simple" },
     { name: "Decisions", url: "./?sheet=decisions" },
     { name: "Work", url: "./?sheet=work" },
-    { name: "Automations", url: "./?sheet=automations" },
   ],
   // Shares from a phone or browser open the chat, where they're sent on
   shareTarget: { action: "./" },

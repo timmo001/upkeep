@@ -36,7 +36,7 @@ A phone has its own token, from a pairing code:
 
 1. In the dashboard, open **Settings**, then **Tokens and pairing**, choose the
    `dashboard` scope, or `light` for someone who gets
-   [the light view](/dashboard), and press **Start pairing**. Settings shows the
+   [Just ask alone](/dashboard#just-ask), and press **Start pairing**. Settings shows the
    code as text, with a button to copy it. A code lasts 10 minutes and works
    once.
 2. In the app, type the address and enter the code. The app has a button to
@@ -52,7 +52,7 @@ A token, and the pushes it signed up for, belong to the server they came from.
 
 The app is in other apps' share menus, for text and links. What's shared lands
 unsent in a box: the dashboard [asks which coordinator](/dashboard#sharing-to-the-dashboard)
-it's for, and the light view puts it in its own.
+it's for, and a light user's [Just ask](/dashboard#just-ask) puts it in its own.
 
 ## Voice
 

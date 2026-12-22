@@ -7,8 +7,10 @@
  * lists, open the menu on Ctrl+K, tell the page the server runs another build
  * (its Reload prompt must then stay pressable over any open sheet and clear of
  * the header), type a query, pick an option, tap a
- * column's button, open or shut the right column's notes, resize, and (on the server) hold and answer items. It
- * checks that every shortcut opens its sheet over a chat that stays mounted,
+ * column's button, open or shut the right column's notes, open Just ask from
+ * its button, resize, and (on the server) hold and answer items. It checks that
+ * every shortcut opens its sheet over a chat that stays mounted (Just ask's as a
+ * sheet on a wider screen), with its box and Start from scratch,
  * that the manifest lists exactly the four shortcuts, that `/jobs` and
  * `/attention` are a 404, that the menu offers each seeded item and opens it
  * where it lives, that a column's button collapses and expands a docked
@@ -239,6 +241,10 @@ const ViewSchema = Schema.Struct({
     }),
   ),
   /** What the theme button's popover held when it was pressed, when it was. */
+  /** The Just ask sheet's box and its header's Start from scratch, once it has loaded. */
+  justAsk: Schema.NullOr(
+    Schema.Struct({ box: Schema.Boolean, startFresh: Schema.Boolean }),
+  ),
   theme: Schema.NullOr(
     Schema.Struct({
       opened: Schema.Boolean,
@@ -286,6 +292,7 @@ type DriveAct =
   | { readonly kind: "hit"; readonly value: string }
   | { readonly kind: "count" }
   | { readonly kind: "theme" }
+  | { readonly kind: "just-ask" }
   | { readonly kind: "drawer"; readonly side: "left" | "right" }
   | { readonly kind: "fold" };
 
@@ -293,9 +300,9 @@ const queries = [zebra, "kestrel", "nothing-matches-this"];
 
 const expectedShortcuts = [
   "/",
+  "/?view=simple",
   "/?sheet=decisions",
   "/?sheet=work",
-  "/?sheet=automations",
 ];
 
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
@@ -462,6 +469,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             header?.querySelector("gw-button[data-sheet=activity]") != null,
         },
         hit: document.documentElement.dataset["tearHit"] ?? null,
+        justAsk: (() => {
+          const root = app?.querySelector("upkeep-just-ask")?.shadowRoot;
+
+          return root == null
+            ? null
+            : {
+                box:
+                  root
+                    .querySelector("upkeep-composer")
+                    ?.shadowRoot?.querySelector("textarea") != null,
+                startFresh:
+                  sheet?.querySelector("[data-sheet-actions] [data-fresh]") !=
+                  null,
+              };
+        })(),
         shortcuts,
         statuses: {
           jobs: Number(document.documentElement.dataset["tearJobs"] ?? 0),
@@ -488,9 +510,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           const jump = header?.querySelector("upkeep-search");
           const out = header?.querySelector("gw-button[data-sign-out]");
           const right = header?.querySelector("gw-button[data-drawer=right]");
+          const ask = header?.querySelector("gw-button[data-just-ask]");
 
           // Left to right: the left column's button, the jump button, the chat's controls, the app's group, the right column's button
-          const row = [left, jump, session, picker, out, right].flatMap(
+          const row = [left, jump, session, ask, picker, out, right].flatMap(
             (element) => {
               const box = element?.getBoundingClientRect();
 
@@ -681,6 +704,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           });
         });
 
+      case "just-ask":
+        return page.evaluate(async () => {
+          const app = document.querySelector("upkeep-app")?.shadowRoot;
+
+          const button = app
+            ?.querySelector("upkeep-header")
+            ?.shadowRoot?.querySelector("gw-button[data-just-ask]");
+
+          if (!(button instanceof HTMLElement)) return;
+
+          document.documentElement.dataset["tearHit"] = "just-ask";
+          button.click();
+          await customElements.whenDefined("upkeep-just-ask");
+
+          const drawn = app?.querySelector("upkeep-just-ask");
+
+          if (drawn != null && "updateComplete" in drawn)
+            await drawn.updateComplete;
+
+          const composer = drawn?.shadowRoot?.querySelector("upkeep-composer");
+
+          if (composer != null && "updateComplete" in composer)
+            await composer.updateComplete;
+        });
+
       case "theme":
         return (
           page
@@ -796,9 +844,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...launchers.map((sheet) =>
         step<DriveAct, Act>({ page: { kind: "open", sheet } }),
       ),
-      ...view.shortcuts.map((shortcut) =>
-        step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
-      ),
+      ...view.shortcuts
+        // On a phone Just ask is a page of its own, which the Light suite covers
+        .filter(
+          (shortcut) =>
+            shortcut !== "/?view=simple" ||
+            (view.viewport.width >= 600 && view.viewport.height >= 500),
+        )
+        .map((shortcut) =>
+          step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
+        ),
+      step(drive<DriveAct, Act>({ kind: "just-ask" })),
       step(drive<DriveAct, Act>({ kind: "menu" })),
       step(drive<DriveAct, Act>({ kind: "reload" })),
       step(drive<DriveAct, Act>({ kind: "count" })),
@@ -842,9 +898,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     expect(
       view.url.sheet === null ||
-        [...launchers, "wiki"].includes(view.url.sheet),
+        [...launchers, "just-ask", "wiki"].includes(view.url.sheet),
       "the-address-names-a-sheet-or-none",
     ).toEqual(true);
+
+    if (view.hit === "just-ask")
+      expect(view.sheet, "the-headers-button-opens-just-ask").toEqual(
+        "just-ask",
+      );
+
+    if (view.sheet === "just-ask" && view.justAsk !== null)
+      expect(
+        view.justAsk,
+        "just-ask-has-its-box-and-start-from-scratch",
+      ).toEqual({ box: true, startFresh: true });
 
     if (view.hit === "wiki") {
       expect(view.sheet, "a-wiki-option-opens-its-page-in-a-sheet").toEqual(
@@ -975,6 +1042,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const offers = (value: string) => view.options.includes(value);
 
       expect(offers("sheet:decisions"), "the-menu-offers-the-sheets").toEqual(
+        true,
+      );
+      expect(offers("sheet:just-ask"), "the-menu-offers-just-ask").toEqual(
         true,
       );
       expect(

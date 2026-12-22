@@ -18,6 +18,7 @@ import {
   phBooks,
   phBriefcase,
   phChatCircle,
+  phChatTeardropDots,
   phClockCounterClockwise,
   phFileText,
   phGearSix,
@@ -93,6 +94,7 @@ export const searchChips: ReadonlyArray<CommandChip> = kinds.map((kind) => ({
 export const linkGroup = "This link";
 
 const sheetIcon = new Map([
+  ["just-ask", phChatTeardropDots],
   ["decisions", phTray],
   ["pull-requests", phGitPullRequest],
   ["commits", phGitCommit],

@@ -117,7 +117,8 @@ import {
   namesOf,
   unreachableNote,
 } from "../sessions/moves.ts";
-import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import type { Remote } from "../shell/remote.ts";
+import { storedToken, tokenKey } from "../shell/token.ts";
 import {
   shareCoordinators,
   shareShortcutId,

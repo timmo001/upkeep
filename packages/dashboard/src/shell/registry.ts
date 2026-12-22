@@ -71,6 +71,15 @@ export const areas = [
     load: () => import("../log/index.ts"),
   },
   {
+    id: "just-ask",
+    title: "Just ask",
+    place: "sheet",
+    tag: "upkeep-just-ask",
+    // The header's own button opens it, and the command menu lists it first
+    launcher: false,
+    load: () => import("../light/light.ts"),
+  },
+  {
     id: "activity",
     title: "Activity",
     place: "sheet",

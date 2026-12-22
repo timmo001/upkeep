@@ -36,6 +36,12 @@ export const takePendingShares = (take: Take) => {
   };
 };
 
+/** Gives a taken share back, for whoever takes shares next, and stops taking. */
+export const passOn = (share: ShellShare) => {
+  taker = undefined;
+  held.push(share);
+};
+
 /** The coordinators a share can go to: the active ones, General first then by name. */
 export const shareCoordinators = (coordinators: Iterable<Coordinator>) =>
   [...coordinators]
@@ -47,5 +53,5 @@ export const shareCoordinators = (coordinators: Iterable<Coordinator>) =>
     );
 
 /** The id of the launcher's sharing shortcut for a coordinator, which a share sent to it carries back. */
-export const shareShortcutId = (coordinator: Coordinator) =>
+export const shareShortcutId = (coordinator: Pick<Coordinator, "id">) =>
   `share:${coordinator.id}`;

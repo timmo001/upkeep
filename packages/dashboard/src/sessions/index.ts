@@ -81,7 +81,8 @@ import {
   serverContext,
 } from "../shell/contexts.ts";
 import { isSheet, launchers } from "../shell/registry.ts";
-import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
+import type { Remote } from "../shell/remote.ts";
+import { storedToken, tokenKey } from "../shell/token.ts";
 import { repositoryOf } from "./names.ts";
 import {
   askingBy,

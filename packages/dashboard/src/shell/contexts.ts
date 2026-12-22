@@ -73,6 +73,15 @@ export const sessionBarContext = createContext<HTMLElement | undefined>(
 );
 
 /**
+ * The sheet header's place for the open sheet's own controls, which the sheet
+ * draws into, as the chat does with the page's header. Just ask's Start from
+ * scratch goes there.
+ */
+export const sheetActionsContext = createContext<HTMLElement | undefined>(
+  Symbol("upkeep.sheet-actions"),
+);
+
+/**
  * How many agents are running, for the left column's header button. The
  * left column counts them from its own list and says so in an
  * `upkeep-running` event the page turns into this, so no second stream is

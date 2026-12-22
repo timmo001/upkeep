@@ -13,7 +13,7 @@ import { Deferred, Effect, Fiber, Layer, Ref } from "effect";
 import { TestClock } from "effect/testing";
 import { protocol } from "@upkeep/api/protocol";
 import { isOtherBuild } from "./build-version.ts";
-import { reconnecting } from "./remote.ts";
+import { reconnecting } from "./connection.ts";
 import { serverVersion, versionWatch, type Visibility } from "./version.ts";
 
 const own = "0.87.0.r200.gabc1234";

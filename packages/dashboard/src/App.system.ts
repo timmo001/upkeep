@@ -661,12 +661,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     expect(
       view.bridge.shortcuts.slice(0, 4),
       "the-launcher-gets-the-manifests-shortcuts",
-    ).toEqual([
-      "/",
-      "/?sheet=decisions",
-      "/?sheet=work",
-      "/?sheet=automations",
-    ]);
+    ).toEqual(["/", "/?view=simple", "/?sheet=decisions", "/?sheet=work"]);
 
     const signedOut = signOutStage(snap);
 

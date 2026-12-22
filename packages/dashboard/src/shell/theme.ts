@@ -13,7 +13,7 @@ import {
   type ThemeMode,
   themeOptions as pickerOptions,
 } from "@timmo001/groundwork-tokens/page";
-import { on } from "@timmo001/groundwork-ui";
+import { on } from "@timmo001/groundwork-ui/on.ts";
 import type { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { themeOptions } from "../theme-options.ts";
 

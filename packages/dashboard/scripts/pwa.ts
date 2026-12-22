@@ -8,7 +8,9 @@
  * The build is split, so the diff viewer's highlighter, with a chunk per
  * language and theme, only loads when a diff shows. Only what a page loads
  * up front is kept for offline starts: the files the page names, what they
- * import and the light view's page, not the chunks loaded on demand.
+ * import and Just ask's page, not the chunks loaded on demand. The dashboard
+ * is one of those, so a light token's phone never downloads it; the service
+ * worker keeps it once a full token's page has fetched it.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -21,7 +23,7 @@ const page = join(outDir, "index.html");
 
 /**
  * The built files the page names, and those their scripts import, by name.
- * The light view's `import(...)` counts too: it's a whole page that
+ * Just ask's `import(...)` counts too: it's a whole page that
  * `shell/start.ts` picks, and it has to start offline.
  */
 const upFront = async () => {

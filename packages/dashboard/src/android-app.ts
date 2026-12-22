@@ -24,27 +24,36 @@ import {
   type MobilePushOptions,
 } from "@timmo001/groundwork-mobile/view";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
-import { Schema } from "effect";
+import { CoordinatorId } from "@upkeep/api/ids";
+import { Option, Schema } from "effect";
 import config from "../pwa.config.ts";
-import { phBriefcase, phChatCircle, phGearSix, phTray } from "./icons.ts";
-import { scopeKey, storedToken, tokenKey } from "./shell/remote.ts";
+import {
+  phBriefcase,
+  phChatCircle,
+  phChatTeardropDots,
+  phTray,
+} from "./icons.ts";
 import { followAddress } from "./shell/route.ts";
 import {
   offerShare,
   shareCoordinators,
   shareShortcutId,
 } from "./shell/share.ts";
+import { scopeKey, storedToken, tokenKey } from "./shell/token.ts";
 
 const TokenReply = Schema.Struct({ token: Schema.NullOr(Schema.String) });
 
 const AddressReply = Schema.Struct({ url: Schema.String });
 
+/** Where the coordinators last offered to the share sheet are kept. */
+const sharingKey = "upkeep.sharing";
+
 /** Each manifest shortcut's icon on the launcher, the page's own in the command menu. */
 const shortcutIcons = new Map([
   ["Chat", phChatCircle],
+  ["Just ask", phChatTeardropDots],
   ["Decisions", phTray],
   ["Work", phBriefcase],
-  ["Automations", phGearSix],
 ]);
 
 /** Shows where a tapped notification or shortcut leads; a link to anywhere but the server is the app's to open outside. */
@@ -68,8 +77,10 @@ const connectAndroidApp = async (): Promise<Mobile | undefined> => {
 
   if (token !== undefined) {
     // Paired again since: what's kept of the old token's kind says nothing about this one
-    if (token !== localStorage.getItem(tokenKey))
+    if (token !== localStorage.getItem(tokenKey)) {
       localStorage.removeItem(scopeKey);
+      localStorage.removeItem(sharingKey);
+    }
 
     localStorage.setItem(tokenKey, token);
   }
@@ -93,7 +104,7 @@ export const appSpeech =
 
 /** The one shortcut a light token's app has, to its one page. */
 const lightShortcuts = [
-  { id: "ask", label: "Ask for help", url: "./", icon: phChatCircle },
+  { id: "ask", label: "Just ask", url: "./", icon: phChatTeardropDots },
 ];
 
 /** The manifest's shortcuts, which every other token's app has. */
@@ -108,8 +119,29 @@ const fullShortcuts = (config.shortcuts ?? []).map(({ name, url }) => {
   };
 });
 
-/** The coordinators the share sheet offers, once the chat has listed them. */
-let sharing: ReadonlyArray<Coordinator> = [];
+const Sharing = Schema.Array(
+  Schema.Struct({ id: CoordinatorId, name: Schema.String }),
+);
+
+const decodeSharing = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Sharing),
+);
+
+/**
+ * The coordinators the share sheet offers, as the chat last listed them. Kept
+ * on the device, so a start on Just ask, which has no chat, doesn't take
+ * them away.
+ */
+let sharing: typeof Sharing.Type = Option.getOrElse(
+  decodeSharing(localStorage.getItem(sharingKey)),
+  () => [],
+);
+
+/** Lets go of the kept coordinators, as signing out does. */
+export const forgetSharing = () => {
+  localStorage.removeItem(sharingKey);
+  sharing = [];
+};
 
 /** What the app was last given, so a coordinator's every change doesn't give it the same again. */
 let published = "";
@@ -123,7 +155,13 @@ export const setLauncherShortcuts = (
   light: boolean,
   coordinators?: Iterable<Coordinator>,
 ) => {
-  if (coordinators !== undefined) sharing = shareCoordinators(coordinators);
+  if (coordinators !== undefined) {
+    sharing = shareCoordinators(coordinators).map(({ id, name }) => ({
+      id,
+      name,
+    }));
+    localStorage.setItem(sharingKey, JSON.stringify(sharing));
+  }
 
   const shortcuts = light
     ? lightShortcuts

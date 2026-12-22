@@ -15,13 +15,22 @@ export const followAddress = (url: URL) => {
     return;
   }
 
+  const here = new URLSearchParams(location.search);
+
+  const keep = (keys: ReadonlyArray<string>) => {
+    for (const key of keys) {
+      const value = here.get(key);
+
+      if (value !== null) url.searchParams.set(key, value);
+    }
+  };
+
   // A link that names no chat (a sheet alone) leaves the open one as it is
   if (!url.searchParams.has("coordinator") && !url.searchParams.has("session"))
-    for (const key of ["coordinator", "session"]) {
-      const open = new URLSearchParams(location.search).get(key);
+    keep(["coordinator", "session"]);
 
-      if (open !== null) url.searchParams.set(key, open);
-    }
+  // Which server an embedded page talks to is the page's, not the link's
+  keep(["server", "rpc"]);
 
   if (url.href === location.href) return;
 
