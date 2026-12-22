@@ -43,7 +43,12 @@
     },
     {
       "action": "shell",
-      "resource": "RUN=* dot run --timeout * -- bun /tmp/opencode/timmo001-upkeep-*/repro.ts",
+      "resource": "dot run --timeout '??? seconds' -- bun /tmp/opencode/timmo001-upkeep-*/repro.ts",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "RUN=* dot run --timeout '??? seconds' -- bun /tmp/opencode/timmo001-upkeep-*/repro.ts",
       "effect": "allow"
     }
   ]
