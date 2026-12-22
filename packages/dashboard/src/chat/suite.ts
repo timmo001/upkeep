@@ -159,13 +159,12 @@ const ChatView = Schema.Struct({
   sent: Schema.Boolean,
   /** Whether the composer has the page's focus. */
   focused: Schema.Boolean,
-  /** The composer card: the box's height and line height, the toolbar's chip text and whether it has Send. */
+  /** The composer card: the box's height and line height, its hint and whether it has a toolbar and Send. */
   card: Schema.Struct({
     box: Schema.Number,
     line: Schema.Number,
     toolbar: Schema.Boolean,
-    to: Schema.String,
-    state: Schema.String,
+    hint: Schema.String,
     send: Schema.Boolean,
     /** Whether it has a way to voice, which only the app's can. */
     voice: Schema.Boolean,
@@ -1391,8 +1390,7 @@ const extra = (page: Page) =>
               ? Number.parseFloat(getComputedStyle(composer).lineHeight)
               : 0,
           toolbar: composerRoot?.querySelector(".toolbar") != null,
-          to: text(composerRoot?.querySelector("[data-to] .name")),
-          state: text(composerRoot?.querySelector("[data-to] [data-label]")),
+          hint: composer?.getAttribute("placeholder") ?? "",
           send: composerRoot?.querySelector("gw-button[data-send]") != null,
           voice:
             composerRoot?.querySelector("[data-swap], [data-speak]") != null,

@@ -84,8 +84,11 @@ transcript shows it. One waiting behind another has **Edit** (which puts it back
 in the box) and **Cancel**. One that didn't go stays as a bubble with **Retry**
 and **Edit**; taking it back lets the ones behind it carry on. What was still
 pending when the page closed comes back as not sent, since the server can't say
-whether it went. While the coordinator's session is at work, the card shows a
-working lane with how long.
+whether it went. While the coordinator's session is at work, the card has
+**Stop** beside **Send**.
+
+The card doesn't name the coordinator: the header's jump button does, and on a
+phone, where that button is an icon, the box's hint does while it's empty.
 
 When the coordinator has no session, or the server says its session has ended or
 isn't there, **Send** starts a new session with your message as its first. The

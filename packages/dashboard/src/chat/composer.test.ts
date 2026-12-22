@@ -4,8 +4,8 @@
  * cleared with Escape; the outbox never
  * loses a message that hasn't landed, never sends out of order or two at
  * once for one coordinator, and gives back, after a reload, everything it
- * wasn't sure of; and the busy lane's clock and the keyboard's inset keep
- * to their rules.
+ * wasn't sure of; and the elapsed clock and the keyboard's inset keep to their
+ * rules.
  */
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -19,7 +19,7 @@ import {
   setAside,
   type Recall,
 } from "./history.ts";
-import { busySince, clock, keyboardInset, laneOf } from "./lane.ts";
+import { clock, keyboardInset } from "./lane.ts";
 import {
   abandoned,
   decode,
@@ -381,43 +381,6 @@ propTest(
 
       // Another coordinator's transcript can't show it, so only the time ends it
       expect(settle(entries, "b", ["x", "x", "x", "x"], 1).length).toEqual(1);
-    },
-  ),
-);
-
-propTest(
-  "the busy stretch begins when the state flips and is kept while the session stays at work",
-  property(
-    gen.tuple(
-      gen.constantFrom(
-        "starting" as const,
-        "running" as const,
-        "compacting" as const,
-        "waiting" as const,
-        "idle" as const,
-        "ended" as const,
-      ),
-      gen.constantFrom(
-        "starting" as const,
-        "running" as const,
-        "compacting" as const,
-        "waiting" as const,
-        "idle" as const,
-        "ended" as const,
-      ),
-      gen.int(1, 1000),
-    ),
-    ([was, state, since]) => {
-      const now = 5000;
-      const after = busySince({ state: was, since }, state, now, undefined);
-
-      if (laneOf(state)?.clock !== true) expect(after).toBeUndefined();
-      else expect(after).toEqual(laneOf(was)?.clock === true ? since : now);
-
-      // A page that loads into a busy session counts from the last message he sent, never from the future
-      const loaded = busySince(undefined, state, now, 9000);
-
-      if (laneOf(state)?.clock === true) expect(loaded).toEqual(now);
     },
   ),
 );

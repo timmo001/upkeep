@@ -162,7 +162,6 @@ import {
 } from "./composer.ts";
 import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
-import { busySince, laneOf } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
 import type { ImageViewer } from "./viewer.ts";
@@ -215,8 +214,6 @@ interface View {
   readonly transcript: Transcript;
   /** The session that took over from an ended one, when there is one. */
   readonly successor: SessionId | undefined;
-  /** When the session's busy stretch began, while it's at work. */
-  readonly busy: number | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
   readonly family: ReadonlyMap<SessionId, Session> | undefined;
   /** The repositories each piece of open work touches, as the left column reads them for an agent's name. */
@@ -265,7 +262,6 @@ const none: View = {
   work: undefined,
   transcript: empty,
   successor: undefined,
-  busy: undefined,
   family: undefined,
   repos: new Map(),
 };
@@ -1370,40 +1366,19 @@ export class Chat extends LitElement {
         readonly next?: string | undefined;
       },
     ) =>
-      this.revise(id, (view) => {
-        // A transcript page is newest first, so the first user message is the last one he sent
-        const sent = page.messages.find((each) => each.role === "user");
-
-        return {
-          ...view,
-          session,
-          work,
-          transcript: mergeLatest(view.transcript, page),
-          status: session.state === "ended" ? "ended" : "live",
-          busy: busySince(
-            view.session === undefined
-              ? undefined
-              : { state: view.session.state, since: view.busy },
-            session.state,
-            Date.now(),
-            sent === undefined ? undefined : DateTime.toEpochMillis(sent.at),
-          ),
-        };
-      });
+      this.revise(id, (view) => ({
+        ...view,
+        session,
+        work,
+        transcript: mergeLatest(view.transcript, page),
+        status: session.state === "ended" ? "ended" : "live",
+      }));
 
     const changed = (session: Session) =>
       this.revise(id, (view) => ({
         ...view,
         session,
         status: session.state === "ended" ? "ended" : view.status,
-        busy: busySince(
-          view.session === undefined
-            ? undefined
-            : { state: view.session.state, since: view.busy },
-          session.state,
-          Date.now(),
-          undefined,
-        ),
       }));
 
     const successor = (found: SessionId | undefined) =>
@@ -3140,13 +3115,10 @@ export class Chat extends LitElement {
   private form(coordinator: Coordinator | undefined) {
     if (coordinator === undefined) return nothing;
 
-    const { session, status, busy } = this.view;
+    const { session, status } = this.view;
 
-    // The lane and the clock are the coordinator's own session, not a worker's shown beside it
+    // Stop is for the coordinator's own session, not a worker's shown beside it
     const own = session?.id === coordinator.session && status === "live";
-
-    const lane =
-      own && session !== undefined ? laneOf(session.state) : undefined;
 
     const starts =
       coordinator.session === undefined ||
@@ -3167,8 +3139,6 @@ export class Chat extends LitElement {
           ? `${coordinator.name} has been retired, so it can't be written to.`
           : undefined
       }
-      .lane=${lane}
-      .idle=${own && session?.state === "idle"}
       .working=${own && session?.state === "running"}
       .stopping=${this.stopping !== undefined && this.stopping === coordinator.session}
       .queued=${
@@ -3176,8 +3146,6 @@ export class Chat extends LitElement {
           (each) => each.status === "queued",
         ).length
       }
-      .since=${busy}
-      .until=${lane === undefined ? undefined : session?.until}
       .announce=${this.announce}
       @composer-send=${this.onSend}
       @composer-stop=${this.onStop}

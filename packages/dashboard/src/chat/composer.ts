@@ -48,7 +48,6 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
-import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { fadeIn, getStorage, motionDuration } from "@timmo001/groundwork-ui";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
@@ -76,7 +75,7 @@ import {
   nameOf,
   sizeLabel,
 } from "./attachments.ts";
-import { clock, keyboardInset, type Lane } from "./lane.ts";
+import { keyboardInset } from "./lane.ts";
 import {
   idle,
   newer,
@@ -174,13 +173,9 @@ export class Composer extends LitElement {
     scope: {},
     starts: { type: Boolean },
     blocked: {},
-    lane: { attribute: false },
-    idle: { type: Boolean },
     working: { type: Boolean },
     stopping: { type: Boolean },
     queued: { type: Number },
-    since: { type: Number },
-    until: {},
     announce: {},
     plain: { type: Boolean },
     prompt: {},
@@ -339,82 +334,21 @@ export class Composer extends LitElement {
       justify-content: space-between;
     }
 
-    .who {
-      display: flex;
+    /* The queued count takes the room left before the model button */
+    .queue {
       flex: 1;
       min-inline-size: 0;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
       overflow: hidden;
-    }
-
-    .who gw-chip {
-      min-inline-size: 0;
-      max-inline-size: 100%;
-    }
-
-    /* The queued count never shrinks or wraps; the chip beside it gives way */
-    .who gw-chip[data-queued] {
-      flex: none;
       white-space: nowrap;
     }
 
-    /*
-     * gw-chip's inner content box won't shrink below its text, so the chip
-     * is a one-column grid, which hands that box the chip's own width and
-     * lets what's in it truncate
-     */
-    .who gw-chip::part(chip) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      min-inline-size: 0;
-      overflow: hidden;
-    }
-
-    .who gw-chip gw-spinner {
-      --gw-spinner-size: 0.875rem;
-      --gw-motion-delay: 0ms;
-      flex: none;
-    }
-
-    /*
-     * Who it goes to gives way first, then the state from its end. A
-     * waiting reason is the long part, so it gives way before the name does,
-     * but keeps room for its own first word.
-     */
-    .who .name {
-      flex: 0 100 auto;
-      min-inline-size: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .who .state {
-      flex: 0 0.01 auto;
-      min-inline-size: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      font-weight: var(--gw-font-weight-normal, 400);
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-
-    .who gw-chip[data-why] .name {
-      flex-shrink: 0.01;
-    }
-
-    .who gw-chip[data-why] .state {
-      flex-shrink: 100;
-      min-inline-size: 9ch;
-    }
-
-    /* The model button gives way after the name, truncating its model name and never its variant */
+    /* The model button gives way first, truncating its model name and never its variant */
     slot[name="model"] {
       display: block;
       flex: 0 1 auto;
       min-inline-size: 0;
       max-inline-size: 14rem;
+      margin-inline-start: auto;
     }
 
     @media (max-width: 40rem) {
@@ -525,13 +459,6 @@ export class Composer extends LitElement {
       white-space: nowrap;
     }
 
-    @media (max-width: 22.5rem) {
-      /* The word and clock already say it, and a 320px chip has no room for both */
-      .who gw-chip gw-spinner {
-        display: none;
-      }
-    }
-
     @media (max-height: 30rem) {
       :host {
         padding-block-start: var(--gw-space-1, 0.25rem);
@@ -574,20 +501,12 @@ export class Composer extends LitElement {
   declare starts: boolean;
   /** Why nothing can be sent, when that's so. */
   declare blocked: string | undefined;
-  /** The session is busy: what it's doing, with a clock when it runs. */
-  declare lane: Lane | undefined;
-  /** The session is at rest, with nothing to do until written to. */
-  declare idle: boolean;
   /** The session is at work, so there is a turn to stop, and Send has a menu. */
   declare working: boolean;
   /** A stop has been asked for and not yet answered. */
   declare stopping: boolean;
   /** How many messages are waiting behind another to be sent. */
   declare queued: number;
-  /** When the session's busy stretch began, in epoch milliseconds. */
-  declare since: number | undefined;
-  /** Why it's waiting, when it is. */
-  declare until: string | undefined;
   /** What the outbox says for assistive technology: sent, sending, failed. */
   declare announce: string;
   /** Only a box and Send. */
@@ -610,7 +529,6 @@ export class Composer extends LitElement {
   private history: ReadonlyArray<string> = [];
   private recall: Recall = idle;
   private unsubscribe: (() => void) | undefined;
-  private ticking: number | undefined;
   private noteShown = false;
   private pasted = 0;
   private reading = 0;
@@ -628,13 +546,9 @@ export class Composer extends LitElement {
     this.scope = "";
     this.starts = false;
     this.blocked = undefined;
-    this.lane = undefined;
-    this.idle = false;
     this.working = false;
     this.stopping = false;
     this.queued = 0;
-    this.since = undefined;
-    this.until = undefined;
     this.announce = "";
     this.plain = false;
     this.prompt = "";
@@ -690,8 +604,6 @@ export class Composer extends LitElement {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.loaded = undefined;
-    window.clearInterval(this.ticking);
-    this.ticking = undefined;
   }
 
   /** Keeps the box's text under the coordinator it was written for. */
@@ -1133,16 +1045,6 @@ export class Composer extends LitElement {
     }
 
     this.noteShown = note !== undefined;
-
-    const running = this.lane?.clock === true && this.since !== undefined;
-
-    if (running && this.ticking === undefined)
-      this.ticking = window.setInterval(() => this.requestUpdate(), 1000);
-
-    if (!running && this.ticking !== undefined) {
-      window.clearInterval(this.ticking);
-      this.ticking = undefined;
-    }
   }
 
   private noteView() {
@@ -1162,36 +1064,6 @@ export class Composer extends LitElement {
         your message.</span
       >
     </p>`;
-  }
-
-  /** What the session is doing, in the chip beside who it goes to. */
-  private stateLabel() {
-    if (this.blocked !== undefined) return undefined;
-
-    if (this.lane !== undefined) return this.lane.label;
-
-    if (this.starts) return "Not running";
-
-    return this.idle ? "Idle" : undefined;
-  }
-
-  private stateView(label: string | undefined, why: string | undefined) {
-    if (label === undefined) return nothing;
-
-    const lane = this.lane;
-
-    const elapsed =
-      lane?.clock === true && this.since !== undefined
-        ? clock(Date.now() - this.since)
-        : undefined;
-
-    return html`<span class="state" data-lane role="status"
-      ><span data-label>${label}</span>${
-        elapsed === undefined
-          ? nothing
-          : html` <span data-clock aria-hidden="true">${elapsed}</span>`
-      }${why === undefined ? nothing : html` <span data-why>· ${why}</span>`}</span
-    >`;
   }
 
   private filesView() {
@@ -1376,16 +1248,6 @@ export class Composer extends LitElement {
     const empty = this.blank;
     const touch = touchFirst();
     const who = this.name === "" ? "the coordinator" : this.name;
-    const lane = this.lane;
-    const label = this.stateLabel();
-
-    const why =
-      this.until === undefined || this.until === "" ? undefined : this.until;
-
-    // The whole line, for when the chip has no room for it
-    const whole = [who, label, why]
-      .filter((part) => part !== undefined)
-      .join(" · ");
 
     const shortcut = touch
       ? "Ctrl+Enter to send · Enter for a new line"
@@ -1428,25 +1290,15 @@ export class Composer extends LitElement {
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar">
         ${this.attachView("small")}
-        <div class="who">
-          <gw-chip
-            size="small"
-            tone=${lane?.clock === true ? "success" : lane === undefined ? "neutral" : "warning"}
-            title=${whole}
-            ?data-why=${label !== undefined && why !== undefined}
-            data-to
-          >
-            ${lane?.clock === true ? html`<gw-spinner aria-hidden="true"></gw-spinner>` : nothing}
-            <span class="name">${who}</span> ${this.stateView(label, why)}
-          </gw-chip>
-          ${
-            this.queued > 0
-              ? html`<gw-chip size="small" data-queued
+        ${
+          this.queued > 0
+            ? html`<div class="queue">
+                <gw-chip size="small" data-queued
                   >${this.queued} queued</gw-chip
-                >`
-              : nothing
-          }
-        </div>
+                >
+              </div>`
+            : nothing
+        }
         <slot name="model"></slot>
         <div class="act">
           ${
