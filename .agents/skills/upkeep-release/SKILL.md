@@ -95,11 +95,19 @@ so it takes no runs at all. So a change that raises `protocol` is released in th
 same rollout. Releases are part of this repository's rollout and need no go-ahead.
 
 1. Run `mise run check`, commit and push the change.
-2. Write the changelog in full from `git log <last tag>..HEAD`, grouped by area
-   (Automations, Dashboard, Server, Worker, CLI, Internals), each entry saying
-   what changed for someone running Upkeep. End with
-   `**Full Changelog**: https://github.com/timmo001/upkeep/compare/<last>...<version>`.
-   Never ship generated or one-line notes.
+2. Write the notes with the `groundwork-release-notes` skill, from
+   `git log <last tag>..HEAD`. For Upkeep:
+   - A raised `protocol` always goes under `### Breaking`: the server refuses
+     workers on the old one, so say that mise-installed workers need
+     `upkeep self-update` and `upkeep-git` ones the new package. So does a
+     renamed or removed CLI command or flag, setting, automation field or
+     plugin variable, with how to move to its replacement.
+   - In `### Other changes`, group what the sections above don't already
+     explain by part: `**Dashboard**:`, `**Server**:`, `**Worker**:`,
+     `**Automations**:`, `**CLI**:`, `**OpenCode plugin**:` and
+     `**Android**:`. Leave out a part with nothing left to say.
+   - Link new features to their page on
+     [upkeep.timmo.dev](https://upkeep.timmo.dev).
 3. Create the release with `gh.release_create`, tag and title the bare version
    (such as `1.2.0`, with no `v`), `target` the release commit's full SHA.
 4. Watch the Release run in a background shell with
