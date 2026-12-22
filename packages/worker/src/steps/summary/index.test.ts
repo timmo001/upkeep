@@ -93,6 +93,28 @@ test("a Try it run doesn't remember the day, and a real one does", async () => {
   expect(Option.getOrUndefined(kept.kept)?.day).toBe("2026-12-19");
 });
 
+test("a summary links back to the last one written, by its dashboard address", async () => {
+  const found = await execute(
+    newFake(),
+    "daily-summary",
+    Effect.gen(function* () {
+      yield* act(findings, input(), context(false));
+      yield* TestClock.setTime(at(21, 12));
+      yield* row("Something changed");
+      yield* TestClock.setTime(at(22, 7));
+
+      return yield* checked(scheduled, { run: RunId.make("run_2") });
+    }),
+  );
+
+  expect(found.length).toBeGreaterThan(0);
+
+  for (const finding of found)
+    expect(finding.data).toMatchObject({
+      previous: "/?sheet=report&id=daily-summary%3A2026-12-19",
+    });
+});
+
 test("a morning run gathers the whole day before, as one summary, and a scheduled one only once", async () => {
   const found = await execute(
     newFake(),

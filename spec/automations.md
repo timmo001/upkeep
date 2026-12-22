@@ -772,7 +772,7 @@ Structure the report in this order:
 5. **Waiting on you**: counts and links to open held items and decisions. Do not re-ask questions here.
 6. **Repeats** (`section: "repeats"`, `kind: "repeat"`): one line per automation and repository that failed more than once in the last 7 days, with the count, the latest failure and what the coordinator is doing about it. Leave the section out when there are none.
 
-Include pictures from the findings where they help; never include videos unless explicitly requested. Link back to the previous summary if provided in the findings.
+Include pictures from the findings where they help; never include videos unless explicitly requested. If the findings have `data.previous`, link back to the previous summary with it, using that address as given.
 ```
 
 ### 22. `automations/decision-check.md`

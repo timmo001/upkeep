@@ -7,11 +7,12 @@
  * finding per thing that happened, what happened unasked first. A finding's
  * repository is in its data, not on it, so the agent step starts one agent for
  * the whole day. `act` hands them on and remembers the day, so the next can
- * point back.
+ * link back to its report.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import { RunId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
+import { reportLink } from "@upkeep/api/log/report";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import {
@@ -127,7 +128,9 @@ export const check = Effect.fn("daily-summary.check")(function* (
     day,
     reportId: `daily-summary:${day}`,
     ...(last !== undefined &&
-      last.day !== day && { previous: `daily-summary:${last.day}` }),
+      last.day !== day && {
+        previous: reportLink("", `daily-summary:${last.day}`),
+      }),
   };
 
   const repeats = (yield* weekTo(DateTime.toEpochMillis(end))).map(
