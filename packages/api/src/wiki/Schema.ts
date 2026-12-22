@@ -89,8 +89,10 @@ export interface Said extends Schema.Schema.Type<typeof Said> {}
 /**
  * What a landed change did to a page's decisions, as the landing's Log row
  * carries it in its data for the Daily summary. `his` is whether any
- * decision it added, changed or removed is the user's, and `overturned` the
- * decisions of theirs it replaced or removed, as they read before.
+ * decision it added, changed or removed is the user's, `overturned` the
+ * decisions of theirs it replaced or removed, as they read before, and
+ * `doubled` the headings of theirs it gave to another entry, leaving their
+ * words alone.
  */
 export const LandedDecision = Schema.Struct({
   proposal: Schema.NonEmptyString,
@@ -101,6 +103,7 @@ export const LandedDecision = Schema.Struct({
   overturned: Schema.Array(
     Schema.Struct({ heading: Schema.String, text: Schema.String }),
   ),
+  doubled: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export interface LandedDecision extends Schema.Schema.Type<

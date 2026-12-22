@@ -88,8 +88,8 @@ and its date. Only their words go there. It's written straight away, a decision
 is recorded as theirs, and the Daily summary lists it. Without `said`, a
 `decision` is recorded as proposed by an agent, and marking one as the user's
 is refused. Changes land without asking; only one that would overturn or remove
-a decision of the user's, or that changes a page under `automations/`, waits for
-them.
+a decision of the user's, or add a second entry under its heading, or that
+changes a page under `automations/`, waits for them.
 
 ## Report a check
 

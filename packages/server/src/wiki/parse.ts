@@ -3,13 +3,15 @@
  * summary and the decisions it records, and the facts its briefs carry. Pure,
  * so the index, the brief and the property tests all read a page one way.
  *
- * An entry is a `###` section with a `Kind:` line (`design decision, set by
- * the user`, `fact`, `quirk`) and, for facts, a `Says:` line. Only a `design
- * decision` entry is a decision, and it's the user's (`his`) only when the
- * line says `set by` and isn't marked `proposed` or `reported`.
+ * An entry is a `###` section with a `Kind:` line in its first block
+ * (`design decision, set by the user`, `fact`, `quirk`) and, for facts, a
+ * `Says:` line. Only a `design decision` entry is a decision, and it's the
+ * user's (`his`) only when the line says `set by` and isn't marked `proposed`
+ * or `reported`.
  */
 import type { Decision, PageKind } from "@upkeep/api/wiki/Schema";
 import {
+  fenced,
   frontMatterEnd,
   headingsOf,
   linesOf,
@@ -78,9 +80,36 @@ export interface Entry {
 const kindLine = /^\s*(?:[-*]\s+)?Kind:\s*(.*?)\s*$/i;
 const saysLine = /^\s*(?:[-*]\s+)?Says:\s*(.*?)\s*$/i;
 
+/**
+ * Where an entry's `Kind:` line is among its lines, or -1. It counts only in
+ * the entry's first block, up to the first blank line after its first text,
+ * and outside a fence: anything further down or fenced is what the entry says,
+ * not what it is.
+ */
+const kindAt = (lines: ReadonlyArray<string>) => {
+  const inside = fenced(lines);
+  let text = false;
+
+  for (let at = 0; at < lines.length; at++) {
+    const line = lines[at] ?? "";
+
+    if (line.trim() === "") {
+      if (text) break;
+
+      continue;
+    }
+
+    text = true;
+
+    if (inside[at] !== true && kindLine.test(line)) return at;
+  }
+
+  return -1;
+};
+
 /** A decision's text with a `Kind:` line: the one it has, or one saying whether the user set it or an agent proposed it. */
 export const withKind = (text: string, said: boolean) => {
-  if (linesOf(text).some((line) => kindLine.test(line))) return text;
+  if (kindAt(linesOf(text)) >= 0) return text;
 
   const body = text.replace(/^(?:[ \t]*\r?\n)+/, "");
   const who = said ? "set by the user" : "proposed by an agent";
@@ -102,8 +131,8 @@ export const entriesOf = (markdown: string): ReadonlyArray<Entry> => {
       sectionEnd(headings, index, lines.length),
     );
 
-    const kindAt = own.findIndex((line) => kindLine.test(line));
-    const kind = kindAt < 0 ? undefined : kindLine.exec(own[kindAt] ?? "")?.[1];
+    const at = kindAt(own);
+    const kind = at < 0 ? undefined : kindLine.exec(own[at] ?? "")?.[1];
 
     const says = own
       .map((line) => saysLine.exec(line)?.[1])
@@ -115,7 +144,7 @@ export const entriesOf = (markdown: string): ReadonlyArray<Entry> => {
         kind,
         says,
         body: own
-          .filter((_, at) => at !== kindAt)
+          .filter((_, line) => line !== at)
           .join("\n")
           .trim(),
       },

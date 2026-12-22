@@ -128,6 +128,7 @@ import { configOf, escaped, lintPage, textProblems } from "./lint.ts";
 import {
   claimed,
   decisionChange,
+  doubled,
   overturned,
   waits,
   worded,
@@ -712,7 +713,7 @@ export const layerSql = Layer.effect(
       return entryOf(row);
     });
 
-    /** What a waiting change's card says of it: each decision of the user's it would overturn or claim, as the page has it now and as it would. */
+    /** What a waiting change's card says of it: each decision of the user's it would overturn, claim or give the name of to another entry, as the page has it now and as it would. */
     const onCard = Effect.fnUntraced(function* (row: ProposalRow) {
       const current = (yield* pageRow(row.path))?.markdown ?? "";
       const after = pageAfter(current, row);
@@ -736,10 +737,24 @@ export const layerSql = Layer.effect(
           `${row.path} ${each.heading}\nWould be marked as your decision: ${excerpt(each.text, 200)}`,
       );
 
-      const changes = [...lost, ...added];
+      const second = doubled(current, after).map((heading) => {
+        const had = entriesOf(current).flatMap((entry) =>
+          entry.heading === heading ? [worded(entry.body)] : [],
+        );
+
+        const other = entries.find(
+          (entry) =>
+            entry.heading === heading && !had.includes(worded(entry.body)),
+        );
+
+        return `${row.path} ${heading}\nYour decision isn't reworded, but a second entry would take its name: ${other === undefined ? "(the same words again)" : excerpt(other.body, 200)}`;
+      });
+
+      const changes = [...lost, ...added, ...second];
 
       return {
         theirs: changes.length > 0,
+        rewords: lost.length + added.length > 0,
         text:
           changes.length > 0
             ? changes.join("\n\n")
@@ -774,6 +789,12 @@ export const layerSql = Layer.effect(
           const only = paths.length === 1 ? paths[0] : undefined;
           const cards = yield* Effect.forEach(rows, onCard);
           const theirs = cards.filter((card) => card.theirs).length;
+          const rewords = cards.some((card) => card.rewords);
+
+          const touching = rewords
+            ? "to your decisions"
+            : "reusing a decision's name";
+
           const changes = `${rows.length} wiki ${rows.length === 1 ? "change" : "changes"}`;
           const key = `wiki-change:${first.id}:${rows.length}`;
 
@@ -784,12 +805,14 @@ export const layerSql = Layer.effect(
               theirs === 0
                 ? `${changes} to check`
                 : theirs === rows.length
-                  ? `${changes} to your decisions`
-                  : `${changes}, ${theirs} to your decisions`,
+                  ? `${changes} ${touching}`
+                  : `${changes}, ${theirs} ${touching}`,
             summary: [
               theirs === 0
                 ? "Waiting for you, with none of your words to go on."
-                : "Would change decisions of yours, with none of your words to go on.",
+                : rewords
+                  ? "Would change decisions of yours, with none of your words to go on."
+                  : "Would add a second entry under the name of a decision of yours, with none of your words to go on. Nothing of yours is reworded.",
               ...cards.map((each) => each.text),
             ].join("\n\n"),
             recommendation: "approve",
@@ -2045,6 +2068,9 @@ export const layerSql = Layer.effect(
                     },
                   }),
                   overturned: decision.overturned,
+                  ...(decision.doubled !== undefined && {
+                    doubled: decision.doubled,
+                  }),
                 },
               },
             }),

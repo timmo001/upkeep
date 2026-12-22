@@ -110,12 +110,15 @@ export const arrange = (items: ReadonlyArray<Item>): ReadonlyArray<Item> =>
 const landedDecision = (
   day: string,
   row: Row,
-  { path, heading, his, said, overturned }: LandedDecision,
+  { path, heading, his, said, overturned, doubled }: LandedDecision,
 ): Item => ({
   key: `summary:${day}:${row.id}`,
   section: said === undefined ? "unasked" : "asked",
   kind: "wiki-decision",
-  summary: `${path}: ${heading}, ${his ? "a decision of yours" : "an agent's decision"}`,
+  summary:
+    doubled === undefined
+      ? `${path}: ${heading}, ${his ? "a decision of yours" : "an agent's decision"}`
+      : `${path}: ${heading}, a second entry took the name of your decision ${doubled.join(", ")}`,
   data: {
     text: row.text,
     path,
@@ -126,6 +129,9 @@ const landedDecision = (
       overturned: overturned
         .map((each) => `${each.heading}: ${each.text}`)
         .join("\n\n"),
+    }),
+    ...(doubled !== undefined && {
+      doubled: `A second entry took the name of ${doubled.join(", ")}; what the user decided there isn't reworded`,
     }),
   },
 });
