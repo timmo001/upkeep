@@ -287,7 +287,7 @@ export class Composer extends LitElement {
 
     /* By voice, the draft and Tap to speak stand where the box does, at its height until there are words */
     .voice {
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      padding: 0.5rem var(--gw-space-3, 0.75rem);
     }
 
     .heard {
@@ -307,9 +307,8 @@ export class Composer extends LitElement {
       white-space: pre-wrap;
     }
 
-    /* A grid, or the button sits on a line of text and stands taller than the box */
     .speak {
-      display: grid;
+      display: block;
     }
 
     .speak::part(button) {
@@ -549,7 +548,7 @@ export class Composer extends LitElement {
       }
 
       .voice {
-        padding-block: var(--gw-space-1, 0.25rem);
+        padding-block: 0.25rem;
       }
 
       .heard {
