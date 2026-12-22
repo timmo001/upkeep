@@ -1,8 +1,10 @@
 /**
- * The page a light token gets, `<upkeep-light>`: their name, the theme and
- * sign out, their thread, and a box to ask for something. It draws nothing
- * else of the dashboard, and the server would refuse anything else it asked.
- * A reply arrives on the thread's stream, which reconnects by itself.
+ * The page a light token gets, `<upkeep-light>`: their name, Start from
+ * scratch, the theme and sign out, their thread, a row of things to say and a
+ * box to ask for something. It draws nothing else of the dashboard, and the
+ * server would refuse anything else it asked. A reply arrives on the thread's
+ * stream, which reconnects by itself; starting from scratch ends it, so every
+ * page of this token reads the thread again.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
@@ -11,6 +13,7 @@ import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
+import "@timmo001/groundwork-ui/define/layout.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
@@ -27,6 +30,7 @@ import {
   Stream,
 } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -35,7 +39,7 @@ import {
   readDraft,
   writeDraft,
 } from "../chat/composer.ts";
-import { phSignOut } from "../icons.ts";
+import { phNotePencil, phSignOut } from "../icons.ts";
 import { serverUrl, transportOf } from "../shell/contexts.ts";
 import "../shell/reload.ts";
 import { type Remote, remote, storedToken, tokenKey } from "../shell/remote.ts";
@@ -79,7 +83,7 @@ export class Light extends LitElement {
   static override readonly styles = css`
     :host {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto auto;
+      grid-template-rows: auto minmax(0, 1fr) auto auto auto;
       height: 100dvh;
       overflow: hidden;
     }
@@ -114,8 +118,7 @@ export class Light extends LitElement {
       padding-block: var(--gw-space-3, 0.75rem);
     }
 
-    ol,
-    ul {
+    ol {
       display: flex;
       flex-direction: column;
       gap: var(--gw-space-3, 0.75rem);
@@ -155,8 +158,16 @@ export class Light extends LitElement {
       white-space: pre-wrap;
     }
 
-    .examples {
-      align-items: flex-start;
+    /* Lines the row up with the box under it */
+    .suggestions {
+      min-width: 0;
+      padding-inline: max(var(--gw-space-3, 0.75rem), env(safe-area-inset-left))
+        max(var(--gw-space-3, 0.75rem), env(safe-area-inset-right));
+    }
+
+    .suggestions gw-row {
+      max-inline-size: 60rem;
+      margin-inline: auto;
     }
 
     h2 {
@@ -185,6 +196,7 @@ export class Light extends LitElement {
   /** Whether the thread is scrolled to its end, so a new message keeps it there. */
   private atEnd = true;
   private signOutPopover: GwPopover | undefined;
+  private freshPopover: GwPopover | undefined;
   private bound = false;
 
   private readonly thread = createRef<HTMLDivElement>();
@@ -240,7 +252,8 @@ export class Light extends LitElement {
 
       this.name = me.name;
 
-      for (const message of yield* requests.list({})) this.take(message);
+      // Replaced rather than added to: it may have started from scratch
+      this.messages = yield* requests.list({});
 
       this.connection = "connected";
 
@@ -309,8 +322,12 @@ export class Light extends LitElement {
       ).pipe(
         Effect.match({
           onSuccess: (message) => {
+            // Sent before a start from scratch, it's not on this screen
+            const shown = this.pending.some((each) => each.key === key);
+
             done();
-            this.take(message);
+
+            if (shown) this.take(message);
           },
           onFailure: (error) => back(error.message),
         }),
@@ -323,9 +340,32 @@ export class Light extends LitElement {
     );
   };
 
-  private ask(example: string) {
-    writeDraft(draft, example);
+  private ask(suggestion: string) {
+    writeDraft(draft, suggestion);
     this.composer.value?.focus();
+  }
+
+  private startFresh() {
+    const failed = Effect.sync(() => {
+      this.problem =
+        "Couldn't start from scratch. Check you're on the home network.";
+    });
+
+    this.problem = undefined;
+
+    this.remote?.runFork(
+      Effect.flatMap(RequestsService.Service, (requests) =>
+        requests.fresh(),
+      ).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            this.messages = [];
+            this.pending = [];
+          }),
+        ),
+        Effect.catchCause(() => failed),
+      ),
+    );
   }
 
   private readonly onScroll = () => {
@@ -340,6 +380,10 @@ export class Light extends LitElement {
     this.signOutPopover = element instanceof GwPopover ? element : undefined;
   };
 
+  private readonly keepFreshPopover = (element: Element | undefined) => {
+    this.freshPopover = element instanceof GwPopover ? element : undefined;
+  };
+
   private readonly bindPicker = (element: Element | undefined) => {
     if (this.bound || !(element instanceof GwThemePicker)) return;
 
@@ -349,6 +393,10 @@ export class Light extends LitElement {
 
   private readonly onSignOut = () => {
     if (this.signOutPopover?.returnValue === "sign-out") signOut();
+  };
+
+  private readonly onStartFresh = () => {
+    if (this.freshPopover?.returnValue === "fresh") this.startFresh();
   };
 
   override updated(changed: PropertyValues) {
@@ -387,23 +435,39 @@ export class Light extends LitElement {
     return html`<div data-empty>
       <h2>What can I help with?</h2>
       <p class="quiet">
-        Say what's wrong or what you'd like, in your own words. For example:
+        Say what's wrong or what you'd like, in your own words.
       </p>
-      <ul class="examples">
-        ${examples.map(
-          (example) =>
-            html`<li>
-              <gw-button
+    </div>`;
+  }
+
+  /** What could be said next: the latest reply's suggestions, then the examples. */
+  private suggestionsView() {
+    const latest = this.messages.at(-1);
+
+    const suggested =
+      this.pending.length === 0 && latest?.from === "general"
+        ? (latest.suggestions ?? [])
+        : [];
+
+    // A new set starts again from the row's start
+    return keyed(
+      suggested.join("\n"),
+      html`<div class="suggestions" data-suggestions>
+        <gw-row scroll role="group" aria-label="Suggestions">
+          ${[...new Set([...suggested, ...examples])].map(
+            (suggestion) =>
+              html`<gw-button
+                size="small"
                 appearance="outlined"
                 variant="neutral"
-                data-example
-                @click=${() => this.ask(example)}
-                >${example}</gw-button
-              >
-            </li>`,
-        )}
-      </ul>
-    </div>`;
+                data-suggestion
+                @click=${() => this.ask(suggestion)}
+                >${suggestion}</gw-button
+              >`,
+          )}
+        </gw-row>
+      </div>`,
+    );
   }
 
   override render() {
@@ -411,6 +475,10 @@ export class Light extends LitElement {
 
     const waiting =
       this.pending.length === 0 && this.messages.at(-1)?.from === "person";
+
+    // Once it has reached the server, and while it's reconnecting
+    const joined =
+      this.connection === "connected" || this.connection === "unreachable";
 
     return html`
       <gw-app-bar size="full">
@@ -421,6 +489,22 @@ export class Light extends LitElement {
               ? html`<span class="quiet" role="status">Reconnecting</span>`
               : nothing
           }
+          <gw-button
+            data-fresh
+            appearance="plain"
+            variant="neutral"
+            labels="auto"
+            label="Start from scratch"
+            icon=${phNotePencil}
+            ?disabled=${this.connection !== "connected"}
+            @click=${(event: Event) =>
+              this.freshPopover?.show(
+                event.currentTarget instanceof Element
+                  ? event.currentTarget
+                  : undefined,
+              )}
+            >Start from scratch</gw-button
+          >
           <gw-theme-picker
             layout="popover"
             no-import
@@ -495,6 +579,7 @@ export class Light extends LitElement {
               >`
         }
       </div>
+      ${joined ? this.suggestionsView() : nothing}
       <upkeep-composer
         plain
         scope=${draft}
@@ -510,6 +595,26 @@ export class Light extends LitElement {
       <upkeep-reload
         message="There's a new version. Reload to get it."
       ></upkeep-reload>
+      <gw-popover
+        heading="Start from scratch?"
+        confirm
+        data-fresh-confirm
+        ${ref(this.keepFreshPopover)}
+        @close=${this.onStartFresh}
+      >
+        <p>
+          Your earlier messages leave this screen, and the next thing you ask
+          starts a new conversation.
+        </p>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="accent"
+          value="fresh"
+          icon=${phNotePencil}
+          >Start from scratch</gw-button
+        >
+      </gw-popover>
       <gw-popover
         heading="Sign out?"
         confirm

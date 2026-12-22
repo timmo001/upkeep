@@ -241,14 +241,25 @@ and the knowledge lists.
 
 A `light` token is for someone who only needs to ask for something, such as
 others at home. The same address, and the same [Android app](/android), then
-draws one page: their name, the theme and sign out, their own thread, and a box
-with **Send**, with a few things worth asking to start from. It has no columns,
-sheets, model picker, Stop or Steer, and the server refuses the token anything
-else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
-its push. In the Android app, a long press on the icon has one shortcut, **Ask
-for help**, though the app's own name and icon are the same for everyone.
+draws one page: their name, **Start from scratch**, the theme and sign out,
+their own thread, and a box with **Send**. It has no columns, sheets, model
+picker, Stop or Steer, and the server refuses the token anything else. Nothing
+on it says Upkeep: a reply is just **Reply**, on the page and in its push. In
+the Android app, a long press on the icon has one shortcut, **Ask for help**,
+though the app's own name and icon are the same for everyone.
 
-A request is kept in that person's thread and wakes General with it. General
+Above the box, a row of suggestions scrolls sideways, as a keyboard's does:
+pressing one puts its words in the box to send or change. It holds up to four
+next replies General offered with its latest answer, when nothing has been said
+since, then a few things worth asking.
+
+**Start from scratch**, once confirmed, takes the earlier messages off every
+page of that token. They stay stored. The next request starts a new
+conversation: General is told nothing asked before counts, still knows the
+system, and asks what's meant when a request is vague.
+
+A request is kept in that person's thread and wakes General with it, along
+with the last 10 messages since the latest start from scratch, quoted. General
 looks, does everyday fixes, holds any change to code, config or a Home Assistant
 automation for you, and answers in the thread. You get one short message per
 request in the Inbox thread "Requests from home". The answer also goes to their

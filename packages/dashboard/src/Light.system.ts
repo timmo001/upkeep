@@ -4,12 +4,13 @@
  *
  * Actions: switch the token's kind, reload (the only one offered until the
  * page has followed a switch), resize, store a request and its reply for this
- * token, and tell the page the server's build changed.
+ * token, start from scratch, and tell the page the server's build changed.
  * Invariants: a reload draws the page the token now gets; a light page never
  * has the full shell defined around it, never says Upkeep (its title, its
  * thread, its box and its reload prompt), labels a reply `Reply` and gives the
- * launcher the one `Ask for help` shortcut; a full page keeps Upkeep's title
- * and the manifest's four shortcuts.
+ * launcher the one `Ask for help` shortcut; a connected one always has its row
+ * of suggestions, and once started from scratch never shows the stored thread
+ * again; a full page keeps Upkeep's title and the manifest's four shortcuts.
  */
 import { expect } from "@anomaly/tear/mbt";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -34,6 +35,11 @@ const ViewSchema = Schema.Struct({
   /** Everything the light page reads as, its box's hint and reload prompt included. */
   text: Schema.String,
   replyLabels: Schema.Array(Schema.String),
+  /** Whether it's joined to the server, so Start from scratch can be pressed. */
+  connected: Schema.Boolean,
+  suggestions: Schema.Int,
+  messages: Schema.Int,
+  startedFresh: Schema.Boolean,
   shortcuts: Schema.Array(
     Schema.Struct({ label: Schema.String, path: Schema.String }),
   ),
@@ -41,6 +47,7 @@ const ViewSchema = Schema.Struct({
 
 type Action =
   | { readonly kind: "reload"; readonly as: typeof Scope.Type }
+  | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" };
 
 type Act =
@@ -159,6 +166,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         replyLabels: [
           ...(light?.querySelectorAll('li[data-from="general"] strong') ?? []),
         ].map((each) => each.textContent?.trim() ?? ""),
+        connected: light?.querySelector("[data-fresh]:not([disabled])") != null,
+        suggestions:
+          light?.querySelectorAll("gw-row [data-suggestion]").length ?? 0,
+        messages: light?.querySelectorAll("li.message").length ?? 0,
+        startedFresh: sessionStorage.getItem("tear.fresh") !== null,
         shortcuts: (bridge.shortcuts ?? []).map(({ label, url }) => {
           const address = new URL(url);
 
@@ -172,6 +184,32 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         sessionStorage.setItem("tear.reloaded", JSON.stringify(as));
       }, action.as);
       await page.reload({ waitUntil: "load" });
+
+      return;
+    }
+
+    if (action.kind === "start-fresh") {
+      await page.evaluate(async () => {
+        const light = document.querySelector("upkeep-light")?.shadowRoot;
+
+        for (const selector of [
+          "[data-fresh]",
+          '[data-fresh-confirm] gw-button[value="fresh"]',
+        ]) {
+          const button = light?.querySelector(selector);
+
+          if (button instanceof HTMLElement) button.click();
+        }
+
+        for (
+          let tries = 0;
+          tries < 100 && light?.querySelector("li.message") != null;
+          tries++
+        )
+          await new Promise((resolve) => setTimeout(resolve, 50));
+
+        sessionStorage.setItem("tear.fresh", "1");
+      });
 
       return;
     }
@@ -216,7 +254,12 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       step<Action, Act>({ server: { kind: "thread" } }),
       ...resize,
       ...(scope === "light"
-        ? [step(drive<Action, Act>({ kind: "new-build" }))]
+        ? [
+            step(drive<Action, Act>({ kind: "new-build" })),
+            ...(view.connected
+              ? [step(drive<Action, Act>({ kind: "start-fresh" }))]
+              : []),
+          ]
         : []),
     ];
   },
@@ -244,6 +287,15 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.shortcuts, "a-light-app-has-one-shortcut").toEqual([
         { label: "Ask for help", path: "/" },
       ]);
+
+      if (view.connected)
+        expect(
+          view.suggestions >= 4,
+          "a-connected-light-page-has-its-suggestions",
+        ).toEqual(true);
+
+      if (view.startedFresh)
+        expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);
 
       return;
     }
