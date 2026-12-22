@@ -4,6 +4,7 @@
  * a question card, a fold, a picture or a heading: everything goes on one
  * line, HTML and images are shown as text, and a `:::` is broken up.
  */
+import { codeSpans } from "@upkeep/api/held/code-spans";
 
 const wordJoiner = "\u2060";
 
@@ -27,8 +28,6 @@ export const literal = (text: string) =>
         .replaceAll("<", "&lt;"),
     ),
   );
-
-const codeSpans = /(`+)(?:(?!\1)[\s\S])+?\1(?!`)/g;
 
 // Backslashes first, so one already there can't undo the escapes that follow
 const tame = (text: string) =>

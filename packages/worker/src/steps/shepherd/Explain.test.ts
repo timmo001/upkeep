@@ -6,6 +6,7 @@
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { codeSpans } from "@upkeep/api/held/code-spans";
 import { expect } from "bun:test";
 import { explain, hunksOf, inHunk, itemOf } from "./Explain.ts";
 import { keyOf, type EventKind, type Noticed } from "./PullRequests.ts";
@@ -246,11 +247,13 @@ propTest(
   }),
 );
 
+const inert = new RegExp(`\\\\[\\s\\S]|${codeSpans.source}`, "g");
+
 /** The markdown with what can't mean anything, escaped characters and code spans, blanked to a letter. A span never leaves its line here, as every entry written is one line. */
 const bare = (markdown: string) =>
   markdown
     .split("\n")
-    .map((line) => line.replace(/\\[\s\S]|(`+)(?:(?!\1)[\s\S])+?\1(?!`)/g, "x"))
+    .map((line) => line.replace(inert, "x"))
     .join("\n");
 
 propTest(
@@ -264,14 +267,20 @@ propTest(
       input.items.length === 0 ? 1 : 3,
     );
 
+    const joined =
+      made?.chapters.flatMap((chapter) => [
+        chapter.overview,
+        ...chapter.files.map((file) => file.summary),
+      ]) ?? [];
+
+    // Sentences set side by side leave no backtick to pair with another
+    for (const each of joined) expect(bare(each)).not.toContain("`");
+
     const written = [
       message.replace(/^<\/?details>$|^<summary>[A-Za-z ]+<\/summary>$/gm, ""),
       made?.intent ?? "",
       made?.checks ?? "",
-      ...(made?.chapters.flatMap((chapter) => [
-        chapter.overview,
-        ...chapter.files.map((file) => file.summary),
-      ]) ?? []),
+      ...joined,
     ];
 
     for (const each of written) {
