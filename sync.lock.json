@@ -2,8 +2,8 @@
   "copies": {
     "packages/android/android/shell/build.gradle.kts": {
       "item": "android-shell",
-      "sha": "123e98950418b59c6fc19ae587fc7c0a382f5f1e",
-      "hash": "f79c72a8ce606d31ba4d7dca21561e4748640e486dbde0519a12e74bfc2732bf"
+      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
+      "hash": "19d93ddcb2d62d682846d469adf5cc4cf7785dd9750892ba336fc736f2e70fd6"
     },
     "packages/android/android/shell/consumer-rules.pro": {
       "item": "android-shell",
@@ -32,13 +32,13 @@
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/Notifications.kt": {
       "item": "android-shell",
-      "sha": "c41e0da49d932502c79e0770034016298a4be6a7",
-      "hash": "f104dc1f0a6141ec72db29fcb81fa72ee7be4e54a7902d01821a6a36f98a6e5a"
+      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
+      "hash": "0c861a83a116e7ce0da293e71464a74f3798dbde610a546ab5d1edb51768f08f"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/Push.kt": {
       "item": "android-shell",
-      "sha": "123e98950418b59c6fc19ae587fc7c0a382f5f1e",
-      "hash": "5688efb000925244a5f501eaea8a05f25c4f3a04320c3e4bf31e255c71dcde96"
+      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
+      "hash": "09a011350f39166ba5d59563f522a23bd8e1d937054d91923b49d9c9834f5852"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/PushActionReceiver.kt": {
       "item": "android-shell",
@@ -57,8 +57,8 @@
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellActivity.kt": {
       "item": "android-shell",
-      "sha": "c41e0da49d932502c79e0770034016298a4be6a7",
-      "hash": "8365dd8506c71dab5badf5aa0ac83d64628bcdd802775d0027f79a891c3958ea"
+      "sha": "2dceb0e7d7d37daa57171b3b9aad54ac31c35e59",
+      "hash": "9edb5b91ef989f83f43aa3cf72c791b6ce23a8a7850b3707a1ec7ff1b9a2e032"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellConfig.kt": {
       "item": "android-shell",
