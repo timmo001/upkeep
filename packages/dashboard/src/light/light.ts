@@ -19,7 +19,12 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
 import { unauthorized } from "@upkeep/api/remote";
-import type { Message } from "@upkeep/api/requests/Schema";
+import {
+  type Message,
+  pictureTypes,
+  RequestFile,
+  requestFilesPath,
+} from "@upkeep/api/requests/Schema";
 import * as RequestsService from "@upkeep/api/requests/Service";
 import {
   type Cause,
@@ -28,20 +33,26 @@ import {
   Fiber,
   Option,
   Schedule,
+  Schema,
   Stream,
 } from "effect";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
+import { androidApp } from "../android-app.ts";
+import { type Attached, sizeLabel } from "../chat/attachments.ts";
 import {
   type Composer,
   type ComposerSend,
   readDraft,
   writeDraft,
 } from "../chat/composer.ts";
-import { phNotePencil, phSignOut } from "../icons.ts";
+import { type ImageViewer } from "../chat/viewer.ts";
+import "../chat/viewer.ts";
+import { phFile, phNotePencil, phSignOut } from "../icons.ts";
 import { serverUrl, transportOf } from "../shell/contexts.ts";
+import { call, Refused, send, type Server } from "../shell/plain-http.ts";
 import "../shell/reload.ts";
 import { type Remote, remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { takePendingShares } from "../shell/share.ts";
@@ -67,11 +78,63 @@ const when = new Intl.DateTimeFormat(undefined, {
 
 type Connection = "connecting" | "connected" | "unreachable" | "refused";
 
-/** Words on their way, until the server has them. */
+/** Words and files on their way, until the server has them. */
 interface Pending {
   readonly key: number;
   readonly text: string;
+  readonly files: ReadonlyArray<Attached>;
 }
+
+const offline = "Couldn't send that. Check you're on the home network.";
+
+const decodeFile = Schema.decodeUnknownPromise(RequestFile);
+
+const bytesOf = ({ data }: Attached) => {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at);
+
+  return bytes;
+};
+
+/** Sends one file ahead of its message, and answers the id to send with it. */
+const upload = async (server: Server, file: Attached, signal: AbortSignal) => {
+  const reply = await send(
+    server,
+    `${requestFilesPath}?name=${encodeURIComponent(file.name)}`,
+    {
+      method: "POST",
+      headers: { "content-type": file.mime },
+      body: new Blob([bytesOf(file)]),
+    },
+    signal,
+  );
+
+  return (await decodeFile(reply)).id;
+};
+
+const revoke = (files: ReadonlyArray<Attached>) => {
+  for (const file of files)
+    if (file.preview !== undefined) URL.revokeObjectURL(file.preview);
+};
+
+/** Saves a file under its name: the app's own way in the app, which drops a blob's download link. */
+const save = async (file: RequestFile, contents: Blob) => {
+  if (androidApp !== undefined) {
+    await androidApp.saveFile({ name: file.name, type: file.mime, contents });
+
+    return;
+  }
+
+  const url = URL.createObjectURL(contents);
+  const link = document.createElement("a");
+
+  link.href = url;
+  link.download = file.name;
+  link.click();
+  URL.revokeObjectURL(url);
+};
 
 export class Light extends LitElement {
   static override readonly properties = {
@@ -80,6 +143,7 @@ export class Light extends LitElement {
     pending: { state: true },
     connection: { state: true },
     problem: { state: true },
+    pictures: { state: true },
   };
 
   static override readonly styles = css`
@@ -160,6 +224,55 @@ export class Light extends LitElement {
       white-space: pre-wrap;
     }
 
+    .files {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--gw-space-2, 0.5rem);
+      margin: var(--gw-space-2, 0.5rem) 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .files li {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .thumb {
+      display: block;
+      padding: 0;
+      border: var(--gw-border-width, 1px) solid
+        var(--gw-color-border-quiet, GrayText);
+      border-radius: var(--gw-radius-control, 0.375rem);
+      background: none;
+      cursor: zoom-in;
+      overflow: hidden;
+    }
+
+    .thumb img {
+      display: block;
+      min-width: 3rem;
+      min-height: 3rem;
+      max-width: min(12rem, 60vw);
+      max-height: 8rem;
+      object-fit: cover;
+    }
+
+    .files gw-button {
+      max-width: 100%;
+    }
+
+    /* A long name gives way, so the size after it still shows */
+    .files .name {
+      display: inline-block;
+      max-width: min(14rem, 40vw);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: bottom;
+      white-space: nowrap;
+    }
+
     /* Lines the row up with the box under it */
     .suggestions {
       min-width: 0;
@@ -191,10 +304,16 @@ export class Light extends LitElement {
   declare private pending: ReadonlyArray<Pending>;
   declare private connection: Connection;
   declare private problem: string | undefined;
+  /** The stored pictures fetched so far, by file id, each at an object URL. */
+  declare private pictures: ReadonlyMap<string, string>;
 
   private remote: Remote | undefined;
+  private server: Server | undefined;
   private watching: Fiber.Fiber<void> | undefined;
   private sent = 0;
+  private readonly fetching = new Set<string>();
+  /** Counts the times the pictures were thrown away, so one still being fetched is too. */
+  private cleared = 0;
   /** Whether the thread is scrolled to its end, so a new message keeps it there. */
   private atEnd = true;
   private signOutPopover: GwPopover | undefined;
@@ -204,6 +323,7 @@ export class Light extends LitElement {
 
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
+  private readonly viewer = createRef<ImageViewer>();
 
   constructor() {
     super();
@@ -212,6 +332,7 @@ export class Light extends LitElement {
     this.pending = [];
     this.connection = "connecting";
     this.problem = undefined;
+    this.pictures = new Map();
   }
 
   override connectedCallback() {
@@ -227,6 +348,7 @@ export class Light extends LitElement {
       return;
     }
 
+    this.server = { base: serverUrl(location), token };
     this.remote = remote(serverUrl(location), token, transportOf(location));
     this.follow(this.remote);
   }
@@ -242,6 +364,7 @@ export class Light extends LitElement {
     void this.remote?.dispose();
     this.watching = undefined;
     this.remote = undefined;
+    this.dropPictures();
   }
 
   private follow(connected: Remote) {
@@ -294,19 +417,20 @@ export class Light extends LitElement {
 
   private readonly onSend = (event: Event) => {
     const connected = this.remote;
+    const server = this.server;
 
     if (!(event instanceof CustomEvent)) return;
 
-    if (connected === undefined) {
+    if (connected === undefined || server === undefined) {
       event.preventDefault();
 
       return;
     }
 
-    const { text }: ComposerSend = event.detail;
+    const { text, attachments }: ComposerSend = event.detail;
     const key = ++this.sent;
 
-    this.pending = [...this.pending, { key, text }];
+    this.pending = [...this.pending, { key, text, files: attachments }];
     this.problem = undefined;
     this.atEnd = true;
 
@@ -318,14 +442,30 @@ export class Light extends LitElement {
       done();
       this.problem = problem;
 
-      // Their words go back in the box, unless they've started on more
+      // Their words and files go back in the box, unless they've typed more
       if (readDraft(draft) === "") writeDraft(draft, text);
+      this.composer.value?.restore(attachments);
     };
 
     connected.runFork(
-      Effect.flatMap(RequestsService.Service, (requests) =>
-        requests.send({ text }),
-      ).pipe(
+      Effect.gen(function* () {
+        const files = yield* Effect.forEach(attachments, (file) =>
+          Effect.tryPromise({
+            try: (signal) => upload(server, file, signal),
+            // What the server said of the file, or that it never answered
+            catch: (error) =>
+              error instanceof Refused && error.status !== 0
+                ? error
+                : new Refused(0, offline),
+          }),
+        );
+
+        const requests = yield* RequestsService.Service;
+
+        return yield* requests.send(
+          files.length === 0 ? { text } : { text, files },
+        );
+      }).pipe(
         Effect.match({
           onSuccess: (message) => {
             // Sent before a start from scratch, it's not on this screen
@@ -333,18 +473,102 @@ export class Light extends LitElement {
 
             done();
 
-            if (shown) this.take(message);
+            if (!shown) return revoke(attachments);
+
+            // What was picked is what was stored, so it needn't be fetched
+            for (const [index, file] of (message.files ?? []).entries()) {
+              const preview = attachments[index]?.preview;
+
+              if (preview === undefined) continue;
+
+              if (pictureTypes.has(file.mime)) this.keep(file.id, preview);
+              else URL.revokeObjectURL(preview);
+            }
+
+            this.take(message);
           },
           onFailure: (error) => back(error.message),
         }),
-        Effect.catchCause(() =>
-          Effect.sync(() =>
-            back("Couldn't send that. Check you're on the home network."),
-          ),
-        ),
+        Effect.catchCause(() => Effect.sync(() => back(offline))),
       ),
     );
   };
+
+  /** Holds a stored picture's object URL; a second one for the same file is let go. */
+  private keep(id: string, url: string) {
+    if (this.pictures.has(id)) URL.revokeObjectURL(url);
+    else this.pictures = new Map([...this.pictures, [id, url]]);
+  }
+
+  private dropPictures() {
+    for (const url of this.pictures.values()) URL.revokeObjectURL(url);
+
+    this.pictures = new Map();
+    this.fetching.clear();
+    this.cleared += 1;
+  }
+
+  /** A stored file's bytes, asked for with the token in its header, never its address. */
+  private async fetched(server: Server, file: RequestFile) {
+    const reply = await call(server, `${requestFilesPath}/${file.id}`);
+
+    return new Blob([await reply.arrayBuffer()], { type: file.mime });
+  }
+
+  /** Fetches the thread's pictures, and lets go of those no longer on it. */
+  private showPictures() {
+    const server = this.server;
+
+    if (server === undefined) return;
+
+    const cleared = this.cleared;
+    const files = this.messages.flatMap((each) => each.files ?? []);
+    const shown = new Set(files.map((file) => file.id));
+    const gone = [...this.pictures].filter(([id]) => !shown.has(id));
+
+    if (gone.length > 0) {
+      for (const [, url] of gone) URL.revokeObjectURL(url);
+
+      this.pictures = new Map(
+        [...this.pictures].filter(([id]) => shown.has(id)),
+      );
+    }
+
+    for (const file of files) {
+      if (
+        !pictureTypes.has(file.mime) ||
+        this.pictures.has(file.id) ||
+        this.fetching.has(file.id)
+      )
+        continue;
+
+      this.fetching.add(file.id);
+
+      void this.fetched(server, file)
+        .then((blob) => {
+          if (cleared === this.cleared)
+            this.keep(file.id, URL.createObjectURL(blob));
+        })
+        // It shows as its name until the thread next changes
+        .catch(() => undefined)
+        .finally(() => this.fetching.delete(file.id));
+    }
+  }
+
+  private async download(file: RequestFile) {
+    const server = this.server;
+
+    if (server === undefined) return;
+
+    this.problem = undefined;
+
+    try {
+      await save(file, await this.fetched(server, file));
+    } catch {
+      this.problem =
+        "Couldn't get that file. Check you're on the home network.";
+    }
+  }
 
   private ask(suggestion: string) {
     writeDraft(draft, suggestion);
@@ -380,6 +604,7 @@ export class Light extends LitElement {
           Effect.sync(() => {
             this.messages = [];
             this.pending = [];
+            this.dropPictures();
           }),
         ),
         Effect.catchCause(() => failed),
@@ -419,9 +644,16 @@ export class Light extends LitElement {
   };
 
   override updated(changed: PropertyValues) {
+    if (changed.has("messages")) this.showPictures();
+
     if (!this.atEnd) return;
 
-    if (!changed.has("messages") && !changed.has("pending")) return;
+    if (
+      !changed.has("messages") &&
+      !changed.has("pending") &&
+      !changed.has("pictures")
+    )
+      return;
 
     const thread = this.thread.value;
 
@@ -432,8 +664,55 @@ export class Light extends LitElement {
       });
   }
 
+  private nameView(name: string, bytes: number) {
+    return html`<span class="name">${name}</span> (${sizeLabel(bytes)})`;
+  }
+
+  private thumbView(src: string, name: string) {
+    return html`<button
+      type="button"
+      class="thumb"
+      data-picture
+      aria-label=${`Open ${name} full size`}
+      @click=${() => void this.viewer.value?.show({ src, name })}
+    >
+      <img src=${src} alt=${name} />
+    </button>`;
+  }
+
+  private fileView(file: RequestFile) {
+    const picture = this.pictures.get(file.id);
+
+    return picture === undefined
+      ? html`<gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phFile}
+          data-download
+          title=${`Save ${file.name}`}
+          @click=${() => void this.download(file)}
+          >${this.nameView(file.name, file.bytes)}</gw-button
+        >`
+      : this.thumbView(picture, file.name);
+  }
+
+  private pendingFileView(file: Attached) {
+    return file.preview !== undefined && pictureTypes.has(file.mime)
+      ? this.thumbView(file.preview, file.name)
+      : html`<gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phFile}
+          disabled
+          >${this.nameView(file.name, file.bytes)}</gw-button
+        >`;
+  }
+
   private messageView(message: Message) {
     const mine = message.from === "person";
+    const files = message.files ?? [];
 
     return html`<li class="message" data-from=${message.from}>
       <header>
@@ -444,8 +723,17 @@ export class Light extends LitElement {
       </header>
       ${
         mine
-          ? html`<p class="text">${message.text}</p>`
+          ? message.text === ""
+            ? nothing
+            : html`<p class="text">${message.text}</p>`
           : html`<gw-markdown .content=${message.text}></gw-markdown>`
+      }
+      ${
+        files.length === 0
+          ? nothing
+          : html`<ul class="files" aria-label="Files">
+              ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
+            </ul>`
       }
     </li>`;
   }
@@ -576,7 +864,21 @@ export class Light extends LitElement {
                   <header>
                     <strong>You</strong><span class="quiet">Sending</span>
                   </header>
-                  <p class="text">${each.text}</p>
+                  ${
+                    each.text === ""
+                      ? nothing
+                      : html`<p class="text">${each.text}</p>`
+                  }
+                  ${
+                    each.files.length === 0
+                      ? nothing
+                      : html`<ul class="files" aria-label="Files">
+                          ${each.files.map(
+                            (file) =>
+                              html`<li>${this.pendingFileView(file)}</li>`,
+                          )}
+                        </ul>`
+                  }
                 </li>`,
             )}
           </ol>
@@ -614,6 +916,7 @@ export class Light extends LitElement {
       <upkeep-reload
         message="There's a new version. Reload to get it."
       ></upkeep-reload>
+      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
       <gw-popover
         heading="Start from scratch?"
         confirm

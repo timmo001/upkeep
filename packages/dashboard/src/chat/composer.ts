@@ -36,8 +36,9 @@
  * field that doesn't grow, so a composer card with one inside it would carry
  * two borders (see `groundwork-gaps.md`).
  *
- * `plain` cuts it to a box and Send, for a light user's page: no files, no
- * one named, nothing to stop or steer, and `prompt` as its hint.
+ * `plain` cuts it down for a light user's page: the box, Attach and Send, with
+ * files by the picker, paste or drop as above, no one named, nothing to stop
+ * or steer, and `prompt` as its hint.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -272,8 +273,8 @@ export class Composer extends LitElement {
         var(--gw-space-3, 0.75rem);
     }
 
-    .toolbar.end {
-      justify-content: flex-end;
+    .toolbar.plain {
+      justify-content: space-between;
     }
 
     .who {
@@ -750,7 +751,7 @@ export class Composer extends LitElement {
 
   /** Reads files and holds the ones that fit under the caps; says why for the rest. */
   private async attach(files: ReadonlyArray<File>) {
-    if (files.length === 0 || this.blocked !== undefined || this.plain) return;
+    if (files.length === 0 || this.blocked !== undefined) return;
 
     // A message that starts a session is its handover, text only
     if (this.starts) {
@@ -770,6 +771,7 @@ export class Composer extends LitElement {
         : verdict.refused.map((each) => each.why).join(". ");
 
     this.reading += 1;
+    this.requestUpdate();
 
     try {
       const read = await Promise.all(
@@ -848,7 +850,7 @@ export class Composer extends LitElement {
     const files = [...(event.clipboardData?.files ?? [])];
 
     // Pasted text is the box's own; only files and images are taken
-    if (files.length === 0 || this.plain) return;
+    if (files.length === 0) return;
 
     event.preventDefault();
     void this.attach(files);
@@ -1077,14 +1079,54 @@ export class Composer extends LitElement {
     </ul>`;
   }
 
+  private problemView() {
+    return this.problem === undefined
+      ? nothing
+      : html`<p class="problem" role="alert" data-problem>${this.problem}</p>`;
+  }
+
+  /** The Attach button and the picker it opens. */
+  private attachView(size: "small" | "medium") {
+    return html`<gw-button
+        class="attach"
+        data-attach
+        size=${size}
+        appearance="plain"
+        variant="neutral"
+        icon=${phPaperclip}
+        labels="hide"
+        label="Attach files"
+        title="Attach files, or paste or drop them here"
+        ?disabled=${this.blocked !== undefined || this.starts}
+        @click=${() => this.picker.value?.click()}
+        >Attach</gw-button
+      >
+      <input
+        type="file"
+        multiple
+        hidden
+        tabindex="-1"
+        data-picker
+        aria-hidden="true"
+        @change=${this.onPick}
+        ${ref(this.picker)}
+      />`;
+  }
+
   private plainView() {
     const touch = touchFirst();
-    const unsendable = this.blank || this.blocked !== undefined;
+
+    const unsendable =
+      this.blank || this.blocked !== undefined || this.reading > 0;
 
     return html`<form
       class="composer"
       ?data-blocked=${this.blocked !== undefined}
+      ?data-dragging=${this.dragging}
       @submit=${this.onSubmit}
+      @dragover=${this.onDragOver}
+      @dragleave=${this.onDragLeave}
+      @drop=${this.onDrop}
     >
       ${this.noteView()}
       <textarea
@@ -1099,9 +1141,12 @@ export class Composer extends LitElement {
         .value=${live(this.text)}
         @input=${this.onInput}
         @keydown=${this.onKey}
+        @paste=${this.onPaste}
         ${ref(this.box)}
       ></textarea>
-      <div class="toolbar end">
+      ${this.filesView()} ${this.problemView()}
+      <div class="toolbar plain">
+        ${this.attachView("medium")}
         <gw-button
           type="submit"
           data-send
@@ -1112,7 +1157,8 @@ export class Composer extends LitElement {
         >
       </div>
       <span class="sr" id="how"
-        >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.</span
+        >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.
+        Paste or drop files to attach them.</span
       >
     </form>`;
   }
@@ -1168,39 +1214,9 @@ export class Composer extends LitElement {
         @paste=${this.onPaste}
         ${ref(this.box)}
       ></textarea>
-      ${this.filesView()}
-      ${
-        this.problem === undefined
-          ? nothing
-          : html`<p class="problem" role="alert" data-problem>
-              ${this.problem}
-            </p>`
-      }
+      ${this.filesView()} ${this.problemView()}
       <div class="toolbar">
-        <gw-button
-          class="attach"
-          data-attach
-          size="small"
-          appearance="plain"
-          variant="neutral"
-          icon=${phPaperclip}
-          labels="hide"
-          label="Attach files"
-          title="Attach files, or paste or drop them here"
-          ?disabled=${this.blocked !== undefined || this.starts}
-          @click=${() => this.picker.value?.click()}
-          >Attach</gw-button
-        >
-        <input
-          type="file"
-          multiple
-          hidden
-          tabindex="-1"
-          data-picker
-          aria-hidden="true"
-          @change=${this.onPick}
-          ${ref(this.picker)}
-        />
+        ${this.attachView("small")}
         <div class="who">
           <gw-chip
             size="small"

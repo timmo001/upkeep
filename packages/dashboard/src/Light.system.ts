@@ -4,20 +4,28 @@
  *
  * Actions: switch the token's kind, reload (the only one offered until the
  * page has followed a switch), resize, store a request and its reply for this
- * token, start from scratch, tell the page the server's build changed, and
- * share a link with it: to the app (with and without a sharing shortcut's id)
- * or through the web app's share target.
+ * token, send what's in the box with a picture and a PDF from the composer's
+ * picker, save a PDF, start from scratch, tell the page the server's build
+ * changed, and share a link with it: to the app (with and without a sharing
+ * shortcut's id) or through the web app's share target.
  * Invariants: a reload draws the page the token now gets; a light page never
  * has the full shell defined around it, never says Upkeep (its title, its
  * thread, its box and its reload prompt), labels a reply `Reply` and gives the
  * launcher the one `Ask for help` shortcut; a connected one always has its row
- * of suggestions, and each link shared with it once in its box, and once
- * started from scratch never shows the stored thread again; a full page keeps
- * Upkeep's title and the manifest's four shortcuts, followed only by the ones
- * that share with a coordinator.
+ * of suggestions, and each link shared with it once in its box until sent,
+ * shows what was sent with a message as a picture and a name with its size,
+ * after a reload too, saves a file through the app, and once started from
+ * scratch never shows the stored thread again; a full page keeps Upkeep's
+ * title and the manifest's four shortcuts, followed only by the ones that
+ * share with a coordinator.
  */
-import { expect } from "@anomaly/tear/mbt";
+import { choice, expect } from "@anomaly/tear/mbt";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import * as Machines from "@upkeep/api/machines/Service";
+import { protocol } from "@upkeep/api/protocol";
+import * as SessionsService from "@upkeep/api/sessions/Service";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { drive, sheetTest, step } from "./search/suite.ts";
@@ -30,6 +38,10 @@ const ServerView = Schema.Struct({ scope: Scope });
 const ViewSchema = Schema.Struct({
   /** Whether the page is still waiting for the server, so there's nothing to check yet. */
   asking: Schema.Boolean,
+  /** Whether files, a send or a start from scratch are still on their way. */
+  busy: Schema.Boolean,
+  /** Whether the page says something went wrong. */
+  problem: Schema.Boolean,
   shown: Schema.NullOr(Scope),
   /** The token's kind at the last reload, so the kind that load must have drawn. */
   reloadedAs: Schema.NullOr(Scope),
@@ -43,6 +55,13 @@ const ViewSchema = Schema.Struct({
   connected: Schema.Boolean,
   suggestions: Schema.Int,
   messages: Schema.Int,
+  /** How many sends with files are on the thread since it last started from scratch. */
+  attached: Schema.Int,
+  pictures: Schema.Int,
+  files: Schema.Array(Schema.String),
+  saves: Schema.Int,
+  /** How many files were asked to be saved. */
+  asked: Schema.Int,
   startedFresh: Schema.Boolean,
   /** The box's text, and the links shared to the light page. */
   box: Schema.String,
@@ -54,6 +73,8 @@ const ViewSchema = Schema.Struct({
 
 type Action =
   | { readonly kind: "reload"; readonly as: typeof Scope.Type }
+  | { readonly kind: "attach" }
+  | { readonly kind: "save" }
   | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" }
   | {
@@ -76,6 +97,50 @@ const paired = Effect.gen(function* () {
   );
 
   return found ?? (yield* Effect.die("The page's token is gone"));
+});
+
+/**
+ * The page's token starts light, as a reload after a switch doesn't always get
+ * its answer here; and General has a session on a machine that's away, so a
+ * request is kept for it.
+ */
+const seed = Effect.gen(function* () {
+  const general = CoordinatorId.make("general");
+  const session = SessionId.make("ses_general");
+  const token = yield* paired;
+
+  yield* (yield* Infra.Service).setTokenScope({
+    id: token.id,
+    scope: "light",
+  });
+  yield* Machines.Service.use((machines) =>
+    machines.hello({
+      machine: MachineId.make("away"),
+      protocol,
+      version: "0.0.0-test",
+      instance: "away-process",
+      capabilities: {
+        os: "linux",
+        arch: "x64",
+        runners: [],
+        tools: [],
+        steps: [],
+      },
+    }),
+  );
+  yield* SessionsService.Service.use((sessions) =>
+    sessions.link({
+      session,
+      coordinator: general,
+      role: "coordinator",
+      machine: MachineId.make("away"),
+      runner: "headless",
+      directory: "/work",
+    }),
+  );
+  yield* Coordinators.Service.use((coordinators) =>
+    coordinators.attachSession({ coordinator: general, session }),
+  );
 });
 
 const act = (action: Act) =>
@@ -124,9 +189,20 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   const counted = () =>
     JSON.parse(document.documentElement.dataset.tearRpcCalls ?? "{}")["infra.whoami"] ?? 0;
   const monitored = window.fetch;
+  const files = (by) => {
+    const root = document.documentElement.dataset;
+    root.tearFiles = String(Number(root.tearFiles ?? "0") + by);
+  };
   window.fetch = function (...args) {
     const before = counted();
     const reply = monitored.apply(this, args);
+    if (String(args[0]).includes("/api/requests/files")) {
+      files(1);
+      reply
+        .then((response) => response.clone().arrayBuffer())
+        .catch(() => undefined)
+        .finally(() => files(-1));
+    }
     if (counted() > before) {
       document.documentElement.dataset.tearAsking = "1";
       reply
@@ -137,7 +213,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     return reply;
   };
 `,
-  settling: (view) => view.asking,
+  settling: (view) => view.asking || view.busy,
+  seed,
   act,
   observe: Effect.map(paired, (token) => ({ scope: token.scope })),
   view: ViewSchema,
@@ -148,6 +225,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const reload = light?.querySelector("upkeep-reload")?.shadowRoot;
 
       const bridge: {
+        calls?: Array<string>;
         shortcuts?: Array<{ label: string; url: string }>;
       } = JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}");
 
@@ -162,10 +240,33 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         sessionStorage.getItem("tear.reloaded") ?? "null",
       );
 
+      const saves = (bridge.calls ?? []).filter(
+        (name) => name === "saveFile",
+      ).length;
+
+      const asked = Number(sessionStorage.getItem("tear.asked") ?? "0");
+      const stored = light?.querySelector("li.message") != null;
+      const problem = light?.querySelector("[data-problem]") != null;
+
+      // Started from scratch once the earlier messages are off the page
+      if (sessionStorage.getItem("tear.freshing") !== null && !stored) {
+        sessionStorage.setItem("tear.fresh", "1");
+        sessionStorage.removeItem("tear.freshing");
+        sessionStorage.removeItem("tear.attached");
+      }
+
       return {
         asking:
           document.documentElement.dataset["tearAsking"] === "1" ||
           light?.querySelector("gw-spinner") != null,
+        busy:
+          light != null &&
+          !problem &&
+          (Number(document.documentElement.dataset["tearFiles"] ?? "0") > 0 ||
+            light.querySelector("li[data-pending]") !== null ||
+            sessionStorage.getItem("tear.freshing") !== null ||
+            asked > saves),
+        problem,
         shown,
         reloadedAs,
         shellDrawn: document.documentElement.dataset["tearShell"] === "drawn",
@@ -183,6 +284,14 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         suggestions:
           light?.querySelectorAll("gw-row [data-suggestion]").length ?? 0,
         messages: light?.querySelectorAll("li.message").length ?? 0,
+        attached: Number(sessionStorage.getItem("tear.attached") ?? "0"),
+        pictures:
+          light?.querySelectorAll("li.message [data-picture] img").length ?? 0,
+        files: [
+          ...(light?.querySelectorAll("li.message [data-download]") ?? []),
+        ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
+        saves,
+        asked,
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
         box: composer?.querySelector("textarea")?.value ?? "",
         shared: JSON.parse(sessionStorage.getItem("tear.shared") ?? "[]"),
@@ -256,6 +365,86 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       return;
     }
 
+    // Tear answers the page only once this returns, so these start and leave
+    if (action.kind === "attach") {
+      await page.evaluate(async () => {
+        const light = document.querySelector("upkeep-light")?.shadowRoot;
+        const composer = light?.querySelector("upkeep-composer")?.shadowRoot;
+        const picker = composer?.querySelector("input[data-picker]");
+
+        if (composer == null || !(picker instanceof HTMLInputElement)) return;
+
+        const pixel = Uint8Array.from(
+          atob(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+          ),
+          (letter) => letter.charCodeAt(0),
+        );
+
+        const chosen = new DataTransfer();
+
+        chosen.items.add(
+          new File([pixel], "bin day.png", { type: "image/png" }),
+        );
+        chosen.items.add(
+          new File(["%PDF"], "bill.pdf", { type: "application/pdf" }),
+        );
+        picker.files = chosen.files;
+
+        // Reading the files takes no timer and no request
+        const read = new Promise<void>((resolve) => {
+          new MutationObserver((_changes, observer) => {
+            if (
+              composer.querySelectorAll("li[data-file]").length < 2 ||
+              composer.querySelector("[data-send][disabled]") !== null
+            )
+              return;
+
+            observer.disconnect();
+            resolve();
+          }).observe(composer, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+          });
+        });
+
+        picker.dispatchEvent(new Event("change"));
+        await read;
+        composer.querySelector("form")?.requestSubmit();
+
+        sessionStorage.setItem(
+          "tear.attached",
+          String(Number(sessionStorage.getItem("tear.attached") ?? "0") + 1),
+        );
+        sessionStorage.removeItem("tear.fresh");
+        // Anything shared into the box went with it
+        sessionStorage.removeItem("tear.shared");
+      });
+
+      return;
+    }
+
+    if (action.kind === "save") {
+      await page.evaluate(() => {
+        const download = [
+          ...(document
+            .querySelector("upkeep-light")
+            ?.shadowRoot?.querySelectorAll("li.message [data-download]") ?? []),
+        ].at(-1);
+
+        if (!(download instanceof HTMLElement)) return;
+
+        download.click();
+        sessionStorage.setItem(
+          "tear.asked",
+          String(Number(sessionStorage.getItem("tear.asked") ?? "0") + 1),
+        );
+      });
+
+      return;
+    }
+
     if (action.kind === "start-fresh") {
       await page.evaluate(async () => {
         const light = document.querySelector("upkeep-light")?.shadowRoot;
@@ -269,14 +458,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           if (button instanceof HTMLElement) button.click();
         }
 
-        for (
-          let tries = 0;
-          tries < 100 && light?.querySelector("li.message") != null;
-          tries++
-        )
-          await new Promise((resolve) => setTimeout(resolve, 50));
-
-        sessionStorage.setItem("tear.fresh", "1");
+        sessionStorage.setItem("tear.freshing", "1");
       });
 
       return;
@@ -307,7 +489,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     ];
 
     // Something to do while the server's answer is on its way
-    if (view.asking) return resize;
+    if (view.asking || view.busy) return resize;
 
     if (view.shown !== scope) return [reload];
 
@@ -336,6 +518,13 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                     }),
                   ),
                   step(drive<Action, Act>({ kind: "share", byAddress: true })),
+                  // Weighted, or a run rarely gets as far as these
+                  ...(view.attached < 2
+                    ? [choice(drive<Action, Act>({ kind: "attach" }), 4)]
+                    : []),
+                  ...(view.files.length > 0
+                    ? [choice(drive<Action, Act>({ kind: "save" }), 4)]
+                    : []),
                 ]
               : []),
           ]
@@ -376,13 +565,23 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       if (view.startedFresh)
         expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);
 
-      // Each share is in the box, unsent, exactly once, however it arrived
-      if (view.connected)
+      expect(view.problem, "nothing-goes-wrong").toEqual(false);
+
+      if (view.connected) {
+        // Each share is in the box, unsent, exactly once, however it arrived
         for (const link of view.shared)
           expect(
             view.box.split("\n").filter((line) => line === link).length,
             "a-share-lands-in-the-box-once",
           ).toEqual(1);
+        expect(view.pictures, "a-sent-picture-is-shown").toEqual(view.attached);
+        expect(view.files, "a-sent-file-shows-its-name-and-size").toEqual(
+          Array.from({ length: view.attached }, () => "bill.pdf (4 B)"),
+        );
+        expect(view.saves, "a-file-is-saved-through-the-app").toEqual(
+          view.asked,
+        );
+      }
 
       return;
     }

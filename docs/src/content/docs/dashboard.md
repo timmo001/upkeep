@@ -254,11 +254,20 @@ picker. Photos and files can't be shared to Upkeep, only text and links.
 A `light` token is for someone who only needs to ask for something, such as
 others at home. The same address, and the same [Android app](/android), then
 draws one page: their name, **Start from scratch**, the theme and sign out,
-their own thread, and a box with **Send**. It has no columns, sheets, model
-picker, Stop or Steer, and the server refuses the token anything else. Nothing
-on it says Upkeep: a reply is just **Reply**, on the page and in its push. In
-the Android app, a long press on the icon has one shortcut, **Ask for help**,
-though the app's own name and icon are the same for everyone.
+their own thread, and a box with **Attach** and **Send**. It has no columns,
+sheets, model picker, Stop or Steer, and the server refuses the token anything
+else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
+its push. In the Android app, a long press on the icon has one shortcut, **Ask
+for help**, though the app's own name and icon are the same for everyone.
+
+Photos and files go with a request: pick them with **Attach**, paste them or
+drop them on the box, up to 10 MiB each and 25 MiB a message, of any type,
+with words or without. General gets them with the request. The thread shows
+pictures (PNG, JPEG, WebP and GIF) as thumbnails that open full size, and
+anything else as its name and size, which saves it. The server keeps them with
+the message, sweeps away a file that no message took within an hour, and
+deletes a token's files when the token is revoked. Only the token that sent a
+file, your own pages and General can read it.
 
 A link or text shared to it goes into the box, unsent, with no picker, and the
 share sheet lists only the app itself.

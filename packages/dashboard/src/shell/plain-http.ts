@@ -33,7 +33,11 @@ export class Refused extends Error {
 }
 
 const decodeRefusal = Schema.decodeUnknownOption(
-  Schema.Struct({ error: Schema.String }),
+  Schema.Union([
+    Schema.Struct({ error: Schema.String }),
+    // The requests routes' refusals, which Home Assistant reads too
+    Schema.Struct({ message: Schema.String }),
+  ]),
 );
 
 export const reasonOf = async (reply: Response) => {
@@ -42,12 +46,13 @@ export const reasonOf = async (reply: Response) => {
     () => Option.none(),
   );
 
-  return Option.isSome(refusal)
-    ? refusal.value.error
-    : `The server answered ${reply.status}`;
+  if (Option.isNone(refusal)) return `The server answered ${reply.status}`;
+
+  return "error" in refusal.value ? refusal.value.error : refusal.value.message;
 };
 
-export const send = async (
+/** A call's answer as it came, for one that isn't JSON; a body is JSON unless its headers say otherwise. */
+export const call = async (
   server: Server,
   path: string,
   init: RequestInit = {},
@@ -59,7 +64,8 @@ export const send = async (
 
   headers.set("authorization", bearer(server.token));
 
-  if (init.body !== undefined) headers.set("content-type", "application/json");
+  if (init.body !== undefined && !headers.has("content-type"))
+    headers.set("content-type", "application/json");
 
   const request: RequestInit = {
     ...init,
@@ -80,5 +86,12 @@ export const send = async (
 
   if (!reply.ok) throw new Refused(reply.status, await reasonOf(reply));
 
-  return reply.json();
+  return reply;
 };
+
+export const send = async (
+  server: Server,
+  path: string,
+  init: RequestInit = {},
+  signal?: AbortSignal,
+) => (await call(server, path, init, signal)).json();
