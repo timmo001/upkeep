@@ -119,30 +119,32 @@ export const layerFrom = (command: string | undefined) =>
           ? Effect.succeed(false)
           : yield* Effect.cachedWithTTL(ask, answerFor);
 
-      const current = Effect.gen(function* () {
-        const settings = yield* infra.settings();
-        const now = yield* DateTime.now;
+      // The command also answers false outside work hours, so its false is
+      // only leave while the hours alone say it's work time.
+      const calendarAt = (now: DateTime.Utc) =>
+        Effect.gen(function* () {
+          const settings = yield* infra.settings();
+          const hours = workTime(settings.workTime, zone);
+          const onLeave = hours.allows("work-time", now) && (yield* away);
 
-        return workTime(
-          settings.workTime,
-          zone,
-          (yield* away) ? localDay(now, zone) : undefined,
-        );
-      });
+          return {
+            onLeave,
+            calendar: workTime(
+              settings.workTime,
+              zone,
+              onLeave ? localDay(now, zone) : undefined,
+            ),
+          };
+        });
+
+      const current = DateTime.now.pipe(
+        Effect.flatMap(calendarAt),
+        Effect.map(({ calendar }) => calendar),
+      );
 
       const status = Effect.gen(function* () {
-        const settings = yield* infra.settings();
         const now = yield* DateTime.now;
-        const hours = workTime(settings.workTime, zone);
-        const hoursSay = hours.allows("work-time", now);
-        const onLeave = hoursSay && (yield* away);
-
-        const calendar = workTime(
-          settings.workTime,
-          zone,
-          onLeave ? localDay(now, zone) : undefined,
-        );
-
+        const { onLeave, calendar } = yield* calendarAt(now);
         const working = calendar.allows("work-time", now);
 
         return {

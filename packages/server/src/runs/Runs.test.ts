@@ -45,6 +45,7 @@ import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionOf, github } from "./fixtures.ts";
 import { Fixture, layer, type Options, start } from "./testing.ts";
+import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
 const run = <A, E>(
   body: Effect.Effect<
@@ -57,6 +58,7 @@ const run = <A, E>(
     | Automations.Service
     | AutomationHooks
     | Held.Service
+    | WorkTimeCalendar
   >,
   options?: Options,
 ) => Effect.runPromise(body.pipe(Effect.provide(layer(options))));
@@ -2118,6 +2120,37 @@ test("the work-time status follows his hours and his leave from the command, whi
   expect(result.back).toMatchObject({ workTime: true, away: false });
   expect(result.failed).toMatchObject({ workTime: true, away: false });
   expect(result.rows.filter((row) => row.level === "warn")).toHaveLength(1);
+});
+
+test("the command's false is leave only during work hours, so an overnight one doesn't skip the day", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const calendar = yield* WorkTimeCalendar;
+      const fixture = yield* Fixture;
+
+      yield* Ref.set(fixture.leave, Option.some('{"work":false}'));
+
+      const nextWork = Effect.gen(function* () {
+        const current = yield* calendar.current;
+
+        return current.next("work-time", yield* DateTime.now);
+      });
+
+      const overnight = yield* nextWork;
+
+      yield* TestClock.adjust(minutes(9 * 60));
+
+      return { overnight, midday: yield* nextWork };
+    }),
+    { command: "dot work-time", now: Date.parse("2026-12-15T03:00:00.000Z") },
+  );
+
+  expect(result.overnight).toEqual(
+    DateTime.makeUnsafe("2026-12-15T07:00:00.000Z"),
+  );
+  expect(result.midday).toEqual(
+    DateTime.makeUnsafe("2026-12-16T07:00:00.000Z"),
+  );
 });
 
 test("a work-time command that exits non-zero is a failure, even with valid JSON on stdout", async () => {
