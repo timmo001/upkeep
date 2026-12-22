@@ -2,8 +2,9 @@
  * What a coordinator's state page has to be before the wiki saves it at once,
  * as pure functions so `Wiki.saveState` and the tests read it one way: every
  * required `##` section, and no design decision (those go through
- * `wiki.propose` and wait for the user). The page the wiki writes is the
- * text under a title, unless the text brings its own.
+ * `wiki.propose`, which says whose each is and holds what would overturn one
+ * of the user's). The page the wiki writes is the text under a title, unless
+ * the text brings its own.
  */
 import { stateSections } from "@upkeep/api/wiki/Schema";
 import { headingsOf, linesOf } from "@upkeep/api/wiki/sections";

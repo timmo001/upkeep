@@ -1,7 +1,9 @@
 /**
  * The wiki's shapes: the index, pages, briefs by remit, proposals, landing,
  * change notices and verify stamps. A change rewrites an entry to the
- * current fact; history is git's. Fixes land, decisions wait for him.
+ * current fact; history is git's. Changes land, and only one that would
+ * overturn or remove a decision of the user's without their words, or an
+ * automation page change without them, waits for the user.
  */
 import { Schema } from "effect";
 import {
@@ -41,7 +43,7 @@ export interface IndexEntry extends Schema.Schema.Type<typeof IndexEntry> {}
 export const Decision = Schema.Struct({
   heading: Schema.NonEmptyString,
   text: Schema.String,
-  /** His decision, not an agent's. */
+  /** The user's decision, not an agent's. */
   his: Schema.Boolean,
 });
 
@@ -74,6 +76,37 @@ export const ProposalKind = Schema.Literals(["fix", "decision", "new-page"]);
 
 export type ProposalKind = typeof ProposalKind.Type;
 
+/** The user's own words or pick behind a change, and where they said it. */
+export const Said = Schema.Struct({
+  /** Their words, or the choice they picked. */
+  quote: Schema.NonEmptyString,
+  /** An Inbox message or question id, or the chat and its date. */
+  where: Schema.NonEmptyString,
+});
+
+export interface Said extends Schema.Schema.Type<typeof Said> {}
+
+/**
+ * What a landed change did to a page's decisions, as the landing's Log row
+ * carries it in its data for the Daily summary. `his` is whether any
+ * decision it added, changed or removed is the user's, and `overturned` the
+ * decisions of theirs it replaced or removed, as they read before.
+ */
+export const LandedDecision = Schema.Struct({
+  proposal: Schema.NonEmptyString,
+  path: WikiPath,
+  heading: Schema.String,
+  his: Schema.Boolean,
+  said: Schema.optionalKey(Said),
+  overturned: Schema.Array(
+    Schema.Struct({ heading: Schema.String, text: Schema.String }),
+  ),
+});
+
+export interface LandedDecision extends Schema.Schema.Type<
+  typeof LandedDecision
+> {}
+
 export const Proposal = Schema.Struct({
   id: Schema.NonEmptyString,
   path: WikiPath,
@@ -93,6 +126,7 @@ export const Proposal = Schema.Struct({
   section: Schema.optionalKey(Schema.NonEmptyString),
   /** The line a new page adds to `index.md` as it lands. */
   indexLine: Schema.optionalKey(Schema.NonEmptyString),
+  said: Schema.optionalKey(Said),
   at: Instant,
 });
 
@@ -128,9 +162,17 @@ export const NewProposal = Schema.Struct({
   baseHash: Schema.optionalKey(Schema.NonEmptyString),
   why: Schema.String,
   by: Proposal.fields.by,
+  /**
+   * The user's own words or pick behind the change. With it, a decision is
+   * recorded as theirs and nothing waits for them; only their words go here.
+   */
+  said: Schema.optionalKey(Said),
   urgent: Schema.optionalKey(Schema.Boolean),
   /** Only for imported proposals, which keep their original time, write nothing to the Log and wait for the next batching. */
   at: Schema.optionalKey(Instant),
+}).annotate({
+  description:
+    "Propose a wiki change. When the user said or picked it, give said ({ quote, where }: their words or pick, and the Inbox message or question id, or the chat and its date): it lands, and a decision is recorded as theirs. Without said, a decision is recorded as an agent's, and a change that would overturn or remove a decision of the user's, or that changes a page under automations/, waits for them",
 });
 
 export interface NewProposal extends Schema.Schema.Type<typeof NewProposal> {}
@@ -230,7 +272,7 @@ export class ProposalInvalid extends Schema.TaggedError<ProposalInvalid>()(
   },
 ) {}
 
-/** The landing guard: a decision change needs his approval first. */
+/** The landing guard: a change that waits needs the user's approval first. */
 export class NotApproved extends Schema.TaggedError<NotApproved>()(
   "NotApproved",
   { proposal: Schema.NonEmptyString, held: Schema.optionalKey(HeldId) },

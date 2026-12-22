@@ -4,10 +4,10 @@
  * verified longer ago than `staleDays` (oldest first, at most `perRun`) and
  * the work in progress with no log entry for 14 days; `act` starts one
  * researcher agent for them. A page that holds is stamped, a wrong one gets a
- * fix proposed (the Wiki lands it), one that contradicts a decision of his
- * becomes a decision proposal (the Wiki holds it for him), and each stale
- * piece of work is noted in the Log. Under `hold` nothing is stamped,
- * proposed or logged and one held item lists the verdicts.
+ * fix proposed (the Wiki lands it), one that contradicts a decision of the
+ * user's becomes a decision proposal with none of their words (the Wiki holds
+ * it for them), and each stale piece of work is noted in the Log. Under `hold`
+ * nothing is stamped, proposed or logged and one held item lists the verdicts.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
@@ -131,7 +131,7 @@ const askFor = (
 ) =>
   [
     "Check these wiki pages against what's real (the repositories, machines and services they describe, and anything else you can read here). Edit nothing.",
-    `Return one finding per page, with data { "path": "<the page's path>", "verdict": "holds" | "wrong" | "contradicts" }. A "wrong" page also carries data.text, data.heading and data.why. data.heading names the \`###\` entry to rewrite, and data.text is that entry as it should read now, without the heading line. Leave data.heading out only when data.text is the whole page below its title: with no heading, the text replaces all of that. "contradicts" means a decision of the user's no longer matches what's real; give it the same text, heading and why. It always needs data.heading.`,
+    `Return one finding per page, with data { "path": "<the page's path>", "verdict": "holds" | "wrong" | "contradicts" }. A "wrong" page also carries data.text, data.heading and data.why. data.heading names the \`###\` entry to rewrite, and data.text is that entry as it should read now, without the heading line, keeping its \`Kind:\` line as it is. Leave data.heading out only when data.text is the whole page below its title: with no heading, the text replaces all of that. "contradicts" means a decision of the user's no longer matches what's real; give it the same text, heading and why, with the entry's \`Kind:\` line unchanged. It always needs data.heading.`,
     stale.length === 0
       ? ""
       : `These pieces of work have had no log entry for ${days} days. Return one more finding for each, with data { "work": "<its id>", "live": true | false }, saying whether it's still live.\n${stale.map((item) => `- ${item.work}: ${item.title}`).join("\n")}`,

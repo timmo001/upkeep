@@ -7,18 +7,26 @@
  * Git steps (landing, saving an automation, the periodic pull) take one
  * lock, so the checkout is never written twice at once. A failed step resets
  * the checkout to the commit before and removes the files it made. Batching
- * decision changes into held items takes a lock of its own, so two proposals
+ * waiting changes into held items takes a lock of its own, so two proposals
  * at once make one item.
  *
- * Log rows (all `wiki`): proposing, rejecting, landing (one notable row per
- * landing with its commit; each landed change's own row is not notable when
- * a landing has more than one), saving and stamping are notable; a failed
- * landing or save is a notable warning, a failed periodic pull a plain one. An
- * imported proposal,
- * made with its own `at`, writes none and is held at the next batching.
- * Rows are written after the write they describe has committed. A landing
- * tells each coordinator one FYI listing every change it relies on, and wakes
- * it at most once.
+ * A change waits for the user only when it carries none of their words
+ * (`said`) and would overturn or claim a decision of theirs, or changes a
+ * page under `automations/` (`overturn.ts`); every other one is queued. The
+ * landing checks queued rows again, against the page as it is by then, and
+ * held rows are checked again at boot and each hour, so one that no longer
+ * waits is queued and a card left with nothing is withdrawn.
+ *
+ * Log rows (all `wiki`): proposing, rejecting, landing, saving and stamping
+ * are notable; a failed landing or save is a notable warning, a failed
+ * periodic pull a plain one. A landed change that adds, changes or removes a
+ * decision has a notable row of its own, whose data says what it did, for
+ * the Daily summary; the others share one notable row with their commit when
+ * there's more than one. An imported proposal, made with its own `at`,
+ * writes no row when proposed and waits, if it has to, from the next
+ * batching. Rows are written after the write they describe has committed. A
+ * landing tells each coordinator one FYI listing every change it relies on,
+ * and wakes it at most once.
  *
  * A landing takes each entry once (`@upkeep/api/wiki/landing`): a later
  * proposal for the same entry, or a whole-page one beside others for its
@@ -39,6 +47,7 @@
 import {
   CoordinatorId,
   HeldId,
+  type Json,
   MachineId,
   RepoSlug,
   WikiPath,
@@ -116,7 +125,21 @@ import {
   ownFindings,
 } from "./landing.ts";
 import { configOf, escaped, lintPage, textProblems } from "./lint.ts";
-import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
+import {
+  claimed,
+  decisionChange,
+  overturned,
+  waits,
+  worded,
+} from "./overturn.ts";
+import {
+  entriesOf,
+  factsOf,
+  idOf,
+  parsePage,
+  repoOf,
+  withKind,
+} from "./parse.ts";
 import { stateMarkdown, stateProblems } from "./state.ts";
 
 interface PageRow {
@@ -148,6 +171,7 @@ interface ProposalRow {
   readonly base_hash: string | null;
   readonly section: string | null;
   readonly index_line: string | null;
+  readonly said: string | null;
 }
 
 interface NoticeRow {
@@ -204,9 +228,41 @@ const proposalOf = (row: ProposalRow): Proposal =>
       ["held", row.held],
       ["section", row.section],
       ["indexLine", row.index_line],
+      ["said", row.said === null ? null : decodeJson(row.said)],
       ["at", row.at],
     ]),
   );
+
+/** A page as landing the change on `current` would leave it. */
+const pageAfter = (
+  current: string,
+  change: {
+    readonly kind: string;
+    readonly text: string;
+    readonly heading?: string | null | undefined;
+    readonly section?: string | null | undefined;
+  },
+) =>
+  change.kind === "new-page"
+    ? change.text.endsWith("\n")
+      ? change.text
+      : `${change.text}\n`
+    : rewrite(
+        current,
+        change.heading ?? undefined,
+        change.text,
+        sectionOf(change),
+      );
+
+/** Whether the page moved on under the row: a new page that's there now, or an entry changed since its proposer read it. */
+const conflicting = (row: ProposalRow, exists: boolean, current: string) =>
+  row.kind === "new-page"
+    ? Effect.succeed(exists)
+    : row.heading === null || row.base_hash === null
+      ? Effect.succeed(false)
+      : baseHashOf(current, row.heading).pipe(
+          Effect.map((hash) => hash !== row.base_hash),
+        );
 
 const noticeOf = (row: NoticeRow): Notice =>
   decodeNotice(
@@ -295,6 +351,7 @@ export const layerSql = Layer.effect(
         readonly coordinator?: string;
         readonly notable?: boolean;
         readonly level?: "info" | "warn";
+        readonly data?: Json;
       } = {},
     ) => {
       const entry: Mutable<NewEntry> = {
@@ -308,6 +365,8 @@ export const layerSql = Layer.effect(
 
       if (fields.coordinator !== undefined && isCoordinator(fields.coordinator))
         entry.coordinator = fields.coordinator;
+
+      if (fields.data !== undefined) entry.data = fields.data;
 
       return log.append(entry);
     };
@@ -653,47 +712,42 @@ export const layerSql = Layer.effect(
       return entryOf(row);
     });
 
-    /** Whether the entry named by `heading` is a decision on the page. */
-    const namesDecision = Effect.fnUntraced(function* (
-      path: string,
-      heading: string,
-    ) {
-      const row = yield* pageRow(path);
+    /** What a waiting change's card says of it: each decision of the user's it would overturn or claim, as the page has it now and as it would. */
+    const onCard = Effect.fnUntraced(function* (row: ProposalRow) {
+      const current = (yield* pageRow(row.path))?.markdown ?? "";
+      const after = pageAfter(current, row);
+      const entries = entriesOf(after);
 
-      if (row === undefined) return false;
+      const lost = overturned(current, after).map((was) => {
+        const now = entries.find((entry) => entry.heading === was.heading);
 
-      const name = heading.replace(/^#+[ \t]*/, "").trim();
+        const would =
+          now === undefined
+            ? "(removed)"
+            : worded(now.body) === worded(was.text)
+              ? "(the same words, no longer marked as yours)"
+              : excerpt(now.body, 200);
 
-      return decodeDecisions(decodeJson(row.decisions)).some(
-        (decision) => decision.heading === name,
+        return `${row.path} ${was.heading}\nNow: ${excerpt(was.text, 200)}\nWould say: ${would}`;
+      });
+
+      const added = claimed(current, after).map(
+        (each) =>
+          `${row.path} ${each.heading}\nWould be marked as your decision: ${excerpt(each.text, 200)}`,
       );
+
+      const changes = [...lost, ...added];
+
+      return {
+        theirs: changes.length > 0,
+        text:
+          changes.length > 0
+            ? changes.join("\n\n")
+            : `${row.path}${row.heading === null ? "" : ` ${row.heading}`}: ${excerpt(row.text, 100)}`,
+      };
     });
 
-    /**
-     * Whether landing the change would leave the page with other design
-     * decisions than it has now: a whole-page fix or a new page over a page
-     * that has them, or text that introduces one (in its own entry or in a
-     * heading it carries). Read from the page as the change would write it.
-     */
-    const changesDecisions = Effect.fnUntraced(function* (
-      path: string,
-      input: NewProposal,
-    ) {
-      const row = yield* pageRow(path);
-      const current = row?.markdown ?? "";
-
-      const after =
-        input.kind === "new-page"
-          ? input.text
-          : rewrite(current, input.heading, input.text, sectionOf(input));
-
-      return (
-        JSON.stringify(decisionsOf(after)) !==
-        JSON.stringify(decisionsOf(current))
-      );
-    });
-
-    /** Holds the coordinator's unbatched decision changes as one item, once enough, old enough or urgent. */
+    /** Holds the coordinator's unbatched waiting changes as one item, once enough, old enough or urgent. */
     const batch = Effect.fnUntraced(function* (coordinator: string) {
       yield* batching.withPermit(
         Effect.gen(function* () {
@@ -718,18 +772,26 @@ export const layerSql = Layer.effect(
 
           const paths = [...new Set(rows.map((row) => row.path))];
           const only = paths.length === 1 ? paths[0] : undefined;
+          const cards = yield* Effect.forEach(rows, onCard);
+          const theirs = cards.filter((card) => card.theirs).length;
+          const changes = `${rows.length} wiki ${rows.length === 1 ? "change" : "changes"}`;
+          const key = `wiki-change:${first.id}:${rows.length}`;
 
-          const item = yield* held.hold({
-            key: `wiki-change:${first.id}:${rows.length}`,
+          const card = {
             kind: "wiki-change",
             coordinator,
-            title: `${rows.length} wiki decision ${rows.length === 1 ? "change" : "changes"}`,
-            summary: rows
-              .map(
-                (row) =>
-                  `${row.path}${row.heading === null ? "" : ` ${row.heading}`}: ${excerpt(row.text, 100)}`,
-              )
-              .join("\n"),
+            title:
+              theirs === 0
+                ? `${changes} to check`
+                : theirs === rows.length
+                  ? `${changes} to your decisions`
+                  : `${changes}, ${theirs} to your decisions`,
+            summary: [
+              theirs === 0
+                ? "Waiting for you, with none of your words to go on."
+                : "Would change decisions of yours, with none of your words to go on.",
+              ...cards.map((each) => each.text),
+            ].join("\n\n"),
             recommendation: "approve",
             choices: [
               { id: "approve", label: "Approve all" },
@@ -737,7 +799,13 @@ export const layerSql = Layer.effect(
             ],
             about: only === undefined ? {} : { wiki: pathOf(only) },
             urgent,
-          });
+          } as const;
+
+          let item = yield* held.hold({ ...card, key });
+
+          // A card these rows were on before, since emptied, still has the key
+          if (item.state !== "open")
+            item = yield* held.hold({ ...card, key: `${key}:${now}` });
 
           for (const row of rows) {
             yield* sql`UPDATE wiki_proposals SET held = ${item.id}
@@ -762,6 +830,83 @@ export const layerSql = Layer.effect(
       if (choice === "reject")
         yield* sql`UPDATE wiki_proposals SET state = 'rejected'
           WHERE held = ${item.id} AND state = 'held'`;
+    });
+
+    /** Whether the card has the user's approve or reject, which is then what happens to its rows. */
+    const decided = (heldId: string) =>
+      held.get({ held: HeldId.make(heldId) }).pipe(
+        Effect.option,
+        Effect.map(
+          (item) =>
+            Option.isSome(item) &&
+            item.value.state === "answered" &&
+            (item.value.answer?.choice === "approve" ||
+              item.value.answer?.choice === "reject"),
+        ),
+      );
+
+    /**
+     * Queues every held change that no longer waits, by the rule `propose`
+     * holds by, and withdraws the cards that empties. It rejects none: one
+     * that couldn't land as it stands stays held.
+     */
+    const release = Effect.fnUntraced(function* () {
+      yield* batching.withPermit(
+        Effect.gen(function* () {
+          const rows = yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
+            WHERE state = 'held' ORDER BY at, rowid`;
+
+          const emptied = new Set<string>();
+          let queued = 0;
+
+          for (const row of rows) {
+            if (row.held !== null && (yield* decided(row.held))) continue;
+
+            const page = yield* pageRow(row.path);
+
+            if (page === undefined && row.kind !== "new-page") continue;
+
+            const current = page?.markdown ?? "";
+
+            // A decision held before the server marked them gets the mark it
+            // would now; an import is left as it was
+            const text =
+              row.kind === "decision" && !row.key?.startsWith("import/")
+                ? withKind(row.text, row.said !== null)
+                : row.text;
+
+            if (
+              row.said === null &&
+              waits(row.path, current, pageAfter(current, { ...row, text }))
+            )
+              continue;
+
+            if (
+              headingProblem(row) !== undefined ||
+              (yield* conflicting(row, page !== undefined, current))
+            )
+              continue;
+
+            const flipped =
+              yield* sql<ProposalRow>`UPDATE wiki_proposals SET state = 'queued', held = NULL, text = ${text}
+                WHERE id = ${row.id} AND state = 'held' RETURNING *`;
+
+            if (flipped[0] === undefined) continue;
+
+            queued += 1;
+
+            if (row.held !== null) emptied.add(row.held);
+          }
+
+          for (const card of emptied) yield* withdrawIfSettled(card);
+
+          if (queued > 0)
+            yield* note(
+              `Queued ${queued} held wiki ${queued === 1 ? "change that no longer waits" : "changes that no longer wait"} for the user`,
+              { notable: false },
+            );
+        }),
+      );
     });
 
     const batchAll = Effect.fnUntraced(function* () {
@@ -918,28 +1063,29 @@ export const layerSql = Layer.effect(
 
           // An import says `<platform>` and means a placeholder: escape what
           // the lint would refuse rather than refusing the note
-          const input: NewProposal =
-            raw.at === undefined
-              ? raw
-              : Struct.assign(raw, { text: escaped(raw.text) });
+          const imported = raw.at !== undefined;
 
-          const problems = textProblems(input.kind, input.text);
+          const sent: NewProposal = imported
+            ? Struct.assign(raw, { text: escaped(raw.text) })
+            : raw;
+
+          const problems = textProblems(sent.kind, sent.text);
 
           if (problems.length > 0) return yield* refusal(path, problems);
 
+          const input: NewProposal =
+            sent.kind === "decision" && !imported
+              ? Struct.assign(sent, {
+                  text: withKind(sent.text, sent.said !== undefined),
+                })
+              : sent;
+
+          const current = existing?.markdown ?? "";
+          const after = pageAfter(current, input);
           const rules = yield* lintRules();
 
           if (rules !== undefined) {
             const file = `${path}.md`;
-            const current = existing?.markdown ?? "";
-
-            const after =
-              input.kind === "new-page"
-                ? input.text.endsWith("\n")
-                  ? input.text
-                  : `${input.text}\n`
-                : rewrite(current, input.heading, input.text, sectionOf(input));
-
             const found = lintPage(file, after, rules);
 
             const fresh =
@@ -959,6 +1105,18 @@ export const layerSql = Layer.effect(
               );
           }
 
+          const marked =
+            imported || input.said !== undefined ? [] : claimed(current, after);
+
+          if (marked.length > 0)
+            return yield* refusal(
+              path,
+              marked.map(
+                (each) =>
+                  `"${each.heading}" would be marked as the user's decision without their words: give their words or pick in said ({ quote, where }), or mark it proposed ("Kind: design decision, proposed by an agent")`,
+              ),
+            );
+
           if (input.kind !== "new-page" && input.indexLine !== undefined)
             return yield* refusal(path, [
               "indexLine is only for a new page: a page that exists is listed already",
@@ -968,32 +1126,30 @@ export const layerSql = Layer.effect(
             const unlisted = yield* indexProblems(
               path,
               input.indexLine,
-              raw.at !== undefined,
+              imported,
             );
 
             if (unlisted.length > 0) return yield* refusal(path, unlisted);
           }
 
-          const decisionChange =
-            input.kind === "decision" ||
-            path.startsWith("automations/") ||
-            (input.heading !== undefined &&
-              (yield* namesDecision(path, input.heading))) ||
-            (yield* changesDecisions(path, input));
-
-          const state = decisionChange ? "held" : "queued";
+          const state =
+            input.said === undefined && waits(path, current, after)
+              ? "held"
+              : "queued";
 
           const baseHash =
             input.baseHash ??
             (input.kind !== "new-page" && input.heading !== undefined
-              ? yield* baseHashOf(existing?.markdown ?? "", input.heading)
+              ? yield* baseHashOf(current, input.heading)
               : null);
 
+          const said = input.said === undefined ? null : encodeJson(input.said);
+
           yield* sql`INSERT INTO wiki_proposals
-            (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section, index_line)
+            (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section, index_line, said)
             VALUES (${id}, ${input.key ?? null}, ${path}, ${input.kind}, ${input.text},
               ${input.heading ?? null}, ${input.why}, ${encodeJson(input.by)}, ${state}, NULL,
-              ${input.urgent === true ? 1 : 0}, ${at}, ${baseHash}, ${input.section ?? null}, ${input.indexLine ?? null})`;
+              ${input.urgent === true ? 1 : 0}, ${at}, ${baseHash}, ${input.section ?? null}, ${input.indexLine ?? null}, ${said})`;
 
           const row = yield* storedProposal(id);
 
@@ -1015,6 +1171,7 @@ export const layerSql = Layer.effect(
         {
           path: proposal.path,
           coordinator: proposal.by.coordinator,
+          data: { proposal: proposal.id },
         },
       );
 
@@ -1106,6 +1263,7 @@ export const layerSql = Layer.effect(
         {
           path: proposal.path,
           coordinator: proposal.by.coordinator,
+          data: { proposal: proposal.id },
         },
       );
 
@@ -1304,16 +1462,27 @@ export const layerSql = Layer.effect(
       );
     });
 
+    /** What a landing made of its rows, beside the commit. */
+    interface Outcome {
+      /** Rows whose entry moved on, with it as the page has it now. */
+      readonly conflicts: Map<string, string>;
+      /** Rows that would now overturn a decision of the user's: they wait again. */
+      readonly waiting: Set<string>;
+      /** What each written row did to its page's decisions, when it did anything. */
+      readonly decisions: Map<
+        string,
+        NonNullable<ReturnType<typeof decisionChange>>
+      >;
+    }
+
     /**
      * The rows' texts written to their pages, committed and pushed as one
      * commit; the commit's id. A row whose entry changed since its proposer
-     * read it isn't written: its id goes in `conflicts` with the entry as the
-     * page has it now, and the rest are.
+     * read it isn't written, and nor is one nobody approved, with none of the
+     * user's words, that would now overturn or claim a decision of theirs:
+     * both go in `outcome`, and the rest are.
      */
-    const landRows = (
-      rows: ReadonlyArray<ProposalRow>,
-      conflicts: Map<string, string>,
-    ) => {
+    const landRows = (rows: ReadonlyArray<ProposalRow>, outcome: Outcome) => {
       const skipped = new Set<string>();
 
       return commitChanges(
@@ -1338,16 +1507,13 @@ export const layerSql = Layer.effect(
               const exists = yield* fs.exists(file);
               const current = exists ? yield* fs.readFileString(file) : "";
 
+              outcome.waiting.delete(row.id);
+              outcome.decisions.delete(row.id);
+
               // A new page is never written over one that's there now, and
               // an entry changed since its proposer read it isn't either
-              if (
-                (row.kind === "new-page" && exists) ||
-                (row.kind !== "new-page" &&
-                  row.heading !== null &&
-                  row.base_hash !== null &&
-                  (yield* baseHashOf(current, row.heading)) !== row.base_hash)
-              ) {
-                conflicts.set(
+              if (yield* conflicting(row, exists, current)) {
+                outcome.conflicts.set(
                   row.id,
                   row.kind === "new-page" || row.heading === null
                     ? current
@@ -1357,6 +1523,23 @@ export const layerSql = Layer.effect(
                 continue;
               }
 
+              const after = pageAfter(current, row);
+
+              // A row with an item was approved in it, or it wouldn't be here
+              if (
+                row.said === null &&
+                row.held === null &&
+                waits(row.path, current, after)
+              ) {
+                outcome.waiting.add(row.id);
+                skipped.add(row.id);
+                continue;
+              }
+
+              const change = decisionChange(current, after);
+
+              if (change !== undefined) outcome.decisions.set(row.id, change);
+
               if (!exists) {
                 yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
                   recursive: true,
@@ -1364,19 +1547,7 @@ export const layerSql = Layer.effect(
                 created.push(file);
               }
 
-              yield* fs.writeFileString(
-                file,
-                row.kind === "new-page"
-                  ? row.text.endsWith("\n")
-                    ? row.text
-                    : `${row.text}\n`
-                  : rewrite(
-                      current,
-                      row.heading ?? undefined,
-                      row.text,
-                      sectionOf(row),
-                    ),
-              );
+              yield* fs.writeFileString(file, after);
 
               touched.add(`${row.path}.md`);
 
@@ -1671,17 +1842,25 @@ export const layerSql = Layer.effect(
             readonly commit: string | undefined;
           }> = [];
 
-          // Rows whose entry moved on since their proposer read it, which
-          // landing leaves out and sets aside with the entry as it is now
-          const conflicts = new Map<string, string>();
+          // Rows landing leaves out: one whose entry moved on since its
+          // proposer read it is set aside with the entry as it is now, and
+          // one that would now overturn a decision of the user's waits again
+          const outcome: Outcome = {
+            conflicts: new Map(),
+            waiting: new Set(),
+            decisions: new Map(),
+          };
+
+          const out = (row: ProposalRow) =>
+            outcome.conflicts.has(row.id) || outcome.waiting.has(row.id);
 
           let asideCount = 0;
           let failure: string | undefined;
 
-          const whole = yield* Effect.result(landRows(rows, conflicts));
+          const whole = yield* Effect.result(landRows(rows, outcome));
 
           if (Result.isSuccess(whole)) {
-            const landing = rows.filter((row) => !conflicts.has(row.id));
+            const landing = rows.filter((row) => !out(row));
 
             yield* markLanded(landing);
 
@@ -1698,10 +1877,10 @@ export const layerSql = Layer.effect(
               const alone =
                 rows.length === 1
                   ? whole
-                  : yield* Effect.result(landRows([row], conflicts));
+                  : yield* Effect.result(landRows([row], outcome));
 
               if (Result.isSuccess(alone)) {
-                if (!conflicts.has(row.id)) {
+                if (!out(row)) {
                   yield* markLanded([row]);
                   written.push({ row, commit: alone.success });
                 }
@@ -1731,7 +1910,7 @@ export const layerSql = Layer.effect(
           }
 
           for (const row of rows) {
-            const current = conflicts.get(row.id);
+            const current = outcome.conflicts.get(row.id);
 
             if (current === undefined) continue;
 
@@ -1739,20 +1918,44 @@ export const layerSql = Layer.effect(
             asideCount += 1;
           }
 
+          const waiting = rows.filter((row) => outcome.waiting.has(row.id));
+
+          for (const row of waiting) {
+            yield* sql`UPDATE wiki_proposals SET state = 'held'
+              WHERE id = ${row.id} AND state = 'queued'`;
+
+            const proposal = proposalOf(yield* storedProposal(row.id));
+
+            yield* note(
+              `Held ${proposal.kind} to ${proposal.path}: landing it would now change a decision of yours`,
+              {
+                path: proposal.path,
+                coordinator: proposal.by.coordinator,
+                data: { proposal: proposal.id },
+              },
+            );
+          }
+
           if (failure !== undefined)
             yield* note(
-              `Landing ${rows.length} wiki changes failed: ${written.length} landed, ${asideCount} set aside, ${rows.length - written.length - asideCount} failed: ${failure}`,
+              `Landing ${rows.length} wiki changes failed: ${written.length} landed, ${asideCount} set aside, ${rows.length - written.length - asideCount - waiting.length} failed: ${failure}`,
               { level: "warn" },
             );
 
-          return { written, failure };
+          return { written, failure, waiting, decisions: outcome.decisions };
         }),
       );
 
       if (taken === undefined)
         return { proposals: [], notices: [] } satisfies Landed;
 
-      const { written } = taken;
+      const { written, decisions } = taken;
+
+      // Batching takes its own lock, which is taken before the checkout's
+      for (const owner of new Set(
+        taken.waiting.map((row) => proposalOf(row).by.coordinator),
+      ))
+        yield* batch(owner);
 
       if (written.length > 0) yield* reindex();
 
@@ -1763,15 +1966,20 @@ export const layerSql = Layer.effect(
         readonly from: CoordinatorId;
         readonly path: WikiPath;
         readonly summary: string;
-        readonly held: boolean;
+        /** It reaches work in flight: it was approved, or it changed a decision. */
+        readonly decision: boolean;
       }
 
       // What each coordinator is told about this landing: every change it
       // relies on, in one message
       const changes = new Map<CoordinatorId, Array<Change>>();
 
+      // Changes to no decision, which share one notable row when there are several
+      const others = written.filter(({ row }) => !decisions.has(row.id));
+
       for (const { row, commit } of written) {
         const proposal = proposalOf(yield* storedProposal(row.id));
+        const decision = decisions.get(row.id);
 
         const at = DateTime.formatIso(yield* DateTime.now);
 
@@ -1810,8 +2018,8 @@ export const layerSql = Layer.effect(
         landed.push(proposal);
         told.push(notice);
 
-        // One notable row for the landing, below; each change's own row is
-        // for the page's history
+        // A decision's change has a notable row of its own saying what it
+        // did; the rest are for the page's history when they share one below
         yield* note(
           commit === undefined
             ? summary
@@ -1819,7 +2027,27 @@ export const layerSql = Layer.effect(
           {
             path: row.path,
             coordinator: proposal.by.coordinator,
-            notable: written.length === 1,
+            notable: decision !== undefined || others.length === 1,
+            ...(decision !== undefined && {
+              data: {
+                decision: {
+                  proposal: proposal.id,
+                  path: proposal.path,
+                  heading:
+                    proposal.heading === undefined
+                      ? decision.headings.join(", ")
+                      : named(proposal.heading),
+                  his: decision.his,
+                  ...(proposal.said !== undefined && {
+                    said: {
+                      quote: proposal.said.quote,
+                      where: proposal.said.where,
+                    },
+                  }),
+                  overturned: decision.overturned,
+                },
+              },
+            }),
           },
         );
 
@@ -1830,26 +2058,28 @@ export const layerSql = Layer.effect(
             from: proposal.by.coordinator,
             path: notice.path,
             summary,
-            held: row.held !== null,
+            decision: decision !== undefined || row.held !== null,
           });
           changes.set(to, mine);
         }
       }
 
-      if (written.length > 1) {
-        const proposers = new Set(landed.map((each) => each.by.coordinator));
-        const paths = new Set(landed.map((each) => each.path));
+      if (others.length > 1) {
+        const ids = new Set<string>(others.map(({ row }) => row.id));
+        const rest = landed.filter((each) => ids.has(each.id));
+        const proposers = new Set(rest.map((each) => each.by.coordinator));
+        const paths = new Set(rest.map((each) => each.path));
 
         const commits = [
           ...new Set(
-            written.flatMap(({ commit }) =>
+            others.flatMap(({ commit }) =>
               commit === undefined ? [] : [commit.slice(0, 7)],
             ),
           ),
         ];
 
         yield* note(
-          `Landed ${written.length} wiki changes on ${paths.size} ${paths.size === 1 ? "page" : "pages"}${commits.length === 0 ? "" : ` (commit ${commits.join(", ")})`}`,
+          `Landed ${others.length} ${others.length === written.length ? "" : "other "}wiki changes on ${paths.size} ${paths.size === 1 ? "page" : "pages"}${commits.length === 0 ? "" : ` (commit ${commits.join(", ")})`}`,
           {
             ...(paths.size === 1 && { path: [...paths][0] }),
             ...(proposers.size === 1 && { coordinator: [...proposers][0] }),
@@ -1893,7 +2123,7 @@ export const layerSql = Layer.effect(
             }),
           );
 
-        if (mine.some((change) => change.held)) yield* wakeIfBusy(to, body);
+        if (mine.some((change) => change.decision)) yield* wakeIfBusy(to, body);
       }
 
       const result: Mutable<Landed> = { proposals: landed, notices: told };
@@ -2085,11 +2315,13 @@ export const layerSql = Layer.effect(
       orDieSql,
       quietly("Catching up on wiki decisions failed"),
     );
+    yield* release().pipe(orDieSql, quietly("Releasing wiki changes failed"));
     yield* batchAll().pipe(orDieSql, quietly("Batching wiki decisions failed"));
 
     yield* Effect.sleep("1 hour").pipe(
       Effect.andThen(
         catchUp().pipe(
+          Effect.andThen(release()),
           Effect.andThen(batchAll()),
           orDieSql,
           quietly("The hourly wiki check failed"),

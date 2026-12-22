@@ -7,6 +7,7 @@
  */
 import type { Json } from "@upkeep/api/ids";
 import { Output } from "@upkeep/api/steps";
+import type { LandedDecision } from "@upkeep/api/wiki/Schema";
 import { Option, Schema } from "effect";
 
 export type Section = "unasked" | "asked";
@@ -23,7 +24,8 @@ export const outputsOf = (data: Json | undefined): ReadonlyArray<Output> =>
     onSome: (run) => run.outputs,
   });
 
-export type Kind = "behaviour" | "fix" | "patch" | "decision" | "catch-up";
+export type Kind =
+  "behaviour" | "fix" | "patch" | "decision" | "wiki-decision" | "catch-up";
 
 /** A notable log row, with the outputs its run ended with when it was a run's. */
 export interface Row {
@@ -34,6 +36,10 @@ export interface Row {
   readonly automation?: string | undefined;
   /** A change the row says it made, in its own data. */
   readonly change?: string | undefined;
+  /** What a landed wiki change did to a page's decisions, from its row's data. */
+  readonly decision?: LandedDecision | undefined;
+  /** The wiki proposal the row is about, when it's an earlier step of one. */
+  readonly proposal?: string | undefined;
   readonly outputs: ReadonlyArray<Output>;
 }
 
@@ -89,7 +95,8 @@ const kinds: Record<Kind, number> = {
   fix: 1,
   patch: 2,
   decision: 3,
-  "catch-up": 4,
+  "wiki-decision": 4,
+  "catch-up": 5,
 };
 
 /** What happened without his say-so first, then what he asked for; each in the order of kind, behaviour on top. */
@@ -99,13 +106,51 @@ export const arrange = (items: ReadonlyArray<Item>): ReadonlyArray<Item> =>
       rank[a.section] - rank[b.section] || kinds[a.kind] - kinds[b.kind],
   );
 
+/** A landed decision change: asked for when it carries the user's words. */
+const landedDecision = (
+  day: string,
+  row: Row,
+  { path, heading, his, said, overturned }: LandedDecision,
+): Item => ({
+  key: `summary:${day}:${row.id}`,
+  section: said === undefined ? "unasked" : "asked",
+  kind: "wiki-decision",
+  summary: `${path}: ${heading}, ${his ? "a decision of yours" : "an agent's decision"}`,
+  data: {
+    text: row.text,
+    path,
+    heading,
+    whose: his ? "the user's" : "an agent's",
+    ...(said !== undefined && { quote: said.quote, where: said.where }),
+    ...(overturned.length > 0 && {
+      overturned: overturned
+        .map((each) => `${each.heading}: ${each.text}`)
+        .join("\n\n"),
+    }),
+  },
+});
+
 /** The findings of a day, in order, or none when it isn't important. */
 export const gather = (day: Day): ReadonlyArray<Item> => {
   if (!important(day)) return [];
 
   const items: Array<Item> = [];
 
+  // A decision change that landed today is named once, by its landing
+  const landed = new Set(
+    day.notable.flatMap((row) =>
+      row.decision === undefined ? [] : [row.decision.proposal],
+    ),
+  );
+
   for (const row of day.notable) {
+    if (row.decision !== undefined) {
+      items.push(landedDecision(day.day, row, row.decision));
+      continue;
+    }
+
+    if (row.proposal !== undefined && landed.has(row.proposal)) continue;
+
     const reports = row.outputs
       .filter(Output.guards.Report)
       .filter((output) => output.id.startsWith("catch-up:"));

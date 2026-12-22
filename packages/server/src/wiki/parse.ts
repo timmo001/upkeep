@@ -4,9 +4,9 @@
  * so the index, the brief and the property tests all read a page one way.
  *
  * An entry is a `###` section with a `Kind:` line (`design decision, set by
- * him`, `fact`, `quirk`) and, for facts, a `Says:` line. Only a `design
- * decision` entry is a decision, and it's his only when the line says `set
- * by` and isn't marked `proposed` or `reported`.
+ * the user`, `fact`, `quirk`) and, for facts, a `Says:` line. Only a `design
+ * decision` entry is a decision, and it's the user's (`his`) only when the
+ * line says `set by` and isn't marked `proposed` or `reported`.
  */
 import type { Decision, PageKind } from "@upkeep/api/wiki/Schema";
 import {
@@ -77,6 +77,17 @@ export interface Entry {
 
 const kindLine = /^\s*(?:[-*]\s+)?Kind:\s*(.*?)\s*$/i;
 const saysLine = /^\s*(?:[-*]\s+)?Says:\s*(.*?)\s*$/i;
+
+/** A decision's text with a `Kind:` line: the one it has, or one saying whether the user set it or an agent proposed it. */
+export const withKind = (text: string, said: boolean) => {
+  if (linesOf(text).some((line) => kindLine.test(line))) return text;
+
+  const body = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  const who = said ? "set by the user" : "proposed by an agent";
+
+  // `Kind:` and `Says:` share a block; anything else starts its own
+  return `Kind: design decision, ${who}${saysLine.test(linesOf(body)[0] ?? "") ? "\n" : "\n\n"}${body}`;
+};
 
 /** Every `###` entry in the page. */
 export const entriesOf = (markdown: string): ReadonlyArray<Entry> => {

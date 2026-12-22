@@ -2,8 +2,9 @@
  * Proof 9 of the trial, the wiki, over the real server and two real
  * workers (`fixtures/kit.ts` says how they run), a git checkout cloned from
  * a bare remote, and the calls a plugin makes over HTTP with its own token:
- * a decision change lands only with his approval, a fix lands with a notice,
- * and the coordinators relying on the entry are told.
+ * a change to a decision of his without his words lands only with his
+ * approval, a fix lands with a notice, and the coordinators relying on the
+ * entry are told.
  *
  * Each trial runs every scenario once, in an order the seed picks, on a page
  * entry of its own:

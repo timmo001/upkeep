@@ -23,6 +23,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
+import { LandedDecision } from "@upkeep/api/wiki/Schema";
 import { DateTime, Effect, Option, Schema, Struct } from "effect";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
@@ -41,6 +42,14 @@ const lastKey = "last";
 const Change = Schema.Struct({ kind: Schema.String });
 
 const decodeChange = Schema.decodeUnknownOption(Change);
+
+const decodeDecision = Schema.decodeUnknownOption(
+  Schema.Struct({ decision: LandedDecision }),
+);
+
+const decodeProposal = Schema.decodeUnknownOption(
+  Schema.Struct({ proposal: Schema.String }),
+);
 
 const failed = (message: string) =>
   new StepFailed({ step: "daily-summary", message, transient: false });
@@ -112,6 +121,12 @@ export const check = Effect.fn("daily-summary.check")(function* (
     automation: entry.automation,
     change: Option.getOrUndefined(
       Option.map(decodeChange(entry.data), (data) => data.kind),
+    ),
+    decision: Option.getOrUndefined(
+      Option.map(decodeDecision(entry.data), (data) => data.decision),
+    ),
+    proposal: Option.getOrUndefined(
+      Option.map(decodeProposal(entry.data), (data) => data.proposal),
     ),
     outputs: outputsOf(entry.data),
   }));
@@ -186,7 +201,7 @@ export const act = Effect.fn("daily-summary.act")(function* (
 
   return {
     outcome: "done",
-    summary: `${findings.length} things for ${day}: ${count("behaviour")} behaviour, ${count("fix")} fixes, ${count("patch")} updates, ${count("decision")} decisions, ${count("repeat")} repeats`,
+    summary: `${findings.length} things for ${day}: ${count("behaviour")} behaviour, ${count("fix")} fixes, ${count("patch")} updates, ${count("decision")} decisions, ${count("wiki-decision")} wiki decisions, ${count("repeat")} repeats`,
     findings,
     outputs: [],
     agent: false,

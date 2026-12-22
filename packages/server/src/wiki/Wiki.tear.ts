@@ -1,8 +1,9 @@
 /**
  * A Tear model of the Wiki over its real layer, tables and git repositories:
  * seeded, overlapping proposals of every kind (fixes, decisions, new pages,
- * some naming a decision entry so they're held, some urgent, some repeating a
- * key), answers to the held items from his side (approve and reject),
+ * with and without the user's words, some naming a decision of theirs so
+ * they're held, some urgent, some repeating a key), answers to the held items
+ * from his side (approve and reject),
  * `approve` and `reject` calls, `land` (all, a batch of one, or one named
  * proposal) and a remote that refuses pushes now and then. Every proposal's
  * text carries a token of its own, so it can be found in the checkout.
@@ -15,7 +16,8 @@
  * before the services build, so a replay makes the same ids; replies and
  * snapshots hold no commit ids, paths or times.
  *
- * It checks that a decision change never reaches the checkout without his
+ * It checks that a decision of the user's never changes or goes without their
+ * words or approval; that a held change never reaches the checkout without his
  * `approve` answer (no unlanded text is in any file; a landed held proposal's
  * item was answered approve and its commit says so); that a landed section
  * always equals the latest landed text for it, with no heading twice and no
@@ -117,6 +119,8 @@ type Act =
       by: Person;
       urgent: boolean;
       key: string | null;
+      /** Whether it carries the user's words. */
+      said: boolean;
     }
   | { op: "answer"; proposal: string; choice: "approve" | "reject" }
   | { op: "approve"; proposal: string }
@@ -134,6 +138,7 @@ const ProposalView = Schema.Struct({
   state: Schema.String,
   held: Schema.NullOr(Schema.String),
   by: Schema.String,
+  said: Schema.Boolean,
 });
 
 type ProposalView = typeof ProposalView.Type;
@@ -216,6 +221,8 @@ interface State {
   approvedHelds: Array<string>;
   /** Proposals approved on their own, while their item was still open. */
   individual: Array<string>;
+  /** `path#heading` of each section that's the user's decision, and its text. */
+  theirs: Record<string, string>;
 }
 
 const viewOf = (p: Proposal): ProposalView => ({
@@ -227,6 +234,7 @@ const viewOf = (p: Proposal): ProposalView => ({
   state: p.state,
   held: p.held ?? null,
   by: p.by.coordinator,
+  said: p.said !== undefined,
 });
 
 const makeRuntime = () => ManagedRuntime.make(layer({ files }));
@@ -267,11 +275,13 @@ const proposalOf = (
           heading: a.heading,
           text:
             a.kind === "decision"
-              ? `Kind: design decision, set by him on 2026-12-19\nSays: ${token}`
+              ? `Says: ${token}`
               : `Kind: fact\nSays: ${token}`,
           why: "it changed",
           by,
         };
+
+  if (a.said) input.said = { quote: "Do that", where: "chat" };
 
   if (a.key !== null) input.key = a.key;
 
@@ -630,25 +640,34 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
     latest: {},
     approvedHelds: [],
     individual: [],
+    theirs: {
+      "notes/p0#Alpha":
+        "Kind: design decision, set by him on 2026-12-18\nSays: Original alpha.",
+      "notes/p1#Alpha":
+        "Kind: design decision, set by him on 2026-12-18\nSays: Original alpha.",
+    },
   }),
   choices(w): Array<Choice<Act>> {
     const pending = w.snapshots.wiki?.pending ?? [];
 
     const proposals = people.flatMap((by) =>
       (["fix", "decision", "new-page"] as const).flatMap((kind) =>
-        ([0, 1] as const).map((pageIndex) =>
-          choice<Act>(
-            {
-              op: "propose",
-              kind,
-              page: pageIndex,
-              heading:
-                headings[(pageIndex + people.indexOf(by)) % 3] ?? "Alpha",
-              by,
-              urgent: kind === "decision" && by === "machines",
-              key: null,
-            },
-            kind === "fix" ? 2 : 1,
+        ([0, 1] as const).flatMap((pageIndex) =>
+          [false, true].map((said) =>
+            choice<Act>(
+              {
+                op: "propose",
+                kind,
+                page: pageIndex,
+                heading:
+                  headings[(pageIndex + people.indexOf(by)) % 3] ?? "Alpha",
+                by,
+                urgent: kind === "decision" && by === "machines",
+                key: null,
+                said,
+              },
+              kind === "fix" && !said ? 2 : 1,
+            ),
           ),
         ),
       ),
@@ -674,6 +693,7 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
         by: "upkeep",
         urgent: false,
         key: "k0",
+        said: false,
       }),
       choice<Act>({
         op: "propose",
@@ -683,6 +703,7 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
         by: "kestrel",
         urgent: false,
         key: "k1",
+        said: false,
       }),
       ...targeted,
       choice<Act>({ op: "land", mode: "all", proposal: null }, 4),
@@ -737,6 +758,19 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
               : `${landed.path}#${landed.heading ?? ""}`;
 
           w.state.latest[key] = landed.text;
+
+          const theirs = w.state.theirs[key];
+
+          if (theirs !== undefined && theirs !== landed.text.trim())
+            assert(
+              landed.said || landed.held !== null,
+              "a-decision-of-the-users-never-changes-without-their-words-or-approval",
+              `${landed.id} over ${key}: ${landed.text}`,
+            );
+
+          if (/^Kind: design decision, set by/m.test(landed.text))
+            w.state.theirs[key] = landed.text.trim();
+          else delete w.state.theirs[key];
         }
 
         break;

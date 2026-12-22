@@ -7,7 +7,7 @@
  * last one that was written.
  */
 import { Service as Held } from "@upkeep/api/held/Service";
-import { CoordinatorId, RunId } from "@upkeep/api/ids";
+import { CoordinatorId, type Json, RunId } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import {
@@ -114,6 +114,54 @@ test("a summary links back to the last one written, by its dashboard address", a
     expect(finding.data).toMatchObject({
       previous: "/?sheet=report&id=daily-summary%3A2026-12-19",
     });
+});
+
+test("a wiki row's data says which landed decision it was, and its earlier steps aren't listed again", async () => {
+  const found = await execute(
+    newFake(),
+    "daily-summary",
+    Effect.gen(function* () {
+      const log = yield* Log;
+
+      const wiki = (text: string, data: Json) =>
+        log.append({
+          kind: "wiki",
+          text,
+          notable: true,
+          level: "info",
+          data,
+        });
+
+      yield* wiki("Proposed", { proposal: "prop_a" });
+      yield* wiki("Landed", {
+        decision: {
+          proposal: "prop_a",
+          path: "repos/acme/widgets",
+          heading: "Call",
+          his: true,
+          said: { quote: "Do that", where: "chat" },
+          overturned: [],
+        },
+      });
+      yield* TestClock.setTime(at(22, 7));
+
+      return yield* checked(scheduled);
+    }),
+    {},
+    { now: at(21, 12) },
+  );
+
+  // Setting the fake up writes a row of its own, beside the wiki's
+  expect(found.map((finding) => finding.summary)).not.toContain("Proposed");
+  expect(
+    found.map((finding) => [finding.kind, finding.summary]),
+  ).toContainEqual([
+    "wiki-decision",
+    "repos/acme/widgets: Call, a decision of yours",
+  ]);
+  expect(
+    found.find((finding) => finding.kind === "wiki-decision")?.data,
+  ).toMatchObject({ section: "asked", quote: "Do that", where: "chat" });
 });
 
 test("a morning run gathers the whole day before, as one summary, and a scheduled one only once", async () => {

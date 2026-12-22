@@ -6,9 +6,9 @@
  * coordinator; a batch landing the oldest of the queued; a repeated key
  * making one proposal; an imported decision change writing no row and waiting
  * for the next batching; a failed push leaving the proposals queued and the
- * checkout clean; his saved automation landing and reloading; and decision
- * changes batched at 10 entries, at 24 hours and at once when urgent, then
- * answered and landed only on his approval. Sessions' `wake` is a stand-in.
+ * changes that wait batched at 10 entries, at 24 hours and at once when
+ * urgent, then answered and landed only on the user's approval; and which
+ * changes wait at all. Sessions' `wake` is a stand-in.
  */
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Service as Automations } from "@upkeep/api/automations/Service";
@@ -32,12 +32,13 @@ import {
 import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { NewProposal } from "@upkeep/api/wiki/Schema";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
-import { DateTime, Effect, type Layer, Ref, type Scope } from "effect";
+import { DateTime, Effect, Layer, Ref, type Scope } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { definitionText } from "../automations/testing.ts";
+import { layerSql } from "./Sql.ts";
 import {
   allowPushes,
   checkoutHead,
@@ -159,6 +160,26 @@ const run = <A, E>(
       more.map((name) => [`${name}.md`, `# ${name}\n\nA page.\n`]),
     ),
   );
+
+/** A stub page whose `### Call` is the user's decision, so a change to it with none of their words waits. */
+const decided = (name: string) =>
+  `# ${name}\n\nA page.\n\n## Decisions\n\n### Call\n\nKind: design decision, set by the user\nSays: As it is.\n`;
+
+/** Runs `effect` over the fixtures plus a `decided` page for each name. */
+const runDecided = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    Scope.Scope | Layer.Success<ReturnType<typeof layer>>
+  >,
+  names: ReadonlyArray<string>,
+) =>
+  runWith(
+    effect,
+    Object.fromEntries(names.map((name) => [`${name}.md`, decided(name)])),
+  );
+
+const said = { quote: "Do that", where: "chat, 22 December 2026" };
 
 /** Waits in real time, since the test clock only moves when told to. */
 const realMillis = (millis: number) =>
@@ -507,7 +528,7 @@ test("a repeated propose key makes one proposal", async () => {
   );
 });
 
-test("an imported decision change writes no row, and is held at the next batching", async () => {
+test("an imported change that would overturn a decision writes no row, and is held at the next batching", async () => {
   await run(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
@@ -516,9 +537,9 @@ test("an imported decision change writes no row, and is held at the next batchin
       const made = yield* wiki.propose(
         proposal({
           key: "import/notes/1",
-          path: path("interests"),
+          path: path("repos/timmo001/upkeep"),
           kind: "decision",
-          heading: "Call",
+          heading: "Rebuild from scratch",
           text: "Decision from before the switch",
           at: DateTime.subtract(yield* DateTime.now, { days: 3 }),
         }),
@@ -526,6 +547,7 @@ test("an imported decision change writes no row, and is held at the next batchin
 
       expect(made.state).toBe("held");
       expect(made.held).toBeUndefined();
+      expect(made.text).toBe("Decision from before the switch");
       expect(
         (yield* wikiTexts).filter((line) => line.startsWith("Proposed")),
       ).toEqual([]);
@@ -544,7 +566,7 @@ test("an imported decision change writes no row, and is held at the next batchin
       });
 
       expect(batched?.held).toBe(item?.id);
-      expect(item?.title).toBe("1 wiki decision change");
+      expect(item?.title).toBe("1 wiki change to your decisions");
     }),
   );
 });
@@ -1540,18 +1562,18 @@ test("a new page can't be proposed over a page that's there, and a queued one is
 });
 
 test("the landing commit names only the rows that landed, in its subject and its Approved-by trailers", async () => {
-  await run(
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
 
       const decision =
-        "Kind: design decision, set by him on 2026-12-19\nSays: Kept.";
+        "Kind: design decision, proposed by an agent\nSays: Kept.";
 
       // Each coordinator's urgent change is held at once in an item of its own
       const late = yield* wiki.propose(
         proposal(
           {
-            path: path("notes/late"),
+            path: path("automations/late"),
             kind: "new-page",
             text: newPage("Late", `### Born\n\n${decision}`),
             urgent: true,
@@ -1577,7 +1599,7 @@ test("the landing commit names only the rows that landed, in its subject and its
       yield* wiki.approve({ proposal: late.id });
       yield* wiki.approve({ proposal: kept.id });
       yield* pushElsewhere(
-        "notes/late.md",
+        "automations/late.md",
         "# Late\n\nSomeone else's words.\n",
       );
 
@@ -1593,7 +1615,7 @@ test("the landing commit names only the rows that landed, in its subject and its
 });
 
 test("approving a proposal that is rejected between the read and the flip fails, and doesn't answer with the rejected row", async () => {
-  await run(
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const sql = yield* SqlClient.SqlClient;
@@ -1799,8 +1821,8 @@ test("the periodic pull brings in other authors' pages and reloads their automat
   );
 });
 
-test("decision changes are held at 10 entries, at 24 hours and at once when urgent", async () => {
-  await run(
+test("changes that wait are held at 10 entries, at 24 hours and at once when urgent", async () => {
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const held = yield* Held;
@@ -1846,7 +1868,7 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
       expect(item).toMatchObject({
         kind: "wiki-change",
         coordinator: "machines",
-        title: "10 wiki decision changes",
+        title: "10 wiki changes to your decisions",
         recommendation: "approve",
         urgent: false,
       });
@@ -1854,9 +1876,15 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
         ["approve", "Approve all"],
         ["reject", "Reject all"],
       ]);
-      expect(item?.summary.split("\n")).toHaveLength(10);
-      expect(item?.summary.split("\n")[0]).toBe(
-        "notes/decision-machines-0 Call: Decision 0",
+
+      const [intro, ...each] = item?.summary.split("\n\n") ?? [];
+
+      expect(intro).toBe(
+        "Would change decisions of yours, with none of your words to go on.",
+      );
+      expect(each).toHaveLength(10);
+      expect(each[0]).toBe(
+        "notes/decision-machines-0 Call\nNow: Says: As it is.\nWould say: Decision 0",
       );
       expect(item?.about.wiki).toBeUndefined();
 
@@ -1876,7 +1904,7 @@ test("decision changes are held at 10 entries, at 24 hours and at once when urge
       expect(urgentItem).toMatchObject({
         coordinator: "groundwork",
         urgent: true,
-        title: "1 wiki decision change",
+        title: "1 wiki change to your decisions",
       });
       expect(urgentItem?.about.wiki).toBe(path("notes/decision-groundwork-20"));
 
@@ -2006,11 +2034,10 @@ test("a decision change reaches the checkout only after his approve answer, then
   );
 });
 
-test("one landing tells each coordinator once, in one FYI listing every change it relies on, wakes it at most once, and keeps one notable Log row", async () => {
+test("one landing tells each coordinator once, in one FYI listing every change it relies on, wakes it at most once, and gives each decision change a notable Log row of its own and the rest one between them", async () => {
   await run(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
-      const held = yield* Held;
       const log = yield* Log;
       const coordinators = yield* Coordinators;
       const works = yield* Work;
@@ -2038,36 +2065,26 @@ test("one landing tells each coordinator once, in one FYI listing every change i
             path: upkeep,
             kind: "decision",
             heading: `${name} idea`,
-            text: `Kind: design decision, set by him on 2026-12-19\nSays: ${name} way.`,
-            urgent: true,
+            text: `Says: ${name} way.`,
+            said,
           }),
         ),
       );
 
-      const fix = yield* wiki.propose(
-        proposal({
-          path: upkeep,
-          kind: "fix",
-          heading: "Bun",
-          text: "Kind: fact\nSays: Runs on Bun 1.5.0.",
-        }),
+      const fixes = yield* Effect.forEach(
+        [
+          ["Bun", "Kind: fact\nSays: Runs on Bun 1.5.0."],
+          ["Odd quirk", "Kind: quirk\nSays: Reloads every minute."],
+        ] as const,
+        ([heading, text]) =>
+          wiki.propose(proposal({ path: upkeep, kind: "fix", heading, text })),
       );
-
-      for (const each of decisions) {
-        if (each.held === undefined) return yield* Effect.die("not held");
-
-        yield* held.answer({
-          held: each.held,
-          choice: "approve",
-          from: "dashboard",
-        });
-        yield* wiki.approve({ proposal: each.id });
-      }
 
       const landed = yield* wiki.land({});
 
-      expect(landed.proposals).toHaveLength(3);
-      expect(landed.proposals.map((each) => each.id)).toContain(fix.id);
+      expect(landed.proposals.map((each) => each.id)).toEqual(
+        [...decisions, ...fixes].map((each) => each.id),
+      );
 
       for (const to of ["kestrel", "upkeep"]) {
         const fyis = (yield* coordinators.messages({
@@ -2075,8 +2092,8 @@ test("one landing tells each coordinator once, in one FYI listing every change i
         })).filter((message) => message.kind === "fyi");
 
         expect(fyis).toHaveLength(1);
-        expect(fyis[0]?.body.split("\n")).toHaveLength(4);
-        expect(fyis[0]?.body).toContain("3 wiki changes landed:");
+        expect(fyis[0]?.body.split("\n")).toHaveLength(5);
+        expect(fyis[0]?.body).toContain("4 wiki changes landed:");
         expect(fyis[0]?.body).toContain("Bun now:");
         expect(fyis[0]?.wiki?.map(String)).toEqual([String(upkeep)]);
       }
@@ -2092,18 +2109,38 @@ test("one landing tells each coordinator once, in one FYI listing every change i
 
       expect(
         rows.filter(
-          (entry) => entry.notable && entry.text.startsWith("Landed 3 "),
+          (entry) =>
+            entry.notable && entry.text.startsWith("Landed 2 other wiki"),
         ),
       ).toHaveLength(1);
+
+      const own = rows.filter(
+        (entry) => entry.notable && entry.text.includes(" now: "),
+      );
+
+      // Rows written in one instant have no order between them
       expect(
-        rows.filter((entry) => entry.notable && entry.text.includes(" now: ")),
-      ).toEqual([]);
+        own
+          .toSorted((a, b) => a.text.localeCompare(b.text))
+          .map((entry) => entry.data),
+      ).toEqual(
+        decisions.map((each) => ({
+          decision: {
+            proposal: each.id,
+            path: upkeep,
+            heading: String(each.heading),
+            his: true,
+            said,
+            overturned: [],
+          },
+        })),
+      );
     }),
   );
 });
 
 test("rejecting every proposal in an item withdraws it, and Reject all rejects them", async () => {
-  await run(
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const held = yield* Held;
@@ -2151,12 +2188,8 @@ test("rejecting every proposal in an item withdraws it, and Reject all rejects t
 
       expect(settled).toEqual([]);
       expect((yield* wiki.land({})).proposals).toEqual([]);
-      expect(yield* read("notes/reject-1.md")).toBe(
-        "# notes/reject-1\n\nA page.\n",
-      );
-      expect(yield* read("notes/reject-0.md")).toBe(
-        "# notes/reject-0\n\nA page.\n",
-      );
+      expect(yield* read("notes/reject-1.md")).toBe(decided("notes/reject-1"));
+      expect(yield* read("notes/reject-0.md")).toBe(decided("notes/reject-0"));
     }),
     ["notes/reject-0", "notes/reject-1"],
   );
@@ -2229,75 +2262,336 @@ test("paths that aren't one canonical spelling of a page are refused, by propose
   );
 });
 
-test("a change that would alter a page's design decisions is held, however it's written", async () => {
+test("a change that would overturn or remove a decision of the user's waits, however it's written, and claiming one without their words is refused", async () => {
   await run(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const upkeep = path("repos/timmo001/upkeep");
       const before = yield* read("repos/timmo001/upkeep.md");
       const decisionsBefore = (yield* wiki.page({ path: upkeep })).decisions;
+      const theirs = "Rebuild from scratch";
 
-      const decision =
-        "Kind: design decision, set by him on 2026-12-19\nSays: Sneaked in.";
-
-      const heldChanges = [
+      const rewrites = [
         proposal({ path: upkeep, kind: "fix", text: "Replaced whole page." }),
         proposal({
           path: upkeep,
-          kind: "fix",
-          heading: "Bun",
-          text: decision,
+          kind: "decision",
+          heading: theirs,
+          text: "Says: Sneaked in.",
         }),
         proposal({
           path: upkeep,
           kind: "fix",
-          heading: "Bun",
-          text: `Runs on Bun.\n\n### Smuggled\n\n${decision}`,
+          heading: theirs,
+          text: "Says: Rebuild it as one system.",
         }),
         proposal({
-          path: path("notes/fresh"),
-          kind: "new-page",
-          text: newPage("Fresh", `### Born\n\n${decision}`),
-        }),
-        proposal({
-          path: path("interests"),
+          path: upkeep,
           kind: "fix",
-          text: `# Fresh\n\n### Born\n\n${decision}`,
+          heading: theirs,
+          text: "Kind: design decision, proposed by an agent\nSays: Rebuild it as one system.",
         }),
       ];
 
-      const made = yield* Effect.forEach(heldChanges, (change) =>
+      const made = yield* Effect.forEach(rewrites, (change) =>
         wiki.propose(change),
       );
 
       expect(made.map((each) => each.state)).toEqual(
-        heldChanges.map(() => "held"),
+        rewrites.map(() => "held"),
+      );
+      expect(made[1]?.text).toStartWith(
+        "Kind: design decision, proposed by an agent\nSays:",
       );
 
-      const control = yield* wiki.propose(
+      const claim = "Kind: design decision, set by the user\nSays: Sneaked in.";
+
+      const claims = [
+        proposal({ path: upkeep, kind: "fix", heading: "Bun", text: claim }),
+        proposal({
+          path: upkeep,
+          kind: "decision",
+          heading: "Proposed idea",
+          text: claim,
+        }),
         proposal({
           path: upkeep,
           kind: "fix",
           heading: "Bun",
-          text: "Kind: fact\nSays: Runs on Bun 1.5.",
+          text: `Runs on Bun.\n\n### Smuggled\n\n${claim}`,
+        }),
+        proposal({
+          path: path("notes/fresh"),
+          kind: "new-page",
+          text: newPage("Fresh", `### Born\n\n${claim}`),
+        }),
+      ];
+
+      for (const change of claims) {
+        const refused = yield* Effect.flip(wiki.propose(change));
+
+        expect(refused).toBeInstanceOf(ProposalInvalid);
+        expect(refused.message).toContain(
+          "without their words: give their words or pick in said",
+        );
+      }
+
+      // Spacing alone isn't a difference
+      const respaced = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: theirs,
+          text: "Kind: design decision, set by him on 2026-12-18\n\nSays:  Rebuild it as one system.\n",
         }),
       );
 
-      expect(control.state).toBe("queued");
+      expect(respaced.state).toBe("queued");
 
       const landed = yield* wiki.land({});
 
-      expect(landed.proposals.map((each) => each.id)).toEqual([control.id]);
+      expect(landed.proposals.map((each) => each.id)).toEqual([respaced.id]);
       expect(yield* read("notes/fresh.md")).toBeUndefined();
       expect(yield* read("repos/timmo001/upkeep.md")).not.toContain("Sneaked");
-      expect(yield* read("repos/timmo001/upkeep.md")).toContain(
-        "Rebuild it as one system.",
-      );
       expect(before).toContain("Rebuild it as one system.");
-      expect((yield* wiki.page({ path: upkeep })).decisions).toEqual(
-        decisionsBefore,
+      expect(
+        (yield* wiki.page({ path: upkeep })).decisions.map((each) => [
+          each.heading,
+          each.his,
+        ]),
+      ).toEqual(decisionsBefore.map((each) => [each.heading, each.his]));
+    }),
+  );
+});
+
+test("with the user's words a change lands without asking, a decision as theirs, and its Log row carries what it overturned; without them a new decision lands as an agent's", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const log = yield* Log;
+      const upkeep = path("repos/timmo001/upkeep");
+
+      const rewritten = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "decision",
+          heading: "Rebuild from scratch",
+          text: "Says: Rebuild it in place.",
+          said,
+        }),
+      );
+
+      const theirs = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "decision",
+          heading: "Picked",
+          text: "Says: The one they picked.",
+          said,
+        }),
+      );
+
+      const agents = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "decision",
+          heading: "Chosen",
+          text: "Says: The one an agent chose.",
+        }),
+      );
+
+      const automation = yield* wiki.propose(
+        proposal({
+          path: path("automations/daily"),
+          kind: "new-page",
+          text: newPage("Daily", "Body"),
+          said,
+        }),
+      );
+
+      const all = [rewritten, theirs, agents, automation];
+
+      expect(all.map((each) => [each.state, each.said])).toEqual([
+        ["queued", said],
+        ["queued", said],
+        ["queued", undefined],
+        ["queued", said],
+      ]);
+
+      expect((yield* wiki.land({})).proposals.map((each) => each.id)).toEqual(
+        all.map((each) => each.id),
+      );
+
+      expect(
+        yield* held.list({
+          kinds: ["wiki-change"],
+          states: ["open"],
+          area: "all",
+        }),
+      ).toEqual([]);
+
+      const page = yield* read("repos/timmo001/upkeep.md");
+
+      expect(page).toContain(
+        "### Picked\n\nKind: design decision, set by the user\nSays: The one they picked.",
+      );
+      expect(page).toContain(
+        "### Chosen\n\nKind: design decision, proposed by an agent\nSays: The one an agent chose.",
+      );
+
+      const decisions = (yield* log.read({ kinds: ["wiki"], limit: 200 }))
+        .entries;
+
+      // Rows written in one instant have no order between them, and the
+      // automation's page changed no decision, so its row has no data
+      expect(
+        decisions
+          .filter((entry) => entry.data !== undefined)
+          .filter((entry) => entry.notable && entry.text.includes(" now: "))
+          .toSorted((a, b) => a.text.localeCompare(b.text))
+          .map((entry) => entry.data),
+      ).toMatchObject([
+        {
+          decision: {
+            heading: "Chosen",
+            his: false,
+            overturned: [],
+          },
+        },
+        { decision: { heading: "Picked", his: true, said, overturned: [] } },
+        {
+          decision: {
+            heading: "Rebuild from scratch",
+            his: true,
+            said,
+            overturned: [
+              {
+                heading: "Rebuild from scratch",
+                text: "Says: Rebuild it as one system.",
+              },
+            ],
+          },
+        },
+      ]);
+    }),
+  );
+});
+
+test("a whole-page fix queued before a decision of the user's landed goes back to waiting rather than remove it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const page = path("coordinators/upkeep");
+
+      const whole = yield* wiki.propose(
+        proposal({
+          path: page,
+          kind: "fix",
+          text: "The whole page.",
+          urgent: true,
+        }),
+      );
+
+      expect(whole.state).toBe("queued");
+
+      const decision = yield* wiki.propose(
+        proposal({
+          path: page,
+          kind: "decision",
+          heading: "Call",
+          text: "Says: Keep this.",
+          said,
+        }),
+      );
+
+      yield* wiki.land({ proposals: [decision.id] });
+
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect(yield* read("coordinators/upkeep.md")).toContain("Keep this.");
+      expect(yield* read("coordinators/upkeep.md")).not.toContain(
+        "The whole page.",
+      );
+
+      const waiting = yield* wiki.proposals();
+
+      expect(waiting.map((each) => [each.id, each.state])).toEqual([
+        [whole.id, "held"],
+      ]);
+
+      const [item] = yield* held.list({
+        kinds: ["wiki-change"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(waiting[0]?.held).toBe(item?.id);
+      expect(item?.summary).toContain(
+        "coordinators/upkeep Call\nNow: Says: Keep this.\nWould say: (removed)",
       );
     }),
+  );
+});
+
+test("a change held under the old rule is queued when the Wiki starts again and its emptied card withdrawn, while one that would overturn a decision stays", async () => {
+  await runDecided(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const sql = yield* SqlClient.SqlClient;
+
+      const hold = (title: string) =>
+        held.hold({
+          kind: "wiki-change",
+          coordinator: coordinator("machines"),
+          title,
+          summary: title,
+          choices: [
+            { id: "approve", label: "Approve all" },
+            { id: "reject", label: "Reject all" },
+          ],
+          about: {},
+        });
+
+      const emptied = yield* hold("An old card");
+      const kept = yield* hold("A card that still waits");
+
+      // Rows as the old rule stored them: held, with no `Kind:` line
+      const store = (id: string, page: string, heading: string, card: string) =>
+        sql`INSERT INTO wiki_proposals (id, path, kind, text, heading, why, by, state, held, urgent, at)
+          VALUES (${id}, ${page}, 'decision', 'Says: Held before.', ${heading}, 'it changed',
+            ${'{"coordinator":"machines"}'}, 'held', ${card}, 0, '2026-12-18T10:00:00.000Z')`;
+
+      yield* store("prop_new", "notes/a", "New", emptied.id);
+      yield* store("prop_more", "notes/b", "New", kept.id);
+      yield* store("prop_over", "notes/b", "Call", kept.id);
+
+      // Another Wiki over the same store, as a restarted server builds it
+      yield* Layer.build(Layer.fresh(layerSql));
+
+      expect(
+        (yield* wiki.proposals()).map((each) => [
+          each.id,
+          each.state,
+          each.held,
+        ]),
+      ).toEqual([
+        ["prop_new", "queued", undefined],
+        ["prop_more", "queued", undefined],
+        ["prop_over", "held", kept.id],
+      ]);
+      expect((yield* held.get({ held: emptied.id })).state).toBe("withdrawn");
+      expect((yield* held.get({ held: kept.id })).state).toBe("open");
+
+      yield* wiki.land({});
+
+      expect(yield* read("notes/a.md")).toContain(
+        "### New\n\nKind: design decision, proposed by an agent\nSays: Held before.",
+      );
+      expect(yield* read("notes/b.md")).toContain("Says: As it is.");
+    }),
+    ["notes/a", "notes/b"],
   );
 });
 
@@ -2381,9 +2675,9 @@ test("an approved row stored without its heading never lands: its page stays as 
       });
 
       const good = yield* make({
-        path: path("sources/bun"),
+        path: path("repos/timmo001/upkeep"),
         kind: "decision",
-        heading: "Kept",
+        heading: "Rebuild from scratch",
         text: "Says: Keep this.",
         urgent: true,
       });
@@ -2392,7 +2686,7 @@ test("an approved row stored without its heading never lands: its page stays as 
       yield* sql`UPDATE wiki_proposals SET heading = NULL, base_hash = NULL
         WHERE id IN (${decision.id}, ${sectioned.id})`;
 
-      // The fix isn't a decision change, so it was queued without an item
+      // Neither lost row overturns anything, so they were queued without an item
       const item = (yield* wiki.proposals()).find(
         (p) => p.id === good.id,
       )?.held;
@@ -2415,7 +2709,7 @@ test("an approved row stored without its heading never lands: its page stays as 
         good.id,
       ]);
       expect(yield* read("coordinators/upkeep.md")).toBe(before);
-      expect(yield* read("sources/bun.md")).toContain("Keep this.");
+      expect(yield* read("repos/timmo001/upkeep.md")).toContain("Keep this.");
       expect(yield* wiki.proposals()).toEqual([]);
       expect((yield* wiki.land({})).proposals).toEqual([]);
 
@@ -2455,7 +2749,7 @@ const noOrphanedItems = Effect.gen(function* () {
 });
 
 test("rejecting a proposal as it is batched leaves no open item with nothing in it", async () => {
-  await run(
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
 
@@ -2496,7 +2790,7 @@ test("rejecting a proposal as it is batched leaves no open item with nothing in 
 });
 
 test("rejecting the last proposal of a batched item withdraws it", async () => {
-  await run(
+  await runDecided(
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const held = yield* Held;

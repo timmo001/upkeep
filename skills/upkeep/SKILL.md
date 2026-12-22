@@ -80,8 +80,16 @@ sent with no `heading` or `section`. `section`, the `##` section a new entry goe
 in, never stands in for `heading`. A `new-page` also takes `indexLine`, its line
 in `index.md` (`- [[sources/hex]]: what it covers.`); Upkeep adds it under the
 right `##` section when the page lands, and refuses a new page the wiki's check
-would find unlisted without one. Fixes land. A decision, or a change to one of
-the user's, is held for them. Don't write the wiki directly.
+would find unlisted without one. Don't write the wiki directly.
+
+When the user said or picked what you're writing, give `said`: `quote`, their
+words or their pick, and `where`, the Inbox message or question id, or the chat
+and its date. Only their words go there. It's written straight away, a decision
+is recorded as theirs, and the Daily summary lists it. Without `said`, a
+`decision` is recorded as proposed by an agent, and marking one as the user's
+is refused. Changes land without asking; only one that would overturn or remove
+a decision of the user's, or that changes a page under `automations/`, waits for
+them.
 
 ## Report a check
 

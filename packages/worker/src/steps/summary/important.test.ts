@@ -6,7 +6,7 @@
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { RepoSlug, Sha } from "@upkeep/api/ids";
+import { RepoSlug, Sha, WikiPath } from "@upkeep/api/ids";
 import { Output } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
 import {
@@ -167,6 +167,64 @@ test("a catch-up edition becomes one finding pointing at its report", () => {
   expect(found[0]?.data).toEqual({
     report: report.id,
     link: "https://files.example/catch-up",
+  });
+});
+
+test("a landed decision change is named once, asked for with the user's words and unasked without", () => {
+  const logged = (id: string, more: Partial<Row>): Row => ({
+    id,
+    kind: "wiki",
+    text: `${id} happened`,
+    level: "info",
+    outputs: [],
+    ...more,
+  });
+
+  const landed = (
+    proposal: string,
+    more: Partial<NonNullable<Row["decision"]>>,
+  ) =>
+    logged(`landed-${proposal}`, {
+      decision: {
+        proposal,
+        path: WikiPath.make("repos/timmo001/upkeep"),
+        heading: "Call",
+        his: true,
+        overturned: [],
+        ...more,
+      },
+    });
+
+  const found = gather(
+    day(
+      [
+        logged("proposed-a", { proposal: "a" }),
+        logged("approved-a", { proposal: "a" }),
+        landed("a", {
+          said: { quote: "Do that", where: "chat" },
+          overturned: [{ heading: "Call", text: "Says: As it was." }],
+        }),
+        landed("b", { his: false }),
+        logged("proposed-c", { proposal: "c" }),
+      ],
+      [],
+    ),
+  );
+
+  expect(
+    found
+      .map((item) => [item.key, item.section, item.kind])
+      .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+  ).toEqual([
+    ["summary:2026-12-19:landed-a", "asked", "wiki-decision"],
+    ["summary:2026-12-19:landed-b", "unasked", "wiki-decision"],
+    ["summary:2026-12-19:proposed-c", "unasked", "fix"],
+  ]);
+  expect(found.find((item) => item.section === "asked")?.data).toMatchObject({
+    whose: "the user's",
+    quote: "Do that",
+    where: "chat",
+    overturned: "Call: Says: As it was.",
   });
 });
 

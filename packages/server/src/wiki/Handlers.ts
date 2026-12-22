@@ -2,9 +2,9 @@
  * The Wiki RPC handlers: each tag checks the caller's scope, then calls the
  * service. Reading is open to every scope; proposing, relying, stamping,
  * landing and reindexing to the worker, plugin and CLI (agents, and the
- * `wiki-filing` step, which lands), and approving or rejecting a held decision
- * change to the dashboard, CLI and worker. Approving still needs his answer
- * on the held item, which the service checks.
+ * `wiki-filing` step, which lands), and approving or rejecting a held change
+ * to the dashboard, CLI and worker. Approving still needs the user's answer on
+ * the held item, which the service checks.
  */
 import { ServerRpcs } from "@upkeep/api/server";
 import { Service } from "@upkeep/api/wiki/Service";

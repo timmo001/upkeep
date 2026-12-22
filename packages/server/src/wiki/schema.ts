@@ -7,7 +7,8 @@
  * only `verified_at` is kept across it. `wiki_search` is an FTS5 table, which
  * can't be STRICT, kept in step with `wiki_pages` by the service in the same
  * transaction as each write. `by` in `wiki_proposals` holds the proposer's
- * `{ coordinator, session?, handover? }` as JSON.
+ * `{ coordinator, session?, handover? }`, and `said` the user's
+ * `{ quote, where }`, each as JSON.
  */
 import type { Column } from "../store/baseline.ts";
 
@@ -75,4 +76,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "wiki_proposals", name: "section", type: "TEXT" },
   /** The line a new page adds to `index.md` when it lands. */
   { table: "wiki_proposals", name: "index_line", type: "TEXT" },
+  /** The user's words or pick behind the change, `{ quote, where }` as JSON. */
+  { table: "wiki_proposals", name: "said", type: "TEXT" },
 ];
