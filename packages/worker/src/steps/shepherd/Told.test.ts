@@ -138,10 +138,10 @@ test("an Inbox that can't be reached doesn't fail the fix, and a dropped fix get
 });
 
 /** A reviewer asks for changes with one thread, and a bot makes it a draft for it. */
-const requestChanges = (world: World) => {
+const requestChanges = (world: World, body = "Please") => {
   const at = monday + 1000;
 
-  world.reviews.push({ id: "r1", login: "reviewer", body: "Please", at });
+  world.reviews.push({ id: "r1", login: "reviewer", body, at });
   world.threads.push({
     id: "T1",
     resolved: false,
@@ -150,7 +150,7 @@ const requestChanges = (world: World) => {
   world.draft = { by: "Bot", at: at + 5000 };
 };
 
-/** What the Log's record of the pushed fix ends with. */
+/** What the Log's record of the fix ends with, pushed or with nothing to push. */
 const fixedText = async (env: Env) =>
   env.runtime.runPromise(
     Effect.gen(function* () {
@@ -160,17 +160,33 @@ const fixedText = async (env: Env) =>
         repo: decodeRepo(repoName),
         number: 1,
         limit: 500,
-      })).find((event) => event.kind === "fixed")?.text;
+      })).find((event) => event.kind === "fixed" || event.kind === "skipped")
+        ?.text;
     }),
   );
 
+/** Item 1 is the review and item 2 its thread. */
+const both = "Item 1: resolve\nItem 2: resolve";
+
 const drafts: ReadonlyArray<{
   readonly name: string;
+  readonly body?: string;
   readonly talk?: string;
   readonly change?: (world: World) => void;
   readonly ends: string;
 }> = [
   { name: "everything dealt with", ends: "Marked it ready for review." },
+  {
+    name: "a review with no words of its own has its thread answered",
+    body: "",
+    talk: "Item 2: resolve",
+    ends: "Marked it ready for review.",
+  },
+  {
+    name: "a review's own words are unanswered",
+    talk: "Item 2: resolve",
+    ends: "It stays a draft: 1 request is still unanswered.",
+  },
   {
     name: "a person made it a draft",
     change: (world) => {
@@ -187,12 +203,12 @@ const drafts: ReadonlyArray<{
   },
   {
     name: "a thread is unanswered",
-    talk: "",
+    talk: "Item 1: resolve",
     ends: "It stays a draft: 1 request is still unanswered.",
   },
   {
     name: "a reply failed",
-    talk: "Item 2: reply No, it's right.\nItem 2: resolve",
+    talk: "Item 1: resolve\nItem 2: reply No, it's right.\nItem 2: resolve",
     change: (world) => {
       world.refuses.add("reply");
     },
@@ -214,23 +230,33 @@ const drafts: ReadonlyArray<{
   },
 ];
 
-for (const each of drafts)
-  test(`a bot's draft, ${each.name}`, async () => {
-    await withEnv(`draft-${each.name}`, async (env) => {
-      requestChanges(env.world);
-      each.change?.(env.world);
-      env.probe.talk = each.talk ?? "Item 2: resolve";
-      await pass(env, "watch");
+// A fix that writes what the branch already has leaves nothing to push
+for (const changes of [true, false])
+  for (const each of drafts)
+    test(`a bot's draft, ${each.name}${changes ? "" : ", with nothing to push"}`, async () => {
+      await withEnv(`draft-${each.name}-${changes}`, async (env) => {
+        requestChanges(env.world, each.body);
+        each.change?.(env.world);
+        env.probe.talk = each.talk ?? both;
 
-      const fixed = await pass(env, "fix");
+        if (!changes) env.probe.files = [{ name: "f.txt", content: "f" }];
 
-      expect(fixed.out?.outcome).toBe("done");
-      expect(await fixedText(env)).toEndWith(each.ends);
-      expect(env.world.draft === null).toBe(
-        each.ends === "Marked it ready for review.",
-      );
+        await pass(env, "watch");
+
+        const fixed = await pass(env, "fix");
+
+        const text = await fixedText(env);
+
+        expect(fixed.out?.outcome).toBe("done");
+        expect(text).toStartWith(
+          changes ? "Pushed a fix" : "Nothing to change",
+        );
+        expect(text).toEndWith(each.ends);
+        expect(env.world.draft === null).toBe(
+          each.ends === "Marked it ready for review.",
+        );
+      });
     });
-  });
 
 /** The open held fix's Approve detail, and whether its message promises the draft. */
 const promised = (env: Env) =>
@@ -260,19 +286,25 @@ const promises: ReadonlyArray<{
 }> = [
   {
     name: "a bot's draft it will mark",
-    talk: "Item 2: resolve",
+    talk: both,
     draft: true,
     says: true,
   },
   {
     name: "a thread it leaves unanswered",
-    talk: "",
+    talk: "Item 1: resolve",
+    draft: true,
+    says: false,
+  },
+  {
+    name: "a review it leaves unanswered",
+    talk: "Item 2: resolve",
     draft: true,
     says: false,
   },
   {
     name: "a pull request that isn't a draft",
-    talk: "Item 2: resolve",
+    talk: both,
     draft: false,
     says: false,
   },

@@ -186,7 +186,7 @@ interface Asked {
   readonly trusted: ReadonlyArray<string>;
   /** The keys of the events answered, by this fix or an earlier one. */
   readonly answered: ReadonlyArray<string>;
-  /** The keys of the events still the user's: dropped, or nothing changed or said for them. */
+  /** The keys of the events still the user's: dropped, not pushed, or no line of the agent's answers them. */
   readonly left: ReadonlyArray<string>;
 }
 
@@ -226,12 +226,15 @@ const gather = Effect.fnUntraced(function* (input: Asked) {
   const answered = new Set(input.answered);
   const left = new Set(input.left);
 
-  // A thread says on GitHub whether it's answered; a review or comment only in what Shepherd took up
+  // A thread says on GitHub whether it's answered; a review or comment only in
+  // what Shepherd took up. A review with no words of its own asks nothing
+  // beyond its threads
   const unanswered = noticed.filter(
     (event) =>
       event.trusted &&
       (event.kind === "thread" ||
-        ((event.kind === "review" || event.kind === "comment") &&
+        ((event.kind === "comment" ||
+          (event.kind === "review" && event.asked?.body.trim() !== "")) &&
           (!answered.has(event.key) || left.has(event.key)))),
   );
 

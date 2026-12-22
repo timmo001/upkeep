@@ -503,11 +503,11 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         yield* store.update(current, { state: "watching", seen });
       });
 
-      // Marks a bot's draft ready once the fix has said its piece; `keys` are what this fix answered
+      // Marks a bot's draft ready once the fix has said its piece; `keys` are what this fix took up, and `left` those of them no line answers
       const settleDraft = (
         keys: ReadonlyArray<string>,
         performed: Talk.Performed,
-        left: ReadonlyArray<string> = [],
+        left: ReadonlyArray<string>,
       ) =>
         context.hold
           ? Effect.succeed(null)
@@ -751,7 +751,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               heldFix.talk ?? [],
             );
 
-        const ready = yield* settleDraft(heldFix.events, performed);
+        const unsaid = Talk.unsaid(heldFix.items ?? [], heldFix.talk ?? []);
+        const ready = yield* settleDraft(heldFix.events, performed, unsaid);
 
         yield* record(
           "fixed",
@@ -762,7 +763,10 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         if (live) yield* checkouts.release(base);
 
         yield* tell("pushed", Told.pushed(pr, performed, ready));
-        yield* finish({ keys: [...heldFix.events, ...performed.posted] });
+        yield* finish({
+          keys: [...heldFix.events, ...performed.posted],
+          left: unsaid,
+        });
 
         return {
           outcome: "done",
@@ -1131,6 +1135,8 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         ...Talk.parse(said, items),
       ];
 
+      const unsaid = Talk.unsaid(items, talk);
+
       const summary = [
         ran?.outcome.summary ??
           `Fixed ${repo}#${number} in code: ${done.join(", ")}`,
@@ -1276,7 +1282,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               number,
               trusted: config.trusted,
               answered: [...taken, ...keys],
-              left: tracked.seen.left ?? [],
+              left: [...(tracked.seen.left ?? []), ...unsaid],
               answering: talk.map((say) => say.key),
               mends: events.some((event) => event.kind === "conflict"),
             })
@@ -1354,14 +1360,6 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         const performed = context.hold
           ? Talk.silent
           : yield* Talk.perform(repo, number, items, talk);
-
-        // With nothing changed, one nothing was said for either is still unanswered
-        const unsaid = items.flatMap(({ key: each }) =>
-          Talk.written(PullRequests.partsOf(each)?.kind) &&
-          !talk.some((say) => say.key === each)
-            ? [each]
-            : [],
-        );
 
         const ready = yield* settleDraft(keys, performed, unsaid);
 
@@ -1489,7 +1487,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const performed = yield* Talk.perform(repo, number, items, talk);
 
-      const ready = yield* settleDraft(keys, performed);
+      const ready = yield* settleDraft(keys, performed, unsaid);
 
       if (outcome === "show")
         yield* log
@@ -1509,7 +1507,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         recorded(`Pushed a fix: ${decided.row}`, ready),
         "fixed",
       );
-      yield* finish({ keys: [...keys, ...performed.posted] });
+      yield* finish({ keys: [...keys, ...performed.posted], left: unsaid });
 
       return {
         outcome: "done",

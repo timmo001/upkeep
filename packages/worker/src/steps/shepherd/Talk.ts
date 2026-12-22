@@ -100,6 +100,17 @@ export const named = (
     }),
   );
 
+/** The keys of the items a person or Copilot wrote that no line answers. */
+export const unsaid = (
+  items: ReadonlyArray<Item>,
+  talk: ReadonlyArray<Say>,
+): ReadonlyArray<string> =>
+  items.flatMap(({ key }) =>
+    written(partsOf(key)?.kind) && !talk.some((say) => say.key === key)
+      ? [key]
+      : [],
+  );
+
 /** A reply as it's posted: in its thread, or as a comment addressed to who it answers. */
 export const replyBody = (item: Item, text: string) =>
   threadOf(item.key) !== null || item.author === null

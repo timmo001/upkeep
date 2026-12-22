@@ -95,7 +95,7 @@ export const Seen = Schema.Struct({
   /** The keys of the events a fix has taken up. */
   takenUp: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   held: Schema.optionalKey(HeldFix),
-  /** The keys of the events taken up but still the user's: dropped, or nothing changed or said for them. */
+  /** The keys of the events taken up but still the user's: dropped, not pushed, or no line of the agent's answers them. */
   left: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** What has been said in Inbox threads, so a fix run again says it once. */
   told: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
