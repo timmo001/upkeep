@@ -701,7 +701,10 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           scope: scope === "light" ? "dashboard" : "light",
         },
       }),
-      step<Action, Act>({ server: { kind: "thread" } }),
+      // Seeded for the first time after a start from scratch, it rightly shows
+      ...(view.startedFresh
+        ? []
+        : [step<Action, Act>({ server: { kind: "thread" } })]),
       ...resize,
       ...(scope === "light"
         ? [
@@ -817,10 +820,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.problem, "nothing-goes-wrong").toEqual(false);
 
       if (view.connected) {
-        // Each share is in the box, unsent, exactly once, however it arrived
+        // Each share is in the box, unsent, exactly once, however it arrived.
+        // Words heard since join its line
         for (const link of view.shared)
           expect(
-            view.box.split("\n").filter((line) => line === link).length,
+            view.box.split(link).length - 1,
             "a-share-lands-in-the-box-once",
           ).toEqual(1);
         expect(view.pictures, "a-sent-picture-is-shown").toEqual(view.attached);
