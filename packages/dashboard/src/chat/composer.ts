@@ -572,6 +572,7 @@ export class Composer extends LitElement {
   private readonly noteRef = createRef<HTMLElement>();
   private readonly picker = createRef<HTMLInputElement>();
   private readonly heardRef = createRef<HTMLElement>();
+  private readonly speakRef = createRef<HTMLElement>();
 
   constructor() {
     super();
@@ -593,12 +594,16 @@ export class Composer extends LitElement {
     this.listening = false;
   }
 
-  /** Moves the keyboard to the box. */
+  /** Moves the keyboard to the box, or by voice to Tap to speak. */
   override focus() {
-    // On its first render the box isn't there yet
-    if (this.box.value === undefined)
-      void this.updateComplete.then(() => this.box.value?.focus());
-    else this.box.value.focus();
+    // On its first render neither is there yet
+    if ((this.box.value ?? this.speakRef.value) === undefined)
+      void this.updateComplete.then(() => this.focusInput());
+    else this.focusInput();
+  }
+
+  private focusInput() {
+    (this.box.value ?? this.speakRef.value)?.focus();
   }
 
   private readonly onViewport = () => {
@@ -759,7 +764,7 @@ export class Composer extends LitElement {
     }
 
     // The pointer or the Send button had the focus; typing carries on from here
-    this.box.value?.focus();
+    this.focusInput();
   }
 
   /** Asks the chat to stop the turn that's running. */
@@ -858,7 +863,7 @@ export class Composer extends LitElement {
 
     this.attached = this.attached.filter((each) => each.id !== id);
     this.problem = undefined;
-    this.box.value?.focus();
+    this.focusInput();
   }
 
   private readonly onPick = (event: Event) => {
@@ -1192,6 +1197,7 @@ export class Composer extends LitElement {
         ?loading=${this.listening}
         ?disabled=${this.blocked !== undefined}
         @click=${() => void this.speak()}
+        ${ref(this.speakRef)}
         >${this.listening ? "Listening…" : "Tap to speak"}</gw-button
       >
     </div>`;
