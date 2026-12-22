@@ -1,9 +1,10 @@
 /**
- * The Requests service over SQL: a thread of messages per token, General
- * woken with each new request and the files attached to it (`Files.ts`), and
- * each reply sent back to the person's thread and phones. A reply is also
- * announced on the speakers Settings names when the person is home between
- * 08:00 and 21:00 in the server's zone. A request spoken to a speaker is
+ * The Requests service over SQL: a thread of messages for each light token and
+ * one the user's own pages share (`thread.ts`), General woken with each new
+ * request and the files attached to it (`Files.ts`), and each reply sent back
+ * to the person's thread and phones. A light user's reply is also announced on
+ * the speakers Settings names when the person is home between 08:00 and 21:00
+ * in the server's zone; the user's never is. A request spoken to a speaker is
  * different: that speaker waits for the reply and says it, so it's announced
  * there, and only there, when it comes too late for that, in the same hours.
  * Starting from scratch marks what's in a thread as cleared: it's kept, but
@@ -46,6 +47,7 @@ import { envelope } from "./envelope.ts";
 import { Files } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
 import { spoken } from "./spoken.ts";
+import { threadFor, userThread } from "./thread.ts";
 
 interface Row {
   readonly id: string;
@@ -154,7 +156,7 @@ export const layerSql = Layer.effect(
 
     const threadOf = (asked: string | undefined) =>
       asked === undefined
-        ? Effect.map(caller, (found) => found.token)
+        ? Effect.map(caller, (found) => threadFor(found))
         : Effect.succeed(asked);
 
     const tokenOf = (id: string) =>
@@ -260,8 +262,9 @@ export const layerSql = Layer.effect(
       );
 
     const send = Effect.fn("Requests.send")(function* (input: Send) {
-      const { token: thread } = yield* caller;
-      const token = yield* tokenOf(thread);
+      const from = yield* caller;
+      const thread = threadFor(from, input.satellite !== undefined);
+      const token = yield* tokenOf(from.token);
 
       if (token === undefined)
         return yield* Effect.die("The caller's token is gone");
@@ -346,7 +349,7 @@ export const layerSql = Layer.effect(
     });
 
     const fresh = Effect.fn("Requests.fresh")(function* () {
-      const { token: thread } = yield* caller;
+      const thread = threadFor(yield* caller);
 
       yield* sql`UPDATE requests SET cleared = 1
         WHERE thread = ${thread} AND cleared = 0`.pipe(orDieSql);
@@ -388,6 +391,9 @@ export const layerSql = Layer.effect(
       if (asked.satellite !== undefined)
         return yield* announceThere(asked.satellite, asked, reply);
 
+      // A token made full again keeps its person, and the user's isn't said aloud
+      if (token.scope !== "light") return "not-asked";
+
       if (token.person === undefined) return "no-person";
 
       const speakers = (yield* infra.settings()).speakers ?? [];
@@ -411,15 +417,21 @@ export const layerSql = Layer.effect(
       const asked =
         rows[0] === undefined ? undefined : yield* messageOf(rows[0]);
 
+      // The user's thread belongs to no one token
       const token =
-        asked === undefined ? undefined : yield* tokenOf(asked.thread);
+        asked === undefined || asked.thread === userThread
+          ? undefined
+          : yield* tokenOf(asked.thread);
 
       // A revoked token has nobody left to answer
-      if (asked === undefined || token === undefined)
+      if (
+        asked === undefined ||
+        (asked.thread !== userThread && token === undefined)
+      )
         return yield* new RequestNotFound({ request: input.request });
 
       const message = yield* write({
-        thread: token.id,
+        thread: asked.thread,
         from: "general",
         text: input.text,
         replyTo: asked.id,
@@ -437,23 +449,24 @@ export const layerSql = Layer.effect(
 
       yield* arrived(message);
 
-      const phones = yield* push.send({
-        token: token.id,
-        notification: {
-          title: token.scope === "light" ? "Reply" : "Upkeep replied",
-          body: clipped(input.text),
-          url: "./",
-          urgent: true,
-          active: true,
-          key: `request:${message.id}`,
-        },
-      });
+      const notification = {
+        title: token?.scope === "light" ? "Reply" : "Upkeep replied",
+        body: clipped(input.text),
+        url: token === undefined ? "./?view=simple" : "./",
+        urgent: true,
+        active: true,
+        key: `request:${message.id}`,
+      };
 
-      const announced: Replied["announced"] = yield* announce(
-        token,
-        asked,
-        message,
-      );
+      const phones =
+        token === undefined
+          ? yield* push.sendToUser({ notification })
+          : yield* push.send({ token: token.id, notification });
+
+      const announced: Replied["announced"] =
+        token === undefined
+          ? "not-asked"
+          : yield* announce(token, asked, message);
 
       return { message, phones, announced } satisfies Replied;
     });

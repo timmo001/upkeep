@@ -1,8 +1,8 @@
 /**
- * Requests from home: one table of messages, a thread per token. Only the
- * Requests service reads or writes them. And one of the attached files
- * (`Files.ts`), each bound once sent: `request_id` is the request, or the
- * message to a session, it went with.
+ * Requests from home and the user's own messages: one table of messages, by
+ * thread (`thread.ts`). Only the Requests service reads or writes them. And one
+ * of the attached files (`Files.ts`), each bound once sent: `request_id` is the
+ * request, or the message to a session, it went with.
  */
 import type { Column } from "../store/baseline.ts";
 

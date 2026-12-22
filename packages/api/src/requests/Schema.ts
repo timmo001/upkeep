@@ -1,7 +1,7 @@
 /**
- * Requests from home: one small thread per light token, between the person
- * and General. It's the server's own record, never a view of General's
- * session, so nobody reads another's conversation.
+ * Requests from home: one small thread per light token, and one the user's own
+ * pages share, between the person and General. It's the server's own record,
+ * never a view of General's session, so nobody reads another's conversation.
  */
 import { Schema } from "effect";
 import { RequestFile, RequestFileId } from "../files.ts";
@@ -34,7 +34,7 @@ const Spoken = {
 
 export const Message = Schema.Struct({
   id: RequestId,
-  /** The token whose thread it is. */
+  /** The token whose thread it is, or `owner` for the one the user's pages share. */
   thread: Schema.NonEmptyString,
   from: Schema.Literals(["person", "general"]),
   text: Schema.String,
@@ -87,7 +87,7 @@ export const Reply = Schema.Struct({
   ),
 }).annotate({
   description:
-    "Answers a light user's request from home, in plain words. It shows in their chat, is pushed to their phone and, when they're home in the daytime, announced on the speakers. For a request spoken to a speaker, that speaker says the answer instead. suggestions are up to 4 short next replies, in their words, offered as buttons in their chat",
+    "Answers a request from home or the user's message from the simple page, in plain words. It shows in their chat and is pushed to their phones. A light user's is also announced on the speakers when they're home in the daytime, and for a request spoken to a speaker, that speaker says the answer instead. suggestions are up to 4 short next replies, in their words, offered as buttons in their chat",
 });
 
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}

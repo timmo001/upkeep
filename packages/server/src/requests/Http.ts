@@ -2,18 +2,18 @@
  * Requests from home over plain HTTP, for Home Assistant's speakers, so its
  * integration needn't speak Effect RPC: send one, and follow the replies as
  * server-sent events. Both take the tokens `requests.send` takes and call the
- * same Requests service, on the caller's own thread only. The stream carries
- * each message from the moment it opens, or each after `?after=<message id>`.
- * A missing or unknown token is a 401, another scope's a 403, a malformed
- * body a 400, and General out of reach a 503.
+ * same Requests service, on the caller's own threads only (`thread.ts`). The
+ * stream carries each message from the moment it opens, or each after
+ * `?after=<message id>`. A missing or unknown token is a 401, another scope's a
+ * 403, a malformed body a 400, and General out of reach a 503.
  *
  * Files attached to a message, to General from home or to a session from the
  * chat, go over plain HTTP too, too big for the page's socket:
- * `POST requestFilesPath?name=` keeps the body as the caller's own, for
- * `send`, `sessions.say` or `coordinators.freshSession` to name, and `GET` of
- * `<id>` reads one back, for who sent it, the dashboard, the CLI, agents and
- * the workers that put it where a session reads it. Another light token's
- * file is a 404, and one over the cap a 413.
+ * `POST requestFilesPath?name=` keeps the body in the thread the caller's
+ * words go in, for `send`, `sessions.say` or `coordinators.freshSession` to
+ * name, and `GET` of `<id>` reads one back, for who sent it, the dashboard, the
+ * CLI, agents and the workers that put it where a session reads it. Another
+ * light token's file is a 404, and one over the cap a 413.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import type { Caller } from "@upkeep/api/infra/Schema";
@@ -36,6 +36,7 @@ import {
 import { authenticate } from "../tokens/Authenticated.ts";
 import { Files, isFileId, type Kept } from "./Files.ts";
 import { askers } from "./Handlers.ts";
+import { threadFor } from "./thread.ts";
 
 export const requestsPath = "/api/requests";
 export const requestEventsPath = `${requestsPath}/events`;
@@ -106,21 +107,36 @@ const events = HttpRouter.add(
 
     const requests = yield* Service;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const thread = caller.value.token;
+    const own = caller.value.token;
+    const thread = threadFor(caller.value);
 
     const after = new URL(request.url, "http://upkeep").searchParams.get(
       "after",
     );
 
+    // What a full token sends is in the user's thread, but what it has spoken
+    // to a speaker is in its own, so it follows both
+    const threads = thread === own ? [own] : [own, thread];
+
     // The service's stream starts with the whole thread, so what's there as
     // this one opens is left out
     const seen = new Set<string>(
       after === null
-        ? (yield* requests.list({ thread })).map((each) => each.id)
+        ? (yield* Effect.forEach(threads, (each) =>
+            requests.list({ thread: each }),
+          ))
+            .flat()
+            .map((each) => each.id)
         : [],
     );
 
-    const messages = requests.changes({ thread }).pipe(
+    const changes = threads
+      .map((each) => requests.changes({ thread: each }))
+      .reduce((all, next) =>
+        Stream.merge(all, next, { haltStrategy: "either" }),
+      );
+
+    const messages = changes.pipe(
       Stream.filter((message) => {
         if (seen.has(message.id) || (after !== null && message.id <= after))
           return false;
@@ -187,7 +203,7 @@ const uploaded = HttpRouter.add(
     return yield* HttpServerResponse.schemaJson(RequestFile)(
       yield* files.write(
         {
-          thread: caller.value.token,
+          thread: threadFor(caller.value),
           name,
           mime: Option.getOrElse(
             Headers.get(request.headers, "content-type"),

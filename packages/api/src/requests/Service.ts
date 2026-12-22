@@ -1,6 +1,7 @@
 /**
- * The Requests service: a light user's thread and their words going to
- * General. The server implements it in `server/src/requests/`.
+ * The Requests service: a light user's thread, or the user's own, and their
+ * words going to General. The server implements it in
+ * `server/src/requests/`.
  */
 import { Context, type Effect, type Stream } from "effect";
 import type {

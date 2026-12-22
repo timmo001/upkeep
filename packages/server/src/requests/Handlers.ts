@@ -1,7 +1,7 @@
 /**
  * The requests tags' handlers. A light user sends and reads their own thread
- * and starts it from scratch; the dashboard and CLI may read any, and pick
- * from Home Assistant; only an agent replies.
+ * and starts it from scratch; the dashboard and CLI share the user's thread,
+ * may read any, and pick from Home Assistant; only an agent replies.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { Service } from "@upkeep/api/requests/Service";

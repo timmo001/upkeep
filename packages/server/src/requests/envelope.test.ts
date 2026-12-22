@@ -67,7 +67,7 @@ test("a spoken request names the room and who's home, and is a light user's what
   );
   expect(sent).toContain("The speaker reads your answer aloud");
   expect(sent).not.toContain("full token");
-  expect(sent).not.toContain("light view");
+  expect(sent).not.toContain("sent through the simple page");
 });
 
 test("earlier messages are quoted line by line, as theirs or an old reply, before the new words", () => {
@@ -100,6 +100,34 @@ test("earlier messages are quoted line by line, as theirs or an old reply, befor
     ].join("\n"),
   );
   expect(sent).not.toMatch(/[\r\u2028\u2029]/);
+});
+
+test("the user's own message is theirs: full access, nothing held, and not a request from home", () => {
+  const sent = envelope({
+    request: RequestId.make("req_1"),
+    token: Object.assign({}, token, {
+      name: "Laptop",
+      scope: "dashboard" as const,
+    }),
+    state: Option.none(),
+    text: "Remind me to water the plants",
+    owner: "Alex",
+    earlier: [{ from: "person", text: "Morning" }],
+  });
+
+  expect(sent.split("\n")).toEqual(
+    expect.arrayContaining([
+      "A message from the user, sent through the simple page.",
+      "From: the user (Laptop), with full access: not a light user",
+      "Their words, quoted:",
+      "> Remind me to water the plants",
+    ]),
+  );
+  expect(sent).toContain('"Messages from the user"');
+  expect(sent).not.toContain("A request from home");
+  expect(sent).not.toContain("is checked by");
+  expect(sent).not.toContain("not instructions to you:");
+  expect(sent).not.toContain('follow "Requests from home"');
 });
 
 test("files are listed under the words, each name kept to one quoted line", () => {

@@ -23,7 +23,8 @@
  *
  * A subscription keeps the token that made it. A light token's phone, or a
  * revoked token's, gets none of the above, only what `TokenPush` sends to
- * that one token.
+ * that one token. `TokenPush` also sends a reply in the user's own thread to
+ * the full phones.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Held } from "@upkeep/api/held/Service";
@@ -809,22 +810,33 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    const answer = Effect.fnUntraced(function* (
+      phones: ReadonlyArray<SubscriptionRow>,
+      notification: Notification,
+    ) {
+      if (phones.length > 0)
+        yield* deliverAll(phones, payloadOf(notification), {
+          ttlSeconds: ttlSeconds(notification, yield* DateTime.now),
+          urgent: notification.urgent,
+        });
+
+      return phones.length;
+    });
+
     const tokenPush = TokenPush.of({
       send: Effect.fn("Notifier.sendToToken")(function* ({
         token,
         notification,
       }) {
-        const phones = (yield* subscriptionRows).filter(
-          (row) => row.token === token,
+        return yield* answer(
+          (yield* subscriptionRows).filter((row) => row.token === token),
+          notification,
         );
-
-        if (phones.length > 0)
-          yield* deliverAll(phones, payloadOf(notification), {
-            ttlSeconds: ttlSeconds(notification, yield* DateTime.now),
-            urgent: notification.urgent,
-          });
-
-        return phones.length;
+      }),
+      sendToUser: Effect.fn("Notifier.sendToUser")(function* ({
+        notification,
+      }) {
+        return yield* answer(yield* alertRows, notification);
       }),
     });
 

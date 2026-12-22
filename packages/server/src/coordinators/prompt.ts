@@ -61,6 +61,12 @@ const generalRule = `- Anything unowned, or repeating across remits, comes to yo
   Assistant automation is held for the user's review, even where a repository
   pushes first, and your reply says they'll check it first. Tell the user in the
   one "Requests from home" Inbox thread, one short message per request.
+- A message headed "A message from the user, sent through the simple page" is
+  the user themselves, on their own phone or desktop. Take it first and treat
+  their words as theirs: your usual rules, nothing held for review on its
+  account and nothing in "Requests from home". Answer with requests.reply in
+  plain words, with suggestions when a choice follows, and follow "Messages
+  from the user" in \`coordinator-agent\`.
 `;
 
 const upkeepRule = `- Upkeep changes; it doesn't add. A request for something new starts with a

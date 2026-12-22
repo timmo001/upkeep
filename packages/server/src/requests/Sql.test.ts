@@ -25,8 +25,26 @@ import { layerSql } from "./Sql.ts";
 
 const announced: Array<readonly [string, ReadonlyArray<string>]> = [];
 
+/** What was pushed: to one token's phones, or to the user's. */
+const pushed: Array<readonly [string, string]> = [];
+
 const layer = layerSql.pipe(
-  Layer.provide(Layer.succeed(TokenPush, { send: () => Effect.succeed(0) })),
+  Layer.provide(
+    Layer.succeed(TokenPush, {
+      send: ({ token, notification }) =>
+        Effect.sync(() => {
+          pushed.push([token, notification.url ?? ""]);
+
+          return 1;
+        }),
+      sendToUser: ({ notification }) =>
+        Effect.sync(() => {
+          pushed.push(["user", notification.url ?? ""]);
+
+          return 2;
+        }),
+    }),
+  ),
   Layer.provide(
     Layer.succeed(HomeAssistant, {
       home: Effect.succeed({ people: [], speakers: [] }),
@@ -157,6 +175,148 @@ test("a spoken request's reply names it, keeps to its conversation and is announ
   expect(result.followUp).toContain("> Is the bin out?");
   expect(result.followUp).toContain("> Yes, it's out");
   expect(result.followUp).not.toContain("Play the radio");
+});
+
+test("the user's pages share one thread: a reply reaches all their phones and is never announced, and a speaker or a light user stays apart", async () => {
+  announced.length = 0;
+  pushed.length = 0;
+
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const requests = yield* Service;
+      const { wakes } = yield* recordSessions;
+
+      const issue = (name: string, scope: "dashboard" | "cli" | "light") =>
+        infra
+          .issueToken({ name, scope })
+          .pipe(Effect.map((issued) => issued.token.id));
+
+      const laptop = yield* issue("Laptop", "dashboard");
+      const phone = yield* issue("Phone", "cli");
+      const sam = yield* issue("Sam", "light");
+
+      // A light user's phone made full again keeps its person
+      const upgraded = (yield* infra.issueToken({
+        name: "Upgraded",
+        scope: "light",
+        person: "person.alex",
+      })).token.id;
+
+      yield* infra.setTokenScope({ id: upgraded, scope: "dashboard" });
+      yield* infra.setSettings(
+        Object.assign({}, yield* infra.settings(), {
+          speakers: ["assist_satellite.hall"],
+        }),
+      );
+
+      const as = <A, E, R>(
+        token: string,
+        scope: "dashboard" | "cli" | "light",
+        call: Effect.Effect<A, E, R>,
+      ) => call.pipe(Effect.provideService(CurrentCaller, { token, scope }));
+
+      const texts = (token: string, scope: "dashboard" | "cli" | "light") =>
+        as(token, scope, requests.list({})).pipe(
+          Effect.map((messages) => messages.map((each) => each.text)),
+        );
+
+      yield* TestClock.adjust("12 hours");
+
+      const sent = yield* as(
+        laptop,
+        "dashboard",
+        requests.send({ text: "Water the plants" }),
+      );
+
+      const onPhone = yield* texts(phone, "cli");
+      const onSam = yield* texts(sam, "light");
+
+      const spokenByFull = yield* as(
+        laptop,
+        "dashboard",
+        requests.send({
+          text: "Is the bin out?",
+          satellite: "assist_satellite.kitchen",
+        }),
+      );
+
+      const answered = yield* requests.reply({
+        request: sent.id,
+        text: "I'll remind you at 6",
+      });
+
+      const fromUpgraded = yield* as(
+        upgraded,
+        "dashboard",
+        requests.send({ text: "Hello" }),
+      );
+
+      const toUpgraded = yield* requests.reply({
+        request: fromUpgraded.id,
+        text: "Hi",
+      });
+
+      // Revoking the device that asked leaves their thread answerable
+      yield* infra.revokeToken({ id: laptop });
+
+      const afterRevoke = yield* requests.reply({
+        request: sent.id,
+        text: "Done",
+      });
+
+      const beforeFresh = yield* texts(phone, "cli");
+
+      yield* as(phone, "cli", requests.fresh());
+
+      return {
+        threads: [sent.thread, spokenByFull.thread === laptop],
+        onPhone,
+        onSam,
+        woken: (yield* Ref.get(wakes))[0]?.message.split("\n")[0],
+        replies: [answered, toUpgraded, afterRevoke].map((each) => [
+          each.message.thread,
+          each.announced,
+          each.phones,
+        ]),
+        beforeFresh,
+        fresh: yield* texts(upgraded, "dashboard"),
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      Effect.provide(TestClock.layer()),
+    ),
+  );
+
+  expect(result.threads).toEqual(["owner", true]);
+  expect(result.onPhone).toEqual(["Water the plants"]);
+  expect(result.onSam).toEqual([]);
+  expect(result.woken).toBe(
+    "A message from the user, sent through the simple page.",
+  );
+  expect(result.replies).toEqual([
+    ["owner", "not-asked", 2],
+    ["owner", "not-asked", 2],
+    ["owner", "not-asked", 2],
+  ]);
+  // Ids made in one instant of the test clock don't order among themselves
+  expect(result.beforeFresh.toSorted()).toEqual(
+    [
+      "Water the plants",
+      "I'll remind you at 6",
+      "Hello",
+      "Hi",
+      "Done",
+    ].toSorted(),
+  );
+  expect(result.fresh).toEqual([]);
+  expect(pushed.map(([to, url]) => `${to} ${url}`)).toEqual([
+    "user ./?view=simple",
+    "user ./?view=simple",
+    "user ./?view=simple",
+  ]);
+  expect(announced).toEqual([]);
 });
 
 test("a request takes only the sender's unbound files, starts or wakes General with them, keeps them for another try when it doesn't go, and sweeps what nothing took, then what it took", async () => {
