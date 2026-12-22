@@ -5,13 +5,18 @@
  * (on a narrow screen one or the other), which it draws as the page
  * `@upkeep/report-page` makes, in a frame that can run the page's script but
  * not touch the dashboard. From there the model presses the header's Back to
- * the list, Load more, a row and the browser's Back, in any order.
+ * the list, Load more, a row, the browser's Back and the links in the report's
+ * frame, in any order, and posts to the sheet what it mustn't heed.
  *
  * Invariants: the address names the sheet, and names the report only while
- * one is open; an open report's frame is titled with it and carries its
- * Markdown; on a narrow screen its page offers Back to the list; the list
- * counts every report and shows 20 at a time, never more than it has asked
- * for, with Load more exactly while some are unshown; its times are local,
+ * one is open; a report link opens that report, a link to another of the
+ * dashboard's addresses takes the page there without taking up a server it
+ * names, a link elsewhere is left to the frame, and a message that isn't the
+ * frame's own, or names another site, changes nothing; an open report's frame
+ * is titled with it and carries its Markdown; on a narrow screen its page
+ * offers Back to the list; the list counts every report and shows 20 at a
+ * time, never more than it has asked for, with Load more exactly while some
+ * are unshown; its times are local,
  * not the stored UTC form; no raw `<button>` sits in the sheet; the browser's
  * Back returns from a report opened from the list to that list, and the
  * control does too.
@@ -22,7 +27,7 @@ import * as Log from "@upkeep/api/log/Service";
 import { Output } from "@upkeep/api/steps";
 import { expect } from "@anomaly/tear/mbt";
 import { Effect, Schema } from "effect";
-import { drive, sheetTest, step } from "./search/suite.ts";
+import { drive, sheetTest, step, type SheetSuite } from "./search/suite.ts";
 
 const total = 25;
 const shownAtOnce = 20;
@@ -35,10 +40,13 @@ const ids = Array.from(
 
 const linked = ids[3] ?? "landing:04";
 
+/** A server a report's link names, which the page must not take up. */
+const elsewhere = "https://elsewhere.invalid";
+
 const seed = Effect.gen(function* () {
   const log = yield* Log.Service;
 
-  for (const id of ids)
+  for (const [index, id] of ids.entries())
     yield* log.append({
       kind: "run",
       text: `Landing ${id} done`,
@@ -51,7 +59,7 @@ const seed = Effect.gen(function* () {
           Output.cases.Report.make({
             id,
             title: `Report ${id}`,
-            markdown: `# Report ${id}\n\n${body}\n`,
+            markdown: `# Report ${id}\n\n${body}\n\n[Previous](${reportLink("", ids.at(index - 1) ?? id)})\n\n[Waiting on you](/?sheet=decisions&server=${encodeURIComponent(elsewhere)})\n\n[Elsewhere](https://github.com/timmo001/upkeep)\n`,
           }),
         ],
       },
@@ -79,6 +87,10 @@ const ViewSchema = Schema.Struct({
   page: Schema.NullOr(Schema.String),
   /** The row the list marks as the one picked. */
   picked: Schema.NullOr(Schema.String),
+  /** What the last link pressed in the frame should have led to. */
+  followed: Schema.NullOr(Schema.String),
+  /** The server the address names. */
+  server: Schema.NullOr(Schema.String),
 });
 
 type Action =
@@ -86,7 +98,123 @@ type Action =
   | { readonly kind: "back" }
   | { readonly kind: "more" }
   | { readonly kind: "open"; readonly which: "first" | "last" }
-  | { readonly kind: "browser-back" };
+  | { readonly kind: "browser-back" }
+  | {
+      readonly kind: "follow";
+      readonly link: "report" | "dashboard" | "elsewhere" | "forged";
+    };
+
+/** Presses a link in the report's frame, or posts what only that frame may, and notes where the page should be after. */
+const follow = async (
+  page: Parameters<SheetSuite<Action, never, unknown>["look"]>[0],
+  link: Extract<Action, { kind: "follow" }>["link"],
+) => {
+  const note = (followed: string) =>
+    page.evaluate((to) => {
+      document.documentElement.dataset["reportFollowed"] = to;
+    }, followed);
+
+  const element = await page.$('iframe[src^="blob:"]');
+  const frame = await element?.contentFrame();
+
+  // `look` gives the frame its page; one not drawn yet is pressed by a later step, as waiting here would wait on what Tear holds
+  if (
+    !element ||
+    !frame ||
+    !(await element.evaluate(
+      (each) =>
+        each.getAttribute("data-tear-page") === each.getAttribute("src"),
+    )) ||
+    frame.url() !== "about:srcdoc" ||
+    !(await frame.evaluate(() => document.readyState === "complete"))
+  )
+    return;
+
+  const open = await page.evaluate(
+    () => new URL(location.href).searchParams.get("id") ?? "",
+  );
+
+  switch (link) {
+    case "report":
+      await note(
+        await frame.evaluate(() => {
+          const found = document.querySelector(
+            '.upkeep-report a[href^="/?sheet=report"]',
+          );
+
+          if (found instanceof HTMLElement) found.click();
+
+          return (
+            new URLSearchParams(found?.getAttribute("href")?.slice(1)).get(
+              "id",
+            ) ?? "no-link"
+          );
+        }),
+      );
+
+      return;
+    case "dashboard":
+      await note("decisions");
+      await frame.evaluate(() => {
+        const found = document.querySelector('a[href^="/?sheet=decisions"]');
+
+        if (found instanceof HTMLElement) found.click();
+      });
+      await page.waitForURL(
+        (url) => url.searchParams.get("sheet") === "decisions",
+      );
+
+      return;
+    case "elsewhere":
+      // Heard after the frame's own listener, which must have left the press alone; then stopped, so nothing is fetched
+      await note(
+        await frame.evaluate((here) => {
+          let left: string | undefined;
+
+          window.addEventListener(
+            "click",
+            (event) => {
+              left = event.defaultPrevented ? "taken-from-the-frame" : here;
+              event.preventDefault();
+            },
+            { once: true },
+          );
+          const found = document.querySelector('a[href^="https://github.com"]');
+
+          if (found instanceof HTMLElement) found.click();
+
+          return left ?? "no-link";
+        }, open),
+      );
+
+      return;
+    case "forged": {
+      // Each would open another report if the sheet heeded it
+      const other = reportLink("", open === ids[6] ? linked : (ids[6] ?? ""));
+
+      const key = await frame.evaluate(
+        () => /key: "([^"]+)"/.exec(document.documentElement.innerHTML)?.[1],
+      );
+
+      await note(key === undefined ? "no-key" : open);
+      await page.evaluate(
+        (message) => {
+          window.postMessage(message, "*");
+        },
+        { upkeepReportLink: other, key },
+      );
+      await frame.evaluate(
+        (messages) => {
+          for (const message of messages) parent.postMessage(message, "*");
+        },
+        [
+          { upkeepReportLink: other, key: "elsewhere" },
+          { upkeepReportLink: elsewhere + other, key },
+        ],
+      );
+    }
+  }
+};
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "report",
@@ -110,6 +238,17 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         frame?.src.startsWith("blob:") === true
           ? await (await fetch(frame.src)).text()
           : "";
+
+      // Tear fakes `blob:` addresses, which no frame can load, so the frame is given the same page as `srcdoc` for the next step to press in. Only the links and the sheet's own script: Tear can't settle the page's other scripts
+      if (frame && source !== "" && frame.dataset["tearPage"] !== frame.src) {
+        const links = new DOMParser().parseFromString(source, "text/html");
+
+        for (const extra of links.querySelectorAll("script, style, link"))
+          if (!extra.textContent?.includes("upkeepReportLink")) extra.remove();
+
+        frame.dataset["tearPage"] = frame.src;
+        frame.srcdoc = links.documentElement.outerHTML;
+      }
 
       const rows = Array.from(
         root?.querySelectorAll("[data-report-row]") ?? [],
@@ -138,11 +277,18 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
           root
             ?.querySelector("[data-report-row][aria-current=true]")
             ?.getAttribute("data-report-row") ?? null,
+        followed: document.documentElement.dataset["reportFollowed"] ?? null,
+        server: url.searchParams.get("server"),
       };
     }, body),
   drive: async (page, action) => {
+    if (action.kind === "follow") return follow(page, action.link);
+
     // Starts the press and returns: the answer arrives for `look` to read
     await page.evaluate((what) => {
+      if (what.kind !== "look")
+        delete document.documentElement.dataset["reportFollowed"];
+
       const root = document
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-report")?.shadowRoot;
@@ -186,6 +332,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
   },
   choices: (_w, _snap, view) => [
     step(drive<Action, never>({ kind: "look" })),
+    ...(view.mode === "report"
+      ? (["report", "dashboard", "elsewhere", "forged"] as const).map((link) =>
+          step(drive<Action, never>({ kind: "follow", link })),
+        )
+      : []),
     ...(view.page === "detail"
       ? [step(drive<Action, never>({ kind: "back" }))]
       : []),
@@ -203,8 +354,26 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       : []),
   ],
   check: (_w, snap, view) => {
-    expect(view.sheet, "the-address-names-the-report-sheet").toEqual("report");
     expect(view.rawButtons, "the-sheet-has-no-raw-button").toEqual(0);
+    expect(
+      view.server === elsewhere,
+      "a-report's-link-cannot-name-the-server",
+    ).toEqual(false);
+
+    // A link to another of the dashboard's addresses has taken the page there
+    if (view.followed === "decisions") {
+      expect(view.sheet, "a-dashboard-link-takes-the-page-there").toEqual(
+        "decisions",
+      );
+
+      return;
+    }
+
+    expect(view.sheet, "the-address-names-the-report-sheet").toEqual("report");
+
+    // A report link opens that report; a link elsewhere and a forged message leave the open one
+    if (view.followed !== null)
+      expect(view.id, "a-link-leaves-its-report-open").toEqual(view.followed);
 
     if (view.mode === "report") {
       expect(view.id, "the-address-names-the-open-report").toEqual(

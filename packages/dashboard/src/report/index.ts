@@ -12,12 +12,17 @@
  * takes a history entry of its own, so the header's Back to the list, Esc and
  * the browser's Back all return to it (`Picked` keeps that). A report has no
  * page outside the dashboard.
+ *
+ * The frame is sandboxed and loaded from a `blob:` address, where a link to the
+ * dashboard goes nowhere, so the frame posts a press on one to the sheet: a
+ * report opens here, and any other address takes the page there. Every other
+ * link is the frame's own.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Report, ReportListing } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
 import { render } from "@upkeep/report-page";
-import { DateTime, Effect, Fiber } from "effect";
+import { DateTime, Effect, Fiber, Option, Schema } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -27,6 +32,7 @@ import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { phCaretLeft } from "../icons.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import { Picked, within } from "../shell/picked.ts";
+import { followAddress } from "../shell/route.ts";
 import "../shell/split.ts";
 
 type Listing =
@@ -47,9 +53,34 @@ type Shown =
       readonly report: Report;
       /** The page as a blob the frame loads, so its 1.5 MB isn't an attribute on the element. */
       readonly url: string;
+      /** Written into that page, so a message can be told from one of a page the frame has since left for. */
+      readonly key: string;
     }
   | { readonly kind: "missing"; readonly id: string }
   | { readonly kind: "failed" };
+
+/** What the frame posts when a link to the dashboard is pressed in it. */
+const Followed = Schema.Struct({
+  upkeepReportLink: Schema.String,
+  /** The key of the frame's page. */
+  key: Schema.String,
+});
+
+const decodeFollowed = Schema.decodeUnknownOption(Followed);
+
+/** Added to the frame's page: posts a plain press on a link to `origin` rather than following it. */
+const linkScript = (origin: string, key: string) => `<script>
+addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+
+  const href = event.target.closest?.("a[href]")?.getAttribute("href");
+
+  if (!href || href.startsWith("#") || URL.parse(href, ${JSON.stringify(origin)})?.origin !== ${JSON.stringify(origin)}) return;
+
+  event.preventDefault();
+  parent.postMessage({ upkeepReportLink: href, key: ${JSON.stringify(key)} }, "*");
+});
+</script>`;
 
 /** How many reports the list adds at a time. */
 const listed = 20;
@@ -207,6 +238,9 @@ export class ReportSheet extends LitElement {
 
   private sheet: GwSheet | null = null;
 
+  /** A report link took the focus with the frame it was in, so the next report's page is given it. */
+  private refocus = false;
+
   private readonly picked = new Picked(this, {
     param: "id",
     sheet: "report",
@@ -244,11 +278,13 @@ export class ReportSheet extends LitElement {
 
     this.sheet = sheet instanceof GwSheet ? sheet : null;
     this.sheet?.addEventListener("keydown", this.onSheetKey);
+    window.addEventListener("message", this.onMessage);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.sheet?.removeEventListener("keydown", this.onSheetKey);
+    window.removeEventListener("message", this.onMessage);
     this.cancel();
 
     // The address names the report only while its sheet is open
@@ -347,13 +383,28 @@ export class ReportSheet extends LitElement {
     this.loadingReport = remote.runFork(
       Effect.flatMap(Log.Service, (log) => log.report({ id })).pipe(
         Effect.match({
-          onSuccess: (report): Shown => ({
-            kind: "report",
-            report,
-            url: URL.createObjectURL(
-              new Blob([render(report)], { type: "text/html" }),
-            ),
-          }),
+          onSuccess: (report): Shown => {
+            // Not `randomUUID`, which a page on plain HTTP hasn't
+            const key = crypto.getRandomValues(new Uint32Array(4)).join("-");
+
+            return {
+              kind: "report",
+              report,
+              key,
+              url: URL.createObjectURL(
+                new Blob(
+                  [
+                    // In the head, so a link is never drawn before its listener
+                    render(report).replace(
+                      "<head>",
+                      () => `<head>${linkScript(location.origin, key)}`,
+                    ),
+                  ],
+                  { type: "text/html;charset=utf-8" },
+                ),
+              ),
+            };
+          },
           onFailure: (): Shown => ({ kind: "missing", id }),
         }),
         Effect.tap((shown) => Effect.sync(() => show(shown))),
@@ -396,6 +447,50 @@ export class ReportSheet extends LitElement {
       ),
     );
   }
+
+  /** A link to the dashboard pressed in the report's frame, and nothing from anywhere else. */
+  private readonly onMessage = (event: MessageEvent) => {
+    const shown = this.shown;
+    const frame = within(this, "iframe");
+
+    if (
+      shown.kind !== "report" ||
+      !(frame instanceof HTMLIFrameElement) ||
+      event.source !== frame.contentWindow
+    )
+      return;
+
+    const followed = decodeFollowed(event.data);
+
+    if (Option.isNone(followed) || followed.value.key !== shown.key) return;
+
+    const url = URL.parse(followed.value.upkeepReportLink, location.origin);
+
+    if (url?.origin !== location.origin) return;
+
+    const id = url.searchParams.get("id");
+
+    if (
+      url.pathname === location.pathname &&
+      url.searchParams.get("sheet") === "report" &&
+      id !== null
+    ) {
+      this.refocus = id !== this.picked.selected;
+      this.picked.pick(id);
+
+      return;
+    }
+
+    // Which server the page sends its token to stays as it is: a report can't name another
+    for (const key of ["server", "rpc"]) {
+      const current = new URLSearchParams(location.search).get(key);
+
+      if (current === null) url.searchParams.delete(key);
+      else url.searchParams.set(key, current);
+    }
+
+    followAddress(url);
+  };
 
   private readonly onKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -462,6 +557,11 @@ export class ReportSheet extends LitElement {
   override updated() {
     this.toggleAttribute("data-narrow", this.picked.narrow);
     this.dataset["page"] = this.picked.page ?? "split";
+
+    if (this.refocus && this.shown.kind !== "loading") {
+      this.refocus = false;
+      (within(this, "[data-action=back]") ?? within(this, "iframe"))?.focus();
+    }
   }
 
   private bar(title: string) {

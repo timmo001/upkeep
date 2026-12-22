@@ -24,6 +24,7 @@ import { Schema } from "effect";
 import config from "../pwa.config.ts";
 import { phBriefcase, phChatCircle, phGearSix, phTray } from "./icons.ts";
 import { storedToken, tokenKey } from "./shell/remote.ts";
+import { followAddress } from "./shell/route.ts";
 
 const TokenReply = Schema.Struct({ token: Schema.NullOr(Schema.String) });
 
@@ -37,35 +38,11 @@ const shortcutIcons = new Map([
   ["Automations", phGearSix],
 ]);
 
-/**
- * Shows where a tapped notification or shortcut leads, the way Back and
- * Forward do: the address changes and the page follows it (`App`'s
- * `popstate`), with no reload. A link to another page of the server is
- * loaded; one to anywhere else is the app's to open outside.
- */
+/** Shows where a tapped notification or shortcut leads; a link to anywhere but the server is the app's to open outside. */
 const routeDeepLink = (link: string) => {
   const url = URL.parse(link, document.baseURI);
 
-  if (url === null || url.origin !== location.origin) return;
-
-  if (url.pathname !== location.pathname) {
-    location.assign(url);
-
-    return;
-  }
-
-  // A link that names no chat (a sheet alone) leaves the open one as it is
-  if (!url.searchParams.has("coordinator") && !url.searchParams.has("session"))
-    for (const key of ["coordinator", "session"]) {
-      const open = new URLSearchParams(location.search).get(key);
-
-      if (open !== null) url.searchParams.set(key, open);
-    }
-
-  if (url.href === location.href) return;
-
-  history.pushState(null, "", url);
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  if (url !== null && url.origin === location.origin) followAddress(url);
 };
 
 /** Connects to the app and keeps its token for the page; an app that doesn't answer leaves the page as it was. */
