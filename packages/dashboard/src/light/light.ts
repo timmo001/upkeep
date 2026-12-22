@@ -312,6 +312,8 @@ export class Light extends LitElement {
   private watching: Fiber.Fiber<void> | undefined;
   private sent = 0;
   private readonly fetching = new Set<string>();
+  /** Pictures uploaded whose message isn't on the thread yet, by file id. */
+  private readonly uploaded = new Map<string, Attached>();
   /** Counts the times the pictures were thrown away, so one still being fetched is too. */
   private cleared = 0;
   /** Whether the thread is scrolled to its end, so a new message keeps it there. */
@@ -408,6 +410,21 @@ export class Light extends LitElement {
   }
 
   private take(message: Message) {
+    // What this page uploaded is already here, so it needn't be fetched
+    for (const file of message.files ?? []) {
+      const own = this.uploaded.get(file.id);
+
+      if (own === undefined) continue;
+
+      this.uploaded.delete(file.id);
+
+      if (pictureTypes.has(file.mime))
+        this.keep(
+          file.id,
+          URL.createObjectURL(new Blob([bytesOf(own)], { type: file.mime })),
+        );
+    }
+
     if (this.messages.some((each) => each.id === message.id)) return;
 
     this.messages = [...this.messages, message].toSorted((a, b) =>
@@ -434,11 +451,19 @@ export class Light extends LitElement {
     this.problem = undefined;
     this.atEnd = true;
 
+    const ids: Array<string> = [];
+
+    const sending = (id: string, file: Attached) => {
+      ids.push(id);
+      this.uploaded.set(id, file);
+    };
+
     const done = () => {
       this.pending = this.pending.filter((each) => each.key !== key);
     };
 
     const back = (problem: string) => {
+      for (const id of ids) this.uploaded.delete(id);
       done();
       this.problem = problem;
 
@@ -457,7 +482,10 @@ export class Light extends LitElement {
               error instanceof Refused && error.status !== 0
                 ? error
                 : new Refused(0, offline),
-          }),
+          }).pipe(
+            // Before the send: its message can arrive ahead of the reply
+            Effect.tap((id) => Effect.sync(() => sending(id, file))),
+          ),
         );
 
         const requests = yield* RequestsService.Service;
@@ -472,20 +500,9 @@ export class Light extends LitElement {
             const shown = this.pending.some((each) => each.key === key);
 
             done();
+            revoke(attachments);
 
-            if (!shown) return revoke(attachments);
-
-            // What was picked is what was stored, so it needn't be fetched
-            for (const [index, file] of (message.files ?? []).entries()) {
-              const preview = attachments[index]?.preview;
-
-              if (preview === undefined) continue;
-
-              if (pictureTypes.has(file.mime)) this.keep(file.id, preview);
-              else URL.revokeObjectURL(preview);
-            }
-
-            this.take(message);
+            if (shown) this.take(message);
           },
           onFailure: (error) => back(error.message),
         }),

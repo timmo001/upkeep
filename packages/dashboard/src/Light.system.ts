@@ -69,6 +69,8 @@ const ViewSchema = Schema.Struct({
   /** How many sends with files are on the thread since it last started from scratch. */
   attached: Schema.Int,
   pictures: Schema.Int,
+  /** How many of the pictures it sent this page load has asked the server for. */
+  refetched: Schema.Int,
   files: Schema.Array(Schema.String),
   saves: Schema.Int,
   /** How many files were asked to be saved. */
@@ -222,13 +224,23 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     const root = document.documentElement.dataset;
     root.tearFiles = String(Number(root.tearFiles ?? "0") + by);
   };
+  // The pictures this page load uploaded, which it has no need to ask for
+  const uploaded = new Set();
   window.fetch = function (...args) {
     const before = counted();
     const reply = monitored.apply(this, args);
-    if (String(args[0]).includes("/api/requests/files")) {
+    const address = String(args[0]);
+    if (address.includes("/api/requests/files")) {
+      const root = document.documentElement.dataset;
+      if (uploaded.has(address.split("/api/requests/files/")[1]))
+        root.tearRefetched = String(Number(root.tearRefetched ?? "0") + 1);
       files(1);
       reply
-        .then((response) => response.clone().arrayBuffer())
+        .then(async (response) => {
+          if (args[1]?.method !== "POST") return response.clone().arrayBuffer();
+          const file = await response.clone().json();
+          if (file.mime.startsWith("image/")) uploaded.add(file.id);
+        })
         .catch(() => undefined)
         .finally(() => files(-1));
     }
@@ -324,6 +336,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         attached: Number(sessionStorage.getItem("tear.attached") ?? "0"),
         pictures:
           light?.querySelectorAll("li.message [data-picture] img").length ?? 0,
+        refetched: Number(
+          document.documentElement.dataset["tearRefetched"] ?? "0",
+        ),
         files: [
           ...(light?.querySelectorAll("li.message [data-download]") ?? []),
         ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
@@ -686,6 +701,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             "a-share-lands-in-the-box-once",
           ).toEqual(1);
         expect(view.pictures, "a-sent-picture-is-shown").toEqual(view.attached);
+        expect(view.refetched, "a-sent-picture-is-not-fetched-back").toEqual(0);
         expect(view.files, "a-sent-file-shows-its-name-and-size").toEqual(
           Array.from({ length: view.attached }, () => "bill.pdf (4 B)"),
         );
