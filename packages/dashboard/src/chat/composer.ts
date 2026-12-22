@@ -338,12 +338,41 @@ export class Composer extends LitElement {
       justify-content: space-between;
     }
 
-    /* The queued count takes the room left before the model button */
+    /* The queued count never shrinks: the model button gives way to it */
     .queue {
-      flex: 1;
-      min-inline-size: 0;
-      overflow: hidden;
+      flex: 1 0 auto;
       white-space: nowrap;
+    }
+
+    .queue gw-chip::part(icon) {
+      display: none;
+    }
+
+    /* A phone has room for the stack icon and the number alone */
+    @media (max-width: 24.5rem) {
+      .queue gw-chip {
+        --gw-chip-scale: 0.6;
+      }
+
+      .queue gw-chip::part(icon) {
+        display: block;
+      }
+
+      .queue .word {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+      }
+    }
+
+    /* Mid-turn with a queue and voice, 320px has no room for the model too */
+    @media (max-width: 21rem) {
+      .toolbar:has(.queue):has([data-stop]):has([data-swap])
+        slot[name="model"] {
+        display: none;
+      }
     }
 
     /* The model button gives way first, truncating its model name and never its variant */
@@ -1297,8 +1326,10 @@ export class Composer extends LitElement {
         ${
           this.queued > 0
             ? html`<div class="queue">
-                <gw-chip size="small" data-queued
-                  >${this.queued} queued</gw-chip
+                <gw-chip size="small" icon=${phStack} data-queued
+                  ><span
+                    >${this.queued}<span class="word"> queued</span></span
+                  ></gw-chip
                 >
               </div>`
             : nothing
