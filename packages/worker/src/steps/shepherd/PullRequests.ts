@@ -61,7 +61,7 @@ const Thread = Schema.Struct({
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
 const baseFields =
-  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner } stack { number size entries(first: 50) { nodes { position pullRequest { number } } } }";
+  "number title url state updatedAt merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner } stack { number size entries(first: 50) { nodes { position pullRequest { number } } } }";
 
 /** A pull request's GitHub stack as a read has it, every entry merged ones too. */
 const GitHubStack = Schema.NullOr(
@@ -106,6 +106,7 @@ const Light = {
   title: Schema.String,
   url: Schema.String,
   state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+  updatedAt: Schema.String,
   merged: Schema.Boolean,
   mergeable: Schema.String,
   mergeStateStatus: Schema.String,
@@ -259,6 +260,8 @@ export interface Glance {
   readonly title: string;
   readonly url: string;
   readonly state: "OPEN" | "CLOSED" | "MERGED";
+  /** When a review, comment, push or other change to it was last made. */
+  readonly updatedAt: string;
   readonly mergeable: string;
   /** Such as CLEAN, BEHIND, DIRTY or BLOCKED. */
   readonly mergeState: string;
@@ -304,8 +307,21 @@ const variables = (repo: string, number: number) => {
   return { owner, name, number };
 };
 
-/** What a pass compares to tell whether anything moved since the last full read. */
-export const markOf = (glance: Glance) => `${glance.head}:${glance.checks}`;
+/**
+ * What a pass compares to tell whether anything moved since the last full read:
+ * the head, its checks, when the pull request was last updated and whether it
+ * conflicts, which can change as the base moves without the rest doing so.
+ * While GitHub works that out it reads UNKNOWN, so the `last` mark's answer
+ * stands.
+ */
+export const markOf = (glance: Glance, last?: string) => {
+  const conflicts =
+    glance.mergeable === "UNKNOWN"
+      ? last?.endsWith(":conflict") === true
+      : glance.mergeable === "CONFLICTING";
+
+  return `${glance.head}:${glance.checks}:${glance.updatedAt}${conflicts ? ":conflict" : ""}`;
+};
 
 /** Where a pull request stands, in one small query. */
 export const glance = Effect.fnUntraced(function* (
@@ -328,6 +344,7 @@ export const glance = Effect.fnUntraced(function* (
     title: pull.title,
     url: pull.url,
     state: pull.state,
+    updatedAt: pull.updatedAt,
     mergeable: pull.mergeable,
     mergeState: pull.mergeStateStatus,
     head: pull.headRefOid,
@@ -384,6 +401,7 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
     title: pull.title,
     url: pull.url,
     state: pull.state,
+    updatedAt: pull.updatedAt,
     mergeable: pull.mergeable,
     mergeState: pull.mergeStateStatus,
     head: pull.headRefOid,

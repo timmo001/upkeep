@@ -19,7 +19,9 @@ with a `mode`:
 - `fix`: fixes it, code first and an agent for the rest, and lands each fix by
   the pull request's setting.
 - `sweep`: hourly, in work time. Catches up on every pull request, lets go of
-  merged and closed ones, and resumes those held back outside work time.
+  merged and closed ones, and resumes those held back outside work time. It
+  reads one in full only when something moved since the last read: a new commit,
+  its checks, a review or comment, or a conflict with its base.
 
 It runs on events plus the hourly sweep, in work time only, and the automations
 have no schedule while they're off. It never merges by itself. Once it looks

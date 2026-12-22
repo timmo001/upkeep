@@ -639,19 +639,20 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           pushed !== undefined && "sha" in pushed ? [pushed] : [];
 
         // What the fix said to do on GitHub goes up now it has
-        if (!context.hold)
-          yield* Talk.perform(
-            repo,
-            number,
-            heldFix.items ?? [],
-            heldFix.talk ?? [],
-          );
+        const posted = context.hold
+          ? []
+          : yield* Talk.perform(
+              repo,
+              number,
+              heldFix.items ?? [],
+              heldFix.talk ?? [],
+            );
 
         yield* record("fixed", "Pushed the fix the user approved", "fixed");
 
         if (live) yield* checkouts.release(base);
 
-        yield* finish({ keys: heldFix.events });
+        yield* finish({ keys: [...heldFix.events, ...posted] });
 
         return {
           outcome: "done",
@@ -1130,15 +1131,16 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       // ship or show
       if (nothingToPush) {
-        if (!context.hold)
-          yield* Talk.perform(repo, number, items, Talk.parse(said, items));
+        const posted = context.hold
+          ? []
+          : yield* Talk.perform(repo, number, items, Talk.parse(said, items));
 
         yield* record(
           "skipped",
           `Nothing to change: ${decided.row}`,
           "skipped",
         );
-        yield* finish({ keys });
+        yield* finish({ keys: [...keys, ...posted] });
 
         return {
           outcome: "done",
@@ -1251,7 +1253,12 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         } satisfies Fixed;
       }
 
-      yield* Talk.perform(repo, number, items, Talk.parse(said, items));
+      const posted = yield* Talk.perform(
+        repo,
+        number,
+        items,
+        Talk.parse(said, items),
+      );
 
       if (outcome === "show")
         yield* log
@@ -1267,7 +1274,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           .pipe(Effect.ignore);
 
       yield* record("fixed", `Pushed a fix: ${decided.row}`, "fixed");
-      yield* finish({ keys });
+      yield* finish({ keys: [...keys, ...posted] });
 
       return {
         outcome: "done",

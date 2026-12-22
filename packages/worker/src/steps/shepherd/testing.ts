@@ -120,11 +120,13 @@ export interface Notification {
 /** What GitHub says, and where the origins are. */
 export interface World {
   state: "OPEN" | "MERGED";
-  mergeable: "MERGEABLE" | "CONFLICTING";
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   failHead: string | null;
   /** A pull request stacked on `feature`, on the branch `upper`. */
   stacked: boolean;
   readonly comments: Array<Comment>;
+  /** Reviews asking for changes. */
+  readonly reviews: Array<Comment>;
   readonly notifications: Array<Notification>;
   /** The ids of the notification threads marked done. */
   readonly done: Array<string>;
@@ -188,6 +190,7 @@ export const newWorld = (root: string): World => ({
   failHead: null,
   stacked: false,
   comments: [],
+  reviews: [],
   notifications: [],
   done: [],
   clock: monday,
@@ -312,6 +315,9 @@ export const newClient = (world: World, writes: { n: number }) =>
               title: "Feature",
               url: `https://github.com/${repoName}/pull/1`,
               state: world.state,
+              updatedAt: iso(
+                monday + world.comments.length + world.reviews.length,
+              ),
               merged: world.state === "MERGED",
               mergeable: world.mergeable,
               mergeStateStatus: "CLEAN",
@@ -324,7 +330,17 @@ export const newClient = (world: World, writes: { n: number }) =>
               stack: null,
               commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
               ...(full && {
-                reviews: { nodes: [] },
+                reviews: {
+                  nodes: world.reviews.map((each) => ({
+                    id: each.id,
+                    author: { login: each.login },
+                    authorAssociation: "NONE",
+                    state: "CHANGES_REQUESTED",
+                    body: each.body,
+                    submittedAt: iso(each.at),
+                    url: `https://github.com/${repoName}/pull/1#${each.id}`,
+                  })),
+                },
                 reviewThreads: { nodes: [] },
                 comments: {
                   nodes: world.comments.map((each) => ({
@@ -372,6 +388,20 @@ export const newClient = (world: World, writes: { n: number }) =>
     if (request.method === "GET") return json(request, 200, []);
 
     writes.n += 1;
+
+    // What's said on the pull request is on it at the next read, as the viewer's own
+    if (path.endsWith("/issues/1/comments")) {
+      const id = `own${writes.n}`;
+
+      world.comments.push({
+        id,
+        login: "me",
+        body: textOf(request),
+        at: world.clock + 1000,
+      });
+
+      return json(request, 201, { node_id: id });
+    }
 
     return json(request, 200, {});
   });

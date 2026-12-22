@@ -203,6 +203,7 @@ const glance: Glance = {
   title: "Fix it",
   url: "https://github.com/a/b/pull/1",
   state: "OPEN",
+  updatedAt: "2026-12-04T10:00:00Z",
   mergeable: "MERGEABLE",
   mergeState: "CLEAN",
   head: "abc",
@@ -250,9 +251,19 @@ propTest(
   ),
 );
 
-test("the mark says the head and how its checks stand", () => {
-  expect(markOf(glance)).toBe("abc:SUCCESS");
-  expect(markOf({ ...glance, checks: "FAILURE" })).not.toBe(markOf(glance));
+test("the mark moves with the head, checks, updates and conflicts, and not while GitHub works conflicts out", () => {
+  const last = markOf(glance);
+  const conflicting = markOf({ ...glance, mergeable: "CONFLICTING" }, last);
+
+  expect(markOf({ ...glance, checks: "FAILURE" }, last)).not.toBe(last);
+  expect(
+    markOf({ ...glance, updatedAt: "2026-12-04T12:00:00Z" }, last),
+  ).not.toBe(last);
+  expect(conflicting).not.toBe(last);
+  expect(markOf({ ...glance, mergeable: "UNKNOWN" }, last)).toBe(last);
+  expect(markOf({ ...glance, mergeable: "UNKNOWN" }, conflicting)).toBe(
+    conflicting,
+  );
 });
 
 const comment = (id: string, login: string, createdAt: string) => ({

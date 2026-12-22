@@ -85,7 +85,7 @@ export interface HeldFix extends Schema.Schema.Type<typeof HeldFix> {}
 
 /** What Shepherd last saw on a pull request and what a fix took up. */
 export const Seen = Schema.Struct({
-  /** `<head>:<checks>`, from the last full read. */
+  /** Where the pull request stood at the last full read, as `markOf` says. */
   mark: Schema.optionalKey(Schema.String),
   /** The keys of the events a fix has taken up. */
   takenUp: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
@@ -208,7 +208,7 @@ export const make = (config: ShepherdConfig) =>
       return yield* records.shepherdEvents({ repo, number, limit: 200 });
     });
 
-    /** Remember the head and checks last read, on the record as it is now, so what a fix took up since isn't lost. */
+    /** Remember the mark of the last read, on the record as it is now, so what a fix took up since isn't lost. */
     const mark = Effect.fn("ShepherdStore.mark")(function* (
       tracked: Tracked,
       read: string,

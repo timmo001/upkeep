@@ -345,6 +345,24 @@ test("what a held fix said to do on GitHub is said once it's approved and pushed
   });
 });
 
+test("Shepherd's own reply, read back, is nothing new to fix", async () => {
+  await withEnv("own-reply", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.talk = "Item 1: reply We keep the name, as the docs link to it.";
+
+    expect((await pass(env, "fix")).out?.outcome).toBe("done");
+    expect(env.world.comments.map((each) => each.login)).toEqual([
+      "reviewer",
+      "me",
+    ]);
+
+    expect((await pass(env, "sweep")).out?.findings ?? []).toEqual([]);
+    expect((await pass(env, "fix")).found).toEqual([]);
+  });
+});
+
 test("a fix on a stack restacks the layer above it and leaves no local branches behind", async () => {
   await withEnv("stack", async (env) => {
     outsidePush(env.world.root, repoName, upper, "u.txt", "u", "Upper", branch);

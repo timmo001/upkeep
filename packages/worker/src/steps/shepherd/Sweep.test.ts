@@ -197,6 +197,42 @@ test("a sweep removes the merged pull requests, stopped or not, and says so in t
   });
 });
 
+test("a sweep finds a review on a commit it has already read, and once", async () => {
+  const env = await open("review");
+
+  try {
+    const found = async () =>
+      (await pass(env, "sweep")).out?.findings.map((each) => each.key) ?? [];
+
+    expect(await found()).toEqual([]);
+
+    env.world.reviews.push({
+      id: "r1",
+      login: "reviewer",
+      body: "Please change this",
+      at: env.world.clock,
+    });
+
+    expect(await found()).toEqual([`${repoName}#1:review:r1`]);
+
+    env.world.mergeable = "UNKNOWN";
+
+    expect((await pass(env, "sweep")).found).toEqual([]);
+
+    env.world.mergeable = "CONFLICTING";
+
+    expect((await found()).map((key) => key.split(":")[1])).toEqual([
+      "conflict",
+    ]);
+
+    env.world.mergeable = "UNKNOWN";
+
+    expect((await pass(env, "sweep")).found).toEqual([]);
+  } finally {
+    await close(env);
+  }
+});
+
 test("a pull request stopped by hand stays listed with its reason while it's open", async () => {
   await withEnv("stopped", async (env) => {
     await env.runtime.runPromise(

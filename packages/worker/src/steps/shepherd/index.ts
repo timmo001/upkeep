@@ -184,7 +184,7 @@ const clientFor = Effect.fnUntraced(function* (repo: RepoSlug) {
     );
 });
 
-/** The events on a pull request a full read finds that Shepherd hasn't recorded yet. */
+/** The events on a pull request a full read finds that Shepherd hasn't recorded or taken up, and the mark of what was read. */
 const freshEvents = Effect.fnUntraced(function* (
   store: ShepherdStore,
   section: ShepherdConfig,
@@ -206,11 +206,19 @@ const freshEvents = Effect.fnUntraced(function* (
     now,
   );
 
-  const known = new Set(
-    (yield* store.events(repo, number)).map((event) => event.key),
+  const known = new Set([
+    ...(yield* store.events(repo, number)).map((event) => event.key),
+    ...(tracked.seen.takenUp ?? []),
+  ]);
+
+  // The light read's mark, so anything since is read again, with the full
+  // read's say on conflicts, as that's what the events came from
+  const mark = PullRequests.markOf(
+    { ...pull, mergeable: full.mergeable },
+    tracked.seen.mark,
   );
 
-  return noticed
+  const findings = noticed
     .filter((event) => !known.has(event.key))
     .map((event): Finding => ({
       key: event.key,
@@ -222,10 +230,12 @@ const freshEvents = Effect.fnUntraced(function* (
         author: event.author,
         url: event.url,
         trusted: event.trusted,
-        mark: PullRequests.markOf(pull),
+        mark,
         branch: pull.branch,
       },
     }));
+
+  return { findings, mark };
 });
 
 /**
@@ -251,16 +261,18 @@ const look = Effect.fnUntraced(function* (
   if (tracked.record.state === "pending" && !context.hold)
     yield* store.update(tracked, { state: "watching" });
 
-  const mark = PullRequests.markOf(pull);
-
   const quiet =
     !forced &&
     Fired.guards.GitHub(current.fired) &&
     checkEvents.has(current.fired.event);
 
-  if (quiet && tracked.seen.mark === mark) return { pull, findings: [] };
+  if (
+    quiet &&
+    tracked.seen.mark === PullRequests.markOf(pull, tracked.seen.mark)
+  )
+    return { pull, findings: [] };
 
-  const findings = yield* freshEvents(store, section, tracked, pull);
+  const { findings, mark } = yield* freshEvents(store, section, tracked, pull);
 
   if (findings.length === 0 && tracked.seen.mark !== mark && !context.hold) {
     const now = yield* Clock.currentTimeMillis;
@@ -556,7 +568,7 @@ const sweepCheck = Effect.fnUntraced(function* (
 
       if (pull === undefined) continue;
     } else pull = yield* readPull;
-    const mark = PullRequests.markOf(pull);
+    const mark = PullRequests.markOf(pull, tracked.seen.mark);
 
     if (pull.state !== "OPEN") {
       const ended = pull.state === "MERGED" ? "merged" : "closed";

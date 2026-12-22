@@ -248,7 +248,9 @@ The three modes:
 - `fix`: fixes it, code first and an agent for the rest, and lands each fix by
   the setting.
 - `sweep`, hourly in work time: catches up on every pull request, lets go of
-  merged and closed ones, and resumes those held back outside work time.
+  merged and closed ones, and resumes those held back outside work time. It
+  reads one in full only when something moved since the last read: a new commit,
+  its checks, a review or comment, or a conflict with its base.
 
 Shepherd has no schedule while it's off. Comments are acted on only from people
 with write access, Copilot, and anyone named in the step's `trusted` setting in

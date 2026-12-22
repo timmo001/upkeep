@@ -7,11 +7,15 @@
  * gets no reply, and test results never go on GitHub: CI shows them, and the
  * fix's own Evidence line keeps them on the run.
  */
-import { GitHub, PullRequest, Review } from "@timmo001/effect-gh";
-import { Effect } from "effect";
+import { Api, GitHub, Review } from "@timmo001/effect-gh";
+import { Effect, Schema } from "effect";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
-import { partsOf, type EventKind } from "./PullRequests.ts";
+import { keyOf, partsOf, type EventKind } from "./PullRequests.ts";
+
+const PostedComment = Schema.Struct({
+  node_id: Schema.optionalKey(Schema.String),
+});
 
 /** What the agent is told to end with, one line per item it took up. */
 export const instructions = [
@@ -80,7 +84,11 @@ export const threadOf = (key: string) => {
   return parts?.kind === "thread" ? (parts.id.split(":")[0] ?? null) : null;
 };
 
-/** Say on GitHub what a fix's talk says, each item on its own, so one failing leaves the rest. */
+/**
+ * Say on GitHub what a fix's talk says, each item on its own, so one failing
+ * leaves the rest. Answers with the event keys of the comments it posted, for
+ * the fix to take up: they're its own, and nothing to fix.
+ */
 export const perform = Effect.fnUntraced(function* (
   repo: string,
   number: number,
@@ -91,6 +99,7 @@ export const perform = Effect.fnUntraced(function* (
   const runLog = yield* RunLog;
   const user = yield* access.asUser();
   const byKey = new Map(items.map((item) => [item.key, item]));
+  const posted: Array<string> = [];
 
   for (const say of talk) {
     const item = byKey.get(say.key);
@@ -113,11 +122,21 @@ export const perform = Effect.fnUntraced(function* (
 
       if (thread !== null)
         yield* Review.reply({ threadId: thread, body: text });
-      else
-        yield* PullRequest.comment(number, {
-          repository: repo,
-          body: item.author === null ? text : `@${item.author} ${text}`,
-        });
+      else {
+        const made = yield* Api.json(
+          {
+            endpoint: `repos/${repo}/issues/${number}/comments`,
+            method: "POST",
+            body: {
+              body: item.author === null ? text : `@${item.author} ${text}`,
+            },
+          },
+          PostedComment,
+        );
+
+        if (made.node_id !== undefined)
+          posted.push(keyOf(repo, number, "comment", made.node_id));
+      }
 
       yield* runLog.info(`Replied to ${item.title}`);
     });
@@ -131,4 +150,6 @@ export const perform = Effect.fnUntraced(function* (
       ),
     );
   }
+
+  return posted;
 });
