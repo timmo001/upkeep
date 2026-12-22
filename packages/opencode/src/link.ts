@@ -132,6 +132,17 @@ export const startedByUpkeep = (created: Created) =>
       upkeep.ask !== undefined,
   );
 
+/**
+ * A conversation or AI task of Home Assistant's OpenCode integration, which
+ * titles each `Home Assistant: …` and sets no metadata. It answers a person or
+ * an automation rather than doing agent work, so linking it would only leave
+ * it unowned with General. It never has a parent; a subagent's title is an
+ * agent's own words, so one with that start is still linked.
+ */
+export const fromHomeAssistant = (created: Created) =>
+  created.parentID === undefined &&
+  created.title?.startsWith("Home Assistant: ") === true;
+
 /** The coordinator a session belongs to, when Upkeep named one and the role is the coordinator's. */
 export const coordinatorSession = (created: Created) => {
   const upkeep = Option.getOrUndefined(upkeepOf(created));

@@ -66,7 +66,10 @@ session sees a notice, so the mismatch is seen rather than guessed at.
 
 When OpenCode creates a session, the plugin links it to Upkeep with
 `sessions.link`. A session Upkeep's worker started has already been registered
-by the worker, so the plugin leaves it. For any other session the link says:
+by the worker, so the plugin leaves it. It also leaves Home Assistant's Assist
+conversations and AI tasks, a session without a parent titled
+`Home Assistant: …`, which answer a person or an automation rather than doing
+work. For any other session the link says:
 
 - its **parent**: OpenCode's own when the session has one, else the one Upkeep
   named;

@@ -169,6 +169,22 @@ test("a session Upkeep didn't start is linked", async () => {
   expect(calls).toEqual(["sessions.link"]);
 });
 
+test("a Home Assistant conversation or AI task isn't linked", async () => {
+  const calls: Array<string> = [];
+  const sessions = make(binary({}, calls), where);
+
+  await Effect.runPromise(
+    sessions.onCreated({
+      sessionID: "ses_assist",
+      directory: "/work",
+      title: "Home Assistant: Claude",
+    }),
+  );
+
+  expect(calls).toEqual([]);
+  expect(sessions.drain("ses_assist")).toEqual([]);
+});
+
 test("a started coordinator session keeps its brief without a link", async () => {
   const calls: Array<string> = [];
 

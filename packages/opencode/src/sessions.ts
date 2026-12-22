@@ -12,6 +12,7 @@ import {
   briefMessage,
   type Created,
   coordinatorSession,
+  fromHomeAssistant,
   linkInput,
   startedByUpkeep,
   type Where,
@@ -77,6 +78,8 @@ export const make = (call: Call, where: Where) => {
 
         return;
       }
+
+      if (fromHomeAssistant(created)) return;
 
       const result = yield* call(
         "sessions",
