@@ -17,6 +17,9 @@
  * a review he answered settles at once, however many he answers in an hour);
  * anything else is queued. By hand and Try it are never merged, deferred or
  * backed off: he's there.
+ *
+ * A run can sit queued past the time it was let in, such as one for a machine
+ * that was off all night, so `Runs.claim` asks about its `when` again.
  */
 import type { Automation, Definition } from "@upkeep/api/automations/Schema";
 import type { RepoSlug, RunId } from "@upkeep/api/ids";
@@ -159,12 +162,15 @@ export const overlaps = (
 
 const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
 
+/** Whether the user asked for this firing, by hand or to try it. */
+export const wasWanted = (fired: Fired) =>
+  Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
+
 export const gate: Gate = (input) => {
   const { automation, fired, now } = input;
   const { definition } = automation;
 
-  const wanted =
-    Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
+  const wanted = wasWanted(fired);
 
   if (!automation.enabled) return refused("off");
 

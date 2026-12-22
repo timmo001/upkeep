@@ -52,7 +52,7 @@ Find why the workflow failed and fix it in the checkout.
 | `coordinator` | The coordinator its runs belong to, or `by-repo` to route each run by its repository         |
 | `enabled`     | Whether the definition asks to be on. Once someone switches it in the dashboard, that wins   |
 | `triggers`    | What fires it. See below                                                                     |
-| `when`        | When a run may start: `work-time`, `any-time` or `overnight`                                 |
+| `when`        | When a run may start: `work-time`, `any-time` or `overnight`, asked again when it's claimed  |
 | `coalesce`    | How a burst folds into one run: `none`, `head-sha`, `release-burst` or `repo`                |
 | `steps`       | The steps, in order. The first is always a script check                                      |
 | `machine`     | Optional. Runs only on this machine, such as a machine's own update stages                   |
@@ -126,6 +126,11 @@ change to the wiki file doesn't alter a run under way. A worker claims it, and
 only a machine that can do every step takes it: a machine without an agent
 runner never gets an agent step. A run's lease is renewed while it works, and a
 lost lease requeues it once.
+
+The claim asks `when` again, as the automation has it then. A run that missed
+its window, say because its machine was off all night, waits for the next one
+instead of starting, and runs doing the same work on the same machine fold into
+one. Runs started by hand or tried aren't held.
 
 ### Run volume
 

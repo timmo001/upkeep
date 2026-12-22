@@ -434,6 +434,55 @@ test("a firing the gate defers waits until its time, then is queued and nudged",
   expect(result.late).toHaveLength(1);
 });
 
+test("a run queued inside its window and claimed after it closed waits for the next one, as one run with the others like it, apart from a by-hand one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ when: "overnight" }));
+      yield* fixture.connect("alpha");
+
+      const scheduled = runs.queue({
+        automation: noop,
+        fired: Fired.cases.Schedule.make({
+          cron: "40 2 * * *",
+          due: DateTime.makeUnsafe("2026-12-14T02:40:00.000Z"),
+        }),
+      });
+
+      const first = yield* scheduled;
+      yield* scheduled;
+
+      const byHand = yield* runs.queue({
+        automation: noop,
+        fired: Fired.cases.ByHand.make({ by: "cli" }),
+      });
+
+      // 08:30, in work time: the machine is back
+      yield* TestClock.adjust(minutes(5 * 60 + 50));
+
+      const morning = yield* runs.claim({ machine: alpha, lanes: 4 });
+      const waiting = yield* runs.list({ states: ["deferred"] });
+
+      // 22:00, when overnight next starts
+      yield* TestClock.adjust(minutes(13 * 60 + 31));
+
+      const night = yield* runs.claim({ machine: alpha, lanes: 4 });
+
+      return { first, byHand, morning, waiting, night };
+    }),
+    { now: Date.parse("2026-12-14T02:40:00.000Z") },
+  );
+
+  expect(result.first.decision._tag).toBe("Queued");
+  expect(result.morning).toMatchObject([{ id: result.byHand.run?.id }]);
+  expect(result.waiting).toMatchObject([{ merged: 1 }]);
+  expect(result.night.map((each): string | undefined => each.id)).toContain(
+    result.waiting[0]?.id,
+  );
+});
+
 const packages = "timmo001/packages";
 
 const firstParty = (
@@ -517,6 +566,7 @@ const answerDeferredFix = (choice: string) =>
       const fixture = yield* Fixture;
 
       yield* fixture.put(firstParty());
+      yield* fixture.connect("alpha");
 
       const queued = yield* runs.queue({
         automation: AutomationId.make("machine-alpha-first-party"),
@@ -552,16 +602,22 @@ const answerDeferredFix = (choice: string) =>
 
       return {
         choices: failure.choices.map((each) => each.id),
+        run: id,
         state: (yield* runs.get({ run: id })).state,
+        // Still outside the overnight window it was deferred for
+        claimed: (yield* runs.claim({ machine: alpha, lanes: 1 })).map(
+          (each) => each.id,
+        ),
       };
     }),
   );
 
-test("Start now on a deferred fix's held failure puts its run in the queue", async () => {
+test("Start now on a deferred fix's held failure puts its run in the queue, to be claimed outside its window", async () => {
   const result = await answerDeferredFix("start-now");
 
   expect(result.choices).toEqual(["start-now", "leave"]);
   expect(result.state).toBe("queued");
+  expect(result.claimed).toEqual([result.run]);
 });
 
 test("Leave it on a deferred fix's held failure leaves its run deferred", async () => {

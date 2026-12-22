@@ -79,8 +79,9 @@ import {
   isSerial,
   overlaps,
   supersedes,
+  wasWanted,
 } from "./gate.ts";
-import { due } from "./schedule.ts";
+import { due, type WorkTime } from "./schedule.ts";
 import { cutByRestart } from "./restart.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
@@ -217,9 +218,6 @@ const triggerRepo = (definition: Definition) =>
     Predicate.isTagged(trigger, "GitHub") ? (trigger.repos ?? []) : [],
   )[0];
 
-const wasWanted = (fired: Fired) =>
-  Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
-
 interface Closing {
   readonly result: Finished["result"];
   readonly summary: string;
@@ -337,8 +335,9 @@ export const layerSql = Layer.effect(
 
       if (waits <= Duration.toMillis(fixWaitsTooLong)) return;
 
+      // Keyed per wait: a run that misses the window it waited for asks again
       yield* held.hold({
-        key: deferredFixSubject(input.run),
+        key: `${deferredFixSubject(input.run)}:${when}`,
         kind: "failure",
         coordinator: input.coordinator,
         title: `A pushed fix waits until ${when}`,
@@ -809,6 +808,159 @@ export const layerSql = Layer.effect(
       if (left) yield* announce(run, closing, now);
     });
 
+    /** Each waiting run's automation's `when` as it is now, so a loosened definition counts for runs queued under the old one. */
+    const currentWhens = Effect.fnUntraced(function* () {
+      const waiting = yield* sql<{
+        readonly automation: string;
+      }>`SELECT DISTINCT automation FROM runs WHERE state IN ('queued', 'leased')`.pipe(
+        Effect.orDie,
+      );
+
+      const whens = new Map<string, Definition["when"]>();
+
+      for (const row of waiting) {
+        const found = yield* getAutomation(
+          AutomationId.make(row.automation),
+        ).pipe(
+          Effect.catchTag("AutomationNotFound", () =>
+            Effect.succeed(undefined),
+          ),
+        );
+
+        if (found !== undefined)
+          whens.set(row.automation, found.definition.when);
+      }
+
+      return whens;
+    });
+
+    /**
+     * In a claim's transaction, before anything is leased to `machine`: a run
+     * it could take that has missed its window waits for the next one, and
+     * never-started runs of one automation doing the same work on the same
+     * machine fold into one, so a machine back from a few nights off doesn't
+     * run each of them.
+     */
+    const holdMissed = Effect.fnUntraced(function* (
+      machine: MachineId,
+      whens: ReadonlyMap<string, Definition["when"]>,
+      workTime: WorkTime,
+      now: DateTime.Utc,
+    ) {
+      const rows = yield* sql<Row>`SELECT * FROM runs
+        WHERE started_by_hand = 0 AND (
+          (state = 'queued' AND (machine IS NULL OR machine = ${machine}))
+          OR (state = 'leased' AND lease_machine = ${machine}))
+        ORDER BY queued_at, id`;
+
+      const deferred: Array<{ run: Run; until: DateTime.Utc }> = [];
+      const folded: Array<{ run: Run; into: string }> = [];
+      const starting = new Map<string, string>();
+
+      for (const row of rows) {
+        const run = toRun(row);
+        const when = whens.get(run.automation) ?? run.definition.when;
+
+        if (when === "any-time" || wasWanted(run.fired)) continue;
+
+        const work = JSON.stringify([
+          row.automation,
+          row.machine,
+          row.coalesce_key,
+          row.bindings,
+          row.steps,
+        ]);
+
+        const missed = !workTime.allows(when, now);
+
+        const into = missed
+          ? (yield* sql<{ readonly id: string }>`SELECT id FROM runs
+              WHERE state = 'deferred' AND automation = ${row.automation}
+                AND machine IS ${row.machine} AND coalesce_key IS ${row.coalesce_key}
+                AND bindings = ${row.bindings} AND steps = ${row.steps}
+              ORDER BY queued_at, id LIMIT 1`)[0]?.id
+          : starting.get(work);
+
+        // A claim counts an attempt before the run starts; one already tried
+        // may have left work behind, so it keeps to itself
+        const untried =
+          row.lapses === 0 && row.attempt === (row.state === "leased" ? 1 : 0);
+
+        if (into !== undefined && untried) {
+          yield* sql`UPDATE runs SET merged = merged + ${row.merged + 1} WHERE id = ${into}`;
+          yield* sql`DELETE FROM runs WHERE id = ${row.id}`;
+          folded.push({ run, into });
+        } else if (missed) {
+          const until = workTime.next(when, now);
+
+          yield* sql`UPDATE runs SET state = 'deferred', deferred_until = ${iso(until)},
+            lease_machine = NULL, lease_until = NULL,
+            attempt = CASE WHEN state = 'leased' THEN MAX(attempt - 1, 0) ELSE attempt END
+            WHERE id = ${row.id}`;
+
+          deferred.push({ run, until });
+        } else if (row.state === "queued") starting.set(work, row.id);
+      }
+
+      return { deferred, folded };
+    });
+
+    /** Says what `holdMissed` did, once its transaction has committed. */
+    const announceMissed = Effect.fnUntraced(function* (
+      missed: Effect.Success<ReturnType<typeof holdMissed>>,
+      now: DateTime.Utc,
+    ) {
+      for (const { run, until } of missed.deferred) {
+        yield* publishChanged(run.id);
+
+        if (isFirstParty(run.definition))
+          yield* noteDeferredFix({
+            run: run.id,
+            title: run.definition.title,
+            automation: run.automation,
+            coordinator: run.coordinator,
+            at: now,
+            until,
+          });
+        else
+          yield* log.append({
+            kind: "run",
+            text: `${run.definition.title} missed its window, so it waits until ${iso(until)}`,
+            notable: false,
+            level: "info",
+            run: run.id,
+            automation: run.automation,
+            coordinator: run.coordinator,
+          });
+      }
+
+      for (const { run, into } of missed.folded) {
+        yield* log.append({
+          kind: "run",
+          text: `${run.definition.title} was folded into ${into}, the run of it already waiting`,
+          notable: false,
+          level: "info",
+          run: run.id,
+          automation: run.automation,
+          coordinator: run.coordinator,
+          data: { into },
+        });
+
+        yield* PubSub.publish(
+          changes,
+          RunChange.cases.Ended.make({
+            run: run.id,
+            automation: run.automation,
+            result: "cancelled",
+          }),
+        );
+
+        yield* publishChanged(into);
+      }
+
+      yield* withdrawDeferredFix(missed.folded.map(({ run }) => run.id));
+    });
+
     const claim = Effect.fn("Runs.claim")(function* (input: Claim) {
       if (input.lanes <= 0) return [];
 
@@ -822,10 +974,14 @@ export const layerSql = Layer.effect(
 
       const now = yield* DateTime.now;
       const leaseUntil = iso(DateTime.addDuration(now, leaseFor));
+      const workTime = yield* calendar.current;
+      const whens = yield* currentWhens();
 
       const taken = yield* sql
         .withTransaction(
           Effect.gen(function* () {
+            const missed = yield* holdMissed(machine.id, whens, workTime, now);
+
             const ids: Array<string> = [];
             const fresh: Array<string> = [];
 
@@ -839,7 +995,7 @@ export const layerSql = Layer.effect(
               ids.push(row.id);
             }
 
-            if (ids.length >= input.lanes) return { ids, fresh };
+            if (ids.length >= input.lanes) return { ids, fresh, missed };
 
             const queued = yield* sql<Row>`SELECT * FROM runs
               WHERE state = 'queued' AND (machine IS NULL OR machine = ${input.machine})
@@ -880,10 +1036,12 @@ export const layerSql = Layer.effect(
               fresh.push(row.id);
             }
 
-            return { ids, fresh };
+            return { ids, fresh, missed };
           }),
         )
         .pipe(Effect.orDie);
+
+      yield* announceMissed(taken.missed, now);
 
       const claimed: Array<Run> = [];
 
@@ -1619,7 +1777,7 @@ export const layerSql = Layer.effect(
 
       const back = yield* sql<{
         readonly id: string;
-      }>`UPDATE runs SET state = 'queued', deferred_until = NULL
+      }>`UPDATE runs SET state = 'queued', deferred_until = NULL, started_by_hand = 1
         WHERE id = ${run} AND state = 'deferred' RETURNING id`.pipe(
         Effect.orDie,
       );
