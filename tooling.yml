@@ -4,7 +4,7 @@
 # up with beyond releases, for the sources job.
 tools:
   - repo: backnotprop/plannotator
-    reviewed: v0.29.46
+    reviewed: v0.29.51
     review: >-
       The rebuild's Inbox service (packages/server/src/inbox/) and the
       workers' door watchers read the Plannotator Inbox; check they still
