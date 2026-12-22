@@ -718,7 +718,9 @@ export class SettingsSheet extends Sheet implements Guard {
       }
 
       .ranked-list {
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
+        min-inline-size: 0;
       }
 
       .ranked-list > li + li {
@@ -739,6 +741,7 @@ export class SettingsSheet extends Sheet implements Guard {
 
       .ranked {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-1);
         min-inline-size: 0;
       }
