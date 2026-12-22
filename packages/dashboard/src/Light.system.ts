@@ -249,7 +249,14 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     }
     return reply;
   };
-  // A file is sent by XMLHttpRequest, which says how much has gone
+  // A file is sent by XMLHttpRequest, which says how much has gone.
+  // tear's stand-in for it has no "upload", which every browser has
+  if (!("upload" in XMLHttpRequest.prototype))
+    Object.defineProperty(XMLHttpRequest.prototype, "upload", {
+      get() {
+        return (this.tearUpload ??= new EventTarget());
+      },
+    });
   const opened = XMLHttpRequest.prototype.open;
   const sends = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.open = function (...args) {
