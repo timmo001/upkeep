@@ -54,6 +54,12 @@ The app is in other apps' share menus, for text and links. What's shared lands
 unsent in a box: the dashboard [asks which coordinator](/dashboard#sharing-to-the-dashboard)
 it's for, and the light view puts it in its own.
 
+## Voice
+
+On a phone with a speech app, [the composer](/dashboard#the-composer) has a
+button that opens the phone's speech prompt. The speech app does the listening,
+so Upkeep asks for no microphone permission.
+
 ## Pushes
 
 The app gets pushes through UnifiedPush, with an embedded FCM distributor for a
