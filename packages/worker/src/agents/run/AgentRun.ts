@@ -207,6 +207,16 @@ class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {
 const failed = (message: string, transient = false) =>
   new StepFailed({ step: "agent", message, transient });
 
+/**
+ * How long after OpenCode answers again a session is carried on, so the turn
+ * the dropout cut off is running again first: read while idle it looks done,
+ * with no outcome block.
+ */
+const resumedWithin = Duration.seconds(30);
+
+/** How many dropouts one turn carries its session through. */
+const dropouts = 5;
+
 /** How a failure says OpenCode no longer has the session, for what recommends resuming it. */
 export const sessionVanished = "The session vanished";
 
@@ -526,6 +536,56 @@ export const make = Effect.gen(function* () {
     return { text: second.text, parsed: second.result.success };
   });
 
+  /**
+   * An open session's turn, read to its end. When OpenCode stops answering,
+   * that's waited out and the same session carried on, with the time away left
+   * out of its time-box, so a failure here is one the session can be ended for.
+   */
+  const readTurn = Effect.fnUntraced(function* (
+    what: string,
+    session: SessionId,
+    contract: OutputContract,
+    closing: string | undefined,
+    minutes: number,
+    since: number,
+  ) {
+    let from = since;
+
+    for (let drop = 1; ; drop++) {
+      const spent = Math.floor(
+        ((yield* Clock.currentTimeMillis) - from) / 60_000,
+      );
+
+      const read = yield* awaitIdle(session, Math.max(1, minutes - spent)).pipe(
+        Effect.andThen(readConversation(session, contract, closing)),
+        Effect.result,
+      );
+
+      if (Result.isSuccess(read)) return read.success;
+
+      const error = read.failure;
+
+      if (!Predicate.isTagged(error, "Unavailable")) return yield* error;
+
+      if (drop > dropouts) return yield* failed(error.message, error.transient);
+
+      const lost = yield* Clock.currentTimeMillis;
+      const status = yield* outages.waitOut(what);
+
+      if (status === "down")
+        return yield* failed(`${error.message}, and it's still down`, true);
+
+      // It answers and refused the call, so there's no dropout to carry on from
+      if (status === "up" && !error.transient)
+        return yield* failed(error.message);
+
+      yield* runLog.info(`Carrying on with session ${session}`);
+      yield* Effect.sleep(resumedWithin);
+
+      from += (yield* Clock.currentTimeMillis) - lost;
+    }
+  });
+
   /** One session, start to outcome. A failure ends its session; a success leaves it to the caller. */
   const converse = (spec: Spec, workspace: Workspace) =>
     Effect.gen(function* () {
@@ -576,109 +636,103 @@ export const make = Effect.gen(function* () {
       const attempt = Effect.gen(function* () {
         const ledger = yield* Tracking;
 
-        /** The session an earlier attempt left running for this conversation, carried on where it was. */
-        const pickedUp = Effect.gen(function* () {
-          const left = ledger?.earlier(spec.key);
-
-          if (left === undefined || Option.isNone(left)) return Option.none();
-
-          const now = yield* Clock.currentTimeMillis;
-          const spent = Math.floor((now - left.value.at) / 60_000);
-          const session = left.value.session;
-
-          yield* runLog.info(
-            `Picking up session ${session} where the restart left it`,
-          );
-
-          const read = yield* awaitIdle(
+        /** The session's turn to its end; none when OpenCode no longer has it, so another is started. */
+        const turnOf = (session: SessionId, since: number) =>
+          readTurn(
+            spec.title,
             session,
-            Math.max(1, spec.minutes - spent),
+            spec.contract,
+            spec.closing,
+            spec.minutes,
+            since,
           ).pipe(
-            Effect.andThen(
-              readConversation(session, spec.contract, spec.closing),
+            Effect.map((read) =>
+              Option.some({ session, ...read } satisfies Conversation),
             ),
+            // Ends it too, so it's stopped before another starts
             Effect.onError((cause) =>
               endConversation(spec.key, session, cause),
             ),
+            // A session OpenCode no longer has is no loss to carry on from: the conversation starts again
+            Effect.catchTag("StepFailed", (error) =>
+              error.message.startsWith(sessionVanished)
+                ? runLog
+                    .warn(`${error.message}, so the conversation starts again`)
+                    .pipe(Effect.as(Option.none<Conversation>()))
+                : Effect.fail(error),
+            ),
           );
 
-          return Option.some({
-            session,
-            ...read,
-          } satisfies Conversation);
-        }).pipe(
-          // A session OpenCode no longer has is no loss to carry on from: the conversation starts again
-          Effect.catchTag("StepFailed", (error) =>
-            error.message.startsWith(sessionVanished)
-              ? runLog
-                  .warn(`${error.message}, so the conversation starts again`)
-                  .pipe(
-                    Effect.andThen(ledger?.forget(spec.key) ?? Effect.void),
-                    Effect.as(Option.none<Conversation>()),
-                  )
-              : Effect.fail(error),
-          ),
-        );
+        const start = Effect.gen(function* () {
+          yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
 
-        const earlier = yield* pickedUp;
-
-        if (Option.isSome(earlier)) return earlier.value;
-
-        yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
-
-        // Not cut off between the session's start and the record of it, or a
-        // hand-back there would leave a session no later attempt knows of
-        const session = yield* Effect.uninterruptible(
-          sessions
-            .start({
-              title: spec.title,
-              role: spec.role,
-              why: spec.why,
-              prompt,
-              run: current.run.id,
-              machine: current.machine,
-              runner: "headless",
-              directory: workspace.path,
-            })
-            .pipe(
-              Effect.tap(
-                (started) =>
-                  ledger?.remember(spec.key, started.id) ?? Effect.void,
+          // Not cut off between the session's start and the record of it, or a
+          // hand-back there would leave a session no later attempt knows of
+          const session = yield* Effect.uninterruptible(
+            sessions
+              .start({
+                title: spec.title,
+                role: spec.role,
+                why: spec.why,
+                prompt,
+                run: current.run.id,
+                machine: current.machine,
+                runner: "headless",
+                directory: workspace.path,
+              })
+              .pipe(
+                Effect.tap(
+                  (started) =>
+                    ledger?.remember(spec.key, started.id) ?? Effect.void,
+                ),
+                Effect.catchTags({
+                  NoRunner: () =>
+                    Effect.fail(
+                      new Unavailable({
+                        message: "No machine can run the agent",
+                        transient: true,
+                      }),
+                    ),
+                  LinkFailed: (error) =>
+                    Effect.fail(
+                      failed(`Couldn't place the session: ${error.message}`),
+                    ),
+                  WorkNotFound: (error) =>
+                    Effect.fail(failed(`Work ${error.work} isn't there`)),
+                  CoordinatorNotFound: (error) =>
+                    Effect.fail(
+                      failed(`Coordinator ${error.coordinator} isn't there`),
+                    ),
+                }),
               ),
-              Effect.catchTags({
-                NoRunner: () =>
-                  Effect.fail(
-                    new Unavailable({
-                      message: "No machine can run the agent",
-                      transient: true,
-                    }),
-                  ),
-                LinkFailed: (error) =>
-                  Effect.fail(
-                    failed(`Couldn't place the session: ${error.message}`),
-                  ),
-                WorkNotFound: (error) =>
-                  Effect.fail(failed(`Work ${error.work} isn't there`)),
-                CoordinatorNotFound: (error) =>
-                  Effect.fail(
-                    failed(`Coordinator ${error.coordinator} isn't there`),
-                  ),
-              }),
-            ),
-        );
+          );
 
-        yield* runLog.info(`Waiting on session ${session.id}`);
+          yield* runLog.info(`Waiting on session ${session.id}`);
 
-        const read = yield* awaitIdle(session.id, spec.minutes).pipe(
-          Effect.andThen(
-            readConversation(session.id, spec.contract, spec.closing),
-          ),
-          Effect.onError((cause) =>
-            endConversation(spec.key, session.id, cause),
-          ),
-        );
+          return yield* turnOf(session.id, yield* Clock.currentTimeMillis);
+        });
 
-        return { session: session.id, ...read } satisfies Conversation;
+        const left = ledger?.earlier(spec.key) ?? Option.none();
+
+        if (Option.isSome(left)) {
+          yield* runLog.info(
+            `Picking up session ${left.value.session} where the restart left it`,
+          );
+
+          const picked = yield* turnOf(left.value.session, left.value.at);
+
+          if (Option.isSome(picked)) return picked.value;
+        }
+
+        const first = yield* start;
+
+        if (Option.isSome(first)) return first.value;
+
+        const second = yield* start;
+
+        if (Option.isSome(second)) return second.value;
+
+        return yield* failed(`${sessionVanished} twice running`);
       });
 
       const again = (first: Unavailable) =>
@@ -724,12 +778,13 @@ export const make = Effect.gen(function* () {
       opencode.prompt(session, request.prompt).pipe(Effect.mapError(problem)),
     );
 
-    yield* toFailed(
-      awaitIdle(session, minutesFor(request.role, request.minutes)),
-    );
-
-    const read = yield* toFailed(
-      readConversation(session, request.output, request.closing),
+    const read = yield* readTurn(
+      request.title,
+      session,
+      request.output,
+      request.closing,
+      minutesFor(request.role, request.minutes),
+      yield* Clock.currentTimeMillis,
     );
 
     return {
@@ -941,23 +996,13 @@ export const make = Effect.gen(function* () {
         ),
       );
 
-    yield* awaitIdle(
-      conversation.session,
-      minutesFor(request.role, request.minutes),
-    ).pipe(
-      Effect.catchTag("Unavailable", (error) =>
-        Effect.fail(failed(error.message, error.transient)),
-      ),
-    );
-
-    const reworked = yield* readConversation(
+    const reworked = yield* readTurn(
+      request.title,
       conversation.session,
       "change",
       request.closing,
-    ).pipe(
-      Effect.catchTag("Unavailable", (error) =>
-        Effect.fail(failed(error.message, error.transient)),
-      ),
+      minutesFor(request.role, request.minutes),
+      yield* Clock.currentTimeMillis,
     );
 
     latest.text = reworked.text;

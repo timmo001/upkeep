@@ -14,19 +14,22 @@
  * does (a valid block, a broken one, a repaired one, a question, nothing, or
  * the time-box expiring), what the reviewer says (pass, points, or points
  * once), whether the repository pushes first, whether the run holds, and
- * whether OpenCode is down at the start and for how long. While something
- * waits on the test clock the driver advances it a minute at a time.
+ * whether OpenCode is down at the start or drops out mid-turn, and for how
+ * long. While something waits on the test clock the driver advances it a
+ * minute at a time.
  *
  * It checks that a step key makes one builder session; that a broken block
  * always fails and never guesses; that nothing is pushed under hold or in a
  * review-first repository, and a push-first one pushes exactly when its change
  * passed through to a Push output; that a held outcome leaves its workspace
  * and session and every other outcome removes the workspace and ends every
- * session; that a session stays open only while Held has something open; and
- * that waiting out an outage is transient when it never ends, and that a run
- * handed back (cut off while its builder works, its session and workspace left)
- * is picked up by the attempt after it on that session and workspace, with no
- * second builder.
+ * session; that a session stays open only while Held has something open; that
+ * waiting out an outage is transient when it never ends; that a run handed
+ * back (cut off while its builder works, its session and workspace left) is
+ * picked up by the attempt after it on that session and workspace, with no
+ * second builder; and that a session OpenCode drops out under mid-turn is
+ * carried on, never ended or doubled, and replaced only when OpenCode comes
+ * back without it.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the service under test */
 import { existsSync, writeFileSync } from "node:fs";
@@ -92,6 +95,7 @@ import { AgentRun, layer as agentRunLayer } from "./AgentRun.ts";
 import { CheckRunner } from "./Checks.ts";
 import {
   OpenCodeAccess,
+  OpenCodeProblem,
   type Interface as OpenCodeInterface,
 } from "./OpenCodeAccess.ts";
 import { layerOf as outagesLayer } from "./Outages.ts";
@@ -103,7 +107,31 @@ type Agent = "valid" | "broken" | "repaired" | "question" | "stuck" | "nothing";
 
 type Reviewer = "pass" | "points" | "points-then-pass" | "broken" | "asks";
 
-type Outage = "none" | "short" | "never";
+/**
+ * `short` and `never` are down from the start. The rest drop while a turn is in
+ * flight: `mid` comes back after a couple of probes, `blip` is back by the first
+ * probe (a quick restart), `twice` drops again once back, `reworking` drops on
+ * the builder's second turn, `lost` never comes back and `gone` comes back
+ * without the session.
+ */
+type Outage =
+  | "none"
+  | "short"
+  | "never"
+  | "mid"
+  | "blip"
+  | "twice"
+  | "reworking"
+  | "lost"
+  | "gone";
+
+/** The outages a run carries its session through. */
+const carriedThrough: ReadonlyArray<Outage> = [
+  "mid",
+  "blip",
+  "twice",
+  "reworking",
+];
 
 type Rework = "fix" | "revert" | "ask";
 
@@ -159,6 +187,8 @@ const Reply = Schema.Struct({
   heldSummaries: Schema.Array(Schema.String),
   heldWithSubject: Schema.Number,
   feedback: Schema.Number,
+  /** Builders ended while OpenCode had dropped mid-turn and they might still be running. */
+  endedMidOutage: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
   reworkedText: Schema.Boolean,
   /** What a rebase left on its branch and in the Log and the held review, null for any other run. */
@@ -212,6 +242,7 @@ interface Seen {
   resolvedRebases: number;
   vouchedRebases: number;
   handedBack: number;
+  carried: number;
 }
 
 interface Snap {
@@ -229,6 +260,8 @@ interface FakeSession {
   parked: boolean;
   interrupted: boolean;
   ended: boolean;
+  /** OpenCode came back without it. */
+  vanished: boolean;
 }
 
 interface App {
@@ -252,6 +285,12 @@ interface App {
   recoverAfter: number | null;
   downProbes: number;
   stalled: boolean;
+  outage: Outage;
+  /** How many more of the builder's turns OpenCode drops under. */
+  drops: number;
+  /** A turn was dropped and no wait has answered since. */
+  dropped: boolean;
+  endedMidOutage: number;
   rebase: "none" | "clean" | "resolved";
   checks: "none" | "pass" | "fail";
   /** New builder sessions are parked while this is set. */
@@ -430,9 +469,41 @@ const newRuntime = (app: () => App, root: string) => {
       }),
     wait: (id) =>
       Effect.suspend(() => {
-        const found = app().sessions.find((each) => each.id === id);
+        const state = app();
+        const found = state.sessions.find((each) => each.id === id);
 
         if (found?.parked === true) return Effect.never;
+
+        if (found?.vanished === true) {
+          state.dropped = false;
+
+          return Effect.fail(
+            new OpenCodeProblem({ kind: "gone", message: `No session ${id}` }),
+          );
+        }
+
+        if (
+          state.drops > 0 &&
+          found?.role !== "reviewer" &&
+          (state.outage !== "reworking" || state.feedback > 0)
+        ) {
+          state.drops -= 1;
+          state.dropped = true;
+          state.downProbes = 0;
+          state.up = state.outage === "blip";
+
+          if (found !== undefined && state.outage === "gone")
+            found.vanished = true;
+
+          return Effect.fail(
+            new OpenCodeProblem({
+              kind: "unavailable",
+              message: "Transport error",
+            }),
+          );
+        }
+
+        state.dropped = false;
 
         if (found?.stuck !== true) return Effect.void;
 
@@ -488,6 +559,7 @@ const newRuntime = (app: () => App, root: string) => {
           parked: false,
           interrupted: false,
           ended: false,
+          vanished: false,
         };
 
         if (spec.role === "reviewer") {
@@ -533,9 +605,15 @@ const newRuntime = (app: () => App, root: string) => {
         if (app().end === "drops")
           return Effect.die(new Error("The server couldn't be reached"));
 
-        const found = app().sessions.find((each) => each.id === session);
+        const state = app();
+        const found = state.sessions.find((each) => each.id === session);
 
-        if (found !== undefined) found.ended = true;
+        if (found === undefined) return Effect.void;
+
+        if (state.dropped && found.role !== "reviewer" && !found.vanished)
+          state.endedMidOutage += 1;
+
+        found.ended = true;
 
         return Effect.void;
       }),
@@ -673,7 +751,8 @@ const drive = async <A, E>(
   });
 
   while (!done) {
-    if (app.stalled) await app.runtime.runPromise(TestClock.adjust("1 minute"));
+    if (app.stalled || app.dropped)
+      await app.runtime.runPromise(TestClock.adjust("1 minute"));
     else await Bun.sleep(1);
   }
 
@@ -717,6 +796,10 @@ const agentHost = host<App, Act, Reply, Snap>({
       recoverAfter: null,
       downProbes: 0,
       stalled: false,
+      outage: "none",
+      drops: 0,
+      dropped: false,
+      endedMidOutage: 0,
       rebase: "none",
       checks: "none",
       parking: false,
@@ -738,10 +821,21 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.builderCommits = 0;
     app.reviewCount = 0;
     app.feedback = 0;
-    app.up = a.outage === "none";
-    app.recoverAfter = a.outage === "short" ? 2 : null;
+    app.up = a.outage !== "short" && a.outage !== "never";
+    app.recoverAfter = a.outage === "never" || a.outage === "lost" ? null : 2;
     app.downProbes = 0;
     app.stalled = false;
+    app.outage = a.outage;
+    app.drops =
+      a.outage === "twice"
+        ? 2
+        : carriedThrough.includes(a.outage) ||
+            a.outage === "lost" ||
+            a.outage === "gone"
+          ? 1
+          : 0;
+    app.dropped = false;
+    app.endedMidOutage = 0;
     app.parking = false;
 
     const run = `run_${app.turn}`;
@@ -979,6 +1073,7 @@ const agentHost = host<App, Act, Reply, Snap>({
           each.about.subject === `model:${run}`,
       ).length,
       feedback: app.feedback,
+      endedMidOutage: app.endedMidOutage,
       handedBack,
     };
 
@@ -1103,6 +1198,22 @@ const runs: ReadonlyArray<RunAct> = [
       end,
     })),
   ),
+  ...(["mid", "blip", "twice"] as const).flatMap((outage) =>
+    (["findings", "change"] as const).map((contract): RunAct => ({
+      ...plain(contract, "valid", false),
+      outage,
+    })),
+  ),
+  {
+    ...plain("change", "valid", false),
+    repo: gadgets,
+    reviewer: "points-then-pass",
+    outage: "reworking",
+  },
+  ...(["lost", "gone"] as const).map((outage): RunAct => ({
+    ...plain("findings", "valid", false),
+    outage,
+  })),
   // widgets is push-first: a rebase that isn't clean is still held there, never pushed
   ...([gadgets, widgets] as const).flatMap((repo) => [
     ...(["clean", "resolved"] as const).map((rebase): RunAct => ({
@@ -1148,6 +1259,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     resolvedRebases: 0,
     vouchedRebases: 0,
     handedBack: 0,
+    carried: 0,
   }),
   choices(): Array<Choice<Act>> {
     return runs.map((each) => choice<Act>(each));
@@ -1164,10 +1276,31 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       change && a.repo === widgets && !a.hold ? "push-first" : "review-first";
 
     assert(
-      reply.builders <= 1,
+      reply.builders <= (a.outage === "gone" ? 2 : 1),
       "one-session-per-step-key",
       String(reply.builders),
     );
+    expect(
+      reply.endedMidOutage,
+      "a-session-that-may-still-run-is-left-alone",
+    ).toEqual(a.outage === "lost" ? 1 : 0);
+
+    if (carriedThrough.includes(a.outage)) {
+      expect(reply.failure, "a-run-carries-on-through-a-dropout").toEqual(null);
+      expect(reply.builders, "on-the-session-it-had").toEqual(1);
+      w.state.carried += 1;
+    }
+
+    if (a.outage === "lost") {
+      assert(reply.failure !== null, "a-session-lost-for-good-fails", "ok");
+      expect(reply.failure?.transient, "and-is-transient").toEqual(true);
+    }
+
+    if (a.outage === "gone") {
+      expect(reply.failure, "a-vanished-session-is-replaced").toEqual(null);
+      expect(reply.builders, "by-one-new-session").toEqual(2);
+      expect(reply.builderEnded, "after-the-old-one-is-ended").toEqual(2);
+    }
 
     if (a.handBack === true) {
       const between = reply.handedBack;
@@ -1551,6 +1684,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     if (w.state.vouchedRebases > 0) w.collect("vouched-rebase");
 
     if (w.state.handedBack > 0) w.collect("handed-back");
+
+    if (w.state.carried > 0) w.collect("carried-through");
   },
   cover: {
     held: 1,
@@ -1561,5 +1696,6 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     "resolved-rebase": 0.3,
     "vouched-rebase": 0.3,
     "handed-back": 1,
+    "carried-through": 0.3,
   },
 });
