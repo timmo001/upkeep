@@ -13,8 +13,9 @@
  * with the app (`shell/share.ts`);
  * the page gives the launcher its shortcuts (`setLauncherShortcuts`); and the
  * app subscribes this phone to pushes itself, with its own token, which
- * Settings only reads and switches. The shell keeps the system bars in step
- * with the page's theme by itself once connected.
+ * Settings only reads and switches. Where the phone has a speech app, the
+ * chat box takes what's said from its prompt (`appSpeech`). The shell keeps
+ * the system bars in step with the page's theme by itself once connected.
  */
 import {
   connectMobile,
@@ -77,6 +78,17 @@ const connectAndroidApp = async (): Promise<Mobile | undefined> => {
 
 /** The connection to the app, or `undefined` outside it. */
 export const androidApp = await connectAndroidApp();
+
+/**
+ * Opens the phone's own speech prompt, giving what was said, or `undefined`
+ * when nothing was. Missing where there's no prompt to open: outside the app,
+ * in an app built before it could, or on a phone with no speech app.
+ */
+export const appSpeech =
+  androidApp !== undefined &&
+  (await androidApp.speechAvailable().catch(() => false))
+    ? (prompt: string) => androidApp.recognizeSpeech({ prompt })
+    : undefined;
 
 /** The one shortcut a light token's app has, to its one page. */
 const lightShortcuts = [

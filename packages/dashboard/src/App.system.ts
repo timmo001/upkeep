@@ -9,8 +9,9 @@
  * Actions: resize, Sign out (which the page confirms and then reloads on),
  * a deep link (the app telling the page where a tapped notification or
  * shortcut leads), pressing Settings' Change address and its switch for this
- * phone's notifications (which the app can also refuse), and switching the
- * page's light or dark mode.
+ * phone's notifications (which the app can also refuse), switching the
+ * page's light or dark mode, and pressing the chat box's way between typing
+ * and voice or its Tap to speak, with words heard or none.
  * Invariants: the page asked the app for its token; until signed out the
  * token is in the page's storage, the server answers it (`page-authenticated`)
  * and the chat is loaded, with no skeleton and no pairing note, and the
@@ -26,7 +27,8 @@
  * switch that follows what the app reports, keeps its note when the app
  * refuses, and not the browser's subscribe
  * button. The system bars were told the page's scheme, and again whenever
- * its mode changes it.
+ * its mode changes it. The loaded chat's box offers voice, words heard join
+ * its draft and nothing is sent by them.
  */
 import { expect } from "@anomaly/tear/mbt";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -35,9 +37,12 @@ import { drive, sheetTest, step } from "./search/suite.ts";
 import {
   appAddress,
   appInitScript,
+  checkVoicePress,
   pickInMenu,
+  pressVoice,
   serverView,
   signOutStage,
+  VoicePress,
 } from "./system-harness.ts";
 
 const ServerView = Schema.Struct({
@@ -90,6 +95,12 @@ const ViewSchema = Schema.Struct({
     shortcuts: Schema.Array(Schema.String),
     push: Schema.String,
   }),
+  /** The chat box's way between typing and voice, when it can be pressed, and whether it's by voice. */
+  swap: Schema.Boolean,
+  voice: Schema.Boolean,
+  listening: Schema.Boolean,
+  /** The last press of a voice button. */
+  press: Schema.NullOr(VoicePress),
   /** Settings' app controls, once it has loaded. */
   settings: Schema.NullOr(
     Schema.Struct({
@@ -116,7 +127,12 @@ type Action =
   | { readonly kind: "change-address" }
   | { readonly kind: "phone-push" }
   | { readonly kind: "phone-push-refused" }
-  | { readonly kind: "mode"; readonly to: "light" | "dark" };
+  | { readonly kind: "mode"; readonly to: "light" | "dark" }
+  | {
+      readonly kind: "voice";
+      readonly press: "swap" | "speak";
+      readonly heard: string | null;
+    };
 
 const links: ReadonlyArray<{
   readonly to: string;
@@ -135,6 +151,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
   initScript: `${appInitScript}\n  document.startViewTransition = undefined;\n`,
   observe,
   view: ViewSchema,
+  settling: (view) => view.listening,
   look: (page) =>
     page.evaluate(() => {
       const app = document.querySelector("upkeep-app")?.shadowRoot;
@@ -158,8 +175,17 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       } | null = JSON.parse(root.dataset["tearHit"] ?? "null");
 
       const push = settings?.querySelector("[data-phone-push]");
+      const composer = chat?.querySelector("upkeep-composer")?.shadowRoot;
+
+      const press: typeof VoicePress.Type | null = JSON.parse(
+        root.dataset["tearVoice"] ?? "null",
+      );
 
       return {
+        swap: composer?.querySelector("[data-swap]:not([disabled])") != null,
+        voice: composer?.querySelector("[data-speak]") != null,
+        listening: composer?.querySelector("[data-speak][loading]") != null,
+        press,
         title:
           app?.querySelector("[data-session-bar] h2")?.textContent?.trim() ??
           "",
@@ -320,13 +346,31 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
       case "mode":
         return page.evaluate(pickInMenu, `mode:${action.to}`);
+
+      case "voice":
+        return page.evaluate(pressVoice, {
+          light: false,
+          press: action.press,
+          heard: action.heard,
+        });
     }
   },
-  choices: (w, snap) => {
+  choices: (w, snap, view) => {
     const server = serverView(w, ServerView);
     const paired = signOutStage(snap) === "none";
 
+    const speech = (press: "swap" | "speak", heard: string | null) =>
+      step(drive<Action, never>({ kind: "voice", press, heard }));
+
     return [
+      ...(paired && view.swap
+        ? [
+            speech("swap", "check the gate"),
+            ...(view.voice
+              ? [speech("speak", "and the light"), speech("speak", null)]
+              : []),
+          ]
+        : []),
       step({ page: { kind: "resize", to: "phone" } }),
       step({ page: { kind: "resize", to: "wide" } }),
       step(drive<Action, never>({ kind: "mode", to: "light" })),
@@ -492,6 +536,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     expect(view.title !== "", "the-chat-loads").toEqual(true);
     expect(view.skeleton, "a-loaded-chat-shows-no-skeleton").toEqual(false);
     expect(view.banner, "a-paired-chat-has-no-banner").toEqual(null);
+    expect(view.swap, "the-apps-chat-offers-voice").toEqual(true);
+
+    if (view.press !== null) checkVoicePress(view.press);
     expect(
       view.workerCopy,
       "the-page-keeps-the-workers-copy-of-its-token",

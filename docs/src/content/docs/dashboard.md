@@ -70,6 +70,14 @@ box, then leaves it. Clearing never loses the draft: **Ctrl+Z** puts it back, an
 **ArrowUp** finds it in the history. The draft and that history are kept per
 coordinator in the browser, so they outlast a reload and a switch of chat.
 
+In the [Android app](/android), on a phone with a speech app, a microphone
+button beside **Send** swaps the box for **Tap to speak**, which opens the
+phone's own speech prompt, such as Google's on a Pixel. Switching to voice
+opens it at once. What you say is added to the draft, shown above the button,
+and nothing is sent until you press **Send**. The keyboard button swaps back to
+typing, and the phone remembers which you used last. A browser, or an app built
+before this, has no button.
+
 Sending is never a wait: the message shows at once as a pending bubble in the
 transcript, goes out in order behind any already waiting, and settles when the
 transcript shows it. One waiting behind another has **Edit** (which puts it back
@@ -254,7 +262,8 @@ picker. Photos and files can't be shared to Upkeep, only text and links.
 A `light` token is for someone who only needs to ask for something, such as
 others at home. The same address, and the same [Android app](/android), then
 draws one page: their name, **Start from scratch**, the theme and sign out,
-their own thread, and a box with **Attach** and **Send**. It has no columns,
+their own thread, and a box with **Attach** and **Send**, which takes speech in
+the app as [the composer](#the-composer) does. It has no columns,
 sheets, model picker, Stop or Steer, and the server refuses the token anything
 else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
 its push. In the Android app, a long press on the icon has one shortcut, **Ask

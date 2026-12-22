@@ -188,6 +188,10 @@ export const appAddress = "https://upkeep.test/";
  * (`shortcuts`), and this phone's push state, which `subscribePush` and
  * `unsubscribePush` change, unless the next of them is to be refused
  * (`tear.refuse`), as the app does when it can't change the phone's pushes.
+ * Its speech prompt hears what `tear.heard` holds, or nothing, and keeps
+ * what each was asked (`prompts`). With `tear.old-app` set it is an app built
+ * before speech, which answers `speechAvailable` as `Bridge.kt` answers a
+ * request it has no handler for.
  *
  * It also stands in for `caches`, where the page keeps the copy of its token
  * a service worker answers notifications from (`worker-session.ts`), because
@@ -225,6 +229,7 @@ export const appInitScript = `
         shortcuts: [],
         push: "default",
         refused: 0,
+        prompts: [],
       }),
   );
   const keep = () => sessionStorage.setItem("tear.bridge", JSON.stringify(bridge));
@@ -261,6 +266,15 @@ export const appInitScript = `
       bridge.push = "default";
       return true;
     },
+    speechAvailable: () => {
+      if (sessionStorage.getItem("tear.old-app") === "1")
+        throw new Error("The shell has no request named speechAvailable");
+      return true;
+    },
+    recognizeSpeech: (params) => {
+      bridge.prompts.push(params.prompt ?? "");
+      return JSON.parse(sessionStorage.getItem("tear.heard") ?? "null");
+    },
   };
   globalThis.groundworkShell = {
     onmessage: null,
@@ -294,6 +308,105 @@ export const pageUrl = (server: string | undefined, sheet?: string) =>
   `/?server=${encodeURIComponent(server ?? "")}&rpc=http${
     sheet === undefined ? "" : `&sheet=${sheet}`
   }`;
+
+/** What a press of the chat box's voice buttons did, as `pressVoice` keeps it. */
+export const VoicePress = Schema.Struct({
+  /** What the box held before and after. */
+  before: Schema.String,
+  after: Schema.String,
+  /** What the app's prompt was set to hear. */
+  heard: Schema.NullOr(Schema.String),
+  /** How many times the prompt opened, and how many messages were sent. */
+  asked: Schema.Int,
+  sent: Schema.Int,
+  /** Whether the box is by voice afterwards. */
+  voice: Schema.Boolean,
+});
+
+/**
+ * Presses the chat box's way between typing and voice (`swap`) or its Tap to
+ * speak (`speak`), with the app's prompt set to hear `heard`, and keeps what
+ * that did on the document (`tearVoice`). Runs in the page, so it references
+ * nothing outside itself.
+ */
+export const pressVoice = async ({
+  light,
+  press,
+  heard,
+}: {
+  readonly light: boolean;
+  readonly press: "swap" | "speak";
+  readonly heard: string | null;
+}) => {
+  const host = light
+    ? document.querySelector("upkeep-light")
+    : document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat");
+
+  const composer = host?.shadowRoot?.querySelector("upkeep-composer");
+  const root = composer?.shadowRoot;
+  const button = root?.querySelector(`[data-${press}]`);
+
+  if (
+    composer == null ||
+    root == null ||
+    !(button instanceof HTMLElement) ||
+    !("updateComplete" in composer)
+  )
+    return;
+
+  const box = () =>
+    root.querySelector("textarea")?.value ??
+    root.querySelector("[data-heard]")?.textContent ??
+    "";
+
+  const asked = (): number =>
+    JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}").prompts.length;
+
+  let sent = 0;
+
+  const count = () => {
+    sent += 1;
+  };
+
+  const before = box();
+  const askedBefore = asked();
+
+  composer.addEventListener("composer-send", count);
+  sessionStorage.setItem("tear.heard", JSON.stringify(heard));
+  button.click();
+
+  // The app answers in a microtask, and the page redraws after it
+  for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+
+  await composer.updateComplete;
+  composer.removeEventListener("composer-send", count);
+
+  document.documentElement.dataset["tearVoice"] = JSON.stringify({
+    before,
+    after: box(),
+    heard,
+    asked: asked() - askedBefore,
+    sent,
+    voice: root.querySelector("[data-speak]") !== null,
+  });
+};
+
+/** A press opens the prompt only on the way to voice, adds what it heard after the draft, and sends nothing. */
+export const checkVoicePress = (press: typeof VoicePress.Type) => {
+  expect(press.sent, "speaking-never-sends").toEqual(0);
+  expect(press.asked, "only-voice-opens-the-prompt").toEqual(
+    press.voice ? 1 : 0,
+  );
+
+  const spoken =
+    press.voice && press.heard !== null
+      ? `${press.before}${press.before === "" || /\s$/.test(press.before) ? "" : " "}${press.heard}`
+      : press.before;
+
+  expect(press.after, "heard-words-join-the-draft").toEqual(spoken);
+};
 
 /**
  * Picks an option of the header's command menu, as a press on it does, from

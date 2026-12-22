@@ -824,6 +824,9 @@ export default areaTest<Server>({
       "the-composer-has-a-toolbar",
     ).toEqual(true);
 
+    // There is no app here, so no speech prompt to offer
+    expect(chat.card.voice, "a-browser-has-no-voice-button").toEqual(false);
+
     expect(
       chat.card.box >= chat.card.line * 2,
       "the-box-is-two-lines-at-least",

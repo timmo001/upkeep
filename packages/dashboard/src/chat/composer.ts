@@ -26,6 +26,11 @@
  * from its end, and nothing on the card appears or goes away with the state
  * but Stop and the chevron, so it never moves the transcript.
  *
+ * In the Android app, where the phone has a speech prompt, a button beside
+ * Send swaps the box for Tap to speak, and switching opens the prompt at once.
+ * What's heard is added to the draft, shown above the button, and waits there
+ * for Send. The phone remembers which of the two was used last.
+ *
  * It sends nothing itself: it tells the chat what he wrote
  * (`composer-send`, with the files and whether it steers, cancelled by the chat
  * when it couldn't take the message, which puts it back in the box) or that he stopped
@@ -36,9 +41,9 @@
  * field that doesn't grow, so a composer card with one inside it would carry
  * two borders (see `groundwork-gaps.md`).
  *
- * `plain` cuts it down for a light user's page: the box, Attach and Send, with
- * files by the picker, paste or drop as above, no one named, nothing to stop
- * or steer, and `prompt` as its hint.
+ * `plain` cuts it down for a light user's page: the box, Attach, voice and
+ * Send, with files by the picker, paste or drop as above, no one named,
+ * nothing to stop or steer, and `prompt` as its hint.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -50,12 +55,15 @@ import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
+import { appSpeech } from "../android-app.ts";
 import {
   phArrowCircleUp,
   phArrowUp,
   phCaretDown,
   phFile,
   phInfo,
+  phKeyboard,
+  phMicrophone,
   phPaperclip,
   phStack,
   phStop,
@@ -84,6 +92,16 @@ const storage = getStorage();
 const draftKey = (scope: string) => `upkeep.chat.draft.${scope}`;
 
 const historyKey = (scope: string) => `upkeep.chat.history.${scope}`;
+
+/** Whether the box was last used by voice or typed in, on this phone. */
+const inputKey = "upkeep.chat.input";
+
+/** The most a light user's message holds, which the server refuses past. */
+const plainLength = 4000;
+
+/** What was heard, after what's already in the box. */
+const afterDraft = (draft: string, heard: string) =>
+  draft === "" || /\s$/.test(draft) ? `${draft}${heard}` : `${draft} ${heard}`;
 
 const Text = Schema.String;
 
@@ -170,6 +188,8 @@ export class Composer extends LitElement {
     attached: { state: true },
     problem: { state: true },
     dragging: { state: true },
+    voice: { state: true },
+    listening: { state: true },
   };
 
   static override readonly styles = css`
@@ -263,6 +283,37 @@ export class Composer extends LitElement {
 
     textarea:disabled {
       color: var(--gw-color-text-disabled, GrayText);
+    }
+
+    /* By voice, the draft and Tap to speak stand where the box does, at its height until there are words */
+    .voice {
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+    }
+
+    .heard {
+      max-block-size: min(10rem, 30dvh);
+      overflow-y: auto;
+      margin-block-end: var(--gw-space-2, 0.5rem);
+      color: var(--gw-color-text-primary, CanvasText);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .heard[data-blank] {
+      margin: 0;
+    }
+
+    .words {
+      white-space: pre-wrap;
+    }
+
+    .speak {
+      display: block;
+    }
+
+    .speak::part(button) {
+      inline-size: 100%;
+      min-block-size: calc(3 * var(--gw-font-size-m, 1rem) + 0.25rem);
     }
 
     /* The bar of buttons stands on a lower strip at the card's foot, apart from the place to type */
@@ -496,6 +547,19 @@ export class Composer extends LitElement {
         min-block-size: calc(3em + 0.5rem);
       }
 
+      .voice {
+        padding-block: var(--gw-space-1, 0.25rem);
+      }
+
+      .heard {
+        max-block-size: 3rem;
+        margin-block-end: var(--gw-space-1, 0.25rem);
+      }
+
+      .speak::part(button) {
+        min-block-size: calc(3 * var(--gw-font-size-m, 1rem));
+      }
+
       .toolbar {
         padding-block: var(--gw-space-1, 0.25rem);
       }
@@ -537,6 +601,10 @@ export class Composer extends LitElement {
   declare private problem: string | undefined;
   /** Files are being dragged over the card. */
   declare private dragging: boolean;
+  /** Voice was chosen over typing; it shows only where there's a speech prompt. */
+  declare private voice: boolean;
+  /** The speech prompt is open. */
+  declare private listening: boolean;
 
   private loaded: string | undefined;
   private history: ReadonlyArray<string> = [];
@@ -552,6 +620,7 @@ export class Composer extends LitElement {
   private readonly box = createRef<HTMLTextAreaElement>();
   private readonly noteRef = createRef<HTMLElement>();
   private readonly picker = createRef<HTMLInputElement>();
+  private readonly heardRef = createRef<HTMLElement>();
 
   constructor() {
     super();
@@ -573,6 +642,8 @@ export class Composer extends LitElement {
     this.attached = [];
     this.problem = undefined;
     this.dragging = false;
+    this.voice = storage.get(inputKey) === "voice";
+    this.listening = false;
   }
 
   /** Moves the keyboard to the box. */
@@ -979,7 +1050,74 @@ export class Composer extends LitElement {
     this.send();
   };
 
-  override updated() {
+  /** Swaps typing and voice, and keeps the choice. Voice opens the prompt at once. */
+  private swapInput() {
+    this.voice = !this.voice;
+    storage.set(inputKey, this.voice ? "voice" : undefined);
+    this.problem = undefined;
+
+    if (this.voice) {
+      // The phone's keyboard goes before the prompt opens
+      this.box.value?.blur();
+      void this.speak();
+    } else void this.updateComplete.then(() => this.box.value?.focus());
+  }
+
+  /** Opens the phone's speech prompt and adds what it heard to the draft. */
+  private async speak() {
+    if (appSpeech === undefined || this.listening || this.blocked !== undefined)
+      return;
+
+    // Heard words belong to the chat that asked, whichever is open by then
+    const scope = this.scope;
+    const who = this.name === "" ? "the coordinator" : this.name;
+
+    this.listening = true;
+    this.problem = undefined;
+
+    try {
+      const heard = await appSpeech(
+        this.plain ? this.prompt : `Message ${who}`,
+      );
+
+      if (heard !== undefined) this.hear(scope, heard);
+    } catch (error) {
+      this.problem =
+        error instanceof Error ? error.message : "Speech input didn't work";
+    } finally {
+      this.listening = false;
+    }
+  }
+
+  private hear(scope: string, heard: string) {
+    const here = scope === this.loaded;
+    const text = afterDraft(here ? this.text : readDraft(scope), heard);
+
+    if (this.plain && text.length > plainLength) {
+      this.problem =
+        "That's too much for one message. Send what you have, then say the rest";
+
+      return;
+    }
+
+    if (!here) {
+      writeDraft(scope, text);
+
+      return;
+    }
+
+    this.text = text;
+    this.recall = idle;
+    this.keep();
+  }
+
+  override updated(changed: PropertyValues) {
+    const heard = this.heardRef.value;
+
+    // The newest words stay in view under a long draft
+    if (heard !== undefined && changed.has("text"))
+      heard.scrollTop = heard.scrollHeight;
+
     const box = this.box.value;
 
     // Where `field-sizing` isn't known the box is sized to its text here
@@ -1124,6 +1262,57 @@ export class Composer extends LitElement {
       />`;
   }
 
+  /** Voice was chosen, and there's a prompt to open. */
+  private get voicing() {
+    return appSpeech !== undefined && this.voice;
+  }
+
+  /** In the box's place: the draft so far, then the button that adds to it. */
+  private voiceView() {
+    return html`<div class="voice">
+      <div
+        class="heard"
+        aria-live="polite"
+        ?data-blank=${this.text === ""}
+        ${ref(this.heardRef)}
+      >
+        <span class="words" data-heard>${this.text}</span>
+      </div>
+      <gw-button
+        class="speak"
+        data-speak
+        size="large"
+        appearance="filled"
+        icon=${phMicrophone}
+        ?loading=${this.listening}
+        ?disabled=${this.blocked !== undefined}
+        @click=${() => void this.speak()}
+        >${this.listening ? "Listening…" : "Tap to speak"}</gw-button
+      >
+    </div>`;
+  }
+
+  /** The way between typing and voice, where there's a speech prompt. */
+  private swapView(size: "small" | "medium") {
+    if (appSpeech === undefined) return nothing;
+
+    const label = this.voice ? "Switch to keyboard" : "Switch to voice";
+
+    return html`<gw-button
+      data-swap
+      size=${size}
+      appearance="plain"
+      variant="neutral"
+      icon=${this.voice ? phKeyboard : phMicrophone}
+      labels="hide"
+      label=${label}
+      title=${label}
+      ?disabled=${this.blocked !== undefined}
+      @click=${() => this.swapInput()}
+      >${label}</gw-button
+    >`;
+  }
+
   private plainView() {
     const touch = touchFirst();
 
@@ -1140,32 +1329,39 @@ export class Composer extends LitElement {
       @drop=${this.onDrop}
     >
       ${this.noteView()}
-      <textarea
-        data-composer
-        rows="2"
-        maxlength="4000"
-        enterkeyhint=${touch ? "enter" : "send"}
-        aria-label="Your message"
-        aria-describedby="how"
-        placeholder=${this.prompt}
-        ?disabled=${this.blocked !== undefined}
-        .value=${live(this.text)}
-        @input=${this.onInput}
-        @keydown=${this.onKey}
-        @paste=${this.onPaste}
-        ${ref(this.box)}
-      ></textarea>
+      ${
+        this.voicing
+          ? this.voiceView()
+          : html`<textarea
+              data-composer
+              rows="2"
+              maxlength=${plainLength}
+              enterkeyhint=${touch ? "enter" : "send"}
+              aria-label="Your message"
+              aria-describedby="how"
+              placeholder=${this.prompt}
+              ?disabled=${this.blocked !== undefined}
+              .value=${live(this.text)}
+              @input=${this.onInput}
+              @keydown=${this.onKey}
+              @paste=${this.onPaste}
+              ${ref(this.box)}
+            ></textarea>`
+      }
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar plain">
         ${this.attachView("medium")}
-        <gw-button
-          type="submit"
-          data-send
-          appearance="accent"
-          icon=${phArrowUp}
-          ?disabled=${unsendable}
-          >Send</gw-button
-        >
+        <div class="act">
+          ${this.swapView("medium")}
+          <gw-button
+            type="submit"
+            data-send
+            appearance="accent"
+            icon=${phArrowUp}
+            ?disabled=${unsendable}
+            >Send</gw-button
+          >
+        </div>
       </div>
       <span class="sr" id="how"
         >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.
@@ -1211,20 +1407,24 @@ export class Composer extends LitElement {
       @drop=${this.onDrop}
     >
       ${this.noteView()}
-      <textarea
-        data-composer
-        rows="2"
-        enterkeyhint=${touch ? "enter" : "send"}
-        aria-label=${`Message ${who}`}
-        aria-describedby="how"
-        placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
-        ?disabled=${this.blocked !== undefined}
-        .value=${live(this.text)}
-        @input=${this.onInput}
-        @keydown=${this.onKey}
-        @paste=${this.onPaste}
-        ${ref(this.box)}
-      ></textarea>
+      ${
+        this.voicing
+          ? this.voiceView()
+          : html`<textarea
+              data-composer
+              rows="2"
+              enterkeyhint=${touch ? "enter" : "send"}
+              aria-label=${`Message ${who}`}
+              aria-describedby="how"
+              placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
+              ?disabled=${this.blocked !== undefined}
+              .value=${live(this.text)}
+              @input=${this.onInput}
+              @keydown=${this.onKey}
+              @paste=${this.onPaste}
+              ${ref(this.box)}
+            ></textarea>`
+      }
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar">
         ${this.attachView("small")}
@@ -1267,6 +1467,7 @@ export class Composer extends LitElement {
                 >`
               : nothing
           }
+          ${this.swapView("small")}
           <gw-context-menu
             .items=${sendItems(unsendable)}
             label="Send options"

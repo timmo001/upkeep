@@ -6,18 +6,23 @@
  * page has followed a switch), resize, store a request and its reply for this
  * token, send what's in the box with a picture and a PDF from the composer's
  * picker, save a PDF, start from scratch, tell the page the server's build
- * changed, and share a link with it: to the app (with and without a sharing
- * shortcut's id) or through the web app's share target.
- * Invariants: a reload draws the page the token now gets; a light page never
- * has the full shell defined around it, never says Upkeep (its title, its
- * thread, its box and its reload prompt), labels a reply `Reply` and gives the
- * launcher the one `Ask for help` shortcut; a connected one always has its row
- * of suggestions, and each link shared with it once in its box until sent,
- * shows what was sent with a message as a picture and a name with its size,
- * after a reload too, saves a file through the app, and once started from
- * scratch never shows the stored thread again; a full page keeps Upkeep's
- * title and the manifest's four shortcuts, followed only by the ones that
- * share with a coordinator.
+ * changed, share a link with it: to the app (with and without a sharing
+ * shortcut's id) or through the web app's share target, press the box's way
+ * between typing and voice or its Tap to speak, with words heard or none, and
+ * reload in an app built before speech or since.
+ * Invariants: a reload draws the page the token now gets, and until one the
+ * light page is the one drawn; a light page never has the full shell defined
+ * around it, never names Upkeep, General or Assistant (its title, its thread,
+ * its box, its speech prompt and its reload prompt), labels a reply `Reply`
+ * and gives the launcher the one `Ask for help` shortcut; a connected one
+ * always has its row of suggestions, and each link shared with it once in its
+ * box until sent, shows what was sent with a message as a picture and a name
+ * with its size, after a reload too, saves a file through the app, and once
+ * started from scratch never shows the stored thread again; its box is by
+ * voice or typed as last chosen, after a reload too, words heard join the
+ * draft and nothing is sent by them, and an app built before speech has
+ * neither button; a full page keeps Upkeep's title and the manifest's four
+ * shortcuts, followed only by the ones that share with a coordinator.
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -29,7 +34,13 @@ import * as SessionsService from "@upkeep/api/sessions/Service";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { drive, sheetTest, step } from "./search/suite.ts";
-import { appInitScript, serverView } from "./system-harness.ts";
+import {
+  appInitScript,
+  checkVoicePress,
+  pressVoice,
+  serverView,
+  VoicePress,
+} from "./system-harness.ts";
 
 const Scope = Schema.Literals(["light", "dashboard"]);
 
@@ -66,13 +77,31 @@ const ViewSchema = Schema.Struct({
   /** The box's text, and the links shared to the light page. */
   box: Schema.String,
   shared: Schema.Array(Schema.String),
+  /** Whether the app answering is one built before speech. */
+  oldApp: Schema.Boolean,
+  /** Whether the box has its way to voice and back, is by voice now, and was last chosen so. */
+  swap: Schema.Boolean,
+  voice: Schema.Boolean,
+  chosenVoice: Schema.Boolean,
+  /** The last press of a voice button. */
+  press: Schema.NullOr(VoicePress),
   shortcuts: Schema.Array(
     Schema.Struct({ label: Schema.String, path: Schema.String }),
   ),
 });
 
 type Action =
-  | { readonly kind: "reload"; readonly as: typeof Scope.Type }
+  | {
+      readonly kind: "reload";
+      readonly as: typeof Scope.Type;
+      /** In an app built before speech, or since. */
+      readonly oldApp?: boolean;
+    }
+  | {
+      readonly kind: "voice";
+      readonly press: "swap" | "speak";
+      readonly heard: string | null;
+    }
   | { readonly kind: "attach" }
   | { readonly kind: "save" }
   | { readonly kind: "start-fresh" }
@@ -227,6 +256,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const bridge: {
         calls?: Array<string>;
         shortcuts?: Array<{ label: string; url: string }>;
+        prompts?: Array<string>;
       } = JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}");
 
       const shown: "light" | "dashboard" | null =
@@ -247,6 +277,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const asked = Number(sessionStorage.getItem("tear.asked") ?? "0");
       const stored = light?.querySelector("li.message") != null;
       const problem = light?.querySelector("[data-problem]") != null;
+      const textarea = composer?.querySelector("textarea");
+
+      const press: typeof VoicePress.Type | null = JSON.parse(
+        document.documentElement.dataset["tearVoice"] ?? "null",
+      );
 
       // Started from scratch once the earlier messages are off the page
       if (sessionStorage.getItem("tear.freshing") !== null && !stored) {
@@ -264,6 +299,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           !problem &&
           (Number(document.documentElement.dataset["tearFiles"] ?? "0") > 0 ||
             light.querySelector("li[data-pending]") !== null ||
+            composer?.querySelector("[data-speak][loading]") != null ||
             sessionStorage.getItem("tear.freshing") !== null ||
             asked > saves),
         problem,
@@ -274,8 +310,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         text: [
           light?.textContent,
           composer?.textContent,
-          composer?.querySelector("textarea")?.placeholder,
+          textarea?.placeholder,
           reload?.textContent,
+          ...(bridge.prompts ?? []),
         ].join(" "),
         replyLabels: [
           ...(light?.querySelectorAll('li[data-from="general"] strong') ?? []),
@@ -293,8 +330,16 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         saves,
         asked,
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
-        box: composer?.querySelector("textarea")?.value ?? "",
+        box:
+          textarea?.value ??
+          composer?.querySelector("[data-heard]")?.textContent ??
+          "",
         shared: JSON.parse(sessionStorage.getItem("tear.shared") ?? "[]"),
+        oldApp: sessionStorage.getItem("tear.old-app") === "1",
+        swap: composer?.querySelector("[data-swap]") != null,
+        voice: composer?.querySelector("[data-speak]") != null,
+        chosenVoice: sessionStorage.getItem("tear.voice") === "1",
+        press,
         shortcuts: (bridge.shortcuts ?? []).map(({ label, url }) => {
           const address = new URL(url);
 
@@ -357,10 +402,38 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     }
 
     if (action.kind === "reload") {
-      await page.evaluate((as) => {
-        sessionStorage.setItem("tear.reloaded", JSON.stringify(as));
-      }, action.as);
+      await page.evaluate(
+        ({ as, oldApp }) => {
+          sessionStorage.setItem("tear.reloaded", JSON.stringify(as));
+
+          if (oldApp === true) sessionStorage.setItem("tear.old-app", "1");
+          else if (oldApp === false) sessionStorage.removeItem("tear.old-app");
+        },
+        { as: action.as, oldApp: action.oldApp },
+      );
       await page.reload({ waitUntil: "load" });
+
+      return;
+    }
+
+    if (action.kind === "voice") {
+      await page.evaluate(pressVoice, {
+        light: true,
+        press: action.press,
+        heard: action.heard,
+      });
+
+      // Which way the box was last chosen, to hold a later load to
+      if (action.press === "swap")
+        await page.evaluate(() => {
+          const voice = document
+            .querySelector("upkeep-light")
+            ?.shadowRoot?.querySelector("upkeep-composer")
+            ?.shadowRoot?.querySelector("[data-speak]");
+
+          if (voice == null) sessionStorage.removeItem("tear.voice");
+          else sessionStorage.setItem("tear.voice", "1");
+        });
 
       return;
     }
@@ -493,6 +566,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
 
     if (view.shown !== scope) return [reload];
 
+    const speech = (press: "swap" | "speak", heard: string | null) =>
+      drive<Action, Act>({ kind: "voice", press, heard });
+
     return [
       reload,
       step<Action, Act>({
@@ -506,6 +582,26 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       ...(scope === "light"
         ? [
             step(drive<Action, Act>({ kind: "new-build" })),
+            step(
+              drive<Action, Act>({
+                kind: "reload",
+                as: scope,
+                oldApp: !view.oldApp,
+              }),
+            ),
+            // Weighted, as the toggle leads to the others
+            ...(view.swap && view.connected
+              ? [
+                  choice(speech("swap", "the gate is stuck"), 3),
+                  choice(speech("swap", null), 2),
+                ]
+              : []),
+            ...(view.voice && view.connected
+              ? [
+                  choice(speech("speak", "and the light"), 3),
+                  choice(speech("speak", null), 1),
+                ]
+              : []),
             ...(view.connected
               ? [
                   step(drive<Action, Act>({ kind: "start-fresh" })),
@@ -536,6 +632,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.shown, "a-reload-follows-the-tokens-kind").toEqual(
         view.reloadedAs,
       );
+    // It was opened with a light token, so a run that never draws it proves nothing
+    else expect(view.shown, "the-light-page-is-drawn").toEqual("light");
 
     if (view.shown === "light") {
       expect(view.shellDrawn, "a-light-page-never-draws-the-shell").toEqual(
@@ -544,10 +642,23 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.title, "a-light-page-has-its-own-title").toEqual(
         "Ask for help",
       );
+      // "Home Assistant" is the product a suggestion asks about, not who answers
       expect(
-        /upkeep/i.test(view.text),
-        "a-light-page-never-says-upkeep",
-      ).toEqual(false);
+        view.text.match(
+          /.{0,60}(?:upkeep|general|(?<!home )assistant).{0,60}/i,
+        )?.[0],
+        "a-light-page-never-names-what-answers",
+      ).toEqual(undefined);
+
+      expect(view.swap, "only-an-app-with-speech-offers-voice").toEqual(
+        !view.oldApp,
+      );
+      expect(view.voice, "the-box-is-as-it-was-last-chosen").toEqual(
+        !view.oldApp && view.chosenVoice,
+      );
+
+      if (view.press !== null) checkVoicePress(view.press);
+
       expect(
         view.replyLabels.every((label) => label === "Reply"),
         "a-reply-is-labelled-plainly",

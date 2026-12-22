@@ -167,6 +167,8 @@ const ChatView = Schema.Struct({
     to: Schema.String,
     state: Schema.String,
     send: Schema.Boolean,
+    /** Whether it has a way to voice, which only the app's can. */
+    voice: Schema.Boolean,
   }),
   /** The files held for the next message, by name, and what the composer last said of one it refused. */
   files: Schema.Array(Schema.String),
@@ -1392,6 +1394,8 @@ const extra = (page: Page) =>
           to: text(composerRoot?.querySelector("[data-to] .name")),
           state: text(composerRoot?.querySelector("[data-to] [data-label]")),
           send: composerRoot?.querySelector("gw-button[data-send]") != null,
+          voice:
+            composerRoot?.querySelector("[data-swap], [data-speak]") != null,
         },
         files: [...(composerRoot?.querySelectorAll("[data-file]") ?? [])].map(
           (chip) => chip.getAttribute("data-file") ?? "",
