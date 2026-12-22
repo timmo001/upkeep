@@ -83,6 +83,8 @@ export interface FakeSession {
   forms: Array<{ readonly id: string; readonly title: string }>;
   /** What the usage read says of the context window; a limit of 0 is one the service doesn't know. */
   context: { measured: number; limit: number };
+  /** What was admitted while the service was holding. */
+  inbox: Array<{ readonly id: string; readonly type: string }>;
 }
 
 export interface FakeReply {
@@ -122,13 +124,28 @@ const Updated = Schema.Struct({
 const decodeUpdated = Schema.decodeUnknownOption(Updated);
 
 const Prompted = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
   text: Schema.String,
   files: Schema.optionalKey(
     Schema.Array(Schema.Struct({ uri: Schema.String, name: Schema.String })),
   ),
+  skills: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String })),
+  ),
 });
 
 const decodePrompted = Schema.decodeUnknownOption(Prompted);
+
+const Commanded = Schema.Struct({
+  name: Schema.String,
+  ...Prompted.fields,
+});
+
+const decodeCommanded = Schema.decodeUnknownOption(Commanded);
+
+const CommandNotFound = Schema.TaggedStruct("CommandNotFoundError", {
+  message: Schema.String,
+});
 
 const Replied = Schema.Struct({ decision: Schema.String });
 
@@ -180,12 +197,36 @@ export class FakeOpenCode {
   /** While false every call fails to connect. */
   up = true;
   readonly sessions = new Map<string, FakeSession>();
-  /** Every prompt received, in order, with the files it carried. */
+  /** Every prompt received, in order, with the files and skills it carried. */
   readonly prompts: Array<{
     session: string;
     text: string;
     files: ReadonlyArray<{ uri: string; name: string }>;
+    skills: ReadonlyArray<string>;
   }> = [];
+  /** Every command run, in order. */
+  readonly commands: Array<{
+    session: string;
+    name: string;
+    text: string;
+    skills: ReadonlyArray<string>;
+  }> = [];
+  /** While set, what a prompt or command makes waits in the inbox instead of reaching the transcript. */
+  holding = false;
+  /** What each folder lists, the same for every folder. A command expands to `expands` with its arguments, or makes no message. */
+  lists: {
+    commands: ReadonlyArray<{
+      readonly name: string;
+      readonly description?: string;
+      readonly expands?: string;
+    }>;
+    skills: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    agents: ReadonlyArray<Schema.Json>;
+    references: ReadonlyArray<Schema.Json>;
+  } = { commands: [], skills: [], agents: [], references: [] };
+  /** How many more reads of each list answer nothing, as a folder still booting does. */
+  cold = 0;
+  private readonly coldReads = new Map<string, number>();
   /** The prompts and interrupts received, in the order they arrived: `prompt <session>` and `interrupt <session>`. */
   readonly trail: Array<string> = [];
   readonly replies: Array<FakeReply> = [];
@@ -337,6 +378,7 @@ export class FakeOpenCode {
       permissions: [],
       forms: [],
       context: { measured: 0, limit: 0 },
+      inbox: [],
     };
 
     this.sessions.set(id, session);
@@ -352,6 +394,7 @@ export class FakeOpenCode {
     options: {
       readonly open?: boolean;
       readonly files?: ReadonlyArray<Schema.Json>;
+      readonly id?: string | undefined;
     } = {},
   ) {
     const found = this.sessions.get(session);
@@ -359,7 +402,7 @@ export class FakeOpenCode {
     if (found === undefined) return undefined;
 
     const n = this.next();
-    const id = `msg_${String(n).padStart(8, "0")}`;
+    const id = options.id ?? `msg_${String(n).padStart(8, "0")}`;
 
     found.messages.push({
       id,
@@ -554,11 +597,50 @@ export class FakeOpenCode {
       permissions: [],
       forms: [],
       context: { measured: 0, limit: 0 },
+      inbox: [],
     };
 
     this.sessions.set(session.id, session);
 
     return session;
+  }
+
+  private readonly listed = (
+    request: HttpClientRequest.HttpClientRequest,
+    root: "command" | "skill" | "agent" | "reference",
+  ) => {
+    const read = this.coldReads.get(root) ?? 0;
+
+    this.coldReads.set(root, read + 1);
+
+    const all = {
+      command: this.lists.commands.map(({ name, description }) => ({
+        name,
+        ...(description !== undefined && { description }),
+      })),
+      skill: this.lists.skills,
+      agent: this.lists.agents,
+      reference: this.lists.references,
+    }[root];
+
+    return this.json(request, 200, { data: read < this.cold ? [] : all });
+  };
+
+  /** What a prompt or a command puts in a session: a message, or while `holding`, an inbox item. */
+  private admit(
+    session: FakeSession,
+    text: string,
+    options: {
+      readonly files?: ReadonlyArray<Schema.Json>;
+      readonly id?: string | undefined;
+    } = {},
+  ) {
+    if (this.holding) {
+      session.inbox.push({
+        id: options.id ?? `msg_${String(this.next()).padStart(8, "0")}`,
+        type: "user",
+      });
+    } else this.write(session.id, "user", text, options);
   }
 
   private handle(request: HttpClientRequest.HttpClientRequest, url: URL) {
@@ -613,6 +695,15 @@ export class FakeOpenCode {
 
     if (root === "provider" && request.method === "GET")
       return this.json(request, 200, { data: this.providers });
+
+    if (
+      request.method === "GET" &&
+      (root === "command" ||
+        root === "skill" ||
+        root === "agent" ||
+        root === "reference")
+    )
+      return this.listed(request, root);
 
     if (root === "event") {
       this.watched.push(url.searchParams.getAll("types"));
@@ -804,17 +895,29 @@ export class FakeOpenCode {
         if (input._tag === "None")
           return this.json(request, 400, { message: "bad body" });
 
+        const skills = (input.value.skills ?? []).map((each) => each.id);
+        const { id } = input.value;
+
         this.prompts.push({
           session: session.id,
           text: input.value.text,
           files: input.value.files ?? [],
+          skills,
         });
         this.trail.push(`prompt ${session.id}`);
-        this.write(session.id, "user", input.value.text, {
-          ...(input.value.files !== undefined && {
-            files: this.filesOf(input.value.files),
-          }),
-        });
+
+        // The same id again adds nothing, as OpenCode answers with what it has
+        if (
+          id === undefined ||
+          !session.messages.some((each) => each.id === id)
+        )
+          this.admit(session, input.value.text, {
+            id,
+            ...(input.value.files !== undefined && {
+              files: this.filesOf(input.value.files),
+            }),
+          });
+
         session.busy = true;
 
         return this.json(request, 200, { data: {} });
@@ -826,6 +929,39 @@ export class FakeOpenCode {
         ? respond()
         : Effect.promise(() => gate).pipe(Effect.andThen(respond));
     }
+
+    if (sub === "command") {
+      const input = decodeCommanded(bodyOf(request));
+
+      if (input._tag === "None")
+        return this.json(request, 400, { message: "bad body" });
+
+      const { name, text } = input.value;
+      const command = this.lists.commands.find((each) => each.name === name);
+
+      if (command === undefined)
+        return this.json(
+          request,
+          404,
+          CommandNotFound.make({ message: `Command not found: ${name}` }),
+        );
+
+      this.commands.push({
+        session: session.id,
+        name,
+        text,
+        skills: (input.value.skills ?? []).map((each) => each.id),
+      });
+      this.trail.push(`command ${session.id}`);
+
+      if (command.expands !== undefined)
+        this.admit(session, `${command.expands}\n\n${text}`.trim());
+
+      return this.json(request, 204);
+    }
+
+    if (sub === "inbox")
+      return this.json(request, 200, { data: session.inbox });
 
     if (sub === "synthetic") {
       const input = decodeHandoff(bodyOf(request));

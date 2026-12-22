@@ -77,6 +77,36 @@ export interface MessagePage {
 
 export type PermissionReply = "once" | "always" | "reject";
 
+export interface PromptOptions {
+  /** The message's id, starting `msg_`; OpenCode makes one without it. */
+  readonly id?: string | undefined;
+  /** Ids of the skills that go with it. */
+  readonly skills?: ReadonlyArray<string> | undefined;
+}
+
+export interface CommandInput {
+  readonly name: string;
+  /** The command's arguments, "" for none. */
+  readonly text: string;
+  readonly files?: ReadonlyArray<PromptFile> | undefined;
+  readonly skills?: ReadonlyArray<string> | undefined;
+}
+
+/** A message's files and skills, as a prompt and a command both take them. */
+const carried = (
+  files: ReadonlyArray<PromptFile> = [],
+  skills: ReadonlyArray<string> = [],
+) => ({
+  ...(files.length > 0 && {
+    files: files.map(({ uri, name }) => ({ uri, name })),
+  }),
+  ...(skills.length > 0 && { skills: skills.map((id) => ({ id })) }),
+});
+
+/** The query that scopes a list to a folder. */
+const at = (directory: string) =>
+  new URLSearchParams({ "location[directory]": directory }).toString();
+
 /** A session's path, with its id escaped, and any further segments escaped too. */
 export const sessionPath = (session: string, ...tail: ReadonlyArray<string>) =>
   ["/api/session", session, ...tail]
@@ -103,12 +133,46 @@ export class OpenCode extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Wire.SessionInfo>, CallError>;
     /** The ids of the sessions running a turn now. */
     readonly active: () => Effect.Effect<ReadonlyArray<string>, CallError>;
-    /** Returns when queued, not when the turn ends. The files go with the prompt, each a `file:` or `data:` URI. */
+    /**
+     * Returns when queued, not when the turn ends. The files go with the
+     * prompt, each a `file:` or `data:` URI, and the skills with it. Sending
+     * the same `id` again adds nothing: OpenCode answers with the message it
+     * already has.
+     */
     readonly prompt: (
       session: string,
       text: string,
       files?: ReadonlyArray<PromptFile>,
+      options?: PromptOptions,
     ) => Effect.Effect<void, SessionError>;
+    /** Runs a slash command. Returns when it has queued what it makes, if anything. */
+    readonly command: (
+      session: string,
+      input: CommandInput,
+    ) => Effect.Effect<void, SessionError>;
+    /** What waits in the session's inbox, not yet delivered to its agent, oldest first. */
+    readonly inbox: (
+      session: string,
+    ) => Effect.Effect<
+      ReadonlyArray<{ readonly id: string; readonly type: string }>,
+      SessionError
+    >;
+    /** The slash commands a folder offers. A folder OpenCode hasn't booted yet can answer none. */
+    readonly commands: (
+      directory: string,
+    ) => Effect.Effect<Wire.Commands["data"], CallError>;
+    /** The skills a folder offers, whether or not an agent may use them. */
+    readonly skills: (
+      directory: string,
+    ) => Effect.Effect<Wire.Skills["data"], CallError>;
+    /** A folder's agents, the default one first. */
+    readonly agents: (
+      directory: string,
+    ) => Effect.Effect<Wire.Agents["data"], CallError>;
+    /** The folders outside this one that its agents can be pointed at. */
+    readonly references: (
+      directory: string,
+    ) => Effect.Effect<Wire.References["data"], CallError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
     readonly messages: (
@@ -495,18 +559,63 @@ export class OpenCode extends Context.Service<
           plain(decoded(Wire.Active, "GET", "/api/session/active")).pipe(
             Effect.map((active) => Object.keys(active.data)),
           ),
-        prompt: (session, text, files = []) =>
+        prompt: (session, text, files, options) =>
           done(
             send("POST", sessionPath(session, "prompt"), {
               session,
               body: {
+                ...(options?.id !== undefined && { id: options.id }),
                 text,
-                ...(files.length > 0 && {
-                  files: files.map(({ uri, name }) => ({ uri, name })),
-                }),
+                ...carried(files, options?.skills),
               },
             }),
           ),
+        command: (session, input) =>
+          done(
+            // An unknown command is a 404 as well, so only OpenCode naming the session means it is gone
+            send("POST", sessionPath(session, "command"), {
+              body: {
+                name: input.name,
+                text: input.text,
+                ...carried(input.files, input.skills),
+              },
+            }).pipe(
+              Effect.catchTag("OpenCodeRejected", (rejected) =>
+                Effect.fail(
+                  Option.match(decodeRefusal(rejected.message), {
+                    onNone: () => rejected,
+                    onSome: ({ _tag, message }) =>
+                      _tag === "SessionNotFoundError"
+                        ? new SessionGone({ session: toSession(session) })
+                        : new OpenCodeRejected({
+                            status: rejected.status,
+                            message,
+                          }),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        inbox: (session) =>
+          decoded(Wire.Inbox, "GET", sessionPath(session, "inbox"), {
+            session,
+          }).pipe(Effect.map((found) => found.data)),
+        commands: (directory) =>
+          plain(
+            decoded(Wire.Commands, "GET", `/api/command?${at(directory)}`),
+          ).pipe(Effect.map((found) => found.data)),
+        skills: (directory) =>
+          plain(
+            decoded(Wire.Skills, "GET", `/api/skill?${at(directory)}`),
+          ).pipe(Effect.map((found) => found.data)),
+        agents: (directory) =>
+          plain(
+            decoded(Wire.Agents, "GET", `/api/agent?${at(directory)}`),
+          ).pipe(Effect.map((found) => found.data)),
+        references: (directory) =>
+          plain(
+            decoded(Wire.References, "GET", `/api/reference?${at(directory)}`),
+          ).pipe(Effect.map((found) => found.data)),
         wait: (session) =>
           done(
             send(
@@ -677,6 +786,12 @@ export class OpenCode extends Context.Service<
       list: () => none,
       active: () => none,
       prompt: () => none,
+      command: () => none,
+      inbox: () => none,
+      commands: () => none,
+      skills: () => none,
+      agents: () => none,
+      references: () => none,
       wait: () => none,
       messages: () => none,
       lastAssistantText: () => none,
@@ -702,6 +817,13 @@ export class OpenCode extends Context.Service<
 }
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+/** What OpenCode says of a refused call. */
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ _tag: Schema.String, message: Schema.String }),
+  ),
+);
 
 const connected: Wire.Event = { type: "connected" };
 

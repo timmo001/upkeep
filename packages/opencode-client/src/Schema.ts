@@ -14,6 +14,17 @@ export const ModelRef = Schema.Struct({
 
 export interface ModelRef extends Schema.Schema.Type<typeof ModelRef> {}
 
+/** One permission rule; where several match, the last one wins. */
+export const PermissionRule = Schema.Struct({
+  action: Schema.String,
+  resource: Schema.String,
+  effect: Schema.String,
+});
+
+export interface PermissionRule extends Schema.Schema.Type<
+  typeof PermissionRule
+> {}
+
 /** A session as OpenCode keeps it. */
 export const SessionInfo = Schema.Struct({
   id: Schema.String,
@@ -29,6 +40,8 @@ export const SessionInfo = Schema.Struct({
     archived: Schema.optionalKey(Schema.Finite),
   }),
   metadata: Schema.optionalKey(Schema.NullOr(Schema.Json)),
+  /** The session's own permission rules, read after its agent's. */
+  permissions: Schema.optionalKey(Schema.NullOr(Schema.Array(PermissionRule))),
 });
 
 export interface SessionInfo extends Schema.Schema.Type<typeof SessionInfo> {}
@@ -177,6 +190,61 @@ export const Providers = Schema.Struct({
       name: Schema.optionalKey(Schema.String),
     }),
   ),
+});
+
+const described = {
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+};
+
+/** The slash commands a folder's OpenCode registers, MCP prompts among them as `<server>:<prompt>`. */
+export const Commands = Schema.Struct({
+  data: Schema.Array(Schema.Struct({ name: Schema.String, ...described })),
+});
+
+export interface Commands extends Schema.Schema.Type<typeof Commands> {}
+
+/** The skills a folder's OpenCode discovers, the ones an agent may not use among them. */
+export const Skills = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({ id: Schema.String, name: Schema.String, ...described }),
+  ),
+});
+
+export interface Skills extends Schema.Schema.Type<typeof Skills> {}
+
+/** A folder's agents, the default one first. */
+export const Agents = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.optionalKey(Schema.String),
+      mode: Schema.Literals(["primary", "subagent", "all"]),
+      hidden: Schema.optionalKey(Schema.Boolean),
+      permissions: Schema.optionalKey(Schema.Array(PermissionRule)),
+      ...described,
+    }),
+  ),
+});
+
+export interface Agents extends Schema.Schema.Type<typeof Agents> {}
+
+/** The folders outside a location that its agents can be pointed at. */
+export const References = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      path: Schema.String,
+      hidden: Schema.optionalKey(Schema.Boolean),
+      ...described,
+    }),
+  ),
+});
+
+export interface References extends Schema.Schema.Type<typeof References> {}
+
+/** What waits in a session's inbox, not yet delivered to its agent. */
+export const Inbox = Schema.Struct({
+  data: Schema.Array(Schema.Struct({ id: Schema.String, type: Schema.String })),
 });
 
 /** One event off the service's stream. */
