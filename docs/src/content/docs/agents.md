@@ -142,7 +142,7 @@ contract.
 | `change`         | `summary` and `result`: `changed`, `nothing` or `needs-you`                                                              | `nothing`, or `done`. `needs-you` needs a question                       |
 | `review`         | `summary`, `verdict` (`pass` or `changes`) and `findings`                                                                | `pass` has no findings, and `changes` has at least one                   |
 | `report`         | `title` and `markdown`, the whole report                                                                                 | `done`, with the report as an output                                     |
-| `wiki-proposals` | `summary` and `proposals` (`path`, `kind`, `text`, `why`, and optionally `heading`)                                      | `nothing` for none, else `done`                                          |
+| `wiki-proposals` | `summary` and `proposals` (`path`, `kind`, `text`, `why`, and `heading`, unless a `new-page` or whole-page `fix`)        | `nothing` for none, else `done`                                          |
 | `answer`         | `answer`                                                                                                                 | `done`                                                                   |
 
 Any contract but `report`, `wiki-proposals` and `answer` may add a `question`

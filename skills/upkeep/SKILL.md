@@ -73,12 +73,15 @@ activity on it. Don't ask in chat what Decisions can hold.
 
 `upkeep_wiki_search` and `upkeep_wiki_page` read it. `upkeep_wiki_propose` takes a
 `path`, a `kind` (`fix`, `decision` or `new-page`), `text` (the entry as it
-should read now, replacing what's there), a `why` and `by`. A `new-page` also
-takes `indexLine`, its line in `index.md` (`- [[sources/hex]]: what it covers.`);
-Upkeep adds it under the right `##` section when the page lands, and refuses a
-new page the wiki's check would find unlisted without one. Fixes land. A
-decision, or a change to one of the user's, is held for them. Don't write the wiki
-directly.
+should read now, replacing what's there), a `why` and `by`. `heading` names the
+`###` entry `text` writes, and `text` leaves that heading line out. A `decision`
+needs one, and so does a `fix`, unless `text` is the whole page below its title,
+sent with no `heading` or `section`. `section`, the `##` section a new entry goes
+in, never stands in for `heading`. A `new-page` also takes `indexLine`, its line
+in `index.md` (`- [[sources/hex]]: what it covers.`); Upkeep adds it under the
+right `##` section when the page lands, and refuses a new page the wiki's check
+would find unlisted without one. Fixes land. A decision, or a change to one of
+the user's, is held for them. Don't write the wiki directly.
 
 ## Report a check
 

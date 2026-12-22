@@ -317,9 +317,9 @@ export const guide: Readonly<
   },
   "wiki-proposals": {
     instructions:
-      'End your last message with exactly one fenced block whose info string is outcome, holding JSON: { "summary": "...", "proposals": [{ "path": "<wiki path>", "kind": "fix" | "decision" | "new-page", "text": "<the entry as it should read now>", "heading": "...", "why": "...", "urgent": false }] }. "heading" and "urgent" are optional. No proposals means nothing to change.',
+      'End your last message with exactly one fenced block whose info string is outcome, holding JSON: { "summary": "...", "proposals": [{ "path": "<wiki path>", "kind": "fix" | "decision" | "new-page", "text": "<the entry as it should read now>", "heading": "...", "why": "...", "urgent": false }] }. "heading" names the ### entry the text writes, and the text leaves that heading line out. A "decision" needs one, and so does a "fix" unless its text is the whole page below its title: a fix with no "heading" replaces all of that. A "new-page" needs none. "urgent" is optional. No proposals means nothing to change.',
     example:
-      '```outcome\n{ "summary": "One entry is out of date", "proposals": [{ "path": "repos/acme/widgets", "kind": "fix", "text": "Widgets builds with Bun 1.4.", "why": "The lockfile says so" }] }\n```',
+      '```outcome\n{ "summary": "One entry is out of date", "proposals": [{ "path": "repos/acme/widgets", "kind": "fix", "text": "Widgets builds with Bun 1.4.", "heading": "Build", "why": "The lockfile says so" }] }\n```',
   },
   answer: {
     instructions:

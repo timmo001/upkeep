@@ -131,7 +131,7 @@ const askFor = (
 ) =>
   [
     "Check these wiki pages against what's real (the repositories, machines and services they describe, and anything else you can read here). Edit nothing.",
-    `Return one finding per page, with data { "path": "<the page's path>", "verdict": "holds" | "wrong" | "contradicts" }. A "wrong" page also carries data.text, the entry rewritten as it should read now, data.heading (the section it replaces, when it's one) and data.why. "contradicts" means a decision of the user's no longer matches what's real; give it the same text, heading and why.`,
+    `Return one finding per page, with data { "path": "<the page's path>", "verdict": "holds" | "wrong" | "contradicts" }. A "wrong" page also carries data.text, data.heading and data.why. data.heading names the \`###\` entry to rewrite, and data.text is that entry as it should read now, without the heading line. Leave data.heading out only when data.text is the whole page below its title: with no heading, the text replaces all of that. "contradicts" means a decision of the user's no longer matches what's real; give it the same text, heading and why. It always needs data.heading.`,
     stale.length === 0
       ? ""
       : `These pieces of work have had no log entry for ${days} days. Return one more finding for each, with data { "work": "<its id>", "live": true | false }, saying whether it's still live.\n${stale.map((item) => `- ${item.work}: ${item.title}`).join("\n")}`,
