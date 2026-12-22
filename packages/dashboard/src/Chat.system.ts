@@ -494,8 +494,12 @@ const observe = Effect.gen(function* () {
   };
 });
 
-/** What the page draws of a message's markdown source: its text, without the marks. */
-const plain = (text: string) => text.replaceAll("*", "").replaceAll("`", "");
+/** What the page draws of a message's markdown source: its text, without the marks or a picture placeholder's brackets, which draws as a link. */
+const plain = (text: string) =>
+  text
+    .replaceAll("*", "")
+    .replaceAll("`", "")
+    .replace(/\[(Image \d+)\]/g, "$1");
 
 /** How far the scroll position may differ from where it was left: rows measured after the move shift it a little. */
 const slack = 160;
