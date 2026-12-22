@@ -35,10 +35,11 @@ how many are asking a permission) and **Agents** buttons instead.
 
 A panel in Needs you that is cut short ends in **Show all**, which opens its
 sheet (Decisions or Work) for that coordinator; one that shows everything has no
-button. The Commits fold ends in **All commits**, which opens the **Commits**
-sheet: a table of commits with their repository, short sha, message, author,
-time and whether they are live, filtered by coordinator and repository, with
-older ones loading as you scroll.
+button. The Commits fold names each commit's repository when the coordinator has
+more than one, and ends in **All commits**, which opens the **Commits** sheet: a
+table of commits with their repository (when there's more than one to show),
+short sha, message, author, time and whether they are live, filtered by
+coordinator and repository, with older ones loading as you scroll.
 
 Both the **Pull requests** and **Commits** sheets can open on one repository:
 `?sheet=pull-requests&repo=<owner/name>` and `?sheet=commits&repo=<owner/name>`.
