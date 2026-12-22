@@ -10,7 +10,7 @@
  * The app also tells the page where a tapped notification or launcher
  * shortcut leads, which the page shows without a reload (`routeDeepLink`),
  * keeping the chat that's open when the link names none;
- * the page gives the launcher its shortcuts, from the manifest's; and the
+ * the page gives the launcher its shortcuts (`setLauncherShortcuts`); and the
  * app subscribes this phone to pushes itself, with its own token, which
  * Settings only reads and switches. The shell keeps the system bars in step
  * with the page's theme by itself once connected.
@@ -23,7 +23,7 @@ import {
 import { Schema } from "effect";
 import config from "../pwa.config.ts";
 import { phBriefcase, phChatCircle, phGearSix, phTray } from "./icons.ts";
-import { storedToken, tokenKey } from "./shell/remote.ts";
+import { scopeKey, storedToken, tokenKey } from "./shell/remote.ts";
 import { followAddress } from "./shell/route.ts";
 
 const TokenReply = Schema.Struct({ token: Schema.NullOr(Schema.String) });
@@ -56,29 +56,48 @@ const connectAndroidApp = async (): Promise<Mobile | undefined> => {
   const reply = await mobile?.call("token", TokenReply).catch(() => undefined);
   const token = storedToken(reply?.token ?? null);
 
-  if (token !== undefined) localStorage.setItem(tokenKey, token);
+  if (token !== undefined) {
+    // Paired again since: what's kept of the old token's kind says nothing about this one
+    if (token !== localStorage.getItem(tokenKey))
+      localStorage.removeItem(scopeKey);
 
-  // The app icon's long-press shortcuts: the manifest's, at this server's address
-  void mobile
-    ?.setShortcuts(
-      (config.shortcuts ?? []).map(({ name, url }) => {
-        const icon = shortcutIcons.get(name);
-
-        return {
-          id: name.toLowerCase(),
-          label: name,
-          url: new URL(url, document.baseURI).href,
-          ...(icon !== undefined && { icon }),
-        };
-      }),
-    )
-    .catch(() => 0);
+    localStorage.setItem(tokenKey, token);
+  }
 
   return mobile;
 };
 
 /** The connection to the app, or `undefined` outside it. */
 export const androidApp = await connectAndroidApp();
+
+/** The one shortcut a light token's app has, to its one page. */
+const lightShortcuts = [
+  { id: "ask", label: "Ask for help", url: "./", icon: phChatCircle },
+];
+
+/** The manifest's shortcuts, which every other token's app has. */
+const fullShortcuts = (config.shortcuts ?? []).map(({ name, url }) => {
+  const icon = shortcutIcons.get(name);
+
+  return {
+    id: name.toLowerCase(),
+    label: name,
+    url,
+    ...(icon !== undefined && { icon }),
+  };
+});
+
+/** Gives the launcher the app icon's long-press shortcuts, at this server's address. */
+export const setLauncherShortcuts = (light: boolean) => {
+  void androidApp
+    ?.setShortcuts(
+      (light ? lightShortcuts : fullShortcuts).map((shortcut) => ({
+        ...shortcut,
+        url: new URL(shortcut.url, document.baseURI).href,
+      })),
+    )
+    .catch(() => 0);
+};
 
 /** Opens an address elsewhere: in a tab of its own, or in the app through the phone's browser. */
 export const openOutside = (url: string) => {

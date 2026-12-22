@@ -144,7 +144,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
       const bridge: {
         bars?: Array<string>;
-        shortcuts?: Array<string>;
+        shortcuts?: Array<{ url: string }>;
         push?: string;
       } = JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}");
 
@@ -180,8 +180,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         bridge: {
           bars: bridge.bars ?? [],
           // As addresses on this page's own server, so they read as the manifest's do
-          shortcuts: (bridge.shortcuts ?? []).map((address) => {
-            const url = new URL(address);
+          shortcuts: (bridge.shortcuts ?? []).map((shortcut) => {
+            const url = new URL(shortcut.url);
 
             return (
               (url.origin === location.origin ? "" : url.origin) +

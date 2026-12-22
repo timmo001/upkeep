@@ -1,7 +1,7 @@
 /**
  * The shared harness of the dashboard's Tear browser suites, one suite per
  * area (`Chat`, `Sessions`, `Now`, `Work`, `Decisions`, `Automations`,
- * `Log`, `GitHub`, `Settings`, `Header` and `App`, as `<Area>.system.ts`), so a
+ * `Log`, `GitHub`, `Settings`, `Header`, `App` and `Light`, as `<Area>.system.ts`), so a
  * change runs only its own area's suite with `mise run test:tear:dashboard
  * <Area>`.
  *
@@ -247,7 +247,7 @@ export const appInitScript = `
       return true;
     },
     setShortcuts: (params) => {
-      bridge.shortcuts = params.shortcuts.map((each) => each.url);
+      bridge.shortcuts = params.shortcuts.map(({ label, url }) => ({ label, url }));
       return params.shortcuts.length;
     },
     pushState: () => bridge.push,
@@ -390,6 +390,11 @@ export const page = browser<void, PageAction, Snap>({
 
             const header = app?.querySelector("upkeep-header");
 
+            // A light token's page has no header: its thread drawn says the server answered
+            const lightThread = document
+              .querySelector("upkeep-light")
+              ?.shadowRoot?.querySelector("[data-empty], li[data-from]");
+
             const count = header?.shadowRoot
               ?.querySelector("upkeep-search")
               ?.shadowRoot?.querySelector("[data-held-count]");
@@ -408,7 +413,9 @@ export const page = browser<void, PageAction, Snap>({
               leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
               rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
               sheet: new URL(location.href).searchParams.get("sheet"),
-              remote: header?.getAttribute("data-remote") ?? null,
+              remote:
+                header?.getAttribute("data-remote") ??
+                (lightThread == null ? null : "connected"),
               heldCount:
                 count?.textContent == null ? null : Number(count.textContent),
               rpcCalls: rawCalls,

@@ -33,6 +33,7 @@ const reload = async () => {
 
 export class Reload extends LitElement {
   static override readonly properties = {
+    message: { type: String },
     running: { state: true },
   };
 
@@ -58,6 +59,7 @@ export class Reload extends LitElement {
     }
   `;
 
+  declare message: string;
   declare running: string | undefined;
 
   private readonly bar = createRef<HTMLDivElement>();
@@ -68,6 +70,7 @@ export class Reload extends LitElement {
 
   constructor() {
     super();
+    this.message = "Upkeep on Station has changed. Reload to match it.";
     this.running = undefined;
   }
 
@@ -130,7 +133,7 @@ export class Reload extends LitElement {
       ${ref(this.bar)}
     >
       <gw-banner tone="warning" urgent open>
-        <span>Upkeep on Station has changed. Reload to match it.</span>
+        <span>${this.message}</span>
         <gw-button
           slot="actions"
           size="small"

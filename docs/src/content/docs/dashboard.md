@@ -244,7 +244,9 @@ others at home. The same address, and the same [Android app](/android), then
 draws one page: their name, the theme and sign out, their own thread, and a box
 with **Send**, with a few things worth asking to start from. It has no columns,
 sheets, model picker, Stop or Steer, and the server refuses the token anything
-else.
+else. Nothing on it says Upkeep: a reply is just **Reply**, on the page and in
+its push. In the Android app, a long press on the icon has one shortcut, **Ask
+for help**, though the app's own name and icon are the same for everyone.
 
 A request is kept in that person's thread and wakes General with it. General
 looks, does everyday fixes, holds any change to code, config or a Home Assistant

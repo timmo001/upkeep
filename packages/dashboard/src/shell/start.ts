@@ -4,13 +4,13 @@
  * element is out of the page until the server has said, so the full dashboard
  * never runs for it. The answer is kept on the device: a full dashboard starts
  * without waiting for it, and reloads once if its token has been made light
- * since.
+ * since. The Android app's launcher shortcuts follow the same answer.
  */
 import * as Infra from "@upkeep/api/infra/Rpc";
 import * as InfraService from "@upkeep/api/infra/Service";
 import { Effect, Layer } from "effect";
 // The app's token is in the page's storage before this module runs
-import { androidApp } from "../android-app.ts";
+import { setLauncherShortcuts } from "../android-app.ts";
 import { serverUrl } from "./contexts.ts";
 import { overHttp } from "./http.ts";
 import { scopeKey, storedToken, tokenKey } from "./remote.ts";
@@ -47,13 +47,15 @@ const draw = async (scope: string | undefined) => {
   if (!unsure) {
     // Made light since the last load, so this has drawn the full dashboard
     if (scope === "light") location.reload();
+    else setLauncherShortcuts(false);
   } else if ((scope ?? kept) !== "light") {
     if (shell !== null) place.replaceWith(shell);
+
+    setLauncherShortcuts(false);
   } else {
     await import("../light/light.ts");
     place.replaceWith(document.createElement("upkeep-light"));
-    // The launcher's shortcuts open sheets this page hasn't got
-    void androidApp?.setShortcuts([]).catch(() => 0);
+    setLauncherShortcuts(true);
   }
 };
 

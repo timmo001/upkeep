@@ -201,6 +201,7 @@ export class Light extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
+    document.title = "Ask for help";
 
     const token = storedToken(localStorage.getItem(tokenKey));
 
@@ -369,7 +370,7 @@ export class Light extends LitElement {
 
     return html`<li class="message" data-from=${message.from}>
       <header>
-        <strong>${mine ? "You" : "Upkeep"}</strong>
+        <strong>${mine ? "You" : "Reply"}</strong>
         <time datetime=${DateTime.formatIso(message.at)}
           >${when.format(DateTime.toEpochMillis(message.at))}</time
         >
@@ -413,7 +414,7 @@ export class Light extends LitElement {
 
     return html`
       <gw-app-bar size="full">
-        <h1 slot="brand">${this.name === "" ? "Upkeep" : this.name}</h1>
+        <h1 slot="brand">${this.name === "" ? "Ask for help" : this.name}</h1>
         <div slot="actions" class="end">
           ${
             this.connection === "unreachable"
@@ -479,7 +480,7 @@ export class Light extends LitElement {
           ${
             waiting
               ? html`<p class="quiet" data-waiting>
-                  Upkeep is looking into it. The reply shows here.
+                  Looking into it. The reply shows here.
                 </p>`
               : nothing
           }
@@ -506,7 +507,9 @@ export class Light extends LitElement {
         @composer-send=${this.onSend}
         ${ref(this.composer)}
       ></upkeep-composer>
-      <upkeep-reload></upkeep-reload>
+      <upkeep-reload
+        message="There's a new version. Reload to get it."
+      ></upkeep-reload>
       <gw-popover
         heading="Sign out?"
         confirm

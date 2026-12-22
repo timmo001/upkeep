@@ -220,7 +220,7 @@ export const layerSql = Layer.effect(
 
         return yield* new NotDelivered({
           message:
-            "Upkeep can't be reached just now. Try again in a few minutes.",
+            "Can't reach the server just now. Try again in a few minutes.",
         });
       }
 
@@ -279,7 +279,7 @@ export const layerSql = Layer.effect(
       const phones = yield* push.send({
         token: token.id,
         notification: {
-          title: "Upkeep replied",
+          title: token.scope === "light" ? "Reply" : "Upkeep replied",
           body: clipped(input.text),
           url: "./",
           urgent: true,

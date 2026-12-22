@@ -74,6 +74,8 @@ export interface SheetSuite<A, S, V> {
     snap: Snap,
     view: V,
   ) => Array<Choice<Step<A, S>>>;
+  /** Whether the page is between loads, so this step has nothing to check. */
+  readonly settling?: (view: V) => boolean;
   readonly check: (w: DashboardWorld, snap: Snap, view: V) => void;
 }
 
@@ -129,9 +131,12 @@ export const sheetTest = <A, S = never, V = never>(
       ),
     check(w) {
       const snap = decodeSnap(w.snapshots["page"]);
+      const { view } = decodePage(w.snapshots["page"]);
+
+      if (suite.settling?.(view) === true) return;
 
       checkEverywhere(snap);
-      suite.check(w, snap, decodePage(w.snapshots["page"]).view);
+      suite.check(w, snap, view);
     },
   });
 };
