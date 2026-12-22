@@ -128,6 +128,10 @@ is how it gathers debt, so:
 
 - Start dev processes only through the `serve:*` tasks, never in the
   foreground; the `upkeep-dev-servers` skill has them.
+- A worker run by hand against a scratch server sets `tools` in its config
+  and leaves out `plannotator`: otherwise its door sends that server's cards
+  to the user's real Inbox, where nothing ever takes them back. Use the
+  system suites' Inbox stand-in to test the door.
 - CI runs `mise run check`, `test` and `build` through the shared Bun CLI
   workflow, then smoke-tests the binary, plus the shared lint workflows. The
   hk pre-push hook runs the shared Markdown, YAML, Actions and shell lints;
