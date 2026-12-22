@@ -171,11 +171,13 @@ own.
 
 #### The personal and work split
 
-Each item is either personal or work. Work is Home Assistant's by default and
-personal is everything else, and an item can be set either way. The list has
-**Personal**, **Work** and **All**. When the setting says quiet follows work
-time, the split defaults to **Work** in work time and **Personal** outside it,
-and **All** is always there.
+Each item in Decisions is either personal or work. Work is Home Assistant's by
+default and personal is everything else, and an item can be set either way.
+Decisions and the **Pull requests** sheet both have **Personal**, **Work** and
+**All**, and share one default. With **Quiet follows work time** on, they open on
+**Work** in work time, and on **Personal** outside it or while you're away. With
+it off, they open on **All**. A scope you pick yourself wins over the default.
+Pull requests takes its default when the list loads or refreshes.
 
 ### Work
 
