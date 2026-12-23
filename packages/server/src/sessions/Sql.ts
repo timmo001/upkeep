@@ -1619,6 +1619,10 @@ export const layerSql = Layer.effectContext(
 
       yield* publish(old.id);
 
+      const replaced = yield* rowOf(old.id);
+
+      if (replaced !== undefined) yield* unstop(replaced);
+
       const row = yield* requireRow(successor.id).pipe(Effect.orDie);
 
       yield* note(

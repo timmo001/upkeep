@@ -3940,6 +3940,43 @@ test("a coordinator's own failed turn is held for the user once and taken back w
   expect(result.after.stopped).toBeUndefined();
 });
 
+test("starting a stopped coordinator fresh takes its card back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const coordinators = yield* Coordinators.Service;
+
+      yield* listed([opus], {}, "coordinator");
+
+      const own = yield* coordinatorOf(upkeep);
+      const open = held.list({ kinds: ["failure"], states: ["open"] });
+
+      yield* failedWith(own.id, blocked);
+
+      const stuck = yield* open;
+
+      yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+      yield* settle;
+
+      return {
+        stuck,
+        left: yield* open,
+        old: yield* sessions.get({ session: own.id }),
+      };
+    }),
+  );
+
+  expect(result.stuck).toHaveLength(1);
+  expect(result.left).toHaveLength(0);
+  expect(result.old.stopped).toBeUndefined();
+});
+
 test("a session moved down its list goes back an hour on, or at the limit's reset, between turns and only where it fits, and a hand-picked model stays", async () => {
   const result = await run(
     Effect.gen(function* () {
