@@ -88,7 +88,9 @@ const facts = (machine: Machine) => {
     },
     {
       label: "Version",
-      value: `${machine.version} · ${machine.capabilities.runners.join(" and ")}`,
+      value: [machine.version, machine.capabilities.runners.join(" and ")]
+        .filter(Boolean)
+        .join(" · "),
     },
   ];
 };
