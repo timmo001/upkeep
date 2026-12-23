@@ -19,7 +19,7 @@ import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
-import type { BranchClaim, Work } from "@upkeep/api/work/Schema";
+import { type BranchClaim, Link, type Work } from "@upkeep/api/work/Schema";
 import { Service as Works } from "@upkeep/api/work/Service";
 import { Effect, Option, Schema } from "effect";
 
@@ -41,7 +41,7 @@ export interface Candidates {
 const threadsOf = (work: Work) => [
   ...(work.thread === undefined ? [] : [work.thread]),
   ...work.links.flatMap((link) =>
-    link._tag === "Thread" && link.thread.startsWith("msg_")
+    Link.guards.Thread(link) && link.thread.startsWith("msg_")
       ? [link.thread]
       : [],
   ),
@@ -63,7 +63,7 @@ export const chooseWork = (
           (claim) => claim.work === work.id && claim.branch === branch,
         ) ||
         work.links.some(
-          (link) => link._tag === "Branch" && link.branch === branch,
+          (link) => Link.guards.Branch(link) && link.branch === branch,
         ),
     ),
   );
@@ -74,14 +74,14 @@ export const chooseWork = (
         (claim) => claim.work === work.id && claim.repo === refs.repo,
       ) ||
       work.links.some(
-        (link) => link._tag === "Branch" && link.repo === refs.repo,
+        (link) => Link.guards.Branch(link) && link.repo === refs.repo,
       ),
   );
 
   const byNumber = open.filter((work) =>
     work.links.some(
       (link) =>
-        (link._tag === "PullRequest" || link._tag === "Issue") &&
+        Link.isAnyOf(["PullRequest", "Issue"])(link) &&
         link.repo === refs.repo &&
         (refs.numbers ?? []).includes(link.number),
     ),
@@ -134,8 +134,8 @@ export const place = Effect.gen(function* () {
   };
 
   const placed = Effect.fnUntraced(function* (
-    input: NewHeld,
-    context: PermissionContext,
+    input: typeof NewHeld.Type,
+    context: typeof PermissionContext.Type,
     id: SessionId,
   ) {
     const session = yield* sessions.get({ session: id });
@@ -180,7 +180,11 @@ export const place = Effect.gen(function* () {
       Effect.orElseSucceed(() => coordinator),
     );
 
-    const why = session.role === "coordinator" ? "" : session.why.trim();
+    // A linked session's "why" only says it was linked
+    const why =
+      session.role === "coordinator" || session.why === "Linked from OpenCode"
+        ? ""
+        : session.why.trim();
 
     const permission: PermissionContext = {
       ...context,
@@ -192,9 +196,7 @@ export const place = Effect.gen(function* () {
       coordinator: name,
       ...(repo !== undefined && { repo }),
       ...(why !== "" && { why }),
-      ...(work === undefined
-        ? { unsure }
-        : { workTitle: work.title }),
+      ...(work === undefined ? { unsure } : { workTitle: work.title }),
       ...(thread !== undefined && { workThread: thread }),
     };
 

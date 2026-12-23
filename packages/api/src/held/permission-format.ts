@@ -5,6 +5,7 @@
  * isn't in those is left out.
  */
 import { Option, Schema } from "effect";
+import { codeSpans } from "./code-spans.ts";
 import { redactSecrets } from "./redact.ts";
 import type {
   PermissionContext,
@@ -19,13 +20,15 @@ import {
   unwrap,
 } from "./shell.ts";
 
+type Json = Schema.Json;
+
 /** A permission as OpenCode lists it. */
 export interface Prompt {
   readonly id: string;
   readonly action: string;
   readonly resources: ReadonlyArray<string>;
   readonly message?: string | null | undefined;
-  readonly metadata?: Readonly<Record<string, unknown>> | null | undefined;
+  readonly metadata?: Readonly<Record<string, Json>> | null | undefined;
   readonly source?:
     | {
         readonly messageID?: string | undefined;
@@ -40,7 +43,7 @@ export interface Spoken {
   readonly id: string;
   readonly type: string;
   readonly text?: string | undefined;
-  readonly content?: ReadonlyArray<unknown> | undefined;
+  readonly content?: ReadonlyArray<Json> | undefined;
 }
 
 /** The most code and script a permission keeps. */
@@ -56,8 +59,8 @@ const Part = Schema.Struct({
   name: Schema.String,
   state: Schema.Struct({
     status: Schema.String,
-    input: Schema.optionalKey(Schema.Unknown),
-    metadata: Schema.optionalKey(Schema.Unknown),
+    input: Schema.optionalKey(Schema.Json),
+    metadata: Schema.optionalKey(Schema.Json),
   }),
 });
 
@@ -68,14 +71,16 @@ const Text = Schema.Struct({
   text: Schema.String,
 });
 
-const Fields = Schema.Record(Schema.String, Schema.Unknown);
+const Fields = Schema.Record(Schema.String, Schema.Json);
+
+type Fields = typeof Fields.Type;
 
 const Calls = Schema.Struct({
   toolCalls: Schema.Array(
     Schema.Struct({
       tool: Schema.String,
       status: Schema.String,
-      input: Schema.optionalKey(Schema.Unknown),
+      input: Schema.optionalKey(Schema.Json),
     }),
   ),
 });
@@ -93,15 +98,19 @@ const Files = Schema.Struct({
 
 const partOf = Schema.decodeUnknownOption(Part);
 const textOf = Schema.decodeUnknownOption(Text);
-const fieldsOf = Schema.decodeUnknownOption(Fields);
+const isFields = Schema.is(Fields);
+const isString = Schema.is(Schema.String);
+const isText = Schema.is(Schema.NonEmptyString);
+const isInt = Schema.is(Schema.Int);
 const callsOf = Schema.decodeUnknownOption(Calls);
 const filesOf = Schema.decodeUnknownOption(Files);
 
-const fields = (value: unknown): Readonly<Record<string, unknown>> =>
-  Option.getOrElse(fieldsOf(value), () => ({}));
+const fields = (value: Json | undefined): Fields =>
+  isFields(value) ? value : {};
 
-const string = (value: unknown) =>
-  typeof value === "string" && value !== "" ? value : undefined;
+const string = (value: Json | undefined) => (isText(value) ? value : undefined);
+
+const integer = (value: Json | undefined) => (isInt(value) ? value : undefined);
 
 const partsOf = (message: Spoken) =>
   (message.content ?? []).flatMap((part) => Option.toArray(partOf(part)));
@@ -128,37 +137,33 @@ const withoutIds = (text: string) =>
     "\u2026",
   );
 
-export const plainSentence = (sentence: string) =>
-  sentence.replaceAll("`", "");
+export const plainSentence = (sentence: string) => sentence.replaceAll("`", "");
 
 /** A value as it would be written in the script, its long strings on their own lines. */
-const written = (value: unknown, indent: string): string => {
+const written = (value: Json, indent: string): string => {
   const deeper = `${indent}  `;
 
-  if (typeof value === "string")
+  if (isString(value))
     return value.includes("\n")
       ? `\`${value.replace(/[\\`]|\$\{/g, "\\$&")}\``
       : JSON.stringify(value);
 
   if (Array.isArray(value)) {
-    if (value.length === 0) return "[]";
+    const items = value.map(
+      (each: Json) => `${deeper}${written(each, deeper)},\n`,
+    );
 
-    return `[\n${value.map((each) => `${deeper}${written(each, deeper)},\n`).join("")}${indent}]`;
+    return items.length === 0 ? "[]" : `[\n${items.join("")}${indent}]`;
   }
 
-  if (typeof value !== "object" || value === null)
-    return String(JSON.stringify(value));
+  if (!isFields(value)) return JSON.stringify(value);
 
-  const entries = Object.entries(value);
+  const entries = Object.entries(value).map(
+    ([key, each]) =>
+      `${deeper}${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${written(each, deeper)},\n`,
+  );
 
-  if (entries.length === 0) return "{}";
-
-  return `{\n${entries
-    .map(
-      ([key, each]) =>
-        `${deeper}${/^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key)}: ${written(each, deeper)},\n`,
-    )
-    .join("")}${indent}}`;
+  return entries.length === 0 ? "{}" : `{\n${entries.join("")}${indent}}`;
 };
 
 const replaced = (path: string, before: string, after: string) => {
@@ -199,7 +204,14 @@ const interpreters = /^(?:sh|bash|zsh|python3?|node|bun)$/;
 
 /** A command in a few words: its program, with a subcommand or the script it runs. */
 const nameOf = (command: string) => {
-  const [first, second] = unwrap(commandsOf(command)[0]?.words ?? []);
+  const words = commandsOf(command)[0]?.words ?? [];
+
+  // `dot run` and `mise exec` are the programs asked for, whatever they run
+  const [first, second] =
+    (words[0] === "dot" && words[1] === "run") ||
+    (words[0] === "mise" && words[1] === "exec")
+      ? words
+      : unwrap(words);
 
   if (first === undefined) return oneLine(command).split(" ")[0] ?? "";
 
@@ -303,60 +315,70 @@ const runningCall = (request: Prompt, part: Part) => {
   return named.length === 1 ? named[0] : undefined;
 };
 
-const verbs: Readonly<
-  Record<
-    string,
-    (on: string | undefined, input: Readonly<Record<string, unknown>>) => string
-  >
-> = {
-  "gh.pr_create": (on) =>
-    on === undefined ? "Open a pull request" : `Open a pull request on ${on}`,
-  "gh.issue_create": (on) =>
-    on === undefined ? "Open an issue" : `Open an issue on ${on}`,
-  "gh.pr_merge": (on) =>
-    on === undefined ? "Merge a pull request" : `Merge ${on}`,
-  "gh.pr_comment": (on) =>
-    on === undefined ? "Comment on a pull request" : `Comment on ${on}`,
-  "gh.issue_comment": (on) =>
-    on === undefined ? "Comment on an issue" : `Comment on ${on}`,
-  "gh.release_create": (on, input) =>
-    [
-      "Create release",
-      string(input.tag) === undefined ? undefined : span(String(input.tag)),
-      on === undefined ? undefined : `on ${on}`,
-    ]
-      .filter((word) => word !== undefined)
-      .join(" "),
-};
+type Verb = (on: string | undefined, input: Fields) => string;
 
-const callAsked = (tool: string, input: unknown): Asked => {
+const verbs = new Map<string, Verb>([
+  [
+    "gh.pr_create",
+    (on) =>
+      on === undefined ? "Open a pull request" : `Open a pull request on ${on}`,
+  ],
+  [
+    "gh.issue_create",
+    (on) => (on === undefined ? "Open an issue" : `Open an issue on ${on}`),
+  ],
+  [
+    "gh.pr_merge",
+    (on) => (on === undefined ? "Merge a pull request" : `Merge ${on}`),
+  ],
+  [
+    "gh.pr_comment",
+    (on) =>
+      on === undefined ? "Comment on a pull request" : `Comment on ${on}`,
+  ],
+  [
+    "gh.issue_comment",
+    (on) => (on === undefined ? "Comment on an issue" : `Comment on ${on}`),
+  ],
+  [
+    "gh.release_create",
+    (on, input) => {
+      const tag = string(input.tag);
+
+      return [
+        "Create release",
+        tag === undefined ? "" : ` ${span(tag)}`,
+        on === undefined ? "" : ` on ${on}`,
+      ].join("");
+    },
+  ],
+]);
+
+const callAsked = (tool: string, input: Json | undefined): Asked => {
   const given = fields(input);
   const repo = string(given.repo);
+  const number = integer(given.number);
 
   const on =
     repo === undefined
       ? undefined
-      : span(
-          typeof given.number === "number" ? `${repo}#${given.number}` : repo,
-        );
+      : span(number === undefined ? repo : `${repo}#${number}`);
 
   const title = string(given.title);
   const head = string(given.head);
   const base = string(given.base);
 
   const detail = [
-    title === undefined ? undefined : `"${oneLine(title)}"`,
-    head === undefined || base === undefined
-      ? undefined
-      : `from ${head} into ${base}`,
-  ]
-    .filter((each) => each !== undefined)
-    .join(", ");
+    ...(title === undefined ? [] : [`"${oneLine(title)}"`]),
+    ...(head === undefined || base === undefined
+      ? []
+      : [`from ${head} into ${base}`]),
+  ].join(", ");
 
   return {
     tool,
     sentence:
-      verbs[tool]?.(on, given) ??
+      verbs.get(tool)?.(on, given) ??
       `Run ${span(tool)}${on === undefined ? "" : ` on ${on}`}`,
     code: `await tools.${tool}(${input === undefined ? "" : written(input, "")});`,
     language: "js",
@@ -389,10 +411,13 @@ const editAsked = (
 
   const content = string(given.content);
 
+  const oldString = given.oldString;
+  const newString = given.newString;
+
   const code =
     files?.map((file) => file.patch.replace(/\n$/, "")).join("\n") ??
-    (typeof given.oldString === "string" && typeof given.newString === "string"
-      ? replaced(shown ?? "", given.oldString, given.newString)
+    (isString(oldString) && isString(newString)
+      ? replaced(shown ?? "", oldString, newString)
       : content);
 
   if (code === undefined || shown === undefined) return undefined;
@@ -437,11 +462,17 @@ const pendingPart = (request: Prompt, messages: ReadonlyArray<Spoken>) => {
   return running.length === 1 ? running[0] : undefined;
 };
 
+interface Found {
+  readonly asked: Asked;
+  /** What the call was given, which names its branch and repository. */
+  readonly input: Json | undefined;
+}
+
 const asked = (
   request: Prompt,
   part: Part | undefined,
   directory: string,
-): { readonly asked: Asked; readonly input: unknown } => {
+): Found => {
   const given = fields(part?.state.input);
   const summary = string(request.metadata?.command);
 
@@ -517,8 +548,8 @@ const stepOf = (part: Part) => {
 
     if (command === undefined) return undefined;
 
-    const exit =
-      typeof metadata.exit === "number" ? ` (exit ${metadata.exit})` : failed;
+    const code = integer(metadata.exit);
+    const exit = code === undefined ? failed : ` (exit ${code})`;
 
     return `Ran ${span(clip(redactSecrets(command).split("\n")[0] ?? "", 70))}${exit}`;
   }
@@ -588,7 +619,7 @@ const trunks = new Set(["main", "master", "dev"]);
 
 /** What the call and the turn name, for finding the piece of work. */
 const refsOf = (
-  input: unknown,
+  input: Json | undefined,
   code: string,
   directory: string,
   messages: ReadonlyArray<Spoken>,
@@ -596,8 +627,9 @@ const refsOf = (
   const given = fields(input);
   const workdir = string(given.workdir) ?? directory;
 
-  const mention =
-    /\b([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)#(\d+)\b/.exec(code);
+  const mention = /\b([A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*)#(\d+)\b/.exec(
+    code,
+  );
 
   const repo =
     string(given.repo) ??
@@ -614,9 +646,7 @@ const refsOf = (
   );
 
   const numbers = [
-    typeof given.number === "number" && Number.isInteger(given.number)
-      ? given.number
-      : undefined,
+    integer(given.number),
     mention === null ? undefined : Number(mention[2]),
   ].filter((number) => number !== undefined);
 
@@ -632,7 +662,9 @@ const refsOf = (
 };
 
 /** Hides secrets in everything a person is shown, and says when it did. */
-export const hideSecrets = (context: PermissionContext): PermissionContext => {
+export const hideSecrets = (
+  context: typeof PermissionContext.Type,
+): typeof PermissionContext.Type => {
   let hidden = context.hidden === true;
 
   const hide = (text: string) => {
@@ -643,7 +675,7 @@ export const hideSecrets = (context: PermissionContext): PermissionContext => {
     return made;
   };
 
-  const made: PermissionContext = {
+  const made: typeof PermissionContext.Type = {
     ...context,
     sentence: hide(context.sentence),
     code: hide(context.code),
@@ -744,10 +776,7 @@ export const permissionContext = (read: Read): PermissionContext => {
 };
 
 export const permissionTitle = (context: PermissionContext) =>
-  clip(
-    `${context.sessionTitle} asks: ${plainSentence(context.sentence)}`,
-    200,
-  );
+  clip(`${context.sessionTitle} asks: ${plainSentence(context.sentence)}`, 200);
 
 /** The command on one line, which the list and the card show first, then what it does. */
 export const permissionSummary = (context: PermissionContext) =>
@@ -776,13 +805,31 @@ export const permissionNotification = (context: PermissionContext) => ({
 
 const wordJoiner = "\u2060";
 
-/** Someone else's words as literal text on the card. */
-const literal = (text: string) =>
-  oneLine(text)
-    .replace(/[\\`*_[\]|]/g, "\\$&")
-    .replaceAll("<", "&lt;")
-    .replaceAll(":::", `:${wordJoiner}:${wordJoiner}:`)
-    .replace(/^(?=[#>+\-=]|~~~)/, "\\");
+/** `:::` opens and closes a card, so its colons are kept apart. */
+const unfenced = (text: string) =>
+  text.replaceAll(":::", `:${wordJoiner}:${wordJoiner}:`);
+
+/** Someone else's words on the card: their code spans stay, and nothing else in them means anything. */
+const literal = (text: string) => {
+  const flat = oneLine(text);
+
+  const tame = (plain: string) =>
+    plain.replace(/[\\`*_[\]|]/g, "\\$&").replaceAll("<", "&lt;");
+
+  let made = "";
+  let read = 0;
+
+  for (const match of flat.matchAll(codeSpans)) {
+    made +=
+      tame(flat.slice(read, match.index)) + match[0].replaceAll("|", "\\|");
+    read = match.index + match[0].length;
+  }
+
+  return unfenced(made + tame(flat.slice(read))).replace(
+    /^(?=[#>=]|[+-](?:\s|$)|~~~)/,
+    "\\",
+  );
+};
 
 /** A fence longer than any run of backticks inside. */
 export const fenced = (code: string, language: string) => {
@@ -796,8 +843,23 @@ export const fenced = (code: string, language: string) => {
   return `${fence}${language}\n${code.replace(/\n$/, "")}\n${fence}`;
 };
 
-const short = (code: string) =>
-  lines(code) <= openLines && code.length <= openChars;
+/** Whether a block is short enough to show without a press. */
+const short = (code: string, [most, long]: readonly [number, number]) =>
+  lines(code) <= most && code.length <= long;
+
+/** A script or a diff is read line by line, so longer lines don't fold it as soon. */
+const limits = {
+  command: [openLines, openChars],
+  script: [openLines, openChars * 2],
+  diff: [openLines * 2, openChars * 3],
+} as const;
+
+/** What the whole block is called when it's folded. */
+const wholeNames = new Map([
+  ["bash", "Full command"],
+  ["diff", "Full diff"],
+  ["js", "Full call"],
+]);
 
 export interface Card {
   /** The choices' own lines, without their boxes. */
@@ -817,9 +879,11 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
   const rows = [
     [
       "Asked by",
-      `${literal(context.sessionTitle)} (${[context.coordinator, context.machine]
-        .filter((each) => each !== undefined)
-        .map(literal)
+      `${literal(context.sessionTitle)} (${[
+        context.coordinator,
+        context.machine,
+      ]
+        .flatMap((each) => (each === undefined ? [] : [literal(each)]))
         .join(", ")})`,
     ],
     ["Work", work],
@@ -846,17 +910,19 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
       name: script.label,
       code: script.code,
       language: script.language,
+      limit: limits.script,
     })),
     {
       label: context.language === "bash" ? "Command" : undefined,
-      name: `${context.language === "bash" ? "Full command" : "All of it"} (${counted(lines(context.code), "line")})`,
+      name: `${wholeNames.get(context.language) ?? "All of it"} (${counted(lines(context.code), "line")})`,
       code: context.code,
       language: context.language,
+      limit: context.language === "diff" ? limits.diff : limits.command,
     },
   ];
 
-  const shown = blocks.filter((block) => short(block.code));
-  const folded = blocks.filter((block) => !short(block.code));
+  const shown = blocks.filter((block) => short(block.code, block.limit));
+  const folded = blocks.filter((block) => !short(block.code, block.limit));
   const recent = context.recent ?? [];
 
   const headings = [
@@ -881,11 +947,9 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
           ...(recent.length === 0
             ? []
             : [
-                "Before this:",
-                "",
+                ...(folded.length === 0 ? [] : ["Before this:", ""]),
                 ...recent.map(
-                  (step, index) =>
-                    `${index + 1}. ${step.replaceAll(":::", `:${wordJoiner}:${wordJoiner}:`)}`,
+                  (step, index) => `${index + 1}. ${unfenced(step)}`,
                 ),
                 "",
               ]),

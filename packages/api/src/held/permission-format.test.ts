@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test";
-import { permissionCard, permissionContext } from "./permission-format.ts";
+import type { Schema } from "effect";
+import {
+  permissionCard,
+  permissionContext,
+  permissionNotification,
+} from "./permission-format.ts";
 import { redactSecrets } from "./redact.ts";
 
 /** A prompt as OpenCode raises it, with the call that raised it. */
 const read = (
   name: string,
-  input: unknown,
+  input: Schema.Json,
   extra: {
     readonly action?: string;
     readonly resources?: ReadonlyArray<string>;
-    readonly metadata?: Readonly<Record<string, unknown>>;
-    readonly state?: Readonly<Record<string, unknown>>;
+    readonly metadata?: Readonly<Record<string, Schema.Json>>;
+    readonly state?: Readonly<Record<string, Schema.Json>>;
   } = {},
 ) =>
   permissionContext({
@@ -30,7 +35,11 @@ const read = (
             type: "tool",
             id: "call_1",
             name,
-            state: { status: "running", input, metadata: extra.state },
+            state: {
+              status: "running",
+              input,
+              ...(extra.state !== undefined && { metadata: extra.state }),
+            },
           },
         ],
       },
@@ -42,11 +51,23 @@ const read = (
 
 test("a secret is hidden and the name it's passed by stays", () => {
   const hidden = [
-    ["UPKEEP_TOKEN=upk_abcdefghij0123456789 upkeep log", "UPKEEP_TOKEN=[redacted] upkeep log"],
+    [
+      "UPKEEP_TOKEN=upk_abcdefghij0123456789 upkeep log",
+      "UPKEEP_TOKEN=[redacted] upkeep log",
+    ],
     ['export GH_TOKEN="not-a-real-value"', "export GH_TOKEN=[redacted]"],
-    ["curl -H 'Authorization: Bearer abc.def-123456'", "curl -H 'Authorization: Bearer [redacted]'"],
-    ["git clone https://me:hunter22@example.com/r", "git clone https://me:[redacted]@example.com/r"],
-    ["curl -u me:hunter22 https://example.com", "curl -u me:[redacted] https://example.com"],
+    [
+      "curl -H 'Authorization: Bearer abc.def-123456'",
+      "curl -H 'Authorization: Bearer [redacted]'",
+    ],
+    [
+      "git clone https://me:hunter22@example.com/r",
+      "git clone https://me:[redacted]@example.com/r",
+    ],
+    [
+      "curl -u me:hunter22 https://example.com",
+      "curl -u me:[redacted] https://example.com",
+    ],
     ['{"password": "correct horse"}', '{"password": [redacted]}'],
     ["gh auth login ghp_abcdefghij0123456789", "gh auth login [redacted]"],
   ] as const;
@@ -68,9 +89,13 @@ test("a secret is hidden and the name it's passed by stays", () => {
 test("a command keeps its line breaks, and an inline script is shown on its own", () => {
   const command = `G=~/sim; python3 - <<'E'\nimport pathlib\nprint("\`\`\`")\nE\ncp a b\ngit status`;
 
-  const made = read("shell", { command }, {
-    resources: ["python3 -", "cp a b", "git status"],
-  });
+  const made = read(
+    "shell",
+    { command },
+    {
+      resources: ["python3 -", "cp a b", "git status"],
+    },
+  );
 
   expect(made.code).toBe(command);
   expect(made.scripts?.map((script) => [script.language, script.code])).toEqual(
@@ -82,7 +107,11 @@ test("a command keeps its line breaks, and an inline script is shown on its own"
 
   const scripts = [
     ["ssh box 'bash -s' <<EOF\nls\nuptime\nEOF", "bash", "ls\nuptime"],
-    ['bun -e "const a = 1;\nconsole.log(a)"', "ts", "const a = 1;\nconsole.log(a)"],
+    [
+      'bun -e "const a = 1;\nconsole.log(a)"',
+      "ts",
+      "const a = 1;\nconsole.log(a)",
+    ],
     ["timeout 5 sh -c $'echo a\\necho b'", "bash", "echo a\necho b"],
   ] as const;
 
@@ -104,31 +133,54 @@ test("the running call of a script is the one shown, and the whole script when t
     })),
   });
 
-  const one = read("execute", { code: "await Promise.all([])" }, {
-    action: "gh.write pr_create o/r",
-    state: calls("git.fetch", "gh.pr_create"),
-  });
+  const one = read(
+    "execute",
+    { code: "await Promise.all([])" },
+    {
+      action: "gh.write pr_create o/r",
+      state: calls("git.fetch", "gh.pr_create"),
+    },
+  );
 
   expect(one.sentence).toBe("Open a pull request on `o/r`");
   expect(one.detail).toBe('"Fix it", from me:fix into dev');
   expect(one.code).toStartWith('await tools.gh.pr_create({\n  repo: "o/r",\n');
   expect(one.refs).toMatchObject({ repo: "o/r", branches: ["fix"] });
 
-  const either = read("execute", { code: "await Promise.all([])" }, {
-    action: "gh.write pr_create o/r",
-    state: calls("gh.pr_create", "gh.pr_create"),
-  });
+  const either = read(
+    "execute",
+    { code: "await Promise.all([])" },
+    {
+      action: "gh.write pr_create o/r",
+      state: calls("gh.pr_create", "gh.pr_create"),
+    },
+  );
 
   expect(either.code).toBe("await Promise.all([])");
+});
+
+test("a long command makes a short push with no markdown", () => {
+  const command = `bun -e "${"console.log('x');\n".repeat(400)}"`;
+
+  const push = permissionNotification(
+    read("shell", { command }, { resources: [command] }),
+  );
+
+  expect(JSON.stringify(push).length).toBeLessThan(500);
+  expect(JSON.stringify(push)).not.toMatch(/`|per_/);
 });
 
 test("an edit shows the service's own diff", () => {
   const patch = "--- a.kt\n+++ a.kt\n@@ -1 +1 @@\n-a\n+b\n";
 
-  const made = read("edit", { path: "/work/a.kt" }, {
-    resources: ["a.kt"],
-    metadata: { files: [{ patch, additions: 1, deletions: 1 }] },
-  });
+  const made = read(
+    "edit",
+    { path: "/work/a.kt" },
+    {
+      resources: ["a.kt"],
+      metadata: { files: [{ patch, additions: 1, deletions: 1 }] },
+    },
+  );
 
   expect([made.sentence, made.language, made.code, made.detail]).toEqual([
     "Edit `a.kt`",

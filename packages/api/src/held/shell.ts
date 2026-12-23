@@ -9,11 +9,18 @@ export interface Command {
   readonly heredocs: Array<string>;
 }
 
-const ansi: Readonly<Record<string, string>> = { n: "\n", t: "\t", r: "\r" };
+const ansi = new Map([
+  ["n", "\n"],
+  ["t", "\t"],
+  ["r", "\r"],
+]);
 
 export const commandsOf = (text: string): ReadonlyArray<Command> => {
   const commands: Array<Command> = [];
-  const pending: Array<{ delimiter: string; tabs: boolean; into: Command }> = [];
+
+  const pending: Array<{ delimiter: string; tabs: boolean; into: Command }> =
+    [];
+
   let command: Command = { words: [], heredocs: [] };
   let word: string | undefined;
   /** The next word is a redirect's target, not an argument. */
@@ -133,7 +140,7 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
 
         const after = text.charAt(++at);
 
-        add(ansi[after] ?? (`'"\\`.includes(after) ? after : `\\${after}`));
+        add(ansi.get(after) ?? (`'"\\`.includes(after) ? after : `\\${after}`));
       }
     } else if (char === "$" && next === "(") {
       at++;
@@ -145,9 +152,10 @@ export const commandsOf = (text: string): ReadonlyArray<Command> => {
     } else if (char === "<" && next === "<" && text.charAt(at + 2) !== "<") {
       endWord();
 
-      const found = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|<>()]+))/.exec(
-        text.slice(at),
-      );
+      const found =
+        /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([^\s;&|<>()]+))/.exec(
+          text.slice(at),
+        );
 
       if (found === null) continue;
 
@@ -201,9 +209,7 @@ const wrappers = new Set([
 ]);
 
 /** A command's words from the program it really runs. */
-export const unwrap = (
-  words: ReadonlyArray<string>,
-): ReadonlyArray<string> => {
+export const unwrap = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
   const [first, second] = words;
 
   if (first === undefined) return words;
@@ -302,6 +308,7 @@ const scriptsIn = (command: Command, depth: number): Array<Script> => {
     if (host === undefined) return [];
 
     const remote = args.slice(at + 1);
+
     const found =
       input === undefined
         ? scriptsOf(remote.join(" "), depth + 1)

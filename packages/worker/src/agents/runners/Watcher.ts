@@ -218,6 +218,7 @@ export const make = Effect.gen(function* () {
     Effect.map((items) => {
       for (const item of items) {
         const session = item.about.session;
+
         const permission =
           item.permission?.id ?? lastLine.exec(item.summary)?.[1];
 

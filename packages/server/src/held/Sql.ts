@@ -151,8 +151,7 @@ const toHeld = (row: Row): Held => {
   if (row.pulled_back !== null)
     encoded.pulledBack = JSON.parse(row.pulled_back);
 
-  if (row.permission !== null)
-    encoded.permission = JSON.parse(row.permission);
+  if (row.permission !== null) encoded.permission = JSON.parse(row.permission);
 
   return decodeHeld(encoded);
 };
@@ -343,7 +342,7 @@ export const layerSql = Layer.effect(
 
                 // An older worker's prompt is the command as it came, so a
                 // permission's secrets are hidden here too
-                const stored = <A extends string>(text: A) =>
+                const stored = (text: string) =>
                   input.kind === "permission" ? redactSecrets(text) : text;
 
                 const context =
@@ -735,9 +734,7 @@ export const layerSql = Layer.effect(
             SET sent_thread = ${input.thread}, sent_message = ${input.message}
             WHERE id = ${input.held}
               AND (sent_thread IS NULL OR ${input.replace === true ? 1 : 0})
-            RETURNING *`.pipe(
-            Effect.catchTag("SqlError", Effect.die),
-          );
+            RETURNING *`.pipe(Effect.catchTag("SqlError", Effect.die));
 
           const row = rows[0];
 
