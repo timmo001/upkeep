@@ -19,7 +19,7 @@
     "@astrojs/cloudflare": "14.4.11",
     "@fontsource-variable/geist-mono": "5.3.1",
     "@fontsource-variable/mona-sans": "5.3.1",
-    "@timmo001/docs-kit": "0.96.0",
+    "@timmo001/docs-kit": "0.97.0",
     "@timmo001/groundwork-tokens": "0.97.0",
     "blume": "2.3.0",
     "sharp": "0.35.6"
