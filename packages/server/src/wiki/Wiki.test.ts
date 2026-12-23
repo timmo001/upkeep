@@ -3037,3 +3037,41 @@ test("a landing works with unrelated uncommitted edits when the remote has moved
     }),
   );
 });
+
+test("an ignored file is never written over, by a pull or by a save", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { checkout } = yield* Repos;
+      const wiki = yield* Wiki;
+      const hooks = yield* AutomationHooks;
+      const head = yield* checkoutHead;
+
+      yield* edit(".git/info/exclude", "private/\n");
+      yield* fs.makeDirectory(`${checkout}/private`);
+      yield* edit("private/notes.md", "Mine.\n");
+
+      const onSave = yield* waitOut(
+        yield* Effect.forkChild(
+          Effect.flip(
+            hooks.write({ path: path("private/notes.md"), text: "Saved.\n" }),
+          ),
+        ),
+      );
+
+      expect(onSave.message).toContain("uncommitted changes in private/notes");
+      expect(yield* read("private/notes.md")).toBe("Mine.\n");
+
+      yield* pushElsewhere("private/notes.md", "From elsewhere.\n");
+      yield* wiki.propose(freshPage);
+
+      const onPull = yield* waitOut(
+        yield* Effect.forkChild(Effect.flip(wiki.land({}))),
+      );
+
+      expect(onPull.message).toContain("private/notes.md");
+      expect(yield* read("private/notes.md")).toBe("Mine.\n");
+      expect(yield* checkoutHead).toBe(head);
+    }),
+  );
+});

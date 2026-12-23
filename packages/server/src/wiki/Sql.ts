@@ -1388,6 +1388,7 @@ export const layerSql = Layer.effect(
     /**
      * Fails when moving to `upstream` would touch an uncommitted edit, or,
      * for a rebase, when there's any to a tracked file, which git refuses.
+     * Ignored files count too: git writes over one without a word.
      */
     const unblocked = Effect.fnUntraced(function* (
       upstream: string,
@@ -1398,6 +1399,7 @@ export const layerSql = Layer.effect(
         "--porcelain",
         "-z",
         "--no-renames",
+        "--ignored",
         "--untracked-files=all",
       ]);
 
@@ -1415,9 +1417,9 @@ export const layerSql = Layer.effect(
 
       const inTheWay = status.split("\0").flatMap((entry) => {
         const file = entry.slice(3);
+        const untracked = entry.startsWith("??") || entry.startsWith("!!");
 
-        const stops =
-          incoming.has(file) || (!forward && !entry.startsWith("??"));
+        const stops = incoming.has(file) || (!forward && !untracked);
 
         return entry !== "" && stops ? [file] : [];
       });
@@ -1519,6 +1521,7 @@ export const layerSql = Layer.effect(
         const status = yield* git.run([
           "status",
           "--porcelain",
+          "--ignored",
           "--untracked-files=all",
           "--",
           file,
