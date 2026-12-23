@@ -55,7 +55,7 @@ export type ChatAction =
   | { kind: "paste"; name: string }
   | { kind: "stop"; via: "button" | "escape" }
   | { kind: "model"; pick: "starred" | "plain" }
-  | { kind: "steer" }
+  | { kind: "steer"; via: "right-click" | "hold" }
   | { kind: "header-button"; which: "start-fresh" | "compact" }
   | { kind: "stream"; on: boolean }
   | { kind: "skew" }
@@ -1117,7 +1117,7 @@ const doChat = async (page: Page, action: ChatAction) => {
   }
 
   if (action.kind === "steer")
-    return page.evaluate(async () => {
+    return page.evaluate(async (via) => {
       const root = document
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-chat")
@@ -1146,25 +1146,40 @@ const doChat = async (page: Page, action: ChatAction) => {
 
       if (!(send instanceof HTMLElement) || menu == null) return;
 
-      // The menu opens as a right-click opens it, and Steer is pressed in its own surface
+      // The menu opens as a right-click or a touch hold opens it, and Steer is pressed in its own surface
       const at = send.getBoundingClientRect();
 
-      send.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          clientX: at.x + at.width / 2,
-          clientY: at.y + at.height / 2,
-        }),
-      );
+      const point = {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: at.x + at.width / 2,
+        clientY: at.y + at.height / 2,
+      };
+
+      if (via === "hold") {
+        const box = root?.querySelector("textarea");
+        const draft = box?.value;
+        const touch = { ...point, pointerType: "touch", isPrimary: true };
+
+        send.dispatchEvent(new PointerEvent("pointerdown", touch));
+        await new Promise((done) => setTimeout(done, 700));
+        send.dispatchEvent(new PointerEvent("pointerup", touch));
+        send.click();
+
+        if (
+          menu.shadowRoot?.querySelector(":popover-open") == null ||
+          box?.value !== draft
+        )
+          throw new Error("holding Send opens its menu and sends nothing");
+      } else send.dispatchEvent(new MouseEvent("contextmenu", point));
 
       const item = [
         ...(menu.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
       ].find((each) => (each.textContent ?? "").includes("Steer"));
 
       if (item instanceof HTMLElement) item.click();
-    });
+    }, action.via);
 
   if (
     action.kind === "held-link" ||
@@ -1527,7 +1542,10 @@ const extra = (page: Page) =>
               ?.items.some((item) => item.value === "more:fold-all") ?? false,
         },
         streaming: localStorage.getItem("upkeep.chat.stream") === '"on"',
-        menu: composerRoot?.querySelector("[data-send-menu]") != null,
+        menu:
+          composerRoot
+            ?.querySelector("gw-context-menu")
+            ?.hasAttribute("disabled") === false,
         sentFiles:
           chat?.getAttribute(`data-tear-files-${coordinator}`) == null
             ? null

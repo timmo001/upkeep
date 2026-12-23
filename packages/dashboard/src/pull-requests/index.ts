@@ -28,6 +28,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
@@ -79,7 +80,6 @@ import {
   phArrowLeft,
   phArrowRight,
   phArrowSquareOut,
-  phCaretDown,
   phChatCircle,
   phCheck,
   phCheckCircle,
@@ -1162,7 +1162,7 @@ export class UpkeepPullRequests extends LitElement {
     | undefined;
 
   private askMerge(
-    event: Event,
+    anchor: EventTarget | null,
     item: PullRequestItem,
     way: (typeof mergeWays)[number],
   ) {
@@ -1171,9 +1171,7 @@ export class UpkeepPullRequests extends LitElement {
     this.mergeFor = { item, way };
     this.mergePrompt.heading = `${way.label} #${item.number ?? ""}?`;
     this.requestUpdate();
-    this.mergePrompt.show(
-      event.currentTarget instanceof Element ? event.currentTarget : undefined,
-    );
+    this.mergePrompt.show(anchor instanceof Element ? anchor : undefined);
   }
 
   private mergeAnswered() {
@@ -2792,9 +2790,10 @@ export class UpkeepPullRequests extends LitElement {
     const pull = item.kind === "pull";
     const approving = this.approving.has(item.url);
     const ways = waysFor(detail ?? null);
-    const [way, ...others] = ways;
+    const [way] = ways;
     const reviewable = pull && !item.yours;
     const blocked = mergeBlock(item, detail ?? null);
+    const mergeMenu = ways.length > 1 && blocked === null;
     // The buttons of a wide detail, and the menu a narrow one has instead
     const secondary = this.secondary(item, "button");
     const menu = this.secondary(item, "menu");
@@ -2859,41 +2858,43 @@ export class UpkeepPullRequests extends LitElement {
       }
       ${
         pull && way !== undefined
-          ? html`<gw-button
+          ? html`<gw-context-menu
+              label="Merge, as you"
+              .items=${ways.map((each) => ({
+                value: each.value,
+                label: each.label,
+                description: each.description,
+              }))}
+              ?disabled=${!mergeMenu}
+              @select=${(event: Event) => {
+                const picked = ways.find(
+                  (each) => each.value === chosen(event),
+                );
+
+                // The menu has no box of its own, so the button anchors the question
+                const button =
+                  event.currentTarget instanceof Element
+                    ? event.currentTarget.firstElementChild
+                    : null;
+
+                if (picked !== undefined) this.askMerge(button, item, picked);
+              }}
+            >
+              <gw-button
                 size="small"
                 appearance="outlined"
                 variant="neutral"
                 icon=${phGitMerge}
                 data-action="merge"
                 ?disabled=${blocked !== null}
-                title=${blocked ?? `${way.label} as you: ${way.description}`}
-                @click=${(event: Event) => this.askMerge(event, item, way)}
+                title=${blocked ?? `${way.label} as you: ${way.description}${mergeMenu ? ". Right-click or hold for other ways to merge" : ""}`}
+                aria-haspopup=${mergeMenu ? "menu" : nothing}
+                aria-keyshortcuts=${mergeMenu ? "Shift+F10 ContextMenu" : nothing}
+                @click=${(event: Event) =>
+                  this.askMerge(event.currentTarget, item, way)}
                 >${way.label}</gw-button
-              >${
-                others.length === 0 || blocked !== null
-                  ? nothing
-                  : html`<gw-menu-button
-                      size="small"
-                      appearance="outlined"
-                      labels="hide"
-                      icon=${phCaretDown}
-                      label="Other ways to merge"
-                      heading="Merge, as you"
-                      .items=${others.map((each) => ({
-                        value: each.value,
-                        label: each.label,
-                        description: each.description,
-                      }))}
-                      @select=${(event: Event) => {
-                        const other = others.find(
-                          (each) => each.value === chosen(event),
-                        );
-
-                        if (other !== undefined)
-                          this.askMerge(event, item, other);
-                      }}
-                    ></gw-menu-button>`
-              }`
+              >
+            </gw-context-menu>`
           : nothing
       }
       ${

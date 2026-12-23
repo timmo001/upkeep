@@ -26,7 +26,7 @@
  * messages are queued behind each other, the `model` slot for the chat's
  * model button (which the chat owns) and Send at its end. While the session
  * works Stop sits beside Send (Escape in an empty box does the same), and
- * Send has a menu, opened by right-click, a long press or its chevron: Queue,
+ * Send has a menu, opened by right-click, a long press or the menu key: Queue,
  * which is Send, and Steer, which interrupts the turn and sends at once. It
  * never wraps: the model button gives way first, and a phone shows the queued
  * count as a number by a stack icon. The card doesn't name the coordinator
@@ -72,7 +72,6 @@ import {
   phArrowCounterClockwise,
   phArrowUp,
   phCamera,
-  phCaretDown,
   phFile,
   phFileText,
   phImage,
@@ -492,7 +491,7 @@ export class Composer extends LitElement {
       }
 
       .toolbar:has([data-clear]):has([data-stop]),
-      .toolbar:has([data-clear]):has([data-stop]) :is(.act, .send) {
+      .toolbar:has([data-clear]):has([data-stop]) .act {
         gap: 0.125rem;
       }
     }
@@ -511,13 +510,6 @@ export class Composer extends LitElement {
       display: flex;
       align-items: center;
       gap: var(--gw-space-2, 0.5rem);
-    }
-
-    /* Send and, while a session works, the way to its menu, as one split control */
-    .send {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--gw-space-1, 0.25rem);
     }
 
     .attach,
@@ -2093,6 +2085,7 @@ export class Composer extends LitElement {
       : `Send to ${who}`;
 
     const unsendable = empty || this.blocked !== undefined;
+    const sendMenu = this.working && this.blocked === undefined;
 
     return html`<form
         class="composer"
@@ -2160,40 +2153,23 @@ export class Composer extends LitElement {
             <gw-context-menu
               .items=${sendItems(unsendable)}
               label="Send options"
-              ?disabled=${!this.working}
+              ?disabled=${!sendMenu}
               @select=${this.onMenu}
             >
-              <span class="send">
-                <gw-button
-                  type="submit"
-                  data-send
-                  size="small"
-                  appearance="accent"
-                  icon=${phArrowUp}
-                  labels="hide"
-                  label=${title}
-                  title=${`${title} (${shortcut}). Right-click or hold for Queue and Steer`}
-                  ?disabled=${unsendable}
-                  >${this.starts ? "Start" : "Send"}</gw-button
-                >
-                ${
-                  this.working
-                    ? html`<gw-button
-                        data-menu-trigger
-                        data-send-menu
-                        size="small"
-                        appearance="plain"
-                        variant="neutral"
-                        icon=${phCaretDown}
-                        labels="hide"
-                        label="Send options: Queue or Steer"
-                        title="Queue or Steer"
-                        ?disabled=${this.blocked !== undefined}
-                        >Send options</gw-button
-                      >`
-                    : nothing
-                }
-              </span>
+              <gw-button
+                type="submit"
+                data-send
+                size="small"
+                appearance="accent"
+                icon=${phArrowUp}
+                labels="hide"
+                label=${title}
+                title=${`${title} (${shortcut})${sendMenu ? ". Right-click or hold for Queue and Steer" : ""}`}
+                aria-haspopup=${sendMenu ? "menu" : nothing}
+                aria-keyshortcuts=${sendMenu ? "Shift+F10 ContextMenu" : nothing}
+                ?disabled=${unsendable}
+                >${this.starts ? "Start" : "Send"}</gw-button
+              >
             </gw-context-menu>
           </div>
         </div>

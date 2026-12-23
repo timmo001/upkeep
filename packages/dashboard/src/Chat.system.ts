@@ -717,7 +717,11 @@ export default areaTest<Server>({
       chat.draft !== null &&
       chat.draft !== "" &&
       here
-        ? [choice<Action<ChatAction, Server>>({ page: { kind: "steer" } })]
+        ? (["right-click", "hold"] as const).map((via) =>
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "steer", via },
+            }),
+          )
         : []),
       // Replies are streamed live only where the setting is on, and the chat is followed to match it
       ...(chat.draft !== null
