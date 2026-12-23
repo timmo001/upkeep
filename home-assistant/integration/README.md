@@ -58,9 +58,12 @@ nothing until you confirm.
 
 ### Options
 
-| Option           | What it does                                                                                                                                                   |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wait for a reply | From 5 to 120 seconds, 20 unless you change it. After that a speaker says it will tell you when it's done, and a typed chat says it's still waiting on Upkeep. |
+| Option           | What it does                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Wait for a reply | How long a speaker waits, from 5 to 120 seconds, 20 unless you change it. After that it says it will tell you when it's done. |
+
+A typed chat, or an automation, always waits two minutes. After that it says
+it's still waiting on Upkeep.
 
 ## Talking to Upkeep
 

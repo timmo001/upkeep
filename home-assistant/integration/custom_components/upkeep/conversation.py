@@ -22,6 +22,10 @@ from .entity import server_device
 # Replies come over one stream, so turns don't wait for each other
 PARALLEL_UPDATES = 0
 
+# How long a typed chat waits, as a late reply can't be announced there. Upkeep
+# alone can take 20 seconds to say it has a request
+TYPED_TIMEOUT = 120
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -82,7 +86,11 @@ class UpkeepConversationEntity(conversation.ConversationEntity):
         and the reply is announced on it when it comes.
         """
         satellite = user_input.satellite_id
-        timeout = self._entry.options.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)
+        timeout = (
+            self._entry.options.get(CONF_TIMEOUT, DEFAULT_TIMEOUT)
+            if satellite
+            else TYPED_TIMEOUT
+        )
         pending = self._requests.async_send(
             user_input.text,
             conversation=chat_log.conversation_id,

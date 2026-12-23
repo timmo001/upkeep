@@ -121,17 +121,19 @@ async def test_typed(
     upkeep: FakeUpkeep,
     announced: list[ServiceCall],
 ) -> None:
-    """A typed turn waits for the answer itself, and says so when it doesn't come."""
+    """A typed turn waits longer than a speaker, for the answer itself, then says so."""
     turn = ask(hass, "Hello", None)
     request = await upkeep.wait_for_request("Hello")
     assert "satellite" not in request
     upkeep.reply(request, "Looking.", interim=True)
+    await asyncio.sleep(impatient.options[CONF_TIMEOUT] * 2)
     upkeep.reply(request, "Hi **you**.")
     assert speech(await turn) == "Hi **you**."
-    assert "will be in Upkeep" in speech(await ask(hass, "Hello again", None))
-    upkeep.answer_requests.clear()
-    with patch.object(upkeep.message_stream, "send"):
-        assert "don't know whether" in speech(await ask(hass, "Got this?", None))
+    with patch("custom_components.upkeep.conversation.TYPED_TIMEOUT", 0.05):
+        assert "will be in Upkeep" in speech(await ask(hass, "Hello again", None))
+        upkeep.answer_requests.clear()
+        with patch.object(upkeep.message_stream, "send"):
+            assert "don't know whether" in speech(await ask(hass, "Got this?", None))
     assert not announced
 
 

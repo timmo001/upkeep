@@ -301,7 +301,7 @@ class UpkeepConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class UpkeepOptionsFlow(OptionsFlowWithReload):
-    """Choose how long to wait for a reply."""
+    """Choose how long a speaker waits for a reply."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

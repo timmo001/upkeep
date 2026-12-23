@@ -187,7 +187,7 @@
           "timeout": "Wait for a reply"
         },
         "data_description": {
-          "timeout": "From {min} to {max} seconds. After that a speaker says it will tell you later, and a typed chat says it's still waiting on Upkeep."
+          "timeout": "How long a speaker waits, from {min} to {max} seconds. After that it says it will tell you when it's done. A typed chat always waits two minutes."
         },
         "title": "Upkeep options"
       }
