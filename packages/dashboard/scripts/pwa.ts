@@ -30,7 +30,7 @@ const upFront = async () => {
   const html = await readFile(page, "utf8");
 
   const named = [
-    ...html.matchAll(/(?:src|href)="\.?\/?([^"/]+\.(?:js|css))"/g),
+    ...html.matchAll(/(?:src|href)="\.?\/?([^"/]+\.(?:js|css|svg))"/g),
   ].flatMap((match) => match[1] ?? []);
 
   const found = new Set<string>();
