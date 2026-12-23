@@ -34,10 +34,12 @@ import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
@@ -51,7 +53,11 @@ import { Clock, DateTime, Duration, Effect } from "effect";
 import { css, html, nothing } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
-import { phCaretLeft, phMagnifyingGlass } from "../icons.ts";
+import {
+  phCaretLeft,
+  phDotsThreeVertical,
+  phMagnifyingGlass,
+} from "../icons.ts";
 import { memoised } from "../live/support.ts";
 import { Sheet, sheetStyles, valueOf, type Services } from "../search/sheet.ts";
 import { Picked, within } from "../shell/picked.ts";
@@ -62,6 +68,7 @@ import { askerOf } from "../needs/groups.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard } from "./card.ts";
 import "./card.ts";
+import { type HeldAction, heldActions } from "./menu.ts";
 import { permissionAnswers } from "./actions.ts";
 import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
@@ -207,6 +214,7 @@ export class Decisions extends Sheet implements AnswerHost {
       }
 
       .item {
+        position: relative;
         display: grid;
         gap: var(--gw-space-1);
         min-height: var(--gw-target-min, 2.25rem);
@@ -256,8 +264,39 @@ export class Decisions extends Sheet implements AnswerHost {
         gap: var(--gw-space-1) var(--gw-space-2);
         align-items: center;
         min-width: 0;
+        padding-inline-end: var(--gw-space-8, 2rem);
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-xs);
+      }
+
+      /* The row's ⋮: shown on hover, focus and the picked row, always on touch */
+      .item > .more {
+        position: absolute;
+        inset-block-start: var(--gw-space-1);
+        inset-inline-end: var(--gw-space-1);
+      }
+
+      @media (hover: hover) {
+        .item:not(
+            :hover,
+            :focus-within,
+            [aria-current="true"],
+            [data-menu-open]
+          )
+          > .more {
+          opacity: 0;
+        }
+      }
+
+      @media (any-pointer: coarse) {
+        .item > .more {
+          opacity: 1;
+        }
+      }
+
+      /* The scrim takes the hover while a row's menu is open */
+      .item[data-menu-open]:not([aria-current="true"]) {
+        background: var(--gw-color-fill-neutral-hovered);
       }
 
       .title {
@@ -795,7 +834,63 @@ export class Decisions extends Sheet implements AnswerHost {
       }
       ${item === undefined ? nothing : this.quick(item, entry)}
       ${this.refused(entry)}
+      <gw-button
+        class="more"
+        size="xs"
+        appearance="plain"
+        variant="neutral"
+        labels="hide"
+        icon=${phDotsThreeVertical}
+        label="More actions"
+        title="More actions"
+        aria-haspopup="menu"
+        data-more
+        data-menu-trigger
+        >More actions</gw-button
+      >
     </li>`;
+  }
+
+  /** The open row menu's actions, held from when it opened, so a redraw under it can't change what they act on. */
+  private rowChoices: ReadonlyArray<HeldAction> = [];
+
+  private openRowMenu(
+    event: CustomEvent<{ target: Element }>,
+    shown: ReadonlyArray<Entry>,
+  ) {
+    const menu = event.currentTarget;
+    const id = event.detail.target.getAttribute("data-held");
+    const entry = shown.find((each) => each.id === id);
+
+    if (!(menu instanceof GwContextMenu) || entry === undefined) {
+      event.preventDefault();
+
+      return;
+    }
+
+    const item = heldOf(entry);
+
+    this.rowChoices = heldActions(item, {
+      name: this.roster.nameOf(coordinatorOf(entry)),
+      sent: item && (this.answers.sent.get(item.id) ?? item.sent),
+      answer: (answer) => this.answer(entry, answer),
+      open: (link) => this.follow(link, entry),
+      openChat: () => this.openChat(entry),
+      // The message shows on the item's card, so its row is opened for it
+      preview: () => {
+        if (item === undefined) return;
+
+        this.openRow(entry.id);
+        this.answers.preview(item);
+      },
+    });
+    menu.label = `Actions for ${item?.kind === "permission" ? askerOf(item) : titleOfEntry(entry)}`;
+    menu.items = this.rowChoices;
+  }
+
+  private openChat(entry: Entry) {
+    this.selected.value?.select(coordinatorOf(entry));
+    this.open.value?.open("chat");
   }
 
   /** A row's one-press answer, so an item needn't be opened: a permission's own buttons (the user presses; nothing is chosen for them), else the recommended choice. A press here answers and never opens the row. */
@@ -884,10 +979,7 @@ export class Decisions extends Sheet implements AnswerHost {
         }}
         @open-link=${(event: CustomEvent<Link>) =>
           this.follow(event.detail, entry)}
-        @open-chat=${() => {
-          this.selected.value?.select(coordinatorOf(entry));
-          this.open.value?.open("chat");
-        }}
+        @open-chat=${() => this.openChat(entry)}
       ></upkeep-held-card>`,
     );
   }
@@ -1228,26 +1320,36 @@ export class Decisions extends Sheet implements AnswerHost {
         ${
           shown.length === 0 && connected
             ? html`<p class="empty">Nothing is held under this view.</p>`
-            : html`<ul class="items" data-items aria-busy=${!connected}>
-                ${repeat(
-                  groups,
-                  (group) => group.category,
-                  (group) =>
-                    html`<li
-                        class="heading"
-                        data-key=${`heading:${group.category}`}
-                        data-heading=${group.category}
-                        role="presentation"
-                      >
-                        ${group.heading} · ${group.entries.length}
-                      </li>
-                      ${repeat(
-                        group.entries,
-                        (each) => each.id,
-                        (each) => this.row(each),
-                      )}`,
-                )}
-              </ul>`
+            : html`<gw-context-menu
+                targets="li.item"
+                @open=${(event: CustomEvent<{ target: Element }>) =>
+                  this.openRowMenu(event, shown)}
+                @select=${(event: CustomEvent<{ value: string }>) =>
+                  this.rowChoices
+                    .find((action) => action.value === event.detail.value)
+                    ?.run()}
+              >
+                <ul class="items" data-items aria-busy=${!connected}>
+                  ${repeat(
+                    groups,
+                    (group) => group.category,
+                    (group) =>
+                      html`<li
+                          class="heading"
+                          data-key=${`heading:${group.category}`}
+                          data-heading=${group.category}
+                          role="presentation"
+                        >
+                          ${group.heading} · ${group.entries.length}
+                        </li>
+                        ${repeat(
+                          group.entries,
+                          (each) => each.id,
+                          (each) => this.row(each),
+                        )}`,
+                  )}
+                </ul>
+              </gw-context-menu>`
         }
       </div>
       <div class="detail" slot="detail" data-detail>

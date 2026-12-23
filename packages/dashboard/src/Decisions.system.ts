@@ -58,7 +58,7 @@ import {
   visible,
 } from "./decisions/view.ts";
 import { drive, sheetTest, step } from "./search/suite.ts";
-import { serverView } from "./system-harness.ts";
+import { openRowMenu, serverView } from "./system-harness.ts";
 
 const general = CoordinatorId.make("general");
 
@@ -465,7 +465,13 @@ type DriveAct =
     }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
   | { readonly kind: "row"; readonly held: string }
-  | { readonly kind: "quick"; readonly held: string; readonly answer: string }
+  | {
+      readonly kind: "quick";
+      readonly held: string;
+      readonly answer: string;
+      /** Given from the row's menu, opened this way, instead of its button. */
+      readonly via?: "right" | "key" | "hold";
+    }
   | { readonly kind: "back" }
   | { readonly kind: "jump"; readonly held: string }
   | { readonly kind: "pick"; readonly held: string; readonly choice: string }
@@ -615,7 +621,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
         if (host == null || card == null) return null;
 
+        // The card's menu has its items once it is asked for them, without opening
         const more = card.querySelector("[data-more]");
+
+        const menu =
+          more === null ? null : card.querySelector("gw-context-menu");
+
+        menu?.dispatchEvent(
+          new CustomEvent("open", { detail: { target: menu } }),
+        );
 
         const radios = [...card.querySelectorAll("input[data-choice]")];
 
@@ -650,10 +664,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           textField: card.querySelector("[data-text-for]") != null,
           dismiss: card.querySelector("[data-dismiss]") != null,
           openGitHub: card.querySelector('[data-open="github"]') != null,
-          sendIdle: menuValues(more).includes("send"),
+          sendIdle: menuValues(menu).includes("send"),
           sendPanel: card.querySelector("[data-send-panel]") != null,
           sendFailed: text(card.querySelector("[data-send-failed]")),
-          thread: sentLabel(more)?.replace("In the Inbox: ", "") ?? null,
+          thread: sentLabel(menu)?.replace("In the Inbox: ", "") ?? null,
         };
       })();
 
@@ -853,7 +867,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         { selector, held },
       );
 
-    // Menus take a picked item as a `select` event, as Groundwork's menu button sends it
+    // Menus take a picked item as a `select` event, as Groundwork's menu sends it. A card's menu gets its items as it opens, so it is asked for them first
     const choose = (selector: string, held: string, value: string) =>
       page.evaluate(
         ({ selector, held, value }) => {
@@ -864,9 +878,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               `[data-detail] upkeep-held-card[data-held="${held}"]`,
             )?.shadowRoot;
 
-          card
-            ?.querySelector(selector)
-            ?.dispatchEvent(new CustomEvent("select", { detail: { value } }));
+          const menu = card?.querySelector(selector);
+
+          menu?.dispatchEvent(
+            new CustomEvent("open", { detail: { target: menu } }),
+          );
+          menu?.dispatchEvent(new CustomEvent("select", { detail: { value } }));
         },
         { selector, held, value },
       );
@@ -1047,9 +1064,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           row.click();
         }, action.held);
-      case "quick":
-        return page.evaluate(
-          ({ held, answer }) => {
+      case "quick": {
+        const ready = await page.evaluate(
+          ({ held, answer, via }) => {
             const sheet = document
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-decisions");
@@ -1067,7 +1084,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               !(sheet instanceof HTMLElement) ||
               target.hasAttribute("disabled")
             )
-              return;
+              return false;
 
             document.body.dataset["pending"] = JSON.stringify({
               kind: "quick",
@@ -1079,10 +1096,41 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               pageBefore: sheet.dataset["page"] ?? null,
             });
 
-            target.click();
+            if (via === undefined) target.click();
+
+            return true;
           },
-          { held: action.held, answer: action.answer },
+          { held: action.held, answer: action.answer, via: action.via },
         );
+
+        const { via } = action;
+
+        if (ready !== true || via === undefined) return;
+
+        const row = page.locator(
+          `upkeep-decisions li[data-held="${action.held}"]`,
+        );
+
+        await openRowMenu(row, via);
+
+        return row.evaluate((element, answer) => {
+          const menu = element.closest("gw-context-menu");
+
+          const item = [
+            ...(menu?.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+          ].find((each) =>
+            answer === "do-it"
+              ? each.textContent?.includes("Recommended")
+              : each.getAttribute("value") === `answer:${answer}`,
+          );
+
+          if (!(item instanceof HTMLElement))
+            throw new Error("a-rows-menu-has-the-answers-its-buttons-give");
+
+          item.click();
+        }, action.answer);
+      }
+
       case "back":
         return page.evaluate(() => {
           const sheet = document
@@ -1222,7 +1270,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press("[data-dismiss]", action.held);
       case "send":
         return action.step === "preview"
-          ? choose("[data-more]", action.held, "send")
+          ? choose("gw-context-menu", action.held, "send")
           : press(sendButtons[action.step], action.held);
       case "pinned":
         return page.evaluate(
@@ -1328,8 +1376,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       out.push(
         ...row.quick
           .filter((answer) => answer !== "allow-for")
-          .map((answer) =>
-            step(drive<DriveAct, Act>({ kind: "quick", held: row.id, answer })),
+          .flatMap((answer) =>
+            ([undefined, "right", "key", "hold"] as const).map((via) => {
+              const quick = { kind: "quick", held: row.id, answer } as const;
+
+              return step(
+                drive<DriveAct, Act>(
+                  via === undefined ? quick : { ...quick, via },
+                ),
+              );
+            }),
           ),
       );
 

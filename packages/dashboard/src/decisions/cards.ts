@@ -37,7 +37,7 @@ export const itemStyles = css`
 
 /** Fields and controls that own their keys: the list's own keys leave them alone. */
 export const owns =
-  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [contenteditable]";
+  "input, textarea, select, gw-input, gw-menu-button, gw-segmented, [role=menu], [contenteditable]";
 
 /** Controls Space and Enter press. */
 export const presses = "button, a[href], gw-button, summary, [role=button]";

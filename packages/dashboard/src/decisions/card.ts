@@ -22,8 +22,9 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
-import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { animateHeight } from "@timmo001/groundwork-ui/motion.ts";
 import type {
   Held,
@@ -35,6 +36,7 @@ import { askerOf } from "../needs/groups.ts";
 import { phDotsThreeVertical } from "../icons.ts";
 import { permissionAnswers } from "./actions.ts";
 import type { Sending } from "./answers.ts";
+import { type HeldAction, heldActions } from "./menu.ts";
 import {
   asksQuestion,
   chipOf,
@@ -329,6 +331,19 @@ export class HeldCard extends LitElement {
       color: var(--gw-color-danger);
       overflow-wrap: anywhere;
     }
+
+    /* The menu's region keeps its text selectable by touch, all but what it's held on */
+    gw-context-menu > :not(.answers) {
+      user-select: text;
+      -webkit-touch-callout: default;
+    }
+
+    @media (any-pointer: coarse) {
+      .head {
+        user-select: none;
+        -webkit-touch-callout: none;
+      }
+    }
   `;
 
   declare entry: Entry | undefined;
@@ -585,35 +600,49 @@ export class HeldCard extends LitElement {
   }
 
   /** Send to Inbox, and Dismiss where the server takes one (an item with no choices); an item with choices is dismissed by none of them. */
-  private overflow(item: Held) {
-    const sent = this.sent ?? item.sent;
-    const dismissable = item.choices.length === 0 && asksQuestion(item);
-
-    return html`<gw-menu-button
+  private overflow() {
+    return html`<gw-button
       class="apart"
       size="small"
       appearance="plain"
+      variant="neutral"
       labels="hide"
-      label="More"
+      label="More actions"
+      title="More actions"
+      aria-haspopup="menu"
       icon=${phDotsThreeVertical}
       data-more
-      .items=${[
-        sent === undefined
-          ? { value: "send", label: "Send to Inbox" }
-          : {
-              value: "sent",
-              label: `In the Inbox: ${sent.thread}`,
-              disabled: true,
-            },
-        ...(dismissable ? [{ value: "dismiss", label: "Dismiss" }] : []),
-      ]}
-      @select=${(event: CustomEvent<{ value: string }>) => {
-        if (event.detail.value === "send") this.say("preview");
-
-        if (event.detail.value === "dismiss") this.answer({ dismiss: true });
-      }}
-    ></gw-menu-button>`;
+      data-menu-trigger
+      >More actions</gw-button
+    >`;
   }
+
+  /** The open menu's actions, held from when it opened. */
+  private actions: ReadonlyArray<HeldAction> = [];
+
+  private readonly openMenu = (event: Event) => {
+    const menu = event.currentTarget;
+    const { entry } = this;
+
+    if (!(menu instanceof GwContextMenu) || entry === undefined) return;
+
+    const item = heldOf(entry);
+
+    this.actions = heldActions(item, {
+      name: this.name,
+      sent: this.sent ?? item?.sent,
+      answer: (answer) => this.answer(answer),
+      open: (link) => this.say("open-link", link),
+      openChat: () => this.say("open-chat"),
+      preview: () => this.say("preview"),
+    });
+    menu.label = `Actions for ${item?.kind === "permission" ? askerOf(item) : titleOfEntry(entry)}`;
+    menu.items = this.actions;
+  };
+
+  private readonly chooseFromMenu = (event: CustomEvent<{ value: string }>) => {
+    this.actions.find((action) => action.value === event.detail.value)?.run();
+  };
 
   private panel() {
     const { sending } = this;
@@ -726,7 +755,7 @@ export class HeldCard extends LitElement {
   private openActions(item: Held) {
     if (item.kind === "permission")
       return html`<div class="answers" role="group" aria-label="Answer this">
-        ${this.permissionChoices(item)} ${this.overflow(item)}
+        ${this.permissionChoices(item)} ${this.overflow()}
       </div>`;
 
     if (item.choices.length > 0)
@@ -741,7 +770,7 @@ export class HeldCard extends LitElement {
             @click=${() => this.submit(item)}
             >Answer</gw-button
           >
-          ${this.overflow(item)}
+          ${this.overflow()}
         </div>`;
 
     const recommended = this.recommendedLabel(item);
@@ -755,7 +784,7 @@ export class HeldCard extends LitElement {
       }
       <div class="answers">
         ${asksQuestion(item) ? this.field(item) : this.plain(item)}
-        ${this.overflow(item)}
+        ${this.overflow()}
       </div>`;
   }
 
@@ -771,7 +800,12 @@ export class HeldCard extends LitElement {
     const body = textOfEntry(entry);
     const summaryClass = open ? "text" : "text clamp one";
 
-    return html`<div class="body">
+    return html`<gw-context-menu
+      targets=".head, .body ~ .answers, [data-more]"
+      @open=${this.openMenu}
+      @select=${this.chooseFromMenu}
+    >
+      <div class="body">
         <div class="head" data-head>
           <div class="meta" data-meta>
             <gw-chip class="kind" size="xs">${chipOf(entry)}</gw-chip>
@@ -813,7 +847,8 @@ export class HeldCard extends LitElement {
           ? nothing
           : html`<p class="refused" role="alert">${this.failed}</p>`
       }
-      ${item === undefined ? nothing : this.panel()}`;
+      ${item === undefined ? nothing : this.panel()}
+    </gw-context-menu>`;
   }
 }
 
