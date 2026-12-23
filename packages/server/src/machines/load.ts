@@ -1,8 +1,9 @@
 /**
  * Pure: what a machine's readings say about it. `full` as soon as memory, swap
  * or the 5 minute load passes its limit; `stressed` once memory has been short
- * for 60 seconds, which a busy processor alone never is; either one until it
- * has been well under for 60 seconds. Times are milliseconds by the server's
+ * for 60 seconds, which a busy processor alone never is. A machine stays
+ * stressed until no stressed limit has been met for 60 seconds, and full until
+ * it has been well under for 60 seconds. Times are milliseconds by the server's
  * clock, as the machines' own may disagree.
  */
 import type { LoadLimits } from "@upkeep/api/infra/Schema";
@@ -20,11 +21,13 @@ export interface Verdict {
   readonly cause?: LoadCause;
   /** Since when a reading has been over the stressed limits without a break. */
   readonly stressedFrom?: number;
+  /** Since when a stressed machine has met no stressed limit. */
+  readonly easedFrom?: number;
   /** Since when a full or stressed machine has been calm enough to clear. */
   readonly calmFrom?: number;
 }
 
-/** How long a reading has to hold to make a machine stressed, or clear it. */
+/** How long a reading has to hold to change what a machine is. */
 export const holdFor = 60_000;
 
 /** A reading older than this says nothing. */
@@ -70,11 +73,20 @@ const stressedBy = (
   return undefined;
 };
 
-/** Memory 5 and swap 10 points under full, and the load 0.4 of the threads under. */
-const cleared = (reading: MachineLoad, limits: LoadLimits) =>
-  percent(reading.memory) < limits.full.memory - 5 &&
-  percent(reading.swap) < limits.full.swap - 10 &&
-  reading.loadAverage < (limits.loadMultiple - 0.4) * reading.threads;
+/** What stops a full or stressed machine counting as calm: memory 5 and swap 10 points under full, and the load 0.4 of the threads under. */
+const keptBy = (
+  reading: MachineLoad,
+  limits: LoadLimits,
+): LoadCause | undefined => {
+  if (percent(reading.memory) >= limits.full.memory - 5) return "memory";
+
+  if (percent(reading.swap) >= limits.full.swap - 10) return "swap";
+
+  if (reading.loadAverage >= (limits.loadMultiple - 0.4) * reading.threads)
+    return "processor";
+
+  return undefined;
+};
 
 /** The verdict after `reading`, taken at `now`; `before` is left out when the last one is stale. */
 export const judge = (
@@ -90,7 +102,11 @@ export const judge = (
 
   const state = before?.state ?? "calm";
 
-  if (stressed !== undefined && now - (before?.stressedFrom ?? now) >= holdFor)
+  // A first stressed reading waits; a stressed machine starts its count again
+  if (
+    stressed !== undefined &&
+    (state === "stressed" || now - (before?.stressedFrom ?? now) >= holdFor)
+  )
     return {
       state: "stressed",
       since: state === "stressed" ? (before?.since ?? now) : now,
@@ -105,21 +121,29 @@ export const judge = (
       ? { state: "calm", since: before?.since ?? now }
       : { state: "full", since: now, cause: full, ...held };
 
-  const calmFrom = cleared(reading, limits)
-    ? (before.calmFrom ?? now)
-    : undefined;
+  const kept = keptBy(reading, limits);
+  const calmFrom = kept === undefined ? (before.calmFrom ?? now) : undefined;
+  const calming = calmFrom === undefined ? {} : { calmFrom };
+  const easedFrom = before.easedFrom ?? now;
+
+  if (state === "stressed" && now - easedFrom < holdFor) {
+    const { stressedFrom: _ended, calmFrom: _again, ...last } = before;
+
+    return { ...last, easedFrom, ...calming };
+  }
 
   if (calmFrom !== undefined && now - calmFrom >= holdFor)
     return { state: "calm", since: now };
 
-  const cause = (state === "stressed" ? stressed : full) ?? before.cause;
+  const eased = state === "stressed";
+  const cause = full ?? (eased ? kept : undefined) ?? before.cause;
 
   return {
-    state,
-    since: before.since,
+    state: "full",
+    since: eased ? now : before.since,
     ...(cause !== undefined && { cause }),
     ...held,
-    ...(calmFrom !== undefined && { calmFrom }),
+    ...calming,
   };
 };
 

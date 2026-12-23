@@ -14,15 +14,18 @@ const reading = (memory: number, swap: number, load = 1): MachineLoad => ({
 });
 
 /** The verdicts after each reading, taken at the given seconds. */
-const judged = (readings: ReadonlyArray<readonly [number, MachineLoad]>) => {
+const verdicts = (readings: ReadonlyArray<readonly [number, MachineLoad]>) => {
   let before: Verdict | undefined;
 
   return readings.map(([seconds, each]) => {
     before = judge(before, each, seconds * 1000, defaultLoadLimits);
 
-    return [before.state, before.cause];
+    return before;
   });
 };
+
+const judged = (readings: ReadonlyArray<readonly [number, MachineLoad]>) =>
+  verdicts(readings).map(({ state, cause }) => [state, cause]);
 
 test("a machine is full as soon as memory, swap or the load passes its limit", () => {
   const first = (each: MachineLoad) => judged([[0, each]])[0];
@@ -84,20 +87,59 @@ test("a busy processor alone is never stressed", () => {
 test("full and stressed clear only after 60 seconds well under", () => {
   const calm = reading(69, 44, 10.9);
 
-  for (const high of [reading(92, 0), reading(80, 0)]) {
-    const states = judged([
-      [0, high],
-      [60, high],
+  const states = judged([
+    [0, reading(80, 0)],
+    [60, reading(80, 0)],
+    [75, calm],
+    // Under full but not under the lower limit, so it starts again
+    [90, reading(72, 0)],
+    [105, calm],
+    [150, calm],
+    [165, calm],
+  ]).map(([state]) => state);
+
+  expect(states).toEqual([
+    "full",
+    "full",
+    "full",
+    "full",
+    "full",
+    "full",
+    "calm",
+  ]);
+
+  // A stressed machine that's calm enough for the whole 60 seconds skips full
+  expect(
+    judged([
+      [0, reading(92, 0)],
+      [60, reading(92, 0)],
       [75, calm],
-      // Under full but not under the lower limit, so it starts again
-      [90, reading(72, 0)],
-      [105, calm],
-      [150, calm],
-      [165, calm],
-    ]).map(([state]) => state);
+      [135, calm],
+    ]).at(-1),
+  ).toEqual(["calm", undefined]);
+});
 
-    const held = high.memory.used === 92 ? "stressed" : "full";
+test("stressed becomes full once no stressed limit has been met for 60 seconds", () => {
+  const short = reading(92, 0);
+  const eased = reading(72, 0);
 
-    expect(states.slice(1)).toEqual([held, held, held, held, held, "calm"]);
-  }
+  const after = verdicts([
+    [0, short],
+    [60, short],
+    [75, eased],
+    // Short again, so the 60 seconds start again
+    [120, short],
+    [135, eased],
+    [180, eased],
+    [195, eased],
+  ]);
+
+  expect(after.slice(2).map(({ state }) => state)).toEqual([
+    "stressed",
+    "stressed",
+    "stressed",
+    "stressed",
+    "full",
+  ]);
+  expect(after.at(-1)).toMatchObject({ since: 195_000, cause: "memory" });
 });

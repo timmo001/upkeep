@@ -220,14 +220,16 @@ memory, and after 60 seconds without one the load is unknown. `upkeep machines
 list` shows it, with how many agent sessions and runs each machine has, and
 says what state it's in:
 
-| State      | When                                                                                                              |
-| ---------- | ----------------------------------------------------------------------------------------------------------------- |
-| `full`     | Memory over 75%, swap over 55%, or a load of 1.5 times the threads or more                                        |
-| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. Load alone never counts      |
-| `calm`     | Otherwise. A full or stressed machine needs 60 seconds under 70% memory, 45% swap and 1.1 times the threads first |
+| State      | When                                                                                                         |
+| ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `full`     | Memory over 75%, swap over 55%, or a load of 1.5 times the threads or more                                   |
+| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. Load alone never counts |
+| `calm`     | Otherwise. A full machine needs 60 seconds under 70% memory, 45% swap and 1.1 times the threads first        |
 
 The state says since when, and whether memory, swap or the processor caused it.
-Nothing is placed by it yet.
+A stressed machine stays so until it has met no stressed limit for 60 seconds,
+then is full, or calm if it has been under the lower numbers that long. Nothing
+is placed by it yet.
 
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
 `memory` and `swap` in percent, and `loadMultiple`. A machine clears at 5 points
