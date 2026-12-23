@@ -67,6 +67,11 @@ const bytes = new TextEncoder();
 const headerOf = (file: CommitFile) =>
   `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
 
+const renameOf = (file: CommitFile) =>
+  file.previous_filename === undefined
+    ? []
+    : [`rename from ${file.previous_filename}`, `rename to ${file.filename}`];
+
 const lines = (count: number) => `${count} ${count === 1 ? "line" : "lines"}`;
 
 const counted = (file: CommitFile) =>
@@ -89,9 +94,7 @@ const sectionOf = (file: CommitFile) => {
     headerOf(file),
     ...(added ? ["new file mode 100644"] : []),
     ...(removed ? ["deleted file mode 100644"] : []),
-    ...(file.previous_filename === undefined
-      ? []
-      : [`rename from ${from}`, `rename to ${file.filename}`]),
+    ...renameOf(file),
     ...(file.patch === undefined
       ? []
       : [
@@ -112,10 +115,12 @@ export const patchOf = (
 
   const sections = files.map((file) => {
     const section = sectionOf(file);
+    // A rename's names are only read from its own lines
+    const header = [headerOf(file), ...renameOf(file)].join("\n");
 
     if (section === undefined)
       return leftOut(
-        headerOf(file),
+        header,
         file.changes === 0
           ? "it's binary or empty, with no lines to show"
           : `${counted(file)}, too big for GitHub to show`,
@@ -125,7 +130,7 @@ export const patchOf = (
 
     if (size > room)
       return leftOut(
-        headerOf(file),
+        header,
         `${counted(file)}, over the ${limit / 1024 / 1024} MiB shown here`,
       );
 

@@ -667,6 +667,19 @@ test("files with no diff from GitHub, or past the cap, say why in their place", 
               changes: 0,
               patch: undefined,
             },
+            {
+              filename: "d.lock",
+              previous_filename: "c.lock",
+              status: "renamed",
+              changes: 9000,
+              patch: undefined,
+            },
+            {
+              filename: "f.txt",
+              previous_filename: "e.txt",
+              status: "renamed",
+              patch: huge,
+            },
           ],
         ),
       },
@@ -683,6 +696,14 @@ test("files with no diff from GitHub, or past the cap, say why in their place", 
     ["huge.txt", "1 line added and 0 removed, over the 2 MiB shown here"],
     ["notes.md", undefined],
     ["a.txt \u2192 b.txt", undefined],
+    [
+      "c.lock \u2192 d.lock",
+      "1 line added and 0 removed, too big for GitHub to show",
+    ],
+    [
+      "e.txt \u2192 f.txt",
+      "1 line added and 0 removed, over the 2 MiB shown here",
+    ],
   ]);
   expect(found.patch.length).toBeLessThan(2000);
 });
