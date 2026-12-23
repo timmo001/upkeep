@@ -43,6 +43,7 @@ import type {
   Goal,
   GoalNotFound,
   Kind,
+  Link,
   Stage,
   StageNotAllowed,
   State,
@@ -87,10 +88,17 @@ import {
   Clock,
 } from "../live/support.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
+import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
 import { boardStep, isBoardKey } from "./board.ts";
-import { linkKinds, type LinkKind, linkText, parseLink } from "./link.ts";
+import {
+  linkItem,
+  linkKinds,
+  type LinkKind,
+  linkText,
+  parseLink,
+} from "./link.ts";
 import {
   applyWork,
   buildTree,
@@ -1385,6 +1393,20 @@ export class WorkSheet extends Sheet {
     </div>`;
   }
 
+  /** A link as it reads; a pull request's or issue's opens in the app. */
+  private linkLabel(link: Link) {
+    const item = linkItem(link);
+
+    return item === undefined
+      ? linkText(link)
+      : itemLink(item, linkText(link), (url) =>
+          this.open.value?.open({
+            area: "pull-requests",
+            params: { item: url },
+          }),
+        );
+  }
+
   /** What is running for the work, each with why it is, or that nothing is. */
   private workersOf(work: Work, now: number) {
     return html`<section data-workers>
@@ -1561,7 +1583,7 @@ export class WorkSheet extends Sheet {
           ${work.links.map(
             (link) =>
               html`<li>
-                <span>${linkText(link)}</span>
+                <span>${this.linkLabel(link)}</span>
                 <gw-button
                   size="xs"
                   appearance="outlined"

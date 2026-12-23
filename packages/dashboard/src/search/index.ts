@@ -414,6 +414,11 @@ export class SearchMenu extends Sheet {
 
         return;
 
+      case "item":
+        open?.open({ area: "pull-requests", params: { item: command.id } });
+
+        return;
+
       case "link":
         if (githubLink.test(command.id))
           window.open(command.id, "_blank", "noopener,noreferrer");

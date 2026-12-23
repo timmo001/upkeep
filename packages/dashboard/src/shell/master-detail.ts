@@ -289,6 +289,27 @@ export class MasterDetail<Id extends string> implements ReactiveController {
     this.show(id, "gw-forward");
   }
 
+  /** A link in the detail is followed to another row: an entry of its own, so Back returns to this one, and the chevron still leads to the list. */
+  follow(id: Id) {
+    if (id === this.selected) return;
+
+    const url = new URL(location.href);
+
+    url.searchParams.set(this.options.param, id);
+    history.pushState({}, "", url);
+    this.show(id, "gw-forward");
+  }
+
+  /** The picked row goes by another id: the address and the entry follow, with nothing travelling. */
+  rename(id: Id) {
+    const url = new URL(location.href);
+
+    url.searchParams.set(this.options.param, id);
+    history.replaceState(history.state, "", url);
+    this.selected = id;
+    this.host.requestUpdate();
+  }
+
   /** Back to the list: a step back through history when the list pushed the detail, else the list takes the entry's place. */
   back() {
     if (this.selected === undefined) return;

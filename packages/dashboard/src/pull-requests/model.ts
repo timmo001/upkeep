@@ -498,6 +498,28 @@ export const typing = (event: KeyboardEvent) =>
           target.tagName === "SELECT"),
     );
 
+/**
+ * The sheet's item for a page's address, however it was asked for: a pull
+ * request's answers to `/issues/N` too, and GitHub reads repository names
+ * without case.
+ */
+export const keptFor = <A extends Pick<PullRequestItem, "url">>(
+  items: ReadonlyArray<A>,
+  url: string,
+): A | undefined => {
+  const asked = url.toLowerCase();
+  const asPull = asked.replace(/\/issues\/(\d+)$/, "/pull/$1");
+
+  return (
+    items.find((item) => item.url === url) ??
+    items.find((item) => {
+      const kept = item.url.toLowerCase();
+
+      return kept === asked || kept === asPull;
+    })
+  );
+};
+
 /** An address as a link, only when it's a web address, so nothing taken from the page's own address can run script. */
 export const linkOf = (address: string): string | undefined =>
   /^https?:\/\//i.test(address) ? address : undefined;

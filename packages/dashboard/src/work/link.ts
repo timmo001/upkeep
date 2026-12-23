@@ -6,6 +6,7 @@
 import { RepoSlug } from "@upkeep/api/ids";
 import { Link } from "@upkeep/api/work/Schema";
 import { Option, Schema } from "effect";
+import { itemUrlOf } from "../shell/item-link.ts";
 
 export type LinkKind = "issue" | "pull-request" | "branch" | "url";
 
@@ -32,6 +33,20 @@ export const linkText = (link: Link): string =>
     Run: (found) => `Run ${found.run}`,
     Work: (found) => `${found.relation} ${found.work}`,
     Url: (found) => found.title ?? found.url,
+  });
+
+/** The pull request's or issue's page a link names, however it was added. */
+export const linkItem = (link: Link): string | undefined =>
+  Link.match(link, {
+    PullRequest: (found) =>
+      `https://github.com/${found.repo}/pull/${found.number}`,
+    Issue: (found) => `https://github.com/${found.repo}/issues/${found.number}`,
+    Branch: () => undefined,
+    Thread: () => undefined,
+    Session: () => undefined,
+    Run: () => undefined,
+    Work: () => undefined,
+    Url: (found) => itemUrlOf(found.url),
   });
 
 export const parseLink = (kind: LinkKind, text: string): Link | undefined => {

@@ -122,6 +122,10 @@ export interface Params {
     /** Only the commits made after this, with each repository's changes since. */
     readonly since?: number;
   };
+  readonly "pull-requests": {
+    /** The pull request or issue to show, by its page on GitHub, on the sheet or not. */
+    readonly item?: string;
+  };
   readonly work: {
     readonly work?: WorkId;
     readonly coordinator?: CoordinatorId;

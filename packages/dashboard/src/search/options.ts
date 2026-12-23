@@ -32,6 +32,7 @@ import {
   phUser,
 } from "../icons.ts";
 import { capitalised } from "../sessions/title.ts";
+import { itemUrlOf } from "../shell/item-link.ts";
 
 /** The kinds of thing it finds, each a group, in the order they show. */
 type Kind =
@@ -129,7 +130,8 @@ export type CommandKind =
   | "ask"
   | "theme"
   | "mode"
-  | "link";
+  | "link"
+  | "item";
 
 export interface Command {
   readonly kind: CommandKind;
@@ -151,6 +153,7 @@ const commandKinds: ReadonlySet<string> = new Set<CommandKind>([
   "theme",
   "mode",
   "link",
+  "item",
 ]);
 
 const isCommandKind = (kind: string): kind is CommandKind =>
@@ -550,6 +553,7 @@ export const linkOptions = (
   const [, owner = "", name = "", , number] = match;
   const repo = `${owner}/${name}`.toLowerCase();
   const wanted = link.toLowerCase().replace(/\/+$/, "");
+  const page = itemUrlOf(link);
 
   const pinned = (
     command: Command,
@@ -562,6 +566,20 @@ export const linkOptions = (
   });
 
   return [
+    ...(page === undefined
+      ? []
+      : [
+          // `/issues/N` is a pull request's address too, so the sheet is what's named
+          pinned(
+            { kind: "item", id: page },
+            {
+              label: "Open in Pull requests",
+              icon: phGitPullRequest,
+              description: `${owner}/${name}#${number}`,
+            },
+          ),
+        ]),
+
     ...data.held
       .filter(
         (item) =>

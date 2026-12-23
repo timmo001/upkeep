@@ -50,6 +50,7 @@ import type {
 import type { Held } from "@upkeep/api/held/Schema";
 import type { Repository } from "@upkeep/api/repositories";
 import {
+  type DetailHeader,
   type MergeMethod,
   PullRequestChange,
   type PullRequestDetailState,
@@ -60,9 +61,17 @@ import {
 } from "@upkeep/api/pull-requests";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import { Effect, Match, Option, Predicate, Schema } from "effect";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  type TemplateResult,
+} from "lit";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
+import { openOutside } from "../android-app.ts";
 import { announce } from "../decisions/toast.ts";
 import {
   phArrowLeft,
@@ -95,8 +104,10 @@ import {
   openContext,
   remoteContext,
   serverContext,
+  type Target,
 } from "../shell/contexts.ts";
 import { heldContext, emptyHeld } from "../shell/held.ts";
+import { itemLink, itemUrlOf } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import {
@@ -133,6 +144,7 @@ import {
   groupHelp,
   groupsOf,
   keptFilters,
+  keptFor,
   labelStyle,
   linkOf,
   mergeBlock,
@@ -158,8 +170,11 @@ import {
   octBell,
   octComment,
   octicon,
+  octIssueClosed,
   octIssueOpened,
+  octMerge,
   octPullRequest,
+  octPullRequestClosed,
   octPullRequestDraft,
 } from "./octicons.ts";
 import { detailStyles, rowStyles, shepherdStyles } from "./styles.ts";
@@ -363,6 +378,10 @@ export class UpkeepPullRequests extends LitElement {
   /** Where the picked item stood when it last was in the list, to step on from after it leaves. */
   private lastPlace: (Neighbours & { readonly url: string }) | undefined;
   private lastAutoRead: string | undefined;
+  /** The jump into this sheet last followed. */
+  private seenTarget: Target | undefined;
+  /** The item the sheet doesn't keep that's shown, read again each time it's come back to. */
+  private lastOutside: string | undefined;
   private shepherdTimer: ReturnType<typeof setInterval> | undefined;
   private stopFollowing: (() => void) | undefined;
 
@@ -606,22 +625,53 @@ export class UpkeepPullRequests extends LitElement {
       : this.items.find((item) => item.url === url);
   }
 
+  /** The picked address, when it's a pull request or issue the sheet doesn't keep. */
+  private outsideSelected() {
+    const url = this.md.selected;
+
+    return url !== undefined &&
+      (this.load === "ready" || this.load === "refused") &&
+      this.selectedItem() === undefined &&
+      itemUrlOf(url) === url
+      ? url
+      : undefined;
+  }
+
   private wantsDetail(item: PullRequestItem) {
     return item.kind !== "notification";
   }
 
-  /** Reads an item's detail unless the one held is of its present state; `fresh` reads it again. */
   private ensureDetail(item: PullRequestItem, fresh: boolean, show: boolean) {
+    if (this.wantsDetail(item))
+      this.readDetail(item.url, item.fingerprint, fresh, show);
+  }
+
+  /**
+   * Reads a detail unless the one held is of the item's present state; `fresh`
+   * reads it past the server's cache, and `again` asks the server whatever is
+   * held. One the sheet doesn't keep has an empty fingerprint.
+   */
+  private readDetail(
+    url: string,
+    fingerprint: string,
+    fresh: boolean,
+    show: boolean,
+    again = false,
+  ) {
     const server = serverOf(this.server.value);
 
-    if (server === undefined || !this.wantsDetail(item)) return;
+    if (server === undefined) return;
 
-    const held = this.details.get(item.url);
+    const held = this.details.get(url);
 
-    if (!needsRead(held, item.fingerprint, fresh)) return;
+    const revisited =
+      again &&
+      (held?.kind === "failed" || (held?.kind === "ready" && !held.refreshing));
+
+    if (!revisited && !needsRead(held, fingerprint, fresh)) return;
 
     this.details.set(
-      item.url,
+      url,
       held?.kind === "ready"
         ? { ...held, refreshing: true }
         : { kind: "loading" },
@@ -629,19 +679,17 @@ export class UpkeepPullRequests extends LitElement {
 
     if (show) this.touch();
 
-    const asked = item.fingerprint;
-
-    void fetchDetail(server, item.url, fresh)
+    void fetchDetail(server, url, fresh)
       .then((state) => {
-        this.details.set(item.url, {
+        this.details.set(url, {
           kind: "ready",
           state,
           refreshing: false,
-          asked,
+          asked: fingerprint,
         });
       })
       .catch((error: Error) => {
-        this.details.set(item.url, {
+        this.details.set(url, {
           kind: "failed",
           message:
             error instanceof Refused
@@ -650,6 +698,50 @@ export class UpkeepPullRequests extends LitElement {
         });
       })
       .finally(() => this.touch());
+  }
+
+  /** Follows a link in one item's page to another's. */
+  private readonly followItem = (url: string) => {
+    this.md.follow(keptFor(this.items, url)?.url ?? url);
+  };
+
+  /** Shows what a jump into the sheet asked for. */
+  private followTarget() {
+    const target = this.open.value?.target;
+
+    if (target === this.seenTarget) return;
+
+    this.seenTarget = target;
+
+    const asked =
+      target?.area === "pull-requests" ? target.params?.item : undefined;
+
+    if (asked === undefined) return;
+
+    const url = keptFor(this.items, asked)?.url ?? asked;
+
+    if (this.md.selected === undefined) this.md.pick(url);
+    else this.md.follow(url);
+  }
+
+  /** The address takes the item's own, once the sheet or the read says what that is. */
+  private settleAddress() {
+    const url = this.md.selected;
+
+    if (url === undefined || this.itemOf(url) !== undefined) return;
+
+    const held = this.details.get(url);
+    const own = held?.kind === "ready" ? held.state.detail.header.url : url;
+    const to = keptFor(this.items, own)?.url ?? own;
+
+    if (to === url) return;
+
+    if (held !== undefined && !this.details.has(to)) this.details.set(to, held);
+
+    // The same page by another address, so it isn't read for that
+    if (this.lastOutside === url) this.lastOutside = to;
+
+    this.md.rename(to);
   }
 
   // Keys
@@ -2383,7 +2475,6 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private header(item: PullRequestItem, entry: DetailEntry | undefined) {
-    const detail = entry?.kind === "ready" ? entry.state.detail : undefined;
     const github = item.github;
 
     const review =
@@ -2391,37 +2482,79 @@ export class UpkeepPullRequests extends LitElement {
         ? undefined
         : reviewWords.get(github.review);
 
+    return this.headView(
+      {
+        icon: this.stateIcon(item),
+        title: item.title,
+        number: item.number,
+        repo: item.repo,
+        author: item.author,
+        avatar: github?.avatar ?? null,
+        openedAt: github?.createdAt ?? item.activityAt,
+        state: undefined,
+        review,
+      },
+      entry,
+      html`${
+        this.pills(item).length === 0
+          ? nothing
+          : html`<div class="tags">${this.tagsOf(item, undefined)}</div>`
+      }
+      ${this.actions(item, entry?.kind === "ready" ? entry.state.detail : undefined)}
+      ${this.status(item.url)}`,
+    );
+  }
+
+  /** The title and facts above a page, and what a kept item's or an outside one's adds under them. */
+  private headView(
+    shown: {
+      readonly icon: unknown;
+      readonly title: string;
+      readonly number: number | null;
+      readonly repo: string;
+      readonly author: string | null;
+      readonly avatar: string | null;
+      readonly openedAt: number;
+      /** How it ended, when it has. */
+      readonly state: string | undefined;
+      readonly review: string | undefined;
+    },
+    entry: DetailEntry | undefined,
+    under: TemplateResult,
+  ) {
+    const detail = entry?.kind === "ready" ? entry.state.detail : undefined;
+
     return html`<div class="head">
       <h2>
-        ${this.stateIcon(item)}
+        ${shown.icon}
         <span
-          >${item.title}
+          >${shown.title}
           ${
-            item.number === null
+            shown.number === null
               ? nothing
-              : html`<span class="number">#${item.number}</span>`
+              : html`<span class="number">#${shown.number}</span>`
           }</span
         >
       </h2>
       <div class="facts">
-        <span title=${item.repo}>${item.repo}</span>
+        ${shown.state === undefined ? nothing : html`<span data-state>${shown.state}</span>`}
+        <span title=${shown.repo}>${shown.repo}</span>
         ${
-          item.author === null
+          shown.author === null
             ? nothing
             : html`<span
                 >${
-                  github?.avatar === null || github?.avatar === undefined
+                  shown.avatar === null
                     ? nothing
                     : html`<img
                         class="avatar"
-                        src=${github.avatar}
+                        src=${shown.avatar}
                         alt=""
                         width="20"
                         height="20"
                       />`
                 }
-                ${item.author} opened
-                ${since(github?.createdAt ?? item.activityAt, Date.now())}
+                ${shown.author} opened ${since(shown.openedAt, Date.now())}
                 ago</span
               >`
         }
@@ -2445,7 +2578,7 @@ export class UpkeepPullRequests extends LitElement {
                 file${detail.changedFiles === 1 ? "" : "s"}</span
               >`
         }
-        ${review === undefined ? nothing : html`<span>${review}</span>`}
+        ${shown.review === undefined ? nothing : html`<span>${shown.review}</span>`}
         ${
           entry?.kind === "loading" ||
           (entry?.kind === "ready" && entry.refreshing)
@@ -2456,13 +2589,89 @@ export class UpkeepPullRequests extends LitElement {
             : nothing
         }
       </div>
-      ${
-        this.pills(item).length === 0
-          ? nothing
-          : html`<div class="tags">${this.tagsOf(item, undefined)}</div>`
-      }
-      ${this.actions(item, detail)} ${this.status(item.url)}
+      ${under}
     </div>`;
+  }
+
+  /** The page of a pull request or issue the sheet doesn't keep: all there is to read, and nothing to act with. */
+  private outsidePage(url: string, entry: DetailEntry | undefined) {
+    const github = html`<gw-button
+      size="small"
+      appearance="outlined"
+      variant="neutral"
+      icon=${phGithubLogo}
+      data-action="github"
+      @click=${() => openOutside(url)}
+      >Open in GitHub</gw-button
+    >`;
+
+    if (entry === undefined || entry.kind === "loading")
+      return html`<gw-skeleton-lines
+        lines="6"
+        aria-busy="true"
+        data-detail-loading
+      ></gw-skeleton-lines>`;
+
+    if (entry.kind === "failed")
+      return html`<gw-alert tone="warning" data-detail-failed
+        >${entry.message}
+        <span slot="actions">
+          <gw-button
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            @click=${() => this.readDetail(url, "", true, true)}
+            >Try again</gw-button
+          >
+          ${github}
+        </span></gw-alert
+      >`;
+
+    const { header, state, draft } = entry.state.detail;
+
+    return html`${this.headView(
+      {
+        icon: this.outsideIcon(header.kind, state, draft),
+        title: header.title,
+        number: header.number,
+        repo: header.repo,
+        author: header.author,
+        avatar: header.avatar,
+        openedAt: header.createdAt,
+        state: Match.value(state).pipe(
+          Match.when("OPEN", () => (draft ? "Draft" : undefined)),
+          Match.when("MERGED", () => "Merged"),
+          Match.orElse(() => "Closed"),
+        ),
+        review: undefined,
+      },
+      entry,
+      html`<div data-part="actions">${github}</div>`,
+    )}
+    ${this.content({ url, title: header.title }, entry.state.detail)}`;
+  }
+
+  private outsideIcon(
+    kind: DetailHeader["kind"],
+    state: string,
+    draft: boolean,
+  ) {
+    const [look, title, icon] =
+      kind === "issue"
+        ? state === "OPEN"
+          ? (["issue", "Open issue", octIssueOpened] as const)
+          : (["closed issue", "Closed issue", octIssueClosed] as const)
+        : state === "MERGED"
+          ? (["merged", "Merged pull request", octMerge] as const)
+          : state === "CLOSED"
+            ? (["closed", "Closed pull request", octPullRequestClosed] as const)
+            : draft
+              ? (["draft", "Draft pull request", octPullRequestDraft] as const)
+              : (["open", "Open pull request", octPullRequest] as const);
+
+    return html`<span class="state ${look}" title=${title}
+      >${octicon(icon)}</span
+    >`;
   }
 
   private secondary(item: PullRequestItem) {
@@ -2922,12 +3131,10 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private files(
-    item: PullRequestItem,
+    page: { readonly url: string; readonly title: string },
     detail: PullRequestDetailState["detail"],
   ) {
     if (detail.files.length === 0) return nothing;
-
-    const changed = (detail.additions ?? 0) + (detail.deletions ?? 0);
 
     return html`<gw-section
       heading="Files changed"
@@ -2938,18 +3145,15 @@ export class UpkeepPullRequests extends LitElement {
       ${
         detail.diff === null
           ? html`<p class="description">
-                ${
-                  changed > 400
-                    ? `${changed} changed lines, over the 400 shown here, so each file links to its diff on GitHub.`
-                    : "Each file links to its diff on GitHub."
-                }
+                GitHub didn't give the diff, which it won't for a very large
+                change, so each file links to it there.
               </p>
               <ul>
                 ${detail.files.map(
                   (file) =>
                     html`<li class="file">
                       <a
-                        href=${linkOf(`${item.url}/files`) ?? ""}
+                        href=${linkOf(`${page.url}/files`) ?? ""}
                         target="_blank"
                         rel="noopener noreferrer"
                         >${file.path}</a
@@ -2962,7 +3166,7 @@ export class UpkeepPullRequests extends LitElement {
           : html`<upkeep-diff
               .patch=${detail.diff}
               .semantic=${detail.semantic}
-              .name=${item.title}
+              .name=${page.title}
               controls
               copy
             ></upkeep-diff>`
@@ -3015,8 +3219,13 @@ export class UpkeepPullRequests extends LitElement {
         ></gw-alert
       >`;
 
-    const detail = entry.state.detail;
+    return this.content(item, entry.state.detail);
+  }
 
+  private content(
+    page: { readonly url: string; readonly title: string },
+    detail: PullRequestDetailState["detail"],
+  ) {
     return html`${
       detail.body === ""
         ? html`<p class="description">No description.</p>`
@@ -3031,17 +3240,12 @@ export class UpkeepPullRequests extends LitElement {
             Closes
             ${detail.closes.map(
               (issue, index) =>
-                html`${index === 0 ? "" : ", "}<a
-                    href=${linkOf(issue.url) ?? ""}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    >${issue.title}</a
-                  >`,
+                html`${index === 0 ? "" : ", "}${itemLink(issue.url, issue.title, this.followItem)}`,
             )}
           </p>`
     }
     ${this.checks(detail)} ${this.threads(detail)} ${this.conversation(detail)}
-    ${this.files(item, detail)}`;
+    ${this.files(page, detail)}`;
   }
 
   private detailView() {
@@ -3064,6 +3268,23 @@ export class UpkeepPullRequests extends LitElement {
           lines="4"
           aria-busy="true"
         ></gw-skeleton-lines>`;
+
+      // A pull request or issue the sheet doesn't keep, or one that has just left it
+      if (itemUrlOf(url) === url) {
+        const outside = this.details.get(url);
+
+        return html`<div
+          class="details"
+          data-detail=${url}
+          data-detail-outside
+          data-row=${`detail:${url}`}
+        >
+          ${this.stepBar(place)} ${this.trailLines(undefined)}
+          ${this.status(url)} ${this.heldBanner(this.heldFor(url, undefined))}
+          ${this.view === "shepherd" || this.prs.length > 0 ? this.shepherdPanel(url, undefined) : nothing}
+          ${this.outsidePage(url, outside)}
+        </div>`;
+      }
 
       return html`<div class="details">
         ${this.stepBar(place)} ${this.trailLines(undefined)} ${this.status(url)}
@@ -3288,6 +3509,10 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   protected override willUpdate(changed: PropertyValues) {
+    this.followTarget();
+
+    if (this.load === "ready") this.settleAddress();
+
     // A sheet opened to a pull request that isn't in the scope shown still finds it: widen to all
     const url = this.md.selected;
 
@@ -3331,6 +3556,12 @@ export class UpkeepPullRequests extends LitElement {
     this.dataset["approving"] = [...this.approving.keys()].join(" ");
 
     const item = this.selectedItem();
+    const outside = this.outsideSelected();
+
+    if (outside !== undefined)
+      this.readDetail(outside, "", false, true, outside !== this.lastOutside);
+
+    this.lastOutside = outside;
 
     if (item !== undefined) {
       this.ensureDetail(item, false, true);

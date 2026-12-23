@@ -53,6 +53,12 @@ and says "No open pull requests in `<owner/name>`" when it has none; Commits
 reads that repository across every coordinator unless `?coordinator=<id>` picks
 one.
 
+GitHub pull request and issue links in Decisions, Work and on a pull request's
+page (what it closes) open on the **Pull requests** sheet, as does a link pasted
+into Search. **Ctrl or Cmd+click** on one of those links opens GitHub instead.
+A pull request or issue the sheet doesn't keep, such as a merged one, can be
+read but not acted on, and has **Open in GitHub**.
+
 Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
 **Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.

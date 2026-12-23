@@ -65,8 +65,14 @@ export const rowStyles = css`
     color: light-dark(#1a7f37, #3fb950);
   }
 
-  .state.notification {
+  .state.notification,
+  .state.merged,
+  .state.closed.issue {
     color: light-dark(#8250df, #a371f7);
+  }
+
+  .state.closed {
+    color: light-dark(#cf222e, #f85149);
   }
 
   .counts {
