@@ -35,9 +35,11 @@
  *
  * The server also knows a thread somebody else started once one of Upkeep's
  * cards went into it. There only the replies about what the door posted
- * (under it, or answering it) are read as Upkeep's own; the rest stay with
+ * (under it, or answering it) are read as Upkeep's own; the rest are left to
  * the session, as before the card, and one an agent has already had is not
- * passed on again but as the paragraph below says.
+ * passed on again but as the paragraph below says. One no agent has had after
+ * a round of the wide listing (`takeOver`) is passed on as Upkeep's own, as
+ * nobody watched may list the thread.
  *
  * A reply the Inbox lists as unread by every agent is never skipped, whatever
  * an agent wrote after it, on the first read of a thread, after a restart
@@ -104,6 +106,13 @@ const spreadOver = (period: Duration.Duration) =>
  * before the door passes it on as well, so one reply wakes once.
  */
 export const wakeGrace = Duration.minutes(3);
+
+/**
+ * How long, in a thread somebody else started, a reply that isn't about the
+ * door's posts is left to the session: a round of the wide listing and a pass,
+ * after which one no agent has had is the door's.
+ */
+const takeOver = Duration.sum(wideEvery, every);
 
 /** Folders that only hold an agent run's own scratch threads, never a session's. */
 const scratch =
@@ -261,6 +270,8 @@ export const make = Effect.gen(function* () {
   const ownThreads = new Set<string>();
   /** The answers already passed on, so a later reply doesn't carry them again. */
   const passed = new Set<string>();
+  /** The replies the door's look took in a thread somebody else started: its mark is held while one is left to the session. */
+  const taken = new Set<string>();
   /** For a thread found under a session, the message of his last read and ingested. */
   const seen = new Map<string, string>();
 
@@ -501,6 +512,14 @@ export const make = Effect.gen(function* () {
       return people.find((person) => messages.indexOf(person) > position)?.id;
     };
 
+    /** Where the session's own look got to. */
+    const sessionMark = messages.findIndex(
+      (message) => message.id === marks.get(thread),
+    );
+
+    /** A reply is still left to the session, so the door's mark stays. */
+    let left = false;
+
     for (const message of people) {
       const at = yield* timeOf(message);
 
@@ -511,16 +530,38 @@ export const make = Effect.gen(function* () {
 
       const index = messages.indexOf(message);
 
+      const had =
+        message.delivery?.state === "delivered" ||
+        message.read_by_agent?.session != null;
+
       // In a thread somebody else started, a reply about what the door posted
       // is the door's and any other the session's: neither touches the
-      // other's, nor its answers
+      // other's, nor its answers. One the session never takes, as when no
+      // watched session lists the thread, is the door's after `takeOver`
       if (joined) {
         const about =
           posted.has(message.reply_to ?? "") ||
           posted.has(message.review_verdict?.of ?? "") ||
           mine.some(([, answer]) => posted.has(answer.asked));
 
-        if (about !== (session === undefined)) continue;
+        if (session !== undefined && about) continue;
+
+        if (session === undefined && !about) {
+          const repliedTo = messages.some(
+            (one) =>
+              one.author.kind === "agent" &&
+              one.author.session != null &&
+              one.reply_to === message.id,
+          );
+
+          if (had || repliedTo || index <= sessionMark) continue;
+
+          if (now - DateTime.toEpochMillis(at) <= Duration.toMillis(takeOver)) {
+            left = true;
+
+            continue;
+          }
+        }
       }
 
       const forwarded =
@@ -528,10 +569,6 @@ export const make = Effect.gen(function* () {
 
       // There, one an agent already had is never passed on because the card
       // is new, and one no agent had is never taken as answered
-      const had =
-        message.delivery?.state === "delivered" ||
-        message.read_by_agent?.session != null;
-
       const settledBefore =
         joined && session !== undefined
           ? had &&
@@ -556,6 +593,7 @@ export const make = Effect.gen(function* () {
         // or the agent that read it, or one that replied to it, was its
         // coordinator's own)
         woken ||
+        taken.has(message.id) ||
         index <= replied ||
         index <= passedMark ||
         (elsewhere && !forwarded) ||
@@ -593,12 +631,14 @@ export const make = Effect.gen(function* () {
 
       yield* inbox.ingest(reply);
 
+      if (joined && session === undefined) taken.add(message.id);
+
       for (const [id] of mine) passed.add(id);
     }
 
     const newest = messages.at(-1);
 
-    if (newest !== undefined) marked.set(thread, newest.id);
+    if (newest !== undefined && !left) marked.set(thread, newest.id);
 
     return true;
   });

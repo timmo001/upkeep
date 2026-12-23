@@ -1624,3 +1624,116 @@ test("a later look at a thread passes on nothing the first one left as answered"
 
   await runtime.dispose();
 });
+
+/**
+ * A card goes into a thread `starter` started; he writes under it, under that
+ * message of his and under the thread's first one, then under the card again,
+ * and a round of the wide listing goes by.
+ */
+const repliesAroundCard = async (
+  starter: string,
+  {
+    root = "/repo/a",
+    successor,
+  }: { readonly root?: string; readonly successor?: string } = {},
+) => {
+  const runtime = open();
+  const thread = inbox.postAs(starter, root, "Asking");
+
+  if (successor !== undefined)
+    inbox.postIn(thread, successor, "Taking over", root);
+
+  const under = await cardInto(runtime, thread);
+
+  await passes(runtime);
+
+  const sent = [
+    inbox.person(thread, "what is it?", {}, { replyTo: under })?.id ?? "",
+    inbox.person(thread, "and one more thing")?.id ?? "",
+    inbox.person(thread, "about the rest", {}, { replyTo: thread })?.id ?? "",
+  ];
+
+  await passes(runtime);
+  await passes(runtime);
+
+  sent.push(
+    inbox.person(thread, "and this?", {}, { replyTo: under })?.id ?? "",
+  );
+
+  for (let pass = 0; pass < 24; pass += 1) await passes(runtime);
+
+  await runtime.dispose();
+
+  const inOrder = (ids: ReadonlyArray<string | undefined>) =>
+    ids.toSorted((a, b) => String(a).localeCompare(String(b)));
+
+  return {
+    sent: inOrder(sent),
+    passedOn: inOrder(heard().map(([message]) => String(message))),
+  };
+};
+
+test("with a card in it, every reply in a watched session's thread is passed on once", async () => {
+  server.sessions = [coordinator()];
+
+  const { sent, passedOn } = await repliesAroundCard("ses_coord");
+
+  expect(passedOn).toEqual(sent);
+});
+
+test("with a card in it, a reply in a thread whose starter is no longer watched is still passed on once", async () => {
+  server.sessions = [coordinator()];
+
+  const { sent, passedOn } = await repliesAroundCard("ses_old");
+
+  expect(passedOn).toEqual(sent);
+});
+
+test("with a card in it, a reply in a thread a successor took over is passed on once", async () => {
+  server.sessions = [coordinator()];
+
+  const { sent, passedOn } = await repliesAroundCard("ses_old", {
+    successor: "ses_coord",
+  });
+
+  expect(passedOn).toEqual(sent);
+});
+
+test("with a card in it, a reply for a builder that posted under another folder is passed on once", async () => {
+  server.sessions = [builder()];
+
+  const { sent, passedOn } = await repliesAroundCard("ses_build", {
+    root: "/repo/other",
+  });
+
+  expect(passedOn).toEqual(sent);
+});
+
+test("with a card in it, a reply an agent already had is never passed on by the door", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+
+  await cardInto(runtime, thread);
+
+  const delivered = inbox.person(thread, "one", {}, { replyTo: thread });
+
+  if (delivered !== undefined)
+    delivered.delivery = { state: "delivered", session: "ses_old" };
+
+  inbox.person(thread, "two", {}, { replyTo: thread });
+  readBy("ses_old", thread);
+
+  inbox.person(thread, "three", {}, { replyTo: thread });
+  inbox.postIn(thread, "ses_old", "Done");
+
+  const nobody =
+    inbox.person(thread, "four", {}, { replyTo: thread })?.id ?? "";
+
+  for (let pass = 0; pass < 24; pass += 1) await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([nobody]);
+
+  await runtime.dispose();
+});
