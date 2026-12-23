@@ -340,7 +340,7 @@ test("the first run reads each source, records the figures with their dates, and
 
     // The seed's Sonnet 5.6 isn't in LiveBench's fixture, so it has no place in the order
     expect(builder?.listed.map((each) => each.name)).toEqual([
-      "Claude Opus 5.5",
+      "Claude Opus 5.6",
       "Claude Sonnet 5.6",
     ]);
     expect(builder?.others.map((each) => each.name)).toEqual([
@@ -480,7 +480,7 @@ test(
 
       expect(
         failing.roles
-          .find((entry) => entry.role === "builder")
+          .find((entry) => entry.role === "reviewer")
           ?.listed[0]?.scores.some((score) => score.source === "arena-webdev"),
       ).toBe(true);
 
@@ -517,7 +517,7 @@ test("a model in a list that is retired or unserved is held wherever it sits, an
               ),
               builder: list(
                 "claude-agent/fable#high",
-                "github-copilot/claude-sonnet-5.5#high",
+                "github-copilot/claude-sonnet-5.6#high",
               ),
             }),
             repos: {
@@ -554,7 +554,7 @@ test("a model in a list that is retired or unserved is held wherever it sits, an
         .find((entry) => entry.role === "builder")
         ?.listed.map((each) => [each.name, each.problem]),
     ).toEqual([
-      ["Claude Sonnet 5.5", undefined],
+      ["Claude Sonnet 5.6", undefined],
       ["claude-agent/fable", "retired"],
     ]);
 

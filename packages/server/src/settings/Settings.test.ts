@@ -163,7 +163,7 @@ test("profiles start as the approved table and a change replaces the map and wri
   ]);
   expect<ReadonlyArray<string>>(seed.roles.builder).toEqual([
     "github-copilot/claude-sonnet-5.6#high",
-    "github-copilot/claude-opus-5.5#high",
+    "github-copilot/claude-opus-5.6#high",
   ]);
   expect<ReadonlyArray<string>>(stored.roles.builder).toEqual([
     "github-copilot/claude-haiku-5.5#high",

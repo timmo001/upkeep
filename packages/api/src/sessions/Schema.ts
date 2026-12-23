@@ -31,7 +31,7 @@ export type Role = typeof Role.Type;
 
 /**
  * A model profile, written `<provider>/<id>#<variant>`, such as
- * `github-copilot/claude-opus-5.5#high`. The variant is optional.
+ * `github-copilot/claude-opus-5.6#high`. The variant is optional.
  */
 export const Profile = Schema.String.check(
   Schema.isPattern(/^[^/#\s]+\/[^#\s]+(#[^#\s]+)?$/),

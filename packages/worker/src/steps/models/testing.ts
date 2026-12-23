@@ -136,6 +136,7 @@ export const arenaPage = (
 
 /** The models a machine serves, the default profiles' among them, with a retired one. */
 export const served: ReadonlyArray<Served> = [
+  { model: "github-copilot/claude-opus-5.6", context: 432_000 },
   { model: "github-copilot/claude-opus-5.5", context: 432_000 },
   { model: "github-copilot/claude-sonnet-5.5", context: 432_000 },
   { model: "github-copilot/claude-sonnet-5.6", context: 432_000 },

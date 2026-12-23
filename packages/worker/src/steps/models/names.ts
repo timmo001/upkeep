@@ -43,14 +43,16 @@ export const known: ReadonlyArray<KnownModel> = [
     name: "Claude Opus 5.6",
     livebench: "claude-opus-5.6",
     frontiercode: "Claude Opus 5.6",
-    models: ["claude-agent/opus"],
+    models: ["github-copilot/claude-opus-5.6", "claude-agent/opus"],
   },
+  // Replaced by 5.6, so no model is offered. The 5.5 rows stay so the rankings
+  // that still list them aren't reported as unmapped names.
   {
     name: "Claude Opus 5.5",
     livebench: "claude-opus-5.5",
     frontiercode: "Claude Opus 5.5",
     arena: "Claude Opus 5.5",
-    models: ["github-copilot/claude-opus-5.5"],
+    models: [],
   },
   {
     name: "Claude Sonnet 5.6",
@@ -63,7 +65,7 @@ export const known: ReadonlyArray<KnownModel> = [
     livebench: "claude-sonnet-5.5",
     frontiercode: "Claude Sonnet 5.5",
     arena: "Claude Sonnet 5.5",
-    models: ["github-copilot/claude-sonnet-5.5"],
+    models: [],
   },
   {
     name: "Claude Haiku 5.5",

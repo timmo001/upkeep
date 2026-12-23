@@ -12,20 +12,20 @@ const profile = Schema.decodeUnknownSync(Profile);
 export const defaultProfiles: Profiles = {
   roles: {
     coordinator: [
-      profile("github-copilot/claude-opus-5.5#high"),
+      profile("github-copilot/claude-opus-5.6#high"),
       profile("claude-agent/opus#high"),
     ],
     researcher: [
       profile("github-copilot/gemini-4-neon#high"),
-      profile("github-copilot/claude-opus-5.5#high"),
+      profile("github-copilot/claude-opus-5.6#high"),
     ],
     investigator: [
-      profile("github-copilot/claude-opus-5.5#high"),
+      profile("github-copilot/claude-opus-5.6#high"),
       profile("claude-agent/opus#high"),
     ],
     builder: [
       profile("github-copilot/claude-sonnet-5.6#high"),
-      profile("github-copilot/claude-opus-5.5#high"),
+      profile("github-copilot/claude-opus-5.6#high"),
     ],
     reviewer: [
       profile("github-copilot/gemini-4-neon#medium"),

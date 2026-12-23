@@ -4,7 +4,7 @@ The approved role lists, which Infra seeds into `Profiles.roles` in the baseline
 
 ## Profile strings
 
-A profile is written `<provider>/<id>#<variant>`, such as `github-copilot/claude-opus-5.5#high`. The variant is optional. `Profile` in `packages/api/src/sessions/Schema.ts` checks the shape; the worker splits it into OpenCode's provider, model and variant when it starts a session.
+A profile is written `<provider>/<id>#<variant>`, such as `github-copilot/claude-opus-5.6#high`. The variant is optional. `Profile` in `packages/api/src/sessions/Schema.ts` checks the shape; the worker splits it into OpenCode's provider, model and variant when it starts a session.
 
 ## The lists
 
@@ -16,10 +16,10 @@ Six roles, the `Role` literals in `packages/api/src/sessions/Schema.ts`. There i
 
 | Role           | First                                   | Second                                | Used for                                              |
 | -------------- | --------------------------------------- | ------------------------------------- | ----------------------------------------------------- |
-| `coordinator`  | `github-copilot/claude-opus-5.5#high`   | `claude-agent/opus#high`              | Each coordinator's own long-lived session             |
-| `researcher`   | `github-copilot/gemini-4-neon#high`     | `github-copilot/claude-opus-5.5#high` | Research stages, catch-up, sorting sources            |
-| `investigator` | `github-copilot/claude-opus-5.5#high`   | `claude-agent/opus#high`              | Bugs, failures, root causes, security, Shepherd fixes |
-| `builder`      | `github-copilot/claude-sonnet-5.6#high` | `github-copilot/claude-opus-5.5#high` | Build stages and agent steps, from a full spec        |
+| `coordinator`  | `github-copilot/claude-opus-5.6#high`   | `claude-agent/opus#high`              | Each coordinator's own long-lived session             |
+| `researcher`   | `github-copilot/gemini-4-neon#high`     | `github-copilot/claude-opus-5.6#high` | Research stages, catch-up, sorting sources            |
+| `investigator` | `github-copilot/claude-opus-5.6#high`   | `claude-agent/opus#high`              | Bugs, failures, root causes, security, Shepherd fixes |
+| `builder`      | `github-copilot/claude-sonnet-5.6#high` | `github-copilot/claude-opus-5.6#high` | Build stages and agent steps, from a full spec        |
 | `reviewer`     | `github-copilot/gemini-4-neon#medium`   | `github-copilot/gpt-6.3-astra#medium` | The review after every change, and the `review` step  |
 | `quick`        | `github-copilot/claude-sonnet-5.6#high` | `github-copilot/claude-haiku-5.5`     | Mechanical edits with no decisions                    |
 

@@ -97,23 +97,26 @@ test("every role gets its tasks, and review says it has no ranking of its own", 
 });
 
 test("a listed model carries each figure with its source, task and rank, and the smallest context that serves it", () => {
-  const builder = of("builder");
+  const builder = of("builder", {
+    ...defaults,
+    builder: ["claude-agent/claude-fable-5-2"],
+  });
 
   expect(builder.listed).toHaveLength(1);
 
-  const sonnet = builder.listed[0];
+  const fable = builder.listed[0];
 
-  expect(sonnet?.name).toBe("Claude Sonnet 5.5");
-  expect<ReadonlyArray<string> | undefined>(sonnet?.models).toEqual([
-    "github-copilot/claude-sonnet-5.5",
+  expect(fable?.name).toBe("Claude Fable 5.2");
+  expect<ReadonlyArray<string> | undefined>(fable?.models).toEqual([
+    "claude-agent/claude-fable-5-2",
   ]);
-  expect<ReadonlyArray<string> | undefined>(sonnet?.listed).toEqual([
-    "github-copilot/claude-sonnet-5.5",
+  expect<ReadonlyArray<string> | undefined>(fable?.listed).toEqual([
+    "claude-agent/claude-fable-5-2",
   ]);
-  expect(sonnet?.context).toBe(432_000);
+  expect(fable?.context).toBe(432_000);
 
   expect(
-    sonnet?.scores.map((score) => [
+    fable?.scores.map((score) => [
       score.task,
       score.source,
       score.value,
@@ -122,11 +125,11 @@ test("a listed model carries each figure with its source, task and rank, and the
       score.detail,
     ]),
   ).toEqual([
-    ["coding", "frontiercode", 42.24, 10, 15, "max"],
-    ["coding", "livebench", 68.7, 9, 13, undefined],
-    ["coding", "arena-webdev", 1771.1, 5, 7, "xHigh"],
-    ["long-agentic", "livebench", 62.5, 8, 13, undefined],
-    ["long-agentic", "arena-agent", 0.18, 7, 9, "Max"],
+    ["coding", "frontiercode", 50.18, 3, 15, "xhigh"],
+    ["coding", "livebench", 79.2, 4, 13, undefined],
+    ["coding", "arena-webdev", 1817.7, 3, 7, "xHigh"],
+    ["long-agentic", "livebench", 82.9, 1, 13, undefined],
+    ["long-agentic", "arena-agent", 0.3463, 1, 9, "Max"],
   ]);
 });
 
@@ -138,7 +141,7 @@ const quickList = [
   "github-copilot/claude-sonnet-5.6",
   "github-copilot/gemini-4-carbon",
   "github-copilot/gemini-4-neon",
-  "github-copilot/claude-opus-5.5",
+  "github-copilot/claude-opus-5.6",
   "claude-agent/claude-fable-5-2",
 ];
 
@@ -151,9 +154,9 @@ const quickNames = (input: ReadonlyArray<Board>) =>
 
 test("coding is ordered by FrontierCode, not by LiveBench", () => {
   expect(quickNames(boards)?.map((each) => each.name)).toEqual([
+    "Claude Opus 5.6",
     "Claude Sonnet 5.6",
     "Claude Fable 5.2",
-    "Claude Opus 5.5",
     "Gemini 4 Neon",
     "GPT-6.3 Astra",
     "Gemini 4 Carbon",
@@ -187,11 +190,11 @@ test("without FrontierCode's board, coding isn't ordered by LiveBench instead, a
 });
 
 test("a role that mixes sources goes by the mean of the places, and a tie by the coding place", () => {
-  // Neon: 5th on coding, 2nd on long agentic. Opus 5.5: 4th on each. Fable: 3rd and 1st.
+  // Neon: 5th on coding, 2nd on long agentic. Astra: 7th and 3rd. Fable: 3rd and 1st.
   const builder = of("builder", {
     ...defaults,
     builder: [
-      "github-copilot/claude-opus-5.5",
+      "github-copilot/gpt-6.3-astra",
       "github-copilot/gemini-4-neon",
       "claude-agent/claude-fable-5-2",
     ],
@@ -200,30 +203,28 @@ test("a role that mixes sources goes by the mean of the places, and a tie by the
   expect(builder.listed.map((each) => each.name)).toEqual([
     "Claude Fable 5.2",
     "Gemini 4 Neon",
-    "Claude Opus 5.5",
+    "GPT-6.3 Astra",
   ]);
 
-  // With Opus 5.5 a place up on coding, both average 3.5 and its better coding place decides
+  // With Astra 4th on coding, both average 3.5 and its better coding place decides
   const tied = recommend({
     boards: [
       ...coding({
         ...frontierCodeScores,
-        "Claude Opus 5.5": { max: 0.51 },
+        "Claude Opus 5.5": { max: 0.3 },
+        "GPT-6.3 Astra": { max: 0.47 },
       }),
       ...others,
     ],
     lists: {
       ...defaults,
-      builder: [
-        "github-copilot/gemini-4-neon",
-        "github-copilot/claude-opus-5.5",
-      ],
+      builder: ["github-copilot/gemini-4-neon", "github-copilot/gpt-6.3-astra"],
     },
     served,
   }).roles.find((entry) => entry.role === "builder");
 
   expect(tied?.listed.map((each) => each.name)).toEqual([
-    "Claude Opus 5.5",
+    "GPT-6.3 Astra",
     "Gemini 4 Neon",
   ]);
 });
@@ -232,7 +233,7 @@ test("the best few outside the lists are the top of the ordering sources on the 
   expect(of("builder").others.map((each) => each.name)).toEqual([
     "Claude Fable 5.2",
     "Gemini 4 Neon",
-    "Claude Opus 5.5",
+    "GPT-6.3 Astra",
   ]);
 
   expect(of("quick").others.map((each) => each.name)).toEqual([
@@ -281,7 +282,7 @@ test("a listed model the table doesn't know is shown with no figures, and a reti
   const found = of("quick", {
     ...defaults,
     quick: [
-      "github-copilot/claude-sonnet-5.5",
+      "github-copilot/claude-sonnet-5.6",
       "acme/mystery",
       "claude-agent/fable",
     ],
@@ -292,7 +293,7 @@ test("a listed model the table doesn't know is shown with no figures, and a reti
   );
 
   expect(Object.keys(byName).toSorted()).toEqual([
-    "Claude Sonnet 5.5",
+    "Claude Sonnet 5.6",
     "acme/mystery",
     "claude-agent/fable",
   ]);
@@ -310,7 +311,7 @@ test("a listed model the table doesn't know is shown with no figures, and a reti
 
   expect(byName["claude-agent/fable"]?.problem).toBe("retired");
   expect(byName["claude-agent/fable"]?.context).toBe(432_000);
-  expect(byName["Claude Sonnet 5.5"]?.problem).toBeUndefined();
+  expect(byName["Claude Sonnet 5.6"]?.problem).toBeUndefined();
 });
 
 test("the names near the top of a ranking that the table doesn't have are reported, once each, and the rest aren't", () => {
