@@ -55,6 +55,12 @@ export interface FakePermission {
   readonly action: string;
   readonly resources: ReadonlyArray<string>;
   readonly message?: string;
+  readonly metadata?: Readonly<Record<string, Schema.Json>>;
+  readonly source?: {
+    readonly type: "tool";
+    readonly messageID: string;
+    readonly id: string;
+  };
 }
 
 export interface FakeMessage {
@@ -499,18 +505,22 @@ export class FakeOpenCode {
   }
 
   ask(session: string, message?: string) {
+    return this.raise(session, {
+      action: "bash",
+      resources: ["ls"],
+      ...(message !== undefined && { message }),
+    });
+  }
+
+  /** A permission prompt as the service raises it, with whatever it carries. */
+  raise(session: string, permission: Omit<FakePermission, "id">) {
     const found = this.sessions.get(session);
 
     if (found === undefined) return undefined;
 
     const id = `per_${this.next()}`;
 
-    found.permissions.push({
-      id,
-      action: "bash",
-      resources: ["ls"],
-      ...(message !== undefined && { message }),
-    });
+    found.permissions.push({ id, ...permission });
 
     this.emit(session, "permission.asked");
 
@@ -1048,6 +1058,14 @@ export class FakeOpenCode {
       session.busy = input.value.resume === true;
 
       return this.json(request, 200, { data: {} });
+    }
+
+    if (sub === "message" && third !== undefined) {
+      const found = session.messages.find((each) => each.id === third);
+
+      return found === undefined
+        ? this.json(request, 404, { message: "No such message" })
+        : this.json(request, 200, { data: this.messageOf(found) });
     }
 
     if (sub === "message") {

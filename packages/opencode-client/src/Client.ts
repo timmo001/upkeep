@@ -193,6 +193,11 @@ export class OpenCode extends Context.Service<
       session: string,
       input?: MessagesInput,
     ) => Effect.Effect<MessagePage, SessionError>;
+    /** One message of the session, by its id. */
+    readonly message: (
+      session: string,
+      message: string,
+    ) => Effect.Effect<Wire.MessageInfo, SessionError>;
     /** The text parts of the newest assistant message, joined with newlines, or "". */
     readonly lastAssistantText: (
       session: string,
@@ -662,6 +667,13 @@ export class OpenCode extends Context.Service<
             Effect.provideService(FetchHttpClient.RequestInit, noIdleTimeout),
           ),
         messages,
+        message: (session, message) =>
+          decoded(
+            Wire.Message,
+            "GET",
+            sessionPath(session, "message", message),
+            { session },
+          ).pipe(Effect.map((found) => found.data)),
         lastAssistantText: (session) =>
           messages(session, { order: "desc", limit: 20 }).pipe(
             Effect.map((page) => {
@@ -833,6 +845,7 @@ export class OpenCode extends Context.Service<
       unload: () => none,
       wait: () => none,
       messages: () => none,
+      message: () => none,
       lastAssistantText: () => none,
       permissions: () => none,
       forms: () => none,

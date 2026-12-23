@@ -144,11 +144,29 @@ export const PermissionRequest = Schema.Struct({
   action: Schema.String,
   resources: Schema.Array(Schema.String),
   message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The patterns an "always" answer saves. */
+  save: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+  /** What the tool added for the prompt, such as an edit's diff. */
+  metadata: Schema.optionalKey(
+    Schema.NullOr(Schema.Record(Schema.String, Schema.Json)),
+  ),
+  /** The tool call that raised it: the message it's in and the part's id. */
+  source: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        type: Schema.String,
+        messageID: Schema.optionalKey(Schema.String),
+        id: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
 });
 
 export interface PermissionRequest extends Schema.Schema.Type<
   typeof PermissionRequest
 > {}
+
+export const Message = Schema.Struct({ data: MessageInfo });
 
 export const Permissions = Schema.Struct({
   data: Schema.Array(PermissionRequest),

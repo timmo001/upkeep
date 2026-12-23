@@ -55,6 +55,8 @@ const sendFields = {
   session: Schema.optionalKey(SessionId),
   /** The held item this message asks, so its answer reaches Held. */
   held: Schema.optionalKey(HeldId),
+  /** Who the message is from, as the Inbox shows it. */
+  agentName: Schema.optionalKey(Schema.NonEmptyString),
 };
 
 /** A new thread with a subject, or a reply into a thread: always one of them. */

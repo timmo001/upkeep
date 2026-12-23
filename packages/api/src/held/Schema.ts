@@ -386,6 +386,79 @@ export const pulledBackLine = (item: {
     ? undefined
     : `Pulled back by ${item.coordinator}: ${item.pulledBack.reason}`;
 
+/** A script a command runs inline, shown on its own as well as in the command. */
+export const PermissionScript = Schema.Struct({
+  /** The fence language: "python", "js", "ts" or "bash". */
+  language: Schema.NonEmptyString,
+  code: Schema.String,
+  /** What it is, such as "Python script (6 lines)". */
+  label: Schema.NonEmptyString,
+});
+
+export interface PermissionScript extends Schema.Schema.Type<
+  typeof PermissionScript
+> {}
+
+/** What the tool call names, which the server finds the piece of work by. Never shown. */
+export const PermissionRefs = Schema.Struct({
+  repo: Schema.optionalKey(Schema.String),
+  branches: Schema.optionalKey(Schema.Array(Schema.String)),
+  numbers: Schema.optionalKey(Schema.Array(Schema.Int)),
+  /** Inbox message ids the turn's own message names. */
+  threads: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+export interface PermissionRefs extends Schema.Schema.Type<
+  typeof PermissionRefs
+> {}
+
+/**
+ * What a permission prompt asks, as facts from OpenCode and Upkeep, with
+ * secrets already hidden. The worker reads what the prompt and its session
+ * say; the server adds names and the piece of work.
+ */
+export const PermissionContext = Schema.Struct({
+  /** OpenCode's permission id, which ties the item to its prompt. Never shown. */
+  id: Schema.NonEmptyString,
+  /** One line of what will happen, with commands and paths in backticks. */
+  sentence: Schema.NonEmptyString,
+  /** A second line of facts from the call's own input, such as a title or a line count. */
+  detail: Schema.optionalKey(Schema.String),
+  /** The tool as OpenCode knows it, such as "shell", "edit" or "gh.pr_create". */
+  tool: Schema.NonEmptyString,
+  /** The whole command, diff or tool call, with its line breaks. */
+  code: Schema.String,
+  /** The fence language of `code`: "bash", "diff", "js" or "text". */
+  language: Schema.NonEmptyString,
+  scripts: Schema.optionalKey(Schema.Array(PermissionScript)),
+  workdir: Schema.optionalKey(Schema.String),
+  sessionTitle: Schema.NonEmptyString,
+  /** The machine's name. */
+  machine: Schema.NonEmptyString,
+  /** The coordinator's name. */
+  coordinator: Schema.optionalKey(Schema.String),
+  repo: Schema.optionalKey(Schema.String),
+  workTitle: Schema.optionalKey(Schema.String),
+  workThread: Schema.optionalKey(InboxThreadId),
+  /** Why the session was started. */
+  why: Schema.optionalKey(Schema.String),
+  /** The end of the agent's own last message. */
+  said: Schema.optionalKey(Schema.String),
+  /** The last steps the session finished, oldest first. */
+  recent: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** A secret in the command, script or text was hidden. */
+  hidden: Schema.optionalKey(Schema.Boolean),
+  /** Says how much was left out, when the code was over the cap. */
+  truncated: Schema.optionalKey(Schema.String),
+  /** Why no piece of work is named. */
+  unsure: Schema.optionalKey(Schema.String),
+  refs: Schema.optionalKey(PermissionRefs),
+});
+
+export interface PermissionContext extends Schema.Schema.Type<
+  typeof PermissionContext
+> {}
+
 export const Held = Schema.Struct({
   id: HeldId,
   kind: HeldKind,
@@ -393,6 +466,8 @@ export const Held = Schema.Struct({
   title: Schema.NonEmptyString,
   /** The data summary: "held because this job's failing, needs your say". */
   summary: Schema.String,
+  /** A permission's prompt in full; absent on one an older worker held. */
+  permission: Schema.optionalKey(PermissionContext),
   /** Every decision comes with one. */
   recommendation: Schema.optionalKey(Schema.NonEmptyString),
   choices: Schema.Array(Choice),
@@ -435,6 +510,8 @@ export const NewHeld = Schema.Struct({
   at: Schema.optionalKey(Instant),
   /** For a `review` item: the change it shows and lands (release-17: 1a). */
   detail: Schema.optionalKey(ReviewDetail),
+  /** For a `permission` item: what the prompt asks. */
+  permission: Schema.optionalKey(PermissionContext),
 });
 
 export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}
@@ -496,6 +573,8 @@ export const MarkSent = Schema.Struct({
   held: HeldId,
   thread: InboxThreadId,
   message: InboxMessageId,
+  /** The card was asked again: record the new message over the old. */
+  replace: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface MarkSent extends Schema.Schema.Type<typeof MarkSent> {}
