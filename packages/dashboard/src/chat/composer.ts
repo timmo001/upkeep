@@ -14,8 +14,11 @@
  * It is always a card, as in T3 Code and OpenCode: a note when Send starts a
  * session, a box at least two lines tall that grows to a cap, the files
  * attached (chips with a remove button, a thumbnail for an image), and a
- * toolbar under it. The toolbar has Attach at its start (files also arrive by
- * paste and by drop on the card, under the contract's caps), then how many
+ * toolbar under it. The toolbar has a + at its start, whose menu takes a
+ * photo where there's a camera, picks photos or files (which also arrive by
+ * paste and by drop on the card, under the contract's caps), takes a
+ * screenshot on a desktop, and opens the picker of commands, skills and
+ * templates; then how many
  * messages are queued behind each other, the `model` slot for the chat's
  * model button (which the chat owns) and Send at its end. While the session
  * works Stop sits beside Send (Escape in an empty box does the same), and
@@ -41,13 +44,15 @@
  * field that doesn't grow, so a composer card with one inside it would carry
  * two borders (see `groundwork-gaps.md`).
  *
- * `plain` cuts it down for a light user's page: the box, Attach, voice and
- * Send, with files by the picker, paste or drop as above, no one named,
- * nothing to stop or steer, and `prompt` as its hint.
+ * `plain` cuts it down for a light user's page: the box, +, voice and Send,
+ * the + offering only photos and files, no one named, nothing to stop or
+ * steer, and `prompt` as its hint.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { fadeIn, motionDuration } from "@timmo001/groundwork-ui/motion.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Option, Schema } from "effect";
@@ -56,19 +61,24 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { Catalog, UpkeepAction } from "@upkeep/api/sessions/Schema";
-import { appSpeech } from "../android-app.ts";
+import { appSpeech, cameraAvailable } from "../android-app.ts";
 import {
   phArrowCircleUp,
   phArrowUp,
+  phCamera,
   phCaretDown,
   phFile,
+  phFileText,
+  phImage,
   phInfo,
   phKeyboard,
   phMicrophone,
-  phPaperclip,
+  phMonitor,
+  phPlus,
   phPuzzlePiece,
   phStack,
   phStop,
+  phTerminal,
   phX,
 } from "../icons.ts";
 import {
@@ -89,6 +99,8 @@ import {
   type Step,
 } from "./history.ts";
 import { PendingCommand, PendingSkill } from "./outbox.ts";
+import type { AddPicker, Mode, Picked } from "./picker.ts";
+import "./picker.ts";
 import { opensSlash, readSlash } from "./slash.ts";
 
 const storage = getStorage();
@@ -145,6 +157,39 @@ const touchQuery = "(hover: none) and (pointer: coarse)";
 
 /** A touch screen, where Enter is for writing a new line and the button sends. */
 const touchFirst = () => window.matchMedia(touchQuery).matches;
+
+/** Whether the browser can share a picture of the screen; a phone's can't. */
+const canCapture = () =>
+  !touchFirst() && navigator.mediaDevices?.getDisplayMedia !== undefined;
+
+/** One frame of what's picked to share, as a PNG; the sharing stops at once. */
+const screenFrame = async () => {
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+
+  try {
+    const video = document.createElement("video");
+
+    video.muted = true;
+    video.srcObject = stream;
+    await video.play();
+
+    const canvas = document.createElement("canvas");
+
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext("2d")?.drawImage(video, 0, 0);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/png"),
+    );
+
+    if (blob === null) throw new Error("No picture to take");
+
+    return new File([blob], "screenshot.png", { type: "image/png" });
+  } finally {
+    for (const track of stream.getTracks()) track.stop();
+  }
+};
 
 export interface ComposerSend {
   readonly text: string;
@@ -603,7 +648,7 @@ export class Composer extends LitElement {
 
   private readonly box = createRef<HTMLTextAreaElement>();
   private readonly noteRef = createRef<HTMLElement>();
-  private readonly picker = createRef<HTMLInputElement>();
+  private readonly adder = createRef<AddPicker>();
   private readonly heardRef = createRef<HTMLElement>();
   private readonly speakRef = createRef<HTMLElement>();
 
@@ -968,9 +1013,33 @@ export class Composer extends LitElement {
     const box = this.box.value;
     const start = box?.selectionStart ?? this.text.length;
     const end = box?.selectionEnd ?? start;
+    const before = this.text.slice(0, start);
 
+    // It never runs into the word before it, as at the end of a draft
+    const added = /\S$/.test(before) ? ` ${text}` : text;
+
+    this.write(
+      `${before}${added}${this.text.slice(end)}`,
+      start + added.length,
+    );
+  }
+
+  /**
+   * Puts a command at the box's start for Send to run, taking the draft as what
+   * it's given, in place of a command already there.
+   */
+  private command(name: string) {
+    if (this.blocked !== undefined) return;
+
+    const typed = readSlash(this.text, this.catalog);
+    const text = `/${name} ${typed.kind === "text" ? this.text : typed.text}`;
+
+    this.write(text, text.length);
+  }
+
+  private write(text: string, caret: number) {
     this.unhold();
-    this.text = `${this.text.slice(0, start)}${text}${this.text.slice(end)}`;
+    this.text = text;
     this.recall = idle;
     this.keep();
 
@@ -978,10 +1047,7 @@ export class Composer extends LitElement {
 
     void this.updateComplete.then(() => {
       this.focusInput();
-      this.box.value?.setSelectionRange(
-        start + text.length,
-        start + text.length,
-      );
+      this.box.value?.setSelectionRange(caret, caret);
     });
   }
 
@@ -1070,7 +1136,147 @@ export class Composer extends LitElement {
 
     // The same file chosen twice in a row still fires
     input.value = "";
+
+    if (files.length === 0) return;
+
     this.attach(files);
+    this.focusInput();
+  };
+
+  private choose(input: "camera" | "photos" | "picker") {
+    const element = this.renderRoot.querySelector(`input[data-${input}]`);
+
+    if (element instanceof HTMLInputElement) element.click();
+  }
+
+  private async screenshot() {
+    const scope = this.scope;
+
+    this.problem = undefined;
+
+    try {
+      const frame = await screenFrame();
+
+      if (scope !== this.loaded) return;
+
+      this.attach([frame]);
+      this.focusInput();
+    } catch (error) {
+      // Canceling the browser's prompt is an answer, not a failure
+      if (!(error instanceof DOMException && error.name === "NotAllowedError"))
+        this.problem = "Couldn't take a screenshot.";
+    }
+  }
+
+  private addItems(): ReadonlyArray<MenuItem> {
+    const device: ReadonlyArray<MenuItem> = [
+      ...(cameraAvailable
+        ? [{ value: "camera", label: "Take a photo", icon: phCamera }]
+        : []),
+      { value: "photos", label: "Choose a photo", icon: phImage },
+      { value: "picker", label: "Add a file", icon: phFile },
+    ];
+
+    if (this.plain) return device;
+
+    const unread = this.catalog === undefined ? this.catalogFailure : undefined;
+
+    return [
+      ...device,
+      ...(canCapture()
+        ? [
+            {
+              value: "screenshot",
+              label: "Take a screenshot",
+              icon: phMonitor,
+            },
+          ]
+        : []),
+      ...(unread === undefined
+        ? [
+            {
+              value: "commands",
+              label: "Commands…",
+              icon: phTerminal,
+              separator: true,
+            },
+            { value: "skills", label: "Skills…", icon: phPuzzlePiece },
+          ]
+        : [
+            {
+              value: "unread",
+              label: "Commands and skills",
+              description: unread,
+              icon: phTerminal,
+              disabled: true,
+              separator: true,
+            },
+          ]),
+      { value: "templates", label: "Templates…", icon: phFileText },
+    ];
+  }
+
+  private readonly onAdd = (event: Event) => {
+    event.stopPropagation();
+
+    if (!(event instanceof CustomEvent)) return;
+
+    const value: unknown = event.detail?.value;
+
+    // Straight away: a browser opens a camera, picker or screen only on the press itself
+    if (value === "camera" || value === "photos" || value === "picker")
+      this.choose(value);
+    else if (value === "screenshot") void this.screenshot();
+    else if (
+      value === "commands" ||
+      value === "skills" ||
+      value === "templates"
+    )
+      void this.adder.value?.show(value satisfies Mode);
+  };
+
+  /** A press on the + itself, by any of the ways that open its menu. */
+  private readonly onAddPress = (event: Event) => {
+    if (
+      event
+        .composedPath()
+        .some(
+          (each) => each instanceof Element && each.part.contains("trigger"),
+        )
+    )
+      this.wantCatalog();
+  };
+
+  private readonly onPicked = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+
+    const picked: Picked = event.detail;
+
+    // Before anything opens, so a confirmation gives the focus back to the box
+    this.focusInput();
+
+    switch (picked.kind) {
+      case "upkeep":
+        this.act(picked.action);
+
+        return;
+      case "command":
+        this.command(picked.name);
+
+        return;
+      case "skill":
+        this.addSkill(picked);
+
+        return;
+      case "template":
+        for (const id of picked.template.skills ?? []) {
+          const skill = this.catalog?.skills.find((each) => each.id === id);
+
+          if (skill !== undefined) this.addSkill(skill);
+        }
+
+        this.insert(picked.template.text);
+    }
   };
 
   private readonly onPaste = (event: ClipboardEvent) => {
@@ -1374,22 +1580,57 @@ export class Composer extends LitElement {
       : html`<p class="problem" role="alert" data-problem>${this.problem}</p>`;
   }
 
-  /** The Attach button and the picker it opens. */
-  private attachView(size: "small" | "medium") {
-    return html`<gw-button
-        class="attach"
-        data-attach
-        size=${size}
-        appearance="plain"
-        variant="neutral"
-        icon=${phPaperclip}
-        labels="hide"
-        label="Attach files"
-        title="Attach files, or paste or drop them here"
-        ?disabled=${this.blocked !== undefined}
-        @click=${() => this.picker.value?.click()}
-        >Attach</gw-button
-      >
+  /** The + and its menu, with the inputs its photos and files come through. */
+  private addView(size: "small" | "medium") {
+    return html`${
+        this.blocked === undefined
+          ? html`<gw-menu-button
+              class="attach"
+              data-attach
+              size=${size}
+              appearance="plain"
+              labels="hide"
+              icon=${phPlus}
+              label="Add"
+              title="Add, or paste or drop files here"
+              .items=${this.addItems()}
+              @pointerdown=${this.onAddPress}
+              @keydown=${this.onAddPress}
+              @select=${this.onAdd}
+            ></gw-menu-button>`
+          : html`<gw-button
+              class="attach"
+              data-attach
+              size=${size}
+              appearance="plain"
+              variant="neutral"
+              icon=${phPlus}
+              labels="hide"
+              label="Add"
+              disabled
+              >Add</gw-button
+            >`
+      }
+      <input
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        tabindex="-1"
+        data-camera
+        aria-hidden="true"
+        @change=${this.onPick}
+      />
+      <input
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        tabindex="-1"
+        data-photos
+        aria-hidden="true"
+        @change=${this.onPick}
+      />
       <input
         type="file"
         multiple
@@ -1398,7 +1639,6 @@ export class Composer extends LitElement {
         data-picker
         aria-hidden="true"
         @change=${this.onPick}
-        ${ref(this.picker)}
       />`;
   }
 
@@ -1490,7 +1730,7 @@ export class Composer extends LitElement {
       }
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar plain">
-        ${this.attachView("medium")}
+        ${this.addView("medium")}
         <div class="act">
           ${this.swapView("medium")}
           <gw-button
@@ -1528,120 +1768,128 @@ export class Composer extends LitElement {
     const unsendable = empty || this.blocked !== undefined;
 
     return html`<form
-      class="composer"
-      ?data-blocked=${this.blocked !== undefined}
-      ?data-dragging=${this.dragging}
-      @submit=${this.onSubmit}
-      @dragover=${this.onDragOver}
-      @dragleave=${this.onDragLeave}
-      @drop=${this.onDrop}
-    >
-      ${this.noteView()}
-      ${
-        this.voicing
-          ? this.voiceView()
-          : html`<textarea
-              data-composer
-              rows="2"
-              enterkeyhint=${touch ? "enter" : "send"}
-              aria-label=${`Message ${who}`}
-              aria-describedby="how"
-              placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
-              ?disabled=${this.blocked !== undefined}
-              .value=${live(this.text)}
-              @input=${this.onInput}
-              @keydown=${this.onKey}
-              @paste=${this.onPaste}
-              ${ref(this.box)}
-            ></textarea>`
-      }
-      ${this.filesView()} ${this.problemView()}
-      <div class="toolbar">
-        ${this.attachView("small")}
+        class="composer"
+        ?data-blocked=${this.blocked !== undefined}
+        ?data-dragging=${this.dragging}
+        @submit=${this.onSubmit}
+        @dragover=${this.onDragOver}
+        @dragleave=${this.onDragLeave}
+        @drop=${this.onDrop}
+      >
+        ${this.noteView()}
         ${
-          this.queued > 0
-            ? html`<div class="queue">
-                <gw-chip size="small" icon=${phStack} data-queued
-                  ><span
-                    >${this.queued}<span class="word"> queued</span></span
-                  ></gw-chip
-                >
-              </div>`
-            : nothing
+          this.voicing
+            ? this.voiceView()
+            : html`<textarea
+                data-composer
+                rows="2"
+                enterkeyhint=${touch ? "enter" : "send"}
+                aria-label=${`Message ${who}`}
+                aria-describedby="how"
+                placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
+                ?disabled=${this.blocked !== undefined}
+                .value=${live(this.text)}
+                @input=${this.onInput}
+                @keydown=${this.onKey}
+                @paste=${this.onPaste}
+                ${ref(this.box)}
+              ></textarea>`
         }
-        <slot name="model"></slot>
-        <div class="act">
+        ${this.filesView()} ${this.problemView()}
+        <div class="toolbar">
+          ${this.addView("small")}
           ${
-            this.working
-              ? html`<gw-button
-                  data-stop
-                  size="small"
-                  appearance="outlined"
-                  variant="danger"
-                  icon=${phStop}
-                  labels="auto"
-                  label=${`Stop ${who}`}
-                  title="Stop the turn (Escape)"
-                  ?pending=${this.stopping}
-                  ?disabled=${this.blocked !== undefined}
-                  @click=${() => this.stop()}
-                  >Stop</gw-button
-                >`
+            this.queued > 0
+              ? html`<div class="queue">
+                  <gw-chip size="small" icon=${phStack} data-queued
+                    ><span
+                      >${this.queued}<span class="word"> queued</span></span
+                    ></gw-chip
+                  >
+                </div>`
               : nothing
           }
-          ${this.swapView("small")}
-          <gw-context-menu
-            .items=${sendItems(unsendable)}
-            label="Send options"
-            ?disabled=${!this.working}
-            @select=${this.onMenu}
-          >
-            <span class="send">
-              <gw-button
-                type="submit"
-                data-send
-                size="small"
-                appearance="accent"
-                icon=${phArrowUp}
-                labels="hide"
-                label=${title}
-                title=${`${title} (${shortcut}). Right-click or hold for Queue and Steer`}
-                ?disabled=${unsendable}
-                >${this.starts ? "Start" : "Send"}</gw-button
-              >
-              ${
-                this.working
-                  ? html`<gw-button
-                      data-menu-trigger
-                      data-send-menu
-                      size="small"
-                      appearance="plain"
-                      variant="neutral"
-                      icon=${phCaretDown}
-                      labels="hide"
-                      label="Send options: Queue or Steer"
-                      title="Queue or Steer"
-                      ?disabled=${this.blocked !== undefined}
-                      >Send options</gw-button
-                    >`
-                  : nothing
-              }
-            </span>
-          </gw-context-menu>
+          <slot name="model"></slot>
+          <div class="act">
+            ${
+              this.working
+                ? html`<gw-button
+                    data-stop
+                    size="small"
+                    appearance="outlined"
+                    variant="danger"
+                    icon=${phStop}
+                    labels="auto"
+                    label=${`Stop ${who}`}
+                    title="Stop the turn (Escape)"
+                    ?pending=${this.stopping}
+                    ?disabled=${this.blocked !== undefined}
+                    @click=${() => this.stop()}
+                    >Stop</gw-button
+                  >`
+                : nothing
+            }
+            ${this.swapView("small")}
+            <gw-context-menu
+              .items=${sendItems(unsendable)}
+              label="Send options"
+              ?disabled=${!this.working}
+              @select=${this.onMenu}
+            >
+              <span class="send">
+                <gw-button
+                  type="submit"
+                  data-send
+                  size="small"
+                  appearance="accent"
+                  icon=${phArrowUp}
+                  labels="hide"
+                  label=${title}
+                  title=${`${title} (${shortcut}). Right-click or hold for Queue and Steer`}
+                  ?disabled=${unsendable}
+                  >${this.starts ? "Start" : "Send"}</gw-button
+                >
+                ${
+                  this.working
+                    ? html`<gw-button
+                        data-menu-trigger
+                        data-send-menu
+                        size="small"
+                        appearance="plain"
+                        variant="neutral"
+                        icon=${phCaretDown}
+                        labels="hide"
+                        label="Send options: Queue or Steer"
+                        title="Queue or Steer"
+                        ?disabled=${this.blocked !== undefined}
+                        >Send options</gw-button
+                      >`
+                    : nothing
+                }
+              </span>
+            </gw-context-menu>
+          </div>
         </div>
-      </div>
-      <span class="sr" id="how"
-        >${shortcut}. Up and Down arrows at the start and end of the box recall
-        earlier messages. Escape clears the box, and with the box empty stops a
-        running turn; Ctrl+Z or Up arrow brings cleared text back. Paste or drop
-        files to attach them. Right-click or hold Send to choose Queue or
-        Steer.</span
-      >
-      <span class="sr" role="status" data-state
-        >${this.blocked === undefined ? this.sessionState : ""}</span
-      >
-      <span class="sr" aria-live="polite" data-announce>${this.announce}</span>
-    </form>`;
+        <span class="sr" id="how"
+          >${shortcut}. Up and Down arrows at the start and end of the box
+          recall earlier messages. Escape clears the box, and with the box empty
+          stops a running turn; Ctrl+Z or Up arrow brings cleared text back.
+          Paste or drop files to attach them. Right-click or hold Send to choose
+          Queue or Steer.</span
+        >
+        <span class="sr" role="status" data-state
+          >${this.blocked === undefined ? this.sessionState : ""}</span
+        >
+        <span class="sr" aria-live="polite" data-announce
+          >${this.announce}</span
+        >
+      </form>
+      <upkeep-add-picker
+        .catalog=${this.catalog}
+        .failure=${this.catalogFailure}
+        @add-pick=${this.onPicked}
+        ${ref(this.adder)}
+      ></upkeep-add-picker>`;
   }
 }
 

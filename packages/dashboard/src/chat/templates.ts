@@ -1,7 +1,7 @@
 /**
- * Message starters for the chat box: picking one fills the box and never
- * sends. They live here with no menu yet, in the one shape Just ask's
- * starters can share, so both pages offer the same list.
+ * Message starters for the chat box, picked from its + menu: one fills the box
+ * and never sends. They're in the one shape Just ask's starters can share, so
+ * both pages offer the same list.
  */
 import type { Flow } from "@upkeep/api/work/Schema";
 

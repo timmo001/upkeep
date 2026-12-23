@@ -115,9 +115,25 @@ agents, the wiki and a few themes. A sheet slides over the
 page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
 
+### The + menu
+
+The **+** at the start of the box takes a photo where there's a camera, picks
+photos or files, and takes a screenshot on a desktop. In the full chat it also
+opens a search of **Commands**, **Skills** and **Templates**. On a phone it's a
+sheet from the bottom.
+
+- A command of Upkeep's own (**Compact**, **Start fresh**, **Rename**,
+  **Export**) acts at once, asking first where the header would. One of
+  OpenCode's or an MCP server's goes in the box as `/name`, and **Send** runs
+  it.
+- A skill is a chip that goes with your next message.
+- A template fills the box and sends nothing, adding any skills it names.
+
+You can also type a command: a message starting with `/name` runs it.
+
 ### Attached files
 
-Pick files with **Attach**, or paste or drop them on the card: any type, up to
+Pick files from the **+** menu, or paste or drop them on the card: any type, up to
 100 MiB each and 250 MiB a message, with words or without, to a running session
 or as the first message of a new one. A bigger one is refused before it's sent.
 Each goes to the server as it is, ahead of the message, and the pending bubble
@@ -293,7 +309,8 @@ picker. Photos and files can't be shared to Upkeep, only text and links.
 ## Just ask
 
 Just ask is the simple page: a thread, and a box to ask for something in your
-own words, with **Attach** and **Send**, which takes speech in the app as
+own words, with **+** for photos and files and **Send**, which takes speech in
+the app as
 [the composer](#the-composer) does. Everyone who signs in has it.
 
 For someone who only needs to ask for something, such as others at home, a

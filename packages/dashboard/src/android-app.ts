@@ -15,8 +15,10 @@
  * it to pin a coordinator's to the home screen (`pinCoordinator`); and the
  * app subscribes this phone to pushes itself, with its own token, which
  * Settings only reads and switches. Where the phone has a speech app, the
- * chat box takes what's said from its prompt (`appSpeech`). The shell keeps
- * the system bars in step with the page's theme by itself once connected.
+ * chat box takes what's said from its prompt (`appSpeech`), and offers a
+ * photo where there's a camera to take one (`cameraAvailable`). The shell
+ * keeps the system bars in step with the page's theme by itself once
+ * connected.
  */
 import {
   connectMobile,
@@ -101,6 +103,18 @@ export const appSpeech =
   (await androidApp.speechAvailable().catch(() => false))
     ? (prompt: string) => androidApp.recognizeSpeech({ prompt })
     : undefined;
+
+/**
+ * Whether a file input with `capture` opens a camera: the app answers in the
+ * app, and outside it a touch-first browser with a camera can.
+ */
+export const cameraAvailable: boolean = await (
+  globalThis.groundworkShell === undefined
+    ? connectMobile()
+    : Promise.resolve(androidApp)
+)
+  .then((mobile) => mobile?.cameraAvailable() ?? false)
+  .catch(() => false);
 
 /** The one shortcut a light token's app has, to its one page. */
 const lightShortcuts = [
