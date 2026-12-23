@@ -376,6 +376,7 @@ const summarise = (
   const kept = done.flatMap((result) => result.kept);
   const pushed = done.flatMap((result) => (result.pushed ? [result.repo] : []));
   const held = done.flatMap((result) => (result.held ? [result.repo] : []));
+
   const unchecked = done.flatMap((result) =>
     result.unchecked && !result.pushed ? [result.repo] : [],
   );

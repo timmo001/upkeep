@@ -147,6 +147,7 @@ test("a repository with no check is never pushed, left for no agent, and held on
     const before = tipOn(world.root, repo, "main");
     const found = await world.check();
     const first = await world.act(found, false);
+
     const again = await world.run(
       step.act(found, input(), {
         ...context(false),

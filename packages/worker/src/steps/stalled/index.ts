@@ -143,6 +143,7 @@ export const check = Effect.fn("stalled.check")(function* (
   const candidates = found.filter(({ repo }) =>
     ours.some((target) => sameRepo(target.repo, repo)),
   );
+
   const findings: Array<Finding> = [];
   let left = 0;
 

@@ -142,6 +142,7 @@ const targetsOf = Effect.fnUntraced(function* (
   context: StepContext,
 ) {
   const host = yield* Host;
+
   // One app that isn't tracked is only skipped; `appsOf` fails on an empty list
   const tracked = yield* host.tracked.pipe(
     Effect.orElseSucceed((): ReadonlyArray<RepoSlug> => []),

@@ -137,11 +137,13 @@ export const targets = Effect.fnUntraced(function* (input: {
 }) {
   const host = yield* Host;
   const named = input.repo ?? firedRepo(input.fired);
+
   const tracked = yield* named === undefined
     ? host.tracked
     : host.tracked.pipe(
         Effect.orElseSucceed((): ReadonlyArray<RepoSlug> => []),
       );
+
   const many = named === undefined;
   const candidates = many ? tracked : [named];
   const parks = many ? yield* host.parks : [];
