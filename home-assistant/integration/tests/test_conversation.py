@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from homeassistant.components import conversation
 from homeassistant.config_entries import SOURCE_REAUTH
-from homeassistant.const import CONF_TIMEOUT
+from homeassistant.const import CONF_TIMEOUT, STATE_UNAVAILABLE
 from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.helpers import (
     area_registry as ar,
@@ -38,7 +38,9 @@ OFFICE = "assist_satellite.office"
 
 @pytest.fixture(autouse=True)
 def announced(hass: HomeAssistant) -> list[ServiceCall]:
-    """Return the announcements made."""
+    """Return the announcements made, on speakers that are there."""
+    hass.states.async_set(KITCHEN, "idle")
+    hass.states.async_set(OFFICE, "idle")
     return async_mock_service(hass, "assist_satellite", "announce")
 
 
@@ -87,6 +89,8 @@ async def test_reply_in_time(
     )
     area = ar.async_get(hass).async_create("Kitchen")
     dr.async_get(hass).async_update_device(device.id, area_id=area.id)
+    # Or its state would take the entity's id
+    hass.states.async_remove(KITCHEN)
     er.async_get(hass).async_get_or_create(
         "assist_satellite",
         "test",
@@ -124,7 +128,10 @@ async def test_typed(
     upkeep.reply(request, "Looking.", interim=True)
     upkeep.reply(request, "Hi **you**.")
     assert speech(await turn) == "Hi **you**."
-    assert "hasn't replied yet" in speech(await ask(hass, "Hello again", None))
+    assert "will be in Upkeep" in speech(await ask(hass, "Hello again", None))
+    upkeep.answer_requests.clear()
+    with patch.object(upkeep.message_stream, "send"):
+        assert "don't know whether" in speech(await ask(hass, "Got this?", None))
     assert not announced
 
 
@@ -244,11 +251,28 @@ async def test_lost_for_good(
     announced: list[ServiceCall],
 ) -> None:
     """A speaker that said it would answer says so when it can't."""
-    upkeep.refuse_requests = [500]
-    with patch("custom_components.upkeep.requests.FIND_TIMEOUT", 0.1):
+    upkeep.lose_answers = True
+    with (
+        patch("custom_components.upkeep.requests.FIND_TIMEOUT", 0.1),
+        patch.object(upkeep.message_stream, "send"),
+    ):
         assert speech(await ask(hass, "Hello")) == HANDOFF_MESSAGE
         await upkeep.until(lambda: announced)
     assert said(announced) == [(KITCHEN, LOST_MESSAGE)]
+
+
+async def test_refused_outright(
+    hass: HomeAssistant, loaded: MockConfigEntry, upkeep: FakeUpkeep
+) -> None:
+    """A refusal is said at once, and a server error once the stream shows nothing."""
+    # Long enough to fail the test if a sure refusal waited
+    with patch("custom_components.upkeep.requests.FAILED_FIND_TIMEOUT", 60):
+        for status in (302, 400):
+            upkeep.refuse_requests = [status]
+            assert "can't take that" in speech(await ask(hass, "Hello"))
+    with patch("custom_components.upkeep.requests.FAILED_FIND_TIMEOUT", 0.05):
+        upkeep.refuse_requests = [502]
+        assert "can't take that" in speech(await ask(hass, "Hello"))
 
 
 async def test_refused_once(
@@ -404,6 +428,66 @@ async def test_restart(
     assert upkeep.caught_up_from[-1] == request["id"]
     await hass.config_entries.async_unload(impatient.entry_id)
     assert hass_storage[f"upkeep.{impatient.entry_id}.requests"]["data"] == []
+
+
+async def test_speaker_away(
+    hass: HomeAssistant,
+    impatient: MockConfigEntry,
+    upkeep: FakeUpkeep,
+    announced: list[ServiceCall],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reply waits for its speaker, through a restart too, but not for ever."""
+    hass.states.async_set(KITCHEN, STATE_UNAVAILABLE)
+    await ask(hass, "Are you there?")
+    upkeep.reply(await upkeep.wait_for_request("Are you there?"), "Here.")
+    await asyncio.sleep(0.05)
+    await hass.config_entries.async_reload(impatient.entry_id)
+    hass.states.async_remove(KITCHEN)
+    await asyncio.sleep(0.05)
+    assert not announced
+    hass.states.async_set(KITCHEN, "idle")
+    await upkeep.until(lambda: announced)
+    assert said(announced) == [(KITCHEN, "Here.")]
+    await upkeep.until(lambda: not impatient.runtime_data.requests.waiting)
+
+    hass.states.async_set(KITCHEN, STATE_UNAVAILABLE)
+    with patch(
+        "custom_components.upkeep.requests.HANDOFF_GRACE",
+        timedelta(seconds=0.3) - HANDOFF_LIMIT,
+    ):
+        await ask(hass, "Still away?")
+        upkeep.reply(await upkeep.wait_for_request("Still away?"), "Secret plans.")
+        await upkeep.until(lambda: "Gave up announcing" in caplog.text)
+    assert len(announced) == 1
+    assert "Secret plans" not in caplog.text
+
+
+async def test_speaker_drops_out(
+    hass: HomeAssistant,
+    impatient: MockConfigEntry,
+    upkeep: FakeUpkeep,
+    announced: list[ServiceCall],
+) -> None:
+    """A speaker that drops out part way hears it once it's back."""
+    tried: list[str] = []
+
+    async def drop_out(call: ServiceCall) -> None:
+        tried.append(call.data["message"])
+        if len(tried) == 1:
+            hass.states.async_set(KITCHEN, STATE_UNAVAILABLE)
+            raise ConnectionError
+
+    hass.services.async_register("assist_satellite", "announce", drop_out)
+    with patch("custom_components.upkeep.requests.DROPPED_DELAY", 0):
+        await ask(hass, "Hello")
+        upkeep.reply(await upkeep.wait_for_request("Hello"), "Hi.")
+        await upkeep.until(lambda: tried)
+        await asyncio.sleep(0.05)
+        assert impatient.runtime_data.requests.waiting == 1
+        hass.states.async_set(KITCHEN, "idle")
+        await upkeep.until(lambda: not impatient.runtime_data.requests.waiting)
+    assert tried == ["Hi.", "Hi."]
 
 
 async def test_restart_too_late(

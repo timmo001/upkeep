@@ -11,6 +11,7 @@ from .exceptions import (
     UpkeepPairingCodeError,
     UpkeepPairingKindError,
     UpkeepResponseError,
+    UpkeepServerError,
     UpkeepUnavailableError,
     UpkeepUnreachableError,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "UpkeepPairingCodeError",
     "UpkeepPairingKindError",
     "UpkeepResponseError",
+    "UpkeepServerError",
     "UpkeepUnavailableError",
     "UpkeepUnreachableError",
     "parse_address",

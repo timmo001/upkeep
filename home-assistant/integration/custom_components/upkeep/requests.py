@@ -16,9 +16,9 @@ from typing import TypedDict
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_TOKEN
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.const import CONF_TOKEN, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 from upkeepconnector import (
@@ -27,7 +27,7 @@ from upkeepconnector import (
     UpkeepClient,
     UpkeepConnectionError,
     UpkeepError,
-    UpkeepResponseError,
+    UpkeepServerError,
     UpkeepUnavailableError,
     UpkeepUnreachableError,
 )
@@ -52,6 +52,12 @@ RESEND_DELAY = 2
 
 # How long the stream has to show a request whose own answer was lost
 FIND_TIMEOUT = 30
+
+# The same after a server error, as Upkeep streams what it kept before it answers
+FAILED_FIND_TIMEOUT = 2
+
+# How long a speaker that failed part way has to show it's unavailable
+DROPPED_DELAY = 1
 
 # How long setup waits for the stream to open
 OPEN_TIMEOUT = 20
@@ -229,10 +235,13 @@ class UpkeepRequests:
                 message = await send()
         except UpkeepUnreachableError as err:
             pending.arrived.put_nowait(err)
-        except (UpkeepConnectionError, UpkeepResponseError) as err:
+        except (UpkeepConnectionError, UpkeepServerError) as err:
             # Upkeep may have kept it, and then the stream shows it
+            answered = isinstance(err, UpkeepServerError)
             try:
-                async with asyncio.timeout(FIND_TIMEOUT):
+                async with asyncio.timeout(
+                    FAILED_FIND_TIMEOUT if answered else FIND_TIMEOUT
+                ):
                     await pending.kept.wait()
             except TimeoutError:
                 pending.arrived.put_nowait(err)
@@ -246,38 +255,87 @@ class UpkeepRequests:
     async def _async_announce_reply(self, pending: PendingRequest) -> None:
         """Wait for a late reply and announce it, or say it won't come."""
         waited = dt_util.utcnow() - pending.sent
+        deadline = (
+            self._hass.loop.time()
+            + (HANDOFF_LIMIT + HANDOFF_GRACE - waited).total_seconds()
+        )
         message: str | None = None
         try:
-            async with asyncio.timeout(
-                (HANDOFF_LIMIT + HANDOFF_GRACE - waited).total_seconds()
-            ):
+            async with asyncio.timeout_at(deadline):
                 reply = await pending.async_reply(interim=False)
         except TimeoutError:
             LOGGER.debug("Leaving the reply to %s for Upkeep to announce", pending.id)
-        except UpkeepUnavailableError:
-            message = NOT_DELIVERED_MESSAGE
-        except UpkeepError as err:
+        except UpkeepConnectionError as err:
             LOGGER.debug("A speaker's request didn't reach Upkeep: %s", err)
             message = LOST_MESSAGE
+        except UpkeepError as err:
+            LOGGER.debug("Upkeep didn't take a speaker's request: %s", err)
+            message = NOT_DELIVERED_MESSAGE
         else:
             # Upkeep announces a reply later than this itself. Its own times
             # decide, so a reply is never announced by both, or by neither.
             if pending.at is not None and reply.at - pending.at <= HANDOFF_LIMIT:
                 message = self.speech(pending.text, reply.text)
 
+        if message is not None and pending.satellite is not None:
+            await self._async_announce(pending.satellite, message, deadline)
+        # Only now, so a restart before it was announced picks it up again
         self.async_finish(pending)
-        if message is None or pending.satellite is None:
+
+    async def _async_announce(
+        self, satellite: str, message: str, deadline: float
+    ) -> None:
+        """Announce on a speaker, waiting until the deadline for one that isn't there.
+
+        Home Assistant skips an unavailable speaker without an error.
+        """
+        while True:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    await self._async_wait_for_speaker(satellite)
+            except TimeoutError:
+                LOGGER.warning(
+                    "Gave up announcing a reply, as %s wasn't available", satellite
+                )
+                return
+            try:
+                await self._hass.services.async_call(
+                    "assist_satellite",
+                    "announce",
+                    {"message": message},
+                    target={"entity_id": satellite},
+                    blocking=True,
+                )
+            except Exception as err:
+                # One that dropped out part way is unavailable a moment later
+                await asyncio.sleep(DROPPED_DELAY)
+                if not self._speaker_available(satellite):
+                    continue
+                LOGGER.warning("Couldn't announce a reply: %r", err)
             return
+
+    async def _async_wait_for_speaker(self, satellite: str) -> None:
+        """Wait until a speaker is there to announce on."""
+        changed = asyncio.Event()
+
+        @callback
+        def tell(_: Event[EventStateChangedData]) -> None:
+            changed.set()
+
+        stop = async_track_state_change_event(self._hass, satellite, tell)
         try:
-            await self._hass.services.async_call(
-                "assist_satellite",
-                "announce",
-                {"message": message},
-                target={"entity_id": pending.satellite},
-                blocking=True,
-            )
-        except HomeAssistantError as err:
-            LOGGER.warning("Couldn't announce a reply: %s", err)
+            while not self._speaker_available(satellite):
+                changed.clear()
+                await changed.wait()
+        finally:
+            stop()
+
+    def _speaker_available(self, satellite: str) -> bool:
+        state = self._hass.states.get(satellite)
+        return state is not None and state.state not in (
+            STATE_UNAVAILABLE,
+            STATE_UNKNOWN,
+        )
 
     @callback
     def _async_kept(self, pending: PendingRequest, message: Message) -> None:

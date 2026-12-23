@@ -13,7 +13,7 @@ from homeassistant.helpers import (
     entity_registry as er,
 )
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from upkeepconnector import UpkeepAuthError, UpkeepError, UpkeepUnavailableError
+from upkeepconnector import UpkeepAuthError, UpkeepConnectionError, UpkeepError
 
 from . import UpkeepConfigEntry
 from .const import DEFAULT_TIMEOUT, DOMAIN, HANDOFF_MESSAGE, LOGGER
@@ -97,7 +97,8 @@ class UpkeepConversationEntity(conversation.ConversationEntity):
         except TimeoutError as err:
             if satellite is None:
                 raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="timeout"
+                    translation_domain=DOMAIN,
+                    translation_key="timeout" if pending.id else "timeout_unknown",
                 ) from err
             handed_over = True
             answer = HANDOFF_MESSAGE
@@ -129,9 +130,9 @@ def _error_key(err: UpkeepError) -> str:
     """Return the words for a request that wasn't sent."""
     if isinstance(err, UpkeepAuthError):
         return "invalid_auth"
-    if isinstance(err, UpkeepUnavailableError):
-        return "not_delivered"
-    return "cannot_connect"
+    if isinstance(err, UpkeepConnectionError):
+        return "cannot_connect"
+    return "not_delivered"
 
 
 @callback

@@ -168,7 +168,10 @@
       "message": "Upkeep didn't answer. Home Assistant will keep trying."
     },
     "timeout": {
-      "message": "Upkeep hasn't replied yet. The reply will be in Upkeep."
+      "message": "I'm still waiting on Upkeep. The reply will be in Upkeep."
+    },
+    "timeout_unknown": {
+      "message": "I'm still waiting on Upkeep, and don't know whether it got that. Look in Upkeep before you ask again."
     }
   },
   "issues": {
@@ -184,7 +187,7 @@
           "timeout": "Wait for a reply"
         },
         "data_description": {
-          "timeout": "From {min} to {max} seconds. After that a speaker says it will tell you later, and typed chats stop waiting."
+          "timeout": "From {min} to {max} seconds. After that a speaker says it will tell you later, and a typed chat says it's still waiting on Upkeep."
         },
         "title": "Upkeep options"
       }

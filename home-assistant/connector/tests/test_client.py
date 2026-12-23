@@ -18,6 +18,7 @@ from upkeepconnector import (
     UpkeepPairingCodeError,
     UpkeepPairingKindError,
     UpkeepResponseError,
+    UpkeepServerError,
     UpkeepUnavailableError,
     UpkeepUnreachableError,
     client as client_module,
@@ -190,6 +191,7 @@ async def test_pairing_refused(
         (401, UpkeepAuthError),
         (403, UpkeepForbiddenError),
         (404, UpkeepNotFoundError),
+        (502, UpkeepServerError),
         (503, UpkeepUnavailableError),
     ],
 )

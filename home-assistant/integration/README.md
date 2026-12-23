@@ -54,9 +54,9 @@ nothing until you confirm.
 
 ### Options
 
-| Option           | What it does                                                                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Wait for a reply | From 5 to 120 seconds, 20 unless you change it. After that a speaker says it will tell you when it's done, and a typed chat says it's waited. |
+| Option           | What it does                                                                                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Wait for a reply | From 5 to 120 seconds, 20 unless you change it. After that a speaker says it will tell you when it's done, and a typed chat says it's still waiting on Upkeep. |
 
 ## Talking to Upkeep
 
@@ -178,8 +178,10 @@ actions:
   locally** on, Home Assistant handles its own commands before anything is sent.
 - Only a speaker can announce a late reply. A typed chat's late reply is in
   Upkeep.
-- A reply isn't announced if Home Assistant is off until more than ten minutes
-  after you asked.
+- A reply isn't announced if Home Assistant is off, or the speaker unavailable,
+  until more than ten minutes after you asked. The reply is still in Upkeep.
+- If Home Assistant restarts in the middle of an announcement, you may hear it
+  twice.
 
 ## Troubleshooting
 

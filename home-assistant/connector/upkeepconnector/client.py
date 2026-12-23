@@ -32,6 +32,7 @@ from .exceptions import (
     UpkeepPairingCodeError,
     UpkeepPairingKindError,
     UpkeepResponseError,
+    UpkeepServerError,
     UpkeepUnavailableError,
     UpkeepUnreachableError,
 )
@@ -137,9 +138,10 @@ class UpkeepClient:
         """Send words and return them as Upkeep kept them.
 
         `UpkeepUnavailableError` means Upkeep didn't keep them, so they can be
-        sent again. After another `UpkeepConnectionError` than
-        `UpkeepUnreachableError` it may have, so don't: look for the message by
-        its `conversation` in `messages` instead.
+        sent again. After an `UpkeepServerError`, or another
+        `UpkeepConnectionError` than `UpkeepUnreachableError`, it may have, so
+        don't: look for the message by its `conversation` in `messages` instead.
+        Any other error means it didn't.
         """
         body = {"text": text, "conversation": conversation}
         if satellite is not None:
@@ -320,4 +322,5 @@ async def _refusal(response: ClientResponse, method: str, path: str) -> UpkeepEr
     }
     if path == PAIR_PATH:
         errors |= {409: UpkeepPairingKindError, 410: UpkeepPairingCodeError}
-    return errors.get(response.status, UpkeepResponseError)(message)
+    other = UpkeepServerError if response.status >= 500 else UpkeepResponseError
+    return errors.get(response.status, other)(message)

@@ -17,6 +17,10 @@ class UpkeepResponseError(UpkeepError):
     """Upkeep answered with a status or a body the client doesn't expect."""
 
 
+class UpkeepServerError(UpkeepResponseError):
+    """Upkeep, or something in front of it, failed. It may have taken the request."""
+
+
 class UpkeepAuthError(UpkeepError):
     """Upkeep refused the token. Only pairing again fixes it."""
 
