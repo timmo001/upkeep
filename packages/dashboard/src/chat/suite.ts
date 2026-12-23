@@ -1059,7 +1059,8 @@ const doChat = async (page: Page, action: ChatAction) => {
     await page.waitForFunction(() => {
       const popover = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("[data-session-bar] gw-popover");
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("gw-popover[confirm]");
 
       return (popover?.getAttribute("heading") ?? "") !== "";
     });
@@ -1067,7 +1068,8 @@ const doChat = async (page: Page, action: ChatAction) => {
     await page.evaluate(() => {
       const popover = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("[data-session-bar] gw-popover");
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("gw-popover[confirm]");
 
       document.documentElement.dataset["tearAsked"] =
         popover?.getAttribute("heading") ?? "";
