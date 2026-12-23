@@ -478,6 +478,18 @@ export class Composer extends LitElement {
       }
     }
 
+    /* Clear mid-turn on a phone: the buttons close up, so none is squeezed out */
+    @media (max-width: 26rem) {
+      .toolbar:has([data-clear]):has([data-stop]) {
+        padding-inline-start: var(--gw-space-2, 0.5rem);
+      }
+
+      .toolbar:has([data-clear]):has([data-stop]),
+      .toolbar:has([data-clear]):has([data-stop]) :is(.act, .send) {
+        gap: 0.125rem;
+      }
+    }
+
     /* The model button gives way first, truncating its model name and never its variant */
     slot[name="model"] {
       display: block;
@@ -936,7 +948,7 @@ export class Composer extends LitElement {
 
   private expireUndo() {
     // It never goes from under the keyboard: it waits for the focus to move on
-    if (this.renderRoot.activeElement === this.clearRef.value)
+    if (this.shadowRoot?.activeElement === this.clearRef.value)
       this.undoTimer = window.setTimeout(() => this.expireUndo(), undoLimit);
     else this.forget();
   }
