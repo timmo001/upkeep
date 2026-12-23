@@ -12,7 +12,8 @@
  * or runs again. A child keeps its own title. A turn OpenCode's restart cut off
  * is nudged once (and the server isn't told it went idle), and a nudge that
  * fails wakes the owning coordinator. A linked session OpenCode doesn't list
- * ends on its 404, never while OpenCode can't be reached.
+ * ends on its 404, never while OpenCode can't be reached, and a server that
+ * can't list the linked ones doesn't stop a pass.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -21,6 +22,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { SessionId } from "@upkeep/api/ids";
 import { Session } from "@upkeep/api/sessions/Schema";
+import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import {
   FakeOpenCode,
   type FakeSession,
@@ -878,6 +880,39 @@ test("one of Upkeep's own sessions OpenCode doesn't list is never asked about by
 
   expect(recording.asked).toEqual([]);
   expect(ends(recording)).toEqual([]);
+
+  await base.dispose();
+});
+
+test("a pass still observes a session OpenCode lists when sessions.list fails", async () => {
+  const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
+  const recording = newRecording();
+
+  recording.known.add(session.id);
+
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+
+  const { pass } = await base.runPromise(
+    Effect.gen(function* () {
+      const real = yield* SessionsService;
+
+      return yield* make.pipe(
+        Effect.provideService(
+          SessionsService,
+          SessionsService.of({
+            ...real,
+            list: () => Effect.die("The server is unreachable"),
+          }),
+        ),
+      );
+    }),
+  );
+
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => `${each.session}`)).toEqual([
+    session.id,
+  ]);
 
   await base.dispose();
 });

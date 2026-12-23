@@ -17,9 +17,10 @@
  * last two minutes, every five while it's still live (running, or updated in
  * the last half hour), and not at all once it's idle and old, until it's
  * updated or runs again. A session linked on this machine that OpenCode doesn't
- * list, on the first pass and every five minutes after, is asked about too, so
- * one whose server has gone ends. When OpenCode restarts (its registration changes) or
- * is lost and found again, a session that was running and isn't now was cut
+ * list, on the first pass and every five minutes after, is asked about too, at
+ * the end of the pass, so one whose server has gone ends; a server that can't
+ * list them is warned about and asked again five minutes later. When OpenCode
+ * restarts (its registration changes) or is lost and found again, a session that was running and isn't now was cut
  * off mid-turn: it's told once to carry on, and when that fails its owner's
  * coordinator (General's, for a coordinator's own session) is woken with
  * what happened. His answers arrive through `held.changes`: allow once
@@ -564,23 +565,33 @@ export const make = Effect.gen(function* () {
    * them.
    */
   const unlistedLinks = Effect.fnUntraced(function* (
-    listed: ReadonlyMap<string, Wire.SessionInfo>,
+    looked: ReadonlySet<string>,
     now: number,
   ) {
     if (now - linksCheckedAt < Duration.toMillis(lookAgainEvery)) return [];
 
-    const live = yield* sessions.list({
-      machine: identity.machine,
-      states: ["running", "waiting", "idle", "compacting"],
-    });
-
     linksCheckedAt = now;
+
+    const live = yield* sessions
+      .list({
+        machine: identity.machine,
+        states: ["running", "waiting", "idle", "compacting"],
+      })
+      .pipe(
+        Effect.timeout("10 seconds"),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            "Couldn't list this machine's linked sessions",
+            cause,
+          ).pipe(Effect.as([])),
+        ),
+      );
 
     return live.flatMap((session) =>
       session.profile === "unknown/unknown" &&
       now - DateTime.toEpochMillis(session.startedAt) >
         Duration.toMillis(learnWithin) &&
-      !listed.has(session.id)
+      !looked.has(session.id)
         ? [session.id]
         : [],
     );
@@ -618,23 +629,20 @@ export const make = Effect.gen(function* () {
         ...byId.keys(),
         ...memories.keys(),
         ...[...holds.values()].map((hold) => hold.session),
-        ...(yield* unlistedLinks(byId, now)),
       ]);
 
-      yield* Effect.forEach(
-        ids,
-        (id) =>
-          watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
-            Effect.catchTags({
-              OpenCodeUnavailable: () =>
-                Effect.sync(() => {
-                  lost = true;
-                }),
-              OpenCodeRejected: () => Effect.void,
-            }),
-          ),
-        { discard: true },
-      );
+      const look = (id: string) =>
+        watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
+          Effect.catchTags({
+            OpenCodeUnavailable: () =>
+              Effect.sync(() => {
+                lost = true;
+              }),
+            OpenCodeRejected: () => Effect.void,
+          }),
+        );
+
+      yield* Effect.forEach(ids, look, { discard: true });
 
       yield* Effect.forEach(
         [...holds.keys()],
@@ -647,6 +655,11 @@ export const make = Effect.gen(function* () {
           ),
         { discard: true },
       );
+
+      // Last, so a server that's slow or failing here holds up nothing else
+      yield* Effect.forEach(yield* unlistedLinks(ids, now), look, {
+        discard: true,
+      });
     }).pipe(
       Effect.catchTags({
         OpenCodeUnavailable: () =>
