@@ -99,6 +99,20 @@ export const Stopped = Schema.Struct({
 
 export interface Stopped extends Schema.Schema.Type<typeof Stopped> {}
 
+/** The copy of a session the server keeps, to carry it on without its machine: its conversation and its checkout's changes. */
+export const SessionSnapshot = Schema.Struct({
+  /** When the copy was taken; with no copy, when it was last tried. */
+  at: Instant,
+  /** The copy's size, 0 when there's none. */
+  bytes: Schema.Int,
+  /** Why the latest one couldn't be taken, leaving any earlier copy as it was. */
+  skipped: Schema.optionalKey(Schema.String),
+});
+
+export interface SessionSnapshot extends Schema.Schema.Type<
+  typeof SessionSnapshot
+> {}
+
 export const Session = Schema.Struct({
   id: SessionId,
   title: Schema.String,
@@ -131,6 +145,8 @@ export const Session = Schema.Struct({
   contextPct: Schema.optionalKey(ContextPct),
   /** When it entered its current state, from the worker's observations; the left column counts a turn from here, not from `startedAt`. */
   stateSince: Schema.optionalKey(Instant),
+  /** Set while the server holds a copy from the machine it's on, or was told why it couldn't. */
+  snapshot: Schema.optionalKey(SessionSnapshot),
 });
 
 export interface Session extends Schema.Schema.Type<typeof Session> {}

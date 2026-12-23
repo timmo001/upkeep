@@ -148,6 +148,15 @@ export const Pack = Schema.Struct({
 
 export interface Pack extends Schema.Schema.Type<typeof Pack> {}
 
+/** What goes in place of a session's copy when its checkouts can't be packed: why, as a move would refuse them. */
+export const SnapshotSkipped = Schema.Struct({
+  skipped: Schema.NonEmptyString,
+});
+
+export interface SnapshotSkipped extends Schema.Schema.Type<
+  typeof SnapshotSkipped
+> {}
+
 /** The session the move is asked for and the workers of it that move with it; their subagents are found on the machine. */
 export const MoveCheck = Schema.Struct({
   session: SessionId,

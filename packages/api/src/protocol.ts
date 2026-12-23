@@ -61,6 +61,13 @@ export const channelPath = "/api/channel";
  */
 export const movePackPath = (move: string) => `/api/moves/${move}/pack`;
 
+/**
+ * The server's copy of a session, over plain HTTP with a worker token: its
+ * machine's worker `PUT`s it, and no route gives it back.
+ */
+export const sessionSnapshotPath = (session: string) =>
+  `/api/sessions/${encodeURIComponent(session)}/snapshot`;
+
 /** Pairing, over plain HTTP: a new device has no token yet. */
 export const pairingPaths = {
   /** POST `StartPairing` with a dashboard token; answers `Pairing`. */
