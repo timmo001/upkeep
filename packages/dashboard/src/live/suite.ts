@@ -82,6 +82,10 @@ const Extra = Schema.Struct({
   replaced: Schema.Record(Schema.String, Schema.Number),
   /** The Pull requests sheet's HTTP calls the page made, by `METHOD /path`. */
   httpCalls: Schema.Record(Schema.String, Schema.Number),
+  /** The detail reads among them, by the item's URL. */
+  detailReads: Schema.Record(Schema.String, Schema.Number),
+  /** How many times the Pull requests sheet turned to each URL since the page loaded. */
+  pullOpens: Schema.Record(Schema.String, Schema.Number),
 });
 
 export type Snap = ReturnType<typeof decodeSnap> & typeof Extra.Type;
@@ -117,6 +121,7 @@ const initScriptFor = (tab: string | undefined) => `
   ${tab === undefined ? "" : `localStorage.setItem(${JSON.stringify(tabKey)}, ${JSON.stringify(JSON.stringify(tab))});`}
   const calls = {};
   const http = {};
+  const details = {};
   const sent = window.fetch;
   const decoder = new TextDecoder();
   window.fetch = function (input, init) {
@@ -128,6 +133,11 @@ const initScriptFor = (tab: string | undefined) => `
         const key = method + " " + address.pathname;
         http[key] = (http[key] || 0) + 1;
         document.documentElement.dataset.tearHttpCalls = JSON.stringify(http);
+      }
+      if (address.pathname === "/api/pull-requests/detail") {
+        const url = address.searchParams.get("url");
+        details[url] = (details[url] || 0) + 1;
+        document.documentElement.dataset.tearDetailReads = JSON.stringify(details);
       }
     } catch {}
     try {
@@ -466,6 +476,20 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             }),
           );
 
+          // The page is looked at after every step, so each turn to another
+          // pull request or issue is counted once
+          const picked = hosts["upkeep-pull-requests"]?.["selected"] ?? "";
+
+          const pullOpens: Record<string, number> = JSON.parse(
+            root.dataset["tearPullOpens"] ?? "{}",
+          );
+
+          if (picked !== (root.dataset["tearPulled"] ?? "")) {
+            pullOpens[picked] = (pullOpens[picked] ?? 0) + 1;
+            root.dataset["tearPullOpens"] = JSON.stringify(pullOpens);
+            root.dataset["tearPulled"] = picked;
+          }
+
           return {
             pageErrors: Array.isArray(rawErrors)
               ? rawErrors.map((item) => String(item))
@@ -508,6 +532,8 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             hosts,
             replaced: Object.fromEntries(replaced),
             httpCalls: rawHttp,
+            detailReads: JSON.parse(root.dataset["tearDetailReads"] ?? "{}"),
+            pullOpens,
           };
         },
         { names: tags, tokenKeyInPage: tokenKey },

@@ -20,7 +20,8 @@
  * detail or both by its width; a picked item has its detail and "N of M"
  * among its group; an approval waiting shows its Undo; and nothing reads the
  * list again or collects by itself (one list for each change feed opened, at
- * most one detail read for each item).
+ * most one detail read for each item, or for each time one the sheet
+ * doesn't keep is opened).
  */
 import { RepoSlug } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -457,13 +458,14 @@ export default rightTest({
       "the-list-is-read-once-for-each-feed-opened",
     ).toEqual(snap.httpCalls["GET /api/pull-requests/changes"] ?? 0);
 
-    // One the sheet doesn't keep is read again each time it's come back to
-    expect(
-      (snap.httpCalls["GET /api/pull-requests/detail"] ?? 0) -
-        Number(host["outsideReads"] ?? 0) <=
-        view.items.length,
-      "a-detail-is-read-at-most-once-for-each-item",
-    ).toEqual(true);
+    // A kept item is read once at most; one the sheet doesn't keep, once for each time it's opened
+    const kept = new Set(view.items.map((item) => item.url));
+
+    for (const [url, reads] of Object.entries(snap.detailReads))
+      expect(
+        reads <= (kept.has(url) ? 1 : (snap.pullOpens[url] ?? 0)),
+        "a-detail-is-read-at-most-once-for-each-item",
+      ).toEqual(true);
 
     expect(
       Number(host["count"]),
