@@ -43,18 +43,21 @@ covered in [GitHub events](/events).
 
 ### What it serves
 
-| Route                        | Is                                                                     |
-| ---------------------------- | ---------------------------------------------------------------------- |
-| `GET /api/health`            | Health, with no token                                                  |
-| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers                       |
-| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket                    |
-| `GET /api/channel`           | The worker channel                                                     |
-| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                               |
-| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none                |
-| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token              |
-| `POST /api/requests`         | Sends a Just ask message, with a light, dashboard or CLI token         |
-| `GET /api/requests/events`   | Streams the token's new messages, or those after `?after=<id>`, as SSE |
-| `GET /*`                     | The dashboard's files, else 404                                        |
+| Route                        | Is                                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET /api/health`            | Health and the server's lasting `id`, with no token                                      |
+| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers                                         |
+| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket                                      |
+| `GET /api/channel`           | The worker channel                                                                       |
+| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                                                 |
+| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none                                  |
+| `DELETE /api/tokens/self`    | Revokes the token it's called with, for a `home-assistant` or `light` token              |
+| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token                                |
+| `POST /api/requests`         | Sends a Just ask message, with a light, `home-assistant`, dashboard or CLI token         |
+| `GET /api/requests/events`   | Streams the token's new messages, or those after `?after=<id>`, as SSE                   |
+| `GET /api/home/status`       | The [status document](#home-assistant), with a `home-assistant` token                    |
+| `GET /api/home/events`       | The status document as SSE, on connect and on each change, with a `home-assistant` token |
+| `GET /*`                     | The dashboard's files, else 404                                                          |
 
 Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
 
@@ -70,13 +73,14 @@ or when it fails, only the hours count.
 
 Every caller has a token with a scope:
 
-| Scope       | For                                                                             |
-| ----------- | ------------------------------------------------------------------------------- |
-| `dashboard` | The web dashboard and the Android app                                           |
-| `cli`       | The CLI                                                                         |
-| `plugin`    | The OpenCode plugin, so agents can call Upkeep                                  |
-| `worker`    | A worker, and the `upkeep` command on its machine. The token names its machine  |
-| `light`     | Someone who only asks for things, through [Just ask](/dashboard#just-ask) alone |
+| Scope            | For                                                                             |
+| ---------------- | ------------------------------------------------------------------------------- |
+| `dashboard`      | The web dashboard and the Android app                                           |
+| `cli`            | The CLI                                                                         |
+| `plugin`         | The OpenCode plugin, so agents can call Upkeep                                  |
+| `worker`         | A worker, and the `upkeep` command on its machine. The token names its machine  |
+| `light`          | Someone who only asks for things, through [Just ask](/dashboard#just-ask) alone |
+| `home-assistant` | [Home Assistant](#home-assistant): status and requests, and nothing else        |
 
 A `light` token carries the person's name and, if you pick one, their Home
 Assistant person. It may only ask who it is, read and write its own requests,
@@ -125,6 +129,45 @@ upkeep pair <code> --server https://upkeep.example.com --name workstation
 `UPKEEP_TOKEN` isn't set, so a shell in an agent session calls as the plugin
 does). A phone pairs by typing the address and entering
 the pairing code that **Settings** shows. See [The Android app](/android).
+
+## Home Assistant
+
+Upkeep's Home Assistant integration pairs for a `home-assistant` token. It can
+send requests and follow their answers, read the status document and revoke
+itself. Every other operation and route refuses it, so it can't read your work
+or answer for you. A request from it counts as a light user's, never as your own
+words.
+
+Pairing takes an optional `scopes` list of the kinds the caller can use. A code
+of another kind is refused with 409 and still works.
+
+`POST /api/requests` answers 503 only when the request never reached General.
+`DELETE /api/tokens/self` answers 204, or 401 once the token is gone, and a
+token's open streams end after it's revoked. On the new routes, a token of the
+wrong kind gets 403 and an unknown one 401, with the reason under `message`.
+
+### The status document
+
+| Field          | Is                                                                                                                |
+| -------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `version`      | The server's version                                                                                              |
+| `open`         | What waits on you: each item's `id`, `kind`, `urgent`, `coordinator` and `area`, never what it's about            |
+| `working`      | How many `agents` and `runs` are working                                                                          |
+| `machines`     | Each one's `id`, `name`, `version`, `os`, `arch`, `connected` and `working`. An absent one keeps its last details |
+| `coordinators` | The active ones: `id`, `name`, `working` for its own session and `agents` for the others working under it         |
+| `backup`       | When the newest intact backup was made; left out if there's none                                                  |
+
+`/api/home/events` sends `event: status` with the whole document as its data,
+when it connects and then when something changes, at most once every 5 seconds,
+with a keep-alive every 25.
+
+### Finding the server
+
+A server with an `https` `UPKEEP_PUBLIC_URL` announces itself on its network as
+`_upkeep._tcp`, with the TXT fields `id`, `version` and `url`, so Home Assistant
+can find it. `UPKEEP_ANNOUNCE=false` turns that off, and `UPKEEP_ANNOUNCE_NAME`
+sets the name it announces, `Upkeep` and the end of its id by default. A network
+without multicast only means nobody finds it: enter the address instead.
 
 ## Workers
 
