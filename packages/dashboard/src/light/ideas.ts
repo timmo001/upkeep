@@ -35,7 +35,8 @@ export class Ideas extends LitElement {
     }
 
     gw-option-list {
-      --gw-option-list-height: min(32rem, 60dvh);
+      /* Tall enough for a full sheet on a small phone, so it rarely scrolls */
+      --gw-option-list-height: min(32rem, 70dvh);
       /* The longest reply whole, on the narrowest phone */
       --gw-option-list-lines: 3;
     }
