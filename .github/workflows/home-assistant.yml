@@ -1,0 +1,34 @@
+---
+# Checks the Home Assistant integration and its Python client, only when they
+# change. It isn't a required check, as it doesn't run on other pull requests.
+name: Home Assistant
+
+# yamllint disable-line rule:truthy
+on:
+  pull_request:
+    paths:
+      - .github/workflows/home-assistant.yml
+      - home-assistant/**
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/home-assistant.yml
+      - home-assistant/**
+  workflow_dispatch: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: timmo001/workflows/.github/workflows/run-mise-task.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    with:
+      name: Check
+      task: ha:check
+      working-directory: home-assistant
+      install-args: python uv

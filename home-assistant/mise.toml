@@ -1,0 +1,72 @@
+# The Home Assistant integration's checks, kept out of the root config so
+# Upkeep's own check and test never run Python. Python and uv come from the
+# root config.
+
+[tasks."ha:check"]
+description = "Run every check of the client and the integration"
+depends = ["ha:lint", "ha:typecheck", "ha:test", "ha:build", "ha:hassfest"]
+
+[tasks."ha:lint"]
+description = "Check the client's and the integration's Python with Ruff"
+run = [
+  "uv run --frozen --project integration ruff check .",
+  "uv run --frozen --project integration ruff format --check .",
+]
+
+[tasks."ha:format"]
+description = "Fix and format the client's and the integration's Python with Ruff"
+run = [
+  "uv run --frozen --project integration ruff check --fix .",
+  "uv run --frozen --project integration ruff format .",
+]
+
+[tasks."ha:typecheck"]
+description = "Check types, at Home Assistant's strict settings"
+depends = ["ha:typecheck:connector", "ha:typecheck:integration"]
+
+[tasks."ha:typecheck:connector"]
+hide = true
+dir = "{{config_root}}/connector"
+run = "uv run --frozen mypy upkeepconnector tests"
+
+[tasks."ha:typecheck:integration"]
+hide = true
+dir = "{{config_root}}/integration"
+run = "uv run --frozen mypy custom_components"
+
+[tasks."ha:test"]
+description = "Test the client and the integration, with every module over 95% covered"
+depends = ["ha:test:connector", "ha:test:integration"]
+
+[tasks."ha:test:connector"]
+hide = true
+dir = "{{config_root}}/connector"
+run = ["uv run --frozen pytest -q", "../coverage.sh"]
+
+[tasks."ha:test:integration"]
+hide = true
+dir = "{{config_root}}/integration"
+run = ["uv run --frozen pytest -q", "../coverage.sh"]
+
+[tasks."ha:build"]
+description = "Build the client for PyPI into connector/dist and check it"
+dir = "{{config_root}}/connector"
+run = '''
+rm -rf dist
+cp ../../LICENSE LICENSE
+uv build
+uvx twine@6.2.0 check --strict dist/*
+'''
+
+[tasks."ha:hassfest"]
+description = "Copy the integration into an empty repository as a release does, and run hassfest on it"
+run = '''
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+git init -q "$copy"
+./publish.sh 1.2.3 "$copy"
+jq -e '.version == "1.2.3" and .requirements == ["upkeep-connector==1.2.3"]' \
+  "$copy/custom_components/upkeep/manifest.json" >/dev/null
+engine="$(command -v podman || command -v docker)"
+"$engine" run --rm -v "$copy:/github/workspace:Z" ghcr.io/home-assistant/hassfest
+'''
