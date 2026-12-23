@@ -44,6 +44,7 @@ export const LiveItem = Schema.TaggedUnion({
     stateSince: Schema.optionalKey(Instant),
     /** Its last turn failed and nothing carried it on. */
     stopped: Schema.optionalKey(Schema.Boolean),
+    queued: Schema.optionalKey(Schema.Boolean),
     /** On a coordinator's session: the names of the machines its workers use, in order. */
     workerMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   },

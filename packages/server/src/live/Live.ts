@@ -87,6 +87,7 @@ const sessionItem = (session: Session): LiveItem =>
       stateSince: session.stateSince,
     }),
     ...(session.stopped !== undefined && { stopped: true }),
+    ...(session.queued === true && { queued: true }),
   });
 
 const checkItem = (
