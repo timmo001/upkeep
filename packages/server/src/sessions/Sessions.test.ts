@@ -310,6 +310,85 @@ test("start with no connected machine, or the one asked for missing, is NoRunner
   expect(named).toMatchObject({ _tag: "NoRunner", machine: "gone" });
 });
 
+test("a start waits for a machine that has just dropped its link and starts there once, and one away for minutes or not back in time is NoRunner", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const machine = MachineId.make("alpha");
+
+      yield* fixture.disconnect(machine);
+
+      const waiting = yield* Effect.forkChild(begin({ machine }));
+
+      yield* TestClock.adjust("5 seconds");
+
+      const early = waiting.pollUnsafe();
+
+      yield* fixture.connect(machine);
+      yield* TestClock.adjust("1 second");
+
+      const started = yield* Fiber.join(waiting);
+      const once = (yield* fixture.started).length;
+
+      // The link drops under the start call itself, and stays down a while
+      yield* Ref.set(fixture.drop, 1);
+
+      const cut = yield* Effect.forkChild(begin({ title: "Cut" }));
+
+      yield* TestClock.adjust("100 millis");
+      yield* fixture.disconnect(machine);
+      yield* TestClock.adjust("5 seconds");
+      yield* fixture.connect(machine);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(cut);
+
+      const keys = (yield* fixture.startAttempts).slice(1);
+      const both = (yield* fixture.started).length;
+
+      // A stopping worker answers the call in flight as interrupted, then goes
+      yield* Ref.set(fixture.stopping, 1);
+
+      const stopped = yield* Effect.forkChild(begin({ title: "Stopped" }));
+
+      yield* TestClock.adjust("100 millis");
+      yield* fixture.disconnect(machine);
+      yield* TestClock.adjust("5 seconds");
+      yield* fixture.connect(machine);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(stopped);
+
+      const after = (yield* fixture.startAttempts).slice(3);
+      yield* fixture.disconnect(machine);
+
+      const gone = yield* Effect.forkChild(
+        Effect.flip(begin({ title: "Gone", machine })),
+      );
+
+      yield* TestClock.adjust("15 seconds");
+
+      const never = yield* Fiber.join(gone);
+
+      yield* TestClock.adjust("2 minutes");
+
+      // No clock moves for this one: it answers at once
+      const off = yield* Effect.flip(begin({ title: "Off", machine }));
+
+      return { early, started, once, keys, both, after, never, off };
+    }),
+  );
+
+  expect(result.early).toBeUndefined();
+  expect(`${result.started.machine}`).toBe("alpha");
+  expect(result.once).toBe(1);
+  expect(result.keys).toHaveLength(2);
+  expect(new Set(result.keys).size).toBe(1);
+  expect(result.both).toBe(2);
+  expect(result.after).toHaveLength(2);
+  expect(new Set(result.after).size).toBe(1);
+  expect(result.never).toMatchObject({ _tag: "NoRunner", machine: "alpha" });
+  expect(result.off).toMatchObject({ _tag: "NoRunner", machine: "alpha" });
+});
+
 test("a start whose link drops is retried under one key and starts one session, and past three retries is NoRunner", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -1730,11 +1809,11 @@ test("a worker goes within its coordinator's machines, in their order, unless it
       const first = yield* begin({ work: work.id });
       const named = yield* begin({ work: work.id, machine: alpha });
 
-      yield* fixture.disconnect("gamma");
+      yield* fixture.disconnect("gamma", Duration.minutes(5));
 
       const second = yield* begin({ work: work.id });
 
-      yield* fixture.disconnect("beta");
+      yield* fixture.disconnect("beta", Duration.minutes(5));
 
       // Alpha is connected, but off the list
       const none = yield* Effect.flip(begin({ work: work.id }));
@@ -1805,7 +1884,7 @@ test("a fresh coordinator session moves to the coordinators' machine in a new fo
           coordinatorMachine: beta,
         }),
       );
-      yield* fixture.disconnect("beta");
+      yield* fixture.disconnect("beta", Duration.minutes(5));
 
       const fresh = coordinators.freshSession({
         coordinator: upkeep,

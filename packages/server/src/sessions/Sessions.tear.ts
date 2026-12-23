@@ -576,7 +576,11 @@ const call = async (app: App, a: Act): Promise<Reply> => {
       const exit = await on(
         app,
         Effect.flatMap(Fixture, (fixture) =>
-          a.up ? fixture.connect(a.machine) : fixture.disconnect(a.machine),
+          // Long away, so a start is refused at once: the model's clock only
+          // moves between steps
+          a.up
+            ? fixture.connect(a.machine)
+            : fixture.disconnect(a.machine, Duration.minutes(5)),
         ),
       );
 

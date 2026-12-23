@@ -60,6 +60,7 @@ import { modelsFor, positionOf } from "@upkeep/api/infra/models";
 import * as Log from "@upkeep/api/log/Service";
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
+import type { PlaceRequest } from "@upkeep/api/machines/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import { RunChange } from "@upkeep/api/runs/Schema";
 import {
@@ -110,6 +111,8 @@ import {
   DateTime,
   Duration,
   Effect,
+  Exit,
+  Fiber,
   Layer,
   Match,
   Option,
@@ -125,6 +128,7 @@ import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { place } from "../machines/place.ts";
 import { Files } from "../requests/Files.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
@@ -292,6 +296,15 @@ class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
 
 const retries = 3;
 const retryEvery = Duration.seconds(1);
+
+/**
+ * A start waits this many `retryEvery`s for a machine whose link has just
+ * dropped: after a server freeze, links were back within 7 seconds.
+ */
+const startWaits = 15;
+
+/** A machine away longer than this is taken to be off, and a start fails at once. */
+const awayBriefly = Duration.minutes(1);
 const keptFor = Duration.days(7);
 
 /** How long a reviewer's or researcher's report has been out before the sweep ends it: a newer one is the idle event's, which tells the coordinator first. */
@@ -555,6 +568,39 @@ export const layerSql = Layer.effectContext(
           while: isTransport,
         }),
       );
+
+    /** Whether a machine that fits the request dropped its link under `awayBriefly` ago, so it's likely on its way back. */
+    const justAway = Effect.fnUntraced(function* (request: PlaceRequest) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+      const away = (yield* machines.list()).flatMap((machine) =>
+        machine.awaySince !== undefined &&
+        now - DateTime.toEpochMillis(machine.awaySince) <
+          Duration.toMillis(awayBriefly)
+          ? [Object.assign({}, machine, { connected: true })]
+          : [],
+      );
+
+      return place(request, away) !== undefined;
+    });
+
+    /**
+     * A stopping worker answers a call in flight as interrupted, just before its
+     * link closes: that's a dropped link too, not this fiber being interrupted.
+     */
+    const answeredAt =
+      (machine: string) =>
+      <A, E, R>(call: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          const exit = yield* Fiber.await(yield* Effect.forkChild(call));
+
+          if (!Exit.hasInterrupts(exit)) return yield* exit;
+
+          // Long enough for the link to have closed
+          yield* Effect.sleep(retryEvery);
+
+          return yield* new MachineGone({ machine });
+        });
 
     // ---- owners ---------------------------------------------------------
 
@@ -1273,6 +1319,11 @@ export const layerSql = Layer.effectContext(
           yield* liveByMachine,
         )
         .pipe(
+          Effect.retry({
+            schedule: Schedule.spaced(retryEvery),
+            times: startWaits,
+            while: (error) => justAway(error.request),
+          }),
           Effect.catchTag("NoMachine", () =>
             Effect.fail(noRunnerFor(spec.runner, spec.machine, prefer)),
           ),
@@ -1320,7 +1371,19 @@ export const layerSql = Layer.effectContext(
             ...(brief !== undefined && { brief }),
             ...files,
           }),
-        ).pipe(Effect.result);
+        ).pipe(
+          answeredAt(placed),
+          // The same key, so a link that comes back can't start two sessions
+          Effect.retry({
+            schedule: Schedule.spaced(retryEvery),
+            times: startWaits,
+            while: (error) =>
+              Predicate.isTagged(error, "MachineGone")
+                ? justAway({ kind: "session", machine: MachineId.make(placed) })
+                : Effect.succeed(false),
+          }),
+          Effect.result,
+        );
 
         if (Result.isSuccess(attempt)) {
           const started = attempt.success;

@@ -34,6 +34,7 @@ import {
 import {
   Context,
   DateTime,
+  Duration,
   Effect,
   Layer,
   Option,
@@ -123,9 +124,15 @@ export class Fixture extends Context.Service<
       machine: string,
       options?: ConnectOptions,
     ) => Effect.Effect<void>;
-    readonly disconnect: (machine: string) => Effect.Effect<void>;
+    /** Drops the machine's link, `awayFor` ago: just now by default. */
+    readonly disconnect: (
+      machine: string,
+      awayFor?: Duration.Duration,
+    ) => Effect.Effect<void>;
     /** The next this many `startSession` and `message` calls fail as a dropped link does. */
     readonly drop: Ref.Ref<number>;
+    /** The next this many `startSession` calls answer interrupted, as a stopping worker does. */
+    readonly stopping: Ref.Ref<number>;
     /** `worker.models` dies while this is set, as a service with no model list does. */
     readonly modelsDie: Ref.Ref<boolean>;
     /** `startSession` fails `RunnerFailed` while this is set. */
@@ -294,6 +301,7 @@ export const standIns = Layer.effectContext(
     const focusGone = yield* Ref.make(false);
     const focused = yield* Ref.make<ReadonlySet<string>>(new Set());
     const drop = yield* Ref.make(0);
+    const stopping = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
     const modelsDie = yield* Ref.make(false);
     const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
@@ -687,7 +695,15 @@ export const standIns = Layer.effectContext(
             Effect.flatMap((failed) =>
               failed
                 ? Effect.fail(droppedLink())
-                : client["worker.startSession"](input, options),
+                : Ref.getAndUpdate(stopping, (left) =>
+                    Math.max(0, left - 1),
+                  ).pipe(
+                    Effect.flatMap((left) =>
+                      left > 0
+                        ? Effect.interrupt
+                        : client["worker.startSession"](input, options),
+                    ),
+                  ),
             ),
           ),
         "worker.message": (input, options) =>
@@ -760,15 +776,20 @@ export const standIns = Layer.effectContext(
           );
           yield* PubSub.publish(changes, { machine: id, connected: true });
         }),
-      disconnect: (machine) =>
+      disconnect: (machine, awayFor = Duration.zero) =>
         Effect.gen(function* () {
+          const since = DateTime.subtractDuration(yield* DateTime.now, awayFor);
+
           yield* Ref.update(connections, (all) => {
             const next = new Map(all);
             const known = next.get(machine);
 
             if (known !== undefined)
               next.set(machine, {
-                machine: Object.assign({}, known.machine, { connected: false }),
+                machine: Object.assign({}, known.machine, {
+                  connected: false,
+                  awaySince: since,
+                }),
                 client: undefined,
               });
 
@@ -780,6 +801,7 @@ export const standIns = Layer.effectContext(
           });
         }),
       drop,
+      stopping,
       modelsDie,
       runnerFails,
       refusals,
