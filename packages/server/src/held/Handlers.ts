@@ -27,6 +27,7 @@ import type { SessionState } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer } from "effect";
 import { requireScope } from "../tokens/scope.ts";
+import { place } from "./place.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
 
@@ -51,9 +52,13 @@ const hold = ServerRpcs.toLayerHandler(
   "held.hold",
   Effect.gen(function* () {
     const held = yield* Service;
+    const placed = yield* place;
 
     return (input) =>
-      requireScope(...writers).pipe(Effect.andThen(held.hold(input)));
+      requireScope(...writers).pipe(
+        Effect.andThen(placed(input)),
+        Effect.flatMap(held.hold),
+      );
   }),
 );
 

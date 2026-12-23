@@ -1480,8 +1480,8 @@ test("one reply in a permissions thread answers each permission it has an answer
   });
   expect(result.two).toMatchObject({ from: "inbox", choice: "deny" });
   expect(result.three).toBe("open");
-  expect(result.body).toContain("- [ ] Allow for these repos");
-  expect(result.body).toContain("- [ ] Allow for globally");
+  expect(result.body).toContain("- [ ] Allow for these repositories");
+  expect(result.body).toContain("- [ ] Allow everywhere");
   expect(result.body).not.toContain("Allow for\u2026");
   expect(result.wakes).toBe(0);
 });
@@ -1557,7 +1557,7 @@ test("a permission answered in the Inbox gets a closing line naming the choice, 
     { message: String(result.sentOne?.message), reason: "Done: Allow always" },
     {
       message: String(result.sentTwo?.message),
-      reason: "Answered in dashboard: Allow for globally",
+      reason: "Answered in dashboard: Allow everywhere",
     },
   ]);
   expect(result.last).toHaveProperty("subject", "Permissions: home-assistant");

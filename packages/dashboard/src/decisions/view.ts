@@ -44,9 +44,9 @@ export const scopes: ReadonlyArray<{
   readonly id: PermissionScope;
   readonly label: string;
 }> = [
-  { id: "these-repos", label: "These repos" },
-  { id: "all-repos", label: "All repos" },
-  { id: "globally", label: "Globally" },
+  { id: "these-repos", label: "These repositories" },
+  { id: "all-repos", label: "All repositories" },
+  { id: "globally", label: "Everywhere" },
 ];
 
 /** A permission's answers, as the decision settles them: three allows, and Deny set apart. */

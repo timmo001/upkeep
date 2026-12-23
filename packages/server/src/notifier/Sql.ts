@@ -29,6 +29,7 @@
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { permissionNotification } from "@upkeep/api/held/permission-format";
 import { HeldId, type MachineId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Live } from "@upkeep/api/live/Service";
@@ -161,6 +162,22 @@ const refusalText = (label: string, error: PushFailed) => {
 /** The buttons a push answers in place, taken from the item's own choices. */
 const answerChoices = ["allow-once", "deny"];
 
+/** A permission's words, short and plain: a push has room for a few lines, and its payload a few kilobytes. */
+const permissionWords = (item: HeldItem) => {
+  if (item.permission !== undefined)
+    return permissionNotification(item.permission);
+
+  // One an older worker held: its command, without the line that names its prompt
+  const [command = ""] = item.summary
+    .replace(/(?:^|\n)Permission \S+\s*$/, "")
+    .split("\n");
+
+  return {
+    title: item.title.split("\n")[0]?.slice(0, 100) ?? "",
+    body: command.slice(0, 200),
+  };
+};
+
 const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
   const category = categoryOfHeld(item.kind);
 
@@ -171,9 +188,13 @@ const heldNotification = (item: HeldItem, now: DateTime.Utc): Notification => {
     )
     .map((choice) => ({ id: choice.id, label: choice.label }));
 
+  const words =
+    item.kind === "permission"
+      ? permissionWords(item)
+      : { title: item.title, body: item.summary };
+
   return {
-    title: item.title,
-    body: item.summary,
+    ...words,
     coordinator: item.coordinator,
     held: item.id,
     key: `held:${item.id}`,

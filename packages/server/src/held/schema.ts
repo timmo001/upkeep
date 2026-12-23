@@ -41,4 +41,5 @@ export const statements: ReadonlyArray<string> = [
 export const columns: ReadonlyArray<Column> = [
   { table: "held", name: "settled_at", type: "TEXT" },
   { table: "held", name: "pulled_back", type: "TEXT" },
+  { table: "held", name: "permission", type: "TEXT" },
 ];

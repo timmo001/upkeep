@@ -23,6 +23,7 @@ import {
   Held,
   pulledBackLine,
   recordedLine,
+  PermissionContext,
   ReviewDetail,
 } from "@upkeep/api/held/Schema";
 import type {
@@ -43,6 +44,11 @@ import { Service } from "@upkeep/api/held/Service";
 import { HeldId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
+import {
+  hideSecrets,
+  permissionCard,
+} from "@upkeep/api/held/permission-format";
+import { redactSecrets } from "@upkeep/api/held/redact";
 import { inboxChoices } from "./permission.ts";
 import {
   DateTime,
@@ -78,6 +84,7 @@ interface Row {
   readonly created_at: string;
   readonly settled_at: string | null;
   readonly pulled_back: string | null;
+  readonly permission: string | null;
 }
 
 const decodeHeld = Schema.decodeUnknownSync(Held);
@@ -85,6 +92,7 @@ const decodeId = Schema.decodeUnknownSync(HeldId);
 const encodeAnswer = Schema.encodeSync(Answer);
 const encodeDetail = Schema.encodeSync(ReviewDetail);
 const decodeDetail = Schema.decodeUnknownSync(ReviewDetail);
+const encodeContext = Schema.encodeSync(PermissionContext);
 
 /** How long a settled item's change is kept. */
 const detailsKeptDays = 30;
@@ -111,6 +119,7 @@ interface EncodedHeld {
   createdAt: string;
   settledAt?: string;
   pulledBack?: unknown;
+  permission?: unknown;
 }
 
 const toHeld = (row: Row): Held => {
@@ -141,6 +150,9 @@ const toHeld = (row: Row): Held => {
 
   if (row.pulled_back !== null)
     encoded.pulledBack = JSON.parse(row.pulled_back);
+
+  if (row.permission !== null)
+    encoded.permission = JSON.parse(row.permission);
 
   return decodeHeld(encoded);
 };
@@ -190,6 +202,19 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
   const choices =
     held.kind === "permission" ? inboxChoices(held.choices) : held.choices;
 
+  const offered = choices.map(
+    (choice) =>
+      `${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail}`,
+  );
+
+  const recommended =
+    held.recommendation === undefined
+      ? undefined
+      : labelOf(held.recommendation);
+
+  if (held.kind === "permission" && held.permission !== undefined)
+    return permissionCard(held.permission, { choices: offered, recommended });
+
   // A permission's summary ends in the line that ties it to its prompt, which
   // is Upkeep's to read, not his
   const summary =
@@ -214,14 +239,9 @@ const inboxBody = (held: Held, reviewNotes?: string, heldBecause?: string) => {
     held.choices.length === 0 ? ":::question-text" : ":::question",
     held.title,
     "",
-    ...choices.map(
-      (choice) =>
-        `- [ ] ${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail}`,
-    ),
+    ...offered.map((choice) => `- [ ] ${choice}`),
     ...(held.choices.length === 0 ? [] : [""]),
-    ...(held.recommendation === undefined
-      ? []
-      : [`Recommended: ${labelOf(held.recommendation)}`]),
+    ...(recommended === undefined ? [] : [`Recommended: ${recommended}`]),
     ":::",
   ];
 
@@ -321,6 +341,16 @@ export const layerSql = Layer.effect(
 
                 const choices = permission ? standardPermission : input.choices;
 
+                // An older worker's prompt is the command as it came, so a
+                // permission's secrets are hidden here too
+                const stored = <A extends string>(text: A) =>
+                  input.kind === "permission" ? redactSecrets(text) : text;
+
+                const context =
+                  input.kind === "permission" && input.permission !== undefined
+                    ? encodeContext(hideSecrets(input.permission))
+                    : undefined;
+
                 const recommendation =
                   input.recommendation ??
                   (permission ? "allow-once" : undefined);
@@ -332,15 +362,16 @@ export const layerSql = Layer.effect(
                 yield* sql`INSERT INTO held (
                   id, key, kind, coordinator, title, summary, recommendation,
                   choices, about, about_work, about_session, about_repo,
-                  about_number, urgent, area, state, created_at
+                  about_number, urgent, area, state, created_at, permission
                 ) VALUES (
                   ${id}, ${input.key ?? null}, ${input.kind}, ${input.coordinator},
-                  ${input.title}, ${input.summary}, ${recommendation ?? null},
+                  ${stored(input.title)}, ${stored(input.summary)}, ${recommendation ?? null},
                   ${JSON.stringify(choices)}, ${JSON.stringify(input.about)},
                   ${input.about.work ?? null}, ${input.about.session ?? null},
                   ${input.about.repo ?? null}, ${input.about.number ?? null},
                   ${input.urgent === true ? 1 : 0}, ${area}, 'open',
-                  ${DateTime.formatIso(at)}
+                  ${DateTime.formatIso(at)},
+                  ${context === undefined ? null : JSON.stringify(context)}
                 )`;
 
                 const superseded: Array<Held> = [];
@@ -702,7 +733,9 @@ export const layerSql = Layer.effect(
         Effect.gen(function* () {
           const rows = yield* sql<Row>`UPDATE held
             SET sent_thread = ${input.thread}, sent_message = ${input.message}
-            WHERE id = ${input.held} AND sent_thread IS NULL RETURNING *`.pipe(
+            WHERE id = ${input.held}
+              AND (sent_thread IS NULL OR ${input.replace === true ? 1 : 0})
+            RETURNING *`.pipe(
             Effect.catchTag("SqlError", Effect.die),
           );
 

@@ -11,6 +11,13 @@ import {
 } from "@upkeep/api/held/Schema";
 
 export const scopeLabels: Readonly<Record<PermissionScope, string>> = {
+  "these-repos": "Allow for these repositories",
+  "all-repos": "Allow for all repositories",
+  globally: "Allow everywhere",
+};
+
+/** The words a card still open from before may carry. */
+const oldScopeLabels: Readonly<Record<PermissionScope, string>> = {
   "these-repos": "Allow for these repos",
   "all-repos": "Allow for all repos",
   globally: "Allow for globally",
@@ -68,7 +75,8 @@ export const scopeOfLabel = (text: string): PermissionScope | undefined => {
   const trimmed = text.trim();
 
   return PermissionScope.literals.find(
-    (scope) => scopeLabels[scope] === trimmed,
+    (scope) =>
+      scopeLabels[scope] === trimmed || oldScopeLabels[scope] === trimmed,
   );
 };
 

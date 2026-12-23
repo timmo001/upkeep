@@ -1,0 +1,231 @@
+/**
+ * Which piece of work a permission is for, and the names the card shows. A
+ * session started for work names it; a coordinator's own session is matched
+ * by what its call and its turn name. When that doesn't settle it, the card
+ * says so rather than pick one.
+ */
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import {
+  permissionSummary,
+  permissionTitle,
+} from "@upkeep/api/held/permission-format";
+import type {
+  NewHeld,
+  PermissionContext,
+  PermissionRefs,
+} from "@upkeep/api/held/Schema";
+import { RepoSlug, type SessionId } from "@upkeep/api/ids";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
+import { Service as Machines } from "@upkeep/api/machines/Service";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import type { BranchClaim, Work } from "@upkeep/api/work/Schema";
+import { Service as Works } from "@upkeep/api/work/Service";
+import { Effect, Option, Schema } from "effect";
+
+const unsure = "Not certain which piece of work this session is on";
+
+const repoOf = Schema.decodeUnknownOption(RepoSlug);
+
+export interface Candidates {
+  /** The coordinator's work that isn't done. */
+  readonly open: ReadonlyArray<Work>;
+  readonly claims: ReadonlyArray<BranchClaim>;
+  /** Inbox threads Upkeep knows, each with its work. */
+  readonly threads: ReadonlyArray<{
+    readonly id: string;
+    readonly work: string | undefined;
+  }>;
+}
+
+const threadsOf = (work: Work) => [
+  ...(work.thread === undefined ? [] : [work.thread]),
+  ...work.links.flatMap((link) =>
+    link._tag === "Thread" && link.thread.startsWith("msg_")
+      ? [link.thread]
+      : [],
+  ),
+];
+
+/**
+ * A branch the call names, else a pull request or issue, else the thread the
+ * turn was woken from. The first of those that names anything decides, and
+ * only when it names one piece of work.
+ */
+export const chooseWork = (
+  refs: PermissionRefs,
+  { open, claims, threads }: Candidates,
+): Work | undefined => {
+  const byBranch = open.filter((work) =>
+    (refs.branches ?? []).some(
+      (branch) =>
+        claims.some(
+          (claim) => claim.work === work.id && claim.branch === branch,
+        ) ||
+        work.links.some(
+          (link) => link._tag === "Branch" && link.branch === branch,
+        ),
+    ),
+  );
+
+  const inRepo = byBranch.filter(
+    (work) =>
+      claims.some(
+        (claim) => claim.work === work.id && claim.repo === refs.repo,
+      ) ||
+      work.links.some(
+        (link) => link._tag === "Branch" && link.repo === refs.repo,
+      ),
+  );
+
+  const byNumber = open.filter((work) =>
+    work.links.some(
+      (link) =>
+        (link._tag === "PullRequest" || link._tag === "Issue") &&
+        link.repo === refs.repo &&
+        (refs.numbers ?? []).includes(link.number),
+    ),
+  );
+
+  const named = refs.threads ?? [];
+
+  const byThread = open.filter(
+    (work) =>
+      threadsOf(work).some((thread) => named.includes(thread)) ||
+      threads.some(
+        (thread) => thread.work === work.id && named.includes(thread.id),
+      ),
+  );
+
+  const found = [
+    inRepo.length > 0 ? inRepo : byBranch,
+    byNumber,
+    byThread,
+  ].find((matches) => matches.length > 0);
+
+  return found?.length === 1 ? found[0] : undefined;
+};
+
+/** A permission held with its piece of work, its thread and the names a person knows. */
+export const place = Effect.gen(function* () {
+  const sessions = yield* Sessions;
+  const works = yield* Works;
+  const coordinators = yield* Coordinators;
+  const machines = yield* Machines;
+  const inbox = yield* Inbox;
+
+  /** The session's own work, or its parent's for a subagent's session. */
+  const ownWork = (
+    session: Session,
+    depth: number,
+  ): Effect.Effect<Work | undefined> => {
+    if (session.owner.work !== undefined)
+      return works
+        .get({ work: session.owner.work })
+        .pipe(Effect.orElseSucceed(() => undefined));
+
+    if (session.owner.parent === undefined || depth > 4)
+      return Effect.void.pipe(Effect.as(undefined));
+
+    return sessions.get({ session: session.owner.parent }).pipe(
+      Effect.flatMap((parent) => ownWork(parent, depth + 1)),
+      Effect.orElseSucceed(() => undefined),
+    );
+  };
+
+  const placed = Effect.fnUntraced(function* (
+    input: NewHeld,
+    context: PermissionContext,
+    id: SessionId,
+  ) {
+    const session = yield* sessions.get({ session: id });
+    const coordinator = session.owner.coordinator;
+    let work = yield* ownWork(session, 0);
+
+    if (work === undefined && context.refs !== undefined)
+      work = chooseWork(context.refs, {
+        open: yield* works.list({
+          coordinator,
+          states: ["backlog", "todo", "in-progress", "review"],
+        }),
+        claims: yield* works.claims({}),
+        threads: (yield* inbox.threads({ coordinator })).map((each) => ({
+          id: each.id,
+          work: each.work,
+        })),
+      });
+
+    const thread =
+      work === undefined
+        ? undefined
+        : (threadsOf(work)[0] ??
+          (yield* inbox.threads({ work: work.id }))
+            .map((each) => each.id)
+            .toSorted()
+            .at(-1));
+
+    const repo = Option.getOrUndefined(
+      Option.orElse(repoOf(context.refs?.repo), () =>
+        repoOf(work?.repos.length === 1 ? work.repos[0] : undefined),
+      ),
+    );
+
+    const machine = yield* machines.get({ machine: session.machine }).pipe(
+      Effect.map((found) => found.name ?? found.id),
+      Effect.orElseSucceed(() => session.machine),
+    );
+
+    const name = yield* coordinators.get({ coordinator }).pipe(
+      Effect.map((found) => found.name),
+      Effect.orElseSucceed(() => coordinator),
+    );
+
+    const why = session.role === "coordinator" ? "" : session.why.trim();
+
+    const permission: PermissionContext = {
+      ...context,
+      sentence:
+        context.tool === "shell"
+          ? `${context.sentence} on ${machine}`
+          : context.sentence,
+      machine,
+      coordinator: name,
+      ...(repo !== undefined && { repo }),
+      ...(why !== "" && { why }),
+      ...(work === undefined
+        ? { unsure }
+        : { workTitle: work.title }),
+      ...(thread !== undefined && { workThread: thread }),
+    };
+
+    return {
+      ...input,
+      title: permissionTitle(permission),
+      summary: permissionSummary(permission),
+      about: {
+        ...input.about,
+        ...(work !== undefined && { work: work.id }),
+        ...(repo !== undefined && { repo }),
+      },
+      permission,
+    } satisfies NewHeld;
+  });
+
+  return (input: NewHeld) => {
+    const { permission, about } = input;
+
+    return input.kind !== "permission" ||
+      permission === undefined ||
+      about.session === undefined
+      ? Effect.succeed(input)
+      : placed(input, permission, about.session).pipe(
+          // Holding the prompt matters more than saying where it's from
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              "Couldn't say which work a permission is for",
+              cause,
+            ).pipe(Effect.as(input)),
+          ),
+        );
+  };
+});
