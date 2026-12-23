@@ -1,6 +1,6 @@
 /**
- * The Moves service's table, written by Part G (release-17: 3m). The store's
- * baseline runs it in its fixed order; no other service reads or writes it.
+ * The Moves services' tables, written by Part G (release-17: 3m). The store's
+ * baseline runs them in its fixed order; no other service reads or writes them.
  *
  * `sessions` is the whole tree as JSON once it's packed, parents first;
  * `members` the Upkeep workers that go with the session, found when the move
@@ -24,4 +24,14 @@ export const statements: ReadonlyArray<string> = [
     updated_at INTEGER NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_moves_by_state ON session_moves (state)`,
+  // Written by `Snapshots.ts`: the copy of each session held for its machine.
+  // `bytes` is 0 when there's no file, only why there's none
+  `CREATE TABLE IF NOT EXISTS session_snapshots (
+    session TEXT PRIMARY KEY,
+    machine TEXT NOT NULL,
+    taken_at TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    "left" TEXT NOT NULL,
+    skipped TEXT
+  ) STRICT`,
 ];

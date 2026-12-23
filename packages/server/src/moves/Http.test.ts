@@ -9,13 +9,20 @@
 import { expect, test } from "bun:test";
 import { MachineId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
-import { bearer, movePackPath } from "@upkeep/api/protocol";
-import { Effect, Layer, Redacted } from "effect";
+import { CheckoutPack, MoveId } from "@upkeep/api/moves/Schema";
+import {
+  bearer,
+  movePackPath,
+  sessionSnapshotPath,
+} from "@upkeep/api/protocol";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import { Effect, Layer, Option, Redacted, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { SqlClient } from "effect/sql";
 import { route } from "./Http.ts";
 import { Packs } from "./Packs.ts";
-import { layer } from "./testing.ts";
+import { Snapshots } from "./Snapshots.ts";
+import { Fixture, layer } from "./testing.ts";
 
 const alpha = MachineId.make("alpha");
 const beta = MachineId.make("beta");
@@ -159,4 +166,110 @@ test("a pack is written by the old machine's worker and read by the new one's, w
   expect(outcome.written).toEqual({ bytes: pack.length });
   expect(outcome.same).toBe(true);
   expect(outcome.kept).toBe("Some");
+});
+
+test("a session's copy is taken gzipped from the machine it's on alone, and only for a worker of its own", async () => {
+  const outcome = await Effect.runPromise(
+    serve((fetch) =>
+      Effect.gen(function* () {
+        const infra = yield* Infra.Service;
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* Sessions.Service;
+        const snapshots = yield* Snapshots;
+        const fixture = yield* Fixture;
+
+        yield* fixture.connect("alpha", { tools: ["opencode"] });
+
+        const token = (name: string, machine: MachineId) =>
+          infra
+            .issueToken({ name, scope: "worker", machine })
+            .pipe(Effect.map((issued) => Redacted.value(issued.secret)));
+
+        const onAlpha = yield* token("a", alpha);
+        const onBeta = yield* token("b", beta);
+
+        const start = (role: "builder" | "coordinator") =>
+          sessions.start({
+            title: "Session",
+            role,
+            why: "To be copied",
+            prompt: "go",
+            machine: alpha,
+          });
+
+        const worker = yield* start("builder");
+        const coordinator = yield* start("coordinator");
+        const forRun = yield* start("builder");
+
+        yield* sql`UPDATE sessions SET owner = json_set(owner, '$.run', 'run_one'),
+          owner_run = 'run_one' WHERE id = ${forRun.id}`.pipe(Effect.orDie);
+
+        const copy = JSON.stringify({
+          sessions: [
+            {
+              id: worker.id,
+              parent: null,
+              title: "Session",
+              directory: "/tmp",
+              running: false,
+              transcript: { info: {}, messages: [] },
+            },
+          ],
+          folders: [CheckoutPack.cases.Plain.make({ directory: "/tmp" })],
+        });
+
+        const put = (session: string, bearing: string, body: string) =>
+          fetch(
+            new Request(`http://upkeep${sessionSnapshotPath(session)}`, {
+              method: "PUT",
+              headers: {
+                authorization: bearer(bearing),
+                "content-encoding": "gzip",
+              },
+              body: Bun.gzipSync(body),
+            }),
+          ).pipe(Effect.map((response) => response.status));
+
+        const statuses = [
+          yield* put(worker.id, "nonsense", copy),
+          yield* put(worker.id, onBeta, copy),
+          yield* put(coordinator.id, onAlpha, copy),
+          yield* put(forRun.id, onAlpha, copy),
+          yield* put("ses_unknown", onAlpha, copy),
+          yield* put(worker.id, onAlpha, "not a copy"),
+          yield* put(worker.id, onAlpha, copy),
+        ];
+
+        yield* snapshots.copyToMove(worker.id, MoveId.make("mv_copy"));
+
+        const kept = yield* (yield* Packs).read("mv_copy");
+
+        const stored = Option.isNone(kept)
+          ? ""
+          : yield* Stream.mkString(Stream.decodeText(kept.value));
+
+        const skipped = yield* put(
+          worker.id,
+          onAlpha,
+          JSON.stringify({ skipped: "too big" }),
+        );
+
+        return {
+          statuses,
+          same: stored === copy,
+          skipped,
+          session: (yield* sessions.get({ session: worker.id })).snapshot,
+          bytes: copy.length,
+        };
+      }),
+    ),
+  );
+
+  expect(outcome.statuses).toEqual([401, 404, 404, 404, 404, 400, 200]);
+  expect(outcome.same).toBe(true);
+  expect(outcome.skipped).toBe(200);
+  expect(outcome.session).toMatchObject({
+    bytes: outcome.bytes,
+    skipped: "too big",
+  });
 });

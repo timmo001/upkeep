@@ -149,6 +149,7 @@ import {
   type OwnerRequest,
   type Refusal,
 } from "./owner.ts";
+import { Snapshots } from "../moves/Snapshots.ts";
 import { type Placement, Relocation } from "./Relocation.ts";
 import { lacksMethod } from "./outdated.ts";
 import {
@@ -360,6 +361,8 @@ export const layerSql = Layer.effectContext(
     const machines = yield* Machines.Service;
     const channel = yield* Channel;
     const infra = yield* Infra.Service;
+    // What each session has a copy of, added where the dashboard reads one
+    const copies = yield* Snapshots;
     const config = yield* ServerConfig;
     const requestFiles = yield* Files;
 
@@ -423,7 +426,9 @@ export const layerSql = Layer.effectContext(
     const publish = Effect.fnUntraced(function* (id: string) {
       const row = yield* rowOf(id);
 
-      if (row !== undefined) yield* PubSub.publish(pubsub, toSession(row));
+      if (row !== undefined)
+        for (const session of yield* copies.attach([toSession(row)]))
+          yield* PubSub.publish(pubsub, session);
     });
 
     const note = (
@@ -1722,7 +1727,10 @@ export const layerSql = Layer.effectContext(
     // ---- reading --------------------------------------------------------
 
     const get = Effect.fn("Sessions.get")(function* (input: SessionRef) {
-      return toSession(yield* requireRow(input.session));
+      const row = yield* requireRow(input.session);
+      const [session = toSession(row)] = yield* copies.attach([toSession(row)]);
+
+      return session;
     });
 
     const list = Effect.fn("Sessions.list")(function* (input: SessionFilter) {
@@ -1751,7 +1759,7 @@ export const layerSql = Layer.effectContext(
         yield* sql<Row>`SELECT * FROM sessions WHERE ${sql.and(conditions)}
         ORDER BY started_at DESC, id DESC`.pipe(Effect.orDie);
 
-      return rows.map(toSession);
+      return yield* copies.attach(rows.map(toSession));
     });
 
     const ownerOf = Effect.fn("Sessions.ownerOf")(function* (
@@ -4583,6 +4591,11 @@ export const layerSql = Layer.effectContext(
         search,
         changes: () => Stream.fromPubSub(pubsub),
       }),
-    ).pipe(Context.add(Relocation, Relocation.of({ relocate })));
+    ).pipe(
+      Context.add(
+        Relocation,
+        Relocation.of({ relocate, republish: (session) => publish(session) }),
+      ),
+    );
   }),
 );

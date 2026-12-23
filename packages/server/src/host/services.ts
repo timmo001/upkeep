@@ -15,7 +15,8 @@
  * enrichment, which fills in the coordinator hooks' brief from Sessions, the
  * Wiki, Machines and GitHub. Moves keeps its packs as
  * files under the state folder (`Packs`), as requests from home keep what's
- * attached to them (`Files`). The
+ * attached to them (`Files`). The session copies (`Snapshots`) sit under
+ * Sessions, which says what each has, and their keeper beside Moves. The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
  * and each worker's channel take them from this layer.
  *
@@ -48,6 +49,7 @@ import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
 import * as Moves from "../moves/Sql.ts";
 import * as Packs from "../moves/Packs.ts";
+import * as Snapshots from "../moves/Snapshots.ts";
 import * as Push from "../notifier/Push.ts";
 import * as Notifier from "../notifier/Sql.ts";
 import * as PullRequests from "../pull-requests/Sql.ts";
@@ -88,9 +90,16 @@ const base = Layer.mergeAll(
   ),
   Layer.provide(FetchHttpClient.layer),
   Layer.provideMerge(
-    Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql, Moves.layerSql),
+    Layer.mergeAll(
+      Live.layer,
+      Inbox.layerSql,
+      Wiki.layerSql,
+      Moves.layerSql,
+      Snapshots.keeper,
+    ),
   ),
   Layer.provideMerge(Sessions.layerSql),
+  Layer.provideMerge(Snapshots.layer),
   Layer.provideMerge(Layer.mergeAll(Packs.layer, Files.layer)),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(

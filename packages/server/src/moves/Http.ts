@@ -6,22 +6,45 @@
  * and a move that isn't going on, or isn't the machine's to read or write, is
  * a 404. A repeated `PUT` replaces the pack, as a repeated pack does. The path
  * is `movePackPath` in `@upkeep/api/protocol`.
+ *
+ * `PUT /api/sessions/<session>/snapshot` (`sessionSnapshotPath`) keeps a copy
+ * of a session: a pack's JSON, gzipped or plain, or why none could be taken.
+ * It takes a worker token of the machine the session is on, and nothing
+ * serves it back. A refusal to decode it says nothing of what it held.
  */
+import { SessionId } from "@upkeep/api/ids";
+import { Pack, SnapshotSkipped } from "@upkeep/api/moves/Schema";
 import { Service as Moves } from "@upkeep/api/moves/Service";
-import { Effect, Layer, Option } from "effect";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Effect, Layer, Option, Predicate, Schema } from "effect";
 import {
   type Headers,
   HttpRouter,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import { gunzipSync } from "node:zlib";
+import { Relocation } from "../sessions/Relocation.ts";
 import { authorize } from "../tokens/Authenticated.ts";
 import { isMoveId, Packs } from "./Packs.ts";
+import { Snapshots } from "./Snapshots.ts";
 
 const refused = (status: number, message: string) =>
   HttpServerResponse.jsonUnsafe({ error: message }, { status });
 
 const noMove = refused(404, "No such move for this machine");
+
+// A worker reads a 404 with no `error` as a server from before the route
+const noSnapshot = refused(404, "No copy to keep for that session");
+
+const snapshotRoute = "/api/sessions/:session/snapshot";
+
+/** The most a gzipped copy may open to, above the largest pack a move takes. */
+const mostOpened = 256 * 1024 * 1024;
+
+const decodeCopy = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Union([SnapshotSkipped, Pack])),
+);
 
 const path = "/api/moves/:move/pack";
 
@@ -49,6 +72,81 @@ const movingFor = Effect.fnUntraced(function* (
 });
 
 export const route = Layer.mergeAll(
+  HttpRouter.add(
+    "PUT",
+    snapshotRoute,
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const { session = "" } = yield* HttpRouter.params;
+      const caller = yield* authorize(request.headers, "worker");
+
+      if (caller.machine === undefined || !isMoveId(session)) return noSnapshot;
+
+      const sessions = yield* Sessions;
+
+      const found = yield* sessions
+        .get({ session: SessionId.make(session) })
+        .pipe(Effect.option);
+
+      if (
+        Option.isNone(found) ||
+        found.value.state === "ended" ||
+        found.value.role === "coordinator" ||
+        found.value.owner.run !== undefined ||
+        found.value.machine !== caller.machine
+      )
+        return noSnapshot;
+
+      const snapshots = yield* Snapshots;
+
+      const body = yield* request.arrayBuffer.pipe(
+        Effect.flatMap((buffer) =>
+          Effect.try(() =>
+            request.headers["content-encoding"] === "gzip"
+              ? gunzipSync(buffer, { maxOutputLength: mostOpened })
+              : new Uint8Array(buffer),
+          ),
+        ),
+        Effect.option,
+      );
+
+      const copy = Option.isNone(body)
+        ? Option.none()
+        : yield* decodeCopy(new TextDecoder().decode(body.value)).pipe(
+            Effect.option,
+          );
+
+      if (Option.isNone(body) || Option.isNone(copy))
+        return refused(400, "That isn't a copy of a session");
+
+      if (Predicate.hasProperty(copy.value, "skipped"))
+        yield* snapshots.skip(
+          found.value.id,
+          caller.machine,
+          copy.value.skipped,
+        );
+      else if (copy.value.sessions.some((each) => each.id === found.value.id))
+        yield* snapshots
+          .keep({
+            session: found.value.id,
+            machine: caller.machine,
+            pack: body.value,
+            left: copy.value.folders.flatMap((folder) =>
+              Predicate.isTagged(folder, "Git") ? folder.left : [],
+            ),
+          })
+          .pipe(Effect.orDie);
+      else return refused(400, "That copy isn't of this session");
+
+      yield* (yield* Relocation).republish(found.value.id);
+
+      return HttpServerResponse.jsonUnsafe({});
+    }).pipe(
+      Effect.catchTag("Unauthorized", (error) =>
+        Effect.succeed(refused(401, error.message)),
+      ),
+    ),
+  ),
   HttpRouter.add(
     "PUT",
     path,

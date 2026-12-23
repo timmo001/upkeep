@@ -1,0 +1,277 @@
+/**
+ * The copies of sessions kept for their machines: each one a pack as a move
+ * would carry it, in `snapshots` under the state folder (0600 in a 0700
+ * folder, as `Packs.ts`), with what the dashboard says about it in
+ * `session_snapshots`. A copy is as private as the session, so no route gives
+ * it back and nothing logs it. `keeper` drops a copy when its session ends or
+ * reaches the machine that holds the copies, and sweeps the dead and the old
+ * at start.
+ */
+import { MachineId, SessionId } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
+import type { MoveId } from "@upkeep/api/moves/Schema";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import {
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Semaphore,
+  Stream,
+} from "effect";
+import type { PlatformError } from "effect/PlatformError";
+import { SqlClient } from "effect/sql";
+import { filesIn, inMemory, type PackFiles, Packs } from "./Packs.ts";
+
+/** How long a copy that's never replaced is kept, checked at start. */
+const keptFor = { days: 7 };
+
+interface Row {
+  readonly session: string;
+  readonly machine: string;
+  readonly taken_at: string;
+  readonly bytes: number;
+  readonly left: string;
+  readonly skipped: string | null;
+}
+
+export class Snapshots extends Context.Service<
+  Snapshots,
+  {
+    /** Keeps `pack`, a pack's JSON, as the session's copy, replacing any, and answers its size in bytes. */
+    readonly keep: (copy: {
+      readonly session: SessionId;
+      readonly machine: MachineId;
+      readonly pack: Uint8Array;
+      /** The secrets the pack left on the machine. */
+      readonly left: ReadonlyArray<string>;
+    }) => Effect.Effect<number, PlatformError>;
+    /** Says why no new copy could be taken, keeping an earlier one from the same machine. */
+    readonly skip: (
+      session: SessionId,
+      machine: MachineId,
+      reason: string,
+    ) => Effect.Effect<void>;
+    /** The sessions, each with what's held of it from the machine it's on. */
+    readonly attach: (
+      sessions: ReadonlyArray<Session>,
+    ) => Effect.Effect<ReadonlyArray<Session>>;
+    /** Makes the session's copy the move's pack; false when there's none. */
+    readonly copyToMove: (
+      session: SessionId,
+      move: MoveId,
+    ) => Effect.Effect<boolean, PlatformError>;
+    readonly remove: (session: SessionId) => Effect.Effect<void>;
+    /** Deletes every copy but the ones of `live` sessions taken within the last week. */
+    readonly sweep: (live: ReadonlySet<string>) => Effect.Effect<void>;
+  }
+>()("@upkeep/server/moves/Snapshots") {}
+
+const make = (files: PackFiles) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const packs = yield* Packs;
+
+    // One write at a time, so two never share a part file
+    const writing = Semaphore.makeUnsafe(1);
+
+    const rowOf = (session: string) =>
+      sql<Row>`SELECT * FROM session_snapshots WHERE session = ${session}`.pipe(
+        Effect.map((rows) => rows[0]),
+        Effect.orDie,
+      );
+
+    const upsert = (row: Row) =>
+      sql`INSERT INTO session_snapshots (session, machine, taken_at, bytes, "left", skipped)
+        VALUES (${row.session}, ${row.machine}, ${row.taken_at}, ${row.bytes}, ${row.left}, ${row.skipped})
+        ON CONFLICT (session) DO UPDATE SET machine = excluded.machine, taken_at = excluded.taken_at,
+          bytes = excluded.bytes, "left" = excluded."left", skipped = excluded.skipped`.pipe(
+        Effect.orDie,
+      );
+
+    const drop = (session: string) =>
+      files
+        .remove(session)
+        .pipe(
+          Effect.andThen(
+            sql`DELETE FROM session_snapshots WHERE session = ${session}`.pipe(
+              Effect.orDie,
+            ),
+          ),
+        );
+
+    const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+
+    const keep = Effect.fn("Snapshots.keep")(
+      function* (copy: {
+        readonly session: SessionId;
+        readonly machine: MachineId;
+        readonly pack: Uint8Array;
+        readonly left: ReadonlyArray<string>;
+      }) {
+        const bytes = yield* files.write(copy.session, Stream.make(copy.pack));
+
+        yield* upsert({
+          session: copy.session,
+          machine: copy.machine,
+          taken_at: yield* now,
+          bytes,
+          left: JSON.stringify(copy.left),
+          skipped: null,
+        });
+
+        return bytes;
+      },
+      (effect) => writing.withPermits(1)(effect),
+    );
+
+    const skip = Effect.fn("Snapshots.skip")(
+      function* (session: SessionId, machine: MachineId, reason: string) {
+        const row = yield* rowOf(session);
+
+        if (row !== undefined && row.machine === machine && row.bytes > 0)
+          return yield* upsert({ ...row, skipped: reason }).pipe(Effect.asVoid);
+
+        yield* files.remove(session);
+        yield* upsert({
+          session,
+          machine,
+          taken_at: yield* now,
+          bytes: 0,
+          left: "[]",
+          skipped: reason,
+        });
+      },
+      (effect) => writing.withPermits(1)(effect),
+    );
+
+    const attach = Effect.fn("Snapshots.attach")(function* (
+      sessions: ReadonlyArray<Session>,
+    ) {
+      if (sessions.every((session) => session.state === "ended"))
+        return sessions;
+
+      const rows = yield* (
+        sessions.length === 1
+          ? sql<Row>`SELECT * FROM session_snapshots WHERE session = ${sessions[0]?.id ?? ""}`
+          : sql<Row>`SELECT * FROM session_snapshots`
+      ).pipe(Effect.orDie);
+
+      const held = new Map(rows.map((row) => [row.session, row] as const));
+
+      return sessions.map((session): Session => {
+        const row = held.get(session.id);
+
+        return row === undefined ||
+          session.state === "ended" ||
+          row.machine !== session.machine
+          ? session
+          : Object.assign({}, session, {
+              snapshot: {
+                at: DateTime.makeUnsafe(row.taken_at),
+                bytes: row.bytes,
+                ...(row.skipped !== null && { skipped: row.skipped }),
+              },
+            });
+      });
+    });
+
+    const copyToMove = Effect.fn("Snapshots.copyToMove")(function* (
+      session: SessionId,
+      move: MoveId,
+    ) {
+      const kept = yield* files.read(session);
+
+      if (Option.isNone(kept)) return false;
+
+      yield* packs.write(move, kept.value);
+
+      return true;
+    });
+
+    const remove = Effect.fn("Snapshots.remove")(
+      function* (session: SessionId) {
+        if ((yield* rowOf(session)) !== undefined) yield* drop(session);
+      },
+      (effect) => writing.withPermits(1)(effect),
+    );
+
+    const sweep = Effect.fn("Snapshots.sweep")(
+      function* (live: ReadonlySet<string>) {
+        const oldest = DateTime.formatIso(
+          DateTime.subtract(yield* DateTime.now, keptFor),
+        );
+
+        const rows = yield* sql<Row>`SELECT * FROM session_snapshots`.pipe(
+          Effect.orDie,
+        );
+
+        const kept = new Set<string>();
+
+        for (const row of rows)
+          if (live.has(row.session) && row.taken_at >= oldest) {
+            if (row.bytes > 0) kept.add(row.session);
+          } else yield* drop(row.session);
+
+        yield* files.sweep(kept);
+      },
+      (effect) => writing.withPermits(1)(effect),
+    );
+
+    return Snapshots.of({ keep, skip, attach, copyToMove, remove, sweep });
+  });
+
+export const layer = Layer.effect(
+  Snapshots,
+  filesIn("snapshots").pipe(Effect.flatMap(make)),
+);
+
+/** With the copies kept in memory, for the service tests. */
+export const layerMemory = Layer.effect(
+  Snapshots,
+  Effect.suspend(() => make(inMemory())),
+);
+
+export const keeper = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sessions = yield* Sessions.Service;
+    const infra = yield* Infra.Service;
+    const snapshots = yield* Snapshots;
+
+    /** Whether a session still needs a copy: it's going on, away from the machine that holds them. */
+    const wanted = (session: Session, holder: MachineId | undefined) =>
+      session.state !== "ended" && session.machine !== holder;
+
+    const { coordinatorMachine } = yield* infra.settings();
+
+    const live = yield* sessions.list({
+      states: ["starting", "running", "waiting", "idle", "compacting"],
+    });
+
+    yield* snapshots.sweep(
+      new Set(
+        live
+          .filter((session) => wanted(session, coordinatorMachine))
+          .map((session) => session.id),
+      ),
+    );
+
+    yield* sessions.changes().pipe(
+      Stream.runForEach((session) =>
+        infra.settings().pipe(
+          Effect.flatMap((settings) =>
+            wanted(session, settings.coordinatorMachine)
+              ? Effect.void
+              : snapshots.remove(session.id),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`Couldn't drop ${session.id}'s copy`, cause),
+          ),
+        ),
+      ),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+  }),
+);

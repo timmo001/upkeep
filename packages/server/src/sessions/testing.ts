@@ -51,6 +51,7 @@ import {
   type WorkerClient,
 } from "../machines/Channel.ts";
 import { place } from "../machines/place.ts";
+import { layerMemory as snapshotsMemory } from "../moves/Snapshots.ts";
 import { Packs, layerMemory as packsMemory } from "../moves/Packs.ts";
 import { layerMemory as filesMemory } from "../requests/Files.ts";
 import * as RunsTesting from "../runs/testing.ts";
@@ -921,6 +922,7 @@ export const sessionId = Schema.decodeUnknownSync(SessionId);
 export const layer = (options: RunsTesting.Options = {}) =>
   layerSql.pipe(
     Layer.provideMerge(standIns),
+    Layer.provideMerge(snapshotsMemory),
     Layer.provideMerge(packsMemory),
     Layer.provideMerge(filesMemory),
     Layer.provideMerge(checksLayer),
