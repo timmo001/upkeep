@@ -321,24 +321,6 @@ test.each([
   },
 );
 
-test("a service.json that appears by the second look still links", async () => {
-  const calls: Array<string> = [];
-  const service = await serviceState();
-
-  const own = service.own.pipe(
-    Effect.tap(() =>
-      Effect.promise(() => service.write(JSON.stringify({ pid: 42 }))),
-    ),
-  );
-
-  await Effect.runPromise(
-    make(binary({}, calls), where, own).onCreated(created),
-  );
-  await service.remove();
-
-  expect(calls).toEqual(["sessions.link"]);
-});
-
 test("a step waits for the link still under way for its session, then has its notice", async () => {
   await Effect.runPromise(
     Effect.scoped(

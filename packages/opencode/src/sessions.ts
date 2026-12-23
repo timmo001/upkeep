@@ -88,11 +88,7 @@ export const make = (
 
       if (fromHomeAssistant(created)) return;
 
-      // `session.created` isn't sent again, so a "no" is looked at twice
-      if (
-        !(yield* own) &&
-        !(yield* Effect.sleep("1 second").pipe(Effect.andThen(own)))
-      ) {
+      if (!(yield* own)) {
         yield* Effect.logWarning(
           `upkeep: not linking ${created.sessionID}: this process (pid ${process.pid}) isn't this machine's OpenCode service, as opencode/service.json under XDG_STATE_HOME names another pid or can't be read`,
         );
