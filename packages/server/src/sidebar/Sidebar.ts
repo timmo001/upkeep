@@ -10,15 +10,21 @@ import type {
 } from "@upkeep/api/coordinators/Schema";
 import type { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
-import type { CatchUp, CommitDetail, CommitList } from "@upkeep/api/sidebar";
+import type {
+  CatchUp,
+  CommitCompare,
+  CommitDetail,
+  CommitList,
+} from "@upkeep/api/sidebar";
 import { Context, type Effect } from "effect";
-import type { CommitNotFound } from "./commit-detail.ts";
+import type { CommitNotFound, CompareNotFound } from "./commit-detail.ts";
 import type { Cursor } from "./commits.ts";
 
-/** Which commits to list: those of the repositories of `coordinator` (every active coordinator's when it's missing), narrowed to `repo`, the `limit` after the cursor. */
+/** Which commits to list: those of the repositories of `coordinator` (every active coordinator's when it's missing), narrowed to `repo` and to those made after `since`, the `limit` after the cursor. */
 export interface CommitsQuery {
   readonly coordinator?: CoordinatorId;
   readonly repo?: RepoSlug;
+  readonly since?: number;
   readonly before?: Cursor;
   readonly limit?: number;
 }
@@ -35,6 +41,12 @@ export class Sidebar extends Context.Service<
       readonly repo: RepoSlug;
       readonly sha: string;
     }) => Effect.Effect<CommitDetail, CommitNotFound | GitHubUnavailable>;
+    /** What `head` changes over `base`, kept between two full shas and for a minute otherwise. */
+    readonly compare: (input: {
+      readonly repo: RepoSlug;
+      readonly base: string;
+      readonly head: string;
+    }) => Effect.Effect<CommitCompare, CompareNotFound | GitHubUnavailable>;
     /** What has changed for the coordinator since the user last caught up. */
     readonly catchUp: (
       input: CoordinatorRef,

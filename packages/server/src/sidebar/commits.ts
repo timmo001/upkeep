@@ -142,6 +142,13 @@ export const pageOf = <C extends Cursor>(
   };
 };
 
+/** Whether a source's reads go back past `since`: the last GitHub listed was made by then. */
+export const reachesSince = (reads: ReadonlyArray<Cursor>, since: number) => {
+  const last = reads.at(-1);
+
+  return last !== undefined && last.at <= since;
+};
+
 /** Whether a source's reads reach far enough for a page: more than `limit` of them are older than the cursor (counting only those strictly older, so commits at the cursor's own time never make it fall short), so a page, and whether another follows, can be had from them. */
 export const reachesPage = (
   reads: ReadonlyArray<Cursor>,

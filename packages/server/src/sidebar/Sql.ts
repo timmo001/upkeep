@@ -54,7 +54,7 @@ import { SqlClient } from "effect/sql";
 import { UserGitHub } from "../github/UserGitHub.ts";
 import { RunningVersion } from "../host/guard.ts";
 import { catchUpOf, firstLookBackMs } from "./catch-up.ts";
-import { type Content, readCommit } from "./commit-detail.ts";
+import { type Content, readCommit, readCompare } from "./commit-detail.ts";
 import {
   type Builds,
   CommitReply,
@@ -66,6 +66,7 @@ import {
   type Read,
   readOf,
   reachesPage,
+  reachesSince,
 } from "./commits.ts";
 import { type CommitsQuery, Sidebar } from "./Sidebar.ts";
 
@@ -80,6 +81,12 @@ const mostPages = 30;
 
 /** The most sources every coordinator's commits are read from together. */
 const mostSources = 60;
+
+/** The most comparisons kept: each holds up to 2 MiB of diff and the texts of its semantic diffs. */
+const keptComparisons = 50;
+
+/** A full sha names one commit for good; a branch or tag moves. */
+const fullSha = /^[0-9a-f]{40}$/;
 
 /** The most compared builds kept. */
 const mostComparisons = 40;
@@ -127,6 +134,53 @@ export const layerSql = Layer.effect(
       },
       {
         capacity: keptCommits,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+      },
+    );
+
+    // Keys are newline-separated: a branch name can hold `@`, and no part a newline
+    const comparisons = yield* Cache.makeWith(
+      (key: string) => {
+        const [repo = "", base = "", head = ""] = key.split("\n");
+
+        return readCompare(user, RepoSlug.make(repo), base, head);
+      },
+      {
+        capacity: keptComparisons,
+        timeToLive: (exit) => {
+          if (!Exit.isSuccess(exit)) return Duration.zero;
+
+          return fullSha.test(exit.value.base) && fullSha.test(exit.value.head)
+            ? Duration.infinity
+            : Duration.minutes(1);
+        },
+      },
+    );
+
+    // What the default branch was at a point in the past, by `repo` and time
+    const tipsAt = yield* Cache.makeWith(
+      (key: string) => {
+        const [repo = "", since = ""] = key.split("\n");
+
+        return user
+          .use((client) =>
+            client.rest(
+              {
+                method: "GET",
+                endpoint: `repos/${repo}/commits`,
+                query: {
+                  until: new Date(Number(since)).toISOString(),
+                  per_page: 1,
+                },
+              },
+              Schema.Array(CommitReply),
+            ),
+          )
+          .pipe(Effect.map((replies) => replies[0]?.sha));
+      },
+      {
+        capacity: keptContains,
         timeToLive: (exit) =>
           Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
       },
@@ -418,6 +472,29 @@ export const layerSql = Layer.effect(
       };
     });
 
+    /**
+     * One comparison per repository of the listed commits (newest first), from
+     * what its default branch was at `since` to the newest of them. A
+     * repository with no commit that old, or that GitHub can't say for, has none.
+     */
+    const rangesSince = (listed: ReadonlyArray<Commit>, since: number) =>
+      Effect.forEach(
+        new Set(listed.map((commit) => commit.repo)),
+        Effect.fnUntraced(function* (repo) {
+          const made = listed.filter((commit) => commit.repo === repo);
+          const head = made[0]?.sha;
+
+          const base = yield* Cache.get(tipsAt, `${repo}\n${since}`).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+
+          return head === undefined || base === undefined
+            ? []
+            : [{ repo, base, head, commits: made.length }];
+        }),
+        { concurrency: 4 },
+      ).pipe(Effect.map((ranges) => ranges.flat()));
+
     const commits = Effect.fn("Sidebar.commits")(function* (
       input: CommitsQuery,
     ) {
@@ -433,22 +510,44 @@ export const layerSql = Layer.effect(
         Math.min(input.limit ?? commitsListed, commitsMost),
       );
 
+      const { since } = input;
+
       const found = yield* marked(sources, (reads) =>
-        reachesPage(reads, input.before, limit),
+        since === undefined
+          ? reachesPage(reads, input.before, limit)
+          : reachesSince(reads, since),
       );
 
-      const page = pageOf(found.commits, input.before, limit);
+      const listed =
+        since === undefined
+          ? found.commits
+          : found.commits.filter((commit) => commit.at > since);
+
+      const page = pageOf(listed, input.before, limit);
 
       return {
         commits: page.commits,
         ...(page.next !== undefined && { next: page.next }),
+        ...(since !== undefined && {
+          ranges: yield* rangesSince(listed, since),
+        }),
         repos: [...new Set(scope.map((source) => source.repo))],
-        notLive: found.commits.filter(
-          (commit) => commit.standing === "not-live",
-        ).length,
+        notLive: listed.filter((commit) => commit.standing === "not-live")
+          .length,
         failed: found.failed,
         at: yield* Clock.currentTimeMillis,
       };
+    });
+
+    const compare = Effect.fn("Sidebar.compare")(function* (input: {
+      readonly repo: RepoSlug;
+      readonly base: string;
+      readonly head: string;
+    }) {
+      return yield* Cache.get(
+        comparisons,
+        `${input.repo}\n${input.base}\n${input.head}`,
+      );
     });
 
     /** Whether the build `version` names lacks the commit: `undefined` when it names no commit or GitHub can't say. */
@@ -635,6 +734,6 @@ export const layerSql = Layer.effect(
       return yield* catchUpSince(input, now);
     });
 
-    return Sidebar.of({ commits, commit, catchUp, markSeen });
+    return Sidebar.of({ commits, commit, compare, catchUp, markSeen });
   }),
 );

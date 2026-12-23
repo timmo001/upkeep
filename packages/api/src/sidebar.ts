@@ -3,7 +3,7 @@
  * group, so nothing in the protocol changes (as `/api/pull-requests` is). Each
  * takes a dashboard or CLI token; times are epoch milliseconds.
  *
- * - `GET commitsPath?coordinator=&repo=&before=&limit=` answers a
+ * - `GET commitsPath?coordinator=&repo=&before=&limit=&since=` answers a
  *   `CommitList`: the newest commits on the default branch of the
  *   coordinator's repositories (its remit and the repositories its open work
  *   is in, as the brief takes them, a folder entry of its remit read through
@@ -15,11 +15,15 @@
  *   coordinator's, `repo` narrows them to one, `limit` (up to `commitsMost`)
  *   says how many, and `before` is a `next` from an earlier answer, asking for
  *   the commits after it; older pages are read from GitHub as they are asked
- *   for.
+ *   for. `since` keeps only the commits made after it, and adds each
+ *   repository's `ranges` to compare.
  * - `GET commitDetailPath?repo=&sha=` answers a `CommitDetail`: one commit of
  *   any repository the user can read, with its message, parents, standing and
  *   diff against its first parent. A commit never changes, so what GitHub gave
  *   is kept and asked for once; only its standing is worked out afresh.
+ * - `GET commitComparePath?repo=&base=&head=` answers a `CommitCompare`: what
+ *   `head` changes over `base`, as one diff. Between two full shas it is kept;
+ *   with a branch or tag name it is read again after a minute.
  * - `GET catchUpPath?coordinator=` answers a `CatchUp`: what has happened for a
  *   coordinator since the point its user last pressed Caught up, put together
  *   from facts with no model. `PUT catchUpPath?coordinator=` moves that point
@@ -35,6 +39,7 @@ import { SemanticFile } from "./pull-requests.ts";
 
 export const commitsPath = "/api/commits";
 export const commitDetailPath = "/api/commits/detail";
+export const commitComparePath = "/api/commits/compare";
 export const catchUpPath = "/api/catch-up/seen";
 
 /** Upkeep's own repository, the one whose commits are marked against builds. */
@@ -76,11 +81,24 @@ export const Commit = Schema.Struct({
 
 export interface Commit extends Schema.Schema.Type<typeof Commit> {}
 
+/** The commits of one repository since a point, as a comparison: what its default branch was then, and its newest listed commit now. */
+export const CommitRange = Schema.Struct({
+  repo: RepoSlug,
+  base: Schema.NonEmptyString,
+  head: Schema.NonEmptyString,
+  /** How many of the listed commits it covers. */
+  commits: Schema.Int,
+});
+
+export interface CommitRange extends Schema.Schema.Type<typeof CommitRange> {}
+
 export const CommitList = Schema.Struct({
   /** Newest first, at most `limit` (`commitsListed` by default). */
   commits: Schema.Array(Commit),
   /** What to ask `before` for the commits after these; missing when there are none. */
   next: Schema.optionalKey(Schema.NonEmptyString),
+  /** With `since`: each repository's changes since then, as one comparison. */
+  ranges: Schema.optionalKey(Schema.Array(CommitRange)),
   /** The repositories the commits are of, before `repo` narrowed them, for a filter by repository. */
   repos: Schema.Array(RepoSlug),
   /** How many of the commits read, listed or not, aren't on a machine yet. */
@@ -115,7 +133,7 @@ export const CommitDetail = Schema.Struct({
   deletions: Schema.Int,
   /** How many files `patch` names. */
   files: Schema.Int,
-  /** GitHub listed only the first of its files, and `patch` names no more. */
+  /** It changes more files than the first 300, the only ones `patch` names. */
   more: Schema.Boolean,
   /** Against the first parent, at most 2 MiB; a file left out (binary, or too big) says why in its place. */
   patch: Schema.String,
@@ -124,6 +142,39 @@ export const CommitDetail = Schema.Struct({
 });
 
 export interface CommitDetail extends Schema.Schema.Type<typeof CommitDetail> {}
+
+export const CommitCompare = Schema.Struct({
+  repo: RepoSlug,
+  /** The base and head as they were asked for: full shas, or branch or tag names. */
+  base: Schema.NonEmptyString,
+  head: Schema.NonEmptyString,
+  /** Its page on GitHub. */
+  url: Schema.NonEmptyString,
+  /** How many commits `head` has that `base` hasn't. */
+  total: Schema.Int,
+  /** Those commits, newest first; fewer than `total` when GitHub didn't list them all. */
+  commits: Schema.Array(
+    Schema.Struct({
+      sha: Schema.NonEmptyString,
+      subject: Schema.String,
+      author: Schema.String,
+      at: Schema.Number,
+    }),
+  ),
+  /** Of the files `patch` names. */
+  additions: Schema.Int,
+  deletions: Schema.Int,
+  files: Schema.Int,
+  /** It may change more files than the first 300, the only ones `patch` names. */
+  more: Schema.Boolean,
+  /** From where `head` left `base`, at most 2 MiB; a file left out says why in its place. */
+  patch: Schema.String,
+  semantic: Schema.Array(SemanticFile),
+});
+
+export interface CommitCompare extends Schema.Schema.Type<
+  typeof CommitCompare
+> {}
 
 /**
  * What changed for a coordinator since `since`, the time its user last pressed

@@ -9,6 +9,8 @@
 import {
   CatchUp,
   catchUpPath,
+  CommitCompare,
+  commitComparePath,
   CommitDetail,
   commitDetailPath,
   CommitList,
@@ -33,6 +35,7 @@ const statusOf = (tag: string) => {
       return 401;
     case "CoordinatorNotFound":
     case "CommitNotFound":
+    case "CompareNotFound":
       return 404;
     case "GitHubUnavailable":
       return 502;
@@ -62,6 +65,23 @@ const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
 
 const invalid = (error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status: 400 });
+
+/** The `?repo=` of a query that goes into a GitHub endpoint. */
+const repoOf = (query: URLSearchParams) =>
+  Option.fromNullishOr(query.get("repo")).pipe(
+    Option.flatMap(decodeRepo),
+    // A `.` or `..` half would walk out of the endpoint
+    Option.filter(
+      (slug) => !slug.split("/").some((part) => /^\.+$/.test(part)),
+    ),
+  );
+
+/** A sha, branch or tag as git allows one to be named, with no `..` to walk out of an endpoint or be read as a range. */
+const isRef = (ref: string) =>
+  ref.length <= 200 &&
+  /^[^\s~^:?*[\\]+$/.test(ref) &&
+  !ref.includes("..") &&
+  !ref.split("/").some((part) => part === "" || /^\.+$/.test(part));
 
 /** A route: authorised first, then given the query it was asked with. */
 const guarded = <E extends Failure, R>(
@@ -111,6 +131,7 @@ const commitsQueryOf = (
     repo: query.get("repo"),
     before: query.get("before"),
     limit: query.get("limit"),
+    since: query.get("since"),
   };
 
   const coordinator =
@@ -124,6 +145,8 @@ const commitsQueryOf = (
 
   const limit = asked.limit === null ? undefined : Number(asked.limit);
 
+  const since = asked.since === null ? undefined : Number(asked.since);
+
   if (asked.coordinator !== null && Option.isNone(coordinator))
     return Result.fail("Invalid ?coordinator=");
 
@@ -132,6 +155,13 @@ const commitsQueryOf = (
 
   if (asked.before !== null && before === undefined)
     return Result.fail("Invalid ?before=");
+
+  // The last is the latest time a date can hold
+  if (
+    since !== undefined &&
+    !(Number.isInteger(since) && since >= 0 && since <= 8.64e15)
+  )
+    return Result.fail("?since= is a time in epoch milliseconds");
 
   if (
     limit !== undefined &&
@@ -142,6 +172,7 @@ const commitsQueryOf = (
   return Result.succeed({
     ...(Option.isSome(coordinator) && { coordinator: coordinator.value }),
     ...(Option.isSome(repo) && { repo: repo.value }),
+    ...(since !== undefined && { since }),
     ...(before !== undefined && { before }),
     ...(limit !== undefined && { limit }),
   } satisfies CommitsQuery);
@@ -160,14 +191,7 @@ const commits = guarded("GET", commitsPath, (query) => {
 });
 
 const commitDetail = guarded("GET", commitDetailPath, (query) => {
-  const repo = Option.fromNullishOr(query.get("repo")).pipe(
-    Option.flatMap(decodeRepo),
-    // A `.` or `..` half would walk out of the endpoint
-    Option.filter(
-      (slug) => !slug.split("/").some((part) => /^\.+$/.test(part)),
-    ),
-  );
-
+  const repo = repoOf(query);
   const sha = query.get("sha") ?? "";
 
   if (Option.isNone(repo))
@@ -182,6 +206,29 @@ const commitDetail = guarded("GET", commitDetailPath, (query) => {
     return yield* json(
       CommitDetail,
       yield* sidebar.commit({ repo: repo.value, sha }),
+    );
+  });
+});
+
+const commitCompare = guarded("GET", commitComparePath, (query) => {
+  const repo = repoOf(query);
+  const base = query.get("base") ?? "";
+  const head = query.get("head") ?? "";
+
+  if (Option.isNone(repo))
+    return Effect.succeed(invalid("Say which repository with ?repo="));
+
+  if (!isRef(base) || !isRef(head))
+    return Effect.succeed(
+      invalid("Say what to compare with ?base= and ?head="),
+    );
+
+  return Effect.gen(function* () {
+    const sidebar = yield* Sidebar;
+
+    return yield* json(
+      CommitCompare,
+      yield* sidebar.compare({ repo: repo.value, base, head }),
     );
   });
 });
@@ -202,4 +249,10 @@ const caughtUp = route("PUT", catchUpPath, (coordinator) =>
   }),
 );
 
-export const routes = Layer.mergeAll(commits, commitDetail, seen, caughtUp);
+export const routes = Layer.mergeAll(
+  commits,
+  commitDetail,
+  commitCompare,
+  seen,
+  caughtUp,
+);

@@ -1,20 +1,22 @@
 /**
- * One commit as its page shows it: `GET repos/<repo>/commits/<sha>` read as
- * the user, and the unified diff put together from the files it lists, so the
- * page costs one call plus the two texts of each file sem-jiff reads. GitHub
- * lists the first 300 files and leaves a file's diff out when it is binary or
- * big; the diff here stops at 2 MiB. Each file left out says why in its place.
+ * One commit, or a comparison of two, as its page shows it:
+ * `GET repos/<repo>/commits/<sha>` or `.../compare/<base>...<head>` read as the
+ * user, and the unified diff put together from the files it lists, so the page
+ * costs one call plus the two texts of each file sem-jiff reads. GitHub lists
+ * the first 300 files and leaves a file's diff out when it is binary or big;
+ * the diff here stops at 2 MiB. Each file left out says why in its place.
  */
 import { GitHubUnavailable } from "@upkeep/api/github/Schema";
 import { leftOut } from "@upkeep/api/held/patch";
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
 import type { RepoSlug } from "@upkeep/api/ids";
-import type { CommitDetail } from "@upkeep/api/sidebar";
+import type { CommitCompare, CommitDetail } from "@upkeep/api/sidebar";
 import { Effect, Schema } from "effect";
 import type { UserGitHub } from "../github/UserGitHub.ts";
 import { readable, semanticFiles } from "../pull-requests/semantic-files.ts";
+import { CommitReply, readOf } from "./commits.ts";
 
-/** The most files of one commit that are given a semantic diff. */
+/** The most files of one change that are given a semantic diff. */
 export const maxCommitSemantic = 15;
 
 const File = Schema.Struct({
@@ -59,6 +61,16 @@ export class CommitNotFound extends Schema.TaggedError<CommitNotFound>()(
 ) {
   override get message() {
     return `${this.repo} has no commit ${this.sha} that you can read`;
+  }
+}
+
+/** A base and head GitHub can't compare: one isn't there, they share no history, or the user can't read the repository. */
+export class CompareNotFound extends Schema.TaggedError<CompareNotFound>()(
+  "CompareNotFound",
+  { repo: Schema.String, base: Schema.String, head: Schema.String },
+) {
+  override get message() {
+    return `${this.repo} has nothing to compare between ${this.base} and ${this.head} that you can read`;
   }
 }
 
@@ -143,6 +155,20 @@ export const patchOf = (
   return { patch: sections.join(""), whole };
 };
 
+/** The changed files of a patch to give a semantic diff, at most `maxCommitSemantic`. */
+const semanticOf = (whole: ReadonlyArray<CommitFile>) =>
+  readable(
+    whole.map((file) => ({
+      oldPath: file.previous_filename ?? file.filename,
+      path: file.filename,
+      bothSides:
+        file.patch !== undefined &&
+        file.status !== "added" &&
+        file.status !== "removed",
+    })),
+    maxCommitSemantic,
+  );
+
 /** Reads a commit and its diff, with the semantic diff of up to `maxCommitSemantic` of its changed files against its first parent. */
 export const readCommit = Effect.fn("Sidebar.readCommit")(function* (
   user: UserGitHub["Service"],
@@ -179,17 +205,7 @@ export const readCommit = Effect.fn("Sidebar.readCommit")(function* (
   const { patch, whole } = patchOf(files);
   const parent = found.parents[0]?.sha;
 
-  const compared = readable(
-    whole.map((file) => ({
-      oldPath: file.previous_filename ?? file.filename,
-      path: file.filename,
-      bothSides:
-        file.patch !== undefined &&
-        file.status !== "added" &&
-        file.status !== "removed",
-    })),
-    maxCommitSemantic,
-  );
+  const compared = semanticOf(whole);
 
   const semantic =
     parent === undefined || compared.length === 0
@@ -216,4 +232,95 @@ export const readCommit = Effect.fn("Sidebar.readCommit")(function* (
     patch,
     semantic,
   } satisfies Content;
+});
+
+/** How many files GitHub lists for a comparison at most, so that many may not be all of them. */
+const mostCompared = 300;
+
+const Compared = Schema.Struct({
+  html_url: Schema.NonEmptyString,
+  total_commits: Schema.Int,
+  merge_base_commit: Schema.Struct({ sha: Schema.NonEmptyString }),
+  commits: Schema.Array(CommitReply),
+  files: Schema.optionalKey(Schema.Array(File)),
+});
+
+const decodeCompared = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Compared),
+);
+
+/** A branch, tag or sha as part of an endpoint. */
+const refPath = (ref: string) =>
+  ref.split("/").map(encodeURIComponent).join("/");
+
+/** Reads what `head` changes over `base`, its diff and semantic diffs taken from where `head` left `base`. */
+export const readCompare = Effect.fn("Sidebar.readCompare")(function* (
+  user: UserGitHub["Service"],
+  repo: RepoSlug,
+  base: string,
+  head: string,
+) {
+  const response = yield* user.use((github) =>
+    github
+      .send({
+        method: "GET",
+        endpoint: `repos/${repo}/compare/${refPath(base)}...${refPath(head)}`,
+      })
+      .pipe(
+        // 404 also for two commits with no history between them
+        Effect.catchTag("GitHubHttpError", (error) =>
+          error.status === 404 || error.status === 422
+            ? Effect.succeed(undefined)
+            : Effect.fail(error),
+        ),
+      ),
+  );
+
+  if (response === undefined)
+    return yield* new CompareNotFound({ repo, base, head });
+
+  const found = yield* decodeCompared(response.text).pipe(
+    Effect.tapError(Effect.logError),
+    Effect.mapError(
+      () =>
+        new GitHubUnavailable({
+          message: "GitHub's answer for the comparison couldn't be read",
+        }),
+    ),
+  );
+
+  const files = found.files ?? [];
+  const { patch, whole } = patchOf(files);
+  const compared = semanticOf(whole);
+
+  const semantic =
+    compared.length === 0
+      ? []
+      : yield* user.use((github) =>
+          semanticFiles(
+            github,
+            repo,
+            compared,
+            found.merge_base_commit.sha,
+            head,
+          ),
+        );
+
+  return {
+    repo,
+    base,
+    head,
+    url: found.html_url,
+    total: found.total_commits,
+    commits: found.commits
+      .toReversed()
+      .map((reply) => readOf(repo, reply))
+      .map(({ sha, subject, author, at }) => ({ sha, subject, author, at })),
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+    files: files.length,
+    more: files.length >= mostCompared,
+    patch,
+    semantic,
+  } satisfies CommitCompare;
 });

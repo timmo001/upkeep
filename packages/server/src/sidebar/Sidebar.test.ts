@@ -44,6 +44,8 @@ interface World {
   compare: Record<string, ReadonlyArray<string>>;
   /** What `commits/<ref>` answers, by the ref asked for. */
   pages?: Record<string, ReturnType<typeof commitPage>>;
+  /** What `compare/<base>...<head>` answers in full, by that pair. */
+  comparisons?: Record<string, ReturnType<typeof comparePage>>;
   events: ReadonlyArray<Event>;
   machines: ReadonlyArray<Machine>;
   down: boolean;
@@ -77,13 +79,19 @@ const answer =
     const commits = /^\/repos\/(.+)\/commits$/.exec(call.path)?.[1];
 
     if (commits !== undefined) {
-      const page = Number(new URLSearchParams(call.search).get("page") ?? 1);
+      const query = new URLSearchParams(call.search);
+      const page = Number(query.get("page") ?? 1);
+      const until = query.get("until");
+      const size = Number(query.get("per_page") ?? commitsPerRepo);
 
       return {
         status: 200,
         body: (world.commits[commits] ?? [])
           .map((sha, index) => reply(commits, sha, index))
-          .slice((page - 1) * commitsPerRepo, page * commitsPerRepo),
+          .filter(
+            (each) => until === null || each.commit.committer.date <= until,
+          )
+          .slice((page - 1) * size, page * size),
       };
     }
 
@@ -110,6 +118,10 @@ const answer =
     const compare = /^\/repos\/.+\/compare\/(.+)$/.exec(call.path)?.[1];
 
     if (compare !== undefined) {
+      const compared = world.comparisons?.[compare];
+
+      if (compared !== undefined) return { status: 200, body: compared };
+
       const missing = world.compare[compare];
 
       return missing === undefined
@@ -706,4 +718,76 @@ test("files with no diff from GitHub, or past the cap, say why in their place", 
     ],
   ]);
   expect(found.patch.length).toBeLessThan(2000);
+});
+
+const comparePage = (id: string, commits: ReadonlyArray<string>) => ({
+  html_url: `https://github.com/timmo001/kestrel/compare/${id}`,
+  total_commits: commits.length,
+  merge_base_commit: { sha: sha("9") },
+  commits: commits.map((each, index) => reply("timmo001/kestrel", each, index)),
+  files: commitPage(id, [], [{ filename: "src/a.ts" }]).files,
+});
+
+const compareOf = (base: string, head: string) =>
+  Effect.flatMap(Sidebar, (sidebar) =>
+    sidebar.compare({
+      repo: RepoSlug.make("timmo001/kestrel"),
+      base,
+      head,
+    }),
+  );
+
+test("a comparison is read once between two shas, newest commit first, its semantic diffs from where the two parted", async () => {
+  const seen: Array<Seen> = [];
+  const pair = `${sha("a")}...${sha("b")}`;
+
+  const [first, again] = await run(
+    world({ comparisons: { [pair]: comparePage(pair, ["k1", "k2"]) } }),
+    seen,
+    Effect.all([compareOf(sha("a"), sha("b")), compareOf(sha("a"), sha("b"))]),
+  );
+
+  expect(first).toMatchObject({ total: 2, files: 1, more: false });
+  expect(first.commits.map((commit) => commit.sha)).toEqual(["k2", "k1"]);
+  expect(first.patch).toContain("diff --git a/src/a.ts b/src/a.ts\n");
+  expect(first.semantic[0]?.oldText).toContain(sha("9"));
+  expect(again).toEqual(first);
+  expect(seen.filter((call) => call.path.includes("/compare/"))).toHaveLength(
+    1,
+  );
+});
+
+test("a comparison GitHub can't make is not found", async () => {
+  const failure = await run(
+    world(),
+    [],
+    compareOf("main", "gone").pipe(Effect.flip),
+  );
+
+  expect(failure._tag).toBe("CompareNotFound");
+});
+
+test("commits since a point are only those made after it, with what each repository was then to compare from", async () => {
+  const seen: Array<Seen> = [];
+  // `reply` dates the commit at each index a minute before the one above it
+  const since = Date.UTC(2026, 11, 18, 12, 58, 0);
+
+  const list = await run(
+    world({
+      commits: { "timmo001/kestrel": ["k4", "k3", "k2", "k1"] },
+    }),
+    seen,
+    Effect.flatMap(Sidebar, (sidebar) =>
+      sidebar.commits({
+        coordinator: CoordinatorId.make("kestrel"),
+        since,
+      }),
+    ),
+  );
+
+  expect(list.commits.map((commit) => commit.sha)).toEqual(["k4", "k3"]);
+  expect(
+    list.ranges?.map((range) => [range.base, range.head, range.commits]),
+  ).toEqual([["k2", "k4", 2]]);
+  expect(list.next).toBeUndefined();
 });
