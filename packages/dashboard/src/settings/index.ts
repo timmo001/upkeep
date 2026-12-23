@@ -1365,6 +1365,17 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  private limitsDirty() {
+    return (
+      this.limits !== undefined &&
+      (this.saved === undefined ||
+        JSON.stringify(this.limits) !==
+          JSON.stringify(
+            toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits),
+          ))
+    );
+  }
+
   private settingsSection(form: SettingsForm) {
     return html`<section data-section="times">
       <div class="group">
@@ -3772,6 +3783,8 @@ export class SettingsSheet extends Sheet implements Guard {
           return this.coordinators.some((found) =>
             this.coordinatorChanged(found),
           );
+        case "machines":
+          return this.limitsDirty();
         default:
           return false;
       }
@@ -3792,6 +3805,11 @@ export class SettingsSheet extends Sheet implements Guard {
     if (id === "models" && this.profiles !== undefined) {
       this.profilesForm = toProfilesForm(this.profiles);
       this.say("models", undefined);
+    }
+
+    if (id === "machines") {
+      this.limits = undefined;
+      this.say("limits", undefined);
     }
 
     if (id === "coordinators") {
