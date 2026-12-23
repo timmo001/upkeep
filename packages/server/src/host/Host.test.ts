@@ -925,9 +925,11 @@ test("attached files are read back only by their sender and the server's own cal
       const phone = Redacted.value(
         (yield* infra.issueToken({ name: "Phone", scope: "dashboard" })).secret,
       );
+
       const mine = yield* fileOf(
         yield* upload(dashboard, "mine.png", "image/png"),
       );
+
       const note = yield* fileOf(
         yield* upload(dashboard, "note.png", "image/png"),
       );
