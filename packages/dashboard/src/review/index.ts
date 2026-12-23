@@ -1215,11 +1215,14 @@ export class Review extends Sheet implements AnswerHost {
     if (running !== undefined) return running;
 
     const remote = this.remote.value;
+    const answered =
+      remote === undefined
+        ? Promise.resolve(
+            `The server didn't answer, so the change isn't ${verb === "approve" ? "approved" : "rejected"}. Try again.`,
+          )
+        : remote.runPromise(effect);
 
-    if (remote === undefined) return Promise.resolve();
-
-    const run = remote
-      .runPromise(effect)
+    const run = answered
       .finally(() => this.deciding.delete(key))
       .then((why) => {
         if (why === undefined) return;

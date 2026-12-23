@@ -3312,7 +3312,8 @@ export class Chat extends LitElement {
   private async cancelMove(move: MoveId, title: string) {
     const { remote } = this;
 
-    if (remote === undefined) return;
+    if (remote === undefined)
+      throw new Error("Couldn't cancel the move: the server didn't answer");
 
     let failed: string | undefined;
 
