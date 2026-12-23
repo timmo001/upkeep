@@ -1,6 +1,7 @@
 """Speaking to Upkeep: in time, late, and when something goes wrong on the way."""
 
 import asyncio
+from collections.abc import AsyncGenerator, Callable
 from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from custom_components.upkeep.const import (
     LOST_MESSAGE,
     NOT_DELIVERED_MESSAGE,
 )
+from custom_components.upkeep.link import async_follow
 
 from .fake_upkeep import FakeUpkeep
 
@@ -315,6 +317,50 @@ async def test_token_removed_while_idle(
     upkeep.tokens.clear()
     upkeep.drop()
     await upkeep.until(hass.config_entries.flow.async_progress)
+
+
+async def test_stream_that_never_lasts(
+    hass: HomeAssistant, loaded: MockConfigEntry, upkeep: FakeUpkeep
+) -> None:
+    """One that opens and ends at once is tried less and less, until one lasts."""
+    slept: list[float] = []
+    lasts = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float) -> None:
+        slept.append(delay)
+        if len(slept) == 5:
+            lasts.set()
+            await asyncio.Event().wait()
+        await real_sleep(0)
+
+    async def ends_at_once(
+        opened: Callable[[], None],
+    ) -> AsyncGenerator[None]:
+        opened()
+        if len(slept) == 3:
+            await real_sleep(0.1)
+        return
+        yield
+
+    with (
+        patch("custom_components.upkeep.link.RECONNECT_MAX", 0.05),
+        patch("custom_components.upkeep.link.asyncio.sleep", sleep),
+    ):
+        task = hass.async_create_background_task(
+            async_follow(
+                hass,
+                loaded,
+                ends_at_once,
+                opened=lambda: None,
+                received=lambda _: None,
+                dropped=lambda _: None,
+            ),
+            "stream",
+        )
+        await lasts.wait()
+        task.cancel()
+    assert slept == [0.01, 0.02, 0.04, 0.01, 0.02]
 
 
 async def test_dropped_stream(

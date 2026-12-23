@@ -209,6 +209,10 @@ class UpkeepClient:
             ),
         )
         try:
+            if response.content_type != "text/event-stream":
+                raise UpkeepResponseError(
+                    f"GET {path} answered with {response.content_type}, not a stream"
+                )
             if opened is not None:
                 opened()
             reader = EventReader()

@@ -307,6 +307,19 @@ async def test_dropped_stream(connect: Connect) -> None:
     assert seen == ["req_2"]
 
 
+async def test_not_a_stream(connect: Connect) -> None:
+    """A login page in the stream's place is refused before it counts as open."""
+
+    async def login(_: web.Request) -> web.Response:
+        return web.Response(text="<html>", content_type="text/html")
+
+    client = await connect("GET", "/api/requests/events", login)
+    opened: list[bool] = []
+    with pytest.raises(UpkeepResponseError, match="text/html"):
+        await anext(client.messages(opened=lambda: opened.append(True)))
+    assert not opened
+
+
 async def test_status(connect: Connect) -> None:
     """The document is read whole, with defaults for what's left out."""
     client = await connect("GET", "/api/home/status", answers(200, STATUS))
