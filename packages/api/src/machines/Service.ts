@@ -42,6 +42,8 @@ export interface Interface {
     live?: ReadonlyMap<MachineId, number>,
     options?: PlaceOptions,
   ) => Effect.Effect<MachineId, NoMachine>;
+  /** Gives back a reservation whose session didn't start; nothing from anywhere but the server. */
+  readonly release: (machine: MachineId) => Effect.Effect<void>;
   /** Forgets a machine that has gone for good. */
   readonly forget: (input: MachineRef) => Effect.Effect<void, MachineNotFound>;
   /** Takes the calling machine's load; nothing from anywhere but its own worker's channel. */

@@ -51,7 +51,7 @@ import {
   type Change,
   type WorkerClient,
 } from "../machines/Channel.ts";
-import { place } from "../machines/place.ts";
+import { Choice, placeWithReason } from "../machines/place.ts";
 import { layerMemory as snapshotsMemory } from "../moves/Snapshots.ts";
 import { Packs, layerMemory as packsMemory } from "../moves/Packs.ts";
 import { layerMemory as filesMemory } from "../requests/Files.ts";
@@ -137,6 +137,10 @@ export class Fixture extends Context.Service<
     readonly modelsDie: Ref.Ref<boolean>;
     /** `startSession` fails `RunnerFailed` while this is set. */
     readonly runnerFails: Ref.Ref<boolean>;
+    /** What `startSession` waits on, once the session is made and before it answers. */
+    readonly startGate: Ref.Ref<Effect.Effect<void>>;
+    /** Holds a machine back, so it takes nothing that doesn't name it, or lets it go. */
+    readonly busy: (machine: string, busy: boolean) => Effect.Effect<void>;
     /** `startSession` fails `RunnerFailed` with the message here for a profile that has one, as OpenCode refusing that model does. */
     readonly refusals: Ref.Ref<ReadonlyMap<string, string>>;
     /** Every `worker.message` call that reached a worker, dropped or not, by key. */
@@ -303,6 +307,8 @@ export const standIns = Layer.effectContext(
     const drop = yield* Ref.make(0);
     const stopping = yield* Ref.make(0);
     const runnerFails = yield* Ref.make(false);
+    const startGate = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const moved = yield* PubSub.unbounded<void>();
     const modelsDie = yield* Ref.make(false);
     const refusals = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
@@ -381,6 +387,8 @@ export const standIns = Layer.effectContext(
               );
               yield* Ref.update(briefs, (all) => [...all, brief]);
             }
+
+            yield* yield* Ref.get(startGate);
 
             const session: Session = {
               id: SessionId.make(id),
@@ -804,6 +812,22 @@ export const standIns = Layer.effectContext(
       stopping,
       modelsDie,
       runnerFails,
+      startGate,
+      busy: (machine, busy) =>
+        Ref.update(connections, (all) => {
+          const known = all.get(machine);
+
+          if (known === undefined) return all;
+
+          const { hold: _hold, ...calm } = known.machine;
+
+          return new Map(all).set(machine, {
+            client: known.client,
+            machine: busy
+              ? Object.assign({}, calm, { hold: "fullscreen" as const })
+              : calm,
+          });
+        }).pipe(Effect.andThen(PubSub.publish(moved, undefined))),
       refusals,
       attempts: Ref.get(attempts),
       startAttempts: Ref.get(startAttempts),
@@ -873,20 +897,35 @@ export const standIns = Layer.effectContext(
       place: (request, live) =>
         Ref.get(connections).pipe(
           Effect.map((all) =>
-            place(
+            placeWithReason(
               request,
               [...all.values()].map((entry) => entry.machine),
               live,
             ),
           ),
           Effect.flatMap((placed) =>
-            placed === undefined
-              ? Effect.fail(new NoMachine({ request }))
-              : Effect.succeed(placed),
+            Choice.$is("Placed")(placed)
+              ? Effect.succeed(placed.machine)
+              : Effect.fail(
+                  new NoMachine({
+                    request,
+                    ...(Choice.$is("Busy")(placed) && { busy: true }),
+                  }),
+                ),
           ),
         ),
       reportLoad: () => Effect.die("unused"),
-      changes: () => Stream.empty,
+      changes: () =>
+        Stream.merge(Stream.fromPubSub(changes), Stream.fromPubSub(moved)).pipe(
+          Stream.mapEffect(() =>
+            Ref.get(connections).pipe(
+              Effect.map((all) =>
+                [...all.values()].map((entry) => entry.machine),
+              ),
+            ),
+          ),
+        ),
+      release: () => Effect.void,
       forget: (input) =>
         Ref.get(connections).pipe(
           Effect.flatMap((all) =>
@@ -941,12 +980,15 @@ export const sessionId = Schema.decodeUnknownSync(SessionId);
  * stand-in worker keeps a move's pack as a real worker's upload would.
  * `Fixture` drives the machines.
  */
-export const layer = (options: RunsTesting.Options = {}) =>
-  layerSql.pipe(
-    Layer.provideMerge(standIns),
+/** What Sessions runs over, for a test that builds and drops the service itself, as a restart does. */
+export const withoutSessions = (options: RunsTesting.Options = {}) =>
+  standIns.pipe(
     Layer.provideMerge(snapshotsMemory),
     Layer.provideMerge(packsMemory),
     Layer.provideMerge(filesMemory),
     Layer.provideMerge(checksLayer),
     Layer.provideMerge(RunsTesting.layer(options)),
   );
+
+export const layer = (options: RunsTesting.Options = {}) =>
+  layerSql.pipe(Layer.provideMerge(withoutSessions(options)));

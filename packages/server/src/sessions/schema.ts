@@ -10,7 +10,11 @@
  * start's key as long as the session it made, `session_says` the keys of
  * his messages (and the dedupe keys of answers and daily checks) for 7 days,
  * and `session_wakes` the wakes waiting on a machine, each with the key its
- * delivery will carry. `model_cooldowns` holds each limited model, by
+ * delivery will carry. `session_queued` holds each start waiting for a
+ * machine with room: what it was asked with, and the key and machine of the
+ * attempt under way, so one cut short by a restart isn't started twice. Its
+ * `sessions` row has `queued` set till it launches or ends.
+ * `model_cooldowns` holds each limited model, by
  * `<provider>/<id>`, until its reset: every start and move skips it till then.
  */
 import type { Column } from "../store/baseline.ts";
@@ -64,6 +68,14 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+  `CREATE TABLE IF NOT EXISTS session_queued (
+    session TEXT PRIMARY KEY,
+    spec TEXT NOT NULL,
+    files TEXT,
+    attempt_key TEXT,
+    attempt_machine TEXT,
+    at TEXT NOT NULL
+  ) STRICT`,
   `CREATE TABLE IF NOT EXISTS model_cooldowns (
     model TEXT PRIMARY KEY,
     until TEXT NOT NULL,
@@ -88,4 +100,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "session_wakes", name: "files", type: "TEXT" },
   /** The message a command made, to answer its key with again. */
   { table: "session_says", name: "message", type: "TEXT" },
+  /** 1 while a start waits for a machine with room. */
+  { table: "sessions", name: "queued", type: "INTEGER" },
 ];

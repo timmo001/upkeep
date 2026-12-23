@@ -170,6 +170,7 @@ export const layerService = Layer.effect(
       const agents = counts(
         yield* sql<Held>`SELECT machine, COUNT(*) AS held FROM sessions
           WHERE state IN ('starting', 'running', 'waiting', 'compacting')
+          AND queued IS NULL
           GROUP BY machine`.pipe(Effect.orDie),
       );
 
@@ -487,6 +488,7 @@ export const layerService = Layer.effect(
       setPlacement,
       setName,
       place: placeOn,
+      release: connections.release,
       forget,
       reportLoad,
       changes,

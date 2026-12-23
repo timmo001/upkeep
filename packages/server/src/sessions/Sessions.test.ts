@@ -35,7 +35,9 @@ import type { StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
 import {
+  Context,
   DateTime,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -49,7 +51,7 @@ import { TestClock } from "effect/testing";
 import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Files } from "../requests/Files.ts";
-import { Fixture, layer, type Options } from "./testing.ts";
+import { Fixture, layer, withoutSessions, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 import { Relocation } from "./Relocation.ts";
 import { workerNotes } from "./workerNotes.ts";
@@ -5492,4 +5494,238 @@ test("a reviewer that reports on work that is already done is ended once, with o
   expect(result.endings).toEqual([
     "Ending reviewer Reviewer: its report is in",
   ]);
+});
+
+/** Gives what a change to the machines sets off its turns. */
+const drained = Effect.gen(function* () {
+  yield* settle;
+
+  for (let turn = 0; turn < 300; turn++) yield* Effect.yieldNow;
+});
+
+test("a start with every machine busy waits, counted on none of them, and launches oldest first once there's room", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("beta");
+      yield* fixture.busy("alpha", true);
+      yield* fixture.busy("beta", true);
+
+      const first = yield* begin({ title: "First" });
+
+      yield* TestClock.adjust("1 second");
+
+      const second = yield* begin({ title: "Second" });
+      const onAlpha = yield* sessions.list({ machine: alpha });
+      const attempted = (yield* fixture.started).length;
+
+      yield* fixture.busy("alpha", false);
+      yield* fixture.busy("beta", false);
+      yield* drained;
+
+      return {
+        first,
+        second,
+        onAlpha,
+        attempted,
+        all: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  const { first, second, all } = result;
+  const became = (id: SessionId) => all.find((each) => each.replaces === id);
+
+  expect(first).toMatchObject({
+    state: "waiting",
+    queued: true,
+    until: "Waiting for a machine with room",
+  });
+  expect(first.id).toStartWith("wait_");
+  expect(result.onAlpha).toEqual([]);
+  expect(result.attempted).toBe(0);
+  // Alpha, though both waiting starts name it: neither counts against it
+  expect(became(first.id)).toMatchObject({
+    id: "ses_w1_alpha",
+    machine: "alpha",
+  });
+  expect(became(second.id)?.id).toStartWith("ses_w2_");
+  expect(all.find((each) => each.id === first.id)?.state).toBe("ended");
+  expect(all.filter((each) => each.queued === true)).toEqual([]);
+});
+
+test("a wake sent to a waiting start reaches what it becomes, and so does reading its transcript", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin();
+
+      yield* sessions.wake({
+        session: waiting.id,
+        reason: "ask",
+        message: "one",
+      });
+
+      const stored = yield* wakeRows;
+      const before = yield* sessions.transcript({
+        session: waiting.id,
+        limit: 10,
+      });
+
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+      yield* sessions.wake({
+        session: waiting.id,
+        reason: "ask",
+        message: "two",
+      });
+
+      return {
+        waiting: waiting.id,
+        stored,
+        before,
+        after: yield* sessions.transcript({ session: waiting.id, limit: 10 }),
+        delivered: yield* fixture.delivered,
+        left: yield* wakeRows,
+      };
+    }),
+  );
+
+  expect(result.stored.map((wake) => wake.session)).toEqual([result.waiting]);
+  expect(result.before.messages).toEqual([]);
+  expect(result.after.session).toBe(SessionId.make("ses_w1_alpha"));
+  expect(
+    toSession(result.delivered, "ses_w1_alpha").map((each) => each.message),
+  ).toEqual(["one", "two"]);
+  expect(result.left).toEqual([]);
+});
+
+test("ending a waiting start cancels it, and one ended while its machine is starting it has that session stopped", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const entered = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<void>();
+
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin();
+
+      yield* sessions.end({ session: waiting.id });
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+
+      const cancelled = yield* sessions.get({ session: waiting.id });
+      const attempted = (yield* fixture.started).length;
+
+      yield* fixture.busy("alpha", true);
+
+      const again = yield* begin({ title: "Again" });
+
+      yield* Ref.set(
+        fixture.startGate,
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(answer)),
+        ),
+      );
+      yield* fixture.busy("alpha", false);
+      yield* Deferred.await(entered);
+      yield* sessions.end({ session: again.id });
+      yield* Deferred.succeed(answer, undefined);
+      yield* drained;
+
+      return {
+        cancelled,
+        attempted,
+        stops: yield* fixture.stops,
+        all: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  expect(result.cancelled.state).toBe("ended");
+  expect(result.cancelled.queued).toBeUndefined();
+  expect(result.attempted).toBe(0);
+  expect(result.stops).toEqual(["ses_w1_alpha"]);
+  expect(result.all.map((each) => each.state)).toEqual(["ended", "ended"]);
+});
+
+test("a restarted server launches what was left waiting once a machine with room connects", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const context =
+        yield* Effect.context<
+          Layer.Success<ReturnType<typeof withoutSessions>>
+        >();
+      const server = Layer.build(Layer.fresh(layerSql)).pipe(
+        Effect.provideContext(context),
+        Effect.map((built) => Context.get(built, Service)),
+      );
+
+      yield* fixture.connect("alpha");
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* Effect.scoped(
+        server.pipe(Effect.flatMap((sessions) => sessions.start(spec()))),
+      );
+
+      yield* fixture.disconnect("alpha");
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const sessions = yield* server;
+
+          yield* drained;
+
+          const early = yield* sessions.get({ session: waiting.id });
+
+          yield* fixture.connect("alpha");
+          yield* drained;
+
+          return { waiting, early, all: yield* sessions.list({}) };
+        }),
+      );
+    }).pipe(Effect.provide(withoutSessions())),
+  );
+
+  expect(result.early.queued).toBe(true);
+  expect(
+    result.all.find((each) => each.replaces === result.waiting.id),
+  ).toMatchObject({ machine: "alpha" });
+});
+
+test("a start waiting for a machine is never taken for a stall", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      yield* sessions.observe({ session: own.id, state: "idle" });
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin({ parent: own.id });
+
+      for (let turn = 0; turn < 4; turn++) {
+        yield* TestClock.adjust("16 minutes");
+        yield* drained;
+      }
+
+      return {
+        waiting: yield* sessions.get({ session: waiting.id }),
+        told: toSession(yield* fixture.delivered, own.id),
+      };
+    }),
+  );
+
+  expect(result.waiting.queued).toBe(true);
+  expect(result.told).toEqual([]);
 });

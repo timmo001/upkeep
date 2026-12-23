@@ -189,6 +189,7 @@ const run = <A, E>(
       setPlacement: unused,
       setName: unused,
       place: unused,
+      release: unused,
       forget: unused,
       reportLoad: unused,
       changes: () => Stream.empty,

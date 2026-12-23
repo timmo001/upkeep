@@ -203,6 +203,7 @@ export const desktops = (
         setPlacement: unused,
         setName: unused,
         place: unused,
+        release: unused,
         forget: unused,
         reportLoad: unused,
         changes: () => Stream.empty,

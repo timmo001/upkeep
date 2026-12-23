@@ -104,6 +104,8 @@ export class Connections extends Context.Service<
     readonly reserved: Effect.Effect<ReadonlyMap<MachineId, number>>;
     /** Counts a session about to start there; forgotten when its connection goes. */
     readonly reserve: (machine: MachineId) => Effect.Effect<void>;
+    /** Drops the newest reservation: the session it counted didn't start. */
+    readonly release: (machine: MachineId) => Effect.Effect<void>;
     /** Emits when something a machine list shows may have changed. */
     readonly moved: Stream.Stream<void>;
     /** Says a machine list may have changed. */
@@ -200,6 +202,11 @@ export const layer = Layer.effect(
           new Map(map).set(machine, [...(map.get(machine) ?? []), now]),
         );
       });
+
+    const release = (machine: MachineId) =>
+      Ref.update(given, (map) =>
+        new Map(map).set(machine, (map.get(machine) ?? []).slice(0, -1)),
+      );
 
     const report = (
       connection: Connection,
@@ -333,6 +340,7 @@ export const layer = Layer.effect(
       loads,
       reported: Ref.get(reports),
       reserved,
+      release,
       reserve,
       moved: Stream.fromPubSub(nudges),
       touch,

@@ -70,6 +70,8 @@ export const layerRemote = Layer.effect(
       setPlacement: (input) => call(client["machines.setPlacement"](input)),
       setName: (input) => call(client["machines.setName"](input)),
       place: (input) => call(client["machines.place"](input)),
+      // A call over RPC reserves nothing, so it has nothing to give back
+      release: () => Effect.void,
       forget: (input) => call(client["machines.forget"](input)),
       reportLoad: (input) => call(client["machines.reportLoad"](input)),
       changes: () => stream(client["machines.changes"]()),

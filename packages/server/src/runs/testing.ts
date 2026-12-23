@@ -322,6 +322,7 @@ export const standIns = Layer.effectContext(
       setPlacement: unused,
       setName: unused,
       place: unused,
+      release: unused,
       forget: unused,
       reportLoad: unused,
       changes: () => SubscriptionRef.changes(seen),

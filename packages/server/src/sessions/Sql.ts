@@ -1,7 +1,7 @@
 /**
  * The Sessions service over the store: `layerSql`, the one implementation. It
- * owns the `sessions`, `sessions_search`, `session_starts`, `session_says`
- * and `session_wakes` tables and an in-process `PubSub` of every session as
+ * owns the `sessions`, `sessions_search`, `session_starts`, `session_says`,
+ * `session_wakes` and `session_queued` tables and an in-process `PubSub` of every session as
  * it's written, after its transaction commits, which Live and the dashboard's
  * rail apply. Transcripts stay on the session's machine: everything that
  * reaches a session goes through the worker channel, with a key where a
@@ -94,7 +94,7 @@ import {
   SkillsRefused,
   type SessionRef,
   type SetModel,
-  type StartSpec,
+  StartSpec,
   Stopped,
   type TranscriptMessage,
   type Wake,
@@ -102,12 +102,14 @@ import {
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
+import type { RequestFile } from "@upkeep/api/files";
 import { movedText, whenText } from "@upkeep/api/sessions/moved";
 import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
 import { WorkNotFound } from "@upkeep/api/work/Schema";
 import {
   Context,
+  Data,
   DateTime,
   Duration,
   Effect,
@@ -118,6 +120,7 @@ import {
   Option,
   Predicate,
   PubSub,
+  Queue,
   Result,
   Schedule,
   Schema,
@@ -128,6 +131,7 @@ import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { canTakeWork } from "../machines/load.ts";
 import { place } from "../machines/place.ts";
 import { Files } from "../requests/Files.ts";
 import { ServerConfig } from "../store/Config.ts";
@@ -201,7 +205,33 @@ interface Row {
   readonly position: number | null;
   readonly moved: string | null;
   readonly stopped: string | null;
+  readonly queued: number | null;
 }
+
+interface QueuedRow {
+  readonly session: string;
+  readonly spec: string;
+  readonly files: string | null;
+  readonly attempt_key: string | null;
+  readonly attempt_machine: string | null;
+}
+
+const SpecJson = Schema.fromJsonString(StartSpec);
+const encodeSpec = Schema.encodeSync(SpecJson);
+const decodeSpec = Schema.decodeUnknownSync(SpecJson);
+
+/** What a waiting start says it's waiting for. */
+const waitingForRoom = "Waiting for a machine with room";
+
+/** How often waiting starts are tried again: a reservation running out announces nothing. */
+const retryQueuedEvery = Duration.seconds(15);
+
+const waitingStart = (id: string) => id.startsWith("wait_");
+
+/** Why a start on a placed machine made no session: no model can take it, the machine couldn't be asked, or its runner refused. */
+class Unstarted extends Data.TaggedError("Unstarted")<{
+  readonly why: "models" | "link" | "refused";
+}> {}
 
 interface WakeRow {
   readonly id: string;
@@ -272,6 +302,7 @@ const toSession = (row: Row): Session =>
       ["activity", row.activity],
       ["contextPct", row.context_pct],
       ["stateSince", row.state_at],
+      ["queued", row.queued === 1 ? true : null],
     ]),
   );
 
@@ -386,6 +417,12 @@ export const layerSql = Layer.effectContext(
 
     const delivery = yield* Semaphore.make(1);
     const returning = yield* Semaphore.make(1);
+    /** One pass over the waiting starts at a time, so none is launched twice. */
+    const draining = yield* Semaphore.make(1);
+    const nudge = yield* Queue.sliding<void>(1);
+    const drainSoon = Queue.offer(nudge, undefined).pipe(Effect.asVoid);
+    /** Waiting starts already warned that no model can take them. */
+    const noModelFor = new Set<string>();
 
     // What the stuck check knows of each starting, running or waiting
     // session: the state it saw, since when, and the newest activity read
@@ -479,7 +516,7 @@ export const layerSql = Layer.effectContext(
       );
 
     /** The newest live session after `row`, following `replaces` forward; undefined when the last one is ended. */
-    const liveSuccessor = Effect.fnUntraced(function* (row: Row) {
+    const latestSuccessor = Effect.fnUntraced(function* (row: Row) {
       let current = row;
 
       for (;;) {
@@ -489,15 +526,29 @@ export const layerSql = Layer.effectContext(
             Effect.orDie,
           ))[0];
 
-        if (next === undefined) break;
+        if (next === undefined) return current;
 
         current = next;
       }
+    });
+
+    const liveSuccessor = Effect.fnUntraced(function* (row: Row) {
+      const current = yield* latestSuccessor(row);
 
       return current.id === row.id || current.state === "ended"
         ? undefined
         : current;
     });
+
+    /** The row to read a session from: a waiting start that has launched is read from what it became. */
+    const readable = (row: Row) =>
+      waitingStart(row.id) && row.state === "ended"
+        ? latestSuccessor(row)
+        : Effect.succeed(row);
+
+    /** What only a session on a machine can be asked, so a waiting start refuses it. */
+    const launched = (row: Row) =>
+      row.queued === 1 ? Effect.fail(noRunner(row)) : Effect.void;
 
     const pruneKeys = Effect.gen(function* () {
       const cutoff = DateTime.formatIso(
@@ -879,26 +930,27 @@ export const layerSql = Layer.effectContext(
 
     // ---- writing --------------------------------------------------------
 
+    const writeSession = (session: Session, compactedAt?: string) =>
+      Effect.gen(function* () {
+        yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position, queued)
+          VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
+            ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
+            ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
+            ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
+            ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
+            ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null}, ${session.queued === true ? 1 : null})
+          ON CONFLICT (id) DO NOTHING`;
+
+        yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
+        yield* sql`INSERT INTO sessions_search (title, why, id) VALUES (${session.title}, ${session.why}, ${session.id})`;
+      });
+
     const insertSession = Effect.fnUntraced(function* (
       session: Session,
       compactedAt?: string,
     ) {
       yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at, state_at, models, position)
-              VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
-                ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
-                ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
-                ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
-                ${session.replaces ?? null}, ${compactedAt ?? null}, ${DateTime.formatIso(session.startedAt)},
-                ${session.models === undefined ? null : encodeJson(session.models)}, ${session.position ?? null})
-              ON CONFLICT (id) DO NOTHING`;
-
-            yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
-            yield* sql`INSERT INTO sessions_search (title, why, id) VALUES (${session.title}, ${session.why}, ${session.id})`;
-          }),
-        )
+        .withTransaction(writeSession(session, compactedAt))
         .pipe(Effect.orDie);
 
       yield* publish(session.id);
@@ -921,6 +973,7 @@ export const layerSql = Layer.effectContext(
       if (after === undefined) return;
 
       yield* publish(row.id);
+      yield* drainSoon;
       yield* moveEndedWakes(after);
       yield* withdrawUnowned(after);
       yield* unstop(after);
@@ -967,6 +1020,7 @@ export const layerSql = Layer.effectContext(
 
       if (
         row === undefined ||
+        row.queued === 1 ||
         row.state === "ended" ||
         row.state === "compacting"
       )
@@ -1082,7 +1136,7 @@ export const layerSql = Layer.effectContext(
           Effect.catchTag("MachineNotFound", () => Effect.succeed(false)),
         );
 
-      if (!known) return yield* noRunner(row);
+      if (!known && row.queued !== 1) return yield* noRunner(row);
 
       yield* goBack(row.id);
 
@@ -1095,7 +1149,7 @@ export const layerSql = Layer.effectContext(
 
           const store = storeWake(key, row.id, input);
 
-          if (current.state === "compacting") {
+          if (current.state === "compacting" || current.queued === 1) {
             yield* store;
 
             return "stored" as const;
@@ -1240,6 +1294,7 @@ export const layerSql = Layer.effectContext(
       readonly live: number;
     }>`SELECT machine, COUNT(*) AS live FROM sessions
       WHERE state IN ('starting', 'running', 'waiting', 'compacting')
+      AND queued IS NULL
       GROUP BY machine`.pipe(
       Effect.orDie,
       Effect.map(
@@ -1289,15 +1344,198 @@ export const layerSql = Layer.effectContext(
         ? ""
         : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down or too small)`;
 
+    /** Picks a machine for a session and reserves its place there. */
+    const placeStart = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+    ) {
+      return yield* machines.place(
+        {
+          kind: "session",
+          ...(spec.runner !== undefined && { runner: spec.runner }),
+          ...(spec.machine !== undefined && { machine: spec.machine }),
+          ...(prefer.length > 0 && { prefer }),
+        },
+        yield* liveByMachine,
+        { reserve: true },
+      );
+    });
+
     /**
-     * Places the session and asks the machine to start it, on the first model
+     * `placeStart`, waiting for a machine whose link has just dropped. A start
+     * that queues doesn't wait when every capable machine is busy.
+     */
+    const placeOrWait = (
+      spec: StartSpec,
+      prefer: ReadonlyArray<MachineId>,
+      queues = false,
+    ) =>
+      placeStart(spec, prefer).pipe(
+        Effect.retry({
+          schedule: Schedule.spaced(retryEvery),
+          times: startWaits,
+          while: (error) =>
+            queues && error.busy === true
+              ? Effect.succeed(false)
+              : justAway(error.request),
+        }),
+      );
+
+    /**
+     * Asks the machine a session was placed on to start it, on the first model
      * of its list that isn't cooled down and can hold what it starts with. A
      * start the provider refuses moves down the list as a running turn does:
      * a limit cools the model down, a provider error is retried once, too
-     * much context goes to a bigger window; any other refusal is `NoRunner`,
-     * as it always was. Each attempt has a key of its own, kept until the
-     * start has a session.
+     * much context goes to a bigger window. Each attempt has a key of its own,
+     * from `keyFor`, kept until the start has a session. One that makes no
+     * session gives its reservation back.
      */
+    const launchOn = (
+      placed: MachineId,
+      spec: StartSpec,
+      models: Models,
+      brief: string | undefined,
+      coordinator: CoordinatorId,
+      files: { readonly files?: ReadonlyArray<RequestFile> },
+      keyFor: Effect.Effect<string>,
+    ) =>
+      Effect.gen(function* () {
+        const need = estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
+
+        const limits = yield* limitsOf(placed);
+        let from = 0;
+        let larger: number | undefined;
+        let retry = true;
+        let refused: Exclude<Kind, "other"> | undefined;
+
+        for (;;) {
+          const pick = choose({
+            models,
+            from,
+            cooled: yield* cooledNow(),
+            limits,
+            need,
+            larger,
+          });
+
+          if (pick === undefined)
+            return yield* new Unstarted({ why: "models" });
+
+          const key = yield* keyFor;
+          const at = yield* nowIso;
+
+          yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${key}, NULL, ${at}) ON CONFLICT (key) DO NOTHING`.pipe(
+            Effect.orDie,
+          );
+
+          const attempt = yield* viaWorker(placed, (worker) =>
+            worker["worker.startSession"]({
+              key,
+              spec: Object.assign({}, spec, { machine: placed }),
+              profile: pick.profile,
+              ...(brief !== undefined && { brief }),
+              ...files,
+            }),
+          ).pipe(
+            answeredAt(placed),
+            // The same key, so a link that comes back can't start two sessions
+            Effect.retry({
+              schedule: Schedule.spaced(retryEvery),
+              times: startWaits,
+              while: (error) =>
+                Predicate.isTagged(error, "MachineGone")
+                  ? justAway({ kind: "session", machine: placed })
+                  : Effect.succeed(false),
+            }),
+            Effect.result,
+          );
+
+          if (Result.isSuccess(attempt)) {
+            const started = attempt.success;
+
+            yield* sql`UPDATE session_starts SET session = ${started.id} WHERE key = ${key}`.pipe(
+              Effect.orDie,
+            );
+
+            return {
+              started,
+              profile: pick.profile,
+              position: pick.index,
+              refused,
+            };
+          }
+
+          const failure = attempt.failure;
+
+          if (!Predicate.isTagged(failure, "RunnerFailed"))
+            return yield* new Unstarted({ why: "link" });
+
+          const said = refusedOf(failure.message);
+          const kind = classify(said);
+
+          if (kind === "other") return yield* new Unstarted({ why: "refused" });
+
+          refused = kind;
+
+          const model = modelOf(pick.profile);
+
+          if (kind === "limit") {
+            const until = cooldownUntil(said, yield* DateTime.now);
+
+            yield* coolDown(model, until, "limit");
+            yield* warn(
+              `${model} hit a usage limit starting ${spec.title}: skipped until ${whenText(until)}`,
+              coordinator,
+            );
+
+            from = pick.index + 1;
+            retry = true;
+          } else if (kind === "provider" && retry) {
+            retry = false;
+          } else {
+            const limit = limits.get(model);
+
+            if (kind === "context" && limit !== undefined)
+              larger = capacityOf(limit);
+
+            from = pick.index + 1;
+            retry = true;
+          }
+        }
+      }).pipe(Effect.onError(() => machines.release(placed)));
+
+    const noModel = (title: string) =>
+      `Couldn't start ${title}: every model in its list is cooled down or too small`;
+
+    /** A start its caller is waiting on: anything that makes no session is `NoRunner`. */
+    const startOn = (
+      placed: MachineId,
+      spec: StartSpec,
+      models: Models,
+      brief: string | undefined,
+      coordinator: CoordinatorId,
+      files: { readonly files?: ReadonlyArray<RequestFile> },
+    ) =>
+      launchOn(
+        placed,
+        spec,
+        models,
+        brief,
+        coordinator,
+        files,
+        newId("start"),
+      ).pipe(
+        Effect.catchTag("Unstarted", (unstarted) =>
+          Effect.gen(function* () {
+            if (unstarted.why === "models")
+              yield* warn(noModel(spec.title), coordinator);
+
+            return yield* noRunnerFor(spec.runner, placed);
+          }),
+        ),
+      );
+
+    /** Places the session and starts it, or fails: what `start` doesn't queue. */
     const launch = Effect.fnUntraced(function* (
       asked: StartSpec,
       models: Models,
@@ -1308,136 +1546,13 @@ export const layerSql = Layer.effectContext(
       const files = yield* attached(fileIds);
       const { spec, prefer } = yield* bounded(asked, coordinator);
 
-      const placed = yield* machines
-        .place(
-          {
-            kind: "session",
-            ...(spec.runner !== undefined && { runner: spec.runner }),
-            ...(spec.machine !== undefined && { machine: spec.machine }),
-            ...(prefer.length > 0 && { prefer }),
-          },
-          yield* liveByMachine,
-          { reserve: true },
-        )
-        .pipe(
-          Effect.retry({
-            schedule: Schedule.spaced(retryEvery),
-            times: startWaits,
-            while: (error) => justAway(error.request),
-          }),
-          Effect.catchTag("NoMachine", () =>
-            Effect.fail(noRunnerFor(spec.runner, spec.machine, prefer)),
-          ),
-        );
+      const placed = yield* placeOrWait(spec, prefer).pipe(
+        Effect.catchTag("NoMachine", () =>
+          Effect.fail(noRunnerFor(spec.runner, spec.machine, prefer)),
+        ),
+      );
 
-      const need = estimateTokens(spec.prompt) + estimateTokens(brief ?? "");
-
-      const limits = yield* limitsOf(placed);
-      let from = 0;
-      let larger: number | undefined;
-      let retry = true;
-      let refused: Exclude<Kind, "other"> | undefined;
-
-      for (;;) {
-        const pick = choose({
-          models,
-          from,
-          cooled: yield* cooledNow(),
-          limits,
-          need,
-          larger,
-        });
-
-        if (pick === undefined) {
-          yield* warn(
-            `Couldn't start ${spec.title}: every model in its list is cooled down or too small`,
-            coordinator,
-          );
-
-          return yield* noRunnerFor(spec.runner, placed);
-        }
-
-        const key = yield* newId("start");
-        const at = yield* nowIso;
-
-        yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${key}, NULL, ${at})`.pipe(
-          Effect.orDie,
-        );
-
-        const attempt = yield* viaWorker(placed, (worker) =>
-          worker["worker.startSession"]({
-            key,
-            spec: Object.assign({}, spec, { machine: placed }),
-            profile: pick.profile,
-            ...(brief !== undefined && { brief }),
-            ...files,
-          }),
-        ).pipe(
-          answeredAt(placed),
-          // The same key, so a link that comes back can't start two sessions
-          Effect.retry({
-            schedule: Schedule.spaced(retryEvery),
-            times: startWaits,
-            while: (error) =>
-              Predicate.isTagged(error, "MachineGone")
-                ? justAway({ kind: "session", machine: MachineId.make(placed) })
-                : Effect.succeed(false),
-          }),
-          Effect.result,
-        );
-
-        if (Result.isSuccess(attempt)) {
-          const started = attempt.success;
-
-          yield* sql`UPDATE session_starts SET session = ${started.id} WHERE key = ${key}`.pipe(
-            Effect.orDie,
-          );
-
-          return {
-            started,
-            profile: pick.profile,
-            position: pick.index,
-            refused,
-          };
-        }
-
-        const failure = attempt.failure;
-
-        if (!Predicate.isTagged(failure, "RunnerFailed"))
-          return yield* noRunnerFor(spec.runner, placed);
-
-        const said = refusedOf(failure.message);
-        const kind = classify(said);
-
-        if (kind === "other") return yield* noRunnerFor(spec.runner, placed);
-
-        refused = kind;
-
-        const model = modelOf(pick.profile);
-
-        if (kind === "limit") {
-          const until = cooldownUntil(said, yield* DateTime.now);
-
-          yield* coolDown(model, until, "limit");
-          yield* warn(
-            `${model} hit a usage limit starting ${spec.title}: skipped until ${whenText(until)}`,
-            coordinator,
-          );
-
-          from = pick.index + 1;
-          retry = true;
-        } else if (kind === "provider" && retry) {
-          retry = false;
-        } else {
-          const limit = limits.get(model);
-
-          if (kind === "context" && limit !== undefined)
-            larger = capacityOf(limit);
-
-          from = pick.index + 1;
-          retry = true;
-        }
-      }
+      return yield* startOn(placed, spec, models, brief, coordinator, files);
     });
 
     const briefFor = Effect.fnUntraced(function* (
@@ -1475,6 +1590,312 @@ export const layerSql = Layer.effectContext(
       yield* publish(id);
     });
 
+    // ---- waiting starts ------------------------------------------------
+
+    /** Stores a start nothing has room for, and answers with its waiting session. */
+    const enqueue = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      fileIds: ReadonlyArray<string> | undefined,
+      owner: Owner,
+      models: Models,
+      prefer: ReadonlyArray<MachineId>,
+    ) {
+      // Only where it's likely to go: nothing counts a waiting start against it
+      const known = yield* machines.list();
+
+      const machine =
+        prefer.find((id) => known.some((each) => each.id === id)) ??
+        known.find(
+          (each) =>
+            each.connected &&
+            (spec.runner === undefined ||
+              each.capabilities.runners.includes(spec.runner)),
+        )?.id;
+
+      if (machine === undefined)
+        return yield* noRunnerFor(spec.runner, undefined, prefer);
+
+      const session: Session = {
+        id: SessionId.make(yield* newId("wait")),
+        title: spec.title,
+        role: spec.role,
+        owner,
+        why: spec.why,
+        until: waitingForRoom,
+        profile: models[0],
+        models,
+        position: 0,
+        machine,
+        runner: spec.runner ?? "headless",
+        directory: spec.directory ?? "",
+        state: "waiting",
+        startedAt: yield* DateTime.now,
+        queued: true,
+      };
+
+      const at = DateTime.formatIso(session.startedAt);
+      const files = fileIds === undefined ? null : encodeFileIds(fileIds);
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* writeSession(session);
+            yield* sql`INSERT INTO session_queued (session, spec, files, at)
+              VALUES (${session.id}, ${encodeSpec(spec)}, ${files}, ${at})`;
+            // As any start has one, so it's never taken for a subagent
+            yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${session.id}, ${session.id}, ${at})`;
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      yield* publish(session.id);
+
+      const row = yield* requireRow(session.id).pipe(Effect.orDie);
+
+      yield* note(
+        `Queued ${spec.role} ${spec.title} for ${owner.coordinator}: every machine is busy`,
+        row,
+        owner.flagged === undefined ? "info" : "warn",
+      );
+
+      return toSession(row);
+    });
+
+    /** Takes a waiting start off the queue and ends it; false when it had already launched or ended. */
+    const cancelQueued = Effect.fnUntraced(function* (
+      row: Row,
+    ): Effect.fn.Return<boolean> {
+      const cancelled = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          if ((yield* rowOf(row.id))?.queued !== 1) return false;
+
+          const at = yield* nowIso;
+
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* sql`DELETE FROM session_queued WHERE session = ${row.id}`;
+                yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, queued = NULL WHERE id = ${row.id}`;
+              }),
+            )
+            .pipe(Effect.orDie);
+
+          return true;
+        }),
+      );
+
+      if (cancelled) {
+        noModelFor.delete(row.id);
+        yield* markEnded(row);
+      }
+
+      return cancelled;
+    });
+
+    /** Ends a waiting start that can never launch, and tells its coordinator. */
+    const giveUp = Effect.fnUntraced(function* (row: Row, why: string) {
+      if (!(yield* cancelQueued(row))) return;
+
+      const coordinator = decodeCoordinatorId(row.owner_coordinator);
+      const text = `Couldn't start ${row.role} ${row.title}, which was waiting for a machine: ${why}`;
+
+      yield* warn(text, coordinator);
+      yield* wakeCoordinator(coordinator, "worker", text);
+    });
+
+    /** Launches one waiting start if a machine has room for it now; otherwise leaves it waiting. */
+    const startQueued = Effect.fnUntraced(function* (waiting: QueuedRow) {
+      const row = yield* rowOf(waiting.session);
+
+      if (row === undefined || row.queued !== 1) {
+        yield* sql`DELETE FROM session_queued WHERE session = ${waiting.session}`.pipe(
+          Effect.orDie,
+        );
+
+        return;
+      }
+
+      const session = toSession(row);
+      const { owner } = session;
+      const coordinator = owner.coordinator;
+      const models = session.models ?? [session.profile];
+      const { parent: _asked, ...asked } = decodeSpec(waiting.spec);
+
+      const { spec, prefer } = yield* bounded(
+        // A fresh coordinator session takes its waiting starts over
+        owner.parent === undefined
+          ? asked
+          : Object.assign({}, asked, { parent: owner.parent }),
+        coordinator,
+      );
+
+      const brief = yield* briefFor(session.role, coordinator).pipe(
+        Effect.orDie,
+      );
+
+      const files = yield* attached(
+        waiting.files === null ? undefined : decodeFileIds(waiting.files),
+      );
+
+      const known = yield* machines.list();
+      const isKnown = (id: string) => known.some((each) => each.id === id);
+
+      // An attempt cut short goes back to its machine, the only one that can tell it already started
+      const under =
+        waiting.attempt_machine !== null && isKnown(waiting.attempt_machine)
+          ? MachineId.make(waiting.attempt_machine)
+          : undefined;
+
+      const placing = yield* (
+        under === undefined
+          ? placeStart(spec, prefer)
+          : placeStart(Object.assign({}, spec, { machine: under }), [])
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(placing)) {
+        if (
+          placing.failure.busy !== true &&
+          prefer.length > 0 &&
+          !prefer.some(isKnown)
+        )
+          yield* giveUp(row, "every machine on its list has been forgotten");
+
+        return;
+      }
+
+      const placed = placing.success;
+      let saved = waiting.attempt_key;
+
+      // Saved before the machine is asked, so a restart asks with the same one
+      const keyFor = Effect.gen(function* () {
+        const key = saved ?? (yield* newId("start"));
+
+        saved = null;
+        yield* sql`UPDATE session_queued SET attempt_key = ${key}, attempt_machine = ${placed} WHERE session = ${row.id}`.pipe(
+          Effect.orDie,
+        );
+
+        return key;
+      });
+
+      const attempt = yield* launchOn(
+        placed,
+        spec,
+        models,
+        brief,
+        coordinator,
+        files,
+        keyFor,
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(attempt)) {
+        const { why } = attempt.failure;
+
+        if (why === "refused")
+          return yield* giveUp(row, `${placed} refused to start it`);
+
+        if (why === "models") {
+          yield* sql`UPDATE session_queued SET attempt_key = NULL, attempt_machine = NULL WHERE session = ${row.id}`.pipe(
+            Effect.orDie,
+          );
+
+          if (!noModelFor.has(row.id)) {
+            noModelFor.add(row.id);
+            yield* warn(noModel(row.title), coordinator);
+          }
+        }
+
+        return;
+      }
+
+      const { started, profile, position, refused } = attempt.success;
+      const now = yield* DateTime.now;
+      const at = DateTime.formatIso(now);
+
+      const successor = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* rowOf(row.id);
+
+          if (current?.queued !== 1) return undefined;
+
+          const next: Session = {
+            id: started.id,
+            title: current.title,
+            role: session.role,
+            owner: toOwner(current),
+            why: current.why,
+            profile,
+            models,
+            position,
+            machine: started.machine,
+            runner: started.runner,
+            directory: started.directory,
+            state: started.state,
+            startedAt: now,
+            replaces: session.id,
+          };
+
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* writeSession(next);
+                yield* sql`DELETE FROM session_queued WHERE session = ${row.id}`;
+                yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at}, state_at = ${at}, queued = NULL WHERE id = ${row.id}`;
+                yield* sql`UPDATE session_wakes SET session = ${started.id} WHERE session = ${row.id}`;
+              }),
+            )
+            .pipe(Effect.orDie);
+
+          return next;
+        }),
+      );
+
+      // Cancelled while the machine was starting it
+      if (successor === undefined) {
+        yield* viaWorker(placed, (worker) =>
+          worker["worker.stopSession"]({ session: started.id }),
+        ).pipe(Effect.ignore);
+        yield* machines.release(placed);
+
+        return;
+      }
+
+      noModelFor.delete(row.id);
+      yield* publish(row.id);
+      yield* publish(successor.id);
+      yield* passedOver(successor.id, models, profile, position, refused);
+      yield* deliverStored(successor.id);
+
+      const minutes = Math.floor(
+        (DateTime.toEpochMillis(now) -
+          DateTime.toEpochMillis(session.startedAt)) /
+          60_000,
+      );
+
+      const after = yield* requireRow(successor.id).pipe(Effect.orDie);
+
+      yield* note(
+        `Started ${session.role} ${after.title} on ${successor.machine} (waited ${minutes < 1 ? "under a minute" : `${minutes} min`})${skipped(profile, position)}`,
+        after,
+        successor.owner.flagged === undefined ? "info" : "warn",
+      );
+
+      if (successor.owner.flagged !== undefined) yield* holdUnowned(successor);
+    });
+
+    /** Launches every waiting start a machine has room for, oldest first; one that must wait doesn't hold up those behind it. */
+    const drainQueued: Effect.Effect<void> = draining.withPermits(1)(
+      Effect.gen(function* () {
+        const waiting =
+          yield* sql<QueuedRow>`SELECT * FROM session_queued ORDER BY at, session`.pipe(
+            Effect.orDie,
+          );
+
+        for (const each of waiting)
+          yield* startQueued(each).pipe(logged(`starting ${each.session}`));
+      }),
+    );
+
     /** `start`, with files to go with the prompt. */
     const startWith = Effect.fnUntraced(function* (
       spec: StartSpec,
@@ -1490,13 +1911,38 @@ export const layerSql = Layer.effectContext(
 
       const models = yield* profileFor(spec.role, owner);
       const brief = yield* briefFor(spec.role, owner.coordinator);
+      // Only a worker that names no machine waits: what names one bypasses load
+      const waits = spec.role !== "coordinator" && spec.machine === undefined;
 
-      const { started, profile, position, refused } = yield* launch(
-        spec,
+      // Those already waiting go first; a caller that gives up doesn't cut their launch short
+      if (waits)
+        yield* Fiber.join(yield* drainQueued.pipe(Effect.forkIn(scope)));
+
+      const files = yield* attached(fileIds);
+      const bound = yield* bounded(spec, owner.coordinator);
+      const { prefer } = bound;
+
+      const placed = yield* placeOrWait(bound.spec, prefer, waits).pipe(
+        Effect.map(Option.some),
+        Effect.catchTag("NoMachine", (error) =>
+          waits && error.busy === true
+            ? Effect.succeed(Option.none<MachineId>())
+            : Effect.fail(
+                noRunnerFor(bound.spec.runner, bound.spec.machine, prefer),
+              ),
+        ),
+      );
+
+      if (Option.isNone(placed))
+        return yield* enqueue(spec, fileIds, owner, models, prefer);
+
+      const { started, profile, position, refused } = yield* startOn(
+        placed.value,
+        bound.spec,
         models,
         brief,
         owner.coordinator,
-        fileIds,
+        files,
       );
 
       const session: Session = {
@@ -1631,6 +2077,9 @@ export const layerSql = Layer.effectContext(
       fileIds?: ReadonlyArray<string>,
     ) {
       const old = yield* requireRow(input.session);
+
+      yield* launched(old);
+
       const session = toSession(old);
       const { owner } = session;
       const coordinator = owner.coordinator;
@@ -1807,7 +2256,8 @@ export const layerSql = Layer.effectContext(
         ...(input.work === undefined ? [] : [sql`owner_work = ${input.work}`]),
         ...(input.machine === undefined
           ? []
-          : [sql`machine = ${input.machine}`]),
+          : // A waiting start is on no machine yet, whatever its row names
+            [sql`machine = ${input.machine}`, sql`queued IS NULL`]),
         ...(input.states === undefined ? [] : [sql.in("state", input.states)]),
         ...(input.flagged === undefined
           ? []
@@ -1860,6 +2310,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const known = yield* machines
         .get({ machine: MachineId.make(row.machine) })
@@ -1928,8 +2380,31 @@ export const layerSql = Layer.effectContext(
       return found.toReversed();
     });
 
-    const endOne = Effect.fnUntraced(function* (row: Row, notable: boolean) {
+    const endOne = Effect.fnUntraced(function* (
+      row: Row,
+      notable: boolean,
+    ): Effect.fn.Return<void> {
       if (row.state === "ended") return;
+
+      if (row.queued === 1) {
+        if (yield* cancelQueued(row)) {
+          yield* note(
+            `Cancelled waiting start for ${row.role} ${row.title}`,
+            row,
+            "info",
+            notable,
+          );
+
+          return;
+        }
+
+        // It launched while this waited, so what it became ends
+        const successor = yield* liveSuccessor(row);
+
+        if (successor !== undefined) yield* endOne(successor, notable);
+
+        return;
+      }
 
       yield* viaWorker(row.machine, (worker) =>
         worker["worker.stopSession"]({ session: decodeSessionId(row.id) }),
@@ -1941,7 +2416,12 @@ export const layerSql = Layer.effectContext(
 
     // A session's subagents go with it, deepest first, as archiving it always did
     const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
-      const row = yield* requireRow(input.session);
+      const asked = yield* requireRow(input.session);
+      // A waiting start's id ends what it became
+      const row =
+        waitingStart(asked.id) && asked.state === "ended"
+          ? ((yield* liveSuccessor(asked)) ?? asked)
+          : asked;
 
       for (const subagent of yield* subagentsOf(row))
         yield* endOne(subagent, false);
@@ -1958,6 +2438,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const done = yield* viaWorker(row.machine, (worker) =>
         worker["worker.interruptSession"]({ session: input.session }),
@@ -1992,6 +2474,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const done = yield* viaWorker(row.machine, (worker) =>
         worker["worker.renameSession"]({
@@ -2077,6 +2561,8 @@ export const layerSql = Layer.effectContext(
       if (row?.state === "ended")
         return yield* new SessionEnded({ session: decodeSessionId(row.id) });
 
+      if (row !== undefined) yield* launched(row);
+
       const done = yield* viaNewerWorker(
         machine,
         "list or switch models",
@@ -2104,6 +2590,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const done = yield* viaNewerWorker(
         row.machine,
@@ -2604,6 +3092,11 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      if (row.queued === 1)
+        return yield* new FocusFailed({
+          message: `${row.title} is waiting for a machine with room, so there's nothing to open yet.`,
+        });
 
       const all = yield* machines.list();
 
@@ -3206,7 +3699,7 @@ export const layerSql = Layer.effectContext(
     /** A work item reached done: its idle sessions end now, and any still busy when they next go idle. */
     const endForDoneWork = Effect.fnUntraced(function* (work: WorkId) {
       const idle = yield* sql<Row>`SELECT * FROM sessions
-        WHERE owner_work = ${work} AND state = 'idle' AND role != 'coordinator'
+        WHERE owner_work = ${work} AND (state = 'idle' OR queued = 1) AND role != 'coordinator'
         ORDER BY started_at, id`.pipe(Effect.orDie);
 
       const kept = yield* spared();
@@ -3346,28 +3839,61 @@ export const layerSql = Layer.effectContext(
     ) {
       const row = yield* requireRow(input.session);
 
-      return yield* viaWorker(row.machine, (worker) =>
-        worker["worker.transcript"](input),
-      ).pipe(Effect.mapError(() => noRunner(row)));
+      if (row.queued === 1) return { session: input.session, messages: [] };
+
+      const read = yield* readable(row);
+
+      // Cancelled before it started, so there was never anything to read
+      if (waitingStart(read.id))
+        return { session: input.session, messages: [] };
+
+      return yield* viaWorker(read.machine, (worker) =>
+        worker["worker.transcript"](
+          Object.assign({}, input, { session: decodeSessionId(read.id) }),
+        ),
+      ).pipe(Effect.mapError(() => noRunner(read)));
     });
+
+    /** Says nothing until the waiting start launches or is cancelled, then ends. */
+    const followWaiting = (id: string): Stream.Stream<TranscriptMessage> =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const events = yield* PubSub.subscribe(pubsub);
+
+          if ((yield* rowOf(id))?.queued !== 1) return Stream.empty;
+
+          return Stream.fromSubscription(events).pipe(
+            Stream.filter(
+              (session) => session.id === id && session.state === "ended",
+            ),
+            Stream.take(1),
+            Stream.drain,
+          );
+        }),
+      );
 
     const follow = (
       input: FollowSession,
     ): Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner> =>
       Stream.unwrap(
         requireRow(input.session).pipe(
+          Effect.flatMap(readable),
           Effect.flatMap((row) =>
-            channel.worker(MachineId.make(row.machine)).pipe(
-              Effect.map(
-                Option.match({
-                  onNone: () => Stream.fail(noRunner(row)),
-                  onSome: (worker) =>
-                    worker["worker.followSession"](input).pipe(
-                      Stream.mapError(() => noRunner(row)),
-                    ),
-                }),
-              ),
-            ),
+            waitingStart(row.id)
+              ? Effect.succeed(followWaiting(row.id))
+              : channel.worker(MachineId.make(row.machine)).pipe(
+                  Effect.map(
+                    Option.match({
+                      onNone: () => Stream.fail(noRunner(row)),
+                      onSome: (worker) =>
+                        worker["worker.followSession"](
+                          Object.assign({}, input, {
+                            session: decodeSessionId(row.id),
+                          }),
+                        ).pipe(Stream.mapError(() => noRunner(row))),
+                    }),
+                  ),
+                ),
           ),
         ),
       );
@@ -3415,6 +3941,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const said = yield* sql<{
         readonly key: string;
@@ -3479,6 +4007,8 @@ export const layerSql = Layer.effectContext(
 
         if (row.state === "ended")
           return yield* new SessionEnded({ session: input.session });
+
+        yield* launched(row);
       } else {
         const { session } = yield* coordinators.get({
           coordinator: input.coordinator,
@@ -3552,6 +4082,8 @@ export const layerSql = Layer.effectContext(
 
       if (row.state === "ended")
         return yield* new SessionEnded({ session: input.session });
+
+      yield* launched(row);
 
       const key = `command:${input.key}`;
 
@@ -4611,6 +5143,29 @@ export const layerSql = Layer.effectContext(
     yield* Effect.yieldNow;
     yield* catchUpAnswers.pipe(logged("catching up answers"));
 
+    // ---- what tries the waiting starts again ----------------------------
+
+    yield* Queue.take(nudge).pipe(
+      Effect.andThen(drainQueued.pipe(logged("starting what's waiting"))),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    yield* machines.changes().pipe(
+      Stream.filter((all) => all.some(canTakeWork)),
+      Stream.runForEach(() => drainSoon),
+      Effect.forkScoped,
+    );
+
+    yield* Effect.sleep(retryQueuedEvery).pipe(
+      Effect.andThen(drainSoon),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    // Those left waiting when the server stopped
+    yield* drainSoon;
+
     const relocate = Effect.fn("Sessions.relocate")(function* (
       placement: Placement,
     ) {
@@ -4618,6 +5173,7 @@ export const layerSql = Layer.effectContext(
 
       if (
         known === undefined ||
+        known.queued === 1 ||
         known.state === "ended" ||
         (known.machine === placement.machine &&
           known.runner === placement.runner &&
