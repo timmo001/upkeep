@@ -1,19 +1,23 @@
 /**
  * The machine's load, read straight from `/proc` and `/sys` and reported to
- * the server every 15 seconds while the worker is connected. A system without
- * `/proc` reports nothing. A failed read or send is logged once and never
- * touches runs or sessions, and a server too old to take reports is asked
- * once on each link.
+ * the server every 15 seconds while the worker is connected. Whether someone
+ * is at it comes from System Bridge's data files on this machine, left out
+ * when they can't say. A system without `/proc` reports nothing. A failed
+ * read or send is logged once and never touches runs or sessions, and a
+ * server too old to take reports is asked once on each link.
  */
 import type { MachineLoad } from "@upkeep/api/machines/Schema";
 import {
   Cause,
+  Config,
   DateTime,
   Effect,
   FileSystem,
   Layer,
+  Option,
   Path,
   Ref,
+  Schema,
   Stream,
   SubscriptionRef,
 } from "effect";
@@ -88,6 +92,132 @@ const optional = (file: string) =>
     Effect.map((text) => text.trim()),
     Effect.orElseSucceed(() => undefined),
   );
+
+/** System Bridge writes its system data every minute, so one older than this means it isn't running. */
+const bridgeFresh = 3 * 60_000;
+
+/** Seconds without input before nobody counts as at the machine. */
+const idleAfter = 300;
+
+const Flag = Schema.optionalKey(Schema.NullOr(Schema.Boolean));
+const Text = Schema.optionalKey(Schema.NullOr(Schema.String));
+
+const decodeSystem = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      updated: Schema.String,
+      data: Schema.Struct({
+        idle_time: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+        locked: Flag,
+      }),
+    }),
+  ),
+);
+
+const decodeDesktop = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      // `null` where there's no graphical session
+      data: Schema.NullOr(
+        Schema.Struct({
+          windows: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Array(
+                Schema.Struct({
+                  fullscreen: Flag,
+                  minimised: Flag,
+                  content_type: Text,
+                  workspace: Text,
+                  display: Text,
+                }),
+              ),
+            ),
+          ),
+          workspaces: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Array(Schema.Struct({ id: Schema.String, active: Flag })),
+            ),
+          ),
+        }),
+      ),
+    }),
+  ),
+);
+
+/** Whether someone is at the machine, by System Bridge's `system.json` at `now`; nothing when it says nothing current. */
+export const inUseFrom = (text: string, now: number): boolean | undefined => {
+  const file = Option.getOrUndefined(decodeSystem(text));
+
+  if (file === undefined) return undefined;
+
+  const updated = Option.getOrUndefined(DateTime.make(file.updated));
+
+  if (updated === undefined || now - updated.epochMilliseconds > bridgeFresh)
+    return undefined;
+
+  const { locked, idle_time: idle } = file.data;
+
+  // Unknown idle time counts as nobody there
+  return locked !== true && (idle ?? idleAfter) < idleAfter;
+};
+
+/** Outputs with no screen anyone looks at. */
+const virtual = /^(HEADLESS-.*|AGENT(-.*)?|OVERLAY)$/;
+
+/**
+ * Whether a game or full-screen app is showing, by System Bridge's
+ * `desktop.json`; nothing without a graphical session. The file is only
+ * rewritten when the windows change, so its age says nothing.
+ */
+export const fullscreenFrom = (text: string): boolean | undefined => {
+  const data = Option.getOrUndefined(decodeDesktop(text))?.data;
+
+  if (data === undefined || data === null) return undefined;
+
+  const workspaces = data.workspaces ?? [];
+
+  const shown = new Set(
+    workspaces.filter((each) => each.active === true).map((each) => each.id),
+  );
+
+  return (data.windows ?? []).some(
+    (window) =>
+      window.minimised !== true &&
+      (window.fullscreen === true || window.content_type === "game") &&
+      (workspaces.length === 0 || shown.has(window.workspace ?? "")) &&
+      !virtual.test(window.display ?? ""),
+  );
+};
+
+const bridgeData = Effect.gen(function* () {
+  const set = yield* Config.String("XDG_DATA_HOME").pipe(
+    Config.withDefault(""),
+  );
+
+  const data = set || `${yield* Config.String("HOME")}/.local/share`;
+
+  return `${data}/system-bridge/v5/data`;
+}).pipe(Effect.orElseSucceed(() => undefined));
+
+/** `inUse` and `fullscreen` for a reading, both or neither. */
+const presence = Effect.gen(function* () {
+  const directory = yield* bridgeData;
+
+  if (directory === undefined) return {};
+
+  const system = yield* optional(`${directory}/system.json`);
+  const desktop = yield* optional(`${directory}/desktop.json`);
+
+  if (system === undefined || desktop === undefined) return {};
+
+  const now = yield* DateTime.now;
+  const inUse = inUseFrom(system, now.epochMilliseconds);
+  const fullscreen = fullscreenFrom(desktop);
+
+  return inUse === undefined || fullscreen === undefined
+    ? {}
+    : { inUse, fullscreen };
+});
 
 const supplies = "/sys/class/power_supply";
 
@@ -168,6 +298,7 @@ export const read = Effect.fnUntraced(function* (
   const memoryPressure = text === undefined ? undefined : pressure(text);
   const disk = yield* diskOf(worktrees);
   const power = yield* pluggedIn;
+  const user = yield* presence;
 
   const elapsed = before === undefined ? 0 : times.total - before.total;
 
@@ -188,6 +319,7 @@ export const read = Effect.fnUntraced(function* (
     ...(memoryPressure !== undefined && { memoryPressure }),
     ...(disk !== undefined && { disk }),
     ...(power !== undefined && { pluggedIn: power }),
+    ...user,
   };
 
   return { reading, times };

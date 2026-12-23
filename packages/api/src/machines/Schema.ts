@@ -81,6 +81,10 @@ export const MachineLoad = Schema.Struct({
   ),
   /** Left out when it has no battery. */
   pluggedIn: Schema.optionalKey(Schema.Boolean),
+  /** Someone is at its graphical session now. Left out, unknown: no System Bridge, or no graphical session. */
+  inUse: Schema.optionalKey(Schema.Boolean),
+  /** A game or full-screen app is showing on a real display. Left out with `inUse`. */
+  fullscreen: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface MachineLoad extends Schema.Schema.Type<typeof MachineLoad> {}
@@ -106,6 +110,20 @@ export const Load = Schema.Struct({
 
 export interface Load extends Schema.Schema.Type<typeof Load> {}
 
+/**
+ * Why a connected machine takes no new work whatever its load: it's on its
+ * battery, a game or full-screen app is up, its disk is nearly full, or it
+ * stopped reporting its load (`stale`).
+ */
+export const MachineHold = Schema.Literals([
+  "battery",
+  "fullscreen",
+  "disk",
+  "stale",
+]);
+
+export type MachineHold = Schema.Schema.Type<typeof MachineHold>;
+
 export const Machine = Schema.Struct({
   id: MachineId,
   /** What people call it, set from the dashboard or CLI: the id stays the key everywhere. Left out, the id shows. */
@@ -124,6 +142,8 @@ export const Machine = Schema.Struct({
   awaySince: Schema.optionalKey(Instant),
   /** Its load, while it's connected and has reported in the last 60 seconds; left out, unknown. */
   load: Schema.optionalKey(Load),
+  /** Set while it's connected and held back. */
+  hold: Schema.optionalKey(MachineHold),
   /** Upkeep's live agent sessions on it. */
   agents: Schema.optionalKey(Schema.Int),
   /** Upkeep's runs it has in hand. */
@@ -218,4 +238,6 @@ export class WrongMachine extends Schema.TaggedError<WrongMachine>()(
 
 export class NoMachine extends Schema.TaggedError<NoMachine>()("NoMachine", {
   request: PlaceRequest,
+  /** Some machine can take this, but every one that can is full, held back or has just been given work. */
+  busy: Schema.optionalKey(Schema.Boolean),
 }) {}

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { loadavg, meminfo, pressure, stat } from "./Load.ts";
+import {
+  fullscreenFrom,
+  inUseFrom,
+  loadavg,
+  meminfo,
+  pressure,
+  stat,
+} from "./Load.ts";
 
 const meminfoWith = (swapTotal: number, swapFree: number) =>
   [
@@ -29,4 +36,57 @@ test("/proc reads as memory, swap, threads, processor time, load and pressure", 
       "some avg10=1.00 avg60=2.50 avg300=3.00 total=9\nfull avg10=0.00 avg60=0.10 avg300=0.00 total=1",
     ),
   ).toBe(2.5);
+});
+
+test("System Bridge's files say whether someone is at the machine and something is full screen, or nothing", () => {
+  const now = Date.parse("2026-12-18T12:00:00Z");
+
+  const system = (
+    data: {
+      readonly idle_time?: number | null;
+      readonly locked?: boolean | null;
+    },
+    updated = "2026-12-18T11:59:00Z",
+  ) => inUseFrom(JSON.stringify({ module: "system", updated, data }), now);
+
+  expect(system({ idle_time: 20, locked: false })).toBe(true);
+  expect(system({ idle_time: 300, locked: false })).toBe(false);
+  expect(system({ idle_time: 20, locked: true })).toBe(false);
+  expect(system({ idle_time: null, locked: null })).toBe(false);
+  expect(system({ idle_time: 20 }, "2026-12-18T11:56:59Z")).toBeUndefined();
+  expect(inUseFrom("{", now)).toBeUndefined();
+
+  const desktop = (...windows: ReadonlyArray<object>) =>
+    fullscreenFrom(
+      JSON.stringify({
+        data: {
+          windows: windows.map((window) => ({
+            fullscreen: false,
+            minimised: false,
+            content_type: null,
+            workspace: "1",
+            display: "DP-1",
+            ...window,
+          })),
+          workspaces: [
+            { id: "1", active: true },
+            { id: "2", active: false },
+          ],
+        },
+      }),
+    );
+
+  expect(desktop({})).toBe(false);
+  expect(desktop({ fullscreen: true })).toBe(true);
+  expect(desktop({ content_type: "game" })).toBe(true);
+  expect(
+    desktop(
+      { fullscreen: true, minimised: true },
+      { fullscreen: true, workspace: "2" },
+      { fullscreen: true, display: "AGENT-1" },
+      { fullscreen: true, display: "OVERLAY" },
+      { fullscreen: true, display: "HEADLESS-2" },
+    ),
+  ).toBe(false);
+  expect(fullscreenFrom(JSON.stringify({ data: null }))).toBeUndefined();
 });
