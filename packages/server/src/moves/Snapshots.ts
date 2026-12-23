@@ -118,37 +118,34 @@ const make = (files: PackFiles) =>
 
     const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-    const keep = Effect.fn("Snapshots.keep")(
-      function* <E>(copy: {
-        readonly session: SessionId;
-        readonly machine: MachineId;
-        readonly pack: Stream.Stream<Uint8Array, E>;
-        readonly left: ReadonlyArray<string>;
-        readonly still: Effect.Effect<boolean>;
-      }) {
-        const staged = yield* files.stage(copy.session, copy.pack);
+    const keep = Effect.fn("Snapshots.keep")(function* <E>(copy: {
+      readonly session: SessionId;
+      readonly machine: MachineId;
+      readonly pack: Stream.Stream<Uint8Array, E>;
+      readonly left: ReadonlyArray<string>;
+      readonly still: Effect.Effect<boolean>;
+    }) {
+      const staged = yield* files.stage(copy.session, copy.pack);
 
-        // The file and its row change together, even if the caller hangs up
-        const commit = Effect.gen(function* () {
-          if (!(yield* copy.still)) return false;
+      // The file and its row change together, even if the caller hangs up
+      const commit = Effect.gen(function* () {
+        if (!(yield* copy.still)) return false;
 
-          yield* staged.commit;
-          yield* upsert({
-            session: copy.session,
-            machine: copy.machine,
-            taken_at: yield* now,
-            bytes: staged.bytes,
-            left: JSON.stringify(copy.left),
-            skipped: null,
-          });
+        yield* staged.commit;
+        yield* upsert({
+          session: copy.session,
+          machine: copy.machine,
+          taken_at: yield* now,
+          bytes: staged.bytes,
+          left: JSON.stringify(copy.left),
+          skipped: null,
+        });
 
-          return true;
-        }).pipe(Effect.uninterruptible);
+        return true;
+      }).pipe(Effect.uninterruptible);
 
-        return yield* writing.withPermits(1)(commit);
-      },
-      Effect.scoped,
-    );
+      return yield* writing.withPermits(1)(commit);
+    }, Effect.scoped);
 
     const skip = Effect.fn("Snapshots.skip")(
       function* (

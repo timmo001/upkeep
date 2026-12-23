@@ -128,18 +128,20 @@ export const route = Layer.mergeAll(
       const sessions = yield* Sessions;
 
       // Asked before the body is read, and again once it's in, under the lock
-      const still = sessions.get({ session: SessionId.make(session) }).pipe(
-        Effect.option,
-        Effect.map(
-          Option.exists(
-            (found) =>
-              found.state !== "ended" &&
-              found.role !== "coordinator" &&
-              found.owner.run === undefined &&
-              found.machine === caller.machine,
+      const still = sessions
+        .get({ session: SessionId.make(session) })
+        .pipe(
+          Effect.option,
+          Effect.map(
+            Option.exists(
+              (found) =>
+                found.state !== "ended" &&
+                found.role !== "coordinator" &&
+                found.owner.run === undefined &&
+                found.machine === caller.machine,
+            ),
           ),
-        ),
-      );
+        );
 
       if (!(yield* still)) return noSnapshot;
 

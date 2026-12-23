@@ -168,6 +168,7 @@ export const filesIn = (name: string) =>
           Effect.map((staged) => staged.bytes),
         ),
       );
+
     const read = (move: string) =>
       Effect.gen(function* () {
         const file = fileOf(move);

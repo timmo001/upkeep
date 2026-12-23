@@ -249,7 +249,9 @@ test("an upload that finishes after its session moved or ended keeps nothing", a
               { highWaterMark: 0 },
             );
 
-            const sending = yield* Effect.forkChild(put(session, onAlpha, held));
+            const sending = yield* Effect.forkChild(
+              put(session, onAlpha, held),
+            );
 
             yield* Effect.promise(() => reading.promise);
             yield* during;
