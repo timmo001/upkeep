@@ -155,7 +155,7 @@ class MainActivity : ShellActivity() {
 
     bridge.handle("subscribePush") { _, reply ->
       withNotificationPermission { granted ->
-        if (granted) UpkeepPush.subscribe(this) { reply.ok(it) } else reply.ok("denied")
+        if (granted) UpkeepPush.subscribe(this, asked = true) { reply.ok(it) } else reply.ok("denied")
       }
     }
 
@@ -194,8 +194,18 @@ class MainActivity : ShellActivity() {
   /** Subscribes to pushes once a pairing opens Upkeep, asking for notifications first. */
   private fun subscribeAfterPairing() {
     withNotificationPermission { granted ->
-      if (granted) UpkeepPush.subscribe(this) {}
+      if (granted) UpkeepPush.subscribe(this, asked = true) {}
     }
+  }
+
+  /** A registration the server didn't get goes again when the person comes back. */
+  override fun onResume() {
+    super.onResume()
+
+    if (!UpkeepPush.unsent) return
+
+    pushRefreshed = false
+    refreshPush()
   }
 
   /**
@@ -209,6 +219,6 @@ class MainActivity : ShellActivity() {
     if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
 
     pushRefreshed = true
-    UpkeepPush.subscribe(this) {}
+    UpkeepPush.subscribe(this, asked = false) {}
   }
 }

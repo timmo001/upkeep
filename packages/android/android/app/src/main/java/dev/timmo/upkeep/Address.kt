@@ -20,6 +20,7 @@ object Address {
   private const val LEGACY_PUSH = "push"
   private const val SUBSCRIPTION = "subscription"
   private const val PUSH_KEY = "pushKey"
+  private const val REPLACED = "replacedSubscription"
 
   /** The address the app opens, or null before one is given. */
   fun get(context: Context): String? = prefs(context).getString(URL, null)
@@ -47,6 +48,12 @@ object Address {
 
   fun setSubscription(context: Context, id: String?) =
     prefs(context).edit().apply { if (id == null) remove(SUBSCRIPTION) else putString(SUBSCRIPTION, id) }.apply()
+
+  /** The server's id for a subscription a new one takes the place of, until the server has dropped it. */
+  fun replaced(context: Context): String? = prefs(context).getString(REPLACED, null)
+
+  fun setReplaced(context: Context, id: String?) =
+    prefs(context).edit().apply { if (id == null) remove(REPLACED) else putString(REPLACED, id) }.apply()
 
   /** The server's VAPID key this phone last registered with, or null before it kept one. */
   fun pushKey(context: Context): String? = prefs(context).getString(PUSH_KEY, null)

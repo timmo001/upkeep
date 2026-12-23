@@ -5,7 +5,8 @@
  * instance, named for the address, then sends the endpoint and its keys to the
  * server once the distributor has them. A repeat keeps the subscription, so
  * the app sends it again each time it opens, in case the push address changed
- * while it was closed. A changed server key needs a new registration.
+ * while it was closed, and again when the person comes back to it if that
+ * didn't reach the server. A changed server key needs a new registration.
  */
 package dev.timmo.upkeep
 
@@ -23,39 +24,73 @@ object UpkeepPush {
   private val io = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
 
-  /** Told `subscribed` or `default` once the server has the endpoint, as the view's `pushState`. */
-  @Volatile private var waiting: ((String) -> Unit)? = null
+  /** Told `subscribed` or `default` once the server has the endpoint, as the view's `pushState`. Main thread only. */
+  private val waiting = mutableListOf<(String) -> Unit>()
 
-  /** Subscribes this phone to the server's pushes, and calls `done` with the push state. */
-  fun subscribe(activity: Activity, done: (String) -> Unit) {
+  /** Whether a registration tried since the app started hasn't reached the server. */
+  @Volatile
+  var unsent = false
+    private set
+
+  /** Counts each time pushes are turned off, so a registration already on its way stops. Main thread only. */
+  private var turn = 0
+
+  /**
+   * Subscribes this phone to the server's pushes, and calls `done` with the push
+   * state. Unless the person `asked`, the push service picker never opens.
+   */
+  fun subscribe(activity: Activity, asked: Boolean, done: (String) -> Unit) {
     val address = Address.get(activity) ?: return done("default")
     val token = Address.token(activity)
+    val started = turn
+
+    unsent = true
 
     io.execute {
       val key = runCatching { Rpc.call(address, token, "notifier.publicKey") as String }.getOrNull()
 
       main.post {
-        if (key == null) return@post done("default")
+        if (key == null || turn != started) return@post done("default")
 
         Address.setPushWanted(activity, true)
-        replaceForKey(activity, address, token, key)
-        waiting = done
-        UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { found ->
-          // No distributor app on the phone: use the one embedded in the app
-          if (!found) UnifiedPush.saveDistributor(activity, activity.packageName)
-          UnifiedPush.register(activity, address, Build.MODEL, key)
-        }
+        replaceForKey(activity, address, key)
+        waiting.add(done)
+        register(activity, address, key, asked)
       }
+    }
+  }
+
+  /** A saved distributor is used as it is, since looking for one again can open a picker. */
+  private fun register(activity: Activity, address: String, key: String, asked: Boolean) {
+    val send = { UnifiedPush.register(activity, address, Build.MODEL, key) }
+
+    if (UnifiedPush.getSavedDistributor(activity) != null) return send()
+
+    if (!asked) {
+      val distributors = UnifiedPush.getDistributors(activity)
+
+      // Choosing between several is the person's, when they next turn pushes on
+      if (distributors.size > 1) return finish("default")
+
+      UnifiedPush.saveDistributor(activity, distributors.firstOrNull() ?: activity.packageName)
+      return send()
+    }
+
+    UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { found ->
+      // No distributor app on the phone: use the one embedded in the app
+      if (!found) UnifiedPush.saveDistributor(activity, activity.packageName)
+      send()
     }
   }
 
   /**
    * FCM ties a registration to the server key it was made with, and registering
-   * again keeps it, so another key drops the registration and the server's
-   * subscription first. `unregister` never calls `onUnregistered`. A
-   * subscription from before the key was kept can't be trusted.
+   * again keeps it, so another key drops the registration first. `unregister`
+   * never calls `onUnregistered`, but forgets the distributor, which is saved
+   * again. The server's subscription stays until `onEndpoint` has the new one.
+   * A subscription from before the key was kept can't be trusted.
    */
-  private fun replaceForKey(context: Context, address: String, token: String?, key: String) {
+  private fun replaceForKey(context: Context, address: String, key: String) {
     val old = Address.pushKey(context)
     val id = Address.subscription(context)
 
@@ -63,26 +98,27 @@ object UpkeepPush {
 
     if (old == key || (old == null && id == null)) return
 
+    val distributor = UnifiedPush.getSavedDistributor(context)
+
     UnifiedPush.unregister(context, address)
-    Address.setSubscription(context, null)
+    distributor?.let { UnifiedPush.saveDistributor(context, it) }
 
     if (id != null) {
-      io.execute { runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) } }
+      Address.setReplaced(context, id)
+      Address.setSubscription(context, null)
     }
   }
 
   /** Stops this phone's pushes, here and at the server. */
   fun unsubscribe(context: Context, done: () -> Unit) {
     val address = Address.get(context)
-    val id = Address.subscription(context)
+    val ids = listOfNotNull(Address.subscription(context), Address.replaced(context))
     val token = Address.token(context)
 
     forget(context)
 
     io.execute {
-      if (address != null && id != null) {
-        runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }
-      }
+      if (address != null) ids.forEach { drop(address, token, it) }
 
       main.post(done)
     }
@@ -100,8 +136,13 @@ object UpkeepPush {
   fun forget(context: Context, next: String? = null) {
     val saved = Address.get(context)
 
-    if (saved != null && saved != next) UnifiedPush.unregister(context, saved)
+    if (saved != null && saved != next) {
+      UnifiedPush.unregister(context, saved)
+      Address.setReplaced(context, null)
+    }
 
+    turn++
+    unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
   }
@@ -109,7 +150,7 @@ object UpkeepPush {
   internal fun onEndpoint(context: Context, instance: String, endpoint: PushEndpoint) {
     val keys = endpoint.pubKeySet
 
-    if (instance != Address.get(context) || keys == null) return finish("default")
+    if (instance != Address.get(context) || keys == null || !Address.pushWanted(context)) return finish("default")
 
     val subscription =
       JSONObject()
@@ -119,37 +160,61 @@ object UpkeepPush {
 
     val token = Address.token(context)
 
+    unsent = true
+
     io.execute {
       val id =
         runCatching { (Rpc.call(instance, token, "notifier.subscribe", subscription) as JSONObject).getString("id") }.getOrNull()
 
-      if (id != null) Address.setSubscription(context, id)
+      if (id == null) return@execute finish("default")
 
-      finish(if (id != null) "subscribed" else "default")
+      // Turned off while this was on its way
+      if (!Address.pushWanted(context)) {
+        drop(instance, token, id)
+        return@execute finish("default")
+      }
+
+      // The one this takes the place of goes only now, and one that can't be dropped is tried again next time
+      val old = listOfNotNull(Address.replaced(context), Address.subscription(context)).firstOrNull { it != id }
+
+      Address.setSubscription(context, id)
+      unsent = false
+      Address.setReplaced(context, old?.takeUnless { drop(instance, token, it) })
+      finish("subscribed")
     }
   }
 
-  internal fun onFailed() = finish("default")
+  internal fun onFailed() {
+    unsent = true
+    finish("default")
+  }
 
   /** The distributor dropped the registration, so the server's subscription goes too. */
   internal fun onUnregistered(context: Context, instance: String) {
     if (instance != Address.get(context)) return
 
-    val id = Address.subscription(context)
+    val ids = listOfNotNull(Address.subscription(context), Address.replaced(context))
     val token = Address.token(context)
 
+    turn++
+    unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
+    Address.setReplaced(context, null)
 
-    if (id != null) {
-      io.execute { runCatching { Rpc.call(instance, token, "notifier.unsubscribe", JSONObject().put("id", id)) } }
-    }
+    io.execute { ids.forEach { drop(instance, token, it) } }
   }
 
-  private fun finish(state: String) {
-    val done = waiting ?: return
+  /** Takes a subscription off the server's list, and says whether the server did. */
+  private fun drop(address: String, token: String?, id: String): Boolean =
+    runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }.isSuccess
 
-    waiting = null
-    main.post { done(state) }
+  private fun finish(state: String) {
+    main.post {
+      val done = waiting.toList()
+
+      waiting.clear()
+      done.forEach { it(state) }
+    }
   }
 }
