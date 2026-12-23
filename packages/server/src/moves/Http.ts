@@ -84,19 +84,23 @@ export const route = Layer.mergeAll(
 
       const sessions = yield* Sessions;
 
-      const found = yield* sessions
-        .get({ session: SessionId.make(session) })
-        .pipe(Effect.option);
+      // Asked before the body is read, and again once it's in, under the lock
+      const still = sessions.get({ session: SessionId.make(session) }).pipe(
+        Effect.option,
+        Effect.map(
+          Option.exists(
+            (found) =>
+              found.state !== "ended" &&
+              found.role !== "coordinator" &&
+              found.owner.run === undefined &&
+              found.machine === caller.machine,
+          ),
+        ),
+      );
 
-      if (
-        Option.isNone(found) ||
-        found.value.state === "ended" ||
-        found.value.role === "coordinator" ||
-        found.value.owner.run !== undefined ||
-        found.value.machine !== caller.machine
-      )
-        return noSnapshot;
+      if (!(yield* still)) return noSnapshot;
 
+      const id = SessionId.make(session);
       const snapshots = yield* Snapshots;
 
       const body = yield* request.arrayBuffer.pipe(
@@ -119,26 +123,32 @@ export const route = Layer.mergeAll(
       if (Option.isNone(body) || Option.isNone(copy))
         return refused(400, "That isn't a copy of a session");
 
+      let written: boolean;
+
       if (Predicate.hasProperty(copy.value, "skipped"))
-        yield* snapshots.skip(
-          found.value.id,
+        written = yield* snapshots.skip(
+          id,
           caller.machine,
           copy.value.skipped,
+          still,
         );
-      else if (copy.value.sessions.some((each) => each.id === found.value.id))
-        yield* snapshots
+      else if (copy.value.sessions.some((each) => each.id === id))
+        written = yield* snapshots
           .keep({
-            session: found.value.id,
+            session: id,
             machine: caller.machine,
             pack: body.value,
             left: copy.value.folders.flatMap((folder) =>
               Predicate.isTagged(folder, "Git") ? folder.left : [],
             ),
+            still,
           })
           .pipe(Effect.orDie);
       else return refused(400, "That copy isn't of this session");
 
-      yield* (yield* Relocation).republish(found.value.id);
+      if (!written) return noSnapshot;
+
+      yield* (yield* Relocation).republish(id);
 
       return HttpServerResponse.jsonUnsafe({});
     }).pipe(

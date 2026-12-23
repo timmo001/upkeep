@@ -74,6 +74,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
           machine: alpha,
           pack: text(`the copy of ${session}`),
           left: [".env"],
+          still: Effect.succeed(true),
         });
 
       const rows = sql<{
@@ -90,7 +91,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
         yield* mode(`${folder}/ses_one.pack`),
       ];
 
-      yield* snapshots.skip(one, alpha, "too big");
+      yield* snapshots.skip(one, alpha, "too big", Effect.succeed(true));
 
       const moved = yield* snapshots.copyToMove(
         one,
@@ -117,7 +118,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
       const skipped = yield* rows;
 
       // The old machine's copy is no use once another machine can't take one
-      yield* snapshots.skip(two, beta, "too big");
+      yield* snapshots.skip(two, beta, "too big", Effect.succeed(true));
 
       const elsewhere = {
         rows: yield* rows,
@@ -215,6 +216,7 @@ test("a session says it has a copy until it ends or reaches the machine that hol
           machine: alpha,
           pack: text("{}"),
           left: [],
+          still: Effect.succeed(true),
         });
 
       const held = (session: SessionId) =>
@@ -282,6 +284,7 @@ test("a copy goes once its session is on another machine, and the new machine's 
           machine,
           pack: text("{}"),
           left: [],
+          still: Effect.succeed(true),
         });
 
       yield* keep(alpha);

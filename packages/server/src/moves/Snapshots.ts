@@ -40,20 +40,25 @@ interface Row {
 export class Snapshots extends Context.Service<
   Snapshots,
   {
-    /** Keeps `pack`, a pack's JSON, as the session's copy, replacing any, and answers its size in bytes. */
+    /**
+     * Keeps `pack`, a pack's JSON, as the session's copy, replacing any. `still`
+     * is asked under the lock the writes share, and false keeps nothing.
+     */
     readonly keep: (copy: {
       readonly session: SessionId;
       readonly machine: MachineId;
       readonly pack: Uint8Array;
       /** The secrets the pack left on the machine. */
       readonly left: ReadonlyArray<string>;
-    }) => Effect.Effect<number, PlatformError>;
-    /** Says why no new copy could be taken, keeping an earlier one from the same machine. */
+      readonly still: Effect.Effect<boolean>;
+    }) => Effect.Effect<boolean, PlatformError>;
+    /** Says why no new copy could be taken, keeping an earlier one from the same machine; `still` as `keep`'s. */
     readonly skip: (
       session: SessionId,
       machine: MachineId,
       reason: string,
-    ) => Effect.Effect<void>;
+      still: Effect.Effect<boolean>,
+    ) => Effect.Effect<boolean>;
     /** The sessions, each with what's held of it from the machine it's on. */
     readonly attach: (
       sessions: ReadonlyArray<Session>,
@@ -117,7 +122,10 @@ const make = (files: PackFiles) =>
         readonly machine: MachineId;
         readonly pack: Uint8Array;
         readonly left: ReadonlyArray<string>;
+        readonly still: Effect.Effect<boolean>;
       }) {
+        if (!(yield* copy.still)) return false;
+
         const bytes = yield* files.write(copy.session, Stream.make(copy.pack));
 
         yield* upsert({
@@ -129,27 +137,37 @@ const make = (files: PackFiles) =>
           skipped: null,
         });
 
-        return bytes;
+        return true;
       },
       (effect) => writing.withPermits(1)(effect),
     );
 
     const skip = Effect.fn("Snapshots.skip")(
-      function* (session: SessionId, machine: MachineId, reason: string) {
+      function* (
+        session: SessionId,
+        machine: MachineId,
+        reason: string,
+        still: Effect.Effect<boolean>,
+      ) {
+        if (!(yield* still)) return false;
+
         const row = yield* rowOf(session);
 
         if (row !== undefined && row.machine === machine && row.bytes > 0)
-          return yield* upsert({ ...row, skipped: reason }).pipe(Effect.asVoid);
+          yield* upsert({ ...row, skipped: reason });
+        else {
+          yield* files.remove(session);
+          yield* upsert({
+            session,
+            machine,
+            taken_at: yield* now,
+            bytes: 0,
+            left: "[]",
+            skipped: reason,
+          });
+        }
 
-        yield* files.remove(session);
-        yield* upsert({
-          session,
-          machine,
-          taken_at: yield* now,
-          bytes: 0,
-          left: "[]",
-          skipped: reason,
-        });
+        return true;
       },
       (effect) => writing.withPermits(1)(effect),
     );

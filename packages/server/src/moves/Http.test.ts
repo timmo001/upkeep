@@ -16,9 +16,10 @@ import {
   sessionSnapshotPath,
 } from "@upkeep/api/protocol";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Option, Redacted, Stream } from "effect";
+import { Effect, Fiber, Layer, Option, Redacted, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { SqlClient } from "effect/sql";
+import { Relocation } from "../sessions/Relocation.ts";
 import { route } from "./Http.ts";
 import { Packs } from "./Packs.ts";
 import { Snapshots } from "./Snapshots.ts";
@@ -166,6 +167,140 @@ test("a pack is written by the old machine's worker and read by the new one's, w
   expect(outcome.written).toEqual({ bytes: pack.length });
   expect(outcome.same).toBe(true);
   expect(outcome.kept).toBe("Some");
+});
+
+test("an upload that finishes after its session moved or ended keeps nothing", async () => {
+  const outcome = await Effect.runPromise(
+    serve((fetch) =>
+      Effect.gen(function* () {
+        const infra = yield* Infra.Service;
+        const sql = yield* SqlClient.SqlClient;
+        const sessions = yield* Sessions.Service;
+        const snapshots = yield* Snapshots;
+        const relocation = yield* Relocation;
+        const fixture = yield* Fixture;
+
+        yield* fixture.connect("alpha", { tools: ["opencode"] });
+        yield* fixture.connect("beta", { tools: ["opencode"] });
+
+        const token = (machine: MachineId) =>
+          infra
+            .issueToken({ name: machine, scope: "worker", machine })
+            .pipe(Effect.map((issued) => Redacted.value(issued.secret)));
+
+        const onAlpha = yield* token(alpha);
+        const onBeta = yield* token(beta);
+
+        const start = sessions.start({
+          title: "Session",
+          role: "builder",
+          why: "To be copied",
+          prompt: "go",
+          machine: alpha,
+        });
+
+        const moving = yield* start;
+        const ending = yield* start;
+
+        const copyOf = (session: string, directory: string) =>
+          JSON.stringify({
+            sessions: [
+              {
+                id: session,
+                parent: null,
+                title: "Session",
+                directory,
+                running: false,
+                transcript: { info: {}, messages: [] },
+              },
+            ],
+            folders: [CheckoutPack.cases.Plain.make({ directory })],
+          });
+
+        const put = (session: string, bearing: string, body: BodyInit) =>
+          fetch(
+            new Request(`http://upkeep${sessionSnapshotPath(session)}`, {
+              method: "PUT",
+              headers: { authorization: bearer(bearing) },
+              body,
+            }),
+          ).pipe(Effect.map((response) => response.status));
+
+        // Holds its body back until `during` is done, once the server reads it
+        const slow = <A, E, R>(
+          session: string,
+          body: string,
+          during: Effect.Effect<A, E, R>,
+        ) =>
+          Effect.gen(function* () {
+            const reading = Promise.withResolvers<void>();
+            const finish = Promise.withResolvers<void>();
+
+            const held = new ReadableStream<Uint8Array>(
+              {
+                pull: async (controller) => {
+                  reading.resolve();
+                  await finish.promise;
+                  controller.enqueue(new TextEncoder().encode(body));
+                  controller.close();
+                },
+              },
+              { highWaterMark: 0 },
+            );
+
+            const sending = yield* Effect.forkChild(put(session, onAlpha, held));
+
+            yield* Effect.promise(() => reading.promise);
+            yield* during;
+            finish.resolve();
+
+            return yield* Fiber.join(sending);
+          });
+
+        const newer = copyOf(moving.id, "/newer");
+
+        const moved = yield* slow(
+          moving.id,
+          copyOf(moving.id, "/older"),
+          relocation
+            .relocate({
+              session: moving.id,
+              machine: beta,
+              runner: moving.runner,
+              directory: moving.directory,
+            })
+            .pipe(Effect.andThen(put(moving.id, onBeta, newer))),
+        );
+
+        const ended = yield* slow(
+          ending.id,
+          copyOf(ending.id, "/ended"),
+          sessions.observe({ session: ending.id, state: "ended" }),
+        );
+
+        yield* snapshots.copyToMove(moving.id, beta, MoveId.make("mv_moved"));
+
+        const kept = yield* (yield* Packs).read("mv_moved");
+
+        return {
+          statuses: [moved, ended],
+          newer:
+            Option.isSome(kept) &&
+            (yield* Stream.mkString(Stream.decodeText(kept.value))) === newer,
+          rows: yield* sql<{
+            readonly session: string;
+          }>`SELECT session FROM session_snapshots`.pipe(
+            Effect.map((rows) => rows.map((row) => row.session)),
+          ),
+          moving: moving.id,
+        };
+      }),
+    ),
+  );
+
+  expect(outcome.statuses).toEqual([404, 404]);
+  expect(outcome.newer).toBe(true);
+  expect(outcome.rows).toEqual([outcome.moving]);
 });
 
 test("a session's copy is taken gzipped from the machine it's on alone, and only for a worker of its own", async () => {
