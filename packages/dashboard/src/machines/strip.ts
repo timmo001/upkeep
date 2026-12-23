@@ -10,7 +10,8 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import { css, html, LitElement } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { movingContext } from "../shell/moves.ts";
-import { MachinesPopover } from "./popover.ts";
+import "./popover.ts";
+import type { MachinesPopover } from "./popover.ts";
 import { nameOf, ordered, rowWords, standingOf } from "./view.ts";
 
 const said = (stressed: ReadonlyArray<Machine>) => {

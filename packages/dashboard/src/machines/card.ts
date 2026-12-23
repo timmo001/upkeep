@@ -11,7 +11,8 @@ import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { movingContext } from "../shell/moves.ts";
-import { MachinesPopover } from "./popover.ts";
+import "./popover.ts";
+import type { MachinesPopover } from "./popover.ts";
 import {
   nameOf,
   ordered,
@@ -51,6 +52,7 @@ export class MachinesCard extends LitElement {
       width: 100%;
       height: auto;
       padding: var(--gw-space-1, 0.25rem);
+      border-radius: var(--gw-radius-m, 0.5rem);
     }
 
     gw-button::part(text) {
@@ -58,6 +60,7 @@ export class MachinesCard extends LitElement {
       flex: 1;
       gap: var(--gw-space-1, 0.25rem);
       min-width: 0;
+      font-size: var(--gw-font-size-s, 0.875rem);
       text-align: start;
     }
 
