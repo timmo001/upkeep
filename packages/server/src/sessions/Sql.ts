@@ -2654,6 +2654,11 @@ export const layerSql = Layer.effectContext(
 
     const observe = Effect.fn("Sessions.observe")(function* (input: Observed) {
       const before = yield* requireRow(input.session);
+
+      // An ended session stays ended: a turn in one, as after a fresh start, mustn't bring it back
+      if (before.state === "ended" && input.state !== "ended")
+        return toSession(before);
+
       const at = yield* nowIso;
       const title = input.title ?? before.title;
 

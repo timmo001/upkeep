@@ -1486,6 +1486,29 @@ test("compact asks the worker, holds wakes while it runs and delivers them once 
   expect(result.again).toMatchObject({ _tag: "SessionEnded" });
 });
 
+test("an ended session stays ended when observed again, so a turn in it after a fresh start doesn't bring it back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* newWork(kestrel);
+      const old = yield* begin({ work: work.id });
+
+      yield* sessions.fresh({ session: old.id, handover: "Carry on" });
+      const before = yield* sessions.get({ session: old.id });
+
+      yield* sessions.observe({ session: old.id, state: "running" });
+      yield* sessions.observe({ session: old.id, state: "idle" });
+
+      return { before, after: yield* sessions.get({ session: old.id }) };
+    }),
+  );
+
+  expect(result.after.state).toBe("ended");
+  expect(result.after.endedAt).toEqual(result.before.endedAt);
+});
+
 test("fresh keeps the title and owner, ends the old session and moves its pending wakes, and a wake for the old one follows", async () => {
   const result = await run(
     Effect.gen(function* () {
