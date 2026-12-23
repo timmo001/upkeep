@@ -8,9 +8,28 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Effect, Exit, Option, Schema } from "effect";
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { eventOf, sessionPath, textOfParts } from "./Client.ts";
 import * as Wire from "./Schema.ts";
+
+test("wait outlasts Bun's idle timeout with one request", async () => {
+  const child = Bun.spawn(
+    [process.execPath, `${import.meta.dir}/waitFixture.ts`],
+    {
+      // No registration of this machine's own is ever in reach
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: "/nonexistent",
+        BUN_CONFIG_HTTP_IDLE_TIMEOUT: "1",
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    },
+  );
+
+  expect(await new Response(child.stdout).text()).toContain("asked 1");
+  expect(await child.exited).toBe(0);
+}, 60_000);
 
 const id = gen.string({ minLength: 1, maxLength: 24 });
 

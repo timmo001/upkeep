@@ -21,6 +21,7 @@ import {
 } from "effect";
 import { Sse } from "effect/encoding";
 import {
+  FetchHttpClient,
   HttpClient,
   HttpClientRequest,
   type HttpClientResponse,
@@ -114,6 +115,11 @@ export const sessionPath = (session: string, ...tail: ReadonlyArray<string>) =>
     .join("/");
 
 const firstChars = 300;
+
+/** For a request that answers only when it's done: Bun's fetch drops one that's been silent for 5 minutes, unless told not to. */
+const noIdleTimeout: globalThis.RequestInit & { readonly timeout: false } = {
+  timeout: false,
+};
 
 const toUnavailable = (error: { readonly message: string }) =>
   new OpenCodeUnavailable({ message: error.message });
@@ -625,6 +631,8 @@ export class OpenCode extends Context.Service<
                 session,
               },
             ),
+          ).pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, noIdleTimeout),
           ),
         messages,
         lastAssistantText: (session) =>
