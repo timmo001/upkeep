@@ -16,7 +16,10 @@ ExecStart=/usr/bin/upkeep worker
 # (they're handed back) or cutting the others off.
 ExecReload=/usr/bin/kill -HUP $MAINPID
 Restart=on-failure
-RestartSec=30
+# Nothing reaches this machine's sessions while the worker is away, a question
+# from home included. Any shorter, and a crash loop would hit systemd's limit of
+# five starts in ten seconds, which stops it for good.
+RestartSec=3
 # After an upgrade the worker drains, handing its agent runs back (their
 # sessions carry on without it) and giving the other runs up to two minutes to
 # finish, then exits with 75 to start again on the new binary; a second SIGHUP
