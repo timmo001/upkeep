@@ -14,8 +14,12 @@
  * second item; one an investigator was already sent since it happened is in
  * hand; one with no repository is held, since an investigator's change needs
  * a checkout; anything else goes to the `agent` step after it as a finding.
- * Under `hold` (Try it) nothing is retried, parked or held.
+ * An empty list of followed repositories isn't the user's question: the
+ * coordinator that has Upkeep's own repository is woken about it once,
+ * however many automations fail, and it's held only when there's no such
+ * coordinator. Under `hold` (Try it) nothing is retried, parked, held or woken.
  */
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { RunId } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
@@ -40,6 +44,7 @@ import {
   subjectOf,
 } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import {
   defineStep,
   type Finding,
@@ -60,6 +65,15 @@ const retriedPrefix = "retried/";
 const seenPrefix = "seen/";
 const investigatedPrefix = "investigated/";
 const limitedPrefix = "limited/";
+
+/** That the coordinator was woken about the empty list. It's never cleared: Settings refuses to empty a filled list, so the list is empty only until it's first filled. */
+const toldKey = "told/no-repositories";
+
+/** Whoever has this repository in its remit looks after Upkeep. */
+const upkeepRepo = "timmo001/upkeep";
+
+const emptyList = (title: string, run: string) =>
+  `The list of repositories Upkeep follows is empty, so sweeps do nothing: ${title} failed (${run}). Find out why and fill it (Settings, Repositories Upkeep follows). This isn't a question for the user, and nothing is held for them. You're told once, however many automations fail.`;
 
 const Retried = Schema.Struct({ at: Schema.Finite });
 
@@ -282,6 +296,8 @@ export const act = Effect.fn("heal.act")(function* (
   const held = yield* Held;
   const runs = yield* Runs;
   const log = yield* Log;
+  const coordinators = yield* Coordinators;
+  const sessions = yield* Sessions;
 
   const outcomes: Array<StepOutcome> = [];
 
@@ -376,6 +392,17 @@ export const act = Effect.fn("heal.act")(function* (
       }
     }
 
+    const upkeep =
+      plan === "park" && cause === "no-repositories"
+        ? (yield* coordinators.list()).find(
+            (each) =>
+              each.state === "active" &&
+              each.remit.repos.some(
+                (entry) => entry.toLowerCase() === upkeepRepo,
+              ),
+          )
+        : undefined;
+
     if (plan === "retry") {
       yield* state.set(
         `${retriedPrefix}${firingKey(failed.automation, failed.fired, failed.run)}`,
@@ -406,6 +433,43 @@ export const act = Effect.fn("heal.act")(function* (
       yield* note(said, false);
       yield* runLog.info(said);
       outcomes.push(outcome("nothing", said));
+    } else if (upkeep !== undefined) {
+      const told = Option.isSome(yield* state.get(toldKey, Seen));
+      let woken = false;
+
+      if (!told && upkeep.session !== undefined) {
+        // Marked first, so a heal beside this one doesn't wake it too
+        yield* state.set(toldKey, Seen, { run: context.run });
+
+        woken = yield* sessions
+          .wake({
+            session: upkeep.session,
+            reason: "check",
+            message: emptyList(failed.title, failed.run),
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              runLog
+                .warn(`Couldn't wake ${upkeep.name}: ${error._tag}`)
+                .pipe(Effect.as(false)),
+            ),
+          );
+
+        if (!woken) yield* state.remove(toldKey);
+      }
+
+      const said = `${what} found the list of followed repositories empty, ${
+        told
+          ? `which ${upkeep.name}'s coordinator has been told`
+          : woken
+            ? `so ${upkeep.name}'s coordinator was woken`
+            : `and ${upkeep.name}'s coordinator couldn't be woken, so the next failure tries again`
+      }`;
+
+      yield* note(said, !told);
+      yield* runLog.info(said);
+      outcomes.push(outcome(woken ? "done" : "nothing", said));
     } else if (plan === "park") {
       if (repo !== undefined) {
         yield* runs.park({
@@ -453,7 +517,10 @@ export const act = Effect.fn("heal.act")(function* (
         const title = coveredTitle(cause, covered);
 
         const summary = [
-          `${what} failed: ${failed.summary}`,
+          // The sweep says a coordinator has it, which isn't so once it's held
+          cause === "no-repositories"
+            ? `${what} failed: the list of repositories Upkeep follows is empty. Add them in Settings, Repositories Upkeep follows.`
+            : `${what} failed: ${failed.summary}`,
           ...(covered.length > 1
             ? [
                 `The same error stopped ${covered.length} runs:\n${coveredLines(covered).join("\n")}`,
@@ -589,5 +656,5 @@ export const act = Effect.fn("heal.act")(function* (
 
 export const step = defineStep<
   "heal",
-  CurrentRun | Held | Log | RunLog | Runs | StepState
+  Coordinators | CurrentRun | Held | Log | RunLog | Runs | Sessions | StepState
 >({ id: "heal", check, act });

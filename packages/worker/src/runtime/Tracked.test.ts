@@ -57,7 +57,7 @@ const run = (named: typeof repo | undefined) => {
 
 test("a sweep over an empty list fails, saying where to add repositories", async () => {
   expect((await run(undefined)).found).toBe(
-    "No repositories are tracked, so this sweep did nothing. Add them in Settings, Repositories Upkeep follows.",
+    "The list of repositories Upkeep follows is empty, so this sweep did nothing. Upkeep's coordinator is looking into it.",
   );
 });
 

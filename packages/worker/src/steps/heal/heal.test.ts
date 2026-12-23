@@ -7,20 +7,20 @@
  * nothing, so a heal never triggers a heal.
  */
 import { expect, test } from "bun:test";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { AutomationId, CoordinatorId, RepoSlug, RunId } from "@upkeep/api/ids";
 import { FailedRun, noTrackedRepositories } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Trigger } from "@upkeep/api/automations/Schema";
 import { Fired } from "@upkeep/api/runs/Schema";
 import { StepCall, type Finding, type StepContext } from "@upkeep/api/steps";
-import { layer as heldLayer } from "@upkeep/server/held/testing";
+import { Fixture, definitionOf, start } from "@upkeep/server/runs/testing";
 import {
-  Fixture,
-  definitionOf,
-  layer as runsLayer,
-  start,
-} from "@upkeep/server/runs/testing";
+  Fixture as SessionsFixture,
+  layer as sessionsLayer,
+} from "@upkeep/server/sessions/testing";
 import { Effect, DateTime, Layer, ManagedRuntime, Schema } from "effect";
 // oxlint-disable-next-line anti-slop-effect/no-service-constructor-imports -- a plain fixture that builds the run a step sees, not a service constructor
 import { at, claimedRun, makeCurrent } from "../../runtime/fixtures.ts";
@@ -77,19 +77,60 @@ interface Round {
   readonly failedAt?: number;
 }
 
-/** Runs the step once for each failure in turn, in one heal run each, and says what each did and what's left. The investigator is played by holding a failure for each finding sent to it. */
-const heals = async (rounds: ReadonlyArray<Round>) => {
+/**
+ * Runs the step once for each failure in turn, in one heal run each, and says what each did and what's left. The investigator is played by holding a failure for each finding sent to it.
+ * With `upkeep` there's a coordinator that has Upkeep's repository, with a session to wake; without, nobody has it.
+ */
+const heals = async (
+  rounds: ReadonlyArray<Round>,
+  options: { readonly upkeep?: boolean } = {},
+) => {
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      heldLayer(),
-      stepStateLayer.pipe(
-        Layer.provideMerge(runLogLayer),
-        Layer.provideMerge(runsLayer()),
-      ),
+    stepStateLayer.pipe(
+      Layer.provideMerge(runLogLayer),
+      Layer.provideMerge(sessionsLayer()),
     ),
   );
 
+  const upkeep = CoordinatorId.make("upkeep");
+
+  const arrange = Effect.gen(function* () {
+    const coordinators = yield* Coordinators;
+
+    if (options.upkeep !== true) {
+      yield* coordinators.update({
+        coordinator: upkeep,
+        remit: {
+          repos: [],
+          ownerGlobs: [],
+          paths: [],
+          machines: [],
+          topics: [],
+        },
+      });
+
+      return;
+    }
+
+    yield* (yield* SessionsFixture).connect("alpha");
+
+    const session = yield* (yield* Sessions).start({
+      title: "Coordinator: Upkeep",
+      role: "coordinator",
+      why: "Its own session",
+      prompt: "go",
+      coordinator: upkeep,
+    });
+
+    yield* coordinators.attachSession({
+      coordinator: upkeep,
+      session: session.id,
+    });
+  });
+
   try {
+    await runtime.runPromise(arrange);
+
     await runtime.runPromise(
       Effect.flatMap(Fixture, (fixture) =>
         Effect.andThen(
@@ -235,6 +276,9 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
         const held = yield* Held;
 
         return {
+          woken: (yield* (yield* SessionsFixture).delivered).map(
+            (each) => each.message,
+          ),
           queued: (yield* runs.list({})).filter(
             (each) => each.automation === "releases",
           ),
@@ -316,7 +360,28 @@ test("the same missing tool from four automations and two repositories is one de
   expect(new Set(after.parks)).toEqual(new Set([repo, other]));
 });
 
-test("sweeps of three coordinators over an empty list are one decision, and nothing is parked", async () => {
+test("an empty list wakes the Upkeep coordinator once, however many automations fail, and holds nothing", async () => {
+  const { results, after } = await heals(
+    ["releases", "drift"].map((automation, index) => ({
+      payload: failure(
+        `deps: ${noTrackedRepositories}`,
+        schedule,
+        `run_failed_${index}`,
+        automation,
+      ),
+      repo: null,
+    })),
+    { upkeep: true },
+  );
+
+  expect(results.map((each) => each.outcome)).toEqual(["done", "nothing"]);
+  expect(after.woken).toHaveLength(1);
+  expect(after.woken[0]).toContain("run_failed_0");
+  expect(after.failures).toEqual([]);
+  expect(after.parks).toEqual([]);
+});
+
+test("with no coordinator for Upkeep, sweeps of three coordinators over an empty list are one decision, and nothing is parked", async () => {
   const { after } = await heals(
     ["upkeep", "general", "groundwork"].map((coordinator, index) => ({
       payload: failure(
@@ -692,7 +757,7 @@ test("a heal's own firing finds nothing to heal, so a heal never triggers a heal
   ]);
 
   expect(results.map((each) => each.found)).toEqual([[], []]);
-  expect(after).toEqual({ queued: [], parks: [], failures: [] });
+  expect(after).toEqual({ woken: [], queued: [], parks: [], failures: [] });
 });
 
 test("under hold nothing is retried, parked or held", async () => {
@@ -702,5 +767,5 @@ test("under hold nothing is retried, parked or held", async () => {
   ]);
 
   expect(results.map((each) => each.outcome)).toEqual(["nothing", "nothing"]);
-  expect(after).toEqual({ queued: [], parks: [], failures: [] });
+  expect(after).toEqual({ woken: [], queued: [], parks: [], failures: [] });
 });

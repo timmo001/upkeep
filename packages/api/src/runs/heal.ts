@@ -46,11 +46,11 @@ export type Cause = typeof Cause.Type;
 
 /** What a sweep fails with when the list of tracked repositories is empty. */
 export const noTrackedRepositories =
-  "No repositories are tracked, so this sweep did nothing. Add them in Settings, Repositories Upkeep follows.";
+  "The list of repositories Upkeep follows is empty, so this sweep did nothing. Upkeep's coordinator is looking into it.";
 
 /** In order: a rate limit comes back as a 403 and a lost lease says nothing else, so they're read before permission and token. An App token's 403 and the App's own refusal are read before the general token and permission rules, since each says whose permission it is. */
 const patterns: ReadonlyArray<readonly [Cause, RegExp]> = [
-  ["no-repositories", /no repositories are tracked/i],
+  ["no-repositories", /list of repositories upkeep follows is empty/i],
   ["lost-lease", /^lost:|stopped sending heartbeats/i],
   [
     "rate-limit",
