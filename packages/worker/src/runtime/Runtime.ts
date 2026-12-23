@@ -66,6 +66,7 @@ import * as GitHub from "./GitHub.ts";
 import { layer as handlersLayer } from "./Handlers.ts";
 import { Identity, layer as helloLayer, toolsOf } from "./Hello.ts";
 import { layer as lanesLayer } from "./Lanes.ts";
+import { layer as loadLayer } from "./Load.ts";
 import * as Link from "./Link.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { layer as runLogLayer, RunLog } from "./RunLog.ts";
@@ -243,6 +244,7 @@ export const layerOn = <E, EL>(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
     Layer.provideMerge(lanesLayer),
+    Layer.provideMerge(loadLayer),
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
     Layer.provideMerge(steps),

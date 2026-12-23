@@ -232,6 +232,9 @@ export const layer = Layer.effect(
         version: identity.version,
         capabilities: yield* capabilities(),
         instance,
+        ...(config.systemBridge !== undefined && {
+          systemBridge: config.systemBridge,
+        }),
         ...(Option.isSome(pending) && {
           restart: {
             ...(pending.value.installed !== undefined && {

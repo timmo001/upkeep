@@ -39,6 +39,8 @@ const File = Schema.Struct({
   runners: Schema.optionalKey(Schema.Json),
   /** Read by the Inbox door. */
   door: Schema.optionalKey(Schema.Json),
+  /** The address of this machine's System Bridge, which the dashboard links to. */
+  systemBridge: Schema.optionalKey(Schema.NonEmptyString),
   /** A record of step sections, each decoded by the step that owns it. */
   settings: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 });
@@ -54,6 +56,7 @@ export class WorkerConfig extends Context.Service<
     readonly token: Option.Option<Redacted.Redacted>;
     readonly selfUpdate: Option.Option<ReadonlyArray<string>>;
     readonly tools: Option.Option<ReadonlyArray<string>>;
+    readonly systemBridge?: string | undefined;
     /** The step ids this machine takes; empty is every step. */
     readonly steps: ReadonlyArray<string>;
     /**
@@ -89,6 +92,7 @@ const make = (
     token,
     selfUpdate: Option.fromNullishOr(file.selfUpdate),
     tools: Option.fromNullishOr(file.tools),
+    systemBridge: file.systemBridge,
     steps: file.steps ?? [],
     section: (key, schema) =>
       Schema.decodeUnknownEffect(schema)(sections.get(key) ?? {}).pipe(
