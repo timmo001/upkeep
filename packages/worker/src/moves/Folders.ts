@@ -1,5 +1,6 @@
 /**
- * The folders of sessions that move to another machine. On the old machine
+ * The folders of sessions that move to another machine, or are copied to the
+ * server while they work (`Snapshotter.ts`). On the old machine
  * `pack` reads a Git checkout's commit, the commits on no remote as a bundle,
  * and its uncommitted changes, untracked files included, as a binary patch,
  * through a throwaway index so the real one isn't touched. Untracked files
@@ -24,6 +25,7 @@ import {
   Effect,
   FileSystem,
   Hash,
+  Option,
   Path,
   Predicate,
   Schema,
@@ -58,6 +60,9 @@ export interface Inspected {
 const nothing: Inspected = { bytes: 0, refusal: undefined };
 
 const commitPattern = /^[0-9a-f]{40,64}$/;
+
+/** For what reads a checkout an agent is working in: git takes no lock it can do without, so the agent's own commands never find the index locked. */
+const unlocked = { GIT_OPTIONAL_LOCKS: "0" };
 
 /** A branch name git would take for an option, or a path, never goes near a command. */
 const branchOk = (name: string) =>
@@ -168,7 +173,7 @@ export const make = (config: CheckoutsConfig) =>
         const cwd = path.join(root, name);
 
         const status = yield* git
-          .attempt(["status", "--porcelain"], { cwd })
+          .attempt(["status", "--porcelain"], { cwd, env: unlocked })
           .pipe(Effect.orElseSucceed(() => undefined));
 
         const ahead = yield* git
@@ -202,8 +207,23 @@ export const make = (config: CheckoutsConfig) =>
         const { root } = found;
         const left = new Set(yield* secretsOf(root));
 
+        // Not `git diff`, which rewrites the index whatever it's told
+        const changed = (yield* git.run(
+          [
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=no",
+          ],
+          { cwd: root, env: unlocked },
+        ))
+          .split("\0")
+          .filter((entry) => entry !== "")
+          .map((entry) => entry.slice(3));
+
         const files = [
-          ...(yield* names(["diff", "--name-only", "-z", "HEAD"], root)),
+          ...changed,
           ...(yield* names(
             ["ls-files", "--others", "--exclude-standard", "-z"],
             root,
@@ -330,6 +350,13 @@ export const make = (config: CheckoutsConfig) =>
             ["diff", "--cached", "--binary", `--output=${patchFile}`, "HEAD"],
             { cwd: root, env: index },
           );
+
+        // A commit made while it was read would leave the bundle and the patch
+        // against another commit than `head`
+        if ((yield* read(["rev-parse", "HEAD"], root)) !== head)
+          return yield* new MoveStepFailed({
+            message: `${directory} was committed to while it was read`,
+          });
 
         const packed = CheckoutPack.cases.Git.make({
           directory,
@@ -616,7 +643,55 @@ export const make = (config: CheckoutsConfig) =>
         ),
     );
 
-    return { inspect, pack, land, remove };
+    /**
+     * What a folder holds now, to tell whether it's changed since it was
+     * packed: a checkout's commit and each changed or new file's status, size
+     * and time. A folder that carries nothing never changes.
+     */
+    const stamp = Effect.fn("Folders.stamp")(
+      function* (directory: string) {
+        const found = yield* checkoutOf(directory);
+
+        if (found === undefined) return "plain";
+
+        const { root } = found;
+        const head = yield* read(["rev-parse", "HEAD"], root);
+
+        const entries = (yield* git.run(
+          [
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+          ],
+          { cwd: root, env: unlocked },
+        ))
+          .split("\0")
+          .filter((entry) => entry !== "");
+
+        const seen = yield* Effect.forEach(
+          entries,
+          (entry) =>
+            fs.stat(path.join(root, entry.slice(3))).pipe(
+              Effect.map(
+                (info) =>
+                  `${entry} ${info.size} ${Option.getOrUndefined(info.mtime)?.getTime()}`,
+              ),
+              Effect.orElseSucceed(() => entry),
+            ),
+          { concurrency: 16 },
+        );
+
+        return [head, ...seen].join("\n");
+      },
+      (effect, directory) =>
+        effect.pipe(
+          Effect.mapError(failed(`Couldn't read ${directory} to copy it`)),
+        ),
+    );
+
+    return { inspect, pack, land, remove, checkoutOf, stamp };
   });
 
 export type Folders = Effect.Success<ReturnType<typeof make>>;
