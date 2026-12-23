@@ -107,10 +107,7 @@ export class MachineCards extends LitElement {
 
       ul {
         display: grid;
-        grid-template-columns: repeat(
-          auto-fill,
-          minmax(min(18rem, 100%), 1fr)
-        );
+        grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
         gap: var(--gw-space-3, 0.75rem);
         margin: 0;
         padding: 0;

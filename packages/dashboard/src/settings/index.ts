@@ -3326,8 +3326,7 @@ export class SettingsSheet extends Sheet implements Guard {
     if (this.saved === undefined) return nothing;
 
     const form =
-      this.limits ??
-      toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits);
+      this.limits ?? toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits);
 
     const limit = (id: string, key: keyof LimitsForm) =>
       this.field(
@@ -3343,8 +3342,7 @@ export class SettingsSheet extends Sheet implements Guard {
     return html`<div class="group" data-load-limits>
       <h3>When a machine is busy or stressed</h3>
       <div class="fields">
-        ${limit("busy-memory", "busyMemory")}
-        ${limit("busy-swap", "busySwap")}
+        ${limit("busy-memory", "busyMemory")} ${limit("busy-swap", "busySwap")}
         ${limit("stressed-memory", "stressedMemory")}
         ${limit("stressed-swap", "stressedSwap")}
         ${limit("load-multiple", "loadMultiple")}

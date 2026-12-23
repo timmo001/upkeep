@@ -944,7 +944,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       return [step({ server: { load: "stressed" as const } })];
 
     if (server.load === "stressed" && view.viewport.width >= 600)
-      return [step({ page: { kind: "resize" as const, to: "phone" as const } })];
+      return [
+        step({ page: { kind: "resize" as const, to: "phone" as const } }),
+      ];
 
     if (server.load === "stressed" && view.machines.strip !== null)
       return [step({ server: { load: "calm" as const } })];

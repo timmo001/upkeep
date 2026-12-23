@@ -145,7 +145,8 @@ export interface Command {
 
 const commandKinds: ReadonlySet<string> = new Set<CommandKind>([
   "sheet",
-  "machines",  "home",
+  "machines",
+  "home",
   "coordinator",
   "session",
   "held",
