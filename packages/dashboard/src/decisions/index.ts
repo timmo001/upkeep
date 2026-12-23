@@ -65,6 +65,7 @@ import { type OpenHeld, heldContext } from "../shell/held.ts";
 import type { Remote } from "../shell/remote.ts";
 import "../shell/split.ts";
 import { askerOf } from "../needs/groups.ts";
+import { spans } from "../permission/details.ts";
 import { type AnswerHost, HeldAnswers } from "./answers.ts";
 import { type CardAnswer, commandOf, HeldCard } from "./card.ts";
 import "./card.ts";
@@ -318,6 +319,19 @@ export class Decisions extends Sheet implements AnswerHost {
         white-space: nowrap;
       }
 
+      .command.sentence {
+        display: -webkit-box;
+        font-family: inherit;
+        overflow-wrap: anywhere;
+        white-space: normal;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+
+      .command code {
+        font-family: var(--gw-font-mono, monospace);
+      }
+
       .refused {
         grid-column: 1 / -1;
         margin: 0;
@@ -374,6 +388,11 @@ export class Decisions extends Sheet implements AnswerHost {
         border-color: var(--gw-color-border-danger);
       }
 
+      /* A permission's answers sit at the pane's very foot, over its padding */
+      [data-detail] upkeep-held-card {
+        --upkeep-held-sticky-end: calc(-1 * var(--gw-space-6));
+      }
+
       /* An item that is no longer open: read-only, with no answers */
       .closed {
         display: grid;
@@ -410,6 +429,17 @@ export class Decisions extends Sheet implements AnswerHost {
 
       .closed-summary {
         color: var(--gw-color-text-secondary);
+      }
+
+      .closed h3 code {
+        font-family: var(--gw-font-mono, monospace);
+      }
+
+      .closed-command {
+        font-family: var(--gw-font-mono, monospace);
+        font-size: var(--gw-font-size-s);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
 
       .closed-facts {
@@ -829,7 +859,15 @@ export class Decisions extends Sheet implements AnswerHost {
       </div>
       ${
         item !== undefined && permission
-          ? html`<div class="command">${commandOf(item)}</div>`
+          ? html`<div
+              class=${item.permission === undefined ? "command" : "command sentence"}
+            >
+              ${
+                item.permission === undefined
+                  ? commandOf(item)
+                  : spans(item.permission.sentence)
+              }
+            </div>`
           : nothing
       }
       ${item === undefined ? nothing : this.quick(item, entry)}
@@ -1015,6 +1053,7 @@ export class Decisions extends Sheet implements AnswerHost {
       >`;
 
     const now = Date.now();
+    const context = item.kind === "permission" ? item.permission : undefined;
 
     return html`<article class="closed" data-closed=${item.id}>
       <div class="closed-meta">
@@ -1022,12 +1061,34 @@ export class Decisions extends Sheet implements AnswerHost {
         <gw-chip size="small" tone="neutral">Closed</gw-chip>
         <span>${this.roster.nameOf(item.coordinator)}</span>
       </div>
-      <h3>${item.title}</h3>
+      <h3>
+        ${
+          context !== undefined
+            ? spans(context.sentence)
+            : item.kind === "permission"
+              ? askerOf(item)
+              : item.title
+        }
+      </h3>
       <p class="closed-line" data-closed-line>${closedLine(item)}</p>
       ${
-        item.summary.trim() === ""
-          ? nothing
-          : html`<p class="closed-summary">${item.summary}</p>`
+        context !== undefined
+          ? html`<upkeep-permission-details
+              .context=${context}
+              .work=${item.about.work}
+              @open-link=${(event: CustomEvent<Link>) =>
+                followLink(
+                  event.detail,
+                  item.coordinator,
+                  this.open.value,
+                  this.selected.value,
+                )}
+            ></upkeep-permission-details>`
+          : item.kind === "permission"
+            ? html`<code class="closed-command">${commandOf(item)}</code>`
+            : item.summary.trim() === ""
+              ? nothing
+              : html`<p class="closed-summary">${item.summary}</p>`
       }
       <dl class="closed-facts">
         <dt>Asked</dt>

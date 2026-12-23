@@ -1,0 +1,325 @@
+/**
+ * What a permission prompt asks, `<upkeep-permission-details>`: the code it
+ * would run, who asks and for which piece of work, the agent's last message
+ * and its last steps. Facts only, as the worker read them, drawn the same on
+ * the open card and on a closed one. The sentence is the caller's heading, and
+ * no id in the context is ever shown.
+ */
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
+import { codeSpans } from "@upkeep/api/held/code-spans";
+import type { PermissionContext } from "@upkeep/api/held/Schema";
+import type { WorkId } from "@upkeep/api/ids";
+import { css, html, LitElement, nothing } from "lit";
+
+/** Text with its backticked parts as code, and nothing else read as markup. */
+export const spans = (text: string) => {
+  const made = [];
+  let read = 0;
+
+  for (const match of text.matchAll(codeSpans)) {
+    const ticks = match[1]?.length ?? 0;
+
+    made.push(
+      text.slice(read, match.index),
+      html`<code>${match[0].slice(ticks, -ticks).trim()}</code>`,
+    );
+    read = match.index + match[0].length;
+  }
+
+  made.push(text.slice(read));
+
+  return made;
+};
+
+/** How many lines and characters a block may have before it is folded, as on the Inbox card. */
+const limits = {
+  command: [12, 600],
+  script: [12, 1200],
+  diff: [24, 1800],
+} as const;
+
+const wholeNames = new Map([
+  ["bash", "Full command"],
+  ["diff", "Full diff"],
+  ["js", "Full call"],
+]);
+
+const labels = new Map([
+  ["bash", "Command"],
+  ["diff", "Diff"],
+  ["js", "Call"],
+]);
+
+const counted = (count: number, word: string) =>
+  `${count} ${word}${count === 1 ? "" : "s"}`;
+
+interface Block {
+  readonly label: string;
+  readonly folded: string;
+  readonly description: string;
+  readonly code: string;
+  readonly language: string;
+  readonly limit: keyof typeof limits;
+}
+
+export class PermissionDetails extends LitElement {
+  static override readonly properties = {
+    context: { attribute: false },
+    work: { attribute: false },
+  };
+
+  static override readonly styles = css`
+    /* Kept to itself, so a code view's own layers never cover the answers stuck under it */
+    :host {
+      display: block;
+      min-width: 0;
+      isolation: isolate;
+      color: var(--gw-color-text-primary);
+      font-size: var(--gw-font-size-s, 0.875rem);
+      overflow-wrap: anywhere;
+    }
+
+    :host > * {
+      margin-block: var(--gw-space-2, 0.5rem) 0;
+    }
+
+    p {
+      margin: 0;
+    }
+
+    code {
+      font-family: var(--gw-font-mono, monospace);
+      font-size: 0.9em;
+    }
+
+    .detail,
+    .label {
+      color: var(--gw-color-text-secondary);
+    }
+
+    .label {
+      font-size: var(--gw-font-size-xs, 0.75rem);
+    }
+
+    gw-alert,
+    gw-code,
+    gw-expansion,
+    gw-facts {
+      display: block;
+    }
+
+    gw-code {
+      display: flex;
+    }
+
+    gw-expansion::part(summary) {
+      padding-inline: var(--gw-space-3, 0.75rem);
+    }
+
+    gw-expansion::part(content) {
+      padding: var(--gw-space-2, 0.5rem);
+    }
+
+    gw-facts {
+      --gw-facts-label-width: 5rem;
+    }
+
+    gw-facts gw-button {
+      margin-inline-start: var(--gw-space-1, 0.25rem);
+    }
+
+    ol {
+      margin: 0;
+      padding-inline-start: var(--gw-space-5, 1.5rem);
+    }
+
+    li + li {
+      margin-block-start: var(--gw-space-1, 0.25rem);
+    }
+  `;
+
+  declare context: PermissionContext | undefined;
+  /** The piece of work to open, when the server named one. */
+  declare work: WorkId | undefined;
+
+  override willUpdate() {
+    if (this.context !== undefined)
+      void import("@timmo001/groundwork-ui/define/gw-code.ts");
+  }
+
+  private openWork(work: WorkId) {
+    this.dispatchEvent(
+      new CustomEvent("open-link", {
+        detail: { label: "Open work", place: { kind: "work", work } },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+  }
+
+  private code(block: Block) {
+    const lines = block.code.replace(/\n$/, "").split("\n").length;
+    const [most, long] = limits[block.limit];
+    const folded = lines > most || block.code.length > long;
+    const diff = block.language === "diff";
+
+    const view = html`<gw-code
+      wrap
+      ?diff=${diff}
+      ?line-numbers=${!diff && lines > 1}
+      label=${block.label}
+      toolbar-label=${block.label}
+      tools=${folded ? "wrap find copy" : "wrap copy"}
+      size="xs"
+      data-code=${block.language}
+      .content=${block.code.replace(/\n$/, "")}
+    ></gw-code>`;
+
+    return folded
+      ? html`<gw-expansion
+          heading=${block.folded}
+          description=${block.description}
+          data-folded
+          >${view}</gw-expansion
+        >`
+      : view;
+  }
+
+  private blocks(context: PermissionContext) {
+    const scripts = context.scripts ?? [];
+    const lines = context.code.replace(/\n$/, "").split("\n").length;
+
+    return html`${scripts.map(
+      (script) =>
+        html`<p class="label">${script.label}</p>
+          ${this.code({
+            label: script.label,
+            folded: script.label,
+            description: "",
+            code: script.code,
+            language: script.language,
+            limit: "script",
+          })}`,
+    )}
+    ${scripts.length === 0 ? nothing : html`<p class="label">${labels.get(context.language) ?? "All of it"}</p>`}
+    ${this.code({
+      label: labels.get(context.language) ?? "All of it",
+      folded: wholeNames.get(context.language) ?? "All of it",
+      description: counted(lines, "line"),
+      code: context.code,
+      language: context.language,
+      limit: context.language === "diff" ? "diff" : "command",
+    })}`;
+  }
+
+  private facts(context: PermissionContext) {
+    const by = [context.coordinator, context.machine]
+      .filter((each) => each !== undefined)
+      .join(", ");
+
+    const { work } = this;
+
+    return html`<gw-facts>
+      <dt>Asked by</dt>
+      <dd data-asked-by>${context.sessionTitle} (${by})</dd>
+      ${
+        context.workTitle === undefined && context.unsure === undefined
+          ? nothing
+          : html`<dt>Work</dt>
+              <dd data-work>
+                ${context.workTitle ?? context.unsure}
+                ${
+                  context.workTitle === undefined || work === undefined
+                    ? nothing
+                    : html`<gw-button
+                        size="xs"
+                        appearance="filled"
+                        variant="neutral"
+                        data-open="work"
+                        @click=${() => this.openWork(work)}
+                        >Open work</gw-button
+                      >`
+                }
+              </dd>`
+      }
+      ${
+        context.repo === undefined
+          ? nothing
+          : html`<dt>Repository</dt>
+              <dd>${context.repo}</dd>`
+      }
+      ${
+        context.workdir === undefined
+          ? nothing
+          : html`<dt>Folder</dt>
+              <dd><code>${context.workdir}</code></dd>`
+      }
+      ${
+        context.why === undefined
+          ? nothing
+          : html`<dt>Why</dt>
+              <dd>${spans(context.why)}</dd>`
+      }
+    </gw-facts>`;
+  }
+
+  override render() {
+    const { context } = this;
+
+    if (context === undefined) return nothing;
+
+    const recent = context.recent ?? [];
+
+    return html`${
+      context.detail === undefined
+        ? nothing
+        : html`<p class="detail" data-detail-line>${spans(context.detail)}</p>`
+    }
+    ${
+      context.hidden === true
+        ? html`<gw-alert tone="info" data-hidden
+            >A secret in this command is hidden.</gw-alert
+          >`
+        : nothing
+    }
+    ${
+      context.truncated === undefined
+        ? nothing
+        : html`<gw-alert tone="warning" data-truncated
+            >${context.truncated}</gw-alert
+          >`
+    }
+    ${this.blocks(context)} ${this.facts(context)}
+    ${
+      context.said === undefined
+        ? nothing
+        : html`<div data-said>
+            <p class="label">Last said</p>
+            <p>${spans(context.said)}</p>
+          </div>`
+    }
+    ${
+      recent.length === 0
+        ? nothing
+        : html`<gw-expansion
+            heading="What just happened"
+            description=${counted(recent.length, "step")}
+            data-recent
+            ><ol>
+              ${recent.map((step) => html`<li>${spans(step)}</li>`)}
+            </ol></gw-expansion
+          >`
+    }`;
+  }
+}
+
+customElements.define("upkeep-permission-details", PermissionDetails);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-permission-details": PermissionDetails;
+  }
+}

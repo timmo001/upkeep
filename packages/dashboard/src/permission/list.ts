@@ -25,7 +25,8 @@ import { type AnswerHost, HeldAnswers } from "../decisions/answers.ts";
 import { type CardAnswer } from "../decisions/card.ts";
 import "../decisions/card.ts";
 import { leave } from "../decisions/leave.ts";
-import { ageText, Entry } from "../decisions/view.ts";
+import { followLink } from "../decisions/links.ts";
+import { ageText, Entry, type Link } from "../decisions/view.ts";
 import { needsOf } from "../needs/groups.ts";
 import { Sheet, type Services } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
@@ -77,8 +78,11 @@ export class Permissions extends Sheet implements AnswerHost {
       grid-template-columns: repeat(auto-fit, minmax(min(30rem, 100%), 1fr));
       align-items: start;
       box-sizing: border-box;
-      max-block-size: 40dvh;
+      /* Room for a prompt's command above its answers, on a phone too */
+      max-block-size: 50dvh;
       overflow-y: auto;
+      /* A card's answers sit at the band's very foot, over its padding */
+      --upkeep-held-sticky-end: calc(-1 * var(--gw-space-2, 0.5rem));
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
       background: var(
@@ -222,6 +226,17 @@ export class Permissions extends Sheet implements AnswerHost {
               @send=${(event: CustomEvent<InboxPayload>) =>
                 this.answers.send(item, event.detail)}
               @cancel-send=${() => this.answers.cancelSending(item.id)}
+              @open-link=${(event: CustomEvent<Link>) =>
+                followLink(
+                  event.detail,
+                  item.coordinator,
+                  this.open.value,
+                  this.selected.value,
+                )}
+              @open-chat=${() => {
+                this.selected.value?.select(item.coordinator);
+                this.open.value?.open("chat");
+              }}
             ></upkeep-held-card>
           </li>`;
         },

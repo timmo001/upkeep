@@ -24,6 +24,8 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "../permission/details.ts";
+import { spans } from "../permission/details.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { animateHeight } from "@timmo001/groundwork-ui/motion.ts";
 import type {
@@ -60,9 +62,13 @@ export interface CardAnswer {
   readonly dismiss?: true;
 }
 
-/** The command a permission asks for: the first line of its summary. */
+/** What a permission held without its context asks, from a worker older than the context: its summary, less the line naming the prompt's id. */
 export const commandOf = (item: Held) =>
-  item.summary.split("\n")[0]?.trim() || item.title;
+  item.summary
+    .replace(/(?:^|\n)Permission \S+\s*$/, "")
+    .replace(`${askerOf(item)} asks: `, "")
+    .replace(/^shell /, "")
+    .trim() || askerOf(item);
 
 /** Where a press goes on its own, not to the card's open and close. */
 const controls =
@@ -193,7 +199,28 @@ export class HeldCard extends LitElement {
       flex: none;
     }
 
-    code {
+    h4 code {
+      font-family: var(--gw-font-mono, monospace);
+      font-weight: inherit;
+    }
+
+    /* A permission can be taller than where it sits, so its answers stay in reach at the foot */
+    :host([data-permission]) .body ~ .answers {
+      position: sticky;
+      inset-block-end: var(--upkeep-held-sticky-end, 0px);
+      z-index: 1;
+      margin-inline: calc(-1 * var(--gw-space-3, 0.75rem));
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      border-radius: 0 0 var(--gw-radius-panel, 1rem)
+        var(--gw-radius-panel, 1rem);
+      background: var(--gw-color-surface-raised);
+    }
+
+    :host([data-permission]) .body ~ .answers:last-child {
+      margin-block-end: calc(-1 * var(--gw-space-2, 0.5rem));
+    }
+
+    code[data-command] {
       display: block;
       max-height: 8rem;
       overflow: auto;
@@ -800,6 +827,7 @@ export class HeldCard extends LitElement {
     const open = this.expanded || permission;
     const body = textOfEntry(entry);
     const summaryClass = open ? "text" : "text clamp one";
+    const context = permission ? item.permission : undefined;
 
     return html`<gw-context-menu
       targets=".head, .body ~ .answers, [data-more]"
@@ -820,20 +848,27 @@ export class HeldCard extends LitElement {
           </div>
           <h4 class=${open ? "" : "clamp"} data-title>
             ${
-              item !== undefined && permission
-                ? askerOf(item)
-                : open
-                  ? title
-                  : shortTitle(title)
+              context !== undefined
+                ? spans(`${context.sentence}?`)
+                : item !== undefined && permission
+                  ? askerOf(item)
+                  : open
+                    ? title
+                    : shortTitle(title)
             }
           </h4>
         </div>
         ${
-          item !== undefined && permission
-            ? html`<code data-command>${commandOf(item)}</code>`
-            : body === ""
-              ? nothing
-              : html`<p class=${summaryClass} data-summary>${body}</p>`
+          context !== undefined
+            ? html`<upkeep-permission-details
+                .context=${context}
+                .work=${item?.about.work}
+              ></upkeep-permission-details>`
+            : item !== undefined && permission
+              ? html`<code data-command>${commandOf(item)}</code>`
+              : body === ""
+                ? nothing
+                : html`<p class=${summaryClass} data-summary>${body}</p>`
         }
       </div>
       ${
