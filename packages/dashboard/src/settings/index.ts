@@ -2509,11 +2509,7 @@ export class SettingsSheet extends Sheet implements Guard {
     const set = (machines: ReadonlyArray<MachineId>) =>
       this.editCoordinator(found, { machines });
 
-    return html`<div
-      class="group"
-      data-field="worker-machines"
-      data-find="worker-machines"
-    >
+    return html`<div class="group" data-find="worker-machines">
       <h3>${label}</h3>
       <p class="muted">${help}</p>
       <gw-sortable
@@ -2535,7 +2531,9 @@ export class SettingsSheet extends Sheet implements Guard {
             html`<gw-button
               slot="end-${id}"
               size="small"
-              variant="ghost"
+              variant="neutral"
+              appearance="plain"
+              label="Remove ${this.machineName(id)}"
               data-remove-machine=${id}
               @click=${() => set(form.machines.filter((each) => each !== id))}
               >Remove</gw-button

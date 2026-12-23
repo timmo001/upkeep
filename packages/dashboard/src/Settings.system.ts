@@ -752,6 +752,7 @@ const settingsFields = (
   start: settings.workTime.start,
   end: settings.workTime.end,
   opener: settings.terminalOpener ?? "",
+  "coordinator-machine": settings.coordinatorMachine ?? "",
   fresh: String(settings.freshSessionDays),
   kept: String(settings.backupsKept),
   repos: lines(settings.repos),
