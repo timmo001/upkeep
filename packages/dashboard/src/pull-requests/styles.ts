@@ -193,13 +193,20 @@ export const rowStyles = css`
     }
 
     .item:hover > .row-actions,
-    .item:focus-within > .row-actions {
+    .item:focus-within > .row-actions,
+    .item[data-menu-open] > .row-actions {
       opacity: 1;
       pointer-events: auto;
     }
   }
 
-  @media (hover: none) {
+  /* The scrim takes the hover while a row's menu is open */
+  .item[data-menu-open]:not([aria-current]) {
+    background: var(--gw-color-fill-neutral-hovered);
+  }
+
+  /* Anywhere a finger may be used, with a mouse or not */
+  @media (any-pointer: coarse) {
     .item {
       grid-template-columns: minmax(0, 1fr) auto auto;
       grid-template-areas:
@@ -212,6 +219,8 @@ export const rowStyles = css`
       position: static;
       grid-area: actions;
       background: none;
+      opacity: 1;
+      pointer-events: auto;
     }
   }
 
@@ -513,10 +522,10 @@ export const detailStyles = css`
 
 export const shepherdStyles = css`
   .watched {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-areas:
-      "title state"
-      "meta meta";
+      "title state actions"
+      "meta meta meta";
     padding-block: var(--gw-space-1);
   }
 
@@ -526,6 +535,13 @@ export const shepherdStyles = css`
 
   .watched > .state-chip {
     grid-area: state;
+  }
+
+  /* A column of its own, so the ⋮ never covers the state */
+  .watched > .row-actions {
+    position: static;
+    grid-area: actions;
+    background: none;
   }
 
   .watched > .watched-meta {

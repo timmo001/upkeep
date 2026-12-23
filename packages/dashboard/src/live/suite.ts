@@ -39,6 +39,7 @@ import {
   checkEverywhere,
   decodeSnap,
   distDir,
+  openRowMenu,
   type PageAction,
   pageUrl,
   pickInMenu,
@@ -106,7 +107,9 @@ export type SuiteAction =
   /** The browser's Forward: a no-op with no entry after this one, a popstate in the page with one. */
   | { kind: "forward" }
   | { kind: "key"; key: string }
-  | { kind: "scroll"; selector: string; to: "top" | "end" };
+  | { kind: "scroll"; selector: string; to: "top" | "end" }
+  /** A row's menu, opened by right-click, the menu key or a touch hold, then closed. */
+  | { kind: "menu"; selector: string; via: "right" | "key" | "hold" };
 
 const tags = [
   "upkeep-needs",
@@ -283,6 +286,21 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             undefined,
             { timeout: 3000 },
           );
+
+          return;
+        }
+
+        case "menu": {
+          const found = page.locator(action.selector).first();
+
+          if ((await found.count()) === 0) return;
+
+          await openRowMenu(found, action.via);
+          await found.evaluate((row) => {
+            const menu = row.closest("gw-context-menu");
+
+            if (menu !== null && "close" in menu) menu.close();
+          });
 
           return;
         }

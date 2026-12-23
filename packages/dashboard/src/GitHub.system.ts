@@ -350,6 +350,20 @@ export default rightTest({
           },
         }),
       ),
+      // Shepherd's rows have menus of their own, so every row is opened but the empty one
+      ...rowsOf(snap, area)
+        .filter((row) => row.row !== "empty")
+        .flatMap((row) =>
+          (["right", "key", "hold"] as const).map((via) =>
+            choice<Action>({
+              page: {
+                kind: "menu",
+                selector: `${area} li.item[data-row="${row.row}"]`,
+                via,
+              },
+            }),
+          ),
+        ),
       ...(host["view"] === "shepherd"
         ? []
         : [

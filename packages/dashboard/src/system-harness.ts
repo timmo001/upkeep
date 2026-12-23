@@ -33,7 +33,7 @@
  */
 import { pathToFileURL } from "node:url";
 import { expect, test, type Choice, type World } from "@anomaly/tear/mbt";
-import { browser } from "@anomaly/tear-browser";
+import { browser, type Page } from "@anomaly/tear-browser";
 import {
   dashboardSecret,
   decodeServer,
@@ -415,6 +415,83 @@ export const checkVoicePress = (press: typeof VoicePress.Type) => {
 
   expect(press.after, "heard-words-join-the-draft").toEqual(spoken);
 };
+
+/**
+ * Opens a row's menu as a person would, by right-click, the menu key or a press
+ * held on a touch screen, with events from script. It throws unless the menu
+ * shows and opening it picks no row.
+ */
+export const openRowMenu = (
+  row: ReturnType<Page["locator"]>,
+  via: "right" | "key" | "hold",
+) =>
+  row.evaluate(
+    async (element, via) => {
+      const root = element.getRootNode();
+      const menu = element.closest("gw-context-menu");
+
+      if (
+        !(element instanceof HTMLElement) ||
+        !(root instanceof ShadowRoot) ||
+        menu === null
+      )
+        return;
+
+      const picked = () => root.querySelector("li[aria-current=true]");
+      const before = picked();
+      const at = element.getBoundingClientRect();
+      const point = { clientX: at.x + 8, clientY: at.y + 8 };
+      const bubbles = { bubbles: true, cancelable: true, composed: true };
+
+      if (via === "right")
+        element.dispatchEvent(
+          new MouseEvent("contextmenu", { ...bubbles, ...point }),
+        );
+      else if (via === "key") {
+        const focus = element.querySelector("[data-open]") ?? element;
+
+        if (focus instanceof HTMLElement) focus.focus();
+
+        focus.dispatchEvent(
+          new KeyboardEvent("keydown", { ...bubbles, key: "ContextMenu" }),
+        );
+      } else {
+        const touch = {
+          ...bubbles,
+          ...point,
+          pointerType: "touch",
+          isPrimary: true,
+        };
+
+        // Tear holds timers while an action runs, so the long press's is fired by hand
+        const wait = window.setTimeout;
+        let fire = () => {};
+
+        Reflect.set(window, "setTimeout", (held: () => void) => {
+          fire = held;
+
+          return 0;
+        });
+        element.dispatchEvent(new PointerEvent("pointerdown", touch));
+        Reflect.set(window, "setTimeout", wait);
+        fire();
+        element.dispatchEvent(new PointerEvent("pointerup", touch));
+        element.click();
+      }
+
+      // The menu's items render, then it shows
+      for (let turn = 0; turn < 3; turn += 1)
+        if ("updateComplete" in menu) await menu.updateComplete;
+
+      if (menu.shadowRoot?.querySelector(":popover-open") == null)
+        throw new Error(`a-rows-menu-opens-by-${via}`);
+
+      if (picked() !== before)
+        throw new Error(`opening-a-rows-menu-by-${via}-picks-nothing`);
+    },
+    via,
+    { timeout: 3000 },
+  );
 
 /**
  * Picks an option of the header's command menu, as a press on it does, from

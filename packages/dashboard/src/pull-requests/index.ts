@@ -36,7 +36,9 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
@@ -76,6 +78,7 @@ import { keyed } from "lit/directives/keyed.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { openOutside } from "../android-app.ts";
+import { copy } from "../sessions/actions.ts";
 import {
   phArrowLeft,
   phArrowRight,
@@ -83,6 +86,7 @@ import {
   phChatCircle,
   phCheck,
   phCheckCircle,
+  phCopy,
   phDotsThreeVertical,
   phEnvelopeOpen,
   phEye,
@@ -190,6 +194,7 @@ import {
   stateTones,
   stateWords,
   urlOf,
+  type Watched,
   watchedOf,
   watchedRepos,
 } from "./watched.ts";
@@ -305,6 +310,56 @@ const sleep = (ms: number, signal: AbortSignal) =>
 
 /** The most labels a row draws before `+N`. */
 const rowLabels = 3;
+
+/** A row's menu entry, with what choosing it does. */
+type RowAction = MenuItem & { readonly run: () => void };
+
+/** Shepherd's settings as menu items, the one that's on ticked, for the panel and a row's menu. */
+const settingItems = (pr: ShepherdPr) =>
+  (["hands-off", "light", "standard", "strict"] as const).map((setting) => ({
+    value: setting,
+    label: settingWords[setting],
+    description: settingHelp[setting],
+    checked: pr.setting === setting,
+  }));
+
+const hoursItems = (pr: ShepherdPr) =>
+  (["work", "any"] as const).map((hours) => ({
+    value: hours,
+    label: hoursWords[hours],
+    checked: pr.hours === hours,
+  }));
+
+/** The ⋮ of a row, which opens the menu a right-click on the row does. */
+const moreButton = html`<gw-button
+  size="xs"
+  appearance="plain"
+  variant="neutral"
+  labels="hide"
+  icon=${phDotsThreeVertical}
+  label="More actions"
+  title="More actions"
+  aria-haspopup="menu"
+  data-action="more"
+  data-menu-trigger
+  >More actions</gw-button
+>`;
+
+const linkActions = (link: string): ReadonlyArray<RowAction> => [
+  {
+    value: "github",
+    label: "Open on GitHub",
+    description: "Open it on GitHub, in a new tab",
+    icon: phGithubLogo,
+    run: () => openOutside(link),
+  },
+  {
+    value: "copy",
+    label: "Copy link",
+    icon: phCopy,
+    run: () => void copy(link, "the link"),
+  },
+];
 
 export class UpkeepPullRequests extends LitElement {
   static override readonly properties = {
@@ -1240,7 +1295,11 @@ export class UpkeepPullRequests extends LitElement {
     | { readonly item: PullRequestItem; readonly from: From; choices?: Choices }
     | undefined;
 
-  private askCoordinator(event: Event, item: PullRequestItem, from: From) {
+  private askCoordinator(
+    anchor: EventTarget | null,
+    item: PullRequestItem,
+    from: From,
+  ) {
     const prompt = this.askPrompt;
     const remote = this.remote.value;
 
@@ -1259,9 +1318,7 @@ export class UpkeepPullRequests extends LitElement {
     // For the branch, checks and threads, when it's asked from a row
     this.ensureDetail(item, false, false);
     this.requestUpdate();
-    prompt.show(
-      event.currentTarget instanceof Element ? event.currentTarget : undefined,
-    );
+    prompt.show(anchor instanceof Element ? anchor : undefined);
 
     const offer = async (choices: Choices) => {
       if (this.asking !== asked) return;
@@ -1651,43 +1708,25 @@ export class UpkeepPullRequests extends LitElement {
     }`;
   }
 
-  private rowActions(item: PullRequestItem) {
-    const pull = item.kind === "pull";
+  // The rows' menus
 
-    const items = [
-      ...(item.notification?.unread === true
-        ? [
-            {
-              value: "read",
-              label: "Mark read",
-              description: "Clear its GitHub notification",
-              icon: phEnvelopeOpen,
-            },
-          ]
-        : []),
-      ...(item.hidden || item.hiddenForever
-        ? [
-            {
-              value: "show",
-              label: "Show",
-              description: "Put it back in its section",
-              icon: phEye,
-            },
-          ]
-        : [
-            {
-              value: "hide",
-              label: "Hide",
-              description: "Hide it until anything about it changes",
-              icon: phEyeSlash,
-            },
-            {
-              value: "hide-forever",
-              label: "Hide forever",
-              description: "Never show it again, whatever changes",
-              icon: phEyeClosed,
-            },
-          ]),
+  /** The open row menu's actions, held from when it opened, so a redraw under it can't change what they act on. */
+  private rowChoices: ReadonlyArray<RowAction> = [];
+
+  /** A pull request, issue or notification row's menu: the detail's narrow ⋮, with the link and the coordinator besides. */
+  private rowMenu(
+    item: PullRequestItem,
+    row: Element,
+  ): ReadonlyArray<RowAction> {
+    const link = linkOf(item.url);
+
+    const own = this.secondary(item, "menu").filter(
+      (action) => action.value !== "github",
+    );
+
+    return [
+      ...(link === undefined ? [] : linkActions(link)),
+      ...own.filter((action) => action.value !== "shepherd"),
       ...(item.kind === "notification"
         ? []
         : [
@@ -1696,20 +1735,106 @@ export class UpkeepPullRequests extends LitElement {
               label: "Ask coordinator",
               description: "Hand it to a coordinator, with where it stands",
               icon: phRobot,
+              run: () => this.askCoordinator(row, item, "menu"),
             },
           ]),
-      ...(pull && item.shepherd === null && item.number !== null
-        ? [
-            {
-              value: "shepherd",
-              label: "Add to Shepherd",
-              description: "Let Shepherd look after it",
-              icon: phGitMerge,
-            },
-          ]
-        : []),
+      ...own.filter((action) => action.value === "shepherd"),
     ];
+  }
 
+  /** A Shepherd row's menu: what its panel does, without opening it. */
+  private shepherdMenu(found: Watched): ReadonlyArray<RowAction> {
+    const { pr } = found;
+    const held = this.heldOfPr(pr);
+    const link = linkOf(found.url);
+    const own = (words: string | undefined) => words ?? "its repository's";
+
+    const setting = `Setting: ${own(pr.setting === undefined ? undefined : settingWords[pr.setting])}`;
+
+    const hours = `Hours: ${own(pr.hours === undefined ? undefined : hoursWords[pr.hours])}`;
+
+    return [
+      ...(held === undefined
+        ? []
+        : [
+            {
+              value: "review",
+              label: held.kind === "review" ? "Review fix" : "Review follow-up",
+              run: () => this.reviewFix(held),
+            },
+          ]),
+      ...(link === undefined ? [] : linkActions(link)),
+      ...settingItems(pr).map((item) => ({
+        ...item,
+        value: `setting:${item.value}`,
+        group: setting,
+        run: () => this.setSetting(pr, item.value),
+      })),
+      ...hoursItems(pr).map((item) => ({
+        ...item,
+        value: `hours:${item.value}`,
+        group: hours,
+        run: () => this.setHours(pr, item.value),
+      })),
+      ...(pr.state === "stopped"
+        ? []
+        : [
+            {
+              value: "stop",
+              label: "Stop",
+              description: "Take it away from Shepherd",
+              icon: phStop,
+              danger: true,
+              run: () => this.fromMenu(this.stopShepherd(pr)),
+            },
+          ]),
+    ];
+  }
+
+  private showMenu(
+    event: Event,
+    name: string,
+    actions: ReadonlyArray<RowAction>,
+  ) {
+    const menu = event.currentTarget;
+
+    if (!(menu instanceof GwContextMenu)) return;
+
+    this.rowChoices = actions;
+    menu.label = `Actions for ${name}`;
+    menu.items = actions;
+  }
+
+  private readonly openRowMenu = (event: CustomEvent<{ target: Element }>) => {
+    const row = event.detail.target;
+    const item = this.itemOf(row.getAttribute("data-row") ?? "");
+
+    if (item === undefined) event.preventDefault();
+    else this.showMenu(event, refOf(item), this.rowMenu(item, row));
+  };
+
+  private readonly openShepherdMenu = (
+    event: CustomEvent<{ target: Element }>,
+  ) => {
+    const url = event.detail.target.getAttribute("data-row");
+    const found = this.watchedShown().find((each) => each.url === url);
+
+    if (found === undefined) event.preventDefault();
+    else
+      this.showMenu(
+        event,
+        `${found.pr.repo}#${found.pr.number}`,
+        this.shepherdMenu(found),
+      );
+  };
+
+  private readonly chooseFromRow = (event: Event) => {
+    const value = chosen(event);
+
+    this.rowChoices.find((action) => action.value === value)?.run();
+  };
+
+  private rowActions(item: PullRequestItem) {
     return html`<div class="row-actions">
       <gw-button
         size="xs"
@@ -1726,44 +1851,7 @@ export class UpkeepPullRequests extends LitElement {
         }}
         >Open on GitHub</gw-button
       >
-      <gw-menu-button
-        size="xs"
-        appearance="plain"
-        labels="hide"
-        icon=${phDotsThreeVertical}
-        label="More actions"
-        title="More actions"
-        data-action="more"
-        .items=${items}
-        @click=${(event: Event) => event.stopPropagation()}
-        @select=${(event: Event) => {
-          switch (chosen(event)) {
-            case "read":
-              this.readNotification(item, "menu");
-              break;
-            case "show":
-              this.fromMenu(this.hide(item, "shown"));
-              break;
-            case "hide":
-              this.fromMenu(this.hide(item, "until-changed"));
-              break;
-            case "hide-forever":
-              this.fromMenu(this.hide(item, "forever"));
-              break;
-            case "coordinator":
-              this.askCoordinator(event, item, "menu");
-              break;
-            case "shepherd":
-              this.fromMenu(
-                this.addToShepherd(item),
-                `Shepherd is on ${refOf(item)}`,
-              );
-              break;
-            default:
-              break;
-          }
-        }}
-      ></gw-menu-button>
+      ${moreButton}
     </div>`;
   }
 
@@ -2185,7 +2273,13 @@ export class UpkeepPullRequests extends LitElement {
                   heading=${empty.heading}
                   >${empty.body}</gw-empty-state
                 >`
-            : groups.map((group) => this.groupView(group, now, tabbable))
+            : html`<gw-context-menu
+                targets="li.item"
+                @open=${this.openRowMenu}
+                @select=${this.chooseFromRow}
+              >
+                ${groups.map((group) => this.groupView(group, now, tabbable))}
+              </gw-context-menu>`
         }
       </div>`;
   }
@@ -2276,79 +2370,86 @@ export class UpkeepPullRequests extends LitElement {
                     heading=${empty.heading}
                     >${empty.body}</gw-empty-state
                   >`
-                : html`<ul>
-                    ${repeat(
-                      watched,
-                      (found) => found.url,
-                      (found) => {
-                        const held = this.heldOfPr(found.pr);
+                : html`<gw-context-menu
+                    targets="li.item"
+                    @open=${this.openShepherdMenu}
+                    @select=${this.chooseFromRow}
+                  >
+                    <ul>
+                      ${repeat(
+                        watched,
+                        (found) => found.url,
+                        (found) => {
+                          const held = this.heldOfPr(found.pr);
 
-                        return html`<li
-                          class="item watched"
-                          data-row=${found.url}
-                          data-state=${found.pr.state}
-                          aria-current=${this.md.selected === found.url ? "true" : nothing}
-                          @click=${() => this.md.pick(found.url)}
-                        >
-                          <button
-                            type="button"
-                            class="open"
-                            data-open=${found.url}
-                            tabindex=${found.url === tabbable ? 0 : -1}
+                          return html`<li
+                            class="item watched"
+                            data-row=${found.url}
+                            data-state=${found.pr.state}
+                            aria-current=${this.md.selected === found.url ? "true" : nothing}
+                            @click=${() => this.md.pick(found.url)}
                           >
-                            ${found.item === undefined ? nothing : this.stateIcon(found.item)}
-                            <span class="title"
-                              >${found.item?.title ?? `${found.pr.repo}#${found.pr.number}`}</span
+                            <button
+                              type="button"
+                              class="open"
+                              data-open=${found.url}
+                              tabindex=${found.url === tabbable ? 0 : -1}
                             >
-                            ${
-                              held === undefined || held === null
-                                ? nothing
-                                : html`<gw-chip
-                                    class="fix-chip"
-                                    size="xs"
-                                    tone="important"
-                                    >${held.kind === "review" ? "Fix held" : "Follow-up held"}</gw-chip
-                                  >`
-                            }
-                          </button>
-                          <gw-chip
-                            class="state-chip"
-                            size="xs"
-                            tone=${stateTones[found.pr.state]}
-                            >${stateWords[found.pr.state]}</gw-chip
-                          >
-                          <div class="watched-meta">
-                            <span
-                              >${
-                                found.pr.setting === undefined
-                                  ? "Its repository's setting"
-                                  : `${settingWords[found.pr.setting]}, its own`
-                              }</span
+                              ${found.item === undefined ? nothing : this.stateIcon(found.item)}
+                              <span class="title"
+                                >${found.item?.title ?? `${found.pr.repo}#${found.pr.number}`}</span
+                              >
+                              ${
+                                held === undefined || held === null
+                                  ? nothing
+                                  : html`<gw-chip
+                                      class="fix-chip"
+                                      size="xs"
+                                      tone="important"
+                                      >${held.kind === "review" ? "Fix held" : "Follow-up held"}</gw-chip
+                                    >`
+                              }
+                            </button>
+                            <gw-chip
+                              class="state-chip"
+                              size="xs"
+                              tone=${stateTones[found.pr.state]}
+                              >${stateWords[found.pr.state]}</gw-chip
                             >
-                            <span title="Where it sits in a stack"
-                              >Stack: none read</span
-                            >
-                            <span
-                              >${
-                                found.last === undefined
-                                  ? "Nothing noticed yet"
-                                  : `${found.last.text} ${since(found.last.at.epochMilliseconds, now)} ago`
-                              }</span
-                            >
-                            ${
-                              found.toFix > 0
-                                ? html`<span
-                                    >${found.toFix}
-                                    thing${found.toFix === 1 ? "" : "s"} to
-                                    fix</span
-                                  >`
-                                : nothing
-                            }
-                          </div>
-                        </li>`;
-                      },
-                    )}
-                  </ul>`
+                            <div class="watched-meta">
+                              <span
+                                >${
+                                  found.pr.setting === undefined
+                                    ? "Its repository's setting"
+                                    : `${settingWords[found.pr.setting]}, its own`
+                                }</span
+                              >
+                              <span title="Where it sits in a stack"
+                                >Stack: none read</span
+                              >
+                              <span
+                                >${
+                                  found.last === undefined
+                                    ? "Nothing noticed yet"
+                                    : `${found.last.text} ${since(found.last.at.epochMilliseconds, now)} ago`
+                                }</span
+                              >
+                              ${
+                                found.toFix > 0
+                                  ? html`<span
+                                      >${found.toFix}
+                                      thing${found.toFix === 1 ? "" : "s"} to
+                                      fix</span
+                                    >`
+                                  : nothing
+                              }
+                            </div>
+                            <div class="row-actions">${moreButton}</div>
+                          </li>`;
+                        },
+                      )}
+                    </ul>
+                  </gw-context-menu>`
         }
       </div>`;
   }
@@ -2377,24 +2478,15 @@ export class UpkeepPullRequests extends LitElement {
           label=${`Setting: ${pr.setting === undefined ? "its repository's" : settingWords[pr.setting]}`}
           heading="How much Shepherd does without asking"
           data-action="shepherd-setting"
-          .items=${(["hands-off", "light", "standard", "strict"] as const).map(
-            (setting) => ({
-              value: setting,
-              label: settingWords[setting],
-              description: settingHelp[setting],
-              checked: pr.setting === setting,
-            }),
-          )}
+          .items=${settingItems(pr)}
           @select=${(event: Event) => {
             const value = chosen(event);
 
-            if (
-              value === "hands-off" ||
-              value === "light" ||
-              value === "standard" ||
-              value === "strict"
-            )
-              this.setSetting(pr, value);
+            const picked = settingItems(pr).find(
+              (each) => each.value === value,
+            );
+
+            if (picked !== undefined) this.setSetting(pr, picked.value);
           }}
         ></gw-menu-button>
         <gw-menu-button
@@ -2403,15 +2495,13 @@ export class UpkeepPullRequests extends LitElement {
           label=${`Hours: ${pr.hours === undefined ? "its repository's" : hoursWords[pr.hours]}`}
           heading="When Shepherd reads and fixes it"
           data-action="shepherd-hours"
-          .items=${(["work", "any"] as const).map((hours) => ({
-            value: hours,
-            label: hoursWords[hours],
-            checked: pr.hours === hours,
-          }))}
+          .items=${hoursItems(pr)}
           @select=${(event: Event) => {
             const value = chosen(event);
 
-            if (value === "work" || value === "any") this.setHours(pr, value);
+            const picked = hoursItems(pr).find((each) => each.value === value);
+
+            if (picked !== undefined) this.setHours(pr, picked.value);
           }}
         ></gw-menu-button>
         ${
@@ -3045,7 +3135,7 @@ export class UpkeepPullRequests extends LitElement {
                 data-action="coordinator"
                 title="Hand it to a coordinator, with where it stands"
                 @click=${(event: Event) =>
-                  this.askCoordinator(event, item, "button")}
+                  this.askCoordinator(event.currentTarget, item, "button")}
                 >Ask coordinator</gw-button
               >`
       }
