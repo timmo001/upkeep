@@ -150,6 +150,7 @@ import {
   phFile,
   phInfo,
   phPencilSimple,
+  phPuzzlePiece,
   phX,
 } from "../icons.ts";
 import type { About } from "./about.ts";
@@ -632,14 +633,6 @@ export class Chat extends LitElement {
       padding: 0;
       margin: var(--gw-space-2, 0.5rem) 0 0;
       list-style: none;
-    }
-
-    /* As a pending message draws it, so nothing moves once it's sent */
-    .images [data-skill] {
-      display: inline-flex;
-      align-items: center;
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-s, 0.875rem);
     }
 
     .images .thumb {
@@ -2624,7 +2617,9 @@ export class Chat extends LitElement {
               ${skills.map(
                 (skill) =>
                   html`<li data-skill=${skill.id}>
-                    <span>${skill.name} · skill</span>
+                    <gw-chip icon=${phPuzzlePiece}
+                      >${skill.name} · skill</gw-chip
+                    >
                   </li>`,
               )}
               ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
@@ -2971,7 +2966,9 @@ export class Chat extends LitElement {
               ${entry.skills?.map(
                 (skill) =>
                   html`<li data-skill=${skill.id}>
-                    <span>${skill.name} · skill</span>
+                    <gw-chip icon=${phPuzzlePiece}
+                      >${skill.name} · skill</gw-chip
+                    >
                   </li>`,
               )}
               ${entry.files?.map(
