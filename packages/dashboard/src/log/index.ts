@@ -60,6 +60,20 @@ import {
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
 import { matchesQuery } from "../shell/search.ts";
+import {
+  phArrowClockwise,
+  phArrowCounterClockwise,
+  phChatCircle,
+  phPlay,
+  phQuestion,
+  phStack,
+} from "../icons.ts";
+import {
+  moreButton,
+  moreStyles,
+  type RowAction,
+  RowMenu,
+} from "../row-menu.ts";
 import { readOf } from "./filter.ts";
 import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
@@ -172,6 +186,7 @@ export class LogPanel extends LitElement {
 
   static override readonly styles = [
     masterDetailStyles,
+    moreStyles,
     css`
       .scroll {
         position: relative;
@@ -191,10 +206,10 @@ export class LogPanel extends LitElement {
       }
 
       .item {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: minmax(0, 1fr) minmax(1.75rem, auto);
         grid-template-areas:
-          "title"
-          "meta";
+          "title more"
+          "meta more";
         border-block-end: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
       }
@@ -205,13 +220,19 @@ export class LogPanel extends LitElement {
 
       @container (width >= 28rem) {
         .item {
-          grid-template-columns: minmax(10rem, 1fr) minmax(4rem, 7rem);
-          grid-template-areas: "title coordinator";
+          grid-template-columns:
+            minmax(10rem, 1fr) minmax(4rem, 7rem)
+            minmax(1.75rem, auto);
+          grid-template-areas: "title coordinator more";
         }
 
         .item .coordinator {
           display: block;
         }
+      }
+
+      .item > [data-menu-trigger] {
+        grid-area: more;
       }
 
       .item .open {
@@ -802,6 +823,7 @@ export class LogPanel extends LitElement {
               >`
             : nothing
         }
+        ${this.actionsFor(entry).length === 0 ? nothing : moreButton}
       </div>
     </div>`;
   }
@@ -886,70 +908,138 @@ export class LogPanel extends LitElement {
     );
   }
 
-  private actionsOf(entry: Entry) {
+  /** What a row can do: its detail's buttons and its menu's entries. */
+  private actionsFor(entry: Entry): ReadonlyArray<RowAction> {
+    const { held, session } = linksOf(entry.data);
+    const { automation, work, coordinator } = entry;
     const landing = decodeLanding(entry.data);
     const undone = decodeUndone(entry.data);
     const acted = this.acted?.entry === entry.id ? this.acted : undefined;
+    const busy = acted?.state === "asking" || acted?.state === "queued";
+    const actions: Array<RowAction> = [];
 
-    const button = (what: Acted["what"], label: string, press: () => void) =>
-      html`<gw-button
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        data-action=${what}
-        ?disabled=${acted?.state === "asking" || acted?.state === "queued"}
-        @click=${press}
-        >${label}</gw-button
-      >`;
+    if (automation !== undefined)
+      actions.push({
+        value: "automation",
+        label: "Open the automation",
+        icon: phArrowClockwise,
+        run: () =>
+          this.open.value?.open({
+            area: "automations",
+            params: { automation },
+          }),
+      });
 
-    return html`${
-      entry.automation === undefined || Option.isNone(landing)
-        ? nothing
-        : button("undo", "Undo", () =>
-            this.ask(entry, "undo", landing.value.repo, landing.value.branch, {
-              undo: {
-                branch: landing.value.branch,
-                parent: landing.value.parent,
-                oldTip: landing.value.oldTip,
-                newTip: landing.value.pushed,
-              },
-            }),
-          )
+    if (work !== undefined)
+      actions.push({
+        value: "work",
+        label: "Open the work",
+        icon: phStack,
+        run: () => this.open.value?.open({ area: "work", params: { work } }),
+      });
+
+    if (held !== undefined)
+      actions.push({
+        value: "held",
+        label: "Open the decision",
+        icon: phQuestion,
+        run: () =>
+          this.open.value?.open({ area: "decisions", params: { held } }),
+      });
+
+    if (session !== undefined)
+      actions.push({
+        value: "session",
+        label: "Open the session",
+        icon: phChatCircle,
+        run: () => {
+          if (coordinator !== undefined)
+            this.selected.value?.select(coordinator);
+
+          this.selected.value?.selectSession(session);
+          this.open.value?.open("chat");
+        },
+      });
+
+    if (automation !== undefined && Option.isSome(landing)) {
+      const { repo, branch, parent, oldTip, pushed } = landing.value;
+
+      actions.push({
+        value: "undo",
+        label: "Undo",
+        icon: phArrowCounterClockwise,
+        disabled: busy,
+        run: () =>
+          this.ask(entry, "undo", repo, branch, {
+            undo: { branch, parent, oldTip, newTip: pushed },
+          }),
+      });
     }
-    ${
-      entry.automation === undefined || Option.isNone(undone)
-        ? nothing
-        : button("unpark", "Unpark", () =>
-            this.ask(entry, "unpark", undone.value.repo, undone.value.branch, {
-              unpark: {
-                branch: undone.value.branch,
-                parent: undone.value.parent,
-              },
-            }),
-          )
+
+    if (automation !== undefined && Option.isSome(undone)) {
+      const { repo, branch, parent } = undone.value;
+
+      actions.push({
+        value: "unpark",
+        label: "Unpark",
+        icon: phPlay,
+        disabled: busy,
+        run: () =>
+          this.ask(entry, "unpark", repo, branch, {
+            unpark: { branch, parent },
+          }),
+      });
     }
-    ${
-      acted === undefined || acted.state === "asking"
-        ? nothing
-        : html`<gw-alert
-            tone=${acted.state === "queued" ? "neutral" : "danger"}
-            data-acted=${acted.state}
-          >
-            ${
-              acted.state === "failed"
-                ? "The server didn't take that."
-                : acted.what === "undo"
-                  ? "Undo queued. A new row says whether the branch went back."
-                  : "Unpark queued. A new row says it was done."
-            }
-          </gw-alert>`
-    }`;
+
+    return actions;
+  }
+
+  /** The menu of a row. Undo and Unpark pick it first, since its detail is where their outcome shows. */
+  private readonly rowMenu = new RowMenu((row) => {
+    const id = row.closest(".entry")?.getAttribute("data-row");
+    const entry = this.entries.find((found) => found.id === id);
+
+    return entry === undefined
+      ? undefined
+      : {
+          name: `the ${entry.kind} row`,
+          actions: this.actionsFor(entry).map((action) =>
+            action.value === "undo" || action.value === "unpark"
+              ? {
+                  ...action,
+                  run: () => {
+                    this.md.pick(entry.id);
+                    action.run();
+                  },
+                }
+              : action,
+          ),
+        };
+  });
+
+  /** How the asked Undo or Unpark went. */
+  private actedOn(entry: Entry) {
+    const acted = this.acted?.entry === entry.id ? this.acted : undefined;
+
+    return acted === undefined || acted.state === "asking"
+      ? nothing
+      : html`<gw-alert
+          tone=${acted.state === "queued" ? "neutral" : "danger"}
+          data-acted=${acted.state}
+        >
+          ${
+            acted.state === "failed"
+              ? "The server didn't take that."
+              : acted.what === "undo"
+                ? "Undo queued. A new row says whether the branch went back."
+                : "Unpark queued. A new row says it was done."
+          }
+        </gw-alert>`;
   }
 
   private detailView(entry: Entry) {
     const talk = entry.kind === "talk" ? talkOf(entry.text) : undefined;
     const data = entry.data;
-    const { held, session } = linksOf(data);
 
     return html`<div
       class="details"
@@ -1007,77 +1097,21 @@ export class LogPanel extends LitElement {
         }
       </dl>
       <div class="actions">
-        ${
-          entry.automation === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-automation
-                @click=${() => {
-                  if (entry.automation !== undefined)
-                    this.open.value?.open({
-                      area: "automations",
-                      params: { automation: entry.automation },
-                    });
-                }}
-                >Open the automation</gw-button
-              >`
-        }
-        ${
-          entry.work === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-work
-                @click=${() => {
-                  if (entry.work !== undefined)
-                    this.open.value?.open({
-                      area: "work",
-                      params: { work: entry.work },
-                    });
-                }}
-                >Open the work</gw-button
-              >`
-        }
-        ${
-          held === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-held
-                @click=${() =>
-                  this.open.value?.open({
-                    area: "decisions",
-                    params: { held },
-                  })}
-                >Open the decision</gw-button
-              >`
-        }
-        ${
-          session === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-session
-                @click=${() => {
-                  if (entry.coordinator !== undefined)
-                    this.selected.value?.select(entry.coordinator);
-
-                  this.selected.value?.selectSession(session);
-                  this.open.value?.open("chat");
-                }}
-                >Open the session</gw-button
-              >`
-        }
-        ${this.actionsOf(entry)}
+        ${repeat(
+          this.actionsFor(entry),
+          (action) => action.value,
+          (action) =>
+            html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              data-action=${action.value}
+              ?disabled=${action.disabled === true}
+              @click=${action.run}
+              >${action.label}</gw-button
+            >`,
+        )}
+        ${this.actedOn(entry)}
       </div>
       ${
         data === undefined || JSON.stringify(data) === "{}"
@@ -1255,23 +1289,29 @@ export class LogPanel extends LitElement {
                       : "Change the search or the filters, or read older rows."
                   }</gw-empty-state
                 >`
-            : html`<div
-                class="space"
-                style="height: ${virtualizer.getTotalSize()}px"
+            : html`<gw-context-menu
+                targets=".item"
+                @open=${this.rowMenu.open}
+                @select=${this.rowMenu.select}
               >
-                ${repeat(
-                  drawn,
-                  ({ entry }) => entry.id,
-                  ({ entry, item }) =>
-                    this.entryRow(
-                      entry,
-                      item.start,
-                      item.index,
-                      now,
-                      entry.id === tabbable,
-                    ),
-                )}
-              </div>`
+                <div
+                  class="space"
+                  style="height: ${virtualizer.getTotalSize()}px"
+                >
+                  ${repeat(
+                    drawn,
+                    ({ entry }) => entry.id,
+                    ({ entry, item }) =>
+                      this.entryRow(
+                        entry,
+                        item.start,
+                        item.index,
+                        now,
+                        entry.id === tabbable,
+                      ),
+                  )}
+                </div>
+              </gw-context-menu>`
         }
         ${
           this.next !== undefined &&

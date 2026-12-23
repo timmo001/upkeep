@@ -12,7 +12,8 @@
  * the last without a gap); an older page is read only for each scroll to the
  * end, a tailed row costs no read; a failed run's raw log shows its words
  * while kept and says it's gone once it isn't; a row whose data names a held
- * item or a session offers to open each.
+ * item or a session offers to open each, in its detail and in its menu, which
+ * right-click, the menu key and a held press open without picking the row.
  */
 import { CoordinatorId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
@@ -276,6 +277,21 @@ export default rightTest<never, Act>({
       ),
       // Picking a row reads its raw log, when it has one
       ...rows.flatMap((row) =>
+        row.data["index"] !== undefined &&
+        /Pulled back|dismissed/.test(row.text)
+          ? (["right", "key", "hold"] as const).map((via) =>
+              choice<Action<never, Act>>({
+                page: {
+                  kind: "menu",
+                  selector: `upkeep-log [data-row="${row.row}"] .item`,
+                  via,
+                },
+              }),
+            )
+          : [],
+      ),
+      // Picking a row reads its raw log, when it has one
+      ...rows.flatMap((row) =>
         row.data["index"] !== undefined
           ? [
               choice<Action<never, Act>>({
@@ -373,6 +389,10 @@ export default rightTest<never, Act>({
         row.text.includes(expected[at]?.text ?? ""),
         "a-row-says-what-the-server-logged",
       ).toEqual(true);
+      expect(
+        row.text.includes("More actions"),
+        "a-row-has-a-menu-when-it-can-open-something",
+      ).toEqual(expected[at]?.held === true || expected[at]?.session === true);
     }
 
     expect(

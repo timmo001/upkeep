@@ -438,7 +438,7 @@ export const openRowMenu = (
         return;
 
       const picked = () =>
-        root.querySelector(":is(li, button.cell)[aria-current=true]");
+        root.querySelector(":is(li, button.cell, .item)[aria-current=true]");
 
       const before = picked();
       const at = element.getBoundingClientRect();
