@@ -5,8 +5,11 @@
  * `wiki_relies`, and it's the only thing that writes the checkout's files.
  *
  * Git steps (landing, saving an automation, the periodic pull) take one
- * lock, so the checkout is never written twice at once. A failed step resets
- * the checkout to the commit before and removes the files it made. Batching
+ * lock, so the checkout is never written twice at once. Others edit the
+ * checkout too, so a step never touches their uncommitted edits: it
+ * fast-forwards or rebases onto the upstream, commits only its own paths,
+ * and undoes only what it did itself. A write their edits block is tried
+ * again for about 15 seconds, without the lock while it waits. Batching
  * waiting changes into held items takes a lock of its own, so two proposals
  * at once make one item.
  *
@@ -112,7 +115,7 @@ import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
-import { GitFailed, make as makeGit } from "./Git.ts";
+import { Blocked, GitFailed, make as makeGit } from "./Git.ts";
 import { baseHashOf } from "./hash.ts";
 import { lineProblems, listed, withLine } from "./indexLine.ts";
 import {
@@ -1357,11 +1360,78 @@ export const layerSql = Layer.effect(
       return rejected;
     });
 
+    const isAncestor = (commit: string, of: string) =>
+      git
+        .attempt(["merge-base", "--is-ancestor", commit, of])
+        .pipe(Effect.map((out) => out.exitCode === 0));
+
+    const rebasing = Effect.gen(function* () {
+      for (const state of ["rebase-merge", "rebase-apply"]) {
+        const path = (yield* git.run([
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          state,
+        ])).trim();
+
+        if (yield* fs.exists(path)) return true;
+      }
+
+      return false;
+    });
+
+    const blocked = (files: ReadonlyArray<string>) =>
+      new Blocked({
+        message: `Nothing was written, as someone else has uncommitted changes in ${files.join(", ")}`,
+      });
+
+    /**
+     * Fails when moving to `upstream` would touch an uncommitted edit, or,
+     * for a rebase, when there's any to a tracked file, which git refuses.
+     */
+    const unblocked = Effect.fnUntraced(function* (
+      upstream: string,
+      forward: boolean,
+    ) {
+      const status = yield* git.run([
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+      ]);
+
+      const incoming = new Set(
+        (yield* git.run([
+          "diff",
+          "--name-only",
+          "-z",
+          "--no-renames",
+          "--no-relative",
+          "HEAD",
+          upstream,
+        ])).split("\0"),
+      );
+
+      const inTheWay = status.split("\0").flatMap((entry) => {
+        const file = entry.slice(3);
+
+        const stops =
+          incoming.has(file) || (!forward && !entry.startsWith("??"));
+
+        return entry !== "" && stops ? [file] : [];
+      });
+
+      if (inTheWay.length > 0) return yield* blocked(inTheWay);
+    });
+
     /**
      * `git pull --rebase` without FETCH_HEAD, which another pull of the
      * checkout writes too, leaving two branches to rebase onto. The fetch is
      * tried again, as another one may hold the remote-tracking ref's lock.
-     * `--fork-point` is what pull does when the remote's history is rewritten.
+     * It fast-forwards when it can, which leaves others' edits to other files
+     * alone, and rebases only when the two have parted. `--fork-point` is what
+     * pull does when the remote's history is rewritten.
      */
     const pullRebase = Effect.gen(function* () {
       yield* git
@@ -1369,20 +1439,161 @@ export const layerSql = Layer.effect(
         .pipe(
           Effect.retry({ times: 1, schedule: Schedule.spaced("1 second") }),
         );
-      yield* git.run(["rebase", "--quiet", "--fork-point", "@{upstream}"]);
+
+      const upstream = (yield* git.run([
+        "rev-parse",
+        "--symbolic-full-name",
+        "@{upstream}",
+      ])).trim();
+
+      const forked = yield* git.attempt([
+        "merge-base",
+        "--fork-point",
+        upstream,
+        "HEAD",
+      ]);
+
+      // The remote dropped commits the checkout has, which a rebase drops too
+      const rewritten =
+        forked.exitCode === 0 &&
+        !(yield* isAncestor(forked.stdout.trim(), upstream));
+
+      if (!rewritten && (yield* isAncestor(upstream, "HEAD"))) return;
+
+      const forward = yield* isAncestor("HEAD", upstream);
+
+      yield* unblocked(upstream, forward);
+
+      if (forward) {
+        yield* git.run([
+          "merge",
+          "--quiet",
+          "--ff-only",
+          "--no-autostash",
+          upstream,
+        ]);
+
+        return;
+      }
+
+      // One already under way is someone else's, and isn't ours to abort
+      const theirs = yield* rebasing;
+
+      yield* git
+        .run(["rebase", "--quiet", "--no-autostash", "--fork-point", upstream])
+        .pipe(
+          Effect.onError(() =>
+            theirs
+              ? Effect.void
+              : git.attempt(["rebase", "--abort"]).pipe(Effect.ignore),
+          ),
+        );
     });
 
-    /** Puts the checkout back on `before`, and removes the files this step made. */
-    const recover = (before: () => string, created: ReadonlyArray<string>) =>
-      Effect.gen(function* () {
-        yield* git.attempt(["rebase", "--abort"]);
-        yield* git.attempt(["reset", "--hard", before()]);
-        yield* Effect.forEach(
-          created,
-          (file) => fs.remove(file, { force: true }),
-          { discard: true },
-        );
-      }).pipe(Effect.ignore);
+    /** A file a step wrote: what it held before, if it was there, and what the step put in it. */
+    interface Written {
+      readonly before: string | undefined;
+      readonly after: string;
+    }
+
+    /** The checkout's files as a step may write them. */
+    interface Files {
+      /** Fails when `file` has an uncommitted edit that isn't this step's, so claim it before deciding anything from its text. */
+      readonly claim: (file: string) => Effect.Effect<void, Failure>;
+      readonly write: (
+        file: string,
+        text: string,
+      ) => Effect.Effect<void, Failure>;
+    }
+
+    const textOf = Effect.fnUntraced(function* (file: string) {
+      return (yield* fs.exists(file))
+        ? yield* fs.readFileString(file)
+        : undefined;
+    });
+
+    const filesInto = (written: Map<string, Written>): Files => {
+      const claim = Effect.fnUntraced(function* (file: string) {
+        if (written.has(file)) return;
+
+        const status = yield* git.run([
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+          "--",
+          file,
+        ]);
+
+        if (status !== "")
+          return yield* blocked([file.slice(config.wikiDir.length + 1)]);
+      });
+
+      const write = Effect.fnUntraced(function* (file: string, text: string) {
+        yield* claim(file);
+
+        const first = written.get(file);
+        const before = first === undefined ? yield* textOf(file) : first.before;
+
+        yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
+          recursive: true,
+        });
+        written.set(file, { before, after: text });
+        yield* fs.writeFileString(file, text);
+      });
+
+      return { claim, write };
+    };
+
+    /**
+     * Undoes what a step did and nothing else: its commit, only while `HEAD`
+     * is still it, what it staged, and each file it wrote that still holds
+     * what it wrote and isn't committed.
+     */
+    const recover = Effect.fnUntraced(
+      function* (
+        commit: string | undefined,
+        staged: ReadonlyArray<string>,
+        written: ReadonlyMap<string, Written>,
+      ) {
+        if (commit !== undefined)
+          yield* git.attempt(["update-ref", "HEAD", `${commit}^`, commit]);
+
+        if (staged.length > 0)
+          yield* git.attempt(["reset", "--quiet", "HEAD", "--", ...staged]);
+
+        for (const [file, { before, after }] of written) {
+          if ((yield* textOf(file)) !== after) continue;
+
+          const status = yield* git.run([
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=all",
+            "--",
+            file,
+          ]);
+
+          if (status === "") continue;
+
+          yield* before === undefined
+            ? fs.remove(file, { force: true })
+            : fs.writeFileString(file, before);
+        }
+      },
+      (recovering) => Effect.ignore(recovering),
+    );
+
+    const blockedRetries = 5;
+
+    /** Tries a write again while others' edits block it, as they're usually committed within seconds. */
+    const retryBlocked = <A, E, R>(step: Effect.Effect<A, E, R>) =>
+      step.pipe(
+        Effect.retry({
+          times: blockedRetries,
+          schedule: Schedule.spaced("3 seconds"),
+          while: (error) => error instanceof Blocked,
+        }),
+      );
 
     /** `git commit` or `git push`, failing as `CheckFailed` when a check refused it and as `GitFailed` when git or the remote did. */
     const gated = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
@@ -1434,8 +1645,8 @@ export const layerSql = Layer.effect(
     });
 
     /**
-     * Pulls, writes each change, and commits and pushes them as one commit;
-     * undone if any step fails. A `probe` pushes with `--dry-run`, which still
+     * Pulls, writes each change, and commits and pushes its own paths as one
+     * commit; undone if any step fails. A `probe` pushes with `--dry-run`, which still
      * runs the push checks, and is undone even when it passes. A `land` also
      * runs the vault's own check on the written tree before committing: hk's
      * pre-push doesn't run it, and it looks at the whole vault, so only the
@@ -1446,20 +1657,19 @@ export const layerSql = Layer.effect(
         readonly subject: string;
         readonly trailers: ReadonlyArray<string>;
       },
-      changes: (
-        created: Array<string>,
-      ) => Effect.Effect<ReadonlyArray<string>, Failure>,
+      changes: (files: Files) => Effect.Effect<ReadonlyArray<string>, Failure>,
       mode: "land" | "save" | "probe" = "save",
     ) {
       const probe = mode === "probe";
-      const before = (yield* git.run(["rev-parse", "HEAD"])).trim();
-      const created: Array<string> = [];
+      const written = new Map<string, Written>();
+      let staged: ReadonlyArray<string> = [];
+      let commit: string | undefined;
 
       const steps = Effect.gen(function* () {
         yield* pullRebase;
 
         const known = mode === "land" ? yield* wikiCheck() : undefined;
-        const touched = yield* changes(created);
+        const touched = yield* changes(filesInto(written));
 
         if (touched.length === 0) return undefined;
 
@@ -1473,11 +1683,18 @@ export const layerSql = Layer.effect(
             });
         }
 
+        staged = touched;
         yield* git.run(["add", "-A", "--", ...touched]);
 
-        const staged = yield* git.attempt(["diff", "--cached", "--quiet"]);
+        const unchanged = yield* git.attempt([
+          "diff",
+          "--cached",
+          "--quiet",
+          "--",
+          ...touched,
+        ]);
 
-        if (staged.exitCode === 0) return undefined;
+        if (unchanged.exitCode === 0) return undefined;
 
         const { subject, trailers } = describe();
 
@@ -1486,17 +1703,20 @@ export const layerSql = Layer.effect(
           "-m",
           subject,
           ...(trailers.length === 0 ? [] : ["-m", trailers.join("\n")]),
+          "--",
+          ...touched,
         ]);
+        commit = (yield* git.run(["rev-parse", "HEAD"])).trim();
         yield* gated(probe ? ["push", "--dry-run"] : ["push"]);
 
-        return (yield* git.run(["rev-parse", "HEAD"])).trim();
+        return commit;
       });
 
       return yield* steps.pipe(
         Effect.onExit((exit) =>
           Exit.isSuccess(exit) && !probe
             ? Effect.void
-            : recover(() => before, created),
+            : recover(commit, staged, written),
         ),
       );
     });
@@ -1537,12 +1757,14 @@ export const layerSql = Layer.effect(
             ].map((id) => `Approved-by: held/${id}`),
           };
         },
-        (created) =>
+        ({ claim, write }) =>
           Effect.gen(function* () {
             const touched = new Set<string>();
 
             for (const row of rows) {
               const file = fileOf(config.wikiDir, row.path);
+              yield* claim(file);
+
               const exists = yield* fs.exists(file);
               const current = exists ? yield* fs.readFileString(file) : "";
 
@@ -1579,14 +1801,7 @@ export const layerSql = Layer.effect(
 
               if (change !== undefined) outcome.decisions.set(row.id, change);
 
-              if (!exists) {
-                yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
-                  recursive: true,
-                });
-                created.push(file);
-              }
-
-              yield* fs.writeFileString(file, after);
+              yield* write(file, after);
 
               touched.add(`${row.path}.md`);
 
@@ -1604,7 +1819,7 @@ export const layerSql = Layer.effect(
                   : withLine(index, row.path, row.index_line);
 
                 if (listing !== undefined) {
-                  yield* fs.writeFileString(indexFile, listing);
+                  yield* write(indexFile, listing);
                   touched.add("index.md");
                 }
               }
@@ -1646,15 +1861,13 @@ export const layerSql = Layer.effect(
       const probed = yield* Effect.result(
         commitChanges(
           () => ({ subject: `Probe the checks on ${row.path}`, trailers: [] }),
-          (created) =>
+          ({ claim, write }) =>
             Effect.gen(function* () {
-              const file = fileOf(config.wikiDir, copy);
-
-              yield* fs.writeFileString(
-                file,
-                (yield* fs.exists(page)) ? yield* fs.readFileString(page) : "",
+              yield* claim(page);
+              yield* write(
+                fileOf(config.wikiDir, copy),
+                (yield* textOf(page)) ?? "",
               );
-              created.push(file);
 
               return [`${copy}.md`];
             }),
@@ -1848,7 +2061,10 @@ export const layerSql = Layer.effect(
     const land = Effect.fn("Wiki.land")(function* (input: Land) {
       const chosen = input.proposals;
 
-      const taken = yield* checkout.withPermit(
+      let tries = 0;
+
+      // Fails as `Blocked` while there are tries left, to wait without the lock
+      const taking = (last: boolean) =>
         Effect.gen(function* () {
           const queued = (yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
             WHERE state = 'queued' ORDER BY at, rowid`).filter(
@@ -1897,6 +2113,13 @@ export const layerSql = Layer.effect(
           let failure: string | undefined;
 
           const whole = yield* Effect.result(landRows(rows, outcome));
+
+          if (
+            !last &&
+            Result.isFailure(whole) &&
+            whole.failure instanceof Blocked
+          )
+            return yield* Effect.fail(whole.failure);
 
           if (Result.isSuccess(whole)) {
             const landing = rows.filter((row) => !out(row));
@@ -1982,7 +2205,18 @@ export const layerSql = Layer.effect(
             );
 
           return { written, failure, waiting, decisions: outcome.decisions };
+        });
+
+      const taken = yield* retryBlocked(
+        Effect.suspend(() => {
+          tries += 1;
+
+          return checkout.withPermit(taking(tries > blockedRetries));
         }),
+      ).pipe(
+        Effect.catchTag("Blocked", (error) =>
+          Effect.fail(new LandingFailed({ message: error.message })),
+        ),
       );
 
       if (taken === undefined)
@@ -2217,44 +2451,32 @@ export const layerSql = Layer.effect(
       if (!isSafe(input.path))
         return yield* failed(`${input.path} isn't a path in the wiki`);
 
-      yield* checkout
-        .withPermit(
+      yield* retryBlocked(
+        checkout.withPermit(
           commitChanges(
             () => ({
               subject: `Save ${input.path}`,
               trailers: [`Saved-by: ${by}`],
             }),
-            (created) =>
+            ({ write }) =>
               Effect.gen(function* () {
-                const file = fileOf(config.wikiDir, input.path);
-
-                if (!(yield* fs.exists(file))) {
-                  yield* fs.makeDirectory(
-                    file.slice(0, file.lastIndexOf("/")),
-                    {
-                      recursive: true,
-                    },
-                  );
-                  created.push(file);
-                }
-
-                yield* fs.writeFileString(file, input.text);
+                yield* write(fileOf(config.wikiDir, input.path), input.text);
 
                 return [
                   input.path.endsWith(".md") ? input.path : `${input.path}.md`,
                 ];
               }),
           ),
-        )
-        .pipe(
-          Effect.tapError((error) =>
-            note(`Saving ${input.path} failed: ${error.message}`, {
-              level: "warn",
-              path: input.path,
-            }),
-          ),
-          Effect.mapError((error) => failed(error.message)),
-        );
+        ),
+      ).pipe(
+        Effect.tapError((error) =>
+          note(`Saving ${input.path} failed: ${error.message}`, {
+            level: "warn",
+            path: input.path,
+          }),
+        ),
+        Effect.mapError((error) => failed(error.message)),
+      );
 
       yield* note(`Saved ${input.path}`, { path: input.path });
       yield* reindex();
@@ -2318,7 +2540,6 @@ export const layerSql = Layer.effect(
         Effect.matchEffect({
           onSuccess: () => reindexNow(),
           onFailure: Effect.fnUntraced(function* (error) {
-            yield* git.attempt(["rebase", "--abort"]);
             yield* note(
               `Pulling the wiki failed: ${error.message.slice(-300)}`,
               { level: "warn", notable: false },

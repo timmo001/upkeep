@@ -32,7 +32,15 @@ import {
 import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { NewProposal } from "@upkeep/api/wiki/Schema";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
-import { DateTime, Effect, Layer, Ref, type Scope } from "effect";
+import {
+  DateTime,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Ref,
+  type Scope,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
@@ -46,6 +54,7 @@ import {
   dirty,
   Emitted,
   fetchElsewhereToo,
+  git,
   type Options,
   lastMessage,
   layer,
@@ -54,6 +63,7 @@ import {
   read,
   refusePushes,
   remoteHead,
+  Repos,
   Woken,
   wikiCheckPushes,
 } from "./testing.ts";
@@ -1009,7 +1019,6 @@ test("a check refusing every row over another file sets nothing aside: the landi
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const held = yield* Held;
-      const head = yield* checkoutHead;
 
       yield* pushElsewhere("notes/broken.md", "# Broken\n\nUse <bad> here.\n");
       yield* lintPushes();
@@ -1033,7 +1042,8 @@ test("a check refusing every row over another file sets nothing aside: the landi
       expect(
         yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
       ).toEqual([]);
-      expect(yield* checkoutHead).toBe(head);
+      // The pull stays, with nothing of the landing's on top
+      expect(yield* checkoutHead).toBe(yield* remoteHead);
       expect(yield* dirty).toBe("");
     }),
   );
@@ -1083,7 +1093,6 @@ test("a broken page of the same name elsewhere isn't the row's: the clean row st
     Effect.gen(function* () {
       const wiki = yield* Wiki;
       const held = yield* Held;
-      const head = yield* checkoutHead;
 
       yield* pushElsewhere(
         "notes/interests.md",
@@ -1110,7 +1119,7 @@ test("a broken page of the same name elsewhere isn't the row's: the clean row st
       expect(
         yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
       ).toEqual([]);
-      expect(yield* checkoutHead).toBe(head);
+      expect(yield* checkoutHead).toBe(yield* remoteHead);
       expect(yield* dirty).toBe("");
 
       yield* pushElsewhere("notes/interests.md", "# Interests\n\nFine.\n");
@@ -2852,5 +2861,179 @@ test("rejecting the last proposal of a batched item withdraws it", async () => {
       expect(yield* noOrphanedItems).toEqual([]);
     }),
     ["notes/stale"],
+  );
+});
+
+/** Writes `file` in the checkout, as someone else editing it would, without committing. */
+const edit = (file: string, text: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { checkout } = yield* Repos;
+
+    yield* fs.writeFileString(`${checkout}/${file}`, text);
+  });
+
+const inCheckout = (args: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const { checkout } = yield* Repos;
+
+    return (yield* git(args, checkout)).trim();
+  });
+
+/** The files the checkout's newest commit changed. */
+const committed = inCheckout(["show", "--name-only", "--format=", "HEAD"]);
+
+/** Moves the test clock on until `fiber` ends, past the waits of a blocked write. */
+const waitOut = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Effect.gen(function* () {
+    while (fiber.pollUnsafe() === undefined) {
+      yield* realMillis(25);
+      yield* TestClock.adjust("3 seconds");
+    }
+
+    return yield* Fiber.join(fiber);
+  });
+
+const theirs = "# Interests\n\nNot committed yet.\n";
+
+const freshPage = proposal({
+  path: path("notes/fresh"),
+  kind: "new-page",
+  text: newPage("Fresh"),
+});
+
+test("an uncommitted edit to another file survives a landing that fails and one that passes, and is in neither commit", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const head = yield* checkoutHead;
+
+      yield* edit("interests.md", theirs);
+      yield* refusePushes;
+      yield* wiki.propose(freshPage);
+
+      expect((yield* Effect.flip(wiki.land({}))).message).toMatch(
+        /refused|remote rejected/,
+      );
+      expect(yield* read("interests.md")).toBe(theirs);
+      expect(yield* read("notes/fresh.md")).toBeUndefined();
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("M interests.md");
+
+      yield* allowPushes;
+
+      expect((yield* wiki.land({})).proposals).toHaveLength(1);
+      expect(yield* read("interests.md")).toBe(theirs);
+      expect(yield* dirty).toBe("M interests.md");
+      expect(yield* committed).toBe("notes/fresh.md");
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+    }),
+  );
+});
+
+test("a staged change to another file stays staged and isn't in the landing's commit", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      yield* edit("interests.md", theirs);
+      yield* inCheckout(["add", "interests.md"]);
+      yield* wiki.propose(freshPage);
+      yield* wiki.land({});
+
+      expect(yield* committed).toBe("notes/fresh.md");
+      expect(yield* inCheckout(["diff", "--cached", "--name-only"])).toBe(
+        "interests.md",
+      );
+      expect(yield* read("interests.md")).toBe(theirs);
+    }),
+  );
+});
+
+test("a landing onto a page with an uncommitted edit, or whose pull would touch one, fails naming it and leaves it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const head = yield* checkoutHead;
+      const edited = `${upkeepPage}\nNot committed yet.\n`;
+
+      yield* wiki.propose(
+        proposal({
+          path: path("repos/timmo001/upkeep"),
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Changed.",
+        }),
+      );
+      yield* edit("repos/timmo001/upkeep.md", edited);
+
+      const onPage = yield* waitOut(
+        yield* Effect.forkChild(Effect.flip(wiki.land({}))),
+      );
+
+      expect(onPage).toBeInstanceOf(LandingFailed);
+      expect(onPage.message).toContain("repos/timmo001/upkeep.md");
+      expect(yield* read("repos/timmo001/upkeep.md")).toBe(edited);
+      expect(yield* checkoutHead).toBe(head);
+      expect((yield* wiki.proposals()).map((p) => p.state)).toEqual(["queued"]);
+
+      yield* inCheckout(["checkout", "--", "."]);
+      yield* edit("interests.md", theirs);
+      yield* pushElsewhere("interests.md", "# Interests\n\nFrom elsewhere.\n");
+
+      const onPull = yield* waitOut(
+        yield* Effect.forkChild(Effect.flip(wiki.land({}))),
+      );
+
+      expect(onPull.message).toContain("interests.md");
+      expect(yield* read("interests.md")).toBe(theirs);
+      expect(yield* checkoutHead).toBe(head);
+    }),
+  );
+});
+
+test("a blocked write waits without the lock and lands once the edit is committed", async () => {
+  await run(
+    Effect.gen(function* () {
+      const hooks = yield* AutomationHooks;
+      const kestrel = path("repos/timmo001/kestrel.md");
+
+      yield* edit("repos/timmo001/kestrel.md", "# Kestrel\n\nTheirs.\n");
+
+      const waiting = yield* Effect.forkChild(
+        hooks.write({ path: kestrel, text: "# Kestrel\n\nOurs.\n" }),
+      );
+
+      yield* realMillis(500);
+      yield* hooks.write({
+        path: path("notes/other.md"),
+        text: newPage("Other"),
+      });
+      expect(waiting.pollUnsafe()).toBeUndefined();
+
+      yield* inCheckout(["commit", "--quiet", "-am", "Theirs"]);
+      yield* waitOut(waiting);
+
+      expect(yield* read("repos/timmo001/kestrel.md")).toContain("Ours.");
+      expect(yield* dirty).toBe("");
+    }),
+  );
+});
+
+test("a landing works with unrelated uncommitted edits when the remote has moved on", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      yield* edit("interests.md", theirs);
+      yield* pushElsewhere("sources/bun.md", "# Bun\n\nFrom elsewhere.\n");
+      yield* wiki.propose(freshPage);
+
+      expect((yield* wiki.land({})).proposals).toHaveLength(1);
+      expect(yield* read("sources/bun.md")).toContain("From elsewhere.");
+      expect(yield* read("interests.md")).toBe(theirs);
+      expect(yield* dirty).toBe("M interests.md");
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+    }),
   );
 });

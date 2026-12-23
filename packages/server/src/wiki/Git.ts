@@ -11,6 +11,11 @@ export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
   message: Schema.String,
 }) {}
 
+/** Someone else's uncommitted edits are in the way of a git step, which left them alone. */
+export class Blocked extends Schema.TaggedError<Blocked>()("Blocked", {
+  message: Schema.String,
+}) {}
+
 export interface Output {
   readonly stdout: string;
   readonly stderr: string;
