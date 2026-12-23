@@ -82,7 +82,8 @@ type Act =
   | { op: "primary"; d: Name }
   | { op: "send"; kind: PlainKind }
   | { op: "hold"; kind: "held" | "urgent" | "permission" }
-  | { op: "reply"; k: number; v: number; d: Name }
+  /** `n` answers that held item's card, else `k` picks what it answers. */
+  | { op: "reply"; k: number; v: number; d: Name; n?: number }
   | { op: "dieNext" }
   | { op: "answer"; n: number }
   | { op: "withdraw"; n: number };
@@ -429,7 +430,10 @@ const inboxHost = host<App, Act, Reply, Snap>({
                   });
               }
 
-              const target = targets[a.k % (targets.length + 1)];
+              const target =
+                a.n === undefined
+                  ? targets[a.k % (targets.length + 1)]
+                  : targets.find((each) => each.held === a.n);
 
               const reply: Mutable<IncomingReply> = {
                 door: machineId(a.d),
@@ -680,7 +684,32 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
   choices(w): Array<Choice<Act>> {
     const helds = w.snapshots.inbox?.helds ?? [];
 
+    const open = helds.filter(
+      (item) => item.kind === "permission" && item.state === "open",
+    );
+
+    // Permissions settled outside the Inbox beside one still open in their
+    // thread: an answer to one of these must not reach the open one
+    const late = helds.filter(
+      (item) =>
+        item.state !== "open" &&
+        item.answerFrom !== "inbox" &&
+        item.thread !== null &&
+        open.some((other) => other.thread === item.thread),
+    );
+
     return [
+      ...late.flatMap((item): Array<Choice<Act>> =>
+        [1, 2, 3].map((v) =>
+          choice<Act>(
+            { op: "reply", k: 100 + item.n, v, d: "a", n: item.n },
+            20,
+          ),
+        ),
+      ),
+      ...(open.length === 1
+        ? [choice<Act>({ op: "hold", kind: "permission" }, 30)]
+        : []),
       ...doorChoices(),
       ...plainKinds.map((kind) => choice<Act>({ op: "send", kind }, 2)),
       choice<Act>({ op: "hold", kind: "held" }, 3),
