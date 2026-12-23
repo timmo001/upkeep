@@ -459,7 +459,8 @@ const navigate = (action: {
   };
 
   const cancel = () => {
-    const popover = sheet()?.shadowRoot?.querySelector("gw-popover");
+    // The fields' info popovers come before the question in the page
+    const popover = sheet()?.shadowRoot?.querySelector("gw-popover[confirm]");
 
     if (
       popover != null &&
