@@ -11,7 +11,14 @@ import json
 import logging
 from typing import Any, Final
 
-from aiohttp import ClientError, ClientResponse, ClientSession, ClientTimeout
+from aiohttp import (
+    ClientConnectorError,
+    ClientError,
+    ClientResponse,
+    ClientSession,
+    ClientTimeout,
+    ConnectionTimeoutError,
+)
 from yarl import URL
 
 from .events import EventReader
@@ -26,6 +33,7 @@ from .exceptions import (
     UpkeepPairingKindError,
     UpkeepResponseError,
     UpkeepUnavailableError,
+    UpkeepUnreachableError,
 )
 from .models import Health, Message, Paired, Status
 
@@ -129,8 +137,9 @@ class UpkeepClient:
         """Send words and return them as Upkeep kept them.
 
         `UpkeepUnavailableError` means Upkeep didn't keep them, so they can be
-        sent again. After any other error it may have, so don't: look for the
-        message by its `conversation` in `messages` instead.
+        sent again. After another `UpkeepConnectionError` than
+        `UpkeepUnreachableError` it may have, so don't: look for the message by
+        its `conversation` in `messages` instead.
         """
         body = {"text": text, "conversation": conversation}
         if satellite is not None:
@@ -271,6 +280,10 @@ class UpkeepClient:
                 # A redirect could take the token or the words to another address
                 allow_redirects=False,
             )
+        except (ClientConnectorError, ConnectionTimeoutError) as error:
+            raise UpkeepUnreachableError(
+                f"Couldn't connect for {method} {path} ({type(error).__name__})"
+            ) from error
         except (ClientError, TimeoutError) as error:
             raise UpkeepConnectionError(
                 f"No answer to {method} {path} ({type(error).__name__})"

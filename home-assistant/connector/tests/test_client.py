@@ -19,6 +19,7 @@ from upkeepconnector import (
     UpkeepPairingKindError,
     UpkeepResponseError,
     UpkeepUnavailableError,
+    UpkeepUnreachableError,
     client as client_module,
     parse_address,
 )
@@ -345,6 +346,16 @@ async def test_unreadable_answers(connect: Connect) -> None:
     client = await connect("GET", "/api/home/status", answers(200, []))
     with pytest.raises(UpkeepResponseError, match="can't be read"):
         await client.status()
+
+
+async def test_unreachable(aiohttp_client: Any, unused_tcp_port: int) -> None:
+    """Nothing was sent when there's nothing to connect to."""
+    server: TestClient[web.Request, web.Application] = await aiohttp_client(
+        web.Application()
+    )
+    client = UpkeepClient(server.session, f"http://127.0.0.1:{unused_tcp_port}")
+    with pytest.raises(UpkeepUnreachableError):
+        await client.send("Hi", conversation="c1")
 
 
 async def test_no_answer(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:

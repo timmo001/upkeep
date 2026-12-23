@@ -12,6 +12,7 @@ from .exceptions import (
     UpkeepPairingKindError,
     UpkeepResponseError,
     UpkeepUnavailableError,
+    UpkeepUnreachableError,
 )
 from .models import Coordinator, Health, Machine, Message, OpenItem, Paired, Status
 
@@ -36,5 +37,6 @@ __all__ = [
     "UpkeepPairingKindError",
     "UpkeepResponseError",
     "UpkeepUnavailableError",
+    "UpkeepUnreachableError",
     "parse_address",
 ]

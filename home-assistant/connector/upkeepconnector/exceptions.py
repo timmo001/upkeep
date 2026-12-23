@@ -9,6 +9,10 @@ class UpkeepConnectionError(UpkeepError):
     """Upkeep couldn't be reached, or the connection dropped or took too long."""
 
 
+class UpkeepUnreachableError(UpkeepConnectionError):
+    """No connection was made, so nothing was sent."""
+
+
 class UpkeepResponseError(UpkeepError):
     """Upkeep answered with a status or a body the client doesn't expect."""
 
