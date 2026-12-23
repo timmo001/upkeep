@@ -28,6 +28,9 @@ dev = [
 
 [tool.uv]
 package = false
+# What Home Assistant 2026.12 pins, as the test package's 2026.10 pins versions
+# with known vulnerabilities. Drop both once it reaches 2026.12
+override-dependencies = ["orjson==3.13.0", "Pillow==13.0.0"]
 
 [tool.uv.sources]
 upkeep-connector = { path = "../connector", editable = true }
