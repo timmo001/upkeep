@@ -489,12 +489,17 @@ export class Decisions extends Sheet implements AnswerHost {
   }
 
   showing(item: Held) {
+    const open = this.picked.selected;
+
+    // A row filtered out of the list takes its page with it, and a narrow
+    // window's page covers the list
     return (
       this.isConnected &&
       this.sheet?.open !== false &&
-      (this.picked.selected === item.id ||
-        item.kind === "permission" ||
-        quickChoiceOf(item) !== undefined)
+      this.rowOf(item.id) !== undefined &&
+      (open === item.id ||
+        ((item.kind === "permission" || quickChoiceOf(item) !== undefined) &&
+          !(this.picked.narrow && open !== undefined)))
     );
   }
 
