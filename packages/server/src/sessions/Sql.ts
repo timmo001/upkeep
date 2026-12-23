@@ -44,6 +44,7 @@ import {
 } from "@upkeep/api/coordinators/checkpoint";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { stoppedSubject } from "../held/stopped.ts";
 import {
   AutomationId,
   CoordinatorId,
@@ -688,8 +689,6 @@ export const layerSql = Layer.effectContext(
     });
 
     // ---- failed turns nothing carried on --------------------------------
-
-    const stoppedSubject = (session: string) => `stopped:${session}`;
 
     const heldStopped = (session: string) =>
       held

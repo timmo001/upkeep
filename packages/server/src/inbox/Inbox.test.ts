@@ -2291,6 +2291,61 @@ test("a verdict on a settled review never settles the thread's open one, whateve
   expect(result.told.map((line) => line.under)).toEqual([result.cards.b]);
 });
 
+test("words typed under a stopped coordinator's card, or as its other answer, answer it", async () => {
+  const stopped = (session: string) => ({
+    kind: "failure" as const,
+    coordinator: CoordinatorId.make("upkeep"),
+    title: `Stopped ${session}`,
+    summary: "The turn failed",
+    choices: [
+      { id: "fresh", label: "Start fresh" },
+      { id: "leave", label: "Leave it" },
+    ],
+    recommendation: "fresh",
+    about: {
+      session: SessionId.make(session),
+      subject: `stopped:${session}`,
+    },
+  });
+
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+
+      yield* attachDoor(machineId("a"));
+
+      const typed = yield* held.hold(stopped("ses_typed"));
+      const other = yield* held.hold(stopped("ses_other"));
+      const first = yield* inbox.sendHeld({ held: typed.id });
+      const second = yield* inbox.sendHeld({ held: other.id });
+
+      yield* inbox.ingest(
+        incoming("a", first.thread, "r1", {
+          inReplyTo: first.message,
+          text: "Stop trying that",
+        }),
+      );
+
+      yield* inbox.ingest(
+        incoming("a", second.thread, "r2", {
+          inReplyTo: second.message,
+          text: "Try the other way",
+          answers: { [`${second.message}/q-1`]: "Try the other way" },
+        }),
+      );
+
+      return {
+        typed: (yield* held.get({ held: typed.id })).answer,
+        other: (yield* held.get({ held: other.id })).answer,
+      };
+    }),
+  );
+
+  expect(result.typed).toMatchObject({ text: "Stop trying that" });
+  expect(result.other).toMatchObject({ text: "Try the other way" });
+});
+
 test("a verdict on a guided review answers Approve, or the item's way of sending it back with his comments", async () => {
   const result = await run(
     Effect.gen(function* () {

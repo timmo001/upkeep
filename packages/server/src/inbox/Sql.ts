@@ -99,6 +99,7 @@ import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { answerLabel, isStanding, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { choiceOfVerdict, splitAnswer } from "./answer.ts";
+import { takesWords } from "../held/stopped.ts";
 import { askedAs, promptOf, sameCard, threadLink, withNote } from "./card.ts";
 import {
   aboutOf,
@@ -867,7 +868,13 @@ export const layerSql = Layer.effect(
                   }
                 : typed &&
                     item.choices.length > 0 &&
-                    (item.state === "open" || item.kind === "permission")
+                    (item.state === "open" || item.kind === "permission") &&
+                    // Typed words under an open card that takes them answer it
+                    !(
+                      item.state === "open" &&
+                      takesWords(item) &&
+                      value.trim() !== ""
+                    )
                   ? undefined
                   : { held: id, from: "inbox", text: value };
 

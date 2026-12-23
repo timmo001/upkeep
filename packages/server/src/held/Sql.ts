@@ -50,6 +50,7 @@ import {
 } from "@upkeep/api/held/permission-format";
 import { redactSecrets } from "@upkeep/api/held/redact";
 import { inboxChoices } from "./permission.ts";
+import { takesWords } from "./stopped.ts";
 import {
   DateTime,
   Duration,
@@ -525,8 +526,14 @@ export const layerSql = Layer.effect(
           const invalid = (message: string) =>
             new InvalidAnswer({ held: current.id, message });
 
+          const words =
+            input.choice === undefined && (input.text ?? "").trim() !== "";
+
           if (current.choices.length > 0) {
-            if (!current.choices.some((choice) => choice.id === input.choice))
+            if (
+              !(words && takesWords(current)) &&
+              !current.choices.some((choice) => choice.id === input.choice)
+            )
               return yield* invalid(
                 `Answer with one of: ${current.choices.map((choice) => choice.id).join(", ")}`,
               );
