@@ -2973,11 +2973,17 @@ export class Chat extends LitElement {
       ${repeat(
         turn.blocks,
         (block) =>
-          block.kind === "say" ? block.message.id : `work:${block.key}`,
+          block.kind === "work"
+            ? `work:${block.key}`
+            : `${block.kind}:${block.message.id}`,
         (block) =>
           block.kind === "say"
             ? this.said(block.message)
-            : workGroup(block, view),
+            : block.kind === "failed"
+              ? html`<gw-alert tone="danger" data-turn-error
+                  >This reply failed: ${block.error}</gw-alert
+                >`
+              : workGroup(block, view),
       )}
     </article>`;
   }

@@ -86,6 +86,7 @@ const sessionItem = (session: Session): LiveItem =>
     ...(session.stateSince !== undefined && {
       stateSince: session.stateSince,
     }),
+    ...(session.stopped !== undefined && { stopped: true }),
   });
 
 const checkItem = (

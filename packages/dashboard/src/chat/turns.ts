@@ -53,7 +53,14 @@ export interface Group {
   readonly endedAt: number | undefined;
 }
 
-export type Block = Say | Group;
+/** What a turn failed with, shown where it stopped. */
+export interface Stop {
+  readonly kind: "failed";
+  readonly message: TranscriptMessage;
+  readonly error: string;
+}
+
+export type Block = Say | Group | Stop;
 
 export interface Turn {
   /** The first message's id, which stays as the turn grows. */
@@ -68,6 +75,19 @@ export type Entry =
   | { readonly kind: "turn"; readonly turn: Turn };
 
 const isTool = (work: Work): work is Tool => work.kind === "tool";
+
+/** A call the failure cut off, never finished or given no arguments: what it says of those isn't the trouble. */
+const cutOff = (work: Work): Work =>
+  isTool(work) &&
+  work.state !== "done" &&
+  (work.state !== "failed" || Object.keys(work.input).length === 0)
+    ? {
+        ...work,
+        state: "failed",
+        summary: `${work.name} call cut off`,
+        error: "The turn failed before this call could run.",
+      }
+    : work;
 
 /** A group of work, with the counts and span its row shows. */
 export const groupOf = (items: ReadonlyArray<Work>): Group => {
@@ -127,7 +147,8 @@ export const blocksOf = (
   };
 
   for (const message of messages) {
-    const work = workOf(message.id, message.parts);
+    const found = workOf(message.id, message.parts);
+    const work = message.error === undefined ? found : found.map(cutOff);
 
     open.push(...work.filter((each) => each.kind === "thought"));
 
@@ -137,6 +158,11 @@ export const blocksOf = (
     }
 
     open.push(...work.filter(isTool));
+
+    if (message.error !== undefined) {
+      close();
+      blocks.push({ kind: "failed", message, error: message.error.message });
+    }
   }
 
   close();

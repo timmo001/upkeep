@@ -50,6 +50,8 @@ export interface Row {
   readonly activity?: string;
   /** How much of its context window it has used, 0 to 100. */
   readonly contextPct?: number;
+  /** Idle because a turn failed and nothing carried it on. */
+  readonly stopped?: boolean;
 }
 
 export interface Node {
@@ -96,6 +98,8 @@ export const rowOf = (session: Session): Row => ({
   stateSince: DateTime.toEpochMillis(session.stateSince ?? session.startedAt),
   ...(session.activity !== undefined && { activity: session.activity }),
   ...(session.contextPct !== undefined && { contextPct: session.contextPct }),
+  ...(session.state === "idle" &&
+    session.stopped !== undefined && { stopped: true }),
 });
 
 const byAge = (a: Row, b: Row) => a.since - b.since || a.id.localeCompare(b.id);
@@ -114,7 +118,8 @@ const sameRow = (a: Row, b: Row) =>
   a.since === b.since &&
   a.stateSince === b.stateSince &&
   a.activity === b.activity &&
-  a.contextPct === b.contextPct;
+  a.contextPct === b.contextPct &&
+  a.stopped === b.stopped;
 
 const order = (coordinators: ReadonlyArray<Coordinator>) =>
   coordinators
@@ -327,6 +332,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
         : DateTime.toEpochMillis(item.stateSince),
     ...(item.activity !== undefined && { activity: item.activity }),
     ...(item.contextPct !== undefined && { contextPct: item.contextPct }),
+    ...(item.state === "idle" && item.stopped === true && { stopped: true }),
   };
 
   if (known !== undefined && sameRow(known, next)) return tree;

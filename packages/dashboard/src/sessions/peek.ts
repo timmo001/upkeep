@@ -27,7 +27,8 @@ export const peekFacts = (
   const elapsed = since(row.stateSince, now);
   const until = session?.until ?? row.until;
 
-  const state = elapsed === "now" ? row.state : `${row.state} for ${elapsed}`;
+  const named = row.stopped === true ? "stopped with an error" : row.state;
+  const state = elapsed === "now" ? named : `${named} for ${elapsed}`;
   const { activity, contextPct } = row;
 
   return [

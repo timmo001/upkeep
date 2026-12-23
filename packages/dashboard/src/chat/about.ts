@@ -155,9 +155,11 @@ export class About extends Sheet {
       {
         label: "State",
         value:
-          session.until === undefined
-            ? session.state
-            : `${session.state}: ${session.until}`,
+          session.state === "idle" && session.stopped !== undefined
+            ? `stopped with an error: ${session.stopped.message}`
+            : session.until === undefined
+              ? session.state
+              : `${session.state}: ${session.until}`,
       },
       { label: "Doing", value: session.why },
       { label: "Role", value: session.role },

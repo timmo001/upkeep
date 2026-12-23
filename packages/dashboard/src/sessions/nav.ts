@@ -87,6 +87,9 @@ export const chipOf = (
       tone: move.state === "waiting" ? ("warning" as const) : ("info" as const),
     };
 
+  if (row.stopped === true)
+    return { chip: "stopped with an error", tone: "danger" as const };
+
   const elapsed = since(row.stateSince, now);
   const state = elapsed === "now" ? row.state : `${row.state} ${elapsed}`;
 
