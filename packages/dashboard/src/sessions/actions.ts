@@ -112,8 +112,15 @@ export const rename = async (
 ) => {
   const title = await dialog?.ask(session.title);
 
-  if (title === undefined) return;
+  if (title !== undefined) await retitle(remote, session, title);
+};
 
+/** Renames a session without asking, saying why when it couldn't; true once it has. */
+export const retitle = async (
+  remote: Remote,
+  session: { readonly id: SessionId; readonly title: string },
+  title: string,
+) => {
   const reason = await remote.runPromise(
     SessionsService.Service.use((sessions) =>
       sessions.rename({ session: session.id, title }),
@@ -130,6 +137,8 @@ export const rename = async (
 
   if (reason !== undefined)
     said(`Couldn't rename ${session.title}: ${reason}`, "danger");
+
+  return reason === undefined;
 };
 
 /** Where Bring to front opened a session last, to offer first next time. */

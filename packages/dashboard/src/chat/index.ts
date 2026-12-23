@@ -67,6 +67,7 @@ import type { Repository } from "@upkeep/api/repositories";
 import type { NotDelivered } from "@upkeep/api/requests/Schema";
 import type {
   FilePart,
+  CommandFailed,
   ImagePart,
   LinkFailed,
   NoRunner,
@@ -170,6 +171,7 @@ import {
 import {
   type Composer,
   type ComposerSend,
+  type ComposerUpkeep,
   readDraft,
   writeDraft,
 } from "./composer.ts";
@@ -181,6 +183,7 @@ import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
 import type { ImageViewer } from "./viewer.ts";
 import {
   abandoned,
+  commanded,
   decode,
   encode,
   enqueue,
@@ -195,6 +198,10 @@ import {
   sentGrace,
   settle,
 } from "./outbox.ts";
+import { Catalogs, type Source } from "./catalogs.ts";
+import { exportSession } from "./export.ts";
+import "../sessions/rename.ts";
+import type { RenameDialog } from "../sessions/rename.ts";
 import { enrich } from "./rich.ts";
 import {
   applyMessage,
@@ -341,7 +348,8 @@ type SendError =
   | NotDelivered
   | Refused
   | WorkerOutdated
-  | SkillsRefused;
+  | SkillsRefused
+  | CommandFailed;
 
 const outboxKey = "upkeep.chat.outbox";
 
@@ -367,6 +375,7 @@ const refusal = (name: string, error: SendError | undefined) =>
               NotDelivered: (failed) => failed.message,
               WorkerOutdated: (outdated) => outdated.message,
               SkillsRefused: (refused) => refused.message,
+              CommandFailed: (failed) => failed.message,
             }),
             Match.exhaustive,
           ),
@@ -846,6 +855,8 @@ export class Chat extends LitElement {
   private readonly composer = createRef<Composer>();
   private readonly viewer = createRef<ImageViewer>();
   private readonly shareDialog = createRef<ShareDialog>();
+  private readonly renamer = createRef<RenameDialog>();
+  private readonly catalogs = new Catalogs(() => this.requestUpdate());
 
   private stopShares: (() => void) | undefined;
   /** A share waiting for the coordinators to load. */
@@ -1735,6 +1746,106 @@ export class Chat extends LitElement {
     );
   }
 
+  private catalogSource(): Source | undefined {
+    const { coordinator, remote } = this;
+
+    if (coordinator === undefined || remote === undefined) return undefined;
+
+    return {
+      remote,
+      coordinator: coordinator.id,
+      name: coordinator.name,
+      session: coordinator.session,
+      running:
+        this.view.session?.id === coordinator.session &&
+        this.view.session?.state === "running",
+    };
+  }
+
+  private readonly onCatalog = () => {
+    const source = this.catalogSource();
+
+    if (source === undefined) return;
+
+    this.catalogs.want(source);
+    this.requestUpdate();
+  };
+
+  /** One of Upkeep's own actions, typed or picked in the composer. */
+  private readonly onUpkeep = (event: Event) => {
+    if (!(event instanceof CustomEvent)) return;
+
+    const coordinator = this.coordinator;
+
+    if (coordinator === undefined) return;
+
+    const { action, title }: ComposerUpkeep = event.detail;
+    const anchor = this.composer.value ?? null;
+
+    switch (action) {
+      case "compact":
+        this.askCompact(coordinator, anchor);
+
+        return;
+      case "fresh":
+        this.askStartFresh(coordinator, anchor);
+
+        return;
+      case "rename":
+        void this.renameSession(coordinator, title);
+
+        return;
+      case "export":
+        this.exportOpen(coordinator);
+    }
+  };
+
+  /** Renames the coordinator's session, asking for the title when none came. */
+  private async renameSession(coordinator: Coordinator, title: string) {
+    const { remote } = this;
+    const id = coordinator.session;
+
+    if (remote === undefined || id === undefined) return;
+
+    const session = {
+      id,
+      title:
+        this.view.family?.get(id)?.title ??
+        (this.view.session?.id === id
+          ? this.view.session.title
+          : `Coordinator: ${coordinator.name}`),
+    };
+
+    if (title === "") await Actions.rename(this.renamer.value, remote, session);
+    else if (await Actions.retitle(remote, session, title))
+      toast(`Renamed to ${title}`, { tone: "success", key: "session" });
+  }
+
+  /** Saves the transcript of the session on screen. */
+  private exportOpen(coordinator: Coordinator) {
+    const { remote } = this;
+    const id = this.following ?? coordinator.session;
+
+    if (remote === undefined || id === undefined) return;
+
+    const title =
+      this.view.session?.id === id ? this.view.session.title : coordinator.name;
+
+    this.say(`Exporting ${title}`);
+    void remote.runFork(
+      exportSession(id, title, coordinator.name).pipe(
+        Effect.matchCause({
+          onSuccess: () => this.say(`Exported ${title}`),
+          onFailure: () =>
+            toast(`Couldn't export ${title}`, {
+              tone: "danger",
+              key: "session",
+            }),
+        }),
+      ),
+    );
+  }
+
   /** What he wrote lands in the outbox as a pending bubble, and goes out behind anything already waiting. */
   private readonly onSend = (event: Event) => {
     if (!(event instanceof CustomEvent)) return;
@@ -1767,6 +1878,8 @@ export class Chat extends LitElement {
             ...(each.preview !== undefined && { preview: each.preview }),
           })),
           steer: detail.steer,
+          skills: detail.skills,
+          command: detail.command,
         }),
       );
     } catch {
@@ -1850,7 +1963,10 @@ export class Chat extends LitElement {
 
     this.setOutbox(mark(this.outbox, entry.key, "sending"));
 
-    const { key, text } = entry;
+    const { key, text, command } = entry;
+    const skills = entry.skills?.map((each) => each.id);
+    // A command or a skill is checked against a session, so it can't start one
+    const needsSession = command !== undefined || skills !== undefined;
     const steer = entry.steer === true;
     const files = this.attached.get(key) ?? [];
     const server = serverOf(this.serverConsumer.value);
@@ -1880,47 +1996,66 @@ export class Chat extends LitElement {
           : new Refused(0, "The files didn't send."),
     });
 
-    const start = (
-      id: CoordinatorId,
+    const put = (
+      to: SessionId,
       attached: { readonly files?: ReadonlyArray<string> },
     ) =>
       Effect.gen(function* () {
+        const sessions = yield* SessionsService.Service;
+        const carried = {
+          key,
+          session: to,
+          ...attached,
+          ...(skills !== undefined && { skills }),
+          ...(steer && { steer: true }),
+        };
+
+        if (command === undefined) {
+          yield* sessions.say({ ...carried, text });
+
+          return { how: "said" as const };
+        }
+
+        const done = yield* sessions.command({ ...carried, ...command });
+
+        return { how: "ran" as const, message: done.message };
+      });
+
+    // Whatever waits behind goes to this session, not another new one
+    const taken = (fresh: SessionId) => {
+      if (this.remote === remote) this.adopt(coordinator.id, fresh);
+    };
+
+    // A message starts a session by being its first words; a command or a
+    // message with skills starts one, then is put to it
+    const start = (attached: { readonly files?: ReadonlyArray<string> }) =>
+      Effect.gen(function* () {
         const coordinators = yield* Coordinators.Service;
 
-        yield* coordinators.freshSession({
-          coordinator: id,
-          ...(text !== "" && { handover: text }),
+        const fresh = yield* coordinators.freshSession({
+          coordinator: coordinator.id,
+          ...(!needsSession && text !== "" && { handover: text }),
           reason: "by-hand",
-          ...attached,
+          ...(!needsSession && attached),
         });
 
-        return "started" as const;
+        taken(fresh.id);
+
+        if (!needsSession) return { how: "started" as const };
+
+        return yield* put(fresh.id, attached);
       });
 
     // With no session to say it to, or one that is over, the message starts one
     const deliver = (attached: { readonly files?: ReadonlyArray<string> }) =>
-      Effect.gen(function* () {
-        if (session === undefined)
-          return yield* start(coordinator.id, attached);
-
-        const sessions = yield* SessionsService.Service;
-
-        return yield* sessions
-          .say({
-            key,
-            session,
-            text,
-            ...attached,
-            ...(steer && { steer: true }),
-          })
-          .pipe(
-            Effect.as("said" as const),
+      session === undefined
+        ? start(attached)
+        : put(session, attached).pipe(
             Effect.catchTags({
-              SessionEnded: () => start(coordinator.id, attached),
-              SessionNotFound: () => start(coordinator.id, attached),
+              SessionEnded: () => start(attached),
+              SessionNotFound: () => start(attached),
             }),
           );
-      });
 
     const sent = uploading.pipe(
       // The files have their own limit on standing still; this one is for the answer
@@ -1928,10 +2063,10 @@ export class Chat extends LitElement {
         deliver(attached).pipe(Effect.timeoutOption(sendTimeout)),
       ),
       Effect.matchCause({
-        onSuccess: (how) => {
+        onSuccess: (delivered) => {
           if (this.remote !== remote) return;
 
-          if (Option.isNone(how)) {
+          if (Option.isNone(delivered)) {
             this.setOutbox(
               mark(
                 this.outbox,
@@ -1946,10 +2081,14 @@ export class Chat extends LitElement {
           }
 
           // A started session shows the message as its first; nothing to wait for
+          const sent = delivered.value;
+
           this.setOutbox(
-            how.value === "started"
+            sent.how === "started"
               ? remove(this.outbox, key)
-              : mark(this.outbox, key, "sent"),
+              : sent.how === "ran"
+                ? commanded(this.outbox, key, sent.message)
+                : mark(this.outbox, key, "sent"),
           );
           this.say(`Sent to ${coordinator.name}`);
 
@@ -1986,6 +2125,19 @@ export class Chat extends LitElement {
     void remote.runFork(sent);
   }
 
+  /** Takes a session just started as the coordinator's, ahead of the change that says so. */
+  private adopt(id: CoordinatorId, session: SessionId) {
+    const known = this.coordinators.get(id);
+
+    if (known === undefined) return;
+
+    this.coordinators = new Map(this.coordinators).set(id, {
+      ...known,
+      session,
+    });
+    this.retarget();
+  }
+
   private retry(key: string) {
     const entry = this.outbox.find((each) => each.key === key);
 
@@ -2015,7 +2167,7 @@ export class Chat extends LitElement {
     // What was waiting behind it carries on rather than stalling
     this.pump(entry.scope);
     void this.updateComplete.then(() => {
-      this.composer.value?.restore(files);
+      this.composer.value?.restore(files, entry.skills);
       this.composer.value?.focus();
     });
   }
@@ -2085,6 +2237,10 @@ export class Chat extends LitElement {
   }
 
   override willUpdate() {
+    const source = this.catalogSource();
+
+    if (source !== undefined) this.catalogs.follow(source);
+
     const { transcript, session, family } = this.view;
     const replaces = session?.replaces;
     const scope = this.bubbles;
@@ -2789,10 +2945,16 @@ export class Chat extends LitElement {
       </header>
       <p class="text">${entry.text}</p>
       ${
-        entry.files === undefined
+        entry.files === undefined && entry.skills === undefined
           ? nothing
           : html`<ul class="files" data-files>
-              ${entry.files.map(
+              ${entry.skills?.map(
+                (skill) =>
+                  html`<li data-skill=${skill.id}>
+                    <span>${skill.name} · skill</span>
+                  </li>`,
+              )}
+              ${entry.files?.map(
                 (file) =>
                   html`<li data-file=${file.name}>
                     ${
@@ -2845,48 +3007,52 @@ export class Chat extends LitElement {
     const fresh = pending ? "Starting fresh…" : "Start fresh";
 
     return html`${
-        this.narrow
-          ? nothing
-          : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                label=${fresh}
-                icon=${phArrowClockwise}
-                data-start-fresh
-                ?loading=${pending}
-                @click=${(event: Event) =>
-                  this.askStartFresh(coordinator, event.currentTarget)}
-                >${fresh}</gw-button
-              >
-              <gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                label="Compact"
-                icon=${phArrowsInLineVertical}
-                data-compact
-                @click=${(event: Event) =>
-                  this.askCompact(coordinator, event.currentTarget)}
-                >Compact</gw-button
-              >`
-      }
-      <gw-popover
-        confirm
-        heading=${this.confirming?.heading ?? ""}
-        ${ref(this.keepPopover)}
-        @close=${this.answered}
+      this.narrow
+        ? nothing
+        : html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              label=${fresh}
+              icon=${phArrowClockwise}
+              data-start-fresh
+              ?loading=${pending}
+              @click=${(event: Event) =>
+                this.askStartFresh(coordinator, event.currentTarget)}
+              >${fresh}</gw-button
+            >
+            <gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              label="Compact"
+              icon=${phArrowsInLineVertical}
+              data-compact
+              @click=${(event: Event) =>
+                this.askCompact(coordinator, event.currentTarget)}
+              >Compact</gw-button
+            >`
+    } `;
+  }
+
+  /** What a header button or the composer asks before it acts. */
+  private confirmView() {
+    return html`<gw-popover
+      confirm
+      heading=${this.confirming?.heading ?? ""}
+      ${ref(this.keepPopover)}
+      @close=${this.answered}
+    >
+      <p>${this.confirming?.text}</p>
+      <gw-button
+        slot="actions"
+        size="small"
+        variant="primary"
+        value="confirm"
+        data-confirm
+        >${this.confirming?.label ?? "Confirm"}</gw-button
       >
-        <p>${this.confirming?.text}</p>
-        <gw-button
-          slot="actions"
-          size="small"
-          variant="primary"
-          value="confirm"
-          data-confirm
-          >${this.confirming?.label ?? "Confirm"}</gw-button
-        >
-      </gw-popover>`;
+    </gw-popover>`;
   }
 
   private askStartFresh(coordinator: Coordinator, anchor: EventTarget | null) {
@@ -3323,6 +3489,10 @@ export class Chat extends LitElement {
         ).length
       }
       .announce=${this.announce}
+      .catalog=${this.catalogs.of(coordinator.id)?.catalog}
+      .catalogFailure=${this.catalogs.of(coordinator.id)?.failure}
+      @composer-catalog=${this.onCatalog}
+      @composer-upkeep=${this.onUpkeep}
       @composer-send=${this.onSend}
       @composer-stop=${this.onStop}
       ${ref(this.composer)}
@@ -3353,7 +3523,8 @@ export class Chat extends LitElement {
         .names=${this.names(this.coordinators)}
         .within=${away ? undefined : this.chain(this.parents(this.view.family, this.adopter), this.following)}
       ></upkeep-permissions>
-      ${this.form(coordinator)}
+      ${this.form(coordinator)} ${this.confirmView()}
+      <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
       <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
       <upkeep-share-dialog ${ref(this.shareDialog)}></upkeep-share-dialog>`;
   }
