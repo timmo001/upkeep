@@ -45,7 +45,7 @@ import { Channel } from "../machines/Channel.ts";
 import { CoordinatorHooks, type BriefAsk, noMore } from "./Hooks.ts";
 import { Probes } from "./Probes.ts";
 import {
-  buildRows,
+  buildRow,
   ciRow,
   modelRow,
   runningRow,
@@ -429,12 +429,9 @@ export const layer = Layer.effectDiscard(
       const { installed, mainRepo = coordinator.remit.repos[0] } =
         coordinator.remit;
 
+      // Upkeep's own build; each machine's is on its card in Settings
       if (installed?._tag === "UpkeepMachines")
-        return buildRows({
-          server: yield* RunningVersion,
-          machines: yield* machines.list(),
-          now,
-        });
+        return [buildRow(yield* RunningVersion, now)];
 
       const found =
         installed === undefined

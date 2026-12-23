@@ -10,8 +10,7 @@ import { MachineId } from "@upkeep/api/ids";
 import { Profile } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
 import {
-  type BuildFacts,
-  buildRows,
+  buildRow,
   ciRow,
   modelRow,
   runningRow,
@@ -137,38 +136,13 @@ test("the version row sets what's installed against the release, or names the re
   expect(row(false, undefined, undefined)).toBeUndefined();
 });
 
-const server = "0.0.0.r1860.gd23b569";
+test("Upkeep's version is the server's build", () => {
+  const row = buildRow("0.0.0.r1860.gd23b569", now);
 
-const machine = (
-  id: string,
-  more: Partial<BuildFacts["machines"][number]> = {},
-): BuildFacts["machines"][number] => ({
-  id: MachineId.make(id),
-  version: server,
-  connected: true,
-  ...more,
-});
-
-test("Upkeep's version is the server's build, then each machine's: ok on it, warn behind or restarting, off when offline", () => {
-  const rows = buildRows({
-    server,
-    now,
-    machines: [
-      machine("desktop"),
-      machine("laptop", { version: "0.0.0.r1800.g1234567" }),
-      machine("station", {
-        restart: { installed: "0.0.0.r1870.gaaaaaaa", since: ago(1) },
-      }),
-      machine("nas", { connected: false }),
-    ],
-  });
-
-  expect(rows.map((row) => [row.label, row.value, row.state])).toEqual([
-    ["Server build", "r1860", "ok"],
-    ["desktop", "r1860", "ok"],
-    ["laptop", "r1800, not the server's build", "warn"],
-    ["station", "r1860, restart pending onto r1870", "warn"],
-    ["nas", "r1860, offline", "off"],
+  expect([row.label, row.value, row.state]).toEqual([
+    "Server build",
+    "r1860",
+    "ok",
   ]);
 });
 

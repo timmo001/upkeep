@@ -9,10 +9,9 @@
 import { ageOf } from "@upkeep/api/coordinators/brief";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import type { Event } from "@upkeep/api/github/Schema";
-import type { Machine } from "@upkeep/api/machines/Schema";
 import { reasonText } from "@upkeep/api/sessions/moved";
 import type { Profile, Session } from "@upkeep/api/sessions/Schema";
-import { revisionOf, sameBuild } from "@upkeep/api/swap";
+import { revisionOf } from "@upkeep/api/swap";
 import { DateTime } from "effect";
 import { modelOf, unknownProfile } from "../sessions/failover.ts";
 
@@ -158,45 +157,9 @@ export const modelRow = ({
     : down(next, reasonText.limit);
 };
 
-export interface BuildFacts {
-  /** The version the server runs. */
-  readonly server: string;
-  readonly machines: ReadonlyArray<
-    Pick<Machine, "id" | "name" | "version" | "connected" | "restart">
-  >;
-  readonly now: DateTime.Utc;
-}
-
-const machineRow = (
-  facts: BuildFacts,
-  machine: BuildFacts["machines"][number],
-) => {
-  const label = machine.name ?? machine.id;
-  const revision = revisionOf(machine.version);
-
-  if (!machine.connected)
-    return row(facts.now, label, `${revision}, offline`, "off");
-
-  if (machine.restart !== undefined)
-    return row(
-      facts.now,
-      label,
-      machine.restart.installed === undefined
-        ? `${revision}, restart pending`
-        : `${revision}, restart pending onto ${revisionOf(machine.restart.installed)}`,
-      "warn",
-    );
-
-  return sameBuild(machine.version, facts.server)
-    ? row(facts.now, label, revision, "ok")
-    : row(facts.now, label, `${revision}, not the server's build`, "warn");
-};
-
-/** Upkeep's version: the build the server runs, then each machine's. */
-export const buildRows = (facts: BuildFacts): ReadonlyArray<Tile> => [
-  row(facts.now, "Server build", revisionOf(facts.server), "ok"),
-  ...facts.machines.map((machine) => machineRow(facts, machine)),
-];
+/** Upkeep's version: the build the server runs. Each machine's is on its card in Settings. */
+export const buildRow = (server: string, now: DateTime.Utc): Tile =>
+  row(now, "Server build", revisionOf(server), "ok");
 
 export interface Installation {
   readonly version: string;

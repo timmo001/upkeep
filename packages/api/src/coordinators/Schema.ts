@@ -27,9 +27,10 @@ export const workCoordinator = CoordinatorId.make("home-assistant");
 
 /**
  * Where the server reads what's installed of what a coordinator looks after,
- * all on its own machine: Upkeep's build and each worker's, the version a
+ * all on its own machine: Upkeep's own build, the version a
  * server on a loopback address reports as `field` of its JSON, a pacman
  * package, or a Home Assistant update entity, which names the latest too.
+ * `UpkeepMachines` keeps its name, as stored coordinators use it.
  */
 export const Installed = Schema.TaggedUnion({
   UpkeepMachines: {},
