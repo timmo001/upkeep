@@ -67,7 +67,7 @@ test("a code typed with a dash, spaces and lower case redeems once", async () =>
       const pairing = yield* infra.startPairing({ scope: "cli" });
 
       const typed =
-        `  ${pairing.code.slice(0, 4)}-${pairing.code.slice(4)} `.toLowerCase();
+        `  ${pairing.code.slice(0, 4)} - ${pairing.code.slice(4)} `.toLowerCase();
 
       const issued = yield* infra.completePairing({
         code: typed,

@@ -93,7 +93,7 @@ export const make = (
       input: CompletePairing,
     ) {
       const now = yield* DateTime.now;
-      // Codes are shown as XXXX-XXXX but stored without the dash
+      // Stored without gaps, so one typed in two groups or lower case still matches
       const code = normalizePairingCode(input.code);
 
       return yield* sql
