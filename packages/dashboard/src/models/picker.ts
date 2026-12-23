@@ -138,10 +138,10 @@ export class ModelPicker extends LitElement {
       white-space: pre;
     }
 
+    /* Gives way in full before the model's name does */
     .text .provider {
-      flex: 0 1 auto;
+      flex: 0 1000 auto;
       min-inline-size: 0;
-      max-inline-size: 60%;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: pre;

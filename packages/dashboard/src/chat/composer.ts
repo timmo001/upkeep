@@ -490,19 +490,12 @@ export class Composer extends LitElement {
       }
     }
 
-    /* The model button gives way first, truncating its model name and never its variant */
+    /* The model button takes what room it needs, and is first to give way when the bar is short of it */
     slot[name="model"] {
       display: block;
       flex: 0 1 auto;
       min-inline-size: 0;
-      max-inline-size: 14rem;
       margin-inline-start: auto;
-    }
-
-    @media (max-width: 40rem) {
-      slot[name="model"] {
-        max-inline-size: 9rem;
-      }
     }
 
     /* Stop and Send, at the toolbar's end */
