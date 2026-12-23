@@ -35,20 +35,37 @@ export const submoduleRefusal = (
 
 const placeholder = /\.(example|sample|template|dist|defaults?)$/;
 
+const secretNames = new Set([
+  ".env",
+  ".envrc",
+  ".npmrc",
+  ".netrc",
+  ".pgpass",
+  "kubeconfig",
+  "credentials.json",
+  "secrets.json",
+  "service-account.json",
+]);
+
 /**
- * Whether a file looks like a secret by its name: `.env` and `.env.*` (but not
- * the examples people commit), `*.pem`, `*.key`, `*.p12`, `*.pfx`, and SSH
- * private keys, `id_rsa`, `id_dsa`, `id_ecdsa` and `id_ed25519`.
+ * Whether a file looks like a secret by its name: `.env` and `.env.*`,
+ * `.envrc`, `.npmrc`, `.netrc`, `.pgpass`, `kubeconfig`, `credentials.json`,
+ * `secrets.json` and `service-account.json` by those names alone, `*.pem`,
+ * `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, and SSH private keys,
+ * `id_rsa`, `id_dsa`, `id_ecdsa` and `id_ed25519`, with or without a suffix
+ * such as `_work`. Their `.pub` halves and the examples people commit aren't.
  */
 export const looksSecret = (file: string): boolean => {
   const name = file.slice(file.lastIndexOf("/") + 1).toLowerCase();
 
-  if (name === ".env") return true;
+  if (secretNames.has(name)) return true;
 
   if (name.startsWith(".env.")) return !placeholder.test(name);
 
   return (
-    /\.(pem|key|p12|pfx)$/.test(name) ||
-    /^id_(rsa|dsa|ecdsa|ed25519)$/.test(name)
+    /\.(pem|key|p12|pfx|jks|keystore)$/.test(name) ||
+    (/^id_(rsa|dsa|ecdsa|ed25519)([._-]|$)/.test(name) &&
+      !name.endsWith(".pub") &&
+      !placeholder.test(name))
   );
 };
