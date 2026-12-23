@@ -1655,14 +1655,13 @@ export class Composer extends LitElement {
 
     // Heard words belong to the chat that asked, whichever is open by then
     const scope = this.scope;
-    const who = this.name === "" ? "the coordinator" : this.name;
 
     this.listening = true;
     this.problem = undefined;
 
     try {
       const heard = await appSpeech(
-        this.plain ? this.prompt : `Message ${who}`,
+        this.plain ? this.prompt : `Message ${this.who}`,
       );
 
       if (heard !== undefined) this.hear(scope, heard);
@@ -1919,6 +1918,11 @@ export class Composer extends LitElement {
       />`;
   }
 
+  /** Who the full chat's words name. */
+  private get who() {
+    return this.name === "" ? "the coordinator" : this.name;
+  }
+
   /** Voice was chosen, and there's a prompt to open. */
   private get voicing() {
     return appSpeech !== undefined && this.voice;
@@ -2005,7 +2009,7 @@ export class Composer extends LitElement {
    * Ideas, in Send's place while there's nothing to send or bring back. Send
    * stays greyed a moment after sending, so a second tap doesn't open Ideas.
    */
-  private sendView() {
+  private plainSendView() {
     const ideas = this.ideas;
 
     return ideas !== undefined &&
@@ -2035,68 +2039,124 @@ export class Composer extends LitElement {
         >`;
   }
 
-  private plainView() {
-    const touch = touchFirst();
+  /** The full chat's count of messages waiting, then its model button. */
+  private queueAndModelView() {
+    return html`${
+        this.queued > 0
+          ? html`<div class="queue">
+              <gw-chip size="small" icon=${phStack} data-queued
+                ><span
+                  >${this.queued}<span class="word"> queued</span></span
+                ></gw-chip
+              >
+            </div>`
+          : nothing
+      } <slot name="model"></slot>`;
+  }
 
-    return html`<form
-      class="composer"
-      ?data-blocked=${this.blocked !== undefined}
-      ?data-dragging=${this.dragging}
-      @submit=${this.onSubmit}
-      @dragover=${this.onDragOver}
-      @dragleave=${this.onDragLeave}
-      @drop=${this.onDrop}
+  private stopView() {
+    return this.working
+      ? html`<gw-button
+          data-stop
+          size="small"
+          appearance="outlined"
+          variant="danger"
+          icon=${phStop}
+          labels="auto"
+          label=${`Stop ${this.who}`}
+          title="Stop the turn (Escape)"
+          ?pending=${this.stopping}
+          ?disabled=${this.blocked !== undefined}
+          @click=${() => this.stop()}
+          >Stop</gw-button
+        >`
+      : nothing;
+  }
+
+  /** The full chat's Send, an arrow with Queue and Steer behind it mid-turn. */
+  private menuSendView(
+    unsendable: boolean,
+    sendMenu: boolean,
+    shortcut: string,
+  ) {
+    const title = this.starts
+      ? `Start ${this.who} with this message`
+      : `Send to ${this.who}`;
+
+    return html`<gw-context-menu
+      .items=${sendItems(unsendable)}
+      label="Send options"
+      ?disabled=${!sendMenu}
+      @select=${this.onMenu}
     >
-      ${this.noteView()}
-      ${
-        this.voicing
-          ? this.voiceView()
-          : html`<textarea
-              data-composer
-              rows="2"
-              maxlength=${plainLength}
-              enterkeyhint=${touch ? "enter" : "send"}
-              aria-label="Your message"
-              aria-describedby="how"
-              placeholder=${this.prompt}
-              ?disabled=${this.blocked !== undefined}
-              .value=${live(this.text)}
-              @input=${this.onInput}
-              @keydown=${this.onKey}
-              @paste=${this.onPaste}
-              ${ref(this.box)}
-            ></textarea>`
-      }
-      ${this.filesView()} ${this.problemView()}
-      <div class="toolbar plain">
-        ${this.addView("medium")} ${this.clearView("medium")}
-        <div class="act">${this.swapView("medium")} ${this.sendView()}</div>
-      </div>
-      <span class="sr" id="how"
+      <gw-button
+        type="submit"
+        data-send
+        size="small"
+        appearance="accent"
+        icon=${phArrowUp}
+        labels="hide"
+        label=${title}
+        title=${`${title} (${shortcut})${sendMenu ? ". Right-click or hold for Queue and Steer" : ""}`}
+        aria-haspopup=${sendMenu ? "menu" : nothing}
+        aria-keyshortcuts=${sendMenu ? "Shift+F10 ContextMenu" : nothing}
+        ?disabled=${unsendable}
+        >${this.starts ? "Start" : "Send"}</gw-button
+      >
+    </gw-context-menu>`;
+  }
+
+  /** How the box is worked, for assistive technology. */
+  private howView(touch: boolean, shortcut: string, sendMenu: boolean) {
+    if (this.plain)
+      return html`<span class="sr" id="how"
         >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.
         Paste or drop files to attach them.</span
+      >`;
+
+    return html`<span class="sr" id="how"
+      >${shortcut}. Up and Down arrows at the start and end of the box recall
+      earlier messages. Escape clears the box, and with the box empty stops a
+      running turn; Ctrl+Z or Up arrow brings cleared text back. Paste or drop
+      files to attach
+      them.${sendMenu ? " Right-click or hold Send to choose Queue or Steer." : ""}</span
+    >`;
+  }
+
+  /** What the full chat says of its session and its outbox. */
+  private liveView() {
+    return html`<span class="sr" role="status" data-state
+        >${this.blocked === undefined ? this.sessionState : ""}</span
       >
-      ${this.clearedView()}
-    </form>`;
+      <span class="sr" aria-live="polite" data-announce
+        >${this.announce}</span
+      >`;
+  }
+
+  /** From Upkeep's picker, which the full chat's + opens. */
+  private pickerView() {
+    return html`<upkeep-add-picker
+      .catalog=${this.catalog}
+      .failure=${this.catalogFailure}
+      .upkeep=${this.upkeep}
+      @add-pick=${this.onPicked}
+      ${ref(this.adder)}
+    ></upkeep-add-picker>`;
   }
 
   override render() {
-    if (this.plain) return this.plainView();
-
-    const empty = this.blank;
     const touch = touchFirst();
-    const who = this.name === "" ? "the coordinator" : this.name;
+    const size = this.plain ? "medium" : "small";
+    const unsendable = this.blank || this.blocked !== undefined;
+    const sendMenu = this.working && !unsendable;
 
     const shortcut = touch
       ? "Ctrl+Enter to send · Enter for a new line"
       : "Enter to send · Shift+Enter for a new line";
 
-    const title = this.starts
-      ? `Start ${who} with this message`
-      : `Send to ${who}`;
-
-    const unsendable = empty || this.blocked !== undefined;
-    const sendMenu = this.working && !unsendable;
+    const hint = this.starts
+      ? `Message ${this.who} to start it`
+      : `Message ${this.who}`;
 
     return html`<form
         class="composer"
@@ -2114,10 +2174,11 @@ export class Composer extends LitElement {
             : html`<textarea
                 data-composer
                 rows="2"
+                maxlength=${this.plain ? plainLength : nothing}
                 enterkeyhint=${touch ? "enter" : "send"}
-                aria-label=${`Message ${who}`}
+                aria-label=${this.plain ? "Your message" : `Message ${this.who}`}
                 aria-describedby="how"
-                placeholder=${this.starts ? `Message ${who} to start it` : `Message ${who}`}
+                placeholder=${this.plain ? this.prompt : hint}
                 ?disabled=${this.blocked !== undefined}
                 .value=${live(this.text)}
                 @input=${this.onInput}
@@ -2127,85 +2188,22 @@ export class Composer extends LitElement {
               ></textarea>`
         }
         ${this.filesView()} ${this.problemView()}
-        <div class="toolbar">
-          ${this.addView("small")} ${this.clearView("small")}
-          ${
-            this.queued > 0
-              ? html`<div class="queue">
-                  <gw-chip size="small" icon=${phStack} data-queued
-                    ><span
-                      >${this.queued}<span class="word"> queued</span></span
-                    ></gw-chip
-                  >
-                </div>`
-              : nothing
-          }
-          <slot name="model"></slot>
+        <div class=${this.plain ? "toolbar plain" : "toolbar"}>
+          ${this.addView(size)} ${this.clearView(size)}
+          ${this.plain ? nothing : this.queueAndModelView()}
           <div class="act">
+            ${this.plain ? nothing : this.stopView()} ${this.swapView(size)}
             ${
-              this.working
-                ? html`<gw-button
-                    data-stop
-                    size="small"
-                    appearance="outlined"
-                    variant="danger"
-                    icon=${phStop}
-                    labels="auto"
-                    label=${`Stop ${who}`}
-                    title="Stop the turn (Escape)"
-                    ?pending=${this.stopping}
-                    ?disabled=${this.blocked !== undefined}
-                    @click=${() => this.stop()}
-                    >Stop</gw-button
-                  >`
-                : nothing
+              this.plain
+                ? this.plainSendView()
+                : this.menuSendView(unsendable, sendMenu, shortcut)
             }
-            ${this.swapView("small")}
-            <gw-context-menu
-              .items=${sendItems(unsendable)}
-              label="Send options"
-              ?disabled=${!sendMenu}
-              @select=${this.onMenu}
-            >
-              <gw-button
-                type="submit"
-                data-send
-                size="small"
-                appearance="accent"
-                icon=${phArrowUp}
-                labels="hide"
-                label=${title}
-                title=${`${title} (${shortcut})${sendMenu ? ". Right-click or hold for Queue and Steer" : ""}`}
-                aria-haspopup=${sendMenu ? "menu" : nothing}
-                aria-keyshortcuts=${sendMenu ? "Shift+F10 ContextMenu" : nothing}
-                ?disabled=${unsendable}
-                >${this.starts ? "Start" : "Send"}</gw-button
-              >
-            </gw-context-menu>
           </div>
         </div>
-        <span class="sr" id="how"
-          >${shortcut}. Up and Down arrows at the start and end of the box
-          recall earlier messages. Escape clears the box, and with the box empty
-          stops a running turn; Ctrl+Z or Up arrow brings cleared text back.
-          Paste or drop files to attach
-          them.${sendMenu ? " Right-click or hold Send to choose Queue or Steer." : ""}</span
-        >
-        <span class="sr" role="status" data-state
-          >${this.blocked === undefined ? this.sessionState : ""}</span
-        >
-        <span class="sr" aria-live="polite" data-announce
-          >${this.announce}</span
-        >
-        ${this.clearedView()}
+        ${this.howView(touch, shortcut, sendMenu)}
+        ${this.plain ? nothing : this.liveView()} ${this.clearedView()}
       </form>
-      <upkeep-add-picker
-        .catalog=${this.catalog}
-        .failure=${this.catalogFailure}
-        .upkeep=${this.upkeep}
-        @add-pick=${this.onPicked}
-        ${ref(this.adder)}
-      ></upkeep-add-picker>`;
+      ${this.plain ? nothing : this.pickerView()}`;
   }
 }
 
