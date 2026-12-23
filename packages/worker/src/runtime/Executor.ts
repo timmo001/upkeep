@@ -216,6 +216,7 @@ export const layer = Layer.effect(
       const { stop } = entry;
       const done: Array<Done> = [];
       const lost = yield* Deferred.make<void>();
+      const leaseLost = yield* Ref.make(false);
       const attemptNumber = run.lease?.attempt ?? 1;
 
       yield* log.open(run.id);
@@ -231,6 +232,9 @@ export const layer = Layer.effect(
         Effect.andThen(Effect.never),
       );
 
+      /** A lapsed lease, which the step must know of before it is stopped: the run may be queued again. */
+      const lapsed = Ref.set(leaseLost, true);
+
       /** A call the runtime makes on its own account: a dropped link is retried by the caller, a refusal logged. */
       const guarded = <A>(
         call: Effect.Effect<
@@ -241,7 +245,7 @@ export const layer = Layer.effect(
         call.pipe(
           Effect.catchTags({
             RunNotFound: () => lose,
-            LeaseLost: () => lose,
+            LeaseLost: () => lapsed.pipe(Effect.andThen(lose)),
           }),
         );
 
@@ -295,7 +299,10 @@ export const layer = Layer.effect(
             RunNotFound: () =>
               Deferred.succeed(lost, undefined).pipe(Effect.as(undefined)),
             LeaseLost: () =>
-              Deferred.succeed(lost, undefined).pipe(Effect.as(undefined)),
+              lapsed.pipe(
+                Effect.andThen(Deferred.succeed(lost, undefined)),
+                Effect.as(undefined),
+              ),
           }),
           Effect.catch(() => Effect.succeed(delay)),
           Effect.flatMap((next) =>
@@ -370,6 +377,7 @@ export const layer = Layer.effect(
 
         const handBackState = {
           requested: Ref.get(entry.requested),
+          leaseLost: Ref.get(leaseLost),
           leftWork: Ref.set(entry.left, true),
         };
 

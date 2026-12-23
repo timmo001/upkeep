@@ -217,6 +217,9 @@ const failed = (message: string, transient = false) =>
  */
 const resumedWithin = Duration.seconds(30);
 
+/** How long one look for an open permission has, subagents and all. */
+const lookWithin = Duration.seconds(10);
+
 /** How many dropouts one turn carries its session through. */
 const dropouts = 5;
 
@@ -465,16 +468,31 @@ export const make = Effect.gen(function* () {
   ) {
     const outOfTime = Effect.gen(function* () {
       let left = minutes;
-      let asking = false;
+      // What a look that fails says: what the one before it did, once
+      let carried = false;
+      let looking = 0;
 
       while (left > 0) {
         const tick = Math.min(left, 1);
 
-        yield* Effect.sleep(Duration.minutes(tick));
-        // A look that fails says what the last one did
-        asking = yield* opencode
+        // The last look's time is part of this minute, so slow ones don't
+        // stretch the box
+        yield* Effect.sleep(
+          Duration.millis(
+            Math.max(0, Duration.toMillis(Duration.minutes(tick)) - looking),
+          ),
+        );
+
+        const started = yield* Clock.currentTimeMillis;
+        const answer = yield* opencode
           .asking(session)
-          .pipe(Effect.orElseSucceed(() => asking));
+          .pipe(Effect.timeout(lookWithin), Effect.option);
+
+        looking = (yield* Clock.currentTimeMillis) - started;
+
+        const asking = Option.getOrElse(answer, () => carried);
+
+        carried = Option.getOrElse(answer, () => false);
 
         if (asking) yield* excuse(Duration.minutes(tick));
         else left -= tick;
@@ -1905,9 +1923,10 @@ export const make = Effect.gen(function* () {
           });
 
           // Cut off for a hand-back, the workspace stays for the next attempt
-          // and the run is pinned here to pick it up. A failure keeps it too,
-          // unpinned, for a retry to carry on in; a success, a held item (whose
-          // workspace it then is) and a cancel drop the record
+          // and the run is pinned here to pick it up. A lost lease or a
+          // failure keeps it too, unpinned: for a retry here to carry on in.
+          // A success, a held item (whose workspace it then is) and a cancel
+          // drop the record
           if (ledger !== undefined)
             yield* Effect.addFinalizer((exit) =>
               Effect.gen(function* () {
@@ -1920,8 +1939,12 @@ export const make = Effect.gen(function* () {
 
                 if (
                   Exit.isFailure(exit) &&
-                  !Cause.hasInterrupts(exit.cause) &&
-                  !leaveOpen
+                  !leaveOpen &&
+                  (!Cause.hasInterrupts(exit.cause) ||
+                    (yield* Effect.flatMap(
+                      HandBack,
+                      (state) => state.leaseLost,
+                    )))
                 )
                   return yield* workspace.keep;
 

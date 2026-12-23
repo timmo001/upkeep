@@ -65,6 +65,7 @@ import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import { testLayer as coordinatorsLayer } from "@upkeep/server/coordinators/testing";
 import { layerMemory as infraLayer } from "@upkeep/server/settings/testing";
 import {
+  Clock,
   DateTime,
   Effect,
   Exit,
@@ -102,7 +103,7 @@ import {
   type Interface as OpenCodeInterface,
 } from "./OpenCodeAccess.ts";
 import { layerOf as outagesLayer } from "./Outages.ts";
-import { warning } from "./timebox.ts";
+import { defaultMinutes, graceMinutes, warning } from "./timebox.ts";
 
 const widgets = "acme/widgets";
 const gadgets = "acme/gadgets";
@@ -170,8 +171,10 @@ interface RunAct {
   readonly handBack?: true;
   /** The attempt that fails is followed by another of the same run, as the step's retry is. */
   readonly retry?: true;
-  /** The agent asks for a permission that's open for longer than its time-box, then works on a few minutes. */
-  readonly asks?: true;
+  /** The agent asks for a permission that's open for longer than its time-box, then works on a few minutes. Or (`fails`) it asks, the looks after the third only fail or hang, and it never goes idle. */
+  readonly asks?: true | "fails";
+  /** The first attempt is cut off part way through for a lost lease, which keeps its work, or a cancel, which doesn't. */
+  readonly cut?: "lost" | "cancel";
 }
 
 type Act = RunAct;
@@ -233,6 +236,21 @@ const Reply = Schema.Struct({
       attempts: Schema.Number,
     }),
   ),
+  /** What was left of the workspace and session of an attempt that was cut off, and whether the next one took it up; null for any other run. */
+  cut: Schema.NullOr(
+    Schema.Struct({
+      left: Schema.Number,
+      sessionEnded: Schema.Boolean,
+      workspaceKept: Schema.Boolean,
+      uncommitted: Schema.Boolean,
+      committed: Schema.Boolean,
+      pickedUp: Schema.Boolean,
+    }),
+  ),
+  /** How often the builder was looked at for an open permission. */
+  looks: Schema.Number,
+  /** How long ten of those looks took, from the fifth. */
+  tenLooks: Schema.NullOr(Schema.Number),
   /** Warnings that its time was up, sent to any session. */
   warned: Schema.Number,
   /** What a retry found when it started its session, null for a run not tried again. */
@@ -265,6 +283,8 @@ interface Seen {
   carried: number;
   retried: number;
   answered: number;
+  unanswered: number;
+  cutOff: number;
 }
 
 interface Snap {
@@ -280,12 +300,19 @@ interface FakeSession {
   stuck: boolean;
   /** Working with no end until the model lets it finish: nothing waits on the clock. */
   parked: boolean;
+  /** The run has waited on it while it's parked. */
+  waited?: true;
   interrupted: boolean;
   ended: boolean;
   /** OpenCode came back without it. */
   vanished: boolean;
-  /** Set while it has a permission to ask for: how often it's been looked at, and what ends its turn. */
-  asks?: { looks: number; idle: () => void };
+  /** Set while it has a permission to ask for: how often it's been looked at, when, and what ends its turn. */
+  asks?: {
+    looks: number;
+    readonly at: Array<number>;
+    readonly failing: boolean;
+    idle: () => void;
+  };
 }
 
 interface App {
@@ -303,8 +330,8 @@ interface App {
   reviewer: Reviewer;
   rework: Rework;
   end: End;
-  /** Sessions started next ask for a permission. */
-  asks: boolean;
+  /** Sessions started next ask for a permission, or say they do and then can't be looked at. */
+  asks: boolean | "fails";
   warned: number;
   /** The prompt of the newest builder session. */
   prompted: string;
@@ -505,7 +532,11 @@ const newRuntime = (app: () => App, root: string) => {
         const state = app();
         const found = state.sessions.find((each) => each.id === id);
 
-        if (found?.parked === true) return Effect.never;
+        if (found?.parked === true) {
+          found.waited = true;
+
+          return Effect.never;
+        }
 
         const asks = found?.asks;
 
@@ -517,7 +548,13 @@ const newRuntime = (app: () => App, root: string) => {
               app().stalled = false;
               resume(Effect.void);
             };
-          });
+          }).pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                app().stalled = false;
+              }),
+            ),
+          );
         }
 
         if (found?.vanished === true) {
@@ -563,18 +600,35 @@ const newRuntime = (app: () => App, root: string) => {
           ),
         );
       }),
-    // Open for the first 100 looks, a minute apart; then 5 more of work
+    // Open for the first 100 looks, a minute apart; then 5 more of work. One
+    // that fails says so for three, then only fails or hangs
     asking: (id) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const asks = app().sessions.find((each) => each.id === id)?.asks;
 
         if (asks === undefined) return false;
 
         asks.looks += 1;
 
-        if (asks.looks === 105) asks.idle();
+        if (!asks.failing) {
+          if (asks.looks === 105) asks.idle();
 
-        return asks.looks <= 100;
+          return asks.looks <= 100;
+        }
+
+        asks.at.push(yield* Clock.currentTimeMillis);
+
+        if (asks.looks <= 3) return true;
+
+        // One nothing stops would go on for good
+        if (asks.looks === 200) asks.idle();
+
+        if (asks.looks % 2 === 0) return yield* Effect.never;
+
+        return yield* new OpenCodeProblem({
+          kind: "unavailable",
+          message: "Transport error",
+        });
       }),
     lastAssistantText: (id) =>
       Effect.sync(
@@ -625,7 +679,13 @@ const newRuntime = (app: () => App, root: string) => {
           state.prompted = spec.prompt;
           state.starting(created.directory);
 
-          if (state.asks) created.asks = { looks: 0, idle: () => {} };
+          if (state.asks !== false)
+            created.asks = {
+              looks: 0,
+              at: [],
+              failing: state.asks === "fails",
+              idle: () => {},
+            };
         }
 
         if (spec.role === "reviewer") {
@@ -909,7 +969,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.dropped = false;
     app.endedMidOutage = 0;
     app.parking = false;
-    app.asks = a.asks === true;
+    app.asks = a.asks ?? false;
     app.warned = 0;
     app.prompted = "";
     app.starting = () => {};
@@ -1007,11 +1067,12 @@ const agentHost = host<App, Act, Reply, Snap>({
     );
 
     let handedBack: Reply["handedBack"] = null;
+    /** How often an attempt that was cut off said it left work here. */
+    let left = 0;
 
     if (a.handBack === true) {
       // The first attempt is cut off for a hand-back while its builder works,
       // as a draining worker does it; nothing here ends the builder's session
-      let left = 0;
       let requested = false;
 
       app.parking = true;
@@ -1020,6 +1081,7 @@ const agentHost = host<App, Act, Reply, Snap>({
         execution.pipe(
           Effect.provideService(HandBack, {
             requested: Effect.sync(() => requested),
+            leaseLost: Effect.succeed(false),
             leftWork: Effect.sync(() => {
               left += 1;
             }),
@@ -1064,6 +1126,71 @@ const agentHost = host<App, Act, Reply, Snap>({
       }
     }
 
+    let cut: Reply["cut"] = null;
+
+    if (a.cut !== undefined) {
+      // The first attempt is cut off while its builder is part way through: a
+      // commit made, a file not yet committed
+      app.parking = true;
+
+      const first = app.runtime.runFork(
+        execution.pipe(
+          Effect.provideService(HandBack, {
+            requested: Effect.succeed(false),
+            leaseLost: Effect.succeed(a.cut === "lost"),
+            leftWork: Effect.sync(() => {
+              left += 1;
+            }),
+          }),
+        ),
+      );
+
+      while (!app.sessions.slice(firstSession).some((each) => each.waited))
+        await Bun.sleep(1);
+
+      const parked = app.sessions
+        .slice(firstSession)
+        .find((each) => each.parked);
+
+      const where = parked?.directory ?? "";
+
+      commitIn(app, where);
+
+      const commit = `agent-${app.commits - 1}.txt`;
+
+      writeFileSync(`${where}/half-done.txt`, "half done\n");
+
+      await app.runtime.runPromise(Fiber.interrupt(first));
+
+      const kept = existsSync(where);
+
+      cut = {
+        left,
+        sessionEnded: parked?.ended === true,
+        workspaceKept: kept,
+        uncommitted: existsSync(`${where}/half-done.txt`),
+        committed:
+          kept && tryGit(where, ["cat-file", "-e", `HEAD:${commit}`]) === 0,
+        pickedUp: false,
+      };
+
+      app.parking = false;
+
+      if (parked !== undefined) parked.parked = false;
+
+      app.starting = (directory) => {
+        app.starting = () => {};
+
+        if (cut !== null)
+          cut = {
+            ...cut,
+            pickedUp:
+              directory === where &&
+              app.prompted.includes("An earlier session worked here"),
+          };
+      };
+    }
+
     let exit = await drive(app, execution);
 
     if (handedBack !== null) handedBack = { ...handedBack, attempts: 2 };
@@ -1105,6 +1232,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     const builders = mine.filter((each) => each.role !== "reviewer");
     const reviewers = mine.filter((each) => each.role === "reviewer");
     const directory = builders[0]?.directory;
+    const asked = builders[0]?.asks;
 
     const heldAfter = await app.runtime.runPromise(
       Effect.flatMap(Held, (held) =>
@@ -1194,6 +1322,12 @@ const agentHost = host<App, Act, Reply, Snap>({
       handedBack,
       warned: app.warned,
       retried,
+      cut,
+      looks: asked?.looks ?? 0,
+      tenLooks:
+        asked?.at[14] === undefined || asked.at[4] === undefined
+          ? null
+          : asked.at[14] - asked.at[4],
     };
 
     if (Exit.isSuccess(exit))
@@ -1372,6 +1506,11 @@ const runs: ReadonlyArray<RunAct> = [
     retry: true,
   },
   { ...plain("findings", "valid", false), handBack: true, asks: true },
+  { ...plain("findings", "valid", false), asks: "fails" },
+  ...(["lost", "cancel"] as const).map((cut): RunAct => ({
+    ...plain("change", "valid", false),
+    cut,
+  })),
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -1392,6 +1531,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     carried: 0,
     retried: 0,
     answered: 0,
+    unanswered: 0,
+    cutOff: 0,
   }),
   choices(): Array<Choice<Act>> {
     return runs.map((each) => choice<Act>(each));
@@ -1408,7 +1549,10 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       change && a.repo === widgets && !a.hold ? "push-first" : "review-first";
 
     assert(
-      reply.builders <= (a.outage === "gone" || a.retry === true ? 2 : 1),
+      reply.builders <=
+        (a.outage === "gone" || a.retry === true || a.cut !== undefined
+          ? 2
+          : 1),
       "one-session-per-step-key",
       String(reply.builders),
     );
@@ -1447,6 +1591,38 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       expect(reply.warned, "nor-told-its-time-is-up").toEqual(0);
       expect(reply.builders, "on-the-one-session").toEqual(1);
       w.state.answered += 1;
+    }
+
+    if (a.asks === "fails") {
+      // Three minutes it said yes to and one that carries the last of them
+      expect(reply.looks, "a-look-that-only-fails-still-runs-out-of-time").toEqual(
+        4 + defaultMinutes.researcher + graceMinutes,
+      );
+      assert(
+        reply.failure?.message.startsWith("Timed out after") === true,
+        "and-says-so",
+        reply.failure?.message ?? "",
+      );
+      expect(reply.warned, "and-was-warned-first").toEqual(1);
+      expect(reply.tenLooks, "and-slow-looks-don't-stretch-the-box").toEqual(
+        600_000,
+      );
+      w.state.unanswered += 1;
+    }
+
+    if (a.cut !== undefined) {
+      const keeps = a.cut === "lost";
+
+      expect(reply.cut, `a-${a.cut}-run-keeps-what-it-should`).toEqual({
+        left: 0,
+        sessionEnded: true,
+        workspaceKept: keeps,
+        uncommitted: keeps,
+        committed: keeps,
+        pickedUp: keeps,
+      });
+      expect(reply.failure, "and-the-next-attempt-succeeds").toEqual(null);
+      w.state.cutOff += 1;
     }
 
     if (a.outage === "gone") {
@@ -1519,6 +1695,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
     if (
       a.outage === "none" &&
+      a.asks !== "fails" &&
       (a.agent === "valid" ||
         a.agent === "repaired" ||
         a.agent === "nothing" ||
@@ -1847,6 +2024,10 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
     if (w.state.answered > 0) w.collect("answered");
 
+    if (w.state.unanswered > 0) w.collect("looks-failed");
+
+    if (w.state.cutOff > 0) w.collect("cut-off");
+
     if (w.state.carried > 0) w.collect("carried-through");
   },
   cover: {
@@ -1861,5 +2042,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     "carried-through": 0.3,
     retried: 0.3,
     answered: 0.3,
+    "looks-failed": 0.3,
+    "cut-off": 0.3,
   },
 });

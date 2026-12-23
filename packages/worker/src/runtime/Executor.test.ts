@@ -146,6 +146,43 @@ test("a run cut off in review-settle is finished interrupted, never queued again
   ).toEqual({ finishes: ["interrupted"], releases: [] });
 });
 
+test("a step is told its lease was lost before it is stopped", async () => {
+  const told: Array<boolean> = [];
+
+  const harness = await startHarness(
+    registerSteps([
+      defineStep({
+        id: "noop",
+        check: () =>
+          Effect.flatMap(HandBack, (state) =>
+            Effect.never.pipe(
+              Effect.ensuring(
+                Effect.map(state.leaseLost, (lost) => {
+                  told.push(lost);
+                }),
+              ),
+            ),
+          ),
+        act: () => Effect.never,
+      }),
+    ]),
+  );
+
+  try {
+    queueRun(harness.sim, "run_1", [StepCall.cases.noop.make({})]);
+
+    await harness.settle();
+
+    for (const run of harness.sim.runs) run.state = "stolen";
+
+    await harness.tick(90);
+
+    expect(told).toEqual([true]);
+  } finally {
+    await harness.close();
+  }
+});
+
 /** A step whose act drops its call the first time, counting each go. */
 const dropping = (id: "noop" | "review-settle", acts: { count: number }) =>
   registerSteps([

@@ -182,11 +182,12 @@ step names no repository.
 
 An agent has a time box by role, or one from the step's `timeBox`. At expiry it
 gets exactly one warning turn and two more minutes before it's interrupted. The
-step then fails. Time the agent spends asking for a permission isn't counted, so
-one you haven't answered never ends a run.
+step then fails. Time spent asking for a permission, by the agent or one of its
+subagents, isn't counted, so one you haven't answered never ends a run.
 
 ### When a step fails
 
 A failed step keeps the agent's workspace, so its retry carries on in it and the
 new agent is told to read what's already there. After the last try the workspace
-stays for a week. A cancelled run's is removed.
+stays for a week. A cancelled run's is removed. A run whose machine loses its
+lease keeps it too, for when the run is tried there again.
