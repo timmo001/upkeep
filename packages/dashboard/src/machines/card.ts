@@ -58,32 +58,53 @@ export class MachinesCard extends LitElement {
     gw-button::part(text) {
       display: grid;
       flex: 1;
+      grid-template-columns: minmax(0, 1fr);
       gap: var(--gw-space-1, 0.25rem);
       min-width: 0;
       font-size: var(--gw-font-size-s, 0.875rem);
+      line-height: 1.4;
       text-align: start;
     }
 
     .row {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       gap: var(--gw-space-2, 0.5rem);
-      white-space: nowrap;
+      min-width: 0;
+    }
+
+    /* Keeps the dot by the first line when the words go under the name */
+    .mark {
+      display: flex;
+      flex: none;
+      align-items: center;
+      block-size: 1lh;
+    }
+
+    .line {
+      display: flex;
+      flex: 1;
+      flex-wrap: wrap;
+      column-gap: var(--gw-space-2, 0.5rem);
+      min-width: 0;
     }
 
     .name {
-      flex: 1;
-      min-width: 3rem;
+      flex: 1 1 auto;
+      min-width: 0;
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .words {
-      overflow: hidden;
+      min-width: 0;
+      margin-inline-start: auto;
       color: var(--gw-color-text-secondary);
       font-variant-numeric: tabular-nums;
       font-weight: normal;
-      text-overflow: ellipsis;
+      text-align: end;
+      white-space: normal;
     }
 
     [data-standing="stressed"] .words {
@@ -144,14 +165,18 @@ export class MachinesCard extends LitElement {
                 data-machine=${machine.id}
                 data-standing=${standingOf(machine)}
               >
-                <gw-dot tone=${toneOf(machine)}></gw-dot>
-                <span class="name">${nameOf(machine)}</span>
-                ${
-                  standingOf(machine) === "stressed"
-                    ? html`<span class="hidden">${stateWord(machine)}</span>`
-                    : nothing
-                }
-                <span class="words">${rowWords(machine)}</span>
+                <span class="mark"
+                  ><gw-dot tone=${toneOf(machine)}></gw-dot
+                ></span>
+                <span class="line">
+                  <span class="name">${nameOf(machine)}</span>
+                  ${
+                    standingOf(machine) === "stressed"
+                      ? html`<span class="hidden">${stateWord(machine)}</span>`
+                      : nothing
+                  }
+                  <span class="words">${rowWords(machine)}</span>
+                </span>
               </span>`,
           )}
         </gw-button>
