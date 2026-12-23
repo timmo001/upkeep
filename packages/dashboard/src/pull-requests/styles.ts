@@ -334,9 +334,14 @@ export const detailStyles = css`
     display: flex;
     flex-wrap: wrap;
     gap: var(--gw-space-2);
-    align-items: center;
+    align-items: baseline;
     container-type: inline-size;
     inline-size: 100%;
+  }
+
+  /* A long error wraps under its button instead of widening it */
+  .bar-actions gw-action-button::part(error) {
+    max-width: 14rem;
   }
 
   .bar-actions > .more {
