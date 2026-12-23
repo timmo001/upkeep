@@ -293,7 +293,9 @@ const viewHeld = (
   items: Awaited<ReturnType<typeof heldItems>>,
 ): ReadonlyArray<HeldView> =>
   items.flatMap((item) => {
-    const permission = /(?:^|\n)Permission (\S+)\s*$/.exec(item.summary)?.[1];
+    const permission =
+      item.permission?.id ??
+      /(?:^|\n)Permission (\S+)\s*$/.exec(item.summary)?.[1];
 
     return permission === undefined || item.about.session === undefined
       ? []
