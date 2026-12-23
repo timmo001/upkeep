@@ -266,10 +266,11 @@ export const versionRow = ({
 };
 
 /**
- * Dependabot's own update job, such as `npm in /docs for vite - Update #123`.
- * Each has a name of its own, so a failed one is never followed by a pass.
+ * Dependabot's own jobs, such as `npm in /docs for vite - Update #123` and
+ * `Graph Update: go_modules in /. #123`. Each has a name of its own, so a
+ * failed one is never followed by a pass.
  */
-const dependabotUpdate = / - Update #\d+$/;
+const dependabotUpdate = / - Update #\d+$|^Graph Update: .+ #\d+$/;
 
 /** What CI last did on the default branch, workflow by workflow, as one row; none when no run has been seen. */
 export const ciRow = (

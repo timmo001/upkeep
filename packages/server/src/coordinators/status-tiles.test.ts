@@ -192,6 +192,7 @@ test("CI on main fails on any workflow's latest run failing, passes when all pas
       ciRow(
         [
           run("npm in /docs for vite - Update #123", "failure"),
+          run("Graph Update: go_modules in /. #1801793414", "failure"),
           run("CI", "success"),
         ],
         now,
