@@ -265,6 +265,12 @@ export const versionRow = ({
     : row(now, "Version", `${version}, up to date`, "ok");
 };
 
+/**
+ * Dependabot's own update job, such as `npm in /docs for vite - Update #123`.
+ * Each has a name of its own, so a failed one is never followed by a pass.
+ */
+const dependabotUpdate = / - Update #\d+$/;
+
 /** What CI last did on the default branch, workflow by workflow, as one row; none when no run has been seen. */
 export const ciRow = (
   events: ReadonlyArray<
@@ -282,6 +288,7 @@ export const ciRow = (
       event.event === "workflow_run" &&
       event.defaultBranch === true &&
       event.workflow !== undefined &&
+      !dependabotUpdate.test(event.workflow) &&
       !latest.has(event.workflow)
     )
       latest.set(event.workflow, event);

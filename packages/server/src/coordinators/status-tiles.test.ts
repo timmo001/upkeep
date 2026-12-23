@@ -187,6 +187,17 @@ test("CI on main fails on any workflow's latest run failing, passes when all pas
   expect(
     said(ciRow([run("CI", "success"), run("CI", "failure")], now)),
   ).toEqual(["passing", "ok"]);
+  expect(
+    said(
+      ciRow(
+        [
+          run("npm in /docs for vite - Update #123", "failure"),
+          run("CI", "success"),
+        ],
+        now,
+      ),
+    ),
+  ).toEqual(["passing", "ok"]);
   expect(ciRow([], now)).toBeUndefined();
 });
 
