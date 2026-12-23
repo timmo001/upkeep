@@ -39,6 +39,7 @@ import {
   checkEverywhere,
   decodeSnap,
   distDir,
+  chooseInRowMenu,
   openRowMenu,
   type PageAction,
   pageUrl,
@@ -108,8 +109,13 @@ export type SuiteAction =
   | { kind: "forward" }
   | { kind: "key"; key: string }
   | { kind: "scroll"; selector: string; to: "top" | "end" }
-  /** A row's menu, opened by right-click, the menu key or a touch hold, then closed. */
-  | { kind: "menu"; selector: string; via: "right" | "key" | "hold" };
+  /** A row's menu, opened by right-click, the menu key or a touch hold, then closed, or one of its entries pressed, which must change the row's `data-enabled`. */
+  | {
+      kind: "menu";
+      selector: string;
+      via: "right" | "key" | "hold";
+      pick?: "enable";
+    };
 
 const tags = [
   "upkeep-needs",
@@ -296,6 +302,26 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           if ((await found.count()) === 0) return;
 
           await openRowMenu(found, action.via);
+
+          if (action.pick !== undefined) {
+            // What the entry asks of the server, checked on the next look once its answer has landed
+            await found.evaluate((row) => {
+              const root = row.getRootNode();
+
+              if (
+                root instanceof ShadowRoot &&
+                root.host instanceof HTMLElement
+              )
+                root.host.dataset["fromMenu"] =
+                  `${row.getAttribute("data-row")}:${row.getAttribute("data-enabled") !== "true"}`;
+            });
+
+            if (!(await chooseInRowMenu(found, action.pick)))
+              throw new Error("a-rows-menu-has-its-switch");
+
+            return;
+          }
+
           await found.evaluate((row) => {
             const menu = row.closest("gw-context-menu");
 
@@ -488,9 +514,14 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             names.flatMap((tag) => {
               const area = find(tag);
 
-              return area instanceof HTMLElement
-                ? [[tag, Object.fromEntries(Object.entries(area.dataset))]]
-                : [];
+              if (!(area instanceof HTMLElement)) return [];
+
+              const words = Object.fromEntries(Object.entries(area.dataset));
+
+              // What a row's menu asked is checked once, on the look after it
+              delete area.dataset["fromMenu"];
+
+              return [[tag, words]];
             }),
           );
 

@@ -235,7 +235,9 @@ A row's own actions open as a menu on right-click, a press and hold on a touch
 screen, or the ContextMenu key or Shift+F10 with the row in focus. Its **⋮**
 opens the same menu; it shows on the row under the pointer or in focus, and
 always on a touch screen. This covers pull request, issue and notification
-rows, Shepherd's rows, and Decisions' rows and cards.
+rows, Shepherd's rows, Decisions' rows and cards, Work's rows and board cards,
+and automations. A cell in the per-machine grid opens the same menu as its
+automation's row, without a **⋮**: its detail has the same actions.
 
 A pull request, issue or notification offers **Open on GitHub**, **Copy link**,
 **Mark read**, **Show** or **Hide** and **Hide forever**, **Ask coordinator**
@@ -299,6 +301,9 @@ stages, its flow options, links and branch claims, and can be created, edited,
 moved on, linked and unlinked. Starting work is the coordinator's, never the
 dashboard's.
 
+A row's or card's menu has **Next stage**, **Move to stage** and **State** with
+the current ones ticked, **Open in Activity** and **Copy ID**.
+
 ### Automations
 
 **Automations** lists every automation grouped by coordinator, with its
@@ -314,6 +319,11 @@ source when it was imported. Imports land switched off.
   that decided and whether an agent started.
 - The definition view loads the wiki file, parses it in the page and shows its
   issues inline. The server confirms on save.
+
+A row's menu has **Turn on** or **Turn off**, **Run now**, **Try it** (which
+opens the detail to show what it held), **History** and **Edit**. With the
+detail not showing, how **Run now** went, or why something didn't happen, shows
+in a toast.
 
 ### Settings
 

@@ -281,6 +281,18 @@ export default rightTest<never, Act>({
       ...ids.flatMap((id) =>
         here.has(id)
           ? [
+              ...(["right", "key", "hold"] as const).flatMap((via) =>
+                [undefined, "enable" as const].map((pick) =>
+                  choice<Action<never, Act>>({
+                    page: {
+                      kind: "menu",
+                      selector: `upkeep-automations [data-row="${id}"]`,
+                      via,
+                      ...(pick !== undefined && { pick }),
+                    },
+                  }),
+                ),
+              ),
               choice<Action<never, Act>>({
                 page: {
                   kind: "press",
@@ -455,6 +467,14 @@ export default rightTest<never, Act>({
     const view = serverView(w, View);
     const host = snap.hosts["upkeep-automations"] ?? {};
     const rows = rowsOf(snap, "upkeep-automations");
+
+    const [asked = "", enabled] = (host["fromMenu"] ?? "").split(":");
+
+    if (asked !== "")
+      expect(
+        String(view.automations[asked]?.enabled),
+        "a-rows-menu-lands-as-its-switch-would",
+      ).toEqual(enabled ?? "");
 
     if (host["load"] !== "ready") return;
 

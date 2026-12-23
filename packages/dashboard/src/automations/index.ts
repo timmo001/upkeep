@@ -61,6 +61,7 @@ import { bindable } from "@upkeep/api/steps";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
@@ -101,6 +102,12 @@ import {
 import { checkedOf, sheetStyles, valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
 import { movingContext } from "../shell/moves.ts";
+import {
+  moreButton,
+  moreStyles,
+  type RowAction,
+  RowMenu,
+} from "../row-menu.ts";
 import { namesOf } from "../sessions/moves.ts";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Remote } from "../shell/remote.ts";
@@ -148,6 +155,9 @@ type Trial =
       readonly decision: GateDecision;
       readonly ended: Ended;
     };
+
+/** Where an action was asked for: a control that stays, or a row's menu, which has closed. */
+type From = "button" | "menu";
 
 interface RowState {
   readonly busy?: "switch" | "run" | "try" | undefined;
@@ -320,6 +330,7 @@ export class AutomationsSheet extends LitElement {
 
   static override readonly styles = [
     sheetStyles,
+    moreStyles,
     css`
       :host {
         display: flex;
@@ -453,10 +464,10 @@ export class AutomationsSheet extends LitElement {
 
       .item {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
         grid-template-areas:
-          "switch title last"
-          "switch trigger next";
+          "switch title last more"
+          "switch trigger next more";
         column-gap: var(--gw-space-3);
         align-items: center;
         padding: var(--gw-space-1) var(--gw-space-3) var(--gw-space-1)
@@ -470,9 +481,13 @@ export class AutomationsSheet extends LitElement {
         .item {
           grid-template-columns:
             auto minmax(8rem, 1.1fr) minmax(0, 1fr) minmax(7rem, 9rem)
-            minmax(5rem, 6.5rem);
-          grid-template-areas: "switch title trigger last next";
+            minmax(5rem, 6.5rem) auto;
+          grid-template-areas: "switch title trigger last next more";
         }
+      }
+
+      .item > [data-menu-trigger] {
+        grid-area: more;
       }
 
       .item:hover {
@@ -734,6 +749,8 @@ export class AutomationsSheet extends LitElement {
   private returnTo: string | undefined;
   private listScroll = 0;
   private focusBack = false;
+  /** The automation whose editor a row's menu asked for, to bring into view once it's drawn. */
+  private reveal: AutomationId | undefined;
 
   private readonly screen = window.matchMedia(splitNarrowQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
@@ -1121,7 +1138,11 @@ export class AutomationsSheet extends LitElement {
     );
   }
 
-  private setEnabled(automation: Automation, enabled: boolean) {
+  private setEnabled(
+    automation: Automation,
+    enabled: boolean,
+    from: From = "button",
+  ) {
     const id = automation.definition.id;
 
     this.row(id, { busy: "switch", decision: undefined });
@@ -1132,16 +1153,35 @@ export class AutomationsSheet extends LitElement {
         Effect.match({
           onSuccess: (updated) => this.replace(updated),
           onFailure: () =>
-            this.row(id, { error: "That automation isn't there." }),
+            this.refused(automation, "That automation isn't there.", from),
         }),
         Effect.catchCause(() =>
           Effect.sync(() =>
-            this.row(id, { error: "The server didn't answer." }),
+            this.refused(automation, "The server didn't answer.", from),
           ),
         ),
         Effect.ensuring(Effect.sync(() => this.clearBusy(id))),
       ),
     );
+  }
+
+  /** Shows why an action didn't happen: in the detail, and in a toast when a menu asked and its detail isn't showing. */
+  private refused(automation: Automation, error: string, from: From) {
+    this.row(automation.definition.id, { error });
+    this.told(automation, error, "danger", from);
+  }
+
+  private told(
+    automation: Automation,
+    words: string,
+    tone: "danger" | "info" | "warning",
+    from: From,
+  ) {
+    if (from === "menu" && this.selected !== automation.definition.id)
+      toast(`${automation.definition.title}: ${words}`, {
+        tone,
+        key: "automation",
+      });
   }
 
   private clearBusy(id: AutomationId) {
@@ -1238,7 +1278,7 @@ export class AutomationsSheet extends LitElement {
     ).pipe(Effect.catchCause(() => Effect.void));
   }
 
-  private runByHand(automation: Automation) {
+  private runByHand(automation: Automation, from: From = "button") {
     const id = automation.definition.id;
     const form = this.form(id);
 
@@ -1246,9 +1286,11 @@ export class AutomationsSheet extends LitElement {
       form.repo.trim() === "" ? undefined : decodeRepo(form.repo.trim());
 
     if (repo !== undefined && Option.isNone(repo)) {
-      this.row(id, {
-        error: "That isn't a repository: write it as owner/repo.",
-      });
+      this.refused(
+        automation,
+        "That isn't a repository: write it as owner/repo.",
+        from,
+      );
 
       return;
     }
@@ -1268,13 +1310,21 @@ export class AutomationsSheet extends LitElement {
         }),
       ).pipe(
         Effect.match({
-          onSuccess: (queued) => this.queued(id, queued, false),
+          onSuccess: (queued) => {
+            this.queued(id, queued, false);
+            this.told(
+              automation,
+              decisionWords(queued.decision),
+              GateDecision.guards.Refused(queued.decision) ? "warning" : "info",
+              from,
+            );
+          },
           onFailure: () =>
-            this.row(id, { error: "That automation isn't there." }),
+            this.refused(automation, "That automation isn't there.", from),
         }),
         Effect.catchCause(() =>
           Effect.sync(() =>
-            this.row(id, { error: "The server didn't answer." }),
+            this.refused(automation, "The server didn't answer.", from),
           ),
         ),
         Effect.ensuring(Effect.sync(() => this.clearBusy(id))),
@@ -1735,8 +1785,7 @@ export class AutomationsSheet extends LitElement {
           variant="neutral"
           size="small"
           data-action="history"
-          @click=${() =>
-            this.open.value?.open({ area: "log", params: { automation: id } })}
+          @click=${() => this.history(id)}
           >History in the Log</gw-button
         >
       </div>
@@ -1850,6 +1899,82 @@ export class AutomationsSheet extends LitElement {
     }`;
   }
 
+  private readonly rowMenu = new RowMenu((row) => {
+    const id = row.getAttribute("data-row");
+
+    const found = this.automations.find((each) => each.definition.id === id);
+
+    return found === undefined
+      ? undefined
+      : { name: found.definition.title, actions: this.menuOf(found) };
+  });
+
+  /** A row's or cell's menu: the detail's switch and buttons. */
+  private menuOf(automation: Automation): ReadonlyArray<RowAction> {
+    const id = automation.definition.id;
+    const busy = this.rows[id]?.busy;
+
+    // The automation may have changed while the menu was open
+    const latest = () =>
+      this.automations.find((each) => each.definition.id === id) ?? automation;
+
+    return [
+      ...(busy === "switch"
+        ? []
+        : [
+            {
+              value: "enable",
+              label: automation.enabled ? "Turn off" : "Turn on",
+              run: () => this.setEnabled(latest(), !automation.enabled, "menu"),
+            },
+          ]),
+      ...(busy === "run"
+        ? []
+        : [
+            {
+              value: "run",
+              label: "Run now",
+              run: () => this.runByHand(latest(), "menu"),
+            },
+          ]),
+      ...(busy === "try"
+        ? []
+        : [
+            {
+              value: "try",
+              label: "Try it",
+              // What a trial comes to only shows in the detail
+              run: () => {
+                this.pick(id);
+                this.tryIt(latest());
+              },
+            },
+          ]),
+      {
+        value: "history",
+        label: "History",
+        separator: true,
+        run: () => this.history(id),
+      },
+      {
+        value: "edit",
+        label: "Edit",
+        run: () => {
+          this.pick(id);
+          this.reveal = id;
+
+          // An editor already open keeps its draft
+          if (this.editor?.id !== id) this.openEditor(latest());
+          else this.requestUpdate();
+        },
+      },
+    ];
+  }
+
+  private history(id: AutomationId) {
+    this.open.value?.open({ area: "log", params: { automation: id } });
+  }
+
   private itemRow(item: Item, now: number, tabbable: boolean) {
     const { automation } = item;
     const { definition } = automation;
@@ -1906,6 +2031,7 @@ export class AutomationsSheet extends LitElement {
             : coming(DateTime.toEpochMillis(automation.nextRun), now)
         }</span
       >
+      ${moreButton}
     </li>`;
   }
 
@@ -2240,21 +2366,27 @@ export class AutomationsSheet extends LitElement {
     }
 
     return html`${
-      this.filters.states.includes("parked") && repoParks.length > 0
-        ? html`<section class="group parks" data-group="parks">
-            <h3 class="heading">Parked repositories</h3>
-            <ul>
-              ${repoParks.map(
-                (park) =>
-                  html`<li class="item" data-row=${`park:${park.repo}:`}>
-                    <span class="title">${park.repo}</span>
-                    <span class="trigger">${park.reason}</span>
-                  </li>`,
-              )}
-            </ul>
-          </section>`
-        : nothing
-    }${view.groups.map((group) => this.group(group, now, tabbable))}`;
+        this.filters.states.includes("parked") && repoParks.length > 0
+          ? html`<section class="group parks" data-group="parks">
+              <h3 class="heading">Parked repositories</h3>
+              <ul>
+                ${repoParks.map(
+                  (park) =>
+                    html`<li class="item" data-row=${`park:${park.repo}:`}>
+                      <span class="title">${park.repo}</span>
+                      <span class="trigger">${park.reason}</span>
+                    </li>`,
+                )}
+              </ul>
+            </section>`
+          : nothing
+      }<gw-context-menu
+        targets="li.item, button.cell"
+        @open=${this.rowMenu.open}
+        @select=${this.rowMenu.select}
+      >
+        ${view.groups.map((group) => this.group(group, now, tabbable))}
+      </gw-context-menu>`;
   }
 
   override willUpdate(changed: PropertyValues) {
@@ -2264,7 +2396,7 @@ export class AutomationsSheet extends LitElement {
       changed.has("filters") ||
       changed.has("automations")
     ) {
-      const list = this.found(".list > .groups");
+      const list = this.found(".groups > gw-context-menu");
 
       if (list !== undefined)
         this.slide = measureLayout(list, {
@@ -2372,6 +2504,18 @@ export class AutomationsSheet extends LitElement {
 
     this.slide?.();
     this.slide = undefined;
+
+    // Edit from a row's menu: the editor sits below the fold of the detail
+    if (this.reveal !== undefined) {
+      const editor = this.found(
+        `[data-editor="${CSS.escape(this.reveal)}"], [data-editor="missing"], [data-editor="failed"]`,
+      );
+
+      if (editor !== undefined) {
+        editor.scrollIntoView({ block: "start" });
+        this.reveal = undefined;
+      }
+    }
 
     // The list was hidden behind the detail: its scroll and its row come back with it
     if (
