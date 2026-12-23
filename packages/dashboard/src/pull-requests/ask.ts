@@ -23,6 +23,12 @@ export interface Choices {
   readonly suggested: CoordinatorId;
 }
 
+/** What's offered when nothing else can be known. */
+export const generalOnly: Choices = {
+  coordinators: [{ id: general, name: "General" }],
+  suggested: general,
+};
+
 /** The active coordinators and the suggested one: General when nothing routes or the server can't say. */
 export const choicesFor = (
   coordinators: Pick<Coordinators.Interface, "list" | "route">,
@@ -44,8 +50,7 @@ export const choicesFor = (
     { concurrency: 2 },
   ).pipe(
     Effect.map(([listed, routed]) => ({
-      coordinators:
-        listed.length === 0 ? [{ id: general, name: "General" }] : listed,
+      coordinators: listed.length === 0 ? generalOnly.coordinators : listed,
       suggested: listed.some((each) => each.id === routed) ? routed : general,
     })),
   );

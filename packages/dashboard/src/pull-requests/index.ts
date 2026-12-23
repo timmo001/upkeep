@@ -120,7 +120,7 @@ import {
   repoInAddress,
 } from "../shell/repo-param.ts";
 import "../diff/index.ts";
-import { type Choices, choicesFor, send } from "./ask.ts";
+import { type Choices, choicesFor, generalOnly, send } from "./ask.ts";
 import { defaultAsk, messageOf } from "./brief.ts";
 import {
   commentOn,
@@ -905,9 +905,19 @@ export class UpkeepPullRequests extends LitElement {
   ) {
     const server = serverOf(this.server.value);
 
-    if (server === undefined) return;
+    const failed = (text: string) => {
+      this.say(item.url, { kind: "failed", text: `Couldn't: ${text}` });
+
+      if (this.gone(item, from)) toasted(text, "danger");
+    };
 
     if (did !== undefined) this.note(item);
+
+    if (server === undefined) {
+      failed("The server didn't answer.");
+
+      return;
+    }
 
     this.say(item.url, { kind: "working", text: working });
 
@@ -930,16 +940,13 @@ export class UpkeepPullRequests extends LitElement {
 
         this.ensureDetail(item, true, false);
       })
-      .catch((error: Error) => {
-        const text =
+      .catch((error: Error) =>
+        failed(
           error instanceof Refused
             ? error.message
-            : "The server didn't answer.";
-
-        this.say(item.url, { kind: "failed", text: `Couldn't: ${text}` });
-
-        if (this.gone(item, from)) toasted(text, "danger");
-      });
+            : "The server didn't answer.",
+        ),
+      );
   }
 
   /** Whether the control that ran something on an item is no longer on screen. */
@@ -1038,8 +1045,9 @@ export class UpkeepPullRequests extends LitElement {
     how: "shown" | "until-changed" | "forever",
   ) {
     const server = serverOf(this.server.value);
+    const failed = `Couldn't ${how === "shown" ? "show" : "hide"} it.`;
 
-    if (server === undefined) throw new Error("Couldn't hide it.");
+    if (server === undefined) throw new Error(failed);
 
     try {
       const answered = await hideItem(server, { url: item.url, hide: how });
@@ -1052,10 +1060,9 @@ export class UpkeepPullRequests extends LitElement {
 
       this.settle(item.url, answered);
     } catch (error) {
-      throw new Error(
-        error instanceof Refused ? error.message : "Couldn't hide it.",
-        { cause: error },
-      );
+      throw new Error(error instanceof Refused ? error.message : failed, {
+        cause: error,
+      });
     }
   }
 
@@ -1237,7 +1244,7 @@ export class UpkeepPullRequests extends LitElement {
     const prompt = this.askPrompt;
     const remote = this.remote.value;
 
-    if (prompt === undefined || remote === undefined) return;
+    if (prompt === undefined) return;
 
     const asked: NonNullable<typeof this.asking> = { item, from };
     const unsent = this.unsent.get(item.url);
@@ -1255,25 +1262,30 @@ export class UpkeepPullRequests extends LitElement {
     prompt.show(
       event.currentTarget instanceof Element ? event.currentTarget : undefined,
     );
+
+    const offer = async (choices: Choices) => {
+      if (this.asking !== asked) return;
+
+      asked.choices = choices;
+      this.requestUpdate();
+      await this.updateComplete;
+
+      if (this.askWhom !== undefined)
+        this.askWhom.value =
+          choices.coordinators.find((each) => each.id === unsent?.to)?.id ??
+          choices.suggested;
+    };
+
+    if (remote === undefined) {
+      void offer(generalOnly);
+
+      return;
+    }
+
     void remote.runFork(
       Effect.flatMap(Coordinators.Service, (coordinators) =>
         choicesFor(coordinators, item.repo),
-      ).pipe(
-        Effect.flatMap((choices) =>
-          Effect.promise(async () => {
-            if (this.asking !== asked) return;
-
-            asked.choices = choices;
-            this.requestUpdate();
-            await this.updateComplete;
-
-            if (this.askWhom !== undefined)
-              this.askWhom.value =
-                choices.coordinators.find((each) => each.id === unsent?.to)
-                  ?.id ?? choices.suggested;
-          }),
-        ),
-      ),
+      ).pipe(Effect.flatMap((choices) => Effect.promise(() => offer(choices)))),
     );
   }
 
@@ -1306,9 +1318,6 @@ export class UpkeepPullRequests extends LitElement {
     from: From,
   ) {
     const remote = this.remote.value;
-
-    if (remote === undefined) return;
-
     const entry = this.details.get(item.url);
     const to = coordinator.id;
 
@@ -1321,8 +1330,24 @@ export class UpkeepPullRequests extends LitElement {
     const last = this.unsent.get(item.url);
     const key = last?.to === to && last.text === text ? last.key : uuid();
 
+    const notSent = () => {
+      const failed = `Couldn't send it to ${coordinator.name}.`;
+
+      this.unsent.set(item.url, { words, to, text, key });
+      this.say(item.url, { kind: "failed", text: failed });
+
+      if (this.gone(item, from)) toasted(failed, "danger");
+    };
+
     this.unsent.delete(item.url);
     this.note(item);
+
+    if (remote === undefined) {
+      notSent();
+
+      return;
+    }
+
     this.say(item.url, {
       kind: "working",
       text: `Sending to ${coordinator.name}…`,
@@ -1352,16 +1377,7 @@ export class UpkeepPullRequests extends LitElement {
               toasted(`Sent to ${coordinator.name}`, "success");
           }),
         ),
-        Effect.catchCause(() =>
-          Effect.sync(() => {
-            const failed = `Couldn't send it to ${coordinator.name}.`;
-
-            this.unsent.set(item.url, { words, to, text, key });
-            this.say(item.url, { kind: "failed", text: failed });
-
-            if (this.gone(item, from)) toasted(failed, "danger");
-          }),
-        ),
+        Effect.catchCause(() => Effect.sync(notSent)),
       ),
     );
   }
