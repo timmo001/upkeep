@@ -199,7 +199,7 @@ import {
   settle,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
-import { exportSession } from "./export.ts";
+import { exportSession, textWithSkills } from "./export.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
 import { enrich } from "./rich.ts";
@@ -632,6 +632,14 @@ export class Chat extends LitElement {
       padding: 0;
       margin: var(--gw-space-2, 0.5rem) 0 0;
       list-style: none;
+    }
+
+    /* As a pending message draws it, so nothing moves once it's sent */
+    .images [data-skill] {
+      display: inline-flex;
+      align-items: center;
+      color: var(--gw-color-text-secondary, GrayText);
+      font-size: var(--gw-font-size-s, 0.875rem);
     }
 
     .images .thumb {
@@ -2574,16 +2582,21 @@ export class Chat extends LitElement {
     const folded = long && !this.unfolded.has(message.id);
     const images = imagesOf(message);
     const files = filesOf(message);
+    const skills = message.skills ?? [];
 
     return html`<div class="said" ?data-clamped=${folded}>
-      <div
-        class="body"
-        data-message=${message.id}
-        data-renders=${renders}
-        @click=${(event: Event) => this.openLinked(event, images)}
-      >
-        ${unsafeHTML(body)}
-      </div>
+      ${
+        message.text === "" && skills.length > 0
+          ? nothing
+          : html`<div
+              class="body"
+              data-message=${message.id}
+              data-renders=${renders}
+              @click=${(event: Event) => this.openLinked(event, images)}
+            >
+              ${unsafeHTML(body)}
+            </div>`
+      }
       ${
         images.length === 0
           ? nothing
@@ -2605,9 +2618,15 @@ export class Chat extends LitElement {
             </ul>`
       }
       ${
-        files.length === 0
+        files.length === 0 && skills.length === 0
           ? nothing
           : html`<ul class="images" data-attached>
+              ${skills.map(
+                (skill) =>
+                  html`<li data-skill=${skill.id}>
+                    <span>${skill.name} · skill</span>
+                  </li>`,
+              )}
               ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
             </ul>`
       }
@@ -2656,7 +2675,7 @@ export class Chat extends LitElement {
       <header>
         <span>${roleName(message.role)}</span>
         <span class="time">${time.format(DateTime.toDateUtc(message.at))}</span>
-        ${this.copyButton(message.id, message.text)}
+        ${this.copyButton(message.id, textWithSkills(message))}
       </header>
       ${this.said(message)}
     </article>`;

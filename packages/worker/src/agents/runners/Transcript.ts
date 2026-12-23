@@ -158,6 +158,8 @@ export const toTranscript = (
             ),
       ...(others.length > 0 && { parts: others }),
       ...(children.length > 0 && { children }),
+      ...(role === "user" &&
+        message.skills?.length && { skills: message.skills }),
       at: DateTime.formatIso(DateTime.makeUnsafe(message.time.created)),
     });
   });

@@ -9,7 +9,8 @@
  * `sessions.catalog` and `sessions.command` didn't either: an older worker
  * answers them `WorkerOutdated`, and `skills` go to a session only from what
  * its catalogue returned, so one that can't list is never sent a field it
- * would drop.
+ * would drop. A transcript message's `skills` didn't either: an older server
+ * or dashboard ignores it, and an older worker never sends it.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

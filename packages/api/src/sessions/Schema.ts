@@ -347,6 +347,12 @@ export const TranscriptMessage = Schema.Struct({
    * (release-17: 3c).
    */
   children: Schema.optionalKey(Schema.Array(SessionId)),
+  /** The skills a user message was sent with. */
+  skills: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ id: Schema.NonEmptyString, name: Schema.String }),
+    ),
+  ),
   at: Instant,
 });
 

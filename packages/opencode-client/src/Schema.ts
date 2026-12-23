@@ -108,6 +108,10 @@ export const MessageInfo = Schema.Struct({
       }),
     ),
   ),
+  /** The skills a user message was sent with; OpenCode keeps their text too, which nothing here reads. */
+  skills: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  ),
 });
 
 export interface MessageInfo extends Schema.Schema.Type<typeof MessageInfo> {}

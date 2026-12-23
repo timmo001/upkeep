@@ -35,6 +35,27 @@ test("a user message's files are named under its text, or alone", () => {
   expect(Option.map(none, (shown) => shown.text)).toEqual(Option.some("hi"));
 });
 
+test("a user message keeps its skills' names, with words or alone, and none of their text", () => {
+  const skill = { id: "porch-check", name: "porch-check" };
+
+  const sent = (text: string) =>
+    Option.map(
+      toTranscript({
+        id: "msg_1",
+        type: "user",
+        time: { created: 1_700_000_000_000 },
+        text,
+        skills: [{ ...skill, ...{ text: "<skill_content>" } }],
+      }),
+      (shown) => [shown.text, shown.skills],
+    );
+
+  expect(sent("Why is the porch light on?")).toEqual(
+    Option.some(["Why is the porch light on?", [skill]]),
+  );
+  expect(sent("")).toEqual(Option.some(["", [skill]]));
+});
+
 const pasted = {
   name: "clipboard",
   mime: "image/png",

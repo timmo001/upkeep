@@ -29,6 +29,15 @@ const whole = Effect.fnUntraced(function* (session: SessionId) {
   return [...messages.values()].toReversed();
 });
 
+/** A message's text as Copy and Export give it, with a line naming its skills. */
+export const textWithSkills = ({ text, skills }: TranscriptMessage) => {
+  if (skills === undefined || skills.length === 0) return text;
+
+  const line = `Skills: ${skills.map((skill) => `\`${skill.name}\``).join(", ")}`;
+
+  return text === "" ? line : `${text}\n\n${line}`;
+};
+
 export const markdownOf = (
   title: string,
   name: string,
@@ -38,17 +47,19 @@ export const markdownOf = (
 
   return [
     `# ${title}`,
-    ...messages.flatMap((message) =>
-      message.text.trim() === ""
+    ...messages.flatMap((message) => {
+      const text = textWithSkills(message).trim();
+
+      return text === ""
         ? []
         : [
             `## ${who[message.role]} (${DateTime.formatLocal(message.at, {
               dateStyle: "medium",
               timeStyle: "short",
               locale: "en-GB",
-            })})\n\n${message.text.trim()}`,
-          ],
-    ),
+            })})\n\n${text}`,
+          ];
+    }),
     "",
   ].join("\n\n");
 };
