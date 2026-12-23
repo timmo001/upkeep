@@ -74,7 +74,6 @@ const rulesOf = (
   return [...(agent?.permissions ?? []), ...(session?.permissions ?? [])];
 };
 
-/** The catalogue of `directory`, as the agent of `session` may use it. */
 /** OpenCode's placeholder for one argument by its position. */
 const byPosition = /\$[1-9]/;
 
@@ -152,6 +151,7 @@ const positional = Effect.fnUntraced(function* (
   return found;
 });
 
+/** The catalogue of `directory`, as the agent of `session` may use it. */
 export const list = (
   oc: OpenCode["Service"],
   directory: string,
