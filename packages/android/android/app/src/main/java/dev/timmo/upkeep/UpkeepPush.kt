@@ -5,7 +5,7 @@
  * instance, named for the address, then sends the endpoint and its keys to the
  * server once the distributor has them. A repeat keeps the subscription, so
  * the app sends it again each time it opens, in case the push address changed
- * while it was closed.
+ * while it was closed. A changed server key needs a new registration.
  */
 package dev.timmo.upkeep
 
@@ -38,6 +38,7 @@ object UpkeepPush {
         if (key == null) return@post done("default")
 
         Address.setPushWanted(activity, true)
+        replaceForKey(activity, address, token, key)
         waiting = done
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { found ->
           // No distributor app on the phone: use the one embedded in the app
@@ -45,6 +46,28 @@ object UpkeepPush {
           UnifiedPush.register(activity, address, Build.MODEL, key)
         }
       }
+    }
+  }
+
+  /**
+   * FCM ties a registration to the server key it was made with, and registering
+   * again keeps it, so another key drops the registration and the server's
+   * subscription first. `unregister` never calls `onUnregistered`. A
+   * subscription from before the key was kept can't be trusted.
+   */
+  private fun replaceForKey(context: Context, address: String, token: String?, key: String) {
+    val old = Address.pushKey(context)
+    val id = Address.subscription(context)
+
+    Address.setPushKey(context, key)
+
+    if (old == key || (old == null && id == null)) return
+
+    UnifiedPush.unregister(context, address)
+    Address.setSubscription(context, null)
+
+    if (id != null) {
+      io.execute { runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) } }
     }
   }
 

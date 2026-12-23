@@ -37,12 +37,14 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
+import java.net.URL
 
 /**
  * Hands the camera a file to write a capture to. A subclass, so it can't
@@ -127,6 +129,8 @@ open class ShellActivity : ComponentActivity() {
 
   private val askMedia =
     registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+      keepAnswers(granted)
+
       val request = pendingPermission ?: return@registerForActivityResult
       pendingPermission = null
       val allowed = request.resources.filter { granted[permissionFor(it)] == true }.toTypedArray()
@@ -147,7 +151,9 @@ open class ShellActivity : ComponentActivity() {
           // Any page in the app falls back to index.html, as a static host
           // set up for a single-page app would
           WebViewAssetLoader.PathHandler { path ->
-            assets.handle("web/${path.ifEmpty { "index.html" }}") ?: assets.handle("web/index.html")
+            // A missing asset answers with a response that holds nothing
+            assets.handle("web/${path.ifEmpty { "index.html" }}")?.takeIf { it.data != null }
+              ?: assets.handle("web/index.html")
           }
         })
         .build()
@@ -194,6 +200,8 @@ open class ShellActivity : ComponentActivity() {
   protected open fun createWebView(): WebView =
     WebView(this).apply {
       layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+      // The window's own color until the page paints, so starting doesn't flash
+      setBackgroundColor(getColor(R.color.gw_splash_background))
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
       settings.mediaPlaybackRequiresUserGesture = false
@@ -222,10 +230,18 @@ open class ShellActivity : ComponentActivity() {
     bridge.handle("notify") { request, reply ->
       reply.ok(notifications.show(request.paramsObject))
     }
+    bridge.handle("requestNotifications") { _, reply ->
+      if (!config.notifications) reply.ok("denied")
+      else withNotificationPermission { reply.ok(if (notifications.allowed) "granted" else "denied") }
+    }
     bridge.handle("androidTheme") { _, reply -> reply.ok(currentTheme()) }
     bridge.handle("systemBars") { request, reply ->
       if (config.systemBars) setSystemBars(request.paramsObject.getString("scheme") == "light")
       reply.ok(config.systemBars)
+    }
+    bridge.handle("widgetTheme") { request, reply ->
+      ShellTheme.keep(this, request.paramsObject)
+      reply.ok(true)
     }
     bridge.handle("localNetwork") { _, reply -> withLocalNetwork { reply.ok(it) } }
     bridge.handle("discoverServices") { request, reply ->
@@ -241,7 +257,14 @@ open class ShellActivity : ComponentActivity() {
       // The picker unless asked not to, or the app may browse already
       when {
         params.optString("mode") == "picker" -> run(true)
-        params.optString("mode") == "browse" -> withLocalNetwork { run(false) }
+        params.optString("mode") == "browse" ->
+          withLocalNetwork {
+            when (it) {
+              "granted" -> run(false)
+              "denied" -> reply.error("Local network access was refused")
+              else -> reply.error("The app's manifest doesn't declare the ACCESS_LOCAL_NETWORK permission")
+            }
+          }
         !discovery.localNetworkGated ||
           checkSelfPermission(ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED -> run(false)
         else -> run(true)
@@ -299,11 +322,41 @@ open class ShellActivity : ComponentActivity() {
   }
 
   private var pendingPermissionResult: ((Boolean) -> Unit)? = null
+  private var askedPermission: String? = null
 
+  // The multiple permissions contract, as an interrupted prompt answers it
+  // with nothing, which mustn't count as the person refusing
   private val askPermission =
-    registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      pendingPermissionResult?.invoke(granted)
+    registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
+      keepAnswers(answers)
+      pendingPermissionResult?.invoke(answers[askedPermission] == true)
       pendingPermissionResult = null
+    }
+
+  private val refusals
+    get() = getSharedPreferences(PERMISSION_PREFS, MODE_PRIVATE)
+
+  private fun keepAnswers(answers: Map<String, Boolean>) =
+    answers.forEach { (permission, granted) ->
+      if (permission == Manifest.permission.POST_NOTIFICATIONS) {
+        notifications.keepAnswer(granted)
+      } else {
+        refusals.edit().putBoolean(permission, !granted).apply()
+      }
+    }
+
+  /**
+   * Where `permission` stands: `granted`, `denied` once the person refused it,
+   * and otherwise `default`, as not yet asked. Notifications answer as
+   * [Notifications.permission].
+   */
+  fun permissionState(permission: String): String =
+    when {
+      permission == Manifest.permission.POST_NOTIFICATIONS -> notifications.permission
+      checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED -> "granted"
+      // Android stops suggesting a rationale after the second refusal
+      refusals.getBoolean(permission, false) || shouldShowRequestPermissionRationale(permission) -> "denied"
+      else -> "default"
     }
 
   private var pendingScan: ((String?) -> Unit)? = null
@@ -340,7 +393,8 @@ open class ShellActivity : ComponentActivity() {
 
     pendingPermissionResult?.invoke(false)
     pendingPermissionResult = then
-    askPermission.launch(permission)
+    askedPermission = permission
+    askPermission.launch(arrayOf(permission))
   }
 
   /** Asks for notifications when they aren't allowed yet, then calls `then`. */
@@ -481,7 +535,9 @@ open class ShellActivity : ComponentActivity() {
 
     val url = deepLinkUrl(intent) ?: return
 
-    bridge.send("deepLink", JSONObject().put("url", url))
+    // A page that can't be told, such as one that failed to load or a sign-in
+    // page, makes way for the link's
+    if (bridge.connected) bridge.send("deepLink", JSONObject().put("url", url)) else webView.loadUrl(url)
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
@@ -505,6 +561,12 @@ open class ShellActivity : ComponentActivity() {
     val data = intent.data ?: return null
 
     if (isAllowed(data)) return data.toString()
+
+    // A relative link, such as a push's `./#page`, is relative to where the
+    // app starts, as it is to a PWA's scope
+    if (data.isRelative && data.authority == null) {
+      return URL(URL(URL(startUrl), "."), data.toString()).toString()
+    }
 
     // `my-app://#page` has an empty host and path, which mustn't leave a `//`
     val path = listOfNotNull(data.host, data.path?.trimStart('/')).filter { part -> part.isNotEmpty() }.joinToString("/")
@@ -594,6 +656,11 @@ open class ShellActivity : ComponentActivity() {
     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
       bridge.detach()
       captures.clear()
+    }
+
+    // A load that fails shows an error page without starting one
+    override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
+      if (request.isForMainFrame) bridge.detach()
     }
   }
 
@@ -745,10 +812,12 @@ open class ShellActivity : ComponentActivity() {
     const val APP_ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
 
     /** The shell's version, reported to the view by `info`. */
-    const val VERSION = "0.10.0"
+    const val VERSION = "0.12.0"
 
     /** Android 17's local network permission, by name so older SDKs compile. */
     const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
+    private const val PERMISSION_PREFS = "groundwork.permissions"
 
     private fun originOf(url: String): String =
       Uri.parse(url).let { uri ->

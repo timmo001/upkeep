@@ -1,11 +1,10 @@
 /**
  * Upkeep's pushes. The shell shows each push as a notification or a Live
- * Update, and takes it away when its `expires` passes; the app resolves the
- * links the server sent, which are relative to its address (`./` or
- * `./?sheet=<id>`), so a tap and each button open the one page. A Live Update
- * shows the push's own text. The distributor's endpoints go to the Notifier
- * through `UpkeepPush`. Anything that isn't a decrypted push goes to the
- * shell.
+ * Update, takes it away when its `expires` passes, and opens the links the
+ * server sent, which are relative to its address (`./` or `./?sheet=<id>`).
+ * A Live Update shows the push's own text. The distributor's endpoints go to
+ * the Notifier through `UpkeepPush`. Anything that isn't a decrypted push goes
+ * to the shell.
  */
 package dev.timmo.upkeep
 
@@ -32,19 +31,6 @@ class PushService : ShellPushService() {
       return
     }
 
-    resolveLink(payload)
-
-    payload.optJSONArray("actions")?.let { actions ->
-      for (index in 0 until actions.length()) actions.optJSONObject(index)?.let(::resolveLink)
-    }
-
     Notifications(this, ShellConfig.load(this)).showPush(payload, Address.get(this) ?: instance)
-  }
-
-  /** Puts a relative `link` at Upkeep's address, leaving it as it is when there's no address. */
-  private fun resolveLink(item: JSONObject) {
-    val link = item.optString("link").ifEmpty { return }
-
-    Address.resolve(this, link)?.let { item.put("link", it) }
   }
 }

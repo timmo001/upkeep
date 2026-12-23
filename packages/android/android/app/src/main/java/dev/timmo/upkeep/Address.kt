@@ -19,6 +19,7 @@ object Address {
   // The previous app kept its push options as a JSON string under this key
   private const val LEGACY_PUSH = "push"
   private const val SUBSCRIPTION = "subscription"
+  private const val PUSH_KEY = "pushKey"
 
   /** The address the app opens, or null before one is given. */
   fun get(context: Context): String? = prefs(context).getString(URL, null)
@@ -47,19 +48,17 @@ object Address {
   fun setSubscription(context: Context, id: String?) =
     prefs(context).edit().apply { if (id == null) remove(SUBSCRIPTION) else putString(SUBSCRIPTION, id) }.apply()
 
+  /** The server's VAPID key this phone last registered with, or null before it kept one. */
+  fun pushKey(context: Context): String? = prefs(context).getString(PUSH_KEY, null)
+
+  fun setPushKey(context: Context, key: String) = prefs(context).edit().putString(PUSH_KEY, key).apply()
+
   /** An address's origin, its scheme, host and port, as the shell compares them. */
   fun originOf(url: String): String =
     Uri.parse(url).let { uri ->
       val port = if (uri.port == -1) "" else ":${uri.port}"
       "${uri.scheme}://${uri.host}$port"
     }
-
-  /** A link the server sent, such as `./?sheet=abc`, at the address. */
-  fun resolve(context: Context, link: String?): String? {
-    val root = get(context) ?: return null
-
-    return runCatching { java.net.URL(java.net.URL(root), link ?: "./").toString() }.getOrNull()
-  }
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
