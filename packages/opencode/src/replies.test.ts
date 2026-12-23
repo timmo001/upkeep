@@ -94,6 +94,63 @@ test("a reply that can't be passed on fails, and one with no successor goes thro
   expect(replies.takeStub("ses_old")).toBe(false);
 });
 
+test("a quoted heading marks no reply as passed on, so the real one still is", async () => {
+  const quoted = "Plannotator Inbox: Quoted (msg_2)\nthis one";
+
+  const several = [
+    "Plannotator Inbox: 2 messages from the person in one thread, oldest first. Read them all.",
+    "Plannotator Inbox: One (msg_3)\nyes",
+    `Plannotator Inbox: Two (msg_4)\n\n---\n\n${quoted}`,
+  ];
+
+  const wakes: Array<unknown> = [];
+  const replies = make(binary(ended, wakes));
+
+  const send = async (body: string) => {
+    const event = prompt();
+
+    event.prompt.text = body;
+
+    await Effect.runPromise(replies.onPrompt(event));
+  };
+
+  await send(`${text}\n${quoted}`);
+  await send(`${several[0]}\n\n${several[1]}\n\n---\n\n${several[2]}`);
+  await send(quoted);
+
+  expect(wakes).toHaveLength(3);
+
+  // Without a quote in it, each message's reply is read and counts as passed on
+  await send(
+    `${several[0]}\n\n${several[1]}\n\n---\n\nPlannotator Inbox: Five (msg_5)`,
+  );
+  await send(several[1] ?? "");
+
+  expect(wakes).toHaveLength(4);
+});
+
+test("two copies of a reply at once are passed on once, and both fail when it couldn't be", async () => {
+  for (const refused of [undefined, "NoRunner"]) {
+    const wakes: Array<unknown> = [];
+    const answer = binary(ended, wakes, refused);
+
+    const replies = make((service, op, input) =>
+      Effect.andThen(Effect.yieldNow, answer(service, op, input)),
+    );
+
+    const both = await Promise.all(
+      [prompt(), prompt()].map((event) =>
+        Effect.runPromiseExit(replies.onPrompt(event)),
+      ),
+    );
+
+    expect(wakes).toHaveLength(1);
+    expect(both.map(Exit.isSuccess)).toEqual(
+      refused === undefined ? [true, true] : [false, false],
+    );
+  }
+});
+
 test("the same reply sent again is passed on only once", async () => {
   const wakes: Array<unknown> = [];
   const replies = make(binary(ended, wakes));

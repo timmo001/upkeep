@@ -45,13 +45,16 @@ export interface Run {
 
 const binary = () => process.env.UPKEEP_BIN ?? "upkeep";
 
-/** Runs the binary to completion with `args`, as the plugin token's holder when one is set, with `stdin` on its standard input when given. */
+/** Runs the binary to completion with `args`, as the plugin token's holder when one is set, with `stdin` on its standard input when given. Interrupting it, as a time limit does, stops the binary. */
 export const execute = (args: ReadonlyArray<string>, stdin?: string) =>
   Effect.tryPromise({
-    try: async (): Promise<Run> => {
+    try: async (signal): Promise<Run> => {
       const token = await pluginToken();
 
+      signal.throwIfAborted();
+
       const child = Bun.spawn([binary(), ...args], {
+        signal,
         stdout: "pipe",
         stderr: "pipe",
         stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
