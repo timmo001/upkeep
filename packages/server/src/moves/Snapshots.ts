@@ -71,10 +71,15 @@ export class Snapshots extends Context.Service<
       machine: MachineId,
       move: MoveId,
     ) => Effect.Effect<boolean, PlatformError>;
-    /** Drops the session's copy, unless it's from `on`, the machine that still has a use for it. */
+    /**
+     * Drops the session's copy, unless it's from `on`, the machine that still
+     * has a use for it. `on` can be old, so before a copy goes `current` is
+     * asked, under the lock the writes share, which machine has that use now.
+     */
     readonly remove: (
       session: SessionId,
-      on?: MachineId,
+      on: MachineId | undefined,
+      current: Effect.Effect<MachineId | undefined>,
     ) => Effect.Effect<void>;
     /** Deletes every copy but those taken within the last week from the machine their session is on, of the `live` ones. */
     readonly sweep: (
@@ -227,10 +232,16 @@ const make = (files: PackFiles) =>
     );
 
     const remove = Effect.fn("Snapshots.remove")(
-      function* (session: SessionId, on?: MachineId) {
+      function* (
+        session: SessionId,
+        on: MachineId | undefined,
+        current: Effect.Effect<MachineId | undefined>,
+      ) {
         const row = yield* rowOf(session);
 
-        if (row !== undefined && row.machine !== on) yield* drop(session);
+        if (row === undefined || row.machine === on) return;
+
+        if (row.machine !== (yield* current)) yield* drop(session);
       },
       (effect) => writing.withPermits(1)(effect),
     );
@@ -295,15 +306,28 @@ export const keeper = Layer.effectDiscard(
       ),
     );
 
+    /** The machine that still has a use for a copy of the session, if any. */
+    const usedOn = (session: Session) =>
+      infra
+        .settings()
+        .pipe(
+          Effect.map((settings) =>
+            wanted(session, settings.coordinatorMachine)
+              ? session.machine
+              : undefined,
+          ),
+        );
+
     yield* sessions.changes().pipe(
       Stream.runForEach((session) =>
-        infra.settings().pipe(
-          Effect.flatMap((settings) =>
+        usedOn(session).pipe(
+          Effect.flatMap((on) =>
             snapshots.remove(
               session.id,
-              wanted(session, settings.coordinatorMachine)
-                ? session.machine
-                : undefined,
+              on,
+              sessions
+                .get({ session: session.id })
+                .pipe(Effect.orDie, Effect.flatMap(usedOn)),
             ),
           ),
           Effect.catchCause((cause) =>

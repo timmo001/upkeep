@@ -8,8 +8,9 @@ import { BunFileSystem } from "@effect/platform-bun";
 import { MachineId, SessionId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import { MoveId } from "@upkeep/api/moves/Schema";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, FileSystem, Layer, Option, Stream } from "effect";
+import { Effect, FileSystem, Layer, Option, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { Relocation } from "../sessions/Relocation.ts";
@@ -330,4 +331,64 @@ test("a copy goes once its session is on another machine, and the new machine's 
   );
 
   expect(outcome).toEqual([false, true]);
+});
+
+test("an old change event doesn't drop the copy the session's new machine made", async () => {
+  // The keeper hears only what the test sends, so an event can arrive late
+  const events = Effect.runSync(Queue.unbounded<Session>());
+
+  const late = Layer.effect(
+    Sessions.Service,
+    Effect.gen(function* () {
+      const sessions = yield* Sessions.Service;
+
+      return Sessions.Service.of({
+        ...sessions,
+        changes: () => Stream.fromQueue(events),
+      });
+    }),
+  );
+
+  const kept = keeper.pipe(Layer.provide(late), Layer.provideMerge(layer));
+
+  const outcome = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const sessions = yield* Sessions.Service;
+      const snapshots = yield* Snapshots;
+      const relocation = yield* Relocation;
+
+      yield* fixture.connect("alpha", { tools: ["opencode"] });
+      yield* fixture.connect("beta", { tools: ["opencode"] });
+
+      const before = yield* sessions.start({
+        title: "Worker",
+        role: "builder",
+        why: "To be copied",
+        prompt: "go",
+        machine: alpha,
+      });
+
+      yield* relocation.relocate({
+        session: before.id,
+        machine: beta,
+        runner: before.runner,
+        directory: before.directory,
+      });
+      yield* snapshots.keep({
+        session: before.id,
+        machine: beta,
+        pack: Stream.succeed(text("{}")),
+        left: [],
+        still: Effect.succeed(true),
+      });
+      yield* Queue.offer(events, before);
+
+      for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+
+      return yield* snapshots.copyToMove(before.id, beta, MoveId.make("mv_a"));
+    }).pipe(Effect.provide(kept)),
+  );
+
+  expect(outcome).toBe(true);
 });
