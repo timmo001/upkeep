@@ -8,7 +8,8 @@
  * different: that speaker waits for the reply and says it, so it's announced
  * there, and only there, when it comes too late for that, in the same hours.
  * Starting from scratch marks what's in a thread as cleared: it's kept, but
- * neither the page nor General is given it again.
+ * neither the page nor General is given it again. A send waits `patience` for
+ * General, so a caller always gets an answer (`handOver`).
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -30,6 +31,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   PubSub,
@@ -113,6 +115,13 @@ const general = CoordinatorId.make("general");
 /** How much of the thread General is given with a new request. */
 const earlierLimit = 10;
 
+/** How long a send waits for its turn and the handover to General together. */
+const patience = Duration.seconds(20);
+
+/** What the thread says when a message that may have arrived didn't. */
+const lostText =
+  "That didn't get through. Please send it again in a few minutes.";
+
 /** A thread's new message, or none when it has started from scratch. */
 interface Change {
   readonly thread: string;
@@ -133,6 +142,8 @@ export const layerSql = Layer.effect(
 
     // Two requests at once must not each start General a session
     const waking = yield* Semaphore.make(1);
+    // What outlives the call that started it
+    const service = yield* Effect.scope;
 
     const changed = yield* Effect.acquireRelease(
       PubSub.unbounded<Change>(),
@@ -234,6 +245,70 @@ export const layerSql = Layer.effect(
       yield* sql`DELETE FROM requests WHERE id = ${request}`.pipe(orDieSql);
     });
 
+    /** Says on the thread that a message it kept never reached General. */
+    const sayLost = Effect.fnUntraced(function* (asked: Message) {
+      yield* arrived(
+        yield* write({
+          thread: asked.thread,
+          from: "general",
+          text: lostText,
+          replyTo: asked.id,
+          ...(asked.satellite !== undefined && { satellite: asked.satellite }),
+          ...(asked.area !== undefined && { area: asked.area }),
+          ...(asked.conversation !== undefined && {
+            conversation: asked.conversation,
+          }),
+        }),
+      );
+    });
+
+    /**
+     * Whether a kept message stands after its turn and the handover to
+     * General. Out of time before its turn, General never gets it. Out of time
+     * once it was being handed over, it may have arrived, so it stands, the
+     * handover carries on, and if that fails the thread is told.
+     */
+    const handOver = Effect.fnUntraced(function* (
+      asked: Message,
+      handover: Effect.Effect<boolean>,
+    ) {
+      let turn: "waiting" | "begun" | "missed" = "waiting";
+
+      const handing = yield* waking
+        .withPermits(1)(
+          Effect.suspend(() => {
+            if (turn === "missed") return Effect.succeed(false);
+
+            turn = "begun";
+
+            return handover;
+          }),
+        )
+        .pipe(Effect.forkIn(service));
+
+      const inTime = yield* Fiber.join(handing).pipe(
+        Effect.timeoutOption(patience),
+      );
+
+      if (Option.isSome(inTime)) return inTime.value;
+
+      if (turn === "waiting") {
+        turn = "missed";
+        yield* Fiber.interrupt(handing);
+
+        return false;
+      }
+
+      yield* Fiber.join(handing).pipe(
+        Effect.flatMap((delivered) =>
+          delivered ? Effect.void : sayLost(asked),
+        ),
+        Effect.forkIn(service),
+      );
+
+      return true;
+    });
+
     const list = Effect.fn("Requests.list")(function* (input: Thread) {
       return yield* read(yield* threadOf(input.thread));
     });
@@ -261,14 +336,11 @@ export const layerSql = Layer.effect(
         }),
       );
 
-    const send = Effect.fn("Requests.send")(function* (input: Send) {
-      const from = yield* caller;
-      const thread = threadFor(from, input.satellite !== undefined);
-      const token = yield* tokenOf(from.token);
-
-      if (token === undefined)
-        return yield* Effect.die("The caller's token is gone");
-
+    const keepAndDeliver = Effect.fnUntraced(function* (
+      thread: string,
+      token: AccessToken,
+      input: Send,
+    ) {
       const written = yield* write({
         thread,
         from: "person",
@@ -316,7 +388,8 @@ export const layerSql = Layer.effect(
         )
         .slice(-earlierLimit);
 
-      const delivered = yield* waking.withPermits(1)(
+      const delivered = yield* handOver(
+        message,
         deliver(
           envelope({
             request: message.id,
@@ -346,6 +419,22 @@ export const layerSql = Layer.effect(
         yield* arrived(message);
 
       return message;
+    });
+
+    const send = Effect.fn("Requests.send")(function* (input: Send) {
+      const from = yield* caller;
+      const thread = threadFor(from, input.satellite !== undefined);
+      const token = yield* tokenOf(from.token);
+
+      if (token === undefined)
+        return yield* Effect.die("The caller's token is gone");
+
+      // On its own fiber, so a caller that hangs up can't leave it half sent
+      const sending = yield* keepAndDeliver(thread, token, input).pipe(
+        Effect.forkIn(service),
+      );
+
+      return yield* Fiber.join(sending);
     });
 
     const fresh = Effect.fn("Requests.fresh")(function* () {

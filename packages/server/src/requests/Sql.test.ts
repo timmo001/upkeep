@@ -12,9 +12,10 @@ import { CurrentCaller } from "@upkeep/api/auth";
 import { maxAttachmentBytes } from "@upkeep/api/files";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Service } from "@upkeep/api/requests/Service";
-import { Effect, Layer, Option, Ref, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option, Ref, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { recordSessions, testLayer } from "../coordinators/testing.ts";
 import { TokenPush } from "../notifier/TokenPush.ts";
 import { layerSql as infraSql } from "../settings/Sql.ts";
@@ -456,3 +457,95 @@ test("a request takes only the sender's unbound files, starts or wakes General w
   });
   // It writes a whole over-limit file, which takes a while on a busy machine
 }, 30_000);
+
+test("a slow send is answered either way, and the thread is told of one that may have arrived and didn't", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const requests = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+      // One for each handover that began, to end it by
+      const handovers: Array<Deferred.Deferred<boolean>> = [];
+
+      yield* hooks.registerSessions({
+        cooled: Effect.succeed(new Set<string>()),
+        wake: () =>
+          Effect.gen(function* () {
+            const handover = yield* Deferred.make<boolean>();
+            handovers.push(handover);
+
+            return yield* Deferred.await(handover);
+          }),
+        settleFresh: () => Effect.void,
+        startFresh: () => Effect.die("Nothing starts here"),
+      });
+
+      const { token } = yield* infra.issueToken({
+        name: "Home Assistant",
+        scope: "home-assistant",
+      });
+
+      const own = Effect.provideService(CurrentCaller, {
+        token: token.id,
+        scope: "home-assistant",
+      });
+
+      const send = (text: string) =>
+        requests.send({ text }).pipe(
+          own,
+          Effect.map((message) => message.text),
+          Effect.catchTag("NotDelivered", () =>
+            Effect.succeed("not delivered"),
+          ),
+          Effect.forkChild,
+        );
+
+      const first = yield* send("One");
+      yield* TestClock.adjust("1 second");
+      const second = yield* send("Two");
+      yield* TestClock.adjust("20 seconds");
+
+      const answers = [yield* Fiber.join(first), yield* Fiber.join(second)];
+
+      // The first handover fails after its sender was answered
+      yield* Deferred.die(
+        handovers[0] ?? (yield* Deferred.make<boolean>()),
+        "gone",
+      );
+      yield* TestClock.adjust("1 second");
+
+      // Its caller hangs up while General is being handed it
+      const third = yield* send("Three");
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.interrupt(third);
+      yield* Deferred.succeed(
+        handovers[1] ?? (yield* Deferred.make<boolean>()),
+        true,
+      );
+      yield* TestClock.adjust("1 second");
+
+      return {
+        answers,
+        handovers: handovers.length,
+        thread: yield* requests.list({}).pipe(own),
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      Effect.provide(TestClock.layer()),
+    ),
+  );
+
+  expect(result.answers).toEqual(["One", "not delivered"]);
+  // The second never reached its turn
+  expect(result.handovers).toBe(2);
+  expect(result.thread.map((each) => [each.from, each.text])).toEqual([
+    ["person", "One"],
+    [
+      "general",
+      "That didn't get through. Please send it again in a few minutes.",
+    ],
+    ["person", "Three"],
+  ]);
+  expect(result.thread[1]?.replyTo).toBe(result.thread[0]?.id);
+});
