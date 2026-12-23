@@ -44,7 +44,7 @@ export class Snapshots extends Context.Service<
      * Keeps `pack`, a pack's JSON, as the session's copy, replacing any. It's
      * written as it arrives; then `still` is asked, under the lock the writes
      * share, and false keeps nothing. A pack that fails or is empty of bytes
-     * leaves the earlier copy as it was.
+     * keeps nothing either, which leaves the earlier copy as it was.
      */
     readonly keep: <E>(copy: {
       readonly session: SessionId;
@@ -131,6 +131,8 @@ const make = (files: PackFiles) =>
       readonly still: Effect.Effect<boolean>;
     }) {
       const staged = yield* files.stage(copy.session, copy.pack);
+
+      if (staged.bytes === 0) return false;
 
       // The file and its row change together, even if the caller hangs up
       const commit = Effect.gen(function* () {
