@@ -45,6 +45,7 @@ NEEDS_YOU: UpkeepBinarySensorDescription[Status] = UpkeepBinarySensorDescription
 
 SERVER_CONNECTED = BinarySensorEntityDescription(
     key="connected",
+    translation_key="connected",
     device_class=BinarySensorDeviceClass.CONNECTIVITY,
     entity_category=EntityCategory.DIAGNOSTIC,
 )
@@ -52,6 +53,7 @@ SERVER_CONNECTED = BinarySensorEntityDescription(
 MACHINE_CONNECTED: UpkeepBinarySensorDescription[Machine] = (
     UpkeepBinarySensorDescription(
         key="connected",
+        translation_key="connected",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
         entity_category=EntityCategory.DIAGNOSTIC,
         value=lambda machine: machine.connected,

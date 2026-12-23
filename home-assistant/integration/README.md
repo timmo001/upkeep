@@ -89,9 +89,9 @@ Entities marked _off_ are there to turn on.
 | Agents working             | Every agent working, coordinators included                                                                |
 | Automations running        | Automation runs on a step, _off_                                                                          |
 | Last backup                | When the newest good backup was made                                                                      |
-| Connectivity               | Whether Home Assistant is connected to Upkeep                                                             |
+| Connected                  | Whether Home Assistant is connected to Upkeep                                                             |
 
-**Upkeep on** a machine, for each machine that works for Upkeep: Connectivity,
+**Upkeep on** a machine, for each machine that works for Upkeep: Connected,
 Agents working, and Automations running (_off_).
 
 A **coordinator**, for each active one: Decisions waiting, Working, which is on
@@ -107,7 +107,7 @@ The kinds of a new decision are `asks_you`, `decision`, `failure`, `landing`,
 ### How it's updated
 
 Upkeep sends each change as it happens, at most every five seconds. Nothing is
-polled. While the connection is down everything but Connectivity is unavailable,
+polled. While the connection is down everything but Connected is unavailable,
 and Home Assistant connects again by itself. A decision added meanwhile fires
 its event then. What was already waiting when Home Assistant starts doesn't.
 

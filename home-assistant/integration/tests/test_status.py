@@ -71,9 +71,9 @@ async def test_entities(hass: HomeAssistant) -> None:
     }
     assert states == {
         "binary_sensor.upkeep_general_coordinator_working": "on",
-        "binary_sensor.upkeep_connectivity": "on",
+        "binary_sensor.upkeep_connected": "on",
         "binary_sensor.upkeep_needs_you_now": "off",
-        "binary_sensor.upkeep_on_workshop_connectivity": "on",
+        "binary_sensor.upkeep_on_workshop_connected": "on",
         "event.upkeep_new_decision": "unknown",
         "sensor.upkeep_general_coordinator_agents_working": "2",
         "sensor.upkeep_general_coordinator_decisions_waiting": "1",
@@ -137,7 +137,7 @@ async def test_machine_and_coordinator_come_and_go(
     upkeep.change(
         machines=[MACHINE, laptop], coordinators=[COORDINATOR, {**other, "agents": 1}]
     )
-    connected = "binary_sensor.upkeep_on_laptop_connectivity"
+    connected = "binary_sensor.upkeep_on_laptop_connected"
     await settle(hass, upkeep, connected, "off")
     # Its own session is idle, but one of its agents isn't
     assert value(hass, "binary_sensor.upkeep_home_coordinator_working") == "on"
@@ -167,7 +167,7 @@ async def test_removed_while_off(
     upkeep.status["machines"] = []
     assert await hass.config_entries.async_setup(loaded.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get("binary_sensor.upkeep_on_workshop_connectivity") is None
+    assert hass.states.get("binary_sensor.upkeep_on_workshop_connected") is None
 
 
 @pytest.mark.usefixtures("loaded")
@@ -245,16 +245,16 @@ async def test_link_down(
     caplog.set_level("INFO")
     upkeep.fail |= {"/api/home/events": 502, "/api/requests/events": 502}
     upkeep.drop()
-    await settle(hass, upkeep, "binary_sensor.upkeep_connectivity", "off")
+    await settle(hass, upkeep, "binary_sensor.upkeep_connected", "off")
     await settle(hass, upkeep, "conversation.upkeep", STATE_UNAVAILABLE)
     assert {
         state.state
         for state in hass.states.async_all()
         if state.entity_id
-        not in ("binary_sensor.upkeep_connectivity", "conversation.home_assistant")
+        not in ("binary_sensor.upkeep_connected", "conversation.home_assistant")
     } == {STATE_UNAVAILABLE}
     upkeep.fail.clear()
-    await settle(hass, upkeep, "binary_sensor.upkeep_connectivity", "on")
+    await settle(hass, upkeep, "binary_sensor.upkeep_connected", "on")
     await settle(hass, upkeep, "sensor.upkeep_agents_working", "3")
     assert caplog.text.count("Lost the connection to Upkeep") == 1
     assert caplog.text.count("Connected to Upkeep again") == 1

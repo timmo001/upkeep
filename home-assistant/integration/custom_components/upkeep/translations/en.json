@@ -81,6 +81,9 @@
   },
   "entity": {
     "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      },
       "needs_you": {
         "name": "Needs you now"
       },
