@@ -165,8 +165,8 @@ export interface Running {
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
-/** What the running work adds up to in a line, or nothing when it's idle. */
-export const runningOf = (items: Iterable<LiveItem>): Running | undefined => {
+/** The agents and runs working now, and when the oldest of them began. */
+export const countWorking = (items: Iterable<LiveItem>) => {
   let agents = 0;
   let runs = 0;
   let started = Number.POSITIVE_INFINITY;
@@ -181,6 +181,13 @@ export const runningOf = (items: Iterable<LiveItem>): Running | undefined => {
 
     started = Math.min(started, DateTime.toEpochMillis(item.since));
   }
+
+  return { agents, runs, started };
+};
+
+/** What the running work adds up to in a line, or nothing when it's idle. */
+export const runningOf = (items: Iterable<LiveItem>): Running | undefined => {
+  const { agents, runs, started } = countWorking(items);
 
   if (agents + runs === 0) return undefined;
 

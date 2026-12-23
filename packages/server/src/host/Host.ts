@@ -1,6 +1,6 @@
 /**
  * The server's front door: HTTP for the dashboard, health, backup download,
- * the repositories `dot` lists, the Pull requests sheet's routes (`/api/pull-requests`), the right column's (`/api/commits` and `/api/catch-up/seen`), a move's pack (`moves/Http.ts`), pairing, requests from the home speakers (`/api/requests`), a token revoking itself (`tokens/Http.ts`), and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * the repositories `dot` lists, the Pull requests sheet's routes (`/api/pull-requests`), the right column's (`/api/commits` and `/api/catch-up/seen`), a move's pack (`moves/Http.ts`), pairing, requests from the home speakers (`/api/requests`), a token revoking itself (`tokens/Http.ts`), Home Assistant's status (`/api/home`), and RPC for everything else: `ServerRpcs` at `rpcPath`, the
  * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
  * channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
@@ -22,6 +22,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as BackupsHttp from "../backups/Http.ts";
+import * as HomeHttp from "../home/Http.ts";
 import * as ChannelHttp from "../machines/Http.ts";
 import * as MovesHttp from "../moves/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
@@ -37,7 +38,7 @@ import * as RpcSocket from "./socket.ts";
 
 const health = Layer.unwrap(
   Effect.gen(function* () {
-    const id = yield* serverId.pipe(Effect.orDie);
+    const id = yield* serverId.pipe(Effect.catchTag("SqlError", Effect.die));
 
     return HttpRouter.add(
       "GET",
@@ -92,6 +93,7 @@ export const layer = HttpRouter.serve(
     SidebarHttp.routes,
     RequestsHttp.routes,
     TokensHttp.routes,
+    HomeHttp.routes,
     ChannelHttp.route(ServerRpcs),
     MovesHttp.route,
     dashboard,
