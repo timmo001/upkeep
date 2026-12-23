@@ -105,6 +105,8 @@ export const envelope = (input: {
   /** The files that came with these words. */
   readonly files?: ReadonlyArray<RequestFile> | undefined;
   readonly owner: string | undefined;
+  /** The user's own person, which `state` is for on their own page. */
+  readonly ownerPerson?: string | undefined;
   /** What was said before these words, oldest first. */
   readonly earlier: ReadonlyArray<Pick<Message, "from" | "text" | "files">>;
   /** The speaker it was spoken to, when it was. */
@@ -123,7 +125,10 @@ export const envelope = (input: {
       "A message from the user, sent through the simple page.",
       "",
       `Request: ${input.request}`,
-      `From: the user (${oneLine(input.token.name)}), with full access: not a light user`,
+      `From: ${input.owner === undefined ? "the user" : `${oneLine(input.owner)}, the user`} (${oneLine(input.token.name)}), with full access: not a light user`,
+      ...(input.ownerPerson === undefined
+        ? []
+        : [`Home Assistant: ${whereabouts(input.ownerPerson, input.state)}`]),
       "",
       ...conversation(input.earlier, "user"),
       "",
@@ -134,7 +139,7 @@ export const envelope = (input: {
         ...(input.files !== undefined && { files: input.files }),
       }),
       "",
-      `Treat it as anything else they ask: follow your usual rules, with nothing held for review on its account and nothing posted to "Requests from home". Answer with upkeep_requests_reply({ request: "${input.request}", text }) in plain words, and follow "Messages from the user" in \`coordinator-agent\`.`,
+      `Treat it as anything else they ask: follow your usual rules, with nothing held for review on its account and nothing posted to "Requests from home". Answer with upkeep_requests_reply({ request: "${input.request}", text }) with normal technical detail, not simplified, and follow "Messages from the user" in \`coordinator-agent\`.`,
     ].join("\n");
 
   const typed = fromHomeAssistant

@@ -208,6 +208,7 @@ test("the user's pages share one thread: a reply reaches all their phones and is
       yield* infra.setSettings(
         Object.assign({}, yield* infra.settings(), {
           speakers: ["assist_satellite.hall"],
+          ownerPerson: "person.sam",
         }),
       );
 
@@ -275,6 +276,9 @@ test("the user's pages share one thread: a reply reaches all their phones and is
         onPhone,
         onSam,
         woken: (yield* Ref.get(wakes))[0]?.message.split("\n")[0],
+        upgradedWoke: (yield* Ref.get(wakes)).find((each) =>
+          each.message.includes("> Hello"),
+        )?.message,
         replies: [answered, toUpgraded, afterRevoke].map((each) => [
           each.message.thread,
           each.announced,
@@ -296,6 +300,11 @@ test("the user's pages share one thread: a reply reaches all their phones and is
   expect(result.woken).toBe(
     "A message from the user, sent through the simple page.",
   );
+  // The user's own person, never the one a token made full still holds
+  expect(result.upgradedWoke).toContain(
+    "Home Assistant: person.sam, home right now",
+  );
+  expect(result.upgradedWoke).not.toContain("person.alex");
   expect(result.replies).toEqual([
     ["owner", "not-asked", 2],
     ["owner", "not-asked", 2],

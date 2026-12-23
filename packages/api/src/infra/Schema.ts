@@ -23,6 +23,11 @@ export const Weekday = Schema.Literals([
 
 export type Weekday = typeof Weekday.Type;
 
+/** A Home Assistant person entity, so Upkeep can tell whether they're home. */
+export const Person = Schema.String.check(
+  Schema.isPattern(/^person\.[a-z0-9_]+$/),
+);
+
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
   /** When it runs is its automation's own schedule. */
@@ -59,8 +64,10 @@ export const Settings = Schema.Struct({
   pushFirst: Schema.Array(RepoSlug),
   /** What catch-up reads for him beyond his repositories, in plain words. */
   interests: Schema.Array(Schema.NonEmptyString),
-  /** The name a light user is told will check a change before it's made. */
+  /** The user's name: Just ask's messages are known by it, and a light user is told it will check a change. */
   ownerName: Schema.optionalKey(Schema.NonEmptyString),
+  /** The user's Home Assistant person, so a message on Just ask says whether they're home. */
+  ownerPerson: Schema.optionalKey(Person),
   /** The Home Assistant satellites a reply to a light user is announced on; none, and nothing is. */
   speakers: Schema.optionalKey(
     Schema.Array(
@@ -145,11 +152,6 @@ export const TokenScope = Schema.Literals([
 ]);
 
 export type TokenScope = typeof TokenScope.Type;
-
-/** A Home Assistant person entity, so Upkeep can tell whether they're home. */
-export const Person = Schema.String.check(
-  Schema.isPattern(/^person\.[a-z0-9_]+$/),
-);
 
 export const AccessToken = Schema.Struct({
   id: Schema.NonEmptyString,

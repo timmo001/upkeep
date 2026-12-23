@@ -359,10 +359,20 @@ export const layerSql = Layer.effect(
       const message: Message =
         attached.length === 0 ? written : { ...written, files: attached };
 
+      const { ownerName: owner, ownerPerson } = yield* infra.settings();
+
+      // A full token is the user, whoever it was first paired for
+      const person =
+        token.scope !== "light" &&
+        token.scope !== "home-assistant" &&
+        input.satellite === undefined
+          ? ownerPerson
+          : token.person;
+
       const state =
-        token.person === undefined
+        person === undefined
           ? Option.none<string>()
-          : yield* home.state(token.person);
+          : yield* home.state(person);
 
       const speaker =
         input.satellite === undefined
@@ -372,8 +382,6 @@ export const layerSql = Layer.effect(
               area: input.area,
               atHome: yield* home.atHome,
             };
-
-      const { ownerName: owner } = yield* infra.settings();
 
       // Speakers share one thread, so only their own conversation counts
       const apart = speaker !== undefined || input.conversation !== undefined;
@@ -398,6 +406,7 @@ export const layerSql = Layer.effect(
             text: input.text,
             files: attached,
             owner,
+            ownerPerson,
             earlier,
             speaker,
           }),

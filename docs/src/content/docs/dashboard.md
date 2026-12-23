@@ -381,12 +381,15 @@ own notifications.
 
 Yours is one thread, shared by every device you sign in on with a full token.
 What you write there is from you: General treats it as it would in its chat,
-holds nothing on its account and posts nothing to "Requests from home". Its
-reply is never announced, and its push opens Just ask.
+holds nothing on its account and posts nothing to "Requests from home". It
+answers in normal technical detail, not simplified. Its reply is never
+announced, and its push opens Just ask.
 
 **Settings**, then **Times and rules**, holds **Requests from home**: your name,
-which a light user is told will check a change first, and the speakers. To set
-one up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
+your Home Assistant person and the speakers. General knows your messages on Just
+ask by your name, and a light user is told that name will check a change first.
+With your person set, General can also tell whether you're home. To set a light
+user up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
 access** beside a light token in **Tokens and pairing** turns it into a
 `dashboard` token, and **Make light** turns it back; the page follows on its
 next load.

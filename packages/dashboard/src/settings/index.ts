@@ -1432,6 +1432,12 @@ export class SettingsSheet extends Sheet implements Guard {
         <h3>Requests from home</h3>
         <div class="fields">
           ${this.field("owner", form.owner, (owner) => this.edit({ owner }))}
+          ${this.personField(
+            "owner-person",
+            form.ownerPerson,
+            (ownerPerson) => this.edit({ ownerPerson }),
+            this.about("owner-person"),
+          )}
           ${this.speakersField(form)}
         </div>
       </div>
@@ -2919,22 +2925,34 @@ export class SettingsSheet extends Sheet implements Guard {
     );
   }
 
+  /** A person picker; a setting of its own brings its label and help, and a search finds it. */
   private personField(
     name: string,
     value: string,
     set: (person: string) => void,
+    setting?: { readonly label: string; readonly help: string },
   ) {
+    const { people } = this.home;
+
+    // One Home Assistant no longer names stays listed, so it isn't lost
+    const gone =
+      value === "" || people.some((person) => person.entity === value)
+        ? []
+        : [{ value, label: value }];
+
     return html`<gw-select
-      label="Home Assistant person"
-      hint="Optional. Tells Upkeep whether they're home."
+      label=${setting?.label ?? "Home Assistant person"}
+      hint=${setting?.help ?? "Optional. Tells Upkeep whether they're home."}
       data-field=${name}
+      data-find=${ifDefined(setting === undefined ? undefined : name)}
       .value=${value}
       .options=${[
         { value: "", label: "Nobody" },
-        ...this.home.people.map((person) => ({
+        ...people.map((person) => ({
           value: person.entity,
           label: person.name,
         })),
+        ...gone,
       ]}
       @change=${(event: Event) => set(valueOf(event))}
     ></gw-select>`;

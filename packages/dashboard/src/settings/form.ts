@@ -46,8 +46,10 @@ export interface SettingsForm {
   readonly repos: string;
   readonly pushFirst: string;
   readonly interests: string;
-  /** The name a light user is told will check a change. */
+  /** The user's name, on Just ask and to a light user. */
   readonly owner: string;
+  /** The user's Home Assistant person, or blank. */
+  readonly ownerPerson: string;
   /** The satellites a reply to a light user is announced on. */
   readonly speakers: ReadonlyArray<string>;
 }
@@ -70,6 +72,7 @@ export const toForm = (settings: Settings): SettingsForm => ({
   pushFirst: settings.pushFirst.join("\n"),
   interests: settings.interests.join("\n"),
   owner: settings.ownerName ?? "",
+  ownerPerson: settings.ownerPerson ?? "",
   speakers: settings.speakers ?? [],
 });
 
@@ -102,6 +105,7 @@ export const candidate = (form: SettingsForm) => {
     pushFirst: lines(form.pushFirst),
     interests: lines(form.interests),
     ...(form.owner.trim() !== "" && { ownerName: form.owner.trim() }),
+    ...(form.ownerPerson !== "" && { ownerPerson: form.ownerPerson }),
     ...(form.speakers.length > 0 && { speakers: form.speakers }),
   };
 

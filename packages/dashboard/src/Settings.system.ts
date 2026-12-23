@@ -634,6 +634,8 @@ const settingEdits: ReadonlyArray<Edit> = [
   ["push-first", ["", "timmo001/upkeep"]],
   ["interests", ["", "Home Assistant news"]],
   ["owner", ["", "Sam"]],
+  // Nothing here names a person, so it's one Home Assistant no longer has
+  ["owner-person", ["", "person.sam"]],
   ["space-general", ["", "general-space"]],
   ["batch-entries", ["abc"]],
 ];
@@ -755,6 +757,7 @@ const settingsFields = (
   "push-first": lines(settings.pushFirst),
   interests: lines(settings.interests),
   owner: settings.ownerName ?? "",
+  "owner-person": settings.ownerPerson ?? "",
   speakers: lines(settings.speakers ?? []),
   ...Object.fromEntries(
     coordinators.flatMap((found) =>

@@ -152,6 +152,62 @@ test("the user's own message is theirs: full access, nothing held, and not a req
   expect(sent).not.toContain('follow "Requests from home"');
 });
 
+test("the user's own message names them and says whether they're home, asking for full detail", () => {
+  const message = (input: { owner?: string; ownerPerson?: string }) =>
+    envelope({
+      request: RequestId.make("req_1"),
+      token: Object.assign({}, token, {
+        name: "Laptop",
+        scope: "dashboard" as const,
+      }),
+      state:
+        input.ownerPerson === undefined ? Option.none() : Option.some("home"),
+      text: "What's failing?",
+      owner: input.owner,
+      ownerPerson: input.ownerPerson,
+      earlier: [],
+    });
+
+  const named = message({ owner: "Alex", ownerPerson: "person.alex" });
+  const bare = message({});
+
+  expect(named.split("\n")).toEqual(
+    expect.arrayContaining([
+      "A message from the user, sent through the simple page.",
+      "From: Alex, the user (Laptop), with full access: not a light user",
+      "Home Assistant: person.alex, home right now",
+    ]),
+  );
+  expect(named).toContain("with normal technical detail, not simplified");
+  expect(named).not.toContain("plain words");
+  expect(bare).toContain(
+    "From: the user (Laptop), with full access: not a light user",
+  );
+  expect(bare).not.toContain("Home Assistant:");
+});
+
+test("a light user's message reads the same whatever the user's name and person", () => {
+  const sent = envelope({
+    request: RequestId.make("req_1"),
+    token,
+    state: Option.none(),
+    text: "Is the heating on?",
+    owner: "Alex",
+    ownerPerson: "person.alex",
+    earlier: [],
+  });
+
+  expect(sent.split("\n")).toEqual(
+    expect.arrayContaining([
+      "From: Sam, a light user: someone at home, not technical",
+      "Home Assistant: no person set",
+      "A change you hold for review is checked by: Alex",
+    ]),
+  );
+  expect(sent).toContain("in plain words");
+  expect(sent).not.toContain("person.alex");
+});
+
 test("files are listed under the words, each name kept to one quoted line", () => {
   const sent = envelope({
     request: RequestId.make("req_1"),

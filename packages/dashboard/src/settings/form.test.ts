@@ -55,6 +55,7 @@ const settings = gen.record({
   pushFirst: some(slugs),
   interests: some(words),
   owner: gen.option(gen.constantFrom("Sam", "Alex")),
+  ownerPerson: gen.option(gen.constantFrom("person.sam", "person.alex")),
   speakers: some(["assist_satellite.kitchen", "assist_satellite.hall"]),
 });
 
@@ -80,6 +81,7 @@ propTest(
       pushFirst: [...new Set(value.pushFirst)],
       interests: [...new Set(value.interests)],
       ...(value.owner !== null && { ownerName: value.owner }),
+      ...(value.ownerPerson !== null && { ownerPerson: value.ownerPerson }),
       ...(value.speakers.length > 0 && {
         speakers: [...new Set(value.speakers)],
       }),

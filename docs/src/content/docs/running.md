@@ -345,23 +345,24 @@ it again.
 Every time and rule is a setting, changed in **Settings** and never hard-coded.
 They apply at once.
 
-| Setting                 | Is, by default                                                                                                                                                                                 |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Daily summary           | On. It runs when its automation's schedule says, 07:00 daily, and covers the day before                                                                                                        |
-| Decision check          | On, Mondays at 08:00                                                                                                                                                                           |
-| Wiki batch              | Decision changes reach you at 10 entries or after 24 hours                                                                                                                                     |
-| Work time               | Weekdays, 07:00 to 22:00                                                                                                                                                                       |
-| Quiet follows work time | Decisions and Pull requests open on Work in work time and Personal outside it or while away, and on All when this is off. Pull requests takes its default when the list loads or refreshes. On |
-| Fresh session days      | A coordinator's session older than this and idle is replaced. 7                                                                                                                                |
-| Backups kept            | 7                                                                                                                                                                                              |
-| Repositories            | Every repository Upkeep follows. Those in no remit go to General                                                                                                                               |
-| Push first              | Repositories where agent changes push first and are reviewed after                                                                                                                             |
-| Interests               | What the catch-up reads for you beyond your repositories, in plain words                                                                                                                       |
-| Herdr spaces            | The Herdr workspace each coordinator's visible sessions open in                                                                                                                                |
-| Terminal opener         | The command the Herdr connector opens a terminal with                                                                                                                                          |
-| Models                  | An ordered list of models for each role, and the lists a coordinator or a repository sets for itself                                                                                           |
-| Your name               | The name a light user is told will check a change first                                                                                                                                        |
-| Speakers for replies    | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
+| Setting                    | Is, by default                                                                                                                                                                                 |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Daily summary              | On. It runs when its automation's schedule says, 07:00 daily, and covers the day before                                                                                                        |
+| Decision check             | On, Mondays at 08:00                                                                                                                                                                           |
+| Wiki batch                 | Decision changes reach you at 10 entries or after 24 hours                                                                                                                                     |
+| Work time                  | Weekdays, 07:00 to 22:00                                                                                                                                                                       |
+| Quiet follows work time    | Decisions and Pull requests open on Work in work time and Personal outside it or while away, and on All when this is off. Pull requests takes its default when the list loads or refreshes. On |
+| Fresh session days         | A coordinator's session older than this and idle is replaced. 7                                                                                                                                |
+| Backups kept               | 7                                                                                                                                                                                              |
+| Repositories               | Every repository Upkeep follows. Those in no remit go to General                                                                                                                               |
+| Push first                 | Repositories where agent changes push first and are reviewed after                                                                                                                             |
+| Interests                  | What the catch-up reads for you beyond your repositories, in plain words                                                                                                                       |
+| Herdr spaces               | The Herdr workspace each coordinator's visible sessions open in                                                                                                                                |
+| Terminal opener            | The command the Herdr connector opens a terminal with                                                                                                                                          |
+| Models                     | An ordered list of models for each role, and the lists a coordinator or a repository sets for itself                                                                                           |
+| Your name                  | The name General knows your messages on Just ask by, and a light user is told will check a change first                                                                                        |
+| Your Home Assistant person | Optional. Tells General whether you're home when you write on Just ask                                                                                                                         |
+| Speakers for replies       | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
 
 Nothing picks a model for another: each role's models come from the models
 setting, and a session starts on the first of its list. Settings also holds each coordinator's description and remit, the

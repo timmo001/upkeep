@@ -200,8 +200,13 @@ export const settingsOf = (
   ),
   entry(
     "owner",
-    "Your name, for light users",
-    "A light user is told that this name will check a change before it's made.",
+    "Your name",
+    "General knows your messages on Just ask by it, and a light user is told it will check a change first.",
+  ),
+  entry(
+    "owner-person",
+    "Your Home Assistant person",
+    "Optional. Tells General whether you're home when you write on Just ask.",
   ),
   entry(
     "speakers",
