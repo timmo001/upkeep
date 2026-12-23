@@ -14,17 +14,40 @@ export interface CommitRef {
   readonly sha: string;
 }
 
-/** A commit's name in the list and in `?commit=`: `owner/repo@sha`, apart from `?repo=`, which filters the list. */
-export const keyOf = (commit: CommitRef) => `${commit.repo}@${commit.sha}`;
+/** What `head` changes over `base` in a repository, each a sha, branch or tag. */
+export interface RangeRef {
+  readonly repo: RepoSlug;
+  readonly base: string;
+  readonly head: string;
+}
+
+/** What the sheet's detail can show. */
+export type PickRef = CommitRef | RangeRef;
+
+/** Its name in the list and in `?commit=`: `owner/repo@sha` or `owner/repo@base...head`, apart from `?repo=`, which filters the list. */
+export const keyOf = (ref: PickRef) =>
+  "sha" in ref
+    ? `${ref.repo}@${ref.sha}`
+    : `${ref.repo}@${ref.base}...${ref.head}`;
+
+/** A full sha cut short; a branch, tag or short sha as it is. */
+export const shortRef = (ref: string) =>
+  /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref;
 
 const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
 
-/** The commit a name is of, when it reads as one. */
-export const refOf = (key: string): CommitRef | undefined => {
-  const [, name, sha] = /^([^@]+)@([0-9a-f]{7,40})$/.exec(key) ?? [];
+/** What a name is of, when it reads as a commit or a comparison. */
+export const refOf = (key: string): PickRef | undefined => {
+  const [, name, rest = ""] = /^([^@]+)@(.+)$/.exec(key) ?? [];
   const repo = Option.getOrUndefined(decodeRepo(name));
 
-  return repo === undefined || sha === undefined ? undefined : { repo, sha };
+  if (repo === undefined) return undefined;
+
+  if (/^[0-9a-f]{7,40}$/.test(rest)) return { repo, sha: rest };
+
+  const [base, head, ...more] = rest.split("...");
+
+  return !base || !head || more.length > 0 ? undefined : { repo, base, head };
 };
 
 /**

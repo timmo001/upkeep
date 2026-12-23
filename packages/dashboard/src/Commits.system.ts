@@ -8,16 +8,20 @@
  * repository (across every coordinator), and the model follows such a link,
  * then clears the filter again, and goes Back and Forward over an entry it
  * pushed, the sheet staying mounted. A link with `?commit=` opens it on a
- * commit, listed or not.
+ * commit or a comparison, listed or not. A link with `?since=` opens it on the
+ * commits made since then, and the model presses the Since button to show
+ * every commit again.
  *
  * Invariants: the address names the sheet; the coordinator select says the
  * scope the sheet is reading for, and the repository select starts at any
  * repository or the one the address names, which the address always says,
- * after Back and Forward too; a commit in the address is the one picked, and
- * never filters the list; its detail names it and offers Open in GitHub
- * whether or not it could be read, and with none picked the detail asks for
- * one; once a read is done with nothing listed, the list says it has no
- * commits or the sheet says why; and the only raw `<button>`s are the rows.
+ * after Back and Forward too; the Since button shows exactly when the address
+ * names a time, which the sheet reads from; a commit or comparison in the
+ * address is the one picked, and never filters the list; its detail names it
+ * and offers Open in GitHub whether or not it could be read, and with none
+ * picked the detail asks for one; once a read is done with nothing listed, the
+ * list says it has no commits or the sheet says why; and the only raw
+ * `<button>`s are the rows.
  */
 import { expect } from "@anomaly/tear/mbt";
 import { Schema } from "effect";
@@ -29,8 +33,12 @@ const ViewSchema = Schema.Struct({
   /** The repository the address names, from `?repo=`; empty without one. */
   address: Schema.String,
   repo: Schema.String,
-  /** The commit the address names, from `?commit=`; empty without one. */
+  /** The commit or comparison the address names, from `?commit=`; empty without one. */
   commit: Schema.String,
+  /** The time the address names, from `?since=`; empty without one. */
+  sinceAddress: Schema.String,
+  since: Schema.String,
+  sinceButton: Schema.Boolean,
   selected: Schema.String,
   /** What the detail's top row names. */
   where: Schema.NullOr(Schema.String),
@@ -49,10 +57,17 @@ const ViewSchema = Schema.Struct({
 type Action =
   | { readonly kind: "look" }
   | { readonly kind: "scope"; readonly value: string }
-  /** The page opens again at a link to the sheet on one repository, or on none. */
-  | { readonly kind: "link"; readonly repo: string | null }
-  /** The page opens again at a link to the sheet on one commit, or on none. */
-  | { readonly kind: "commit"; readonly commit: string | null }
+  /**
+   * The page opens again at a link to the sheet with one of its parameters
+   * set, or without it: a repository, a commit or comparison, or the time to
+   * list the commits since.
+   */
+  | {
+      readonly kind: "link";
+      readonly name: "repo" | "commit" | "since";
+      readonly to: string | null;
+    }
+  | { readonly kind: "any-time" }
   | { readonly kind: "any-repository" }
   /** The page keeps its address as an entry of its own, as a sheet that pushed one would, so Back has somewhere to land. */
   | { readonly kind: "entry" }
@@ -60,6 +75,7 @@ type Action =
   | { readonly kind: "forward" };
 
 const commit = `timmo001/upkeep@${"a".repeat(40)}`;
+const range = `timmo001/upkeep@${"a".repeat(40)}...${"b".repeat(40)}`;
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "commits",
@@ -89,6 +105,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         sheet: address.get("sheet"),
         address: address.get("repo") ?? "",
         commit: address.get("commit") ?? "",
+        sinceAddress: address.get("since") ?? "",
+        since: data?.["since"] ?? "",
+        sinceButton: root?.querySelector('[data-filter="since"]') != null,
         scope: data?.["scope"] ?? "",
         repo: data?.["repo"] ?? "",
         selected: data?.["selected"] ?? "",
@@ -116,13 +135,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
-    if (action.kind === "link" || action.kind === "commit") {
+    if (action.kind === "link") {
       const url = new URL(page.url());
-      const name = action.kind === "link" ? "repo" : "commit";
-      const to = action.kind === "link" ? action.repo : action.commit;
 
-      if (to === null) url.searchParams.delete(name);
-      else url.searchParams.set(name, to);
+      if (action.to === null) url.searchParams.delete(action.name);
+      else url.searchParams.set(action.name, action.to);
 
       await page.goto(url.href);
 
@@ -150,6 +167,17 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     await page.evaluate((what) => {
       if (what.kind === "look") return;
 
+      if (what.kind === "any-time") {
+        const button = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-commits")
+          ?.shadowRoot?.querySelector('[data-filter="since"]');
+
+        if (button instanceof HTMLElement) button.click();
+
+        return;
+      }
+
       const filter = what.kind === "scope" ? "coordinator" : "repo";
 
       const select = document
@@ -167,10 +195,25 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     step(drive<Action, never>({ kind: "look" })),
     step(drive<Action, never>({ kind: "scope", value: "all" })),
     step(drive<Action, never>({ kind: "scope", value: "kestrel" })),
-    step(drive<Action, never>({ kind: "link", repo: "timmo001/upkeep" })),
-    step(drive<Action, never>({ kind: "link", repo: null })),
-    step(drive<Action, never>({ kind: "commit", commit })),
-    step(drive<Action, never>({ kind: "commit", commit: null })),
+    step(
+      drive<Action, never>({
+        kind: "link",
+        name: "repo",
+        to: "timmo001/upkeep",
+      }),
+    ),
+    step(drive<Action, never>({ kind: "link", name: "repo", to: null })),
+    step(drive<Action, never>({ kind: "link", name: "commit", to: commit })),
+    step(drive<Action, never>({ kind: "link", name: "commit", to: null })),
+    step(drive<Action, never>({ kind: "link", name: "commit", to: range })),
+    step(
+      drive<Action, never>({
+        kind: "link",
+        name: "since",
+        to: "1797940000000",
+      }),
+    ),
+    step(drive<Action, never>({ kind: "any-time" })),
     step(drive<Action, never>({ kind: "any-repository" })),
     step(drive<Action, never>({ kind: "entry" })),
     step(drive<Action, never>({ kind: "back" })),
@@ -201,11 +244,23 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       view.repo === "" ? "all" : view.repo,
     );
 
+    expect(
+      view.sinceButton,
+      "the-since-button-shows-with-a-time-in-the-address",
+    ).toEqual(view.sinceAddress !== "");
+
+    if (view.scope !== "")
+      expect(view.since, "the-sheet-reads-since-the-address-time").toEqual(
+        view.sinceAddress,
+      );
+
     if (view.commit === "")
       expect(view.asks, "with-no-commit-the-detail-asks-for-one").toEqual(true);
     else {
       expect(
-        view.where?.startsWith("aaaaaaa") === true,
+        view.where?.startsWith(
+          view.commit === range ? "aaaaaaa...bbbbbbb" : "aaaaaaa",
+        ) === true,
         "the-detail-names-the-picked-commit",
       ).toEqual(true);
       expect(view.github, "a-picked-commit-offers-open-in-github").toEqual(

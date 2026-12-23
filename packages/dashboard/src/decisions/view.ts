@@ -18,6 +18,7 @@ import type { Message } from "@upkeep/api/coordinators/Schema";
 import type {
   CoordinatorId,
   HeldId,
+  RepoSlug,
   RunId,
   SessionId,
   WikiPath,
@@ -305,6 +306,7 @@ export type Place =
   | { readonly kind: "session"; readonly session: SessionId }
   | { readonly kind: "wiki"; readonly path: WikiPath }
   | { readonly kind: "review"; readonly held: HeldId }
+  | { readonly kind: "commit"; readonly repo: RepoSlug; readonly sha: string }
   | { readonly kind: "github"; readonly href: string };
 
 export interface Link {

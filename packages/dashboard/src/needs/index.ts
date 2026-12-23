@@ -52,6 +52,7 @@ import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
 import { serverContext } from "../shell/contexts.ts";
+import { isPlainClick } from "../shell/plain-click.ts";
 import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
 import {
@@ -615,16 +616,36 @@ export class Needs extends Sheet {
         isQuiet(catchUp)
           ? nothing
           : html`<gw-button
-              slot="actions"
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              data-caught-up
-              @click=${() => this.pressCaughtUp()}
-              >Caught up</gw-button
-            >`
+                slot="actions"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-caught-up
+                @click=${() => this.pressCaughtUp()}
+                >Caught up</gw-button
+              >
+              ${
+                catchUp.commits === 0
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      appearance="plain"
+                      variant="brand"
+                      data-catch-up-commits
+                      @click=${() => this.openSince(catchUp)}
+                      >See commits</gw-button
+                    >`
+              }`
       }
     </gw-card>`;
+  }
+
+  /** The Commits sheet on what landed since the catch-up's point, for its coordinator. */
+  private openSince(catchUp: CatchUp) {
+    this.open.value?.open({
+      area: "commits",
+      params: { coordinator: catchUp.coordinator, since: catchUp.since },
+    });
   }
 
   private statusRows(status: ReadonlyArray<Tile>) {
@@ -690,15 +711,7 @@ export class Needs extends Sheet {
   private openCommit(event: MouseEvent, commit: Commit) {
     const open = this.open.value;
 
-    if (
-      open === undefined ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.shiftKey ||
-      event.altKey
-    )
-      return;
+    if (open === undefined || !isPlainClick(event)) return;
 
     event.preventDefault();
 

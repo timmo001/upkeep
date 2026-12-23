@@ -10,7 +10,10 @@
  * that commit, and `?repo=` in the address opens it on one repository (across
  * every coordinator unless `?coordinator=` picks one), the address following
  * the filter as it changes. The picked commit is `?commit=owner/repo@sha`, so
- * picking one never filters the list, and it needn't be one the list has.
+ * picking one never filters the list, and it needn't be one the list has; a
+ * comparison is picked the same way, as `owner/repo@base...head`. `?since=`
+ * (Catch-up's See commits) lists only the commits made after that time, with
+ * each repository's changes since as one comparison above them.
  * The server pages the commits (plain HTTP, as the column's are,
  * `needs/client.ts`): older ones are read from GitHub when Older commits is
  * pressed.
@@ -18,7 +21,7 @@
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
-import type { Commit } from "@upkeep/api/sidebar";
+import type { Commit, CommitRange } from "@upkeep/api/sidebar";
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -31,7 +34,8 @@ import { css, html, nothing, type PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { Clock } from "../live/support.ts";
-import { fetchCommit, fetchCommits } from "../needs/client.ts";
+import { fetchCommit, fetchCommits, fetchCompare } from "../needs/client.ts";
+import { whenText } from "../needs/view.ts";
 import { Sheet, valueOf } from "../search/sheet.ts";
 import { serverContext } from "../shell/contexts.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
@@ -63,6 +67,27 @@ const everything = "all";
 const decodeCoordinator = Schema.decodeUnknownOption(CoordinatorId);
 const decodeRepo = Schema.decodeUnknownOption(RepoSlug);
 
+/** The time the address keeps the commits to those after, in `?since=`. */
+const sinceInAddress = () => {
+  const since = Number(new URL(location.href).searchParams.get("since"));
+
+  // The last is the latest time a date can hold
+  return Number.isInteger(since) && since > 0 && since <= 8.64e15
+    ? since
+    : undefined;
+};
+
+const keepSinceInAddress = (since: number | undefined) => {
+  const url = new URL(location.href);
+
+  if (url.searchParams.get("since") === (since?.toString() ?? null)) return;
+
+  if (since === undefined) url.searchParams.delete("since");
+  else url.searchParams.set("since", String(since));
+
+  history.replaceState(history.state, "", url);
+};
+
 const options = (list: ReadonlyArray<{ value: string; label: string }>) => list;
 
 export class CommitsSheet extends Sheet {
@@ -74,6 +99,8 @@ export class CommitsSheet extends Sheet {
     coordinators: { state: true },
     scope: { state: true },
     repo: { state: true },
+    since: { state: true },
+    ranges: { state: true },
     loading: { state: true },
     paging: { state: true },
     error: { state: true },
@@ -136,6 +163,9 @@ export class CommitsSheet extends Sheet {
   /** The coordinator whose repositories are listed; every coordinator's when it's left out. Unset until the sheet knows which. */
   declare private scope: CoordinatorId | "all" | undefined;
   declare private repo: RepoSlug | undefined;
+  /** Only the commits made after this are listed, with each repository's changes since. */
+  declare private since: number | undefined;
+  declare private ranges: ReadonlyArray<CommitRange>;
   declare private loading: boolean;
   /** Older commits are being read. */
   declare private paging: boolean;
@@ -175,6 +205,8 @@ export class CommitsSheet extends Sheet {
     this.coordinators = [];
     this.scope = undefined;
     this.repo = undefined;
+    this.since = undefined;
+    this.ranges = [];
     this.loading = true;
     this.paging = false;
     this.error = undefined;
@@ -184,6 +216,7 @@ export class CommitsSheet extends Sheet {
     super.connectedCallback();
     this.stopFollowing = followRepoInAddress("commits", (repo) => {
       this.repo = repo;
+      this.since = sinceInAddress();
     });
   }
 
@@ -215,10 +248,10 @@ export class CommitsSheet extends Sheet {
   }
 
   /**
-   * What the sheet was opened for, once: the coordinator, repository and
-   * commit asked for, else the repository the address names (across every
-   * coordinator, unless the address picks one), else the coordinator the
-   * column follows.
+   * What the sheet was opened for, once: the coordinator, repository, time and
+   * commit or comparison asked for, else the repository the address names
+   * (across every coordinator, unless the address picks one), else the
+   * coordinator the column follows.
    */
   private settle() {
     const target = this.open.value?.target;
@@ -240,15 +273,20 @@ export class CommitsSheet extends Sheet {
     this.seenTarget = target;
     this.scope = followed;
     this.repo = asked?.repo ?? addressed;
-    this.wanted = asked?.commit === undefined ? undefined : keyOf(asked.commit);
+    this.since = target === undefined ? sinceInAddress() : asked?.since;
+
+    const wanted = asked?.commit ?? asked?.range;
+
+    this.wanted = wanted === undefined ? undefined : keyOf(wanted);
     keepRepoInAddress(this.repo);
+    keepSinceInAddress(this.since);
   }
 
   protected override willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
     this.settle();
 
-    const filters = `${this.scope ?? ""}|${this.repo ?? ""}`;
+    const filters = `${this.scope ?? ""}|${this.repo ?? ""}|${this.since ?? ""}`;
 
     if (
       this.scope === undefined ||
@@ -265,6 +303,7 @@ export class CommitsSheet extends Sheet {
     super.updated(changed);
     this.dataset["scope"] = this.scope ?? "";
     this.dataset["repo"] = this.repo ?? "";
+    this.dataset["since"] = String(this.since ?? "");
     this.dataset["load"] = this.loading ? "loading" : "ready";
     this.dataset["rows"] = String(this.commits.length);
 
@@ -282,7 +321,7 @@ export class CommitsSheet extends Sheet {
       this.asked = picked;
       this.md.found(".pane.detail")?.scrollTo(0, 0);
 
-      if (picked !== undefined) void this.readCommit(picked);
+      if (picked !== undefined) void this.readPicked(picked);
     }
   }
 
@@ -304,6 +343,7 @@ export class CommitsSheet extends Sheet {
 
     if (!older) {
       this.commits = [];
+      this.ranges = [];
       this.next = undefined;
       this.failed = [];
       this.loading = true;
@@ -317,6 +357,7 @@ export class CommitsSheet extends Sheet {
         {
           coordinator: this.scope === everything ? undefined : this.scope,
           repo: this.repo,
+          since: this.since,
           before: older ? this.next : undefined,
         },
         controller.signal,
@@ -329,6 +370,7 @@ export class CommitsSheet extends Sheet {
         : list.commits;
       this.next = list.next;
       this.repos = list.repos;
+      this.ranges = list.ranges ?? [];
       this.failed = list.failed.map((each) => each.repo);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -346,12 +388,12 @@ export class CommitsSheet extends Sheet {
     }
   }
 
-  /** Reads a commit's detail, showing what was last read of it meanwhile: only its standing can have changed. */
-  private async readCommit(key: string) {
+  /** Reads the detail of a commit or a comparison, showing what was last read of it meanwhile: only a commit's standing, or a branch's tip, can have changed. */
+  private async readPicked(key: string) {
     const server = serverOf(this.server.value);
-    const commit = refOf(key);
+    const ref = refOf(key);
 
-    if (server === undefined || commit === undefined) return;
+    if (server === undefined || ref === undefined) return;
 
     if (this.details.get(key)?.kind !== "ready")
       this.details.set(key, { kind: "loading" });
@@ -361,7 +403,9 @@ export class CommitsSheet extends Sheet {
     try {
       this.details.set(key, {
         kind: "ready",
-        detail: await fetchCommit(server, commit),
+        detail: await ("sha" in ref
+          ? fetchCommit(server, ref)
+          : fetchCompare(server, ref)),
       });
     } catch (error) {
       if (this.details.get(key)?.kind !== "ready")
@@ -370,7 +414,9 @@ export class CommitsSheet extends Sheet {
           message:
             error instanceof Refused
               ? error.message
-              : "The commit couldn't be read.",
+              : "sha" in ref
+                ? "The commit couldn't be read."
+                : "The comparison couldn't be read.",
         });
     }
 
@@ -389,6 +435,12 @@ export class CommitsSheet extends Sheet {
   private chooseRepo(event: Event) {
     this.repo = Option.getOrUndefined(decodeRepo(valueOf(event)));
     keepRepoInAddress(this.repo);
+  }
+
+  /** Back to every commit, not only those since the time the sheet was opened with. */
+  private anyTime() {
+    this.since = undefined;
+    keepSinceInAddress(undefined);
   }
 
   private bar() {
@@ -430,6 +482,21 @@ export class CommitsSheet extends Sheet {
         ])}
         @change=${(event: Event) => this.chooseRepo(event)}
       ></gw-select>
+      ${
+        this.since === undefined
+          ? nothing
+          : html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              toggle
+              pressed
+              data-filter="since"
+              title="Show every commit"
+              @click=${() => this.anyTime()}
+              >Since ${whenText(this.since, Date.now())}</gw-button
+            >`
+      }
       <gw-chip size="small" data-count
         >${this.commits.length}${this.next === undefined ? "" : "+"}
         commits</gw-chip
@@ -478,11 +545,59 @@ export class CommitsSheet extends Sheet {
     </li>`;
   }
 
-  private list(now: number) {
-    this.md.stops = this.commits.map(keyOf);
+  /** One repository's changes since the time listed from, as one diff. */
+  private rangeRow(range: CommitRange, tabbable: boolean, named: boolean) {
+    const key = keyOf(range);
+    const title = named ? `${range.repo}: all changes` : "All changes";
 
+    return html`<li
+      class="item"
+      data-row=${key}
+      aria-current=${this.md.selected === key ? "true" : nothing}
+      @click=${() => this.md.pick(key)}
+    >
+      <button
+        type="button"
+        class="open"
+        data-open=${key}
+        tabindex=${tabbable ? 0 : -1}
+        title=${title}
+      >
+        <span class="title">${title}</span>
+      </button>
+      <div class="meta">
+        <span
+          >${range.commits} ${range.commits === 1 ? "commit" : "commits"} as one
+          diff</span
+        >
+      </div>
+    </li>`;
+  }
+
+  private rows(now: number) {
     const tabbable = this.md.tabbable();
     const named = showsRepository(this.repos, this.repo);
+
+    const commits = html`<ul aria-label="Commits">
+      ${repeat(this.commits, keyOf, (commit) =>
+        this.row(commit, now, keyOf(commit) === tabbable, named),
+      )}
+    </ul>`;
+
+    if (this.ranges.length === 0) return commits;
+
+    return html`<h3 class="subheading">Changes together</h3>
+      <ul aria-label="Changes together" data-ranges>
+        ${repeat(this.ranges, keyOf, (range) =>
+          this.rangeRow(range, keyOf(range) === tabbable, named),
+        )}
+      </ul>
+      <h3 class="subheading">Commits</h3>
+      ${commits}`;
+  }
+
+  private list(now: number) {
+    this.md.stops = [...this.ranges, ...this.commits].map(keyOf);
 
     return html`${this.bar()}
     ${
@@ -500,7 +615,7 @@ export class CommitsSheet extends Sheet {
           >`
     }
     ${keyed(
-      `${this.scope ?? ""}|${this.repo ?? ""}`,
+      `${this.scope ?? ""}|${this.repo ?? ""}|${this.since ?? ""}`,
       html`<div class="scroll">
         ${
           this.loading && this.commits.length === 0
@@ -512,17 +627,9 @@ export class CommitsSheet extends Sheet {
               ? html`<gw-empty-state
                   class="empty"
                   data-empty
-                  heading=${
-                    this.repo === undefined
-                      ? "No commits"
-                      : `No commits in ${this.repo}`
-                  }
+                  heading=${this.emptyText(now)}
                 ></gw-empty-state>`
-              : html`<ul aria-label="Commits">
-                  ${repeat(this.commits, keyOf, (commit) =>
-                    this.row(commit, now, keyOf(commit) === tabbable, named),
-                  )}
-                </ul>`
+              : this.rows(now)
         }
         ${
           this.next === undefined
@@ -542,22 +649,30 @@ export class CommitsSheet extends Sheet {
     )}`;
   }
 
+  private emptyText(now: number) {
+    const where = this.repo === undefined ? "" : ` in ${this.repo}`;
+
+    return this.since === undefined
+      ? `No commits${where}`
+      : `No commits${where} since ${whenText(this.since, now)}`;
+  }
+
   private detail(now: number) {
     const picked = this.md.selected;
-    const commit = picked === undefined ? undefined : refOf(picked);
+    const ref = picked === undefined ? undefined : refOf(picked);
 
-    if (picked === undefined || commit === undefined)
+    if (picked === undefined || ref === undefined)
       return html`<gw-empty-state class="empty" heading="Pick a commit"
         >Its message and diff show here.</gw-empty-state
       >`;
 
     return commitDetail({
-      commit,
+      picked: ref,
       state: this.details.get(picked) ?? { kind: "loading" },
       now,
       back: this.md.backButton("Back to the commits"),
-      onParent: (parent) => this.md.pick(keyOf(parent)),
-      onRetry: () => void this.readCommit(picked),
+      onPick: (commit) => this.md.pick(keyOf(commit)),
+      onRetry: () => void this.readPicked(picked),
     });
   }
 

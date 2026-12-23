@@ -760,8 +760,11 @@ export class App extends LitElement {
     if (id === undefined) url.searchParams.delete("sheet");
     else url.searchParams.set("sheet", id);
 
-    // A repository filter belongs to the sheet that set it
-    if (id !== this.sheetId) url.searchParams.delete("repo");
+    // A repository or time filter belongs to the sheet that set it
+    if (id !== this.sheetId) {
+      url.searchParams.delete("repo");
+      url.searchParams.delete("since");
+    }
 
     if (
       how === "from-sheet" &&

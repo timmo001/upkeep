@@ -62,8 +62,31 @@ propTest(
   ),
 );
 
-test("a name with no repository, or no sha, is no commit", () => {
-  for (const bad of ["", "abc1234", "timmo001/upkeep@", "upkeep@abc1234"])
+propTest(
+  "a comparison's name reads back as its repository, base and head",
+  property(
+    gen.record({
+      base: gen.constantFrom("main", "release/1.2", "abc1234", "v1.0.0"),
+      head: gen.constantFrom("feature/a@b", "def5678", "2026.12.1"),
+    }),
+    ({ base, head }) => {
+      const ref = { repo: RepoSlug.make("timmo001/upkeep"), base, head };
+
+      expect(refOf(keyOf(ref))).toEqual(ref);
+    },
+  ),
+);
+
+test("a name with no repository, or no sha or comparison, is nothing", () => {
+  for (const bad of [
+    "",
+    "abc1234",
+    "timmo001/upkeep@",
+    "upkeep@abc1234",
+    "timmo001/upkeep@main",
+    "timmo001/upkeep@main...",
+    "timmo001/upkeep@a...b...c",
+  ])
     expect(refOf(bad)).toBeUndefined();
 });
 

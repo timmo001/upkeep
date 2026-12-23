@@ -408,6 +408,15 @@ export class Review extends Sheet implements AnswerHost {
         gap: var(--gw-space-1);
       }
 
+      .commit-link {
+        color: var(--gw-color-link);
+      }
+
+      .commit-link:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: var(--gw-focus-width);
+      }
+
       .muted {
         color: var(--gw-color-text-secondary);
       }

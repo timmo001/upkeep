@@ -33,5 +33,10 @@ export const followLink = (
       return void window.open(place.href, "_blank", "noopener");
     case "review":
       return open?.open({ area: "review", params: { held: place.held } });
+    case "commit":
+      return open?.open({
+        area: "commits",
+        params: { commit: { repo: place.repo, sha: place.sha } },
+      });
   }
 };

@@ -100,24 +100,26 @@ const plural = (count: number, one: string, many = `${one}s`) =>
 
 const dayMs = 24 * 60 * 60 * 1000;
 
-/** When a catch-up counts from: a time today, a weekday and time within the week, else the date; "the last day" before they have first pressed Caught up. */
-export const sinceText = (catchUp: CatchUp, now: number) => {
-  if (!catchUp.seen) return "the last day";
-
-  const at = new Date(catchUp.since);
+/** A time today, a weekday and time within the week, else the date. */
+export const whenText = (when: number, now: number) => {
+  const at = new Date(when);
 
   const time = at.toLocaleTimeString([], {
     hour: "2-digit",
     minute: "2-digit",
   });
 
-  if (now - catchUp.since < dayMs && at.getDate() === new Date(now).getDate())
+  if (now - when < dayMs && at.getDate() === new Date(now).getDate())
     return time;
 
-  return now - catchUp.since < 6 * dayMs
+  return now - when < 6 * dayMs
     ? `${at.toLocaleDateString([], { weekday: "short" })} ${time}`
     : at.toLocaleDateString([], { day: "numeric", month: "short" });
 };
+
+/** When a catch-up counts from; "the last day" before they have first pressed Caught up. */
+export const sinceText = (catchUp: CatchUp, now: number) =>
+  catchUp.seen ? whenText(catchUp.since, now) : "the last day";
 
 /** The catch-up as one sentence from what it counts; nothing new says so. */
 export const catchUpText = (catchUp: CatchUp, now: number) => {

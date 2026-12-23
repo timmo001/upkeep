@@ -16,11 +16,13 @@ import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import type { Held, ReviewDetail, ReviewRebase } from "@upkeep/api/held/Schema";
 import { type FileChange, filesOf } from "@upkeep/api/held/patch";
+import type { RepoSlug } from "@upkeep/api/ids";
 import { html, nothing } from "lit";
 import "../diff/index.ts";
 import type { ExplainedFile } from "../diff/notes.ts";
 import type { Link } from "../decisions/view.ts";
 import type { Names } from "../sessions/moves.ts";
+import { isPlainClick } from "../shell/plain-click.ts";
 
 const short = (sha: string) => sha.slice(0, 8);
 
@@ -35,8 +37,33 @@ const place = (link: Link, follow: (link: Link) => void, text: string) =>
     ><code>${text}</code></gw-button
   >`;
 
+/** A commit of the change's repository as a link: a plain press follows it in the app, any other opens it on GitHub. */
+const commitLink = (
+  repo: RepoSlug,
+  sha: string,
+  follow: (link: Link) => void,
+) =>
+  html`<a
+    class="commit-link"
+    href=${`https://github.com/${repo}/commit/${sha}`}
+    target="_blank"
+    rel="noopener"
+    data-commit-link=${sha}
+    @click=${(event: MouseEvent) => {
+      if (!isPlainClick(event)) return;
+
+      event.preventDefault();
+      follow({ label: "Commit", place: { kind: "commit", repo, sha } });
+    }}
+    ><code>${short(sha)}</code></a
+  >`;
+
 /** A rebase's facts: how many of the parent's commits it caught up with (the newest are named, folded away), what became of the ones it replayed, and the ones it left out. */
-const rebaseFacts = (rebase: ReviewRebase) => {
+const rebaseFacts = (
+  repo: RepoSlug,
+  rebase: ReviewRebase,
+  follow: (link: Link) => void,
+) => {
   const counts = [
     `${rebase.unchanged} replayed unchanged`,
     ...(rebase.changed.length > 0 ? [`${rebase.changed.length} changed`] : []),
@@ -58,7 +85,7 @@ const rebaseFacts = (rebase: ReviewRebase) => {
           ${rebase.picked.map(
             (commit) =>
               html`<li>
-                <code>${short(commit.sha)}</code> ${commit.subject}
+                ${commitLink(repo, commit.sha, follow)} ${commit.subject}
               </li>`,
           )}
         </ul>
@@ -122,11 +149,11 @@ const facts = (
       <code>${detail.branch}</code>,
       ${
         detail.rebase === undefined
-          ? html`on top of <code>${short(detail.base)}</code>`
-          : html`rebased onto <code>${detail.rebase.parent}</code> (<code
-                >${short(detail.rebase.from)}</code
-              >
-              to <code>${short(detail.rebase.to)}</code>)`
+          ? html`on top of ${commitLink(detail.repo, detail.base, follow)}`
+          : html`rebased onto
+              <code>${detail.rebase.parent}</code>
+              (${commitLink(detail.repo, detail.rebase.from, follow)} to
+              ${commitLink(detail.repo, detail.rebase.to, follow)})`
       }
     </dd>
     ${
@@ -142,7 +169,7 @@ const facts = (
                 )}
               </ul>
             </dd>`
-        : rebaseFacts(detail.rebase)
+        : rebaseFacts(detail.repo, detail.rebase, follow)
     }
     ${
       detail.reason === undefined

@@ -113,6 +113,14 @@ export interface Params {
     readonly repo?: RepoSlug;
     /** The commit to show. */
     readonly commit?: { readonly repo: RepoSlug; readonly sha: string };
+    /** The comparison to show, in place of a commit. */
+    readonly range?: {
+      readonly repo: RepoSlug;
+      readonly base: string;
+      readonly head: string;
+    };
+    /** Only the commits made after this, with each repository's changes since. */
+    readonly since?: number;
   };
   readonly work: {
     readonly work?: WorkId;
