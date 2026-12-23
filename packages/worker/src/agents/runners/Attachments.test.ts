@@ -99,8 +99,10 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
                 Layer.provide(FetchHttpClient.layer),
                 Layer.provide(
                   ConfigProvider.layer(
+                    // An empty XDG_CACHE_HOME falls back to HOME's
                     ConfigProvider.fromUnknown({
-                      XDG_CACHE_HOME: `${folder}/cache`,
+                      HOME: folder,
+                      XDG_CACHE_HOME: "",
                     }),
                   ),
                 ),
@@ -108,13 +110,13 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
             ),
           );
 
-          const path = `${folder}/cache/upkeep/attachments/${file.id}/${file.id}.png`;
+          const path = `${folder}/.cache/upkeep/attachments/${file.id}/${file.id}.png`;
 
           return {
             prompt,
             path,
             onDisk: yield* fs.readFileString(path),
-            written: yield* fs.readDirectory(`${folder}/cache`, {
+            written: yield* fs.readDirectory(`${folder}/.cache`, {
               recursive: true,
             }),
             id: file.id,

@@ -170,9 +170,10 @@ export const layer = (options: Options) =>
       const path = yield* Path.Path;
       const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
 
-      const cache = yield* Config.String("XDG_CACHE_HOME").pipe(
-        Config.withDefault(path.join(home, ".cache")),
-      );
+      // Set but empty counts as unset, or the folder would be a relative one
+      const cache =
+        (yield* Config.String("XDG_CACHE_HOME").pipe(Config.withDefault(""))) ||
+        path.join(home, ".cache");
 
       const folder = path.join(cache, "upkeep", "attachments");
       const headers = { [authHeader]: bearer(Redacted.value(options.token)) };

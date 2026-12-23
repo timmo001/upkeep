@@ -2339,8 +2339,12 @@ export class Chat extends LitElement {
         this.pictures.set(file.id, URL.createObjectURL(contents));
         this.requestUpdate();
       },
-      // It stays a button naming it
-      () => undefined,
+      (error) => {
+        // Refused, it stays a button naming it; one that never arrived is
+        // asked for again at the next draw
+        if (!(error instanceof Refused && error.status !== 0))
+          this.pictures.delete(file.id);
+      },
     );
 
     return undefined;
