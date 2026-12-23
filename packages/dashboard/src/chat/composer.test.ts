@@ -7,9 +7,10 @@
  * wasn't sure of; and the elapsed clock and the keyboard's inset keep to their
  * rules.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import type { Catalog } from "@upkeep/api/sessions/Schema";
 import {
   historyLimit,
   idle,
@@ -35,6 +36,7 @@ import {
   sentGrace,
   settle,
 } from "./outbox.ts";
+import { readSlash } from "./slash.ts";
 
 const texts = gen.array(gen.constantFrom("a", "b", "c", "d", " e "), {
   minLength: 0,
@@ -417,6 +419,114 @@ propTest(
     },
   ),
 );
+
+propTest(
+  "a command and its skills stay with a message through failing, retrying and a reload",
+  property(
+    gen.tuple(
+      gen.constantFrom("", "/review a b", "look at this"),
+      gen.constantFrom(true, false),
+      gen.int(0, 2),
+    ),
+    ([text, asCommand, chosen]) => {
+      const command =
+        asCommand && text.startsWith("/")
+          ? { name: "review", text: "a b" }
+          : undefined;
+
+      const skills = ["one", "two"]
+        .slice(0, chosen)
+        .map((id) => ({ id, name: id }));
+
+      const added = enqueue([], {
+        key: "k",
+        scope: "a",
+        text,
+        at: 0,
+        users: [],
+        command,
+        skills,
+        files: [{ name: "f", bytes: 1 }],
+      });
+
+      const kept = {
+        command,
+        skills: chosen === 0 ? undefined : skills,
+      };
+
+      const carried = (entries: ReadonlyArray<Entry>) =>
+        entries.map((each) => ({
+          command: each.command,
+          skills: each.skills,
+        }));
+
+      const failed = mark(mark(added, "k", "sending"), "k", "failed", "no");
+
+      expect(carried(failed)).toEqual([kept]);
+      expect(carried(retried(failed, "k"))).toEqual([kept]);
+      expect(carried(abandoned(mark(added, "k", "sending"), "gone"))).toEqual([
+        kept,
+      ]);
+
+      // Only a message that was nothing but files has nothing left to keep
+      const reloaded = decode(encode(failed));
+
+      expect(carried(reloaded)).toEqual(
+        text === "" && chosen === 0 ? [] : [kept],
+      );
+    },
+  ),
+);
+
+test("a message kept before commands and skills still comes back", () => {
+  const stored = {
+    key: "k",
+    scope: "a",
+    text: "hi",
+    at: 0,
+    seen: 0,
+    status: "failed",
+  };
+
+  expect(decode([stored]).map((each) => each.text)).toEqual(["hi"]);
+});
+
+const offered: Catalog = {
+  commands: [{ name: "review" }, { name: "docs:search", server: "docs" }],
+  skills: [],
+  agents: [],
+  references: [],
+  actions: ["fresh"],
+};
+
+test("a leading /name is a command, one of Upkeep's own, or only words", () => {
+  expect(readSlash("/review  a\nb ", offered)).toEqual({
+    kind: "command",
+    name: "review",
+    text: "a\nb",
+  });
+  expect(readSlash("/docs:search lamps", offered)).toEqual({
+    kind: "command",
+    name: "docs:search",
+    text: "lamps",
+  });
+  // Upkeep's own whether or not this chat can do it now, so it can say why
+  expect(readSlash("/compact", offered)).toEqual({
+    kind: "upkeep",
+    action: "compact",
+    text: "",
+  });
+  expect(readSlash("/rename Porch light", offered)).toEqual({
+    kind: "upkeep",
+    action: "rename",
+    text: "Porch light",
+  });
+
+  for (const words of ["/home/aidan/x is broken", "/reviews", "a /review", "/"])
+    expect(readSlash(words, offered)).toEqual({ kind: "text" });
+
+  expect(readSlash("/review", undefined)).toEqual({ kind: "text" });
+});
 
 propTest(
   "a message is done with once the transcript has its key as an id, whatever the words",

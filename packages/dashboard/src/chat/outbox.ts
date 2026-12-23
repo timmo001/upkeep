@@ -11,7 +11,8 @@
  * waiting rather than behind them. Files that go with a message are held by
  * the page, in memory, for as long as the entry is, so a retry sends them
  * again, ahead of the message and under their own limit on standing still,
- * which `sendTimeout` doesn't count. What is still here when the page closes
+ * which `sendTimeout` doesn't count. A slash command and the skills attached
+ * to a message stay with the entry. What is still here when the page closes
  * comes back as unsent, since the server has no way to say whether it went.
  */
 import { Option, Schema } from "effect";
@@ -28,6 +29,24 @@ export const PendingFile = Schema.Struct({
   /** A temporary address to show an image from, for as long as the page is open. */
   preview: Schema.optional(Schema.String),
 });
+
+/** A skill attached to a message, by its id in the catalogue. */
+export const PendingSkill = Schema.Struct({
+  id: Schema.NonEmptyString,
+  name: Schema.String,
+});
+
+export interface PendingSkill extends Schema.Schema.Type<typeof PendingSkill> {}
+
+/** The slash command a message runs: its name, without the slash, and its arguments. */
+export const PendingCommand = Schema.Struct({
+  name: Schema.NonEmptyString,
+  text: Schema.String,
+});
+
+export interface PendingCommand extends Schema.Schema.Type<
+  typeof PendingCommand
+> {}
 
 export const Entry = Schema.Struct({
   /** The say key: sending the same entry again sends it once. */
@@ -46,6 +65,9 @@ export const Entry = Schema.Struct({
   files: Schema.optional(Schema.Array(PendingFile)),
   /** It interrupts the turn that's running and goes before the messages waiting. */
   steer: Schema.optional(Schema.Boolean),
+  skills: Schema.optional(Schema.Array(PendingSkill)),
+  /** Set when `text` runs a command rather than being said. */
+  command: Schema.optional(PendingCommand),
 });
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
@@ -88,6 +110,8 @@ export const enqueue = (
     readonly users: ReadonlyArray<string>;
     readonly files?: ReadonlyArray<typeof PendingFile.Type> | undefined;
     readonly steer?: boolean | undefined;
+    readonly skills?: ReadonlyArray<PendingSkill> | undefined;
+    readonly command?: PendingCommand | undefined;
   },
 ): ReadonlyArray<Entry> => {
   const text = add.text.trim();
@@ -106,6 +130,9 @@ export const enqueue = (
     ...(add.files !== undefined &&
       add.files.length > 0 && { files: add.files }),
     ...(add.steer === true && { steer: true }),
+    ...(add.skills !== undefined &&
+      add.skills.length > 0 && { skills: add.skills }),
+    ...(add.command !== undefined && { command: add.command }),
   };
 
   const before =
@@ -143,6 +170,8 @@ const withStatus = (
   error,
   ...(each.files !== undefined && { files: each.files }),
   ...(each.steer === true && { steer: true }),
+  ...(each.skills !== undefined && { skills: each.skills }),
+  ...(each.command !== undefined && { command: each.command }),
   ...(message !== undefined && { message }),
 });
 
@@ -227,11 +256,12 @@ export const pending = (entries: ReadonlyArray<Entry>, scope: string) =>
 /**
  * What the entries are kept as: only what hasn't been seen is worth keeping,
  * and none of it is known to have gone. A message that was only files has
- * nothing left to keep, since the files' bytes are never stored.
+ * nothing left to keep, since the files' bytes are never stored; its skills
+ * would be.
  */
 export const encode = (entries: ReadonlyArray<Entry>) =>
   entries.flatMap((each) =>
-    each.status === "sent" || each.text === ""
+    each.status === "sent" || (each.text === "" && each.skills === undefined)
       ? []
       : [
           {
@@ -241,6 +271,8 @@ export const encode = (entries: ReadonlyArray<Entry>) =>
             at: each.at,
             seen: each.seen,
             status: "failed" as const,
+            ...(each.skills !== undefined && { skills: each.skills }),
+            ...(each.command !== undefined && { command: each.command }),
           },
         ],
   );
@@ -255,5 +287,7 @@ export const decode = (stored: Json | undefined): ReadonlyArray<Entry> =>
       seen: each.seen,
       status: "failed" as const,
       error: "Not confirmed sent before the page closed.",
+      ...(each.skills !== undefined && { skills: each.skills }),
+      ...(each.command !== undefined && { command: each.command }),
     }),
   );
