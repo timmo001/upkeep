@@ -7,7 +7,7 @@
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { Profiles, Settings } from "@upkeep/api/infra/Schema";
+import { Profiles, Settings, SettingsSave } from "@upkeep/api/infra/Schema";
 import { Remit } from "@upkeep/api/coordinators/Schema";
 import { Option, Schema } from "effect";
 import {
@@ -26,6 +26,7 @@ import {
 import { parseRemit, remitTexts } from "./remit.ts";
 
 const decodeSettings = Schema.decodeUnknownOption(Settings);
+const decodeSave = Schema.decodeUnknownOption(SettingsSave);
 const decodeProfiles = Schema.decodeUnknownOption(Profiles);
 const decodeRemit = Schema.decodeUnknownOption(Remit);
 
@@ -58,6 +59,7 @@ const settings = gen.record({
   ownerPerson: gen.option(gen.constantFrom("person.sam", "person.alex")),
   speakers: some(["assist_satellite.kitchen", "assist_satellite.hall"]),
   machine: gen.option(gen.constantFrom("desk", "server")),
+  home: gen.option(gen.constantFrom("upkeep", "home")),
 });
 
 propTest(
@@ -87,6 +89,7 @@ propTest(
         speakers: [...new Set(value.speakers)],
       }),
       ...(value.machine !== null && { coordinatorMachine: value.machine }),
+      ...(value.home !== null && { homeCoordinator: value.home }),
     };
 
     const held = decodeSettings(
@@ -97,9 +100,14 @@ propTest(
 
     if (Option.isNone(held)) return;
 
-    const back = decodeSettings(candidate(toForm(held.value)));
+    const back = decodeSave(candidate(toForm(held.value)));
 
-    expect(Option.getOrUndefined(back)).toEqual(held.value);
+    // A blank one is cleared in words, since leaving it out would keep it
+    expect(Option.getOrUndefined(back)).toEqual({
+      ...held.value,
+      coordinatorMachine: held.value.coordinatorMachine ?? null,
+      homeCoordinator: held.value.homeCoordinator ?? null,
+    });
   }),
 );
 
@@ -278,7 +286,7 @@ propTest(
 
       const cleared = { ...toForm(fixed.value), [field]: blank };
 
-      expect(Option.isNone(decodeSettings(candidate(cleared)))).toBe(true);
+      expect(Option.isNone(decodeSave(candidate(cleared)))).toBe(true);
     },
   ),
 );

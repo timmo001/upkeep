@@ -41,6 +41,8 @@ export interface SettingsForm {
   readonly opener: string;
   /** The machine coordinators run on, or blank. */
   readonly coordinatorMachine: string;
+  /** Who answers light users and speakers, or blank for General. */
+  readonly homeCoordinator: string;
   /** Herdr workspace per coordinator id. */
   readonly spaces: Readonly<Record<string, string>>;
   readonly fresh: string;
@@ -68,6 +70,10 @@ export const toForm = (settings: Settings): SettingsForm => ({
   end: settings.workTime.end,
   opener: settings.terminalOpener ?? "",
   coordinatorMachine: settings.coordinatorMachine ?? "",
+  homeCoordinator:
+    settings.homeCoordinator === "general"
+      ? ""
+      : (settings.homeCoordinator ?? ""),
   spaces: settings.herdrSpaces,
   fresh: String(settings.freshSessionDays),
   kept: String(settings.backupsKept),
@@ -110,9 +116,9 @@ export const candidate = (form: SettingsForm) => {
     ...(form.owner.trim() !== "" && { ownerName: form.owner.trim() }),
     ...(form.ownerPerson !== "" && { ownerPerson: form.ownerPerson }),
     ...(form.speakers.length > 0 && { speakers: form.speakers }),
-    ...(form.coordinatorMachine !== "" && {
-      coordinatorMachine: form.coordinatorMachine,
-    }),
+    // Sent even when blank: a save keeps what's left out, and `null` clears it
+    coordinatorMachine: form.coordinatorMachine || null,
+    homeCoordinator: form.homeCoordinator || null,
   };
 
   return form.opener.trim() === ""

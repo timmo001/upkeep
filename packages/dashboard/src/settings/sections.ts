@@ -206,12 +206,17 @@ export const settingsOf = (
   entry(
     "owner",
     "Your name",
-    "General knows your messages on Just ask by it, and a light user is told it will check a change first.",
+    "Your messages on Just ask are known by it, and a light user is told it will check a change first.",
+  ),
+  entry(
+    "home-coordinator",
+    "Answered by",
+    "The coordinator that answers light users and speakers. Your own messages on Just ask always go to General.",
   ),
   entry(
     "owner-person",
     "Your Home Assistant person",
-    "Optional. Tells General whether you're home when you write on Just ask.",
+    "Optional. Says whether you're home when you write on Just ask.",
   ),
   entry(
     "speakers",

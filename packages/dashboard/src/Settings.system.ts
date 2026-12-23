@@ -635,6 +635,8 @@ const settingEdits: ReadonlyArray<Edit> = [
   ["push-first", ["", "timmo001/upkeep"]],
   ["interests", ["", "Home Assistant news"]],
   ["owner", ["", "Sam"]],
+  // Seeded coordinators: blank is General
+  ["home-coordinator", ["", "upkeep"]],
   // Nothing here names a person, so it's one Home Assistant no longer has
   ["owner-person", ["", "person.sam"]],
   ["space-general", ["", "general-space"]],
@@ -760,6 +762,7 @@ const settingsFields = (
   interests: lines(settings.interests),
   owner: settings.ownerName ?? "",
   "owner-person": settings.ownerPerson ?? "",
+  "home-coordinator": settings.homeCoordinator ?? "",
   speakers: lines(settings.speakers ?? []),
   ...Object.fromEntries(
     coordinators.flatMap((found) =>

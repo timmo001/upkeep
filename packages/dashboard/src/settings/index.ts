@@ -50,7 +50,7 @@ import type {
 import {
   NewToken,
   Profiles as ProfilesSchema,
-  Settings as SettingsSchema,
+  SettingsSave,
   StartPairing,
 } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -302,7 +302,7 @@ const scopeLabel = (scope: string) =>
 const homeAssistantCan =
   "Sends requests, and sees what needs you and what's working. It can't read your work or answer for you.";
 
-const decodeSettings = Schema.decodeUnknownOption(SettingsSchema);
+const decodeSettings = Schema.decodeUnknownOption(SettingsSave);
 const decodeProfiles = Schema.decodeUnknownOption(ProfilesSchema);
 const decodeToken = Schema.decodeUnknownOption(NewToken);
 const decodePairing = Schema.decodeUnknownOption(StartPairing);
@@ -1447,6 +1447,7 @@ export class SettingsSheet extends Sheet implements Guard {
       <div class="group">
         <h3>Requests from home</h3>
         <div class="fields">
+          ${this.homeCoordinatorField(form)}
           ${this.field("owner", form.owner, (owner) => this.edit({ owner }))}
           ${this.personField(
             "owner-person",
@@ -1458,6 +1459,32 @@ export class SettingsSheet extends Sheet implements Guard {
         </div>
       </div>
     </section>`;
+  }
+
+  private homeCoordinatorField(form: SettingsForm) {
+    const { label, help } = this.about("home-coordinator");
+    const picked = form.homeCoordinator;
+
+    const others = this.coordinators.filter((found) => found.id !== "general");
+
+    return html`<gw-select
+      label=${label}
+      hint=${help}
+      data-field="home-coordinator"
+      data-find="home-coordinator"
+      .value=${picked}
+      .options=${[
+        { value: "", label: "General" },
+        ...others.map((found) => ({ value: found.id, label: found.name })),
+        // A retired one stays listed, so it can be seen and changed
+        ...(picked === "" || others.some((found) => found.id === picked)
+          ? []
+          : [{ value: picked, label: `${picked} (retired)` }]),
+      ]}
+      @change=${(event: Event) => {
+        this.edit({ homeCoordinator: valueOf(event) });
+      }}
+    ></gw-select>`;
   }
 
   private speakersField(form: SettingsForm) {

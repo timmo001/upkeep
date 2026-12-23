@@ -797,7 +797,12 @@ export class Light extends LitElement {
   private get replies() {
     const latest = this.messages.at(-1);
 
-    if (this.pending.length > 0 || latest?.from !== "general") return undefined;
+    if (
+      this.pending.length > 0 ||
+      latest === undefined ||
+      latest.from === "person"
+    )
+      return undefined;
 
     const suggestions = [...new Set(latest.suggestions ?? [])].slice(0, 4);
 
