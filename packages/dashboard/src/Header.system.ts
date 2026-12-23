@@ -889,9 +889,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             const header = document
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-header")?.shadowRoot;
+
             const bar = header?.querySelector("gw-app-bar");
 
-            if (bar == null || !("fit" in bar) || typeof bar.fit !== "function")
+            if (
+              bar == null ||
+              !("fit" in bar) ||
+              !(bar.fit instanceof Function)
+            )
               return;
 
             document.documentElement.style.fontSize = "400%";
@@ -932,6 +937,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           .then(() =>
             page.evaluate(() => {
               const root = document.documentElement;
+
               const bar = document
                 .querySelector("upkeep-app")
                 ?.shadowRoot?.querySelector("upkeep-header")
@@ -952,7 +958,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
               root.style.fontSize = "";
 
-              if (bar != null && "fit" in bar && typeof bar.fit === "function")
+              if (bar != null && "fit" in bar && bar.fit instanceof Function)
                 bar.fit();
             }),
           );

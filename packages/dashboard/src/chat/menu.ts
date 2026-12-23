@@ -8,7 +8,10 @@
  * screen, with or without a live session.
  */
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
-import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import type {
+  GwMenuButton,
+  MenuItem,
+} from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { ContextConsumer } from "@lit/context";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -82,6 +85,7 @@ export class SessionMenu extends LitElement {
     context: headerMenuContext,
   });
 
+  private readonly button = createRef<GwMenuButton>();
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
   private readonly renamer = createRef<RenameDialog>();
@@ -137,9 +141,7 @@ export class SessionMenu extends LitElement {
   }
 
   override updated() {
-    this.header.value?.(
-      this.renderRoot.querySelector("gw-menu-button") ?? undefined,
-    );
+    this.header.value?.(this.button.value);
   }
 
   override disconnectedCallback() {
@@ -250,6 +252,7 @@ export class SessionMenu extends LitElement {
         : "More";
 
     return html`<gw-menu-button
+        ${ref(this.button)}
         size="small"
         appearance="plain"
         labels="hide"

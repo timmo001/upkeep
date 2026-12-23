@@ -186,13 +186,16 @@ export class Header extends LitElement {
     if (bar !== undefined) bar.overflowMenu = menu ?? null;
   };
 
-  private readonly menuProvider = new ContextProvider(this, {
-    context: headerMenuContext,
-    initialValue: this.takeMenu,
-  });
-
   private bound = false;
   private signOutPopover: GwPopover | undefined;
+
+  constructor() {
+    super();
+    new ContextProvider(this, {
+      context: headerMenuContext,
+      initialValue: this.takeMenu,
+    });
+  }
 
   /** Ties the theme picker to the page's theme once, when it's first drawn. */
   private readonly bindPicker = (element: Element | undefined) => {
