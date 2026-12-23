@@ -170,11 +170,12 @@ const seed = Effect.gen(function* () {
       about: { subject: "skills:plannotator" },
     }),
   );
-  // A permission as a current worker holds it: what it asks, with a script long enough to fold
+  // A permission as a current worker holds it: what it asks, with a command long enough to fold.
+  // One code block only: with two, the browser host hangs on load, though a real browser settles
   yield* held.hold(
     Object.assign(
       item(
-        "asks",
+        "script",
         "permission",
         "builder asks: Run a Python script on Station",
         {
@@ -187,15 +188,8 @@ const seed = Effect.gen(function* () {
           id: "per_suite00000000000000000000",
           sentence: "Run a Python script on Station",
           tool: "shell",
-          code: `python3 - <<'E'\n${script}\nE`,
+          code: script,
           language: "bash",
-          scripts: [
-            {
-              language: "python",
-              code: script,
-              label: "Python script (14 lines)",
-            },
-          ],
           sessionTitle: "builder",
           machine: "Station",
           coordinator: "General",
@@ -350,7 +344,11 @@ const CardSchema = Schema.Struct({
   sendPanel: Schema.Boolean,
   sendFailed: Schema.NullOr(Schema.String),
   sent: Schema.NullOr(Schema.String),
-  context: Schema.NullOr(
+});
+
+const ViewSchema = Schema.Struct({
+  /** What every drawn card of a permission held with its context says. */
+  permissions: Schema.Array(
     Schema.Struct({
       title: Schema.String,
       asked: Schema.String,
@@ -361,9 +359,6 @@ const CardSchema = Schema.Struct({
       ids: Schema.Boolean,
     }),
   ),
-});
-
-const ViewSchema = Schema.Struct({
   present: Schema.Boolean,
   /** Whether the Needs-you column is a drawer, as it is on a phone: the header's right button opens it over the chat. */
   rightDrawer: Schema.Boolean,
@@ -688,27 +683,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
         return {
           id: host.getAttribute("data-held") ?? "",
-          context: (() => {
-            const details = card.querySelector(
-              "upkeep-permission-details",
-            )?.shadowRoot;
-
-            if (details == null) return null;
-
-            const written = `${text(card.querySelector("[data-title]")) ?? ""} ${details.textContent}`;
-
-            return {
-              title: text(card.querySelector("[data-title]")) ?? "",
-              asked: text(details.querySelector("[data-asked-by]")) ?? "",
-              said:
-                text(details.querySelector("[data-said] p:last-child")) ?? "",
-              hidden: details.querySelector("[data-hidden]") != null,
-              folded: details.querySelectorAll("gw-expansion[data-folded]")
-                .length,
-              steps: details.querySelectorAll("[data-recent] li").length,
-              ids: /\b(per|msg|ses|held)_[A-Za-z0-9]{8,}/.test(written),
-            };
-          })(),
           title: text(card.querySelector("[data-title]")) ?? "",
           chip: text(card.querySelector(".kind")) ?? "",
           answers: [...card.querySelectorAll("[data-answer]")]
@@ -745,7 +719,56 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         };
       })();
 
+      const permissions = (() => {
+        const found: Array<{
+          title: string;
+          asked: string;
+          said: string;
+          hidden: boolean;
+          folded: number;
+          steps: number;
+          ids: boolean;
+        }> = [];
+
+        const walk = (at: ParentNode) => {
+          for (const each of at.querySelectorAll("*")) {
+            if (each.shadowRoot === null) continue;
+            walk(each.shadowRoot);
+
+            if (each.localName !== "upkeep-held-card") continue;
+
+            const details = each.shadowRoot.querySelector(
+              "upkeep-permission-details",
+            )?.shadowRoot;
+
+            if (details == null) continue;
+
+            const title =
+              text(each.shadowRoot.querySelector("[data-title]")) ?? "";
+
+            found.push({
+              title,
+              asked: text(details.querySelector("[data-asked-by]")) ?? "",
+              said:
+                text(details.querySelector("[data-said] p:last-child")) ?? "",
+              hidden: details.querySelector("[data-hidden]") != null,
+              folded: details.querySelectorAll("gw-expansion[data-folded]")
+                .length,
+              steps: details.querySelectorAll("[data-recent] li").length,
+              ids: /\b(per|msg|ses|held)_[A-Za-z0-9]{8,}/.test(
+                `${title} ${details.textContent}`,
+              ),
+            });
+          }
+        };
+
+        walk(document);
+
+        return found;
+      })();
+
       return {
+        permissions,
         present: root != null,
         rightDrawer:
           app?.shadowRoot?.querySelector("gw-sheet[data-drawer=right]") != null,
@@ -2004,14 +2027,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "open",
       );
 
-    // A permission held with its context says all of it, folds only the long command and shows no id
-    if (view.detail?.context != null)
-      expect(view.detail.context, "a-permission-says-what-it-asks").toEqual({
+    // A permission held with its context says all of it wherever its card is drawn, folds only the long command and shows no id
+    for (const each of view.permissions)
+      expect(each, "a-permission-says-what-it-asks").toEqual({
         title: "Run a Python script on Station?",
         asked: "builder (General, Station)",
         said: "Counting the rows before the migration.",
         hidden: true,
-        folded: 2,
+        folded: 1,
         steps: 2,
         ids: false,
       });
