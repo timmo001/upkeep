@@ -13,9 +13,9 @@ import { ContextConsumer } from "@lit/context";
 import type { ModelInfo, Session } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import { unauthorized } from "@upkeep/api/remote";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { Effect, Option } from "effect";
 import { html, LitElement, nothing, type PropertyValues } from "lit";
-import { announce } from "../decisions/toast.ts";
 import { loadModels } from "../models/load.ts";
 import { labelOf, parseProfile } from "../models/pick.ts";
 import "../models/picker.ts";
@@ -137,15 +137,15 @@ export class SessionModel extends LitElement {
         ),
       )
       .then((reason) => {
-        if (reason === undefined) {
-          announce(`Using ${label} from the next message`, "success");
-
-          return;
-        }
+        // The chip already says the new model, so only a failure needs saying
+        if (reason === undefined) return;
 
         if (this.pending === value) this.pending = undefined;
 
-        announce(`Couldn't switch to ${label}: ${reason}`, "danger");
+        toast(`Couldn't switch to ${label}: ${reason}`, {
+          tone: "danger",
+          key: "model",
+        });
       });
   };
 
