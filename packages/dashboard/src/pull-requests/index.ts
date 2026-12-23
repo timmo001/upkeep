@@ -3516,7 +3516,7 @@ export class UpkeepPullRequests extends LitElement {
   protected override willUpdate(changed: PropertyValues) {
     this.followTarget();
 
-    if (this.load === "ready") this.settleAddress();
+    if (this.load === "ready" || this.load === "refused") this.settleAddress();
 
     // A sheet opened to a pull request that isn't in the scope shown still finds it: widen to all
     const url = this.md.selected;
