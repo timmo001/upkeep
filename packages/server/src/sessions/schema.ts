@@ -83,6 +83,7 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "position", type: "INTEGER" },
   /** The last move a failure made down the list (JSON), for the session view. */
   { table: "sessions", name: "moved", type: "TEXT" },
+  { table: "sessions", name: "stopped", type: "TEXT" },
   /** The request files that go with a wake, as a JSON list of ids. */
   { table: "session_wakes", name: "files", type: "TEXT" },
   /** The message a command made, to answer its key with again. */

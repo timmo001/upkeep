@@ -9,7 +9,7 @@
 import { ageOf } from "@upkeep/api/coordinators/brief";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
 import type { Event } from "@upkeep/api/github/Schema";
-import { reasonText } from "@upkeep/api/sessions/moved";
+import { movedReason, reasonText } from "@upkeep/api/sessions/moved";
 import type { Profile, Session } from "@upkeep/api/sessions/Schema";
 import { revisionOf } from "@upkeep/api/swap";
 import { DateTime } from "effect";
@@ -35,6 +35,7 @@ export type SessionFacts = Pick<
   | "endedAt"
   | "stateSince"
   | "contextPct"
+  | "stopped"
   | "profile"
   | "models"
   | "position"
@@ -82,11 +83,14 @@ export const sessionRow = (
       ? ""
       : `, ${session.contextPct}% of context`;
 
+  const stopped = session.state === "idle" && session.stopped !== undefined;
+  const state = stopped ? "stopped with an error" : session.state;
+
   return row(
     now,
     "Session",
-    `${age === undefined ? session.state : `${session.state} for ${age}`}${context}`,
-    sessionStates[session.state],
+    `${age === undefined ? state : `${state} for ${age}`}${context}`,
+    stopped ? "warn" : sessionStates[session.state],
   );
 };
 
@@ -136,7 +140,7 @@ export const modelRow = ({
     return down(
       session.profile,
       session.moved?.to === session.profile
-        ? reasonText[session.moved.reason]
+        ? movedReason(session.moved)
         : first !== undefined && cooled.has(modelOf(first))
           ? reasonText.limit
           : undefined,

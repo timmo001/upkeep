@@ -38,6 +38,10 @@ export const reasonText: Record<MoveReason, string> = {
   provider: "provider error",
 };
 
+/** Why a session moved, in words: its reason, unless the provider blocked the reply. */
+export const movedReason = (moved: Moved): string =>
+  moved.blocked === true ? "blocked by the provider" : reasonText[moved.reason];
+
 /** `Moved <session> from A to B: reason, back at <time>`; without a title, `Moved from A to B: ...`. */
 export const movedText = (moved: Moved, title?: string): string =>
-  `Moved ${title === undefined ? "" : `${title} `}from ${moved.from} to ${moved.to}: ${reasonText[moved.reason]}${moved.backAt === undefined ? "" : `, back at ${whenText(moved.backAt)}`}`;
+  `Moved ${title === undefined ? "" : `${title} `}from ${moved.from} to ${moved.to}: ${movedReason(moved)}${moved.backAt === undefined ? "" : `, back at ${whenText(moved.backAt)}`}`;

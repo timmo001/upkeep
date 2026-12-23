@@ -1,14 +1,14 @@
 /**
  * Moving down a session's model list, decided without I/O: which of OpenCode's
- * failures is a limit, too much context or a provider error (anything else
- * moves nothing), when a limited model is usable again, whether a model's
+ * failures is a blocked reply, a limit, too much context or a provider error
+ * (anything else moves nothing), when a limited model is usable again, whether a model's
  * window can hold a session, and which entry of the list comes next. The list
  * and the rules decide; nothing here picks a model by judgement.
  */
 import type { Failed, ModelRef, Profile } from "@upkeep/api/sessions/Schema";
 import { DateTime, Duration } from "effect";
 
-export type Kind = "limit" | "context" | "provider" | "other";
+export type Kind = "limit" | "context" | "provider" | "blocked" | "other";
 
 export type Said = Pick<
   Failed,
@@ -40,10 +40,23 @@ const providerTypes = /^provider\.(?:internal|timeout|transport)$/;
 const providerWords =
   /overloaded|service unavailable|bad gateway|gateway timeout|internal server error/i;
 
-/** What a failed turn was: a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped connection), or anything else, which moves nothing. */
+/** The type OpenCode gives a reply the provider's own safeguards refused. */
+const blockedType = "provider.content-filter";
+
+/** The same, as a refused start words it: it carries no type. */
+const blockedWords =
+  /blocked the response|content.?filter|safeguards flagged|content policy/i;
+
+/** What a failed turn was: blocked by the provider's safeguards, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped connection), or anything else, which moves nothing. */
 export const classify = (failure: Said): Kind => {
   const text = `${failure.message}\n${failure.body ?? ""}`;
   const { status } = failure;
+
+  if (
+    failure.type === blockedType ||
+    (failure.type === "" && blockedWords.test(text))
+  )
+    return "blocked";
 
   if (
     limitTypes.test(failure.type) ||

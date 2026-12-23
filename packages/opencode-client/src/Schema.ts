@@ -89,6 +89,10 @@ export const MessageInfo = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
   /** An assistant message's text, reasoning and tool parts. */
   content: Schema.optionalKey(Schema.Array(Schema.Json)),
+  /** What an assistant message's turn failed with; `aborted` for one someone stopped. */
+  error: Schema.optionalKey(
+    Schema.Struct({ type: Schema.String, message: Schema.String }),
+  ),
   /** What a user message attached: `data` is the file's bytes in base64 when OpenCode keeps them inline, `source` where they came from, and `mention` where its `[Image N]` stands in the text. */
   files: Schema.optionalKey(
     Schema.Array(

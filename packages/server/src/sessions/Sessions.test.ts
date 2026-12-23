@@ -3776,6 +3776,7 @@ const gemini = "github-copilot/gemini-4-neon#high";
 const listed = (
   models: ReadonlyArray<string>,
   windows: Record<string, number> = {},
+  role: "builder" | "coordinator" = "builder",
 ) =>
   Effect.gen(function* () {
     const infra = yield* Infra.Service;
@@ -3785,7 +3786,7 @@ const listed = (
     yield* infra.setProfiles(
       Schema.decodeUnknownSync(Profiles)({
         ...seed,
-        roles: { ...seed.roles, builder: models },
+        roles: { ...seed.roles, [role]: models },
       }),
     );
     yield* Ref.set(
@@ -3825,6 +3826,119 @@ const logged = Effect.gen(function* () {
     kinds: ["session", "system"],
     limit: 100,
   })).entries.map((entry) => entry.text);
+});
+
+const blocked = {
+  type: "provider.content-filter",
+  message: "Cyber safeguards flagged this message",
+};
+
+test("a blocked reply moves to the next model at once with no cooldown, and with nothing left the coordinator is woken with the provider's words", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      const own = yield* coordinatorOf(upkeep);
+
+      yield* sessions.observe({ session: own.id, state: "idle" });
+      yield* listed([opus, copilot]);
+
+      const work = (yield* newWork(upkeep)).id;
+      const worker = yield* begin({ work });
+
+      yield* failedWith(worker.id, blocked);
+
+      const moved = yield* sessions.get({ session: worker.id });
+      const told = (yield* fixture.delivered).map((each) => each.message);
+      const next = yield* begin({ title: "Next" });
+
+      yield* failedWith(worker.id, blocked);
+
+      return {
+        moved,
+        told,
+        next,
+        stopped: yield* sessions.get({ session: worker.id }),
+        woken: (yield* fixture.delivered).filter(
+          (each) => each.session === own.id,
+        ),
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<string>(result.moved.profile).toBe(copilot);
+  expect(result.moved.moved).toMatchObject({ blocked: true });
+  expect(result.moved.moved?.backAt).toBeUndefined();
+  expect(result.moved.stopped).toBeUndefined();
+  expect(result.told).toHaveLength(1);
+  expect(result.told[0]).toContain("was blocked by");
+  expect(result.told[0]).not.toContain(blocked.message);
+  expect<string>(result.next.profile).toBe(opus);
+  expect(result.log.join("\n")).toContain("blocked by the provider");
+  expect(result.stopped.stopped).toMatchObject({ blocked: true });
+  expect(result.woken.at(-1)?.message).toContain(blocked.message);
+});
+
+test("a coordinator's own failed turn is held for the user once and taken back when a turn finishes, and a stopped turn stays quiet", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+
+      yield* listed([opus], {}, "coordinator");
+
+      const own = yield* coordinatorOf(upkeep);
+      const open = held.list({ kinds: ["failure"], states: ["open"] });
+
+      const turn = (error?: typeof blocked) =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust("1 second");
+          yield* Ref.set(fixture.transcript, [
+            {
+              id: "m",
+              role: "assistant",
+              text: "",
+              ...(error !== undefined && { error }),
+              at: yield* DateTime.now,
+            },
+          ]);
+          yield* sessions.observe({ session: own.id, state: "running" });
+          yield* sessions.observe({ session: own.id, state: "idle" });
+        });
+
+      yield* failedWith(own.id, {
+        type: "aborted",
+        message: "Step interrupted",
+      });
+
+      const quiet = yield* open;
+
+      yield* turn(blocked);
+      yield* failedWith(own.id, blocked);
+      yield* turn(blocked);
+      yield* failedWith(own.id, blocked);
+
+      const stuck = yield* open;
+
+      yield* turn();
+
+      return {
+        quiet,
+        stuck,
+        cleared: yield* open,
+        after: yield* sessions.get({ session: own.id }),
+      };
+    }),
+  );
+
+  expect(result.quiet).toHaveLength(0);
+  expect(result.stuck).toHaveLength(1);
+  expect(result.stuck[0]?.summary).toContain(blocked.message);
+  expect(result.cleared).toHaveLength(0);
+  expect(result.after.stopped).toBeUndefined();
 });
 
 test("a limit moves the session down its list now, cools the model down until it resets, and the next start skips it", async () => {
@@ -3955,8 +4069,9 @@ test("a provider error is tried once more on the same model and then moves down 
       };
 
       yield* failedWith(worker.id, {
-        type: "provider.content-filter",
-        message: "Provider blocked the response",
+        type: "provider.auth",
+        message: "bad key",
+        status: 401,
       });
 
       const ignored = yield* sessions.get({ session: worker.id });

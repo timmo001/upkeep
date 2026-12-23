@@ -84,9 +84,20 @@ export const Moved = Schema.Struct({
   at: Instant,
   /** When the model it left is usable again, for a limit. */
   backAt: Schema.optionalKey(Instant),
+  /** The provider's safeguards refused the reply. Its `reason` stays `provider`, which a client from before this reads. */
+  blocked: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Moved extends Schema.Schema.Type<typeof Moved> {}
+
+/** A turn that failed with nothing to move or retry it: what the provider said, until a turn finishes. */
+export const Stopped = Schema.Struct({
+  message: Schema.String,
+  at: Instant,
+  blocked: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface Stopped extends Schema.Schema.Type<typeof Stopped> {}
 
 export const Session = Schema.Struct({
   id: SessionId,
@@ -104,6 +115,8 @@ export const Session = Schema.Struct({
   position: Schema.optionalKey(Schema.Int),
   /** The last move down `models` a failure made; absent when it never moved. */
   moved: Schema.optionalKey(Moved),
+  /** Set while its last turn failed and nothing carried it on. */
+  stopped: Schema.optionalKey(Stopped),
   machine: MachineId,
   runner: Runner,
   directory: Schema.String,
@@ -352,6 +365,10 @@ export const TranscriptMessage = Schema.Struct({
     Schema.Array(
       Schema.Struct({ id: Schema.NonEmptyString, name: Schema.String }),
     ),
+  ),
+  /** What the turn failed with, from OpenCode's record; left out by an older worker. */
+  error: Schema.optionalKey(
+    Schema.Struct({ type: Schema.String, message: Schema.String }),
   ),
   at: Instant,
 });

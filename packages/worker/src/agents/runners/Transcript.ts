@@ -160,6 +160,9 @@ export const toTranscript = (
       ...(children.length > 0 && { children }),
       ...(role === "user" &&
         message.skills?.length && { skills: message.skills }),
+      // A turn someone stopped isn't a failure
+      ...(message.error !== undefined &&
+        message.error.type !== "aborted" && { error: message.error }),
       at: DateTime.formatIso(DateTime.makeUnsafe(message.time.created)),
     });
   });

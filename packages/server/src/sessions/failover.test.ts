@@ -23,6 +23,12 @@ import {
 
 const now = DateTime.makeUnsafe("2026-12-21T12:00:00Z");
 
+/** A reply GitHub Copilot's safeguards refused, as OpenCode reported it. */
+const blocked = {
+  type: "provider.content-filter",
+  message: "Cyber safeguards flagged this message",
+};
+
 const weekly = {
   type: "provider.quota",
   message:
@@ -65,13 +71,11 @@ test("each failure OpenCode has reported sorts into its class", () => {
     classify({ type: "provider.unknown", message: "Overloaded", status: 529 }),
   ).toBe("provider");
 
+  expect(classify(blocked)).toBe("blocked");
+
   for (const other of [
     { type: "aborted", message: "Step interrupted" },
     { type: "unknown", message: "Directory not found: /x" },
-    {
-      type: "provider.content-filter",
-      message: "Provider blocked the response",
-    },
     {
       type: "provider.unknown",
       message: "Claude Code process exited with code 143",
@@ -79,6 +83,18 @@ test("each failure OpenCode has reported sorts into its class", () => {
     { type: "provider.auth", message: "bad key", status: 401 },
   ])
     expect(classify(other)).toBe("other");
+
+  // Words count only where there's no type to go by
+  expect(
+    classify(
+      refusedOf(
+        "OpenCode refused: Provider blocked the response: Cyber safeguards flagged this message",
+      ),
+    ),
+  ).toBe("blocked");
+  expect(classify({ type: "unknown", message: "content policy" })).toBe(
+    "other",
+  );
 });
 
 test("a refused start is sorted from the worker's words, status included", () => {

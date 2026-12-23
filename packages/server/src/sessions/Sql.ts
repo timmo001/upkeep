@@ -72,7 +72,6 @@ import {
   LinkFailed,
   type ModelSource,
   Moved,
-  type MoveReason,
   NoRunner,
   type Observed,
   type Owner,
@@ -94,6 +93,7 @@ import {
   type SessionRef,
   type SetModel,
   type StartSpec,
+  Stopped,
   type TranscriptMessage,
   type Wake,
   WorkerOutdated,
@@ -133,6 +133,7 @@ import {
   classify,
   cooldownUntil,
   estimateTokens,
+  type Kind,
   type Limits,
   modelOf,
   refOf,
@@ -187,6 +188,7 @@ interface Row {
   readonly models: string | null;
   readonly position: number | null;
   readonly moved: string | null;
+  readonly stopped: string | null;
 }
 
 interface WakeRow {
@@ -223,6 +225,9 @@ const decodeSettling = Schema.decodeUnknownOption(
 );
 
 const encodeMoved = Schema.encodeSync(Schema.fromJsonString(Moved));
+const StoppedJson = Schema.fromJsonString(Stopped);
+const encodeStopped = Schema.encodeSync(StoppedJson);
+const decodeStopped = Schema.decodeUnknownSync(StoppedJson);
 
 const ownerJson = Schema.fromJsonString(Schema.Unknown);
 const decodeJson = Schema.decodeUnknownSync(ownerJson);
@@ -244,6 +249,7 @@ const toSession = (row: Row): Session =>
       ["models", row.models === null ? null : decodeJson(row.models)],
       ["position", row.position],
       ["moved", row.moved === null ? null : decodeJson(row.moved)],
+      ["stopped", row.stopped === null ? null : decodeJson(row.stopped)],
       ["machine", row.machine],
       ["runner", row.runner],
       ["directory", row.directory],
@@ -676,6 +682,34 @@ export const layerSql = Layer.effectContext(
           yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
     });
 
+    // ---- failed turns nothing carried on --------------------------------
+
+    const stoppedSubject = (session: string) => `stopped:${session}`;
+
+    const heldStopped = (session: string) =>
+      held
+        .list({ kinds: ["failure"], states: ["open"], area: "all" })
+        .pipe(
+          Effect.map((items) =>
+            items.filter(
+              (item) => item.about.subject === stoppedSubject(session),
+            ),
+          ),
+        );
+
+    /** Forgets a failed turn, and takes back its open item: a turn has finished since, or the session has ended. */
+    const unstop = Effect.fnUntraced(function* (row: Row) {
+      if (row.stopped === null) return;
+
+      yield* sql`UPDATE sessions SET stopped = NULL WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+      yield* publish(row.id);
+
+      for (const item of yield* heldStopped(row.id))
+        yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+    });
+
     // ---- profiles -------------------------------------------------------
 
     /**
@@ -824,6 +858,7 @@ export const layerSql = Layer.effectContext(
       yield* publish(row.id);
       yield* moveEndedWakes(after);
       yield* withdrawUnowned(after);
+      yield* unstop(after);
 
       if (row.state !== "ended" && after.role !== "coordinator")
         yield* checkpointCheck(
@@ -1995,7 +2030,7 @@ export const layerSql = Layer.effectContext(
     const moveTo = Effect.fnUntraced(function* (
       row: Row,
       next: { readonly profile: Profile },
-      reason: MoveReason,
+      why: Exclude<Kind, "other">,
       backAt: DateTime.Utc | undefined,
     ) {
       const from = toSession(row).profile;
@@ -2010,9 +2045,10 @@ export const layerSql = Layer.effectContext(
       const moved: Moved = {
         from,
         to: next.profile,
-        reason,
+        reason: why === "blocked" ? "provider" : why,
         at: yield* DateTime.now,
         ...(backAt !== undefined && { backAt }),
+        ...(why === "blocked" && { blocked: true }),
       };
 
       yield* sql`UPDATE sessions SET moved = ${encodeMoved(moved)} WHERE id = ${row.id}`.pipe(
@@ -2045,11 +2081,13 @@ export const layerSql = Layer.effectContext(
     /**
      * A turn that failed on the session's model, answered by its list and
      * nothing else: a limit cools the model down and moves to the next entry
-     * now; too much context is compacted first, and if it fails again soon
+     * now; a blocked reply moves to the next entry with no retry and no
+     * cooldown, as the same conversation is blocked again and the model isn't
+     * limited; too much context is compacted first, and if it fails again soon
      * moves to the next entry with a bigger window; a provider error is tried
      * once more on the same model and then moves. Any other error, a session
-     * Upkeep didn't start, or a list with nothing usable left changes nothing
-     * (the last says why in the Log). True when it moved or retried.
+     * Upkeep didn't start, or a list with nothing usable left changes nothing.
+     * True when it moved or retried.
      */
     const recover = Effect.fnUntraced(function* (row: Row, failure: Failed) {
       const kind = classify(failure);
@@ -2142,11 +2180,13 @@ export const layerSql = Layer.effectContext(
       });
 
       if (next === undefined) {
-        yield* note(
-          `Couldn't move ${row.title} off ${current}: every model in its list is cooled down or too small`,
-          row,
-          "warn",
-        );
+        // A blocked reply's Log row is the one saying it stopped
+        if (kind !== "blocked")
+          yield* note(
+            `Couldn't move ${row.title} off ${current}: every model in its list is cooled down or too small`,
+            row,
+            "warn",
+          );
 
         return false;
       }
@@ -2157,25 +2197,102 @@ export const layerSql = Layer.effectContext(
 
       yield* carryOn(
         row,
-        `Your last turn failed on ${current} (${gist(failure)}). You're now on ${next.profile}. Carry on from where you were.`,
+        kind === "blocked"
+          ? `Your last reply was blocked by ${current}'s provider. You're now on ${next.profile}. Carry on with the rest of your work. If the blocked step was the task itself, leave that step and report it rather than keep trying.`
+          : `Your last turn failed on ${current} (${gist(failure)}). You're now on ${next.profile}. Carry on from where you were.`,
       );
 
       return true;
     });
 
+    /**
+     * A failed turn nothing moved or retried, so someone hears of it: a
+     * worker's coordinator is woken with the provider's words, and a
+     * coordinator's own is held for the user, once while the item is open.
+     * A run's session is left to the run.
+     */
+    const stop = Effect.fnUntraced(function* (row: Row, failure: Failed) {
+      const kind = classify(failure);
+      const current = toSession(row).profile;
+      const said = gist(failure);
+      const why =
+        kind === "blocked"
+          ? "the provider blocked its reply, and no other model in its list is left to take it"
+          : kind === "other"
+            ? "its turn failed with an error"
+            : "its turn failed, and no other model in its list can take it";
+
+      const stopped: Stopped = {
+        message: said,
+        at: yield* DateTime.now,
+        ...(kind === "blocked" && { blocked: true }),
+      };
+
+      yield* sql`UPDATE sessions SET stopped = ${encodeStopped(stopped)} WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+      recovering.delete(row.id);
+      yield* publish(row.id);
+      yield* note(
+        `${row.title} stopped on ${current}: ${why}. The provider said: ${said}`,
+        row,
+        "warn",
+      );
+
+      const coordinator = decodeCoordinatorId(row.owner_coordinator);
+
+      if (row.role === "coordinator") {
+        if ((yield* heldStopped(row.id)).length > 0) return;
+
+        yield* held.hold({
+          key: `${stoppedSubject(row.id)}:${DateTime.formatIso(stopped.at)}`,
+          kind: "failure",
+          coordinator,
+          title: `${row.title} stopped with an error`,
+          summary: `${row.title} stopped on ${current} and won't carry on by itself: ${why}. Send it a message, or Start fresh.\n\nThe provider said: ${said}`,
+          choices: [
+            { id: "fresh", label: "Start fresh" },
+            { id: "leave", label: "Leave it" },
+          ],
+          about: {
+            session: decodeSessionId(row.id),
+            subject: stoppedSubject(row.id),
+          },
+        });
+      } else if (row.owner_run === null) {
+        partway.delete(row.id);
+
+        yield* wakeCoordinator(
+          coordinator,
+          "worker",
+          `${row.title} (${row.id}) stopped on ${current}: ${why}. The provider said: ${said}\n${kind === "blocked" ? "Don't reword its task to get it past the block: report the blocked step instead. " : ""}sessions.transcript reads its output.`,
+        );
+      }
+    });
+
     const failed = Effect.fn("Sessions.failed")(function* (input: Failed) {
       const row = yield* requireRow(input.session);
 
-      if (row.state === "ended") return;
+      // A turn someone stopped on purpose isn't a failure
+      if (row.state === "ended" || input.type === "aborted") return;
 
-      yield* recover(row, input).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError(
-            `Recovering ${row.id} from a failed turn failed`,
-            cause,
+      const logFailure = <A, E>(
+        effect: Effect.Effect<A, E>,
+        what: string,
+        otherwise: A,
+      ) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              `${what} ${row.id} from a failed turn failed`,
+              cause,
+            ).pipe(Effect.as(otherwise)),
           ),
-        ),
-      );
+        );
+
+      if (yield* logFailure(recover(row, input), "Recovering", false)) return;
+
+      yield* logFailure(stop(row, input), "Reporting", undefined);
     });
 
     // Opens the session in a connected desktop's Herdr window: `on`, else the
@@ -2441,6 +2558,22 @@ export const layerSql = Layer.effectContext(
       };
     });
 
+    /** Clears a failed turn once a later one has finished: the newest message is a reply from since, with no error of its own. */
+    const unstopIfFinished = Effect.fnUntraced(function* (row: Row) {
+      if (row.stopped === null) return;
+
+      const message = (yield* lookAt(row))?.message;
+
+      if (
+        message?.role !== "assistant" ||
+        message.error !== undefined ||
+        DateTime.isLessThan(message.at, decodeStopped(row.stopped).at)
+      )
+        return;
+
+      yield* unstop(row);
+    });
+
     /**
      * A worker going idle: what it last said and how the turn ended. A
      * report clears the count of stops; a second idle in a row that stopped
@@ -2525,6 +2658,14 @@ export const layerSql = Layer.effectContext(
       )
         return {
           text: `${row.title} (${row.id}) is idle while it carries on after a failed turn.`,
+          wake: false,
+          final: false,
+        };
+
+      // The coordinator has already been told what the failed turn said
+      if (row.state === "idle" && row.stopped !== null)
+        return {
+          text: `${row.title} (${row.id}) is idle after a failed turn.`,
           wake: false,
           final: false,
         };
@@ -2758,20 +2899,24 @@ export const layerSql = Layer.effectContext(
       if (input.state === "ended" && before.state !== "ended") {
         yield* moveEndedWakes(after);
         yield* withdrawUnowned(after);
+        yield* unstop(after);
       }
 
       if (title !== before.title) yield* renameUnowned(after);
 
+      // Before anything stored is delivered, so the newest message is still the turn's
+      if (input.state === "idle") yield* unstopIfFinished(after);
+
       if (input.state === "idle" || input.state === "running")
         yield* deliverStored(after.id);
 
-      yield* react(before, after).pipe(
+      yield* react(before, yield* requireRow(input.session)).pipe(
         Effect.catchCause((cause) =>
           Effect.logError(`Reacting to ${after.id} failed`, cause),
         ),
       );
 
-      return toSession(after);
+      return toSession(yield* requireRow(input.session));
     });
 
     // ---- transcripts ----------------------------------------------------
@@ -3220,6 +3365,23 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
+      // A coordinator stopped by a failed turn: Start fresh, Leave it, or a message for it
+      if (
+        item.kind === "failure" &&
+        item.about.subject === stoppedSubject(session)
+      ) {
+        if (item.answer.choice === "leave") return;
+
+        if (item.answer.choice === "fresh") {
+          yield* coordinators.freshSession({
+            coordinator: item.coordinator,
+            reason: "by-hand",
+          });
+
+          return;
+        }
+      }
+
       yield* deliverReply(
         session,
         `Answered "${item.title}": ${answerText(item)}`,
@@ -3355,6 +3517,13 @@ export const layerSql = Layer.effectContext(
         item.state !== "open" ||
         !wakingKinds.includes(item.kind) ||
         gathered.has(item.id)
+      )
+        return;
+
+      // Its own failed turn is the user's to answer, so no coordinator is woken for it
+      if (
+        item.about.session !== undefined &&
+        item.about.subject === stoppedSubject(item.about.session)
       )
         return;
 
