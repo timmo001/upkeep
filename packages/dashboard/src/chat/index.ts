@@ -27,6 +27,7 @@
  * didn't go, until he retries it or takes it back into the box. One that
  * didn't go never holds the ones behind it.
  */
+import "@timmo001/groundwork-ui/define/gw-action-button.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -43,6 +44,7 @@ import { ContextConsumer } from "@lit/context";
 import { fadeIn, getStorage } from "@timmo001/groundwork-ui";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { shareText } from "@timmo001/groundwork-pwa";
 import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { VirtualizerController } from "@tanstack/lit-virtual";
@@ -97,6 +99,7 @@ import {
   type PropertyValues,
   render,
 } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -403,7 +406,6 @@ export class Chat extends LitElement {
     bar: { state: true },
     held: { state: true },
     repositories: { state: true },
-    cancelling: { state: true },
     folding: { state: true },
   };
 
@@ -787,8 +789,6 @@ export class Chat extends LitElement {
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
   declare private repositories: ReadonlyArray<Repository>;
-  /** Whether Cancel move was pressed and hasn't answered yet. */
-  declare private cancelling: boolean;
   /** Which of the work rows he has opened or shut, by key, so they survive scrolling out of the virtual list. */
   private readonly toggled = new Map<string, boolean>();
   /** Expand all or Collapse all, pressed for one session: it stands over the setting until the session is left or the setting changes. */
@@ -972,7 +972,6 @@ export class Chat extends LitElement {
     this.bar = undefined;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
-    this.cancelling = false;
     this.folding = undefined;
     // The agents' elapsed times move on once a minute, as the left column's do
     new Clock(this);
@@ -3087,16 +3086,18 @@ export class Chat extends LitElement {
       >${move.message ?? (move.state === "landed" ? `Landed on ${to}` : `Moving to ${to}`)}
       ${
         waiting
-          ? html`<gw-button
-              slot="actions"
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              data-cancel-move
-              ?disabled=${this.cancelling}
-              @click=${() => this.cancelMove(move.id, move.title)}
-              >Cancel move</gw-button
-            >`
+          ? keyed(
+              move.id,
+              html`<gw-action-button
+                slot="actions"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                data-cancel-move=${move.id}
+                .action=${() => this.cancelMove(move.id, move.title)}
+                >Cancel move</gw-action-button
+              >`,
+            )
           : nothing
       }</gw-alert
     >`;
@@ -3105,15 +3106,26 @@ export class Chat extends LitElement {
   private async cancelMove(move: MoveId, title: string) {
     const { remote } = this;
 
-    if (remote === undefined || this.cancelling) return;
+    if (remote === undefined) return;
 
-    this.cancelling = true;
+    let failed: string | undefined;
 
-    try {
-      await Actions.cancelMove(remote, move, capitalised(title));
-    } finally {
-      this.cancelling = false;
-    }
+    await Actions.cancelMove(
+      remote,
+      move,
+      capitalised(title),
+      // The banner leaving says it worked
+      (message, tone) => {
+        if (tone !== "success") failed = message;
+      },
+    );
+
+    if (failed === undefined) return;
+
+    if (this.renderRoot.querySelector(`[data-cancel-move="${move}"]`) === null)
+      toast(failed, { tone: "danger", key: "session" });
+
+    throw new Error(failed);
   }
 
   private banner(coordinator: Coordinator | undefined) {

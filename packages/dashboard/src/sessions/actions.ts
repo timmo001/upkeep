@@ -3,10 +3,12 @@
  * column's rows and the chat header's menu so there is one way to move, stop,
  * archive and copy. Archiving is `sessions.end`, which also ends the
  * session's subagents on the server; a session that is already gone counts as
- * archived. Each outcome is one toast, never a row in a list.
+ * archived. An outcome nothing on screen shows is one toast, never a row in a
+ * list.
  */
 import { Cause, Effect, Option, Schema } from "effect";
 import { getStorage } from "@timmo001/groundwork-ui";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { unauthorized } from "@upkeep/api/remote";
 import { MachineId, type SessionId } from "@upkeep/api/ids";
 import type { MoveId } from "@upkeep/api/moves/Schema";
@@ -14,7 +16,6 @@ import * as MovesService from "@upkeep/api/moves/Service";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import { pinCoordinator } from "../android-app.ts";
-import { announce } from "../decisions/toast.ts";
 import type { Moving } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import type { FocusDialog } from "./focus.ts";
@@ -38,34 +39,30 @@ const reasonOf = (cause: Cause.Cause<unknown>) =>
     ? "the server refused this page"
     : "the server didn't answer";
 
-/**
- * Starts a move and says what came of it: that it's under way, or that it
- * waits for a machine that's offline, or why the server refused (a warning,
- * in its own words).
- */
+/** Says how a session's action went, in the one toast these share. */
+const said = (message: string, tone: "success" | "warning" | "danger") => {
+  toast(message, { tone, key: "session" });
+};
+
+/** Starts a move; says why when the server refused (a warning, in its own words) or it failed. */
 export const move = (
   remote: Remote,
   session: SessionId,
   name: string,
   to: string,
-  toName: string,
-  online: boolean,
 ) =>
   remote.runPromise(
     MovesService.Service.use((moves) =>
       moves.start({ session, to: MachineId.make(to) }),
     ).pipe(
-      Effect.map(() =>
-        online
-          ? announce(`Moving ${name} to ${toName}`, "success")
-          : announce(`${name} moves to ${toName} when it's back`, "success"),
-      ),
+      // The session shows the move, so only a refusal or a failure needs saying
+      Effect.asVoid,
       Effect.catchTag("MoveRefused", (refused) =>
-        Effect.succeed(announce(refused.message, "warning")),
+        Effect.succeed(said(refused.message, "warning")),
       ),
       Effect.catchCause((cause) =>
         Effect.succeed(
-          announce(`Couldn't move ${name}: ${reasonOf(cause)}`, "danger"),
+          said(`Couldn't move ${name}: ${reasonOf(cause)}`, "danger"),
         ),
       ),
     ),
@@ -100,15 +97,7 @@ export const chooseMove = async (
     names: where.names,
   });
 
-  if (to !== undefined)
-    await move(
-      remote,
-      session.id,
-      name,
-      to,
-      machineLabel(where.names, to),
-      isOnline(where, to),
-    );
+  if (to !== undefined) await move(remote, session.id, name, to);
 };
 
 /**
@@ -140,7 +129,7 @@ export const rename = async (
   );
 
   if (reason !== undefined)
-    announce(`Couldn't rename ${session.title}: ${reason}`, "danger");
+    said(`Couldn't rename ${session.title}: ${reason}`, "danger");
 };
 
 /** Where Bring to front opened a session last, to offer first next time. */
@@ -164,7 +153,7 @@ const bringToFront = (
     ).pipe(
       Effect.map((focused) => {
         storage.set(focusKey, on);
-        announce(
+        said(
           focused.opened
             ? `Opened on ${machineLabel(names, focused.machine)}`
             : `Brought to front on ${machineLabel(names, focused.machine)}`,
@@ -172,22 +161,21 @@ const bringToFront = (
         );
       }),
       Effect.catchTags({
-        FocusFailed: (failed) =>
-          Effect.succeed(announce(failed.message, "danger")),
+        FocusFailed: (failed) => Effect.succeed(said(failed.message, "danger")),
         SessionNotFound: () =>
           Effect.succeed(
-            announce(
+            said(
               `Couldn't bring ${name} to front: it is already gone`,
               "danger",
             ),
           ),
         SessionEnded: () =>
           Effect.succeed(
-            announce(`Couldn't bring ${name} to front: it has ended`, "danger"),
+            said(`Couldn't bring ${name} to front: it has ended`, "danger"),
           ),
         NoRunner: () =>
           Effect.succeed(
-            announce(
+            said(
               `Couldn't bring ${name} to front: no connected desktop or machine can show it`,
               "danger",
             ),
@@ -195,10 +183,7 @@ const bringToFront = (
       }),
       Effect.catchCause((cause) =>
         Effect.succeed(
-          announce(
-            `Couldn't bring ${name} to front: ${reasonOf(cause)}`,
-            "danger",
-          ),
+          said(`Couldn't bring ${name} to front: ${reasonOf(cause)}`, "danger"),
         ),
       ),
     ),
@@ -223,7 +208,7 @@ export const focus = async (
   );
 
   if (desktops.length === 0) {
-    announce("No Herdr desktop is connected", "warning");
+    said("No Herdr desktop is connected", "warning");
 
     return;
   }
@@ -239,17 +224,26 @@ export const focus = async (
     await bringToFront(remote, session.id, name, on, where.names);
 };
 
-/** Takes back a move that is waiting for its machine, and says so; a refusal is a warning in the server's words. */
-export const cancelMove = (remote: Remote, move: MoveId, name: string) =>
+/**
+ * Takes back a move that is waiting for its machine, and says so; a refusal is
+ * a warning in the server's words. A button that stays gives `say`, to show
+ * it itself.
+ */
+export const cancelMove = (
+  remote: Remote,
+  move: MoveId,
+  name: string,
+  say = said,
+) =>
   remote.runPromise(
     MovesService.Service.use((moves) => moves.cancel({ move })).pipe(
-      Effect.map(() => announce(`Cancelled moving ${name}`, "success")),
+      Effect.map(() => say(`Cancelled moving ${name}`, "success")),
       Effect.catchTag("MoveRefused", (refused) =>
-        Effect.succeed(announce(refused.message, "warning")),
+        Effect.succeed(say(refused.message, "warning")),
       ),
       Effect.catchCause((cause) =>
         Effect.succeed(
-          announce(`Couldn't cancel the move: ${reasonOf(cause)}`, "danger"),
+          say(`Couldn't cancel the move: ${reasonOf(cause)}`, "danger"),
         ),
       ),
     ),
@@ -258,7 +252,7 @@ export const cancelMove = (remote: Remote, move: MoveId, name: string) =>
 /** Puts a coordinator on the home screen. The launcher asks the person itself, so only a refusal is said. */
 export const pin = async (coordinator: Coordinator) => {
   if (!(await pinCoordinator(coordinator)))
-    announce(`Couldn't add ${coordinator.name} to the home screen`, "warning");
+    said(`Couldn't add ${coordinator.name} to the home screen`, "warning");
 };
 
 /** Stops the turn a session is on and leaves it open; says what came of it. */
@@ -274,11 +268,11 @@ export const stop = (remote: Remote, session: SessionId, name: string) =>
         NoRunner: () => Effect.succeed("no machine is connected to run it"),
       }),
       Effect.catchCause((cause) => Effect.succeed(reasonOf(cause))),
-      Effect.map((reason) =>
-        reason === undefined
-          ? announce(`Stopped ${name}`, "success")
-          : announce(`Couldn't stop ${name}: ${reason}`, "danger"),
-      ),
+      Effect.map((reason) => {
+        // The row shows it stopped
+        if (reason !== undefined)
+          said(`Couldn't stop ${name}: ${reason}`, "danger");
+      }),
     ),
   );
 
@@ -316,7 +310,7 @@ export const archiveSessions = async (
     sessions.map((each) => each.id),
   );
 
-  const said = archiveSummary(
+  const summary = archiveSummary(
     sessions.length,
     failed.map(
       (each) => sessions.find((one) => one.id === each.session)?.title ?? "",
@@ -324,7 +318,7 @@ export const archiveSessions = async (
     failed[0]?.reason,
   );
 
-  if (said !== undefined) announce(said.message, said.tone);
+  if (summary !== undefined) said(summary.message, summary.tone);
 
   return failed.map((each) => each.session);
 };
@@ -333,8 +327,8 @@ export const archiveSessions = async (
 export const copy = async (text: string, what: string) => {
   try {
     await navigator.clipboard.writeText(text);
-    announce(`Copied ${what}`, "success");
+    said(`Copied ${what}`, "success");
   } catch {
-    announce(`Couldn't copy ${what}`, "danger");
+    said(`Couldn't copy ${what}`, "danger");
   }
 };
