@@ -335,8 +335,9 @@ in a toast.
   pairing** a phone or machine.
 - **Machines**, the workers connected and what each can do.
 - **Backups**, and **Notifications**, the push subscriptions.
-- **Coordinators**: each one's description and remit. A remit change shows where
-  a sample routes now and after, and warns of a clash before saving.
+- **Coordinators**: each one's description, remit and the machines its workers
+  use, in order. A remit change shows where a sample routes now and after, and
+  warns of a clash before saving.
 
 ### The command menu
 

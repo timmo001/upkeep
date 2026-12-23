@@ -169,6 +169,11 @@ export const settingsOf = (
     "When your working day ends, in the server's time.",
   ),
   entry(
+    "coordinator-machine",
+    "Coordinators run on",
+    "Every coordinator's session starts on this machine. A fresh session moves there, and its workers stay where they are.",
+  ),
+  entry(
     "opener",
     "Terminal opener (optional)",
     "The command the Herdr connector opens a terminal with.",
@@ -277,6 +282,12 @@ export const settingsOf = (
     "description",
     "Coordinator description",
     "What a coordinator is for.",
+    "coordinators",
+  ),
+  entry(
+    "worker-machines",
+    "Workers' machines",
+    "Where a coordinator's workers go, first on the list first. A worker started on a named machine goes there.",
     "coordinators",
   ),
   entry(

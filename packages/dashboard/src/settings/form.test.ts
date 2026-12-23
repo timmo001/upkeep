@@ -57,6 +57,7 @@ const settings = gen.record({
   owner: gen.option(gen.constantFrom("Sam", "Alex")),
   ownerPerson: gen.option(gen.constantFrom("person.sam", "person.alex")),
   speakers: some(["assist_satellite.kitchen", "assist_satellite.hall"]),
+  machine: gen.option(gen.constantFrom("desk", "server")),
 });
 
 propTest(
@@ -85,6 +86,7 @@ propTest(
       ...(value.speakers.length > 0 && {
         speakers: [...new Set(value.speakers)],
       }),
+      ...(value.machine !== null && { coordinatorMachine: value.machine }),
     };
 
     const held = decodeSettings(

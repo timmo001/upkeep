@@ -39,6 +39,8 @@ export interface SettingsForm {
   readonly start: string;
   readonly end: string;
   readonly opener: string;
+  /** The machine coordinators run on, or blank. */
+  readonly coordinatorMachine: string;
   /** Herdr workspace per coordinator id. */
   readonly spaces: Readonly<Record<string, string>>;
   readonly fresh: string;
@@ -65,6 +67,7 @@ export const toForm = (settings: Settings): SettingsForm => ({
   start: settings.workTime.start,
   end: settings.workTime.end,
   opener: settings.terminalOpener ?? "",
+  coordinatorMachine: settings.coordinatorMachine ?? "",
   spaces: settings.herdrSpaces,
   fresh: String(settings.freshSessionDays),
   kept: String(settings.backupsKept),
@@ -107,6 +110,9 @@ export const candidate = (form: SettingsForm) => {
     ...(form.owner.trim() !== "" && { ownerName: form.owner.trim() }),
     ...(form.ownerPerson !== "" && { ownerPerson: form.ownerPerson }),
     ...(form.speakers.length > 0 && { speakers: form.speakers }),
+    ...(form.coordinatorMachine !== "" && {
+      coordinatorMachine: form.coordinatorMachine,
+    }),
   };
 
   return form.opener.trim() === ""

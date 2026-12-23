@@ -1,6 +1,7 @@
 /**
  * The Settings sheet, `<upkeep-settings>`: every time and rule as a setting,
- * the model profiles, each coordinator's description and remit, tokens and
+ * the model profiles, each coordinator's description, remit and workers'
+ * machines, tokens and
  * pairing, machines, backups and notification subscriptions. It is as wide as
  * the window and still over it, with the sections in a list on the left (each
  * with its icon, a line of what is in it and a count where one helps) and the
@@ -30,7 +31,7 @@ import type {
 import { route } from "@upkeep/api/coordinators/route";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { CoordinatorId } from "@upkeep/api/ids";
-import { AutomationId } from "@upkeep/api/ids";
+import { AutomationId, MachineId } from "@upkeep/api/ids";
 import type {
   Ranked,
   Recommendations,
@@ -108,6 +109,8 @@ import "@timmo001/groundwork-ui/define/gw-pairing.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import "@timmo001/groundwork-ui/define/gw-sortable.ts";
+import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import type { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
@@ -221,6 +224,8 @@ interface CoordForm {
   readonly name: string;
   readonly description: string;
   readonly texts: RemitTexts;
+  /** The machines its workers use, in order. */
+  readonly machines: ReadonlyArray<MachineId>;
 }
 
 interface PreviewRow {
@@ -326,6 +331,11 @@ interface Field {
 }
 
 const widthKey = "upkeep.settings.list.width";
+
+const sameOrder = (
+  a: ReadonlyArray<string>,
+  b: ReadonlyArray<string> | undefined,
+) => JSON.stringify(a) === JSON.stringify(b ?? []);
 
 /** How long a jump from the search waits for its setting to be drawn, or for the answer to the question before it. */
 const markWaitMs = 5000;
@@ -1403,6 +1413,7 @@ export class SettingsSheet extends Sheet implements Guard {
       <div class="group">
         <h3>Sessions and backups</h3>
         <div class="fields">
+          ${this.coordinatorMachineField(form)}
           ${this.field("opener", form.opener, (opener) => this.edit({ opener }))}
           ${this.field("fresh", form.fresh, (fresh) => this.edit({ fresh }), { type: "number" })}
           ${this.field("kept", form.kept, (kept) => this.edit({ kept }), { type: "number" })}
@@ -2386,6 +2397,7 @@ export class SettingsSheet extends Sheet implements Guard {
         name: found.name,
         description: found.description,
         texts: remitTexts(found.remit),
+        machines: found.workerMachines ?? [],
       }
     );
   }
@@ -2448,6 +2460,9 @@ export class SettingsSheet extends Sheet implements Guard {
         remit: Object.assign({}, found.remit, remit),
       });
 
+    if (!sameOrder(form.machines, found.workerMachines))
+      patch = patched(patch, { workerMachines: form.machines });
+
     const update = patch;
 
     this.call(
@@ -2471,8 +2486,113 @@ export class SettingsSheet extends Sheet implements Guard {
       (error) =>
         Predicate.isTagged(error, "RemitClash")
           ? `Refused: ${error.entry} is already in ${this.nameOf(error.other)}'s remit.`
-          : "That coordinator no longer exists.",
+          : Predicate.isTagged(error, "BadMachineList")
+            ? `Refused: ${this.machineName(error.machine)} is ${error.reason === "repeated" ? "on the list twice" : "not a known machine"}.`
+            : "That coordinator no longer exists.",
     );
+  }
+
+  private machineName(id: MachineId) {
+    const found = this.machines.find((each) => each.id === id);
+
+    return found === undefined ? id : nameOf(found);
+  }
+
+  /** The machines a coordinator's workers use, first first, each removable, with one to add. */
+  private workerMachinesField(found: Coordinator, form: CoordForm) {
+    const { label, help } = this.about("worker-machines");
+
+    const rest = this.machines.filter(
+      (each) => !form.machines.includes(each.id),
+    );
+
+    const set = (machines: ReadonlyArray<MachineId>) =>
+      this.editCoordinator(found, { machines });
+
+    return html`<div
+      class="group"
+      data-field="worker-machines"
+      data-find="worker-machines"
+    >
+      <h3>${label}</h3>
+      <p class="muted">${help}</p>
+      <gw-sortable
+        label=${label}
+        empty-label="Any machine with room"
+        .items=${form.machines.map((id) => ({
+          value: id,
+          label: this.machineName(id),
+        }))}
+        @change=${(event: Event) => {
+          if (event.target instanceof GwSortable)
+            set(event.target.items.map((item) => MachineId.make(item.value)));
+        }}
+      >
+        ${repeat(
+          form.machines,
+          (id) => id,
+          (id) =>
+            html`<gw-button
+              slot="end-${id}"
+              size="small"
+              variant="ghost"
+              data-remove-machine=${id}
+              @click=${() => set(form.machines.filter((each) => each !== id))}
+              >Remove</gw-button
+            >`,
+        )}
+      </gw-sortable>
+      ${
+        rest.length === 0
+          ? nothing
+          : html`<gw-select
+              label="Add a machine"
+              data-add-machine
+              .value=${live("")}
+              .options=${[
+                { value: "", label: "Choose a machine" },
+                ...rest.map((each) => ({
+                  value: each.id,
+                  label: nameOf(each),
+                })),
+              ]}
+              @change=${(event: Event) => {
+                const picked = valueOf(event);
+
+                if (picked !== "")
+                  set([...form.machines, MachineId.make(picked)]);
+              }}
+            ></gw-select>`
+      }
+    </div>`;
+  }
+
+  /** Where every coordinator's session starts, among the settings. */
+  private coordinatorMachineField(form: SettingsForm) {
+    const { label, help } = this.about("coordinator-machine");
+    const picked = form.coordinatorMachine;
+
+    return html`<gw-select
+      label=${label}
+      hint=${help}
+      data-field="coordinator-machine"
+      data-find="coordinator-machine"
+      .value=${picked}
+      .options=${[
+        { value: "", label: "Any machine with room" },
+        ...this.machines.map((each) => ({
+          value: each.id,
+          label: nameOf(each),
+        })),
+        // A forgotten one stays listed, so it can be seen and changed
+        ...(picked === "" || this.machines.some((each) => each.id === picked)
+          ? []
+          : [{ value: picked, label: picked }]),
+      ]}
+      @change=${(event: Event) => {
+        this.edit({ coordinatorMachine: valueOf(event) });
+      }}
+    ></gw-select>`;
   }
 
   /** Asks the server where the sample goes now, and the same routing over the edited remit for after. */
@@ -2534,7 +2654,8 @@ export class SettingsSheet extends Sheet implements Guard {
       form.name !== found.name ||
       form.description !== found.description ||
       parsed.remit === undefined ||
-      !sameRemit(parsed.remit, found.remit)
+      !sameRemit(parsed.remit, found.remit) ||
+      !sameOrder(form.machines, found.workerMachines)
     );
   }
 
@@ -2553,6 +2674,7 @@ export class SettingsSheet extends Sheet implements Guard {
         ${this.text("name", "Name", form.name, (name) => this.editCoordinator(found, { name }))}
         ${this.text("description", "Description", form.description, (description) => this.editCoordinator(found, { description }), { multiline: true })}
       </div>
+      ${this.workerMachinesField(found, form)}
       <div class="fields">
         ${remitFields.map((field) =>
           this.text(
@@ -2652,7 +2774,9 @@ export class SettingsSheet extends Sheet implements Guard {
         const changed =
           form.name !== found.name ||
           form.description !== found.description ||
-          (parsed.remit !== undefined && !sameRemit(parsed.remit, found.remit));
+          (parsed.remit !== undefined &&
+            !sameRemit(parsed.remit, found.remit)) ||
+          !sameOrder(form.machines, found.workerMachines);
 
         return save(
           "coordinator",
