@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { CoordinatorId, MachineId, RepoSlug } from "@upkeep/api/ids";
 import type { Recommendations } from "@upkeep/api/infra/Recommendations";
-import type { Settings } from "@upkeep/api/infra/Schema";
+import type { LoadLimits, Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import { Profile } from "@upkeep/api/sessions/Schema";
@@ -140,6 +140,51 @@ test("a save that leaves out who answers, where coordinators run or the load lim
     loadLimits,
   });
   expect(saved.cleared).toEqual(saved.before);
+});
+
+test("the in-use limits and the disk floor are refused outside their ranges, and a save without them keeps them", async () => {
+  const older = {
+    full: { memory: 70, swap: 50 },
+    stressed: { memory: 85, swap: 75 },
+    loadMultiple: 1.5,
+  };
+
+  const newer = {
+    ...older,
+    inUse: { memory: 50, loadMultiple: 0.6 },
+    minFreeDiskGb: 0,
+  };
+
+  const saved = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const settings = yield* infra.settings();
+
+      const save = (loadLimits: LoadLimits) =>
+        infra.setSettings(Struct.assign(settings, { loadLimits }));
+
+      yield* save(newer);
+
+      const refused = yield* Effect.forEach(
+        [
+          { inUse: { memory: 9, loadMultiple: 0.6 } },
+          { inUse: { memory: 71, loadMultiple: 0.6 } },
+          { inUse: { memory: 50, loadMultiple: 0.4 } },
+          { inUse: { memory: 50, loadMultiple: 1.6 } },
+          { minFreeDiskGb: -1 },
+        ],
+        (bad) => Effect.flip(save({ ...newer, ...bad })),
+      );
+
+      return {
+        refused: refused.map((error) => error._tag),
+        kept: (yield* save(older)).loadLimits,
+      };
+    }),
+  );
+
+  expect(saved.refused).toEqual(Array(5).fill("SettingsRefused"));
+  expect(saved.kept).toEqual(newer);
 });
 
 test("emptying a filled list of tracked repositories is refused", async () => {

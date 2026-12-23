@@ -4,7 +4,7 @@
  * baseline writes it, and a restore refuses any store without it, so a
  * legacy store can never be restored into this build.
  */
-import { Effect, Schema, SchemaGetter } from "effect";
+import { Effect, Schema, SchemaGetter, Struct } from "effect";
 import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
 import { Profile, Role } from "../sessions/Schema.ts";
 
@@ -42,6 +42,12 @@ export const LoadLimits = Schema.Struct({
   full: MemoryLimit,
   stressed: MemoryLimit,
   loadMultiple: Schema.Finite,
+  /** The full limits while someone is at the machine. Left out, `defaultInUseLimits`. */
+  inUse: Schema.optionalKey(
+    Schema.Struct({ memory: Schema.Finite, loadMultiple: Schema.Finite }),
+  ),
+  /** Under this much free disk a machine takes nothing new; 0 is no floor. Left out, `defaultMinFreeDiskGb`. */
+  minFreeDiskGb: Schema.optionalKey(Schema.Finite),
 });
 
 export interface LoadLimits extends Schema.Schema.Type<typeof LoadLimits> {}
@@ -51,6 +57,23 @@ export const defaultLoadLimits: LoadLimits = {
   stressed: { memory: 85, swap: 75 },
   loadMultiple: 1.5,
 };
+
+export const defaultInUseLimits = { memory: 65, loadMultiple: 0.8 };
+
+export const defaultMinFreeDiskGb = 25;
+
+/** `limits` with what it leaves out filled in; a default in-use limit is never looser than the full one. */
+export const resolveLoadLimits = (limits: LoadLimits = defaultLoadLimits) =>
+  Struct.assign(limits, {
+    inUse: limits.inUse ?? {
+      memory: Math.min(defaultInUseLimits.memory, limits.full.memory),
+      loadMultiple: Math.min(
+        defaultInUseLimits.loadMultiple,
+        limits.loadMultiple,
+      ),
+    },
+    minFreeDiskGb: limits.minFreeDiskGb ?? defaultMinFreeDiskGb,
+  });
 
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({

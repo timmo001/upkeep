@@ -59,7 +59,13 @@ const list = (keys: ReadonlyArray<string>) =>
   keys.length === 0 ? "none" : keys.join(", ");
 
 /** Why load limits can't work, if they can't. The floors keep the lower limits a machine calms down under above zero. */
-const senseless = ({ full, stressed, loadMultiple }: LoadLimits) => {
+const senseless = ({
+  full,
+  stressed,
+  loadMultiple,
+  inUse,
+  minFreeDiskGb,
+}: LoadLimits) => {
   if ([full.memory, full.swap, stressed.memory, stressed.swap].some(over100))
     return "A memory or swap limit can't be over 100%";
 
@@ -68,6 +74,18 @@ const senseless = ({ full, stressed, loadMultiple }: LoadLimits) => {
 
   if (stressed.memory < full.memory || stressed.swap < full.swap)
     return "Stressed can't be under full";
+
+  if (inUse !== undefined && (inUse.memory < 10 || inUse.loadMultiple < 0.5))
+    return "While in use, full can't be under 10% memory or half the threads";
+
+  if (
+    inUse !== undefined &&
+    (inUse.memory > full.memory || inUse.loadMultiple > loadMultiple)
+  )
+    return "While in use, full can't be over what it is otherwise";
+
+  if (minFreeDiskGb !== undefined && minFreeDiskGb < 0)
+    return "The free disk floor can't be under 0";
 
   return undefined;
 };
@@ -118,9 +136,21 @@ export const make = Effect.gen(function* () {
     const {
       coordinatorMachine = previous.coordinatorMachine ?? null,
       homeCoordinator = previous.homeCoordinator ?? null,
-      loadLimits = previous.loadLimits ?? null,
+      loadLimits: saved = previous.loadLimits ?? null,
       ...rest
     } = input;
+
+    // The same within the limits, for a client from before the later ones
+    const { inUse, minFreeDiskGb } = previous.loadLimits ?? {};
+
+    const loadLimits =
+      saved === null
+        ? null
+        : {
+            ...(inUse !== undefined && { inUse }),
+            ...(minFreeDiskGb !== undefined && { minFreeDiskGb }),
+            ...saved,
+          };
 
     const refused = loadLimits === null ? undefined : senseless(loadLimits);
 
