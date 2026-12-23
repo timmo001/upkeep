@@ -146,6 +146,9 @@ const revisionIds = /\["([^"\]]+\/[^"\]]+@\d+)"\]/g;
 /** The `<message id>/<key>` of a question, from either form of its id. */
 const questionOf = (id: string) => id.split("@")[0] ?? id;
 
+/** Who the Inbox says a message is from when no one else is named; without it, "Script". */
+const sender = "Upkeep";
+
 /** How many refusals of one picked card a withdrawal follows. */
 const maxTries = 12;
 
@@ -205,6 +208,7 @@ export const layer = Layer.effect(
     const base = (input: KeyedInboxSend) => ({
       body: input.send.body,
       idempotency_key: input.key,
+      agent_name: input.send.agentName ?? sender,
     });
 
     /** The guided review of a held review item's change, when it has a saved diff and this machine's Inbox takes it. */
@@ -323,6 +327,7 @@ export const layer = Layer.effect(
               body: target.body,
               idempotency_key: `${input.key}:again`,
               subject: subjectOf(target.body),
+              agent_name: target.agentName ?? sender,
             },
             Sent,
           );
@@ -341,6 +346,7 @@ export const layer = Layer.effect(
                   review: true,
                   body: guide.body,
                   idempotency_key: input.key,
+                  agent_name: target.agentName ?? sender,
                   ...where,
                 },
                 Sent,
@@ -357,7 +363,17 @@ export const layer = Layer.effect(
           thread: sent.thread_id,
           message: sent.message_id,
         }).pipe(Effect.orDie);
-      }).pipe(Effect.mapError(unreachable));
+      }).pipe(
+        Effect.mapError((error) =>
+          "thread" in input.send && gone(error)
+            ? new InboxUnreachable({
+                door: identity.machine,
+                message: error.message,
+                threadMissing: true,
+              })
+            : unreachable(error),
+        ),
+      );
 
     const withdraw = (
       input: InboxWithdraw,
@@ -365,6 +381,7 @@ export const layer = Layer.effect(
       const note = {
         body: input.reason.trim() === "" ? "No longer needed." : input.reason,
         reply_to: input.message,
+        agent_name: sender,
       };
 
       // The Inbox refuses a key reused with other parameters, so the

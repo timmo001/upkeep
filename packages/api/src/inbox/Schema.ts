@@ -155,7 +155,12 @@ export interface ThreadFilter extends Schema.Schema.Type<typeof ThreadFilter> {}
 
 export class InboxUnreachable extends Schema.TaggedError<InboxUnreachable>()(
   "InboxUnreachable",
-  { door: Schema.optionalKey(MachineId), message: Schema.String },
+  {
+    door: Schema.optionalKey(MachineId),
+    message: Schema.String,
+    /** The door answered: the thread a send was for isn't in its Inbox. */
+    threadMissing: Schema.optionalKey(Schema.Boolean),
+  },
 ) {}
 
 export class ThreadNotFound extends Schema.TaggedError<ThreadNotFound>()(
