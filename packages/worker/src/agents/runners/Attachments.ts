@@ -99,7 +99,12 @@ export const withFiles = (text: string, placed: ReadonlyArray<Placed>) => {
   return text === "" ? block : `${text}\n\n${block}`;
 };
 
-const line = /^- (.+) \(([^()]+), ([^()]+)\): (.+)$/;
+// A command template can put text straight after the list, or join its lines with spaces
+const entry =
+  /\s*- (.+?) \(([^()\n]+), ([^()\n]+)\): (not on the server any more|.*?\/file_[0-9A-Z]{26}\.[a-z0-9]+)/y;
+
+// A template that takes its arguments by position also loses the apostrophe
+const headings = [heading, heading.replace("'", " ")];
 
 const stored = /\/(file_[0-9A-Z]{26})\.[a-z0-9]+$/;
 
@@ -110,24 +115,31 @@ export interface Listed {
   readonly files: ReadonlyArray<FilePart>;
 }
 
-/** A message's own words, and the files listed after them. */
+/** A message's own words, and the files listed in it. */
 export const splitFiles = (text: string): Listed => {
-  const at = text.lastIndexOf(heading);
+  const at = Math.max(...headings.map((each) => text.lastIndexOf(each)));
   const none: Listed = { text, files: [] };
 
-  if (at === -1 || (at !== 0 && !text.slice(0, at).endsWith("\n\n")))
-    return none;
+  if (at === -1) return none;
 
-  const lines = text
-    .slice(at + heading.length)
-    .split("\n")
-    .slice(1)
-    .map((each) => line.exec(each));
+  const entries: Array<RegExpExecArray> = [];
+  let end = at + heading.length;
 
-  if (lines.length === 0 || lines.includes(null)) return none;
+  for (;;) {
+    entry.lastIndex = end;
 
-  const files = lines.flatMap((found): ReadonlyArray<FilePart> => {
-    const [, name = "", mime = "", size = "", path = ""] = found ?? [];
+    const found = entry.exec(text);
+
+    if (found === null) break;
+
+    entries.push(found);
+    end = entry.lastIndex;
+  }
+
+  if (entries.length === 0) return none;
+
+  const files = entries.flatMap((found): ReadonlyArray<FilePart> => {
+    const [, name = "", mime = "", size = "", path = ""] = found;
     const id = stored.exec(path)?.[1];
 
     return id !== undefined && isFileId(id)
@@ -135,7 +147,17 @@ export const splitFiles = (text: string): Listed => {
       : [];
   });
 
-  return { text: text.slice(0, at).replace(/\n\n$/, ""), files };
+  const before = text.slice(0, at).trimEnd();
+  const after = text.slice(end).trimEnd();
+
+  const rest =
+    before === ""
+      ? after.trimStart()
+      : after.startsWith("\n")
+        ? `${before}\n\n${after.trimStart()}`
+        : `${before}${after}`;
+
+  return { text: rest, files };
 };
 
 export interface Prompt {

@@ -4,7 +4,9 @@
  */
 import { expect, test } from "bun:test";
 import { Option, type Schema } from "effect";
+import { RequestFileId } from "@upkeep/api/files";
 import type * as Wire from "@upkeep/opencode-client/Schema";
+import { withFiles } from "./Attachments.ts";
 import { toTranscript } from "./Transcript.ts";
 
 const user = (
@@ -139,4 +141,47 @@ test("an assistant message lists the sessions its subagent calls started, each o
   });
 
   expect(Option.getOrUndefined(none)?.children).toBeUndefined();
+});
+
+test("files listed inside a command's expanded message are chips, whatever its template did with them", () => {
+  const id = "file_01J00000000000000000000000";
+  const path = `/home/a user/.cache/upkeep/attachments/${id}/${id}.txt`;
+  const prompt = withFiles("fix it", [
+    {
+      file: {
+        id: RequestFileId.make(id),
+        name: "notes.txt",
+        mime: "text/plain",
+        bytes: 3,
+      },
+      path: Option.some(path),
+    },
+  ]);
+
+  // $ARGUMENTS mid-template, and $1 $2, which joins words and drops the apostrophe
+  const inside = user(`Triage this: ${prompt}. Then report.`, []);
+  const byPosition = user(
+    `Look at fix\n${prompt.split(/\s+|'/).slice(1).join(" ")}`,
+    [],
+  );
+
+  expect(Option.map(inside, (shown) => shown.text)).toEqual(
+    Option.some("Triage this: fix it. Then report."),
+  );
+  expect(Option.map(byPosition, (shown) => shown.text)).toEqual(
+    Option.some("Look at fix\nit"),
+  );
+
+  for (const shown of [inside, byPosition])
+    expect(Option.map(shown, (each) => each.parts)).toEqual(
+      Option.some([
+        {
+          type: "file",
+          id,
+          name: "notes.txt",
+          mime: "text/plain",
+          size: "3 B",
+        },
+      ]),
+    );
 });

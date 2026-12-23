@@ -23,6 +23,7 @@ import {
 } from "effect";
 import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
+import { Attachments } from "./Attachments.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { layer, newRecording } from "./testing.ts";
 import { markingOf } from "./meta.ts";
@@ -246,6 +247,70 @@ test("a cold folder is read until it settles, denied skills are left out, and a 
 
   expect(refused.message).toBe(
     "OpenCode refused (404): Command not found: nope",
+  );
+
+  await runtime.dispose();
+});
+
+test("a command is run again without a picture OpenCode can't read, and any other refusal stands", async () => {
+  const runtime = open({
+    attachments: Layer.succeed(
+      Attachments,
+      Attachments.of({
+        prompt: (text) =>
+          Effect.succeed({
+            text,
+            files: [{ uri: "file:///tmp/bad.png", name: "bad.png" }],
+          }),
+      }),
+    ),
+  });
+
+  fake.lists = {
+    commands: [
+      { name: "look", expands: "Look." },
+      { name: "broken", fails: "Shell interpolation failed for bad.png" },
+    ],
+    skills: [],
+    agents: [],
+    references: [],
+  };
+  fake.unreadable.add("bad.png");
+
+  const made = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.start(run("k"))),
+  );
+
+  const command = (key: string, name: string) =>
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.command({
+        key,
+        session: made.id,
+        name,
+        text: "this",
+        files: [],
+      }),
+    );
+
+  const ran = await runtime.runPromise(command("c-1", "look"));
+  const refused = await runtime.runPromise(
+    Effect.flip(command("c-2", "broken")),
+  );
+
+  // One run refused over the picture and one without it; the other refusal once
+  expect(fake.commands.map((each) => each.name)).toEqual([
+    "look",
+    "look",
+    "broken",
+  ]);
+  expect(
+    fake.sessions
+      .get(made.id)
+      ?.messages.filter((each) => each.text === "Look.\n\nthis")
+      .map((each) => each.id),
+  ).toEqual([ran.message ?? ""]);
+  expect(refused.message).toBe(
+    "OpenCode refused (500): Shell interpolation failed for bad.png",
   );
 
   await runtime.dispose();

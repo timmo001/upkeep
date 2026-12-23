@@ -18,7 +18,11 @@ import {
 } from "@upkeep/api/channel";
 import type { SessionId } from "@upkeep/api/ids";
 import type { Commanded, Runner, Session } from "@upkeep/api/sessions/Schema";
-import { OpenCode, type PromptOptions } from "@upkeep/opencode-client/Client";
+import {
+  OpenCode,
+  type PromptFile,
+  type PromptOptions,
+} from "@upkeep/opencode-client/Client";
 import * as ModelState from "@upkeep/opencode-client/ModelState";
 import {
   Effect,
@@ -77,6 +81,17 @@ export const layer = Layer.effect(
               : oc.prompt(session, prompt.text, [], options),
           ),
         );
+
+    // A command's rejection is only retried when it's about a picture: running
+    // it again reruns its template's shell lines
+    const refusedPicture = (
+      message: string,
+      files: ReadonlyArray<PromptFile>,
+    ) =>
+      /^(Image|Attachment|Unable to read attachment)\b/.test(message) &&
+      files.some(
+        ({ name, uri }) => message.includes(name) || message.includes(uri),
+      );
 
     const keep = <A>(into: Map<string, A>, key: string, value: A) => {
       into.set(key, value);
@@ -288,7 +303,14 @@ export const layer = Layer.effect(
             if (before !== undefined) return Effect.succeed(before);
 
             return Effect.gen(function* () {
-              const prompt = yield* attachments.prompt(text, files ?? []);
+              // OpenCode names an MCP prompt `<server>:<prompt>`; it takes its
+              // arguments by position and drops the rest, so its files are
+              // listed in a message of their own
+              const apart = name.includes(":") && (files?.length ?? 0) > 0;
+              const prompt = yield* attachments.prompt(
+                apart ? "" : text,
+                files ?? [],
+              );
 
               return yield* Effect.gen(function* () {
                 if (steer === true) yield* oc.interrupt(session);
@@ -297,16 +319,38 @@ export const layer = Layer.effect(
                 // message that wasn't there before
                 const had = new Set(yield* userMessages(session));
 
-                yield* oc.command(session, {
-                  name,
-                  text: prompt.text,
-                  files: prompt.files,
-                  skills,
-                });
+                const run = (pictures: ReadonlyArray<PromptFile>) =>
+                  oc.command(session, {
+                    name,
+                    text: apart ? text : prompt.text,
+                    files: pictures,
+                    skills,
+                  });
+
+                yield* run(prompt.files).pipe(
+                  Effect.catchTag("OpenCodeRejected", (error) =>
+                    refusedPicture(error.message, prompt.files)
+                      ? run([])
+                      : Effect.fail(error),
+                  ),
+                );
 
                 const message = (yield* userMessages(session)).find(
                   (id) => !had.has(id),
                 );
+
+                // The command has run, so a failure here mustn't have it sent again
+                if (apart)
+                  yield* oc
+                    .prompt(session, prompt.text, [])
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning(
+                          "Listing a command's files failed",
+                          cause,
+                        ),
+                      ),
+                    );
 
                 return message === undefined ? {} : { message };
               }).pipe(onSession(session));

@@ -147,6 +147,11 @@ const CommandNotFound = Schema.TaggedStruct("CommandNotFoundError", {
   message: Schema.String,
 });
 
+const CommandExecution = Schema.TaggedStruct("CommandExecutionError", {
+  command: Schema.String,
+  message: Schema.String,
+});
+
 const Replied = Schema.Struct({ decision: Schema.String });
 
 const decodeReplied = Schema.decodeUnknownOption(Replied);
@@ -213,12 +218,15 @@ export class FakeOpenCode {
   }> = [];
   /** While set, what a prompt or command makes waits in the inbox instead of reaching the transcript. */
   holding = false;
-  /** What each folder lists, the same for every folder. A command expands to `expands` with its arguments, or makes no message. */
+  /** The names of pictures a command is refused over, as OpenCode can't decode them. */
+  unreadable = new Set<string>();
+  /** What each folder lists, the same for every folder. A command expands to `expands` with its arguments, or makes no message; one with `fails` is refused with it. */
   lists: {
     commands: ReadonlyArray<{
       readonly name: string;
       readonly description?: string;
       readonly expands?: string;
+      readonly fails?: string;
     }>;
     skills: ReadonlyArray<{ readonly id: string; readonly name: string }>;
     agents: ReadonlyArray<Schema.Json>;
@@ -954,6 +962,21 @@ export class FakeOpenCode {
       });
       this.trail.push(`command ${session.id}`);
 
+      const bad = (input.value.files ?? []).find((file) =>
+        this.unreadable.has(file.name),
+      );
+      const failure =
+        command.fails ??
+        (bad === undefined
+          ? undefined
+          : `Image could not be decoded: ${bad.name}`);
+
+      if (failure !== undefined)
+        return this.json(
+          request,
+          500,
+          CommandExecution.make({ command: name, message: failure }),
+        );
       if (command.expands !== undefined)
         this.admit(session, `${command.expands}\n\n${text}`.trim());
 

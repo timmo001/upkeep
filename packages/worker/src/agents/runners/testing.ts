@@ -220,7 +220,11 @@ export const layer = (
   fake: FakeOpenCode,
   root: string,
   recording: Recording,
-  options: { readonly file?: File; readonly path?: string } = {},
+  options: {
+    readonly file?: File;
+    readonly path?: string;
+    readonly attachments?: Layer.Layer<Attachments.Attachments>;
+  } = {},
 ) => {
   register(root);
 
@@ -231,7 +235,7 @@ export const layer = (
     coordinatorsLayer,
     Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
     layerOf(options.file ?? {}),
-    Attachments.layerNone,
+    options.attachments ?? Attachments.layerNone,
   ).pipe(
     Layer.provideMerge(BunServices.layer),
     Layer.provideMerge(layerConfig(root, options.path)),
