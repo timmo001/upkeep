@@ -19,7 +19,9 @@
  * no header in the chat) whose theme button opens the modes and themes, and that the
  * header's held count is the server's and Decisions'. The right column shows
  * General's standard Status rows and its own note, open unless it was shut,
- * after a reload too.
+ * after a reload too. A machine that reports itself short of memory is named
+ * in the right column's Machines card, and in the strip under the header while
+ * that column isn't showing, until it recovers.
  *
  * Loading a shortcut starts a fresh document, which brings the page's streams
  * back, so the count checks hold again after it; they hold while `inputs` is 0.
@@ -28,10 +30,14 @@ import { expect } from "@anomaly/tear/mbt";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
+import { defaultLoadLimits } from "@upkeep/api/infra/Schema";
 import * as Log from "@upkeep/api/log/Service";
+import * as Machines from "@upkeep/api/machines/Service";
+import { protocol } from "@upkeep/api/protocol";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
-import { Effect, Schema } from "effect";
+import { Connections } from "@upkeep/system-test/harness";
+import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { launchers, serverView } from "./system-harness.ts";
@@ -120,10 +126,86 @@ const seed = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
-type Act = { readonly hold: number } | { readonly answer: number };
+type Act =
+  | { readonly hold: number }
+  | { readonly answer: number }
+  | { readonly load: "stressed" | "calm" };
+
+const strained = MachineId.make("worker-b");
+
+/** A connected machine whose readings are spread over the last minute, so the server settles on a state at once. */
+const report = (short: boolean) =>
+  Effect.gen(function* () {
+    const connections = yield* Connections;
+
+    if (Option.isNone(yield* connections.get(strained))) {
+      yield* (yield* Machines.Service).hello({
+        machine: strained,
+        protocol,
+        version: "1.0.0",
+        instance: "suite",
+        capabilities: {
+          os: "linux",
+          arch: "x64",
+          runners: [],
+          tools: [],
+          steps: [],
+        },
+      });
+
+      yield* connections.ready(
+        {
+          number: yield* connections.next,
+          machine: strained,
+          // Nothing calls this worker: it only reports
+          client: undefined as never,
+          close: Effect.void,
+          isOpen: () => true,
+        },
+        Effect.void,
+      );
+    }
+
+    const connection = yield* connections.get(strained);
+
+    if (Option.isNone(connection)) return;
+
+    const real = yield* Clock.Clock;
+
+    for (const seconds of [62, 31, 0]) {
+      const now = real.currentTimeMillisUnsafe() - seconds * 1000;
+
+      yield* connections
+        .report(
+          connection.value,
+          {
+            at: DateTime.makeUnsafe(now),
+            memory: { used: short ? 91 : 40, total: 100 },
+            swap: { used: short ? 88 : 5, total: 100 },
+            processor: 20,
+            loadAverage: 1,
+            threads: 8,
+          },
+          defaultLoadLimits,
+        )
+        .pipe(
+          Effect.provideService(Clock.Clock, {
+            currentTimeMillisUnsafe: () => now,
+            currentTimeMillis: Effect.succeed(now),
+            currentTimeNanosUnsafe: () => BigInt(now) * 1_000_000n,
+            currentTimeNanos: Effect.succeed(BigInt(now) * 1_000_000n),
+            monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+            monotonicTimeNanos: real.monotonicTimeNanos,
+            sleep: (duration) => real.sleep(duration),
+          }),
+        );
+    }
+  });
 
 const act = (action: Act) =>
   Effect.gen(function* () {
+    if ("load" in action) return yield* report(action.load === "stressed");
+
     const held = yield* Held.Service;
 
     if ("hold" in action)
@@ -155,9 +237,12 @@ const ServerView = Schema.Struct({
   handovers: Schema.Number,
   work: Schema.String,
   log: Schema.String,
+  /** The reporting machine's state, `none` before it has reported. */
+  load: Schema.String,
 });
 
 const observe = Effect.gen(function* () {
+  const machines = yield* (yield* Machines.Service).list();
   const open = yield* (yield* Held.Service).list({ states: ["open"] });
   const work = yield* (yield* Work.Service).list({});
   const log = yield* (yield* Log.Service).search({ text: zebra, limit: 5 });
@@ -178,6 +263,7 @@ const observe = Effect.gen(function* () {
     ).length,
     work: work.find((found) => found.title === "Zebra work")?.id ?? "",
     log: log[0]?.id ?? "",
+    load: machines.find((each) => each.id === strained)?.load?.state ?? "none",
   };
 });
 
@@ -206,6 +292,11 @@ const ViewSchema = Schema.Struct({
   viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
   /** The chip on the menu's Decisions row. */
   decisionsChip: Schema.NullOr(Schema.String),
+  /** The reporting machine's line in the Machines card, and the strip while it's open. */
+  machines: Schema.Struct({
+    row: Schema.NullOr(Schema.String),
+    strip: Schema.NullOr(Schema.String),
+  }),
   /** The element that carries the jump button's held count: its own Groundwork button beside the jump button. */
   badge: Schema.NullOr(Schema.String),
   /** The same count where else it shows, when that's drawn: the Needs-you heading. */
@@ -434,6 +525,20 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 option.value === "sheet:decisions",
             )?.chip ?? null)
           : null,
+        machines: {
+          row:
+            app
+              ?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector("upkeep-machines-card")
+              ?.shadowRoot?.querySelector('[data-machine="worker-b"] .words')
+              ?.textContent?.trim() ?? null,
+          strip:
+            app
+              ?.querySelector("upkeep-machine-strip")
+              ?.shadowRoot?.querySelector("gw-banner[open] span")
+              ?.textContent?.replace(/\s+/g, " ")
+              .trim() ?? null,
+        },
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         counts: {
           needs: (() => {
@@ -834,7 +939,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     )
       return [step(drive<DriveAct, Act>({ kind: "probe" }))];
 
+    // A machine turns stressed, a phone shows the strip, and both clear when it recovers, before anything else
+    if (server.load === "none")
+      return [step({ server: { load: "stressed" as const } })];
+
+    if (server.load === "stressed" && view.viewport.width >= 600)
+      return [step({ page: { kind: "resize" as const, to: "phone" as const } })];
+
+    if (server.load === "stressed" && view.machines.strip !== null)
+      return [step({ server: { load: "calm" as const } })];
+
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
+      step({ server: { load: "stressed" } }),
+      step({ server: { load: "calm" } }),
       step({ page: { kind: "resize", to: "wide" } }),
       step({ page: { kind: "resize", to: "narrow" } }),
       step({ page: { kind: "resize", to: "phone" } }),
@@ -935,6 +1052,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         expect(view.wikiPicked, "the-wiki-list-marks-the-open-page").toEqual(
           wikiPath,
         );
+    }
+
+    // The Machines card and the strip say what the server says of the machine
+    const columnShowing =
+      !view.drawers.includes("right") && !view.collapsed.includes("right");
+
+    if (server.load === "stressed") {
+      if (view.machines.row !== null)
+        expect(view.machines.row, "the-card-says-what-is-short").toEqual(
+          "Memory 91%, swap 88%",
+        );
+
+      expect(
+        view.machines.strip !== null,
+        "the-strip-shows-while-the-column-does-not",
+      ).toEqual(!columnShowing);
+    } else {
+      expect(view.machines.strip, "no-strip-once-it-recovers").toEqual(null);
+      expect(
+        view.machines.row?.includes("swap") ?? false,
+        "the-card-clears-when-it-recovers",
+      ).toEqual(false);
     }
 
     // Docking both columns at their least would leave the chat under its room below 55rem, so the right is a drawer there, and a phone's left is too

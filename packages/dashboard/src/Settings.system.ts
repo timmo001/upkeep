@@ -317,6 +317,10 @@ const ViewSchema = Schema.Struct({
   ),
   /** Whether any of the Android app's own controls (Change address, this phone's push switch) is drawn: none outside the app. */
   appControls: Schema.Boolean,
+  /** The Machines section's stressed memory field, and whether its limits say they're saved. */
+  limits: Schema.NullOr(
+    Schema.Struct({ memory: Schema.String, saved: Schema.Boolean }),
+  ),
   /** The section shown (none on a list), the page it is on and whether the width puts them on pages of their own. */
   section: Schema.String,
   page: Schema.String,
@@ -374,6 +378,7 @@ type DriveAct =
   | { readonly kind: "refresh" }
   | { readonly kind: "unrepo"; readonly slug: string }
   | { readonly kind: "save"; readonly scope: string }
+  | { readonly kind: "limits"; readonly memory: number }
   | { readonly kind: "issue"; readonly name: string; readonly scope: string }
   | { readonly kind: "done" }
   | { readonly kind: "revoke"; readonly token: string }
@@ -910,6 +915,12 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
     );
   }
 
+  if (view.limits?.saved === true)
+    expect(
+      server.settings.loadLimits?.stressed.memory,
+      "saved-load-limits-are-the-servers",
+    ).toEqual(Number(view.limits.memory));
+
   if (view.expect === null) return;
 
   const [kind = "", arg = ""] = view.expect.split(/:(.*)/s);
@@ -1200,6 +1211,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         appControls:
           root?.querySelector("[data-change-address], [data-phone-push]") !=
           null,
+        limits: (() => {
+          const field: unknown = root?.querySelector(
+            '[data-load-limits] [data-field="stressed-memory"]',
+          );
+
+          if (!(field instanceof HTMLElement) || !("value" in field))
+            return null;
+
+          return {
+            memory: String(field.value),
+            saved:
+              root?.querySelector('[data-note="limits"][data-tone="ok"]') !=
+              null,
+          };
+        })(),
         section: data("section"),
         page: data("page"),
         narrow: window.matchMedia("(width < 60rem)").matches,
@@ -1446,6 +1472,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press(save);
       }
 
+      case "limits":
+        await set(
+          '[data-section="machines"]',
+          "stressed-memory",
+          String(action.memory),
+        );
+
+        return press("[data-save-limits]");
+
       case "issue": {
         await set('[data-section="access"]', "token-name", action.name);
         await set('[data-section="access"]', "token-scope", action.scope);
@@ -1613,6 +1648,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         if (token.name.startsWith(suiteToken))
           add({ kind: "revoke", token: token.id });
     }
+
+    add({ kind: "pick", id: "machines" });
+
+    if (view.section === "machines") add({ kind: "limits", memory: 90 }, 4);
 
     if (view.section === "backups") add({ kind: "backup" });
 
