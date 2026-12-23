@@ -1,7 +1,7 @@
 /**
  * What AgentRun and Ask use of the machine's OpenCode service: make a session,
- * prompt it, wait until it's idle, say whether it's asking for a
- * permission, read its last answer, interrupt it,
+ * prompt it, wait until it's idle, say whether it or a subagent under it
+ * is asking for a permission, read its last answer, interrupt it,
  * archive it, and say whether the service answers at all. It's
  * `@upkeep/opencode-client`'s `OpenCode` (W2) narrowed to what an agent run
  * needs, with its three failures as one `OpenCodeProblem`; `layer` is that
@@ -48,7 +48,7 @@ export interface Interface {
   ) => Effect.Effect<void, OpenCodeProblem>;
   /** Until the session is idle. */
   readonly wait: (session: SessionId) => Effect.Effect<void, OpenCodeProblem>;
-  /** Whether a permission is open on the session, waiting to be answered. */
+  /** Whether a permission is open on the session, or a subagent under it, waiting to be answered. */
   readonly asking: (
     session: SessionId,
   ) => Effect.Effect<boolean, OpenCodeProblem>;
@@ -126,11 +126,30 @@ export const layer = Layer.effect(
       prompt: (session, text) =>
         oc.prompt(session, text).pipe(Effect.mapError(problemOf)),
       wait: (session) => oc.wait(session).pipe(Effect.mapError(problemOf)),
+      // OpenCode lists a subagent's permission on the subagent, never on its
+      // parent
       asking: (session) =>
-        oc.permissions(session).pipe(
-          Effect.map((pending) => pending.length > 0),
-          Effect.mapError(problemOf),
-        ),
+        Effect.gen(function* () {
+          // A set is read to its end with what's added on the way, each once
+          const tree = new Set<string>([session]);
+          const archived = new Set<string>();
+
+          for (const id of tree) {
+            if (
+              !archived.has(id) &&
+              (yield* oc.permissions(id)).length > 0
+            )
+              return true;
+
+            for (const child of yield* oc.children(id)) {
+              tree.add(child.id);
+
+              if (child.time.archived !== undefined) archived.add(child.id);
+            }
+          }
+
+          return false;
+        }).pipe(Effect.mapError(problemOf)),
       lastAssistantText: (session) =>
         oc.lastAssistantText(session).pipe(Effect.mapError(problemOf)),
       interrupt: (session) =>

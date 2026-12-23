@@ -94,6 +94,39 @@ test("a session is made, prompted, read back and archived through W2's client", 
   });
 });
 
+test("a permission on a subagent's subagent is the session's too, until that one is archived", async () => {
+  const result = await withAccess((fake) =>
+    Effect.gen(function* () {
+      const access = yield* OpenCodeAccess;
+
+      const seed = (parentID?: string) =>
+        fake.seed({
+          title: "Agent",
+          directory: "/work",
+          metadata: {},
+          ...(parentID !== undefined && { parentID }),
+        });
+
+      const top = seed();
+      const child = seed(top.id);
+      const grandchild = seed(child.id);
+      const id = SessionId.make(top.id);
+
+      const quiet = yield* access.asking(id);
+
+      fake.ask(grandchild.id);
+
+      const asking = yield* access.asking(id);
+
+      grandchild.archived = true;
+
+      return [quiet, asking, yield* access.asking(id)];
+    }),
+  );
+
+  expect(result).toEqual([false, true, false]);
+});
+
 test("a missing session is gone, and a service that's down is unavailable", async () => {
   const result = await withAccess((fake) =>
     Effect.gen(function* () {
