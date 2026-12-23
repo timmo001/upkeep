@@ -36,11 +36,10 @@ A phone has its own token, from a pairing code:
 
 1. In the dashboard, open **Settings**, then **Tokens and pairing**, choose the
    `dashboard` scope, or `light` for someone who gets
-   [Just ask alone](/dashboard#just-ask), and press **Start pairing**. Settings shows the
-   code as text, with a button to copy it. A code lasts 10 minutes and works
-   once.
-2. In the app, type the address and enter the code. The app has a button to
-   scan a pairing QR code, but the dashboard doesn't show one yet.
+   [Just ask alone](/dashboard#just-ask), and press **Start pairing**. Settings shows
+   a QR code and the code as text, with a button to copy its link. A code lasts
+   10 minutes and works once.
+2. In the app, scan the QR code, or type the address and enter the code.
 
 The app redeems the code at the server's `api/pairing/complete`, relative to the
 address, so a server under a path works. The server answers the new token's
