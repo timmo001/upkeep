@@ -129,9 +129,52 @@ test("a Try it run reads without keeping a cursor or validators, and a real one 
   expect(Option.isNone(kept.held.events)).toBeTrue();
   expect(Option.isNone(kept.held.commits)).toBeTrue();
   expect(Option.isNone(kept.held.signals)).toBeTrue();
-  expect(kept.kept.events).toEqual(Option.some({ id: "0", etag: "e1" }));
+  expect(kept.kept.events).toEqual(Option.some({ seen: [], etag: "e1" }));
   expect(kept.kept.commits).toEqual(Option.some({ etag: "c1" }));
   expect(kept.kept.signals).toEqual(Option.some({ etag: "s1" }));
+});
+
+test("a release is logged once, though a push before it has a higher id", async () => {
+  const event = (id: string, type: string, ago: number) => ({
+    id,
+    type,
+    actor: { login: "me" },
+    repo: { name: "acme/widgets" },
+    created_at: new Date(start - ago * hour).toISOString(),
+  });
+
+  const { fake } = scripted((asked) =>
+    asked.path === "/users/me/events"
+      ? {
+          body: [
+            event("31058892613", "PushEvent", 2),
+            event("24583315583", "ReleaseEvent", 1),
+          ],
+        }
+      : quiet(asked),
+  );
+
+  const found = await execute(
+    fake,
+    "activity",
+    Effect.gen(function* () {
+      const state = yield* StepState;
+
+      yield* owning;
+      yield* state.set("events:me", Json, { id: "31058892613", etag: "e1" });
+
+      const first = yield* check(input(), context(false));
+
+      yield* state.set("events:me", Json, { seen: ["24583315583"] });
+
+      return [first, yield* check(input(), context(false))];
+    }),
+  );
+
+  expect(found.map((each) => each.map((finding) => finding.key))).toEqual([
+    ["activity:acme/widgets:event:24583315583"],
+    [],
+  ]);
 });
 
 test("the commits and notifications of a followed repository are asked about with their validators once there's a cursor", async () => {

@@ -117,10 +117,19 @@ const CommitCursor = Schema.Struct({
   shas: Schema.Array(Schema.String),
 });
 
+/** The wanted events in the list as last read. Their ids can't be compared: GitHub numbers pushes in a range of their own, above every other event's. */
 const EventCursor = Schema.Struct({
-  id: Schema.String,
+  seen: Schema.optionalKey(Schema.Array(Schema.String)),
   etag: Schema.optionalKey(Schema.String),
 });
+
+const wantedEvents = new Set([
+  "PullRequestEvent",
+  "IssuesEvent",
+  "IssueCommentEvent",
+  "PullRequestReviewEvent",
+  "ReleaseEvent",
+]);
 
 const SignalCursor = Schema.Struct({ at: Schema.String });
 
@@ -342,7 +351,10 @@ export const check = Effect.fn("activity.check")(function* (
 
   // His own events, anywhere
   const eventCursor = Option.getOrUndefined(
-    yield* state.get(`events:${me.login}`, EventCursor),
+    Option.filter(
+      yield* state.get(`events:${me.login}`, EventCursor),
+      (cursor) => cursor.seen !== undefined,
+    ),
   );
 
   const events = yield* asUser(
@@ -357,24 +369,18 @@ export const check = Effect.fn("activity.check")(function* (
   );
 
   if (Predicate.isTagged(events, "Modified")) {
-    const fresh = events.value
-      .filter((event) =>
-        eventCursor === undefined
-          ? Date.parse(event.created_at) >= now - lookback
-          : Number(event.id) > Number(eventCursor.id),
-      )
-      .toSorted((a, b) => Number(a.id) - Number(b.id));
+    const listed = events.value.filter((event) => wantedEvents.has(event.type));
+    const seen = new Set(eventCursor?.seen);
 
-    const wantedEvents = new Set([
-      "PullRequestEvent",
-      "IssuesEvent",
-      "IssueCommentEvent",
-      "PullRequestReviewEvent",
-      "ReleaseEvent",
-    ]);
+    const fresh = listed
+      .filter(
+        (event) =>
+          !seen.has(event.id) && Date.parse(event.created_at) >= now - lookback,
+      )
+      .toSorted((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
 
     for (const event of fresh) {
-      if (!wantedEvents.has(event.type) || !isRepo(event.repo.name)) continue;
+      if (!isRepo(event.repo.name)) continue;
 
       const routed = yield* coordinators.route({ repo: event.repo.name });
 
@@ -413,15 +419,10 @@ export const check = Effect.fn("activity.check")(function* (
       );
     }
 
-    const newestOverall = events.value.reduce(
-      (max, event) => (Number(event.id) > Number(max) ? event.id : max),
-      eventCursor?.id ?? "0",
-    );
-
     moves.push({
       key: `events:${me.login}`,
       value: encodeJson({
-        id: newestOverall,
+        seen: listed.map((event) => event.id),
         ...(events.validators.etag !== undefined && {
           etag: events.validators.etag,
         }),
