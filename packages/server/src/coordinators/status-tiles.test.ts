@@ -6,7 +6,6 @@
  */
 import { expect, test } from "bun:test";
 import type { Tile } from "@upkeep/api/coordinators/Schema";
-import { MachineId } from "@upkeep/api/ids";
 import { Profile } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
 import {

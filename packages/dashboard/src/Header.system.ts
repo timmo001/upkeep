@@ -36,7 +36,7 @@ import * as Machines from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
-import { Connections } from "@upkeep/system-test/harness";
+import { Connections, type WorkerClient } from "@upkeep/system-test/harness";
 import { Clock, DateTime, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { drive, sheetTest, step } from "./search/suite.ts";
@@ -158,7 +158,9 @@ const report = (short: boolean) =>
           number: yield* connections.next,
           machine: strained,
           // Nothing calls this worker: it only reports
-          client: undefined as never,
+          get client(): WorkerClient {
+            throw new Error("This worker only reports its load");
+          },
           close: Effect.void,
           isOpen: () => true,
         },

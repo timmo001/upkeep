@@ -87,7 +87,6 @@ import {
   changeAppAddress,
 } from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
-import { ContextConsumer } from "@lit/context";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import { pairingLink } from "./pairing.ts";
@@ -3384,7 +3383,7 @@ export class SettingsSheet extends Sheet implements Guard {
       "limits",
       Effect.flatMap(Infra.Service, (service) =>
         Effect.flatMap(service.settings(), (current) =>
-          service.setSettings({ ...current, loadLimits }),
+          service.setSettings(Object.assign({}, current, { loadLimits })),
         ),
       ),
       (saved) => {
