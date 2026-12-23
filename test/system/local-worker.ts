@@ -70,6 +70,7 @@ Runtime.layer({
   token: Redacted.make(secret),
   config,
   version: "0.0.0-test",
+  reportLoad: false,
 }).pipe(
   Layer.provide(http),
   Layer.launch,

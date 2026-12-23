@@ -324,6 +324,7 @@ export const workerHost = (machine: Machine) =>
               machine: machineId(machine),
               token: Redacted.make(secretOf(machine)),
               config,
+              reportLoad: false,
             },
             Link.layer({
               server: tear.urls["server"] ?? "",

@@ -260,6 +260,8 @@ export const selftest = (options: Options = {}) =>
             machine,
             token: options.workerSecret ?? issued.worker.secret,
             config: `${folder}/worker.json`,
+            // This machine's state, such as a small /tmp, mustn't hold the run
+            reportLoad: false,
           }).pipe(Layer.provide(FetchHttpClient.layer)),
         ),
       );

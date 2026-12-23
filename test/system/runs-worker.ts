@@ -62,6 +62,7 @@ Runtime.layerWith(
     token: Redacted.make(secret),
     config,
     version: "0.0.0-test",
+    reportLoad: false,
   },
   steps,
 ).pipe(Layer.provide(FetchHttpClient.layer), Layer.launch, BunRuntime.runMain);

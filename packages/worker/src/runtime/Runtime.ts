@@ -95,6 +95,8 @@ export interface Options {
   readonly config?: string;
   /** What the hello says this worker runs, instead of the build's version. */
   readonly version?: string;
+  /** Whether to tell the server how loaded this machine is, on unless false: a machine that doesn't is never held back. */
+  readonly reportLoad?: boolean;
 }
 
 /** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs and checks, this machine's OpenCode, HTTP, and the machine's files and processes. */
@@ -268,7 +270,7 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(handlersLayer),
     Layer.provideMerge(lanesLayer),
     Layer.provideMerge(copies),
-    Layer.provideMerge(loadLayer),
+    Layer.provideMerge(options.reportLoad === false ? Layer.empty : loadLayer),
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
     Layer.provideMerge(steps),

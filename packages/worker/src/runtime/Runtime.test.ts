@@ -130,6 +130,7 @@ test.each([
                 yield* Layer.build(
                   Runtime.layer({
                     server: base,
+                    reportLoad: false,
                     machine,
                     token: issued.secret,
                     config,
