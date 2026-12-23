@@ -34,7 +34,7 @@ done
 find "$publish" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
 
 mkdir -p "$publish/custom_components" "$publish/.github/workflows"
-cp -r -- "$source/$integration" "$publish/$integration"
+cp -R -- "$source/$integration" "$publish/$integration"
 cp -- "$source/hacs.json" "$source/README.md" "$publish/"
 cp -- "$source/$workflow" "$publish/$workflow"
 cp -- "$root/LICENSE" "$publish/LICENSE"
