@@ -1,8 +1,9 @@
 /**
  * Property tests of the `ci` step's decision: green runs never give a red
  * finding, a superseded commit never gives a finding, a rate-limited failure
- * is no finding, green gives one only for an open failure, and a failure
- * already reported at a commit isn't reported again.
+ * is no finding, green gives one only for an open failure, a failure already
+ * reported at a commit isn't reported again, and each workflow is judged
+ * without waiting for the others.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -138,52 +139,82 @@ propTest(
 );
 
 propTest(
-  "a run that goes on is pending, whatever else passed or failed",
+  "a failure is reported while another workflow still runs",
   property(
     gen.constantFrom(...workflows),
-    gen.constantFrom(...greens, ...reds),
+    gen.constantFrom(...reds),
     (workflow, conclusion) => {
       const other = workflows.find((each) => each !== workflow) ?? "Build";
+      const failed = run(workflow, conclusion);
 
-      const decision = decide(
-        situation([run(workflow, null), run(other, conclusion)]),
+      expect(decide(situation([run(other, null), failed]))).toEqual(
+        Decision.Red({ failed: [failed] }),
       );
-
-      expect(decision).toEqual(Decision.Pending({ workflows: [workflow] }));
     },
   ),
 );
 
 propTest(
-  "the workflow that fired the run running again says nothing, its rerun fires again; another still going is pending",
+  "with nothing failed and a workflow still running, a pass says nothing unless it clears an open failure",
+  property(
+    gen.constantFrom(...workflows),
+    gen.constantFrom(...greens),
+    gen.bool(),
+    (workflow, conclusion, opened) => {
+      const other = workflows.find((each) => each !== workflow) ?? "Build";
+
+      const decision = decide(
+        situation([run(other, null), run(workflow, conclusion)], {
+          fired: workflow,
+          open: opened ? new Map([[workflow, sha("9")]]) : new Map(),
+        }),
+      );
+
+      if (opened)
+        expect(decision).toEqual(Decision.Green({ workflows: [workflow] }));
+      else expect(decision._tag).toBe("Nothing");
+    },
+  ),
+);
+
+propTest(
+  "the workflow that fired the run running again says nothing, its rerun fires again",
   property(
     gen.constantFrom(...workflows),
     gen.constantFrom(...greens, ...reds),
     gen.bool(),
     (workflow, conclusion, opened) => {
       const other = workflows.find((each) => each !== workflow) ?? "Build";
-      const open = opened ? new Map([[workflow, sha("9")]]) : new Map();
 
       const rerun = decide(
         situation(
           [run(workflow, null, { attempt: 2 }), run(other, conclusion)],
-          { fired: workflow, open },
+          {
+            fired: workflow,
+            open: opened ? new Map([[workflow, sha("9")]]) : new Map(),
+          },
         ),
       );
 
       expect(rerun._tag).toBe("Nothing");
-
-      const going = decide(
-        situation([run(workflow, conclusion), run(other, null)], {
-          fired: workflow,
-          open,
-        }),
-      );
-
-      expect(going).toEqual(Decision.Pending({ workflows: [other] }));
     },
   ),
 );
+
+test("a cancelled run isn't a failure, on its own or when a newer push cancelled it", () => {
+  const cancelled = [run("Docs", "cancelled"), run("Build", null)];
+
+  expect(decide(situation(cancelled, { fired: "Docs" }))._tag).toBe("Nothing");
+
+  expect(
+    decide(
+      situation(cancelled, {
+        head: sha("b"),
+        open: new Map([["Docs", sha("9")]]),
+      }),
+    )._tag,
+  ).toBe("Nothing");
+});
 
 propTest(
   "another branch's runs, and runs of a workflow the input didn't name, say nothing",

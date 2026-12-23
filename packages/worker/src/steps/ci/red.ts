@@ -2,10 +2,11 @@
  * What a workflow run on a commit means for the `ci` step, a pure module
  * lifted from the old ci job: which run of each workflow counts, what a
  * failure notification is about, and the decision itself (`decide`): nothing
- * for another branch or a commit that isn't the head any more, a wait while a
- * run goes on (nothing when the workflow that fired it is running again, as
- * its rerun fires once more), green only when a failure was open, and one red
- * finding per failed workflow not already reported at this commit.
+ * for another branch or a commit that isn't the head any more, or when the
+ * workflow that fired it is running again, as its rerun fires once more. Each
+ * workflow is judged as it finishes, whatever else still runs: one red finding
+ * per failed workflow not already reported at this commit, and green only when
+ * a failure was open.
  */
 import { Data } from "effect";
 
@@ -140,7 +141,6 @@ export const logTail = (raw: string) =>
 
 export type Decision = Data.TaggedEnum<{
   Nothing: { readonly why: string };
-  Pending: { readonly workflows: ReadonlyArray<string> };
   Green: { readonly workflows: ReadonlyArray<string> };
   Red: { readonly failed: ReadonlyArray<RunInfo> };
 }>;
@@ -188,14 +188,16 @@ export const decide = (situation: Situation): Decision => {
   if (situation.fired !== undefined && pending.has(situation.fired))
     return Decision.Nothing({ why: `${situation.fired} is running again` });
 
-  if (pending.size > 0)
-    return Decision.Pending({ workflows: [...pending].toSorted() });
-
   if (failed.length === 0) {
     const closing = [...passing].filter((workflow) => open.has(workflow));
 
     return closing.length === 0
-      ? Decision.Nothing({ why: "green, with no open failure" })
+      ? Decision.Nothing({
+          why:
+            pending.size > 0
+              ? `nothing failed yet, ${[...pending].toSorted().join(", ")} still running`
+              : "green, with no open failure",
+        })
       : Decision.Green({ workflows: closing.toSorted() });
   }
 

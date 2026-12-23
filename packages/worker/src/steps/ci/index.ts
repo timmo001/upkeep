@@ -1,19 +1,22 @@
 /**
  * The `ci` step: what a finished workflow run on the default branch means.
  * `check` reads the runs on the commit the event named and decides (`red.ts`):
- * nothing for another branch, a commit that isn't the head any more or a
- * workflow rerun after the event, a transient failure while a run goes on or
- * when it only ran out of GitHub's rate limit, a green finding when a failure
- * was open, and a red finding per failed workflow with the tail of its log.
- * `act` clears what went green, or runs the repository's checks at the commit
- * so the agent after it can tell a real failure from one only CI sees, and
- * records the open failure.
+ * nothing for another branch, a commit that isn't the head any more, a
+ * workflow rerun after the event or while nothing has failed yet, a transient
+ * failure when it only ran out of GitHub's rate limit, a green finding when a
+ * failure was open, and a red finding per failed workflow with the tail of its
+ * log, whatever else still runs. `act` clears what went green, or joins the
+ * commit's open investigation (`investigation.ts`), or runs the repository's
+ * checks at the commit so the agent after it can tell a real failure from one
+ * only CI sees, and records the open failure.
  */
 import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { RepoSlug } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
+import { Service as Runs } from "@upkeep/api/runs/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import {
   defineStep,
   type Finding,
@@ -32,6 +35,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { CiConfig, sectionKey } from "./config.ts";
+import { Claim, claim, handOver } from "./investigation.ts";
 import {
   Decision,
   decide,
@@ -209,12 +213,6 @@ export const check = Effect.fn("ci.check")(function* (
 
     return [];
   }
-
-  if (Decision.$is("Pending")(decision))
-    return yield* failed(
-      `${decision.workflows.join(", ")} still running on ${sha.slice(0, 7)}`,
-      true,
-    );
 
   if (Decision.$is("Green")(decision))
     return decision.workflows.map((workflow): Finding => ({
@@ -449,6 +447,53 @@ export const act = Effect.fn("ci.act")(function* (
       agent: false,
     } satisfies StepOutcome;
 
+  const recordOpen = Effect.forEach(
+    red,
+    ({ data }) =>
+      state.set(`${failurePrefix(repo)}${data.workflow}`, OpenFailure, { sha }),
+    { discard: true },
+  );
+
+  const claimed = yield* claim(
+    repo,
+    sha,
+    red.map(({ finding }) => finding),
+    context,
+  );
+
+  if (Claim.$is("Joined")(claimed)) {
+    yield* recordOpen;
+
+    const names = reds(claimed.added).map(({ data }) => data.workflow);
+
+    const summary =
+      names.length === 0
+        ? `${repo}@${sha.slice(0, 7)} is already being investigated by ${claimed.run}`
+        : `${names.join(", ")} also failed on ${repo}@${sha.slice(0, 7)}, added to the investigation of ${claimed.run}`;
+
+    if (names.length > 0)
+      yield* log.append({
+        key: `${context.run}:ci:${repo}:joined`,
+        kind: "run",
+        text: summary,
+        notable: true,
+        level: "warn",
+        coordinator: context.coordinator,
+        run: context.run,
+        automation: context.automation,
+      });
+
+    yield* runLog.info(summary);
+
+    return {
+      outcome: "done",
+      summary,
+      findings: [],
+      outputs: [],
+      agent: false,
+    } satisfies StepOutcome;
+  }
+
   const config = yield* (yield* WorkerConfig)
     .section(sectionKey, CiConfig)
     .pipe(Effect.mapError((error) => failed(error.message)));
@@ -491,22 +536,30 @@ export const act = Effect.fn("ci.act")(function* (
     ),
   );
 
-  const found = red.map(({ finding, data }): Finding =>
-    Object.assign({}, finding, { data: encodeData({ ...data, local }) }),
-  );
+  const found = (yield* handOver(
+    repo,
+    sha,
+    red.map(({ finding }) => finding),
+    context,
+  )).map((finding): Finding => {
+    const data = decodeData(finding.data);
 
-  for (const { data } of red)
-    yield* state.set(`${failurePrefix(repo)}${data.workflow}`, OpenFailure, {
-      sha,
-    });
+    return Option.isSome(data)
+      ? Object.assign({}, finding, {
+          data: encodeData({ ...data.value, local }),
+        })
+      : finding;
+  });
+
+  yield* recordOpen;
 
   yield* runLog.warn(
-    `${repo}@${sha.slice(0, 7)}: ${red.length} failed, ${command} ${local.result} here`,
+    `${repo}@${sha.slice(0, 7)}: ${found.length} failed, ${command} ${local.result} here`,
   );
 
   return {
     outcome: "done",
-    summary: `${red.length} failed ${red.length === 1 ? "workflow" : "workflows"} on ${repo}; the checks ${local.result} here`,
+    summary: `${found.length} failed ${found.length === 1 ? "workflow" : "workflows"} on ${repo}; the checks ${local.result} here`,
     findings: found,
     outputs: [],
     agent: false,
@@ -523,6 +576,8 @@ export const step = defineStep<
   | Held
   | Log
   | RunLog
+  | Runs
+  | Sessions
   | StepState
   | WorkerConfig
 >({ id: "ci", check, act });

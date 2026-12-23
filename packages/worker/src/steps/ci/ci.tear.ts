@@ -10,7 +10,7 @@
  *
  * Against a small model of which failures are open, it checks that a check
  * names exactly what the model expects (nothing for a commit that isn't the
- * head, a transient failure while a run goes on or when it only ran out of
+ * head or while a run goes on, a transient failure when it only ran out of
  * the rate limit, green only with a failure open, red once per commit); that
  * a red head SHA gets one red finding set once it's acted on, however many
  * events name it; and that red then green logs exactly one "green again" and
@@ -359,7 +359,7 @@ export default test<Act, Seen, { ci: typeof ciHost }>({
           return { keys: [], transient: false };
 
         if (found.status === "in_progress")
-          return { keys: [], transient: true };
+          return { keys: [], transient: false };
 
         if (!found.failed)
           return {
@@ -378,12 +378,12 @@ export default test<Act, Seen, { ci: typeof ciHost }>({
         w.state.transient += 1;
         assert(
           reply.failure !== null,
-          "a-run-going-on-or-limited-is-tried-again",
+          "a-limited-run-is-tried-again",
           "it passed",
         );
         assert(
           reply.failure?.transient === true,
-          "a-run-going-on-or-limited-is-transient",
+          "a-limited-run-is-transient",
           "it failed for good",
         );
 

@@ -179,7 +179,7 @@ for what its check found.
 | `machine-stages`      | `stage`, `machine`                                         | Runs one stage of a machine's own update command with no agent, so it keeps itself current                                                                                                              |
 | `hass-scan`           | `repo`, `sections`                                         | Scans the Home Assistant frontend for migration work and reports counts by release                                                                                                                      |
 | `releases`            | `repo`, `mode`: `released` or `unreleased`                 | `released` finds new releases of the repositories followed and the tools they pin, and raises `release.found`. `unreleased` finds a release that's due, and raises `release.due`. Neither calls a model |
-| `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing                                                                                                      |
+| `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing. See [CI on the default branch](#ci-on-the-default-branch)                                           |
 | `notifications`       | none                                                       | Settles your GitHub notifications as you, never as the App: merged dependency updates are dismissed and merged pull requests marked read                                                                |
 | `activity`            | `coordinator`                                              | Logs what happened in each coordinator's repositories and refreshes the GitHub panel                                                                                                                    |
 | `daily-summary`       | none                                                       | Gathers what the previous day was, with what happened unasked first, and the week's repeated failures. The agent after it writes one report over the whole day                                          |
@@ -215,6 +215,17 @@ and two more minutes before it's interrupted. A role has a default.
 A run's agent sessions end when the run finishes, with any result, and their
 transcripts stay readable. A session a question or review is waiting on stays
 until you answer it (see [Agents](/agents#when-a-session-ends)).
+
+### CI on the default branch
+
+The `ci` step judges each workflow as it finishes, without waiting for the
+others on the commit. A failed one is reported at once; a passing one clears its
+own open failure; a cancelled one isn't a failure.
+
+There's one investigation for each commit. While it's open, because its run is
+still going or its agent's review or question still waits, another workflow
+failing on the same commit joins it: the agent is told, the Log says so and no
+second agent starts. A failure after it's finished starts a new one.
 
 ### Shepherd
 

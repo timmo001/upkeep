@@ -5,7 +5,7 @@
  * `@timmo001/effect-gh` client as an `HttpClient`, with a worktree and a
  * check runner that don't touch a disk, over the real runtime services on
  * the server's real layers over `:memory:`, the worker's real step state and
- * run log, and a test clock.
+ * run log, the server's real Sessions, and a test clock.
  */
 import { BunServices } from "@effect/platform-bun";
 import { GitHub, layerHttpClient } from "@timmo001/effect-gh";
@@ -24,11 +24,8 @@ import {
   type StepContext,
   type StepInput,
 } from "@upkeep/api/steps";
-import {
-  definitionOf,
-  Fixture,
-  layer as runsLayer,
-} from "@upkeep/server/runs/testing";
+import { definitionOf, Fixture } from "@upkeep/server/runs/testing";
+import { layer as sessionsLayer } from "@upkeep/server/sessions/testing";
 import { Effect, Layer, Option, Predicate, Redacted, Schema } from "effect";
 import {
   HttpClient,
@@ -72,6 +69,8 @@ export interface Fake {
   head: string;
   /** The runs on each commit. */
   readonly runs: Map<string, FakeRun>;
+  /** Other workflows' runs on each commit, by workflow. */
+  readonly others: Map<string, Map<string, FakeRun>>;
   readonly threads: Map<string, Notification>;
   readonly counters: {
     /** What the local checks answer. */
@@ -79,6 +78,8 @@ export interface Fake {
     /** How many times they ran. */
     localRuns: number;
   };
+  /** What the local checks wait for before they answer. */
+  checking: Effect.Effect<void>;
   readonly client: HttpClient.HttpClient;
 }
 
@@ -122,13 +123,16 @@ export const failingLog = [
 
 export const newFake = (): Fake => {
   const runs = new Map<string, FakeRun>();
+  const others = new Map<string, Map<string, FakeRun>>();
   const threads = new Map<string, Notification>();
 
   const fake: Fake = {
     head: shaOf(0),
     runs,
+    others,
     threads,
     counters: { localPasses: false, localRuns: 0 },
+    checking: Effect.void,
     client: HttpClient.make((request, url) => {
       const path = decodeURIComponent(url.pathname);
 
@@ -142,22 +146,22 @@ export const newFake = (): Fake => {
         const sha = url.searchParams.get("head_sha") ?? "";
         const found = runs.get(sha);
 
+        const all = [
+          ...(found === undefined ? [] : [[workflow, found] as const]),
+          ...(others.get(sha) ?? []),
+        ];
+
         return json(request, 200, {
-          workflow_runs:
-            found === undefined
-              ? []
-              : [
-                  {
-                    id: 1,
-                    name: workflow,
-                    event: "push",
-                    status: found.status,
-                    conclusion: found.conclusion,
-                    head_branch: "main",
-                    run_attempt: 1,
-                    html_url: `https://github.com/${repo}/actions/runs/1`,
-                  },
-                ],
+          workflow_runs: all.map(([name, each], index) => ({
+            id: index + 1,
+            name,
+            event: "push",
+            status: each.status,
+            conclusion: each.conclusion,
+            head_branch: "main",
+            run_attempt: 1,
+            html_url: `https://github.com/${repo}/actions/runs/${index + 1}`,
+          })),
         });
       }
 
@@ -276,15 +280,21 @@ const checks = (fake: Fake) =>
     CheckRunner,
     CheckRunner.of({
       run: () =>
-        Effect.sync(() => {
-          fake.counters.localRuns += 1;
+        Effect.suspend(() => fake.checking).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              fake.counters.localRuns += 1;
 
-          return {
-            passed: fake.counters.localPasses,
-            skipped: false,
-            summary: fake.counters.localPasses ? "ok" : "src/index.ts: error",
-          };
-        }),
+              return {
+                passed: fake.counters.localPasses,
+                skipped: false,
+                summary: fake.counters.localPasses
+                  ? "ok"
+                  : "src/index.ts: error",
+              };
+            }),
+          ),
+        ),
     }),
   );
 
@@ -325,7 +335,7 @@ export const layer = (fake: Fake) =>
     setup,
   ).pipe(
     Layer.provideMerge(runLogLayer),
-    Layer.provideMerge(runsLayer()),
+    Layer.provideMerge(sessionsLayer()),
     Layer.provideMerge(BunServices.layer),
   );
 
