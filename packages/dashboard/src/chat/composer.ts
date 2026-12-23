@@ -17,8 +17,8 @@
  * toolbar under it. The toolbar has a + at its start, whose menu takes a
  * photo where there's a camera, picks photos or files (which also arrive by
  * paste and by drop on the card, under the contract's caps), takes a
- * screenshot on a desktop, and opens the picker of commands, skills and
- * templates; then how many
+ * screenshot on a desktop, and opens the picker of commands, skills,
+ * templates and things in Upkeep; then how many
  * messages are queued behind each other, the `model` slot for the chat's
  * model button (which the chat owns) and Send at its end. While the session
  * works Stop sits beside Send (Escape in an empty box does the same), and
@@ -76,6 +76,7 @@ import {
   phMonitor,
   phPlus,
   phPuzzlePiece,
+  phSquaresFour,
   phStack,
   phStop,
   phTerminal,
@@ -98,8 +99,10 @@ import {
   type Recall,
   type Step,
 } from "./history.ts";
-import { PendingCommand, PendingSkill } from "./outbox.ts";
-import type { AddPicker, Mode, Picked } from "./picker.ts";
+import type { UpkeepListing } from "./from-upkeep.ts";
+import { withItems } from "./items.ts";
+import { PendingCommand, PendingItem, PendingSkill } from "./outbox.ts";
+import { itemIcons, type AddPicker, type Mode, type Picked } from "./picker.ts";
 import "./picker.ts";
 import { opensSlash, readSlash } from "./slash.ts";
 
@@ -110,6 +113,8 @@ const draftKey = (scope: string) => `upkeep.chat.draft.${scope}`;
 const historyKey = (scope: string) => `upkeep.chat.history.${scope}`;
 
 const skillsKey = (scope: string) => `upkeep.chat.skills.${scope}`;
+
+const itemsKey = (scope: string) => `upkeep.chat.items.${scope}`;
 
 /** How long Send waits for the catalogue before sending the words as they are. */
 const catalogLimit = 5000;
@@ -129,6 +134,8 @@ const Text = Schema.String;
 const Texts = Schema.Array(Schema.String);
 
 const Skills = Schema.Array(PendingSkill);
+
+const Items = Schema.Array(PendingItem);
 
 /** The unsent text kept for a coordinator's chat. */
 export const readDraft = (scope: string) =>
@@ -150,6 +157,12 @@ const readHistory = (scope: string): ReadonlyArray<string> =>
 const readSkills = (scope: string): ReadonlyArray<PendingSkill> =>
   Option.getOrElse(
     Schema.decodeUnknownOption(Skills)(storage.get(skillsKey(scope))),
+    () => [],
+  );
+
+const readItems = (scope: string): ReadonlyArray<PendingItem> =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Items)(storage.get(itemsKey(scope))),
     () => [],
   );
 
@@ -199,6 +212,8 @@ export interface ComposerSend {
   readonly steer: boolean;
   /** The skills that go with it. */
   readonly skills: ReadonlyArray<PendingSkill>;
+  /** What's attached from Upkeep, which the text's closing lines name. */
+  readonly items: ReadonlyArray<PendingItem>;
   /** Set when the text runs a command. */
   readonly command?: PendingCommand;
 }
@@ -243,7 +258,9 @@ export class Composer extends LitElement {
     prompt: {},
     catalog: { attribute: false },
     catalogFailure: { attribute: false },
+    upkeep: { attribute: false },
     skills: { state: true },
+    items: { state: true },
     text: { state: true },
     attached: { state: true },
     problem: { state: true },
@@ -538,6 +555,16 @@ export class Composer extends LitElement {
       font-variant-numeric: tabular-nums;
     }
 
+    /* A repository's place is long, so it gives way with the title */
+    .file:is([data-item="pull"], [data-item="issue"], [data-item="commit"])
+      .size {
+      flex: 0 1 auto;
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
     .problem {
       margin: 0;
       padding: 0 var(--gw-space-3, 0.75rem) var(--gw-space-2, 0.5rem);
@@ -621,6 +648,10 @@ export class Composer extends LitElement {
   declare catalog: Catalog | undefined;
   /** Why the catalogue couldn't be read, as a sentence. */
   declare catalogFailure: string | undefined;
+  /** What From Upkeep offers, once the chat has been asked for it. */
+  declare upkeep: UpkeepListing | undefined;
+  /** What's attached from Upkeep, kept with the draft. */
+  declare private items: ReadonlyArray<PendingItem>;
   /** The chosen skills, kept with the draft. */
   declare private skills: ReadonlyArray<PendingSkill>;
   declare private text: string;
@@ -667,6 +698,8 @@ export class Composer extends LitElement {
     this.prompt = "";
     this.catalog = undefined;
     this.catalogFailure = undefined;
+    this.upkeep = undefined;
+    this.items = [];
     this.skills = [];
     this.text = "";
     this.attached = [];
@@ -743,6 +776,7 @@ export class Composer extends LitElement {
     this.unhold();
     this.loaded = this.scope;
     this.skills = this.plain ? [] : readSkills(this.scope);
+    this.items = this.plain ? [] : readItems(this.scope);
     this.text = readDraft(this.scope);
     this.attached = this.kept.get(this.scope) ?? [];
     this.problem = undefined;
@@ -826,19 +860,20 @@ export class Composer extends LitElement {
     }
   }
 
-  /** Whether there is anything to send: text, or files or skills with or without it. */
+  /** Whether there is anything to send: text, or files or chips with or without it. */
   private get blank() {
     return (
       this.text.trim() === "" &&
       this.attached.length === 0 &&
-      this.skills.length === 0
+      this.skills.length === 0 &&
+      this.items.length === 0
     );
   }
 
   /**
-   * Sends the box's text, files and skills; `steer` interrupts the turn that's
-   * running first. A leading `/name` in the catalogue runs a command, or does
-   * one of Upkeep's own. `wait` holds the send for a catalogue not read yet.
+   * Sends the box's text and chips; `steer` interrupts the turn that's running
+   * first. A leading `/name` in the catalogue runs a command, or does one of
+   * Upkeep's own. `wait` holds the send for a catalogue not read yet.
    */
   private send(steer = false, wait = true) {
     const text = this.text.trim();
@@ -874,13 +909,27 @@ export class Composer extends LitElement {
 
     const attachments = this.attached;
     const skills = this.skills;
+    const items = this.items;
     const draft = this.text;
+
+    // An MCP prompt, `<server>:<prompt>`, takes its arguments by position and
+    // drops the rest, so the lines would be lost
+    if (
+      typed.kind === "command" &&
+      typed.name.includes(":") &&
+      items.length > 0
+    ) {
+      this.problem = `/${typed.name} can't take anything from Upkeep. Remove it to run this.`;
+
+      return;
+    }
 
     if (text !== "") this.recalled(text);
 
     this.text = "";
     this.attached = [];
     this.setSkills([]);
+    this.setItems([]);
     this.problem = undefined;
     this.recall = idle;
     this.keep();
@@ -888,12 +937,16 @@ export class Composer extends LitElement {
     const accepted = this.dispatchEvent(
       new CustomEvent<ComposerSend>("composer-send", {
         detail: {
-          text,
+          text: withItems(text, items),
           attachments,
           skills,
+          items,
           steer,
           ...(typed.kind === "command" && {
-            command: { name: typed.name, text: typed.text },
+            command: {
+              name: typed.name,
+              text: withItems(typed.text, items),
+            },
           }),
         },
         bubbles: true,
@@ -907,6 +960,7 @@ export class Composer extends LitElement {
       this.text = draft;
       this.attached = attachments;
       this.setSkills(skills);
+      this.setItems(items);
       this.problem = "Couldn't send that, try again";
       this.keep();
     }
@@ -983,7 +1037,32 @@ export class Composer extends LitElement {
     if (action === "compact" && this.skills.length > 0)
       return "/compact takes no skills.";
 
+    if (action === "compact" && this.items.length > 0)
+      return "/compact takes nothing from Upkeep.";
+
     return undefined;
+  }
+
+  private setItems(items: ReadonlyArray<PendingItem>) {
+    this.items = items;
+
+    if (this.loaded !== undefined)
+      storage.set(
+        itemsKey(this.loaded),
+        items.length === 0 ? undefined : [...items],
+      );
+  }
+
+  /** Attaches something from Upkeep to the next message, once. */
+  addItem(item: PendingItem) {
+    if (this.plain || this.blocked !== undefined) return;
+
+    if (
+      !this.items.some((each) => each.kind === item.kind && each.id === item.id)
+    )
+      this.setItems([...this.items, item]);
+
+    this.problem = undefined;
   }
 
   private setSkills(skills: ReadonlyArray<PendingSkill>) {
@@ -1060,12 +1139,20 @@ export class Composer extends LitElement {
     );
   }
 
-  /** Takes files and skills back into the card, such as those of a message he took back from the outbox. */
+  /** Takes files and chips back into the card, such as those of a message he took back from the outbox. */
   restore(
     files: ReadonlyArray<Attached>,
     skills: ReadonlyArray<PendingSkill> = [],
+    items: ReadonlyArray<PendingItem> = [],
   ) {
     this.attached = [...files, ...this.attached];
+    this.setItems([
+      ...items,
+      ...this.items.filter(
+        (each) =>
+          !items.some((back) => back.kind === each.kind && back.id === each.id),
+      ),
+    ]);
     this.setSkills([
       ...skills,
       ...this.skills.filter(
@@ -1213,6 +1300,12 @@ export class Composer extends LitElement {
             },
           ]),
       { value: "templates", label: "Templates…", icon: phFileText },
+      {
+        value: "upkeep",
+        label: "From Upkeep…",
+        description: "Work, pull requests, decisions, wiki",
+        icon: phSquaresFour,
+      },
     ];
   }
 
@@ -1233,6 +1326,12 @@ export class Composer extends LitElement {
       value === "templates"
     )
       void this.adder.value?.show(value satisfies Mode);
+    else if (value === "upkeep") {
+      this.dispatchEvent(
+        new CustomEvent("composer-items", { bubbles: true, composed: true }),
+      );
+      void this.adder.value?.show(value satisfies Mode);
+    }
   };
 
   /** A press on the + itself, by any of the ways that open its menu. */
@@ -1266,6 +1365,10 @@ export class Composer extends LitElement {
         return;
       case "skill":
         this.addSkill(picked);
+
+        return;
+      case "item":
+        this.addItem(picked.item);
 
         return;
       case "template":
@@ -1512,9 +1615,41 @@ export class Composer extends LitElement {
   }
 
   private filesView() {
-    if (this.attached.length === 0 && this.skills.length === 0) return nothing;
+    if (
+      this.attached.length === 0 &&
+      this.skills.length === 0 &&
+      this.items.length === 0
+    )
+      return nothing;
 
     return html`<ul class="files" aria-label="Attachments" data-files>
+      ${repeat(
+        this.items,
+        (each) => `${each.kind}:${each.id}`,
+        (each) =>
+          html`<li class="file" data-item=${each.kind} title=${each.title}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d=${itemIcons[each.kind]}></path>
+            </svg>
+            <span class="label">${each.title}</span>
+            <span class="size">${each.where}</span>
+            <gw-button
+              data-remove
+              size="xs"
+              appearance="plain"
+              variant="neutral"
+              icon=${phX}
+              labels="hide"
+              label=${`Remove ${each.title}`}
+              @click=${() => {
+                this.setItems(this.items.filter((other) => other !== each));
+                this.problem = undefined;
+                this.focusInput();
+              }}
+              >Remove</gw-button
+            >
+          </li>`,
+      )}
       ${repeat(
         this.skills,
         (each) => each.id,
@@ -1887,6 +2022,7 @@ export class Composer extends LitElement {
       <upkeep-add-picker
         .catalog=${this.catalog}
         .failure=${this.catalogFailure}
+        .upkeep=${this.upkeep}
         @add-pick=${this.onPicked}
         ${ref(this.adder)}
       ></upkeep-add-picker>`;

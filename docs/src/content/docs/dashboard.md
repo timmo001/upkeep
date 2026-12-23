@@ -119,8 +119,8 @@ The Escape key closes a sheet or drawer.
 
 The **+** at the start of the box takes a photo where there's a camera, picks
 photos or files, and takes a screenshot on a desktop. In the full chat it also
-opens a search of **Commands**, **Skills** and **Templates**. On a phone it's a
-sheet from the bottom.
+opens a search of **Commands**, **Skills**, **Templates** and **From Upkeep**. On
+a phone it's a sheet from the bottom.
 
 - A command of Upkeep's own (**Compact**, **Start fresh**, **Rename**,
   **Export**) acts at once, asking first where the header would. One of
@@ -128,6 +128,14 @@ sheet from the bottom.
   it.
 - A skill is a chip that goes with your next message.
 - A template fills the box and sends nothing, adding any skills it names.
+
+**From Upkeep…** searches what's in Upkeep: work, pull requests, decisions, wiki
+pages, open runs and commits, with a filter for each. **Last viewed** holds the
+sheet, or the item in it, that you had open before, until the page is reloaded.
+Each pick is a chip, and the message ends with a line for each, such as
+`- Work: Porch light shows on when it's off (work_…)`, so the agent can open it.
+A chip alone can be sent, and a command carries the lines after its arguments. An
+MCP server's prompt takes no chips.
 
 You can also type a command: a message starting with `/name` runs it.
 

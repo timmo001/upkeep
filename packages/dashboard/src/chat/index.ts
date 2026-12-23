@@ -200,6 +200,8 @@ import {
   settle,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
+import { FromUpkeep } from "./from-upkeep.ts";
+import { withoutItems } from "./items.ts";
 import { exportSession, textWithSkills } from "./export.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
@@ -858,6 +860,7 @@ export class Chat extends LitElement {
   private readonly shareDialog = createRef<ShareDialog>();
   private readonly renamer = createRef<RenameDialog>();
   private readonly catalogs = new Catalogs(() => this.requestUpdate());
+  private readonly fromUpkeep = new FromUpkeep(() => this.requestUpdate());
 
   private stopShares: (() => void) | undefined;
   /** A share waiting for the coordinators to load. */
@@ -1772,6 +1775,13 @@ export class Chat extends LitElement {
     this.requestUpdate();
   };
 
+  private readonly onItems = () => {
+    const { remote } = this;
+
+    if (remote !== undefined)
+      this.fromUpkeep.read(remote, serverOf(this.serverConsumer.value));
+  };
+
   /** One of Upkeep's own actions, typed or picked in the composer. */
   private readonly onUpkeep = (event: Event) => {
     if (!(event instanceof CustomEvent)) return;
@@ -1881,6 +1891,7 @@ export class Chat extends LitElement {
           steer: detail.steer,
           skills: detail.skills,
           command: detail.command,
+          items: detail.items,
         }),
       );
     } catch {
@@ -2160,7 +2171,9 @@ export class Chat extends LitElement {
 
     writeDraft(
       entry.scope,
-      [entry.text, known].filter((part) => part !== "").join("\n\n"),
+      [withoutItems(entry.text, entry.items ?? []), known]
+        .filter((part) => part !== "")
+        .join("\n\n"),
     );
 
     // The composer takes the files over, so their previews are not let go with the entry
@@ -2169,7 +2182,7 @@ export class Chat extends LitElement {
     // What was waiting behind it carries on rather than stalling
     this.pump(entry.scope);
     void this.updateComplete.then(() => {
-      this.composer.value?.restore(files, entry.skills);
+      this.composer.value?.restore(files, entry.skills, entry.items);
       this.composer.value?.focus();
     });
   }
@@ -3508,7 +3521,9 @@ export class Chat extends LitElement {
       .announce=${this.announce}
       .catalog=${this.catalogs.of(coordinator.id)?.catalog}
       .catalogFailure=${this.catalogs.of(coordinator.id)?.failure}
+      .upkeep=${this.fromUpkeep.listing}
       @composer-catalog=${this.onCatalog}
+      @composer-items=${this.onItems}
       @composer-upkeep=${this.onUpkeep}
       @composer-send=${this.onSend}
       @composer-stop=${this.onStop}
