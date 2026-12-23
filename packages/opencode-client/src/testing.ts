@@ -279,6 +279,10 @@ export class FakeOpenCode {
   /** While set, a prompt waits for it before the service answers. */
   promptGate: Promise<void> | undefined;
   private readonly faults = new Map<string, number>();
+  /** The next request whose path ends so is carried out, and its answer lost. */
+  losing: string | undefined;
+  /** Run once a command has been carried out. */
+  afterCommand: (() => void) | undefined;
 
   /**
    * `name`, when given, goes into every session id this service makes, so
@@ -286,9 +290,23 @@ export class FakeOpenCode {
    */
   constructor(private readonly name = "") {}
 
-  readonly client: HttpClient.HttpClient = HttpClient.make((request, url) =>
-    this.handle(request, url),
-  );
+  readonly client: HttpClient.HttpClient = HttpClient.make((request, url) => {
+    const answer = this.handle(request, url);
+
+    if (this.losing === undefined || !url.pathname.endsWith(this.losing))
+      return answer;
+
+    this.losing = undefined;
+
+    return Effect.fail(
+      new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({
+          request,
+          description: "Connection reset",
+        }),
+      }),
+    );
+  });
 
   readonly layer = Layer.succeed(HttpClient.HttpClient, this.client);
 
@@ -981,6 +999,8 @@ export class FakeOpenCode {
 
       if (command.expands !== undefined)
         this.admit(session, `${command.expands}\n\n${text}`.trim());
+
+      this.afterCommand?.();
 
       return this.json(request, 204);
     }

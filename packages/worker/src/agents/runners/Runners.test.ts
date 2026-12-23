@@ -249,6 +249,58 @@ test("a cold folder is read until it settles, denied skills are left out, and a 
     "OpenCode refused (404): Command not found: nope",
   );
 
+  // Refused, so it didn't run and its key may be used again
+  await command("c-3");
+
+  expect(fake.commands).toHaveLength(3);
+
+  // Nothing pasted in may start a shell line, with or without quotes or spaces
+  await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.command({
+        key: "c-4",
+        session: made.id,
+        name: "review",
+        text: "!`a` !'`b`' !\"'`c`\" !!`d` ! `e` if (!x) wow!",
+      }),
+    ),
+  );
+
+  expect(fake.commands.at(-1)?.text).toBe(
+    "!\u200B`a` !\u200B'`b`' !\u200B\"'`c`\" !!\u200B`d` !\u200B `e` if (!x) wow!\u200B",
+  );
+
+  const unsure =
+    "It isn't known whether /review ran, because OpenCode didn't answer. Check the session before you type it again.";
+
+  const failure = (key: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) =>
+        Effect.flip(
+          runner.command({
+            key,
+            session: made.id,
+            name: "review",
+            text: "",
+          }),
+        ),
+      ),
+    );
+
+  // A dropped connection may have run it, so neither the client nor the same key sends it again
+  fake.losing = "/command";
+
+  expect((await failure("c-5")).message).toBe(unsure);
+  expect((await failure("c-5")).message).toBe(unsure);
+  expect(fake.commands).toHaveLength(5);
+
+  // It ran even though its message can't be read, so the same key sends nothing
+  fake.afterCommand = () => fake.failNext("GET api/session/:id/inbox");
+
+  expect(await command("c-6")).toEqual({});
+  expect(await command("c-6")).toEqual({});
+  expect(fake.commands).toHaveLength(6);
+
   await runtime.dispose();
 });
 

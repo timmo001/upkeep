@@ -53,6 +53,20 @@ export const sentKeys = 1_000;
 
 const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
 
+/**
+ * OpenCode puts a command's text into its template and then runs every !`...`
+ * in the result, so no `!` sent may meet a backtick. A command taking `$1`
+ * strips quotes and splits on spaces, then may join the pieces, so those count
+ * as nothing in between, and only a zero-width space survives it.
+ */
+const inert = (text: string) => text.replace(/!(?=[\s"']*(?:`|$))/g, "!\u200B");
+
+/** For a command OpenCode may have run without saying so. */
+const unsure = (name: string) =>
+  new RunnerFailed({
+    message: `It isn't known whether /${name} ran, because OpenCode didn't answer. Check the session before you type it again.`,
+  });
+
 export const layer = Layer.effect(
   SessionRunner,
   Effect.gen(function* () {
@@ -68,7 +82,8 @@ export const layer = Layer.effect(
     const attachments = yield* Attachments;
     const started = new Map<string, Session>();
     const sent = new Map<string, true>();
-    const commanded = new Map<string, Commanded>();
+    // `none` while OpenCode may have run it and hasn't said so
+    const commanded = new Map<string, Option.Option<Commanded>>();
 
     /** Prompts with the pictures; one OpenCode can't read is left to its listed path. */
     const send = (session: string, prompt: Prompt, options?: PromptOptions) =>
@@ -300,7 +315,10 @@ export const layer = Layer.effect(
           Effect.suspend(() => {
             const before = commanded.get(key);
 
-            if (before !== undefined) return Effect.succeed(before);
+            if (before !== undefined)
+              return Option.isSome(before)
+                ? Effect.succeed(before.value)
+                : Effect.fail(unsure(name));
 
             return Effect.gen(function* () {
               // OpenCode names an MCP prompt `<server>:<prompt>`; it takes its
@@ -321,12 +339,24 @@ export const layer = Layer.effect(
                 const had = new Set(yield* userMessages(session));
 
                 const run = (pictures: ReadonlyArray<PromptFile>) =>
-                  oc.command(session, {
-                    name,
-                    text: apart ? text : prompt.text,
-                    files: pictures,
-                    skills,
-                  });
+                  Effect.suspend(() => {
+                    keep(commanded, key, Option.none());
+
+                    return oc.command(session, {
+                      name,
+                      text: inert(apart ? text : prompt.text),
+                      files: pictures,
+                      skills,
+                    });
+                  }).pipe(
+                    // Refused, so it didn't run and the same key may try again
+                    Effect.tapError((error) =>
+                      Effect.sync(() => {
+                        if (!Predicate.isTagged(error, "OpenCodeUnavailable"))
+                          commanded.delete(key);
+                      }),
+                    ),
+                  );
 
                 yield* run(prompt.files).pipe(
                   Effect.catchTag("OpenCodeRejected", (error) =>
@@ -336,11 +366,22 @@ export const layer = Layer.effect(
                   ),
                 );
 
-                const message = (yield* userMessages(session)).find(
-                  (id) => !had.has(id),
-                );
+                keep(commanded, key, Option.some({}));
 
-                // The command has run, so a failure here mustn't have it sent again
+                // The command has run, so nothing from here on may fail it
+                const message = (yield* userMessages(session).pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      "Reading a command's message failed",
+                      error,
+                    ).pipe(Effect.as([])),
+                  ),
+                )).find((id) => !had.has(id));
+
+                const made = message === undefined ? {} : { message };
+
+                keep(commanded, key, Option.some(made));
+
                 if (apart)
                   yield* oc
                     .prompt(session, prompt.text, [])
@@ -353,11 +394,12 @@ export const layer = Layer.effect(
                       ),
                     );
 
-                return message === undefined ? {} : { message };
+                return made;
               }).pipe(onSession(session));
             }).pipe(
-              Effect.tap((made) =>
-                Effect.sync(() => keep(commanded, key, made)),
+              // Still unsettled: the call was made and nothing says how it ended
+              Effect.catchTag("RunnerFailed", (error) =>
+                Effect.fail(commanded.has(key) ? unsure(name) : error),
               ),
             );
           }),

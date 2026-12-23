@@ -331,12 +331,15 @@ export class OpenCode extends Context.Service<
       /**
        * The response, read again from the registration once when the service
        * couldn't be reached or refused the password, since a restarted service
-       * may be back on the same port with a new one.
+       * may be back on the same port with a new one. With `once`, a call the
+       * service may already have carried out isn't sent again; a 401 still is,
+       * since that one was refused.
        */
       const connect = (
         method: Method,
         target: string,
         body: Schema.Json | undefined,
+        once = false,
       ): Effect.Effect<
         HttpClientResponse.HttpClientResponse,
         OpenCodeUnavailable
@@ -347,7 +350,9 @@ export class OpenCode extends Context.Service<
           Effect.flatMap((response) =>
             response.status === 401 ? again : Effect.succeed(response),
           ),
-          Effect.catchTag("OpenCodeUnavailable", () => again),
+          Effect.catchTag("OpenCodeUnavailable", (error) =>
+            once ? Effect.andThen(forget, Effect.fail(error)) : again,
+          ),
         );
       };
 
@@ -372,6 +377,7 @@ export class OpenCode extends Context.Service<
       interface Options {
         readonly body?: Schema.Json | undefined;
         readonly session?: string | undefined;
+        readonly once?: boolean;
       }
 
       const send = (
@@ -379,10 +385,12 @@ export class OpenCode extends Context.Service<
         target: string,
         options: Options = {},
       ): Effect.Effect<HttpClientResponse.HttpClientResponse, SessionError> =>
-        Effect.flatMap(connect(method, target, options.body), (response) =>
-          response.status >= 200 && response.status < 300
-            ? Effect.succeed(response)
-            : refused(response, options.session),
+        Effect.flatMap(
+          connect(method, target, options.body, options.once),
+          (response) =>
+            response.status >= 200 && response.status < 300
+              ? Effect.succeed(response)
+              : refused(response, options.session),
         );
 
       const decoded = <T>(
@@ -580,6 +588,8 @@ export class OpenCode extends Context.Service<
           done(
             // An unknown command is a 404 as well, so only OpenCode naming the session means it is gone
             send("POST", sessionPath(session, "command"), {
+              // Nothing tells two sends of a command apart
+              once: true,
               body: {
                 name: input.name,
                 text: input.text,
