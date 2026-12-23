@@ -767,22 +767,31 @@ test("a comparison GitHub can't make is not found", async () => {
   expect(failure._tag).toBe("CompareNotFound");
 });
 
-test("commits since a point are only those made after it, with what each repository was then to compare from", async () => {
+test("commits since a point are only those made after it, compared from what each repository was then by the commits read, also after a force-push", async () => {
   const seen: Array<Seen> = [];
   // `reply` dates the commit at each index a minute before the one above it
   const since = Date.UTC(2026, 11, 18, 12, 58, 0);
 
-  const list = await run(
-    world({
-      commits: { "timmo001/kestrel": ["k4", "k3", "k2", "k1"] },
-    }),
+  const given = world({
+    commits: { "timmo001/kestrel": ["k4", "k3", "k2", "k1"] },
+  });
+
+  const query = { coordinator: CoordinatorId.make("kestrel"), since };
+
+  const [list, rewritten] = await run(
+    given,
     seen,
-    Effect.flatMap(Sidebar, (sidebar) =>
-      sidebar.commits({
-        coordinator: CoordinatorId.make("kestrel"),
-        since,
-      }),
-    ),
+    Effect.gen(function* () {
+      const sidebar = yield* Sidebar;
+      const first = yield* sidebar.commits(query);
+
+      expect(commitCalls(seen, "timmo001/kestrel")).toBe(1);
+
+      given.events = [push("timmo001/kestrel")];
+      given.commits = { "timmo001/kestrel": ["j4", "j3", "j2", "k1"] };
+
+      return [first, yield* sidebar.commits(query)] as const;
+    }),
   );
 
   expect(list.commits.map((commit) => commit.sha)).toEqual(["k4", "k3"]);
@@ -790,4 +799,8 @@ test("commits since a point are only those made after it, with what each reposit
     list.ranges?.map((range) => [range.base, range.head, range.commits]),
   ).toEqual([["k2", "k4", 2]]);
   expect(list.next).toBeUndefined();
+  expect(rewritten.ranges?.map((range) => [range.base, range.head])).toEqual([
+    ["j2", "j4"],
+  ]);
+  expect(commitCalls(seen, "timmo001/kestrel")).toBe(2);
 });

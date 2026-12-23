@@ -172,7 +172,8 @@ const compareBody = (
                 ${
                   detail.total > detail.commits.length
                     ? html`<p class="none">
-                        The newest ${detail.commits.length} are named.
+                        Only ${detail.commits.length} of ${detail.total} commits
+                        are named.
                       </p>`
                     : nothing
                 }

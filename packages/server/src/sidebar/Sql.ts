@@ -158,7 +158,8 @@ export const layerSql = Layer.effect(
       },
     );
 
-    // What the default branch was at a point in the past, by `repo` and time
+    // What the default branch was at a point in the past, by `repo` and time,
+    // for when the commits read can't say; a force-push changes the answer
     const tipsAt = yield* Cache.makeWith(
       (key: string) => {
         const [repo = "", since = ""] = key.split("\n");
@@ -182,7 +183,7 @@ export const layerSql = Layer.effect(
       {
         capacity: keptContains,
         timeToLive: (exit) =>
-          Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+          Exit.isSuccess(exit) ? Duration.minutes(1) : Duration.zero,
       },
     );
 
@@ -477,16 +478,32 @@ export const layerSql = Layer.effect(
      * what its default branch was at `since` to the newest of them. A
      * repository with no commit that old, or that GitHub can't say for, has none.
      */
-    const rangesSince = (listed: ReadonlyArray<Commit>, since: number) =>
+    const rangesSince = (
+      sources: ReadonlyArray<Source>,
+      read: ReadonlyArray<Commit>,
+      listed: ReadonlyArray<Commit>,
+      since: number,
+    ) =>
       Effect.forEach(
         new Set(listed.map((commit) => commit.repo)),
         Effect.fnUntraced(function* (repo) {
           const made = listed.filter((commit) => commit.repo === repo);
           const head = made[0]?.sha;
 
-          const base = yield* Cache.get(tipsAt, `${repo}\n${since}`).pipe(
-            Effect.orElseSucceed(() => undefined),
+          // A folder's commits can't say where the rest of the branch was
+          const whole = sources.some(
+            (source) => source.repo === repo && source.path === undefined,
           );
+
+          const old = whole
+            ? read.find((commit) => commit.repo === repo && commit.at <= since)
+            : undefined;
+
+          const base =
+            old?.sha ??
+            (yield* Cache.get(tipsAt, `${repo}\n${since}`).pipe(
+              Effect.orElseSucceed(() => undefined),
+            ));
 
           return head === undefined || base === undefined
             ? []
@@ -529,7 +546,7 @@ export const layerSql = Layer.effect(
         commits: page.commits,
         ...(page.next !== undefined && { next: page.next }),
         ...(since !== undefined && {
-          ranges: yield* rangesSince(listed, since),
+          ranges: yield* rangesSince(sources, found.commits, listed, since),
         }),
         repos: [...new Set(scope.map((source) => source.repo))],
         notLive: listed.filter((commit) => commit.standing === "not-live")
