@@ -38,7 +38,6 @@ import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
-import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
@@ -65,7 +64,7 @@ import {
   signalLabel,
 } from "@upkeep/api/pull-requests";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import { Effect, Match, Option, Predicate, Schema } from "effect";
+import { Effect, Match, Predicate } from "effect";
 import {
   css,
   html,
@@ -79,6 +78,7 @@ import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { openOutside } from "../android-app.ts";
 import { copy } from "../sessions/actions.ts";
+import { chosen, moreButton, type RowAction } from "../row-menu.ts";
 import {
   phArrowLeft,
   phArrowRight,
@@ -275,19 +275,6 @@ type From = "button" | "menu";
 const toasted = (message: string, tone: "success" | "danger") =>
   toast(message, { tone, key: "pull-request" });
 
-const Chosen = Schema.Struct({ value: Schema.String });
-
-/** The value an item or action of a Groundwork menu was chosen with. */
-const chosen = (event: Event) =>
-  event instanceof CustomEvent
-    ? Option.getOrUndefined(
-        Option.map(
-          Schema.decodeUnknownOption(Chosen)(event.detail),
-          (found) => found.value,
-        ),
-      )
-    : undefined;
-
 /** The keys that step between items, and which way each goes. */
 const stepKeys = new Map<string, "next" | "previous">([
   ["j", "next"],
@@ -311,9 +298,6 @@ const sleep = (ms: number, signal: AbortSignal) =>
 /** The most labels a row draws before `+N`. */
 const rowLabels = 3;
 
-/** A row's menu entry, with what choosing it does. */
-type RowAction = MenuItem & { readonly run: () => void };
-
 /** Shepherd's settings as menu items, the one that's on ticked, for the panel and a row's menu. */
 const settingItems = (pr: ShepherdPr) =>
   (["hands-off", "light", "standard", "strict"] as const).map((setting) => ({
@@ -329,21 +313,6 @@ const hoursItems = (pr: ShepherdPr) =>
     label: hoursWords[hours],
     checked: pr.hours === hours,
   }));
-
-/** The ⋮ of a row, which opens the menu a right-click on the row does. */
-const moreButton = html`<gw-button
-  size="xs"
-  appearance="plain"
-  variant="neutral"
-  labels="hide"
-  icon=${phDotsThreeVertical}
-  label="More actions"
-  title="More actions"
-  aria-haspopup="menu"
-  data-action="more"
-  data-menu-trigger
-  >More actions</gw-button
->`;
 
 const linkActions = (link: string): ReadonlyArray<RowAction> => [
   {
@@ -1318,7 +1287,11 @@ export class UpkeepPullRequests extends LitElement {
     // For the branch, checks and threads, when it's asked from a row
     this.ensureDetail(item, false, false);
     this.requestUpdate();
-    prompt.show(anchor instanceof Element ? anchor : undefined);
+
+    // A row asked from may have been redrawn away since its menu opened
+    prompt.show(
+      anchor instanceof Element && anchor.isConnected ? anchor : undefined,
+    );
 
     const offer = async (choices: Choices) => {
       if (this.asking !== asked) return;

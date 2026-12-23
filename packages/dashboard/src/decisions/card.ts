@@ -335,6 +335,7 @@ export class HeldCard extends LitElement {
     /* The menu's region keeps its text selectable by touch, all but what it's held on */
     gw-context-menu > :not(.answers) {
       user-select: text;
+      -webkit-user-select: text;
       -webkit-touch-callout: default;
     }
 
