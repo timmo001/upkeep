@@ -25,11 +25,11 @@
  * launcher was given the manifest's four shortcuts, and once the chat has
  * loaded, one more sharing with each coordinator, after a cold start too. A
  * deep link lands in the same document, on the sheet and coordinator it names,
- * and one that names no chat leaves the open one. A cold start opens the
- * coordinator its address names. A coordinator's menus offer Add to home
- * screen and a worker's don't; pressing it asks the app to pin that
- * coordinator's chat at its absolute address, and only a refusal is said, in a
- * toast. Settings, inside the
+ * and one that names no chat leaves the open one; only Just ask's sheet holds
+ * its controls in the header. A cold start opens the coordinator its address
+ * names. A coordinator's menus offer Add to home screen and a worker's don't;
+ * pressing it asks the app to pin that coordinator's chat at its absolute
+ * address, and only a refusal is said, in a toast. Settings, inside the
  * app, shows Change address with the app's address and a notifications
  * switch that follows what the app reports, keeps its note when the app
  * refuses, and not the browser's subscribe
@@ -135,6 +135,8 @@ const ViewSchema = Schema.Struct({
   sheet: Schema.NullOr(Schema.String),
   /** The sheet the address names. */
   addressed: Schema.NullOr(Schema.String),
+  /** How many controls the open sheet's header holds of the area's own. */
+  sheetActions: Schema.Number,
   /** What the last action was, when it was one the checks follow. */
   did: Schema.NullOr(
     Schema.Struct({
@@ -219,6 +221,7 @@ const links: ReadonlyArray<{
   readonly sheet: string | null;
 }> = [
   { to: "./", sheet: null },
+  { to: "./?sheet=just-ask", sheet: "just-ask" },
   { to: "./?sheet=decisions", sheet: "decisions" },
   { to: "./?sheet=work", sheet: "work" },
   { to: "./?sheet=settings", sheet: "settings" },
@@ -285,6 +288,8 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
             ? sheet.getAttribute("data-sheet")
             : null,
         addressed: new URL(location.href).searchParams.get("sheet"),
+        sheetActions:
+          sheet?.querySelector("[data-sheet-actions]")?.childElementCount ?? 0,
         did,
         sameDocument: root.dataset["tearMarker"] === "1",
         scheme: getComputedStyle(root).colorScheme,
@@ -662,6 +667,12 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       view.bridge.shortcuts.slice(0, 4),
       "the-launcher-gets-the-manifests-shortcuts",
     ).toEqual(["/", "/?view=simple", "/?sheet=decisions", "/?sheet=work"]);
+
+    if (view.sheet !== null && view.sheet !== "just-ask")
+      expect(
+        view.sheetActions,
+        "only-just-ask-holds-its-sheets-controls",
+      ).toEqual(0);
 
     const signedOut = signOutStage(snap);
 

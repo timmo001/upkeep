@@ -1079,7 +1079,8 @@ export class JustAsk extends Light {
 
     const bar = this.actions.value;
 
-    if (bar !== undefined)
+    // It updates once more after the sheet has gone to another area
+    if (bar !== undefined && this.isConnected)
       render(html`${this.reconnectingView()}${this.freshView("hide")}`, bar, {
         host: this,
       });
