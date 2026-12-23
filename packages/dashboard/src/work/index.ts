@@ -1081,7 +1081,6 @@ export class WorkSheet extends Sheet {
       {
         value: "activity",
         label: "Open in Activity",
-        separator: true,
         run: () => this.openActivity(work),
       },
       {
