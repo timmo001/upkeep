@@ -20,7 +20,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import { SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import {
@@ -528,6 +528,64 @@ test("a child keeps its own title and is observed with it, whatever marking it i
       .filter((each) => each.session === child.id)
       .map((each) => each.title),
   ).toEqual(["Look at the gate"]);
+
+  await base.dispose();
+});
+
+test("a restarted worker knows which prompt an open item is for, from the item or from the last line an older one wrote", async () => {
+  const { base, relay, session, recording } = open(0);
+
+  const other = fake.seed({
+    title: "u",
+    directory: "/d",
+    metadata: { upkeep: { key: "u", title: "u" } },
+  });
+
+  recording.known.add(other.id);
+
+  const asked = fake.ask(session.id, "Run ls") ?? "";
+  const older = fake.ask(other.id, "Run ls") ?? "";
+
+  // Held without keys, so only reading the item ties it to its prompt
+  await base.runPromise(
+    Effect.gen(function* () {
+      const service = yield* HeldService;
+
+      const item = {
+        kind: "permission",
+        coordinator: CoordinatorId.make("general"),
+        title: "t asks: Run ls",
+        choices: [],
+      } as const;
+
+      yield* service.hold({
+        ...item,
+        summary: "ls",
+        about: { session: SessionId.make(session.id) },
+        permission: {
+          id: asked,
+          sentence: "Run `ls`",
+          tool: "shell",
+          code: "ls",
+          language: "bash",
+          sessionTitle: "t",
+          machine: "station",
+        },
+      });
+
+      yield* service.hold({
+        ...item,
+        summary: `bash ls\nPermission ${older}`,
+        about: { session: SessionId.make(other.id) },
+      });
+    }),
+  );
+
+  const { pass } = await base.runPromise(relay);
+
+  await base.runPromise(pass);
+
+  expect((await base.runPromise(held)).length).toBe(2);
 
   await base.dispose();
 });

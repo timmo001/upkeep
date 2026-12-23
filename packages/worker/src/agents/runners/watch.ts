@@ -11,17 +11,22 @@
  * is to be nudged once.
  */
 import type { SessionState } from "@upkeep/api/sessions/Schema";
+import type { PermissionRequest } from "@upkeep/opencode-client/Schema";
 import { Schema } from "effect";
 
 export interface Pending {
   readonly id: string;
   readonly title: string;
+  /** A permission's whole prompt, to read what it asks when it's held. */
+  readonly request?: PermissionRequest;
 }
 
 /** What one session looks like in one snapshot. */
 export interface Seen {
   /** OpenCode's title now. */
   readonly title: string;
+  /** The session's folder. */
+  readonly directory?: string;
   /** The title Upkeep gave it, when it's known. */
   readonly wanted: string | undefined;
   readonly archived: boolean;

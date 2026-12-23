@@ -33,6 +33,12 @@ import type { HeldId } from "@upkeep/api/ids";
 import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import type { Held } from "@upkeep/api/held/Schema";
+import {
+  permissionContext,
+  permissionSummary,
+  permissionTitle,
+} from "@upkeep/api/held/permission-format";
+import { redactSecrets } from "@upkeep/api/held/redact";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode, type SessionError } from "@upkeep/opencode-client/Client";
@@ -113,14 +119,17 @@ const general = CoordinatorId.make("general");
 export const nudgeText =
   "OpenCode restarted while you were working, and the turn you were in was cut off. Carry on from where you were.";
 
-const permissionTitle = (request: Wire.PermissionRequest) => {
+const promptLine = (request: Wire.PermissionRequest) => {
   const message = request.message?.trim();
 
-  return message === undefined || message === ""
-    ? [request.action, ...request.resources].join(" ")
-    : message;
+  return redactSecrets(
+    message === undefined || message === ""
+      ? [request.action, ...request.resources].join(" ")
+      : message,
+  );
 };
 
+/** Where an older worker kept a held permission's id. */
 const lastLine = /(?:^|\n)Permission (\S+)\s*$/;
 
 const keyOf = (session: string, permission: string) =>
@@ -209,7 +218,8 @@ export const make = Effect.gen(function* () {
     Effect.map((items) => {
       for (const item of items) {
         const session = item.about.session;
-        const permission = lastLine.exec(item.summary)?.[1];
+        const permission =
+          item.permission?.id ?? lastLine.exec(item.summary)?.[1];
 
         if (session !== undefined && permission !== undefined)
           holds.set(item.id, { session, permission });
@@ -248,6 +258,7 @@ export const make = Effect.gen(function* () {
     if (found === undefined)
       return {
         title: "",
+        directory: "",
         wanted: undefined,
         archived: true,
         active: false,
@@ -270,7 +281,8 @@ export const make = Effect.gen(function* () {
           Effect.map((all) =>
             all.map((request): Pending => ({
               id: request.id,
-              title: permissionTitle(request),
+              title: promptLine(request),
+              request,
             })),
           ),
         );
@@ -319,6 +331,7 @@ export const make = Effect.gen(function* () {
 
     return {
       title: found.title ?? "",
+      directory: found.location.directory,
       // A child's marking is its parent's, copied, so its title isn't Upkeep's to put back
       wanted: Option.getOrUndefined(markingOfSession(found))?.title,
       archived,
@@ -328,6 +341,43 @@ export const make = Effect.gen(function* () {
       ...(activity !== undefined && { activity }),
       ...(contextPct !== undefined && { contextPct }),
     } satisfies Seen;
+  });
+
+  /**
+   * What a prompt asks, read once when it's held: the newest messages hold
+   * the call that raised it, what the agent last said and what it just did.
+   */
+  const read = Effect.fnUntraced(function* (
+    session: string,
+    request: Wire.PermissionRequest,
+    sessionTitle: string,
+    directory: string,
+  ) {
+    const newest = yield* oc
+      .messages(session, { order: "desc", limit: 6 })
+      .pipe(
+        Effect.map((page) => page.messages),
+        Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
+      );
+
+    const wanted = request.source?.messageID;
+
+    const older =
+      wanted === undefined || newest.some((message) => message.id === wanted)
+        ? []
+        : yield* oc.message(session, wanted).pipe(
+            Effect.map((message) => [message]),
+            Effect.orElseSucceed((): ReadonlyArray<Wire.MessageInfo> => []),
+          );
+
+    return permissionContext({
+      request,
+      messages: [...newest, ...older],
+      sessionTitle,
+      // The server puts the machine's name here, which only it knows
+      machine: identity.machine,
+      directory,
+    });
   });
 
   /**
@@ -467,6 +517,18 @@ export const make = Effect.gen(function* () {
         .ownerOf({ session: decodeSession(session) })
         .pipe(Effect.option);
 
+      const title = seen.wanted ?? (seen.title || "A session");
+
+      const context =
+        Option.isNone(owner) || permission.request === undefined
+          ? undefined
+          : yield* read(
+              session,
+              permission.request,
+              title,
+              seen.directory ?? "",
+            );
+
       const made = Option.isNone(owner)
         ? Option.none<Held>()
         : yield* held
@@ -474,8 +536,16 @@ export const make = Effect.gen(function* () {
               key: keyOf(session, permission.id),
               kind: "permission",
               coordinator: owner.value.coordinator,
-              title: `${seen.wanted ?? (seen.title || "A session")} asks: ${permission.title}`,
-              summary: `${permission.title}\nPermission ${permission.id}`,
+              ...(context === undefined
+                ? {
+                    title: `${title} asks: ${permission.title}`,
+                    summary: `${permission.title}\nPermission ${permission.id}`,
+                  }
+                : {
+                    title: permissionTitle(context),
+                    summary: permissionSummary(context),
+                    permission: context,
+                  }),
               choices: [],
               about: { session: decodeSession(session) },
               urgent: true,
