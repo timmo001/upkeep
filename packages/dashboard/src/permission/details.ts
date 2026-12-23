@@ -63,6 +63,8 @@ interface Block {
   readonly code: string;
   readonly language: string;
   readonly limit: keyof typeof limits;
+  /** The line above the block while it's open. */
+  readonly above?: string | undefined;
 }
 
 export class PermissionDetails extends LitElement {
@@ -178,35 +180,41 @@ export class PermissionDetails extends LitElement {
       .content=${block.code.replace(/\n$/, "")}
     ></gw-code>`;
 
-    return folded
-      ? html`<gw-expansion
-          heading=${block.folded}
-          description=${block.description}
-          data-folded
-          >${view}</gw-expansion
-        >`
-      : view;
+    // A folded block is named by its heading, so only an open one needs the line above
+    if (folded)
+      return html`<gw-expansion
+        heading=${block.folded}
+        description=${block.description}
+        data-folded
+        >${view}</gw-expansion
+      >`;
+
+    return block.above === undefined
+      ? view
+      : html`<p class="label">${block.above}</p>
+          ${view}`;
   }
 
   private blocks(context: PermissionContext) {
     const scripts = context.scripts ?? [];
     const lines = context.code.replace(/\n$/, "").split("\n").length;
 
-    return html`${scripts.map(
-      (script) =>
-        html`<p class="label">${script.label}</p>
-          ${this.code({
-            label: script.label,
-            folded: script.label,
-            description: "",
-            code: script.code,
-            language: script.language,
-            limit: "script",
-          })}`,
+    const whole = labels.get(context.language) ?? "All of it";
+
+    return html`${scripts.map((script) =>
+      this.code({
+        above: script.label,
+        label: script.label,
+        folded: script.label,
+        description: "",
+        code: script.code,
+        language: script.language,
+        limit: "script",
+      }),
     )}
-    ${scripts.length === 0 ? nothing : html`<p class="label">${labels.get(context.language) ?? "All of it"}</p>`}
     ${this.code({
-      label: labels.get(context.language) ?? "All of it",
+      above: scripts.length === 0 ? undefined : whole,
+      label: whole,
       folded: wholeNames.get(context.language) ?? "All of it",
       description: counted(lines, "line"),
       code: context.code,
