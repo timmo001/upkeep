@@ -195,6 +195,7 @@ A worker reads `upkeep/worker.json` under the same config folder, or the file
 | `tools`                        | Overrides the probe for which tools are on `PATH`                           |
 | `steps`                        | The step ids this machine takes. Empty or absent means every step           |
 | `settings`                     | A section for each step that has settings of its own, such as `shepherd`    |
+| `systemBridge`                 | This machine's System Bridge address, shown with the machine                |
 | `checkouts`, `runners`, `door` | Where it keeps checkouts, how it starts agent sessions, and its Inbox door  |
 
 The server places each run on a machine that can do its steps, so a machine
@@ -206,7 +207,32 @@ the first one on the list that can take it, and doesn't start if none can; a
 start that names a machine goes there. Without a list it goes to the machine
 with the fewest live sessions for its lanes. **Coordinators run on**, under
 Times and rules, starts every coordinator's own session on one machine: a fresh
-session moves there, and its workers stay where they are.
+session moves there, and its workers stay where they are. Forgetting a machine
+takes it off every list, and clears **Coordinators run on** if it named it.
+
+### Machine load
+
+Every 15 seconds a connected worker reports its memory, swap, processor use,
+5 minute load average, memory pressure, the free disk where its worktrees are
+and, with a battery, whether it's plugged in. It reads them from `/proc` and
+`/sys`, so only Linux machines report. The server keeps the latest reading in
+memory, and after 60 seconds without one the load is unknown. `upkeep machines
+list` shows it, with how many agent sessions and runs each machine has, and
+says what state it's in:
+
+| State      | When                                                                                                              |
+| ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `full`     | Memory over 75%, swap over 55%, or a load of 1.5 times the threads or more                                        |
+| `stressed` | For 60 seconds: memory over 85% with swap over 75%, or memory at 92% or swap at 90%. Load alone never counts      |
+| `calm`     | Otherwise. A full or stressed machine needs 60 seconds under 70% memory, 45% swap and 1.1 times the threads first |
+
+The state says since when, and whether memory, swap or the processor caused it.
+Nothing is placed by it yet.
+
+The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
+`memory` and `swap` in percent, and `loadMultiple`. A machine clears at 5 points
+of memory, 10 of swap and 0.4 of its threads under `full`, and one of memory or
+swap is enough to be stressed at 7 and 15 points over `stressed`.
 
 ### Self-update
 
