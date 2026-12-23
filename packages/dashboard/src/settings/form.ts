@@ -5,7 +5,7 @@
  * decoded against the real schema, so the fields can never say more than a
  * `Settings` or `Profiles` can. Pure, and property-tested as a round trip.
  */
-import type { Profiles, Settings } from "@upkeep/api/infra/Schema";
+import type { Profiles, Settings, LoadLimits } from "@upkeep/api/infra/Schema";
 import type { Role } from "@upkeep/api/sessions/Schema";
 import { lines } from "./remit.ts";
 
@@ -87,6 +87,43 @@ export const toForm = (settings: Settings): SettingsForm => ({
 
 /** A field's number: blank is `NaN`, not `0`, so clearing it fails validation. */
 const int = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
+
+/** The load limits as the Machines section's fields hold them. */
+export interface LimitsForm {
+  readonly busyMemory: string;
+  readonly busySwap: string;
+  readonly stressedMemory: string;
+  readonly stressedSwap: string;
+  readonly loadMultiple: string;
+}
+
+export const toLimitsForm = (limits: LoadLimits): LimitsForm => ({
+  busyMemory: String(limits.full.memory),
+  busySwap: String(limits.full.swap),
+  stressedMemory: String(limits.stressed.memory),
+  stressedSwap: String(limits.stressed.swap),
+  loadMultiple: String(limits.loadMultiple),
+});
+
+/** The limits the fields say, or nothing when one isn't a number. */
+export const fromLimitsForm = (form: LimitsForm): LoadLimits | undefined => {
+  const limits = {
+    full: { memory: int(form.busyMemory), swap: int(form.busySwap) },
+    stressed: {
+      memory: int(form.stressedMemory),
+      swap: int(form.stressedSwap),
+    },
+    loadMultiple: int(form.loadMultiple),
+  };
+
+  return [
+    ...Object.values(limits.full),
+    ...Object.values(limits.stressed),
+    limits.loadMultiple,
+  ].every(Number.isFinite)
+    ? limits
+    : undefined;
+};
 
 /** What to decode as `Settings`: numbers that aren't numbers come out as `NaN`, which fails. */
 export const candidate = (form: SettingsForm) => {

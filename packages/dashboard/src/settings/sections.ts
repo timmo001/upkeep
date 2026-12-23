@@ -67,7 +67,7 @@ export const sections: Readonly<Record<SectionId, Section>> = {
   },
   machines: {
     title: "Machines",
-    hint: "Connected workers and their versions",
+    hint: "Each machine's load and limits",
     icon: phCpu,
   },
   backups: {
@@ -317,7 +317,37 @@ export const settingsOf = (
   entry(
     "machines",
     "Machines",
-    "The workers connected to the server, and the server's and dashboard's versions.",
+    "Each connected machine's load and what it's running, with the server's and dashboard's versions.",
+    "machines",
+  ),
+  entry(
+    "busy-memory",
+    "Busy above memory %",
+    "A machine using more memory than this takes nothing new.",
+    "machines",
+  ),
+  entry(
+    "busy-swap",
+    "Busy above swap %",
+    "A machine using more swap than this takes nothing new.",
+    "machines",
+  ),
+  entry(
+    "stressed-memory",
+    "Stressed above memory %",
+    "With swap also over its limit for a minute, the machine is flagged in red.",
+    "machines",
+  ),
+  entry(
+    "stressed-swap",
+    "Stressed above swap %",
+    "With memory also over its limit for a minute, the machine is flagged in red.",
+    "machines",
+  ),
+  entry(
+    "load-multiple",
+    "Busy above load per thread",
+    "Busy once the 5 minute load reaches this many times the processor's threads.",
     "machines",
   ),
   entry(

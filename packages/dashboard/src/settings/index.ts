@@ -2,7 +2,8 @@
  * The Settings sheet, `<upkeep-settings>`: every time and rule as a setting,
  * the model profiles, each coordinator's description, remit and workers'
  * machines, tokens and
- * pairing, machines, backups and notification subscriptions. It is as wide as
+ * pairing, the machines (a card each, `<upkeep-machine-cards>`, and the load
+ * limits), backups and notification subscriptions. It is as wide as
  * the window and still over it, with the sections in a list on the left (each
  * with its icon, a line of what is in it and a count where one helps) and the
  * picked one on the right; below 60rem the list fills the sheet and a section
@@ -42,12 +43,14 @@ import type {
   AccessToken,
   Backup,
   IssuedToken,
+  LoadLimits,
   Pairing,
   Profiles,
   Settings,
   TokenScope,
 } from "@upkeep/api/infra/Schema";
 import {
+  defaultLoadLimits,
   NewToken,
   Profiles as ProfilesSchema,
   SettingsSave,
@@ -88,7 +91,6 @@ import { ContextConsumer } from "@lit/context";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import { pairingLink } from "./pairing.ts";
-import { restartText } from "./restart.ts";
 import { css, html, nothing, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -136,7 +138,7 @@ import {
 import { buildVersion } from "../shell/build-version.ts";
 import { serverUrl } from "../shell/contexts.ts";
 import type { Guard } from "../shell/guard.ts";
-import { movingContext } from "../shell/moves.ts";
+import "../machines/cards.ts";
 import type { Remote } from "../shell/remote.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
@@ -148,6 +150,8 @@ import "../models/picker.ts";
 import type { ModelPick } from "../models/picker.ts";
 import {
   candidate,
+  fromLimitsForm,
+  type LimitsForm,
   type Lists,
   type ProfilesForm,
   profilesCandidate,
@@ -155,6 +159,7 @@ import {
   sameProfilesForm,
   type SettingsForm,
   toForm,
+  toLimitsForm,
   toProfilesForm,
   weekdays,
   withEntry,
@@ -370,6 +375,7 @@ export class SettingsSheet extends Sheet implements Guard {
     loaded: { state: true },
     saved: { state: true },
     form: { state: true },
+    limits: { state: true },
     profilesForm: { state: true },
     recommendations: { state: true },
     recommending: { state: true },
@@ -884,6 +890,8 @@ export class SettingsSheet extends Sheet implements Guard {
   declare private loaded: boolean;
   declare private saved: Settings | undefined;
   declare private form: SettingsForm | undefined;
+  /** Unsaved edits to the load limits; without any, the fields show what's saved. */
+  declare private limits: LimitsForm | undefined;
   declare private profilesForm: ProfilesForm | undefined;
   /** What model-check last wrote: how each role's models and the best few others score. Read-only; only Add puts one in a list. */
   declare private recommendations: Recommendations | undefined;
@@ -941,10 +949,6 @@ export class SettingsSheet extends Sheet implements Guard {
   private readonly renamer = createRef<RenameDialog>();
   private readonly recommender = createRef<GwDialog>();
 
-  private readonly moving = new ContextConsumer(this, {
-    context: movingContext,
-    subscribe: false,
-  });
   /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
   private returnTo: string | undefined;
   private listScroll = 0;
@@ -1004,6 +1008,7 @@ export class SettingsSheet extends Sheet implements Guard {
     this.loaded = false;
     this.saved = undefined;
     this.form = undefined;
+    this.limits = undefined;
     this.profilesForm = undefined;
     this.recommendations = undefined;
     this.recommending = undefined;
@@ -3309,47 +3314,95 @@ export class SettingsSheet extends Sheet implements Guard {
         Server ${this.running ?? "unknown"}, this dashboard ${buildVersion}
       </p>
       ${this.note("machines")}
-      <ul data-machines>
-        ${this.machines.map(
-          (machine) =>
-            html`<li class="item" data-machine=${machine.id}>
-              <strong data-machine-name>${machine.name ?? machine.id}</strong>
-              <gw-chip
-                size="small"
-                tone=${machine.connected ? "success" : "neutral"}
-                >${machine.connected ? "Connected" : "Offline"}</gw-chip
-              >
-              ${
-                machine.name === undefined
-                  ? nothing
-                  : html`<span class="muted" data-machine-id
-                      >${machine.id}</span
-                    >`
-              }
-              <span class="muted"
-                >${machine.version},
-                ${machine.capabilities.runners.join(" and ")},
-                ${machine.placement.lanes} lanes</span
-              >
-              ${
-                machine.restart === undefined
-                  ? nothing
-                  : html`<gw-chip size="small" tone="warning" data-restart
-                      >${restartText(machine.restart, machine.version, machine.connected)}</gw-chip
-                    >`
-              }
-              <gw-button
-                size="xs"
-                appearance="outlined"
-                variant="neutral"
-                data-rename-machine
-                @click=${() => this.renameMachine(machine)}
-                >Rename</gw-button
-              >
-            </li>`,
-        )}
-      </ul>
+      <upkeep-machine-cards
+        .rename=${(machine: Machine) => void this.renameMachine(machine)}
+      ></upkeep-machine-cards>
+      ${this.loadLimitsGroup()}
     </section>`;
+  }
+
+  /** When a machine counts as busy or stressed, saved on its own rather than with Times and rules. */
+  private loadLimitsGroup() {
+    if (this.saved === undefined) return nothing;
+
+    const form =
+      this.limits ??
+      toLimitsForm(this.saved.loadLimits ?? defaultLoadLimits);
+
+    const limit = (id: string, key: keyof LimitsForm) =>
+      this.field(
+        id,
+        form[key],
+        (value) => {
+          this.limits = { ...form, [key]: value };
+          this.say("limits", undefined);
+        },
+        { type: "number" },
+      );
+
+    return html`<div class="group" data-load-limits>
+      <h3>When a machine is busy or stressed</h3>
+      <div class="fields">
+        ${limit("busy-memory", "busyMemory")}
+        ${limit("busy-swap", "busySwap")}
+        ${limit("stressed-memory", "stressedMemory")}
+        ${limit("stressed-swap", "stressedSwap")}
+        ${limit("load-multiple", "loadMultiple")}
+      </div>
+      ${this.note("limits")}
+      <div class="save">
+        <gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          data-default-limits
+          ?disabled=${this.saved.loadLimits === undefined && this.limits === undefined}
+          @click=${() => this.saveLimits(null)}
+          >Use defaults</gw-button
+        >
+        <gw-button
+          size="small"
+          data-save-limits
+          ?disabled=${this.limits === undefined}
+          @click=${() => {
+            const limits = fromLimitsForm(form);
+
+            if (limits === undefined)
+              this.say("limits", {
+                tone: "bad",
+                text: "Every limit needs a number.",
+              });
+            else this.saveLimits(limits);
+          }}
+          >Save limits</gw-button
+        >
+      </div>
+    </div>`;
+  }
+
+  /** Saves the limits over the settings as the server has them now; `null` goes back to the defaults. */
+  private saveLimits(loadLimits: LoadLimits | null) {
+    this.call(
+      "limits",
+      Effect.flatMap(Infra.Service, (service) =>
+        Effect.flatMap(service.settings(), (current) =>
+          service.setSettings({ ...current, loadLimits }),
+        ),
+      ),
+      (saved) => {
+        // Unsaved edits to the other settings stay as they are
+        if (!this.settingsDirty()) this.form = toForm(saved);
+
+        this.saved = saved;
+        this.limits = undefined;
+
+        return "Saved";
+      },
+      (error) =>
+        Predicate.isTagged(error, "SettingsRefused")
+          ? error.message
+          : "Not saved.",
+    );
   }
 
   /** Asks for a machine's name and saves it on the server, which every part of the page that names a machine then reads. Emptying it shows the id again. */
@@ -3376,7 +3429,6 @@ export class SettingsSheet extends Sheet implements Guard {
         this.machines = this.machines.map((each) =>
           each.id === changed.id ? changed : each,
         );
-        this.moving.value?.refresh();
 
         return name === ""
           ? `${machine.id} shows its id again`
