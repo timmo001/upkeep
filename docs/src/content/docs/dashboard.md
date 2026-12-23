@@ -229,6 +229,18 @@ Automations or a search result, the Log follows that run, automation or entry.
 
 ## The sheets
 
+A row's own actions open as a menu on right-click, a press and hold on a touch
+screen, or the ContextMenu key or Shift+F10 with the row in focus. Its **⋮**
+opens the same menu; it shows on the row under the pointer or in focus, and
+always on a touch screen. This covers pull request, issue and notification
+rows, Shepherd's rows, and Decisions' rows and cards.
+
+A pull request, issue or notification offers **Open on GitHub**, **Copy link**,
+**Mark read**, **Show** or **Hide** and **Hide forever**, **Ask coordinator**
+and **Add to Shepherd**, each only where it applies. A Shepherd row offers
+**Review fix** when one is held, **Open on GitHub**, **Copy link**, its
+**Setting** and **Hours** with the current one ticked, and **Stop**.
+
 ### Decisions
 
 **Decisions** is everything waiting on you, in one list, in the server's order:
@@ -245,6 +257,11 @@ A permission request offers its three allows, **Allow for** with its scopes
 (these repositories, all repositories, or globally), and **Deny**, set apart. A
 request that blocks a running session is urgent, so it pushes to your phone and
 desktops.
+
+An item's menu, on its row in the list or on its card (over the chat and in the
+right column too), has its answers, **Review**, its links, **Send to Inbox**
+and **Dismiss**, each where the card offers it. A question you type the answer
+to is answered on the card.
 
 Once an urgent item is answered, withdrawn or superseded, wherever that
 happened, its notification is taken back: from the phones it was pushed to, and
