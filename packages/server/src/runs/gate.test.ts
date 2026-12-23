@@ -2,8 +2,8 @@
  * Property tests of the pure gate: an off automation is refused for every
  * firing kind; a parked repository is refused for every firing that names it
  * and no other; an echo of a push Upkeep made is refused and the same push
- * from anyone else isn't; head-sha coalescing merges into an open run with
- * the same commit and never another; a release burst, in any order, ends on
+ * from anyone else isn't; coalescing merges only into a run that hasn't
+ * started, and head-sha never across commits; a release burst, in any order, ends on
  * its highest stable release; by-hand and Try it firings are never
  * merged, deferred or backed off; backoff grows with consecutive failures and
  * never reaches past an hour after the newest; and firings alone queue no
@@ -231,59 +231,34 @@ propTest(
 );
 
 propTest(
-  "head-sha merges a firing into an open run on the same commit in any open state, and never into one on another commit",
+  "coalescing merges only into a queued or deferred run with the same key",
   property(
-    gen.constantFrom("queued", "deferred", "leased", "running"),
-    gen.int({ min: 0, max: 9 }),
-    gen.int({ min: 0, max: 9 }),
-    (state, openSha, firingSha) => {
-      const decision = gate(
-        input({
-          automation: automationOf({ coalesce: "head-sha" }),
-          fired: github({ event: "workflow_run", sha: shaOf(firingSha) }),
-          open: [
-            runOf({
-              id: "run_open",
-              state,
-              bindings: { repo, sha: shaOf(openSha) },
-            }),
-          ],
-        }),
-      );
-
-      if (openSha === firingSha)
-        expect(decision).toEqual({
-          _tag: "Merged",
-          into: RunId.make("run_open"),
-        });
-      else expect(decision._tag).not.toBe("Merged");
-    },
-  ),
-);
-
-propTest(
-  "repo and release-burst coalescing merge only into a queued or deferred run of the same repository",
-  property(
-    gen.constantFrom("repo", "release-burst"),
+    gen.constantFrom("head-sha", "repo", "release-burst"),
     gen.constantFrom("queued", "deferred", "leased", "running"),
     gen.bool(),
-    (coalesce, state, sameRepo) => {
+    (coalesce, state, same) => {
       const decision = gate(
         input({
           automation: automationOf({ coalesce }),
-          fired: github({ event: "release", sha: shaOf(1) }),
+          fired: github({
+            event: coalesce === "head-sha" ? "workflow_run" : "release",
+            sha: shaOf(1),
+          }),
           open: [
             runOf({
               id: "run_open",
               state,
-              bindings: { repo: sameRepo ? repo : "timmo001/other" },
+              bindings:
+                coalesce === "head-sha"
+                  ? { repo, sha: shaOf(same ? 1 : 2) }
+                  : { repo: same ? repo : "timmo001/other" },
             }),
           ],
         }),
       );
 
       expect(decision._tag === "Merged").toBe(
-        sameRepo && (state === "queued" || state === "deferred"),
+        same && (state === "queued" || state === "deferred"),
       );
     },
   ),

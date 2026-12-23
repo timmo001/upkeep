@@ -6,8 +6,8 @@
  * it reaches the gate.
  *
  * In order: off, then parked, then an own push are refused; a firing its
- * coalescing key matches an open run merges into it (per head SHA, per
- * release burst), before any deferring, so a night of events makes one
+ * coalescing key matches a run that hasn't started merges into it (per head
+ * SHA, per release burst), before any deferring, so a night of events makes one
  * deferred run per key, and a newer release that merges into a burst's run
  * replaces the one it carries (`supersedes`); a time the definition's `when` doesn't allow is
  * deferred to the next one it does (fixes may run overnight, reads wait); a
@@ -204,9 +204,7 @@ export const gate: Gate = (input) => {
       .filter(
         (run) =>
           coalesceKey(definition, run.bindings) === key &&
-          (definition.coalesce === "head-sha" ||
-            run.state === "queued" ||
-            run.state === "deferred"),
+          (run.state === "queued" || run.state === "deferred"),
       )
       .toSorted(
         (a, b) =>
