@@ -1473,6 +1473,36 @@ test("a new page carries its own index line: it's refused without one, and lands
   );
 });
 
+test("a new page doesn't land on the word of an index that isn't committed", async () => {
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const head = yield* checkoutHead;
+      const listed = `${indexPage}- [[sources/hex]]: voice dictation.\n`;
+
+      yield* wiki.propose(
+        proposal({
+          path: path("sources/hex"),
+          kind: "new-page",
+          text: newPage("Hex"),
+          indexLine: "- [[sources/hex]]: voice dictation.",
+        }),
+      );
+      yield* edit("index.md", listed);
+
+      const failed = yield* waitOut(
+        yield* Effect.forkChild(Effect.flip(wiki.land({}))),
+      );
+
+      expect(failed.message).toContain("index.md");
+      expect(yield* read("index.md")).toBe(listed);
+      expect(yield* read("sources/hex.md")).toBeUndefined();
+      expect(yield* checkoutHead).toBe(head);
+    }),
+    { "index.md": indexPage },
+  );
+});
+
 test("a proposal over 300 KB is taken and lands whole", async () => {
   await run(
     Effect.gen(function* () {

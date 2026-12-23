@@ -1821,6 +1821,8 @@ export const layerSql = Layer.effect(
               if (row.kind === "new-page" && row.index_line !== null) {
                 const indexFile = fileOf(config.wikiDir, "index");
 
+                yield* claim(indexFile);
+
                 const index = (yield* fs.exists(indexFile))
                   ? yield* fs.readFileString(indexFile)
                   : "";
