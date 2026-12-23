@@ -1368,7 +1368,6 @@ export const layerSql = Layer.effectContext(
       return (yield* coordinators.brief({ coordinator })).text;
     });
 
-    /** `start`, with files to go with the prompt. */
     /** A start that passed over the top of its list records it as a move, so it goes back up. */
     const passedOver = Effect.fnUntraced(function* (
       id: SessionId,
@@ -1395,6 +1394,7 @@ export const layerSql = Layer.effectContext(
       yield* publish(id);
     });
 
+    /** `start`, with files to go with the prompt. */
     const startWith = Effect.fnUntraced(function* (
       spec: StartSpec,
       fileIds: ReadonlyArray<string> | undefined,
@@ -1435,6 +1435,7 @@ export const layerSql = Layer.effectContext(
       };
 
       yield* insertSession(session);
+      yield* passedOver(session.id, models, profile, position, refused);
 
       const row = yield* requireRow(session.id).pipe(Effect.orDie);
 
@@ -2417,12 +2418,18 @@ export const layerSql = Layer.effectContext(
       const kind = classify(failure);
       const current = toSession(row).profile;
       const said = gist(failure);
-      const why =
-        kind === "blocked"
-          ? "the provider blocked its reply, and no other model in its list is left to take it"
-          : kind === "other"
-            ? "its turn failed with an error"
-            : "its turn failed, and no other model in its list can take it";
+
+      const why = Match.value(kind).pipe(
+        Match.when(
+          "blocked",
+          () =>
+            "the provider blocked its reply, and no other model in its list is left to take it",
+        ),
+        Match.when("other", () => "its turn failed with an error"),
+        Match.orElse(
+          () => "its turn failed, and no other model in its list can take it",
+        ),
+      );
 
       const stopped: Stopped = {
         message: said,

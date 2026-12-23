@@ -3953,8 +3953,10 @@ test("a session moved down its list goes back an hour on, or at the limit's rese
       });
 
       const worker = yield* begin();
+
       const at = (state: "idle" | "running", contextPct = 10) =>
         sessions.observe({ session: worker.id, state, contextPct });
+
       const after = (time: Duration.Input, contextPct?: number) =>
         TestClock.adjust(time).pipe(
           Effect.andThen(at("idle", contextPct)),
@@ -4045,10 +4047,13 @@ test("a limit moves the session down its list now, cools the model down until it
 
       yield* TestClock.adjust("6 hours");
 
+      // The start that skipped the cooled model goes up to it too
+      const up = yield* sessions.observe({ session: next.id, state: "idle" });
       const later = yield* begin({ title: "Later" });
 
       return {
         worker,
+        up,
         moved,
         next,
         later,
@@ -4060,6 +4065,7 @@ test("a limit moves the session down its list now, cools the model down until it
   );
 
   expect<string>(result.worker.profile).toBe(opus);
+  expect<string>(result.up.profile).toBe(opus);
   expect<string>(result.moved.profile).toBe(copilot);
   expect(result.moved.position).toBe(1);
   expect(result.moved.moved).toMatchObject({
@@ -4077,6 +4083,7 @@ test("a limit moves the session down its list now, cools the model down until it
         variant: "high",
       },
     },
+    { session: result.next.id, model: { id: "opus" } },
   ]);
   expect(result.told).toHaveLength(1);
   expect(result.told[0]).toContain(`You're now on ${copilot}`);

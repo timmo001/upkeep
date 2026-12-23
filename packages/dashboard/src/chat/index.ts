@@ -2976,14 +2976,15 @@ export class Chat extends LitElement {
           block.kind === "work"
             ? `work:${block.key}`
             : `${block.kind}:${block.message.id}`,
-        (block) =>
-          block.kind === "say"
-            ? this.said(block.message)
-            : block.kind === "failed"
-              ? html`<gw-alert tone="danger" data-turn-error
-                  >This reply failed: ${block.error}</gw-alert
-                >`
-              : workGroup(block, view),
+        (block) => {
+          if (block.kind === "work") return workGroup(block, view);
+
+          if (block.kind === "say") return this.said(block.message);
+
+          return html`<gw-alert tone="danger" data-turn-error
+            >This reply failed: ${block.error}</gw-alert
+          >`;
+        },
       )}
     </article>`;
   }
