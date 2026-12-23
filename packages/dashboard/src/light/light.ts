@@ -128,6 +128,8 @@ export class Light extends LitElement {
     :host {
       display: grid;
       grid-template-rows: auto minmax(0, 1fr) auto auto;
+      /* Or the bar's content widens the column, and the bar folds nothing */
+      grid-template-columns: minmax(0, 1fr);
       height: 100dvh;
       overflow: hidden;
     }
@@ -141,6 +143,8 @@ export class Light extends LitElement {
     }
 
     h1 {
+      /* Kept before the header folds anything, or it shrinks to nothing */
+      min-inline-size: 3rem;
       margin: 0;
       overflow: hidden;
       font-size: var(--gw-font-size-l, 1.25rem);
@@ -148,10 +152,9 @@ export class Light extends LitElement {
       white-space: nowrap;
     }
 
-    .end {
-      display: flex;
-      align-items: center;
-      gap: var(--gw-space-2);
+    /* The page of its own is always "Just ask": whole, before the bar folds */
+    :host([full]) h1 {
+      min-inline-size: 4.5rem;
     }
 
     .thread {
@@ -852,15 +855,19 @@ export class Light extends LitElement {
     followAddress(new URL("./", document.baseURI));
   };
 
-  protected reconnectingView() {
+  protected reconnectingView(slot?: "actions") {
     return this.connection === "unreachable"
-      ? html`<span class="quiet" role="status">Reconnecting</span>`
+      ? html`<span slot=${slot ?? nothing} class="quiet" role="status"
+          >Reconnecting</span
+        >`
       : nothing;
   }
 
   /** Start from scratch, with its words where `labels` shows them. */
-  protected freshView(labels: "auto" | "hide") {
+  protected freshView(labels: "auto" | "hide", slot?: "actions") {
     return html`<gw-button
+      slot=${slot ?? nothing}
+      ?data-overflow=${slot !== undefined}
       data-fresh
       appearance="plain"
       variant="neutral"
@@ -884,49 +891,53 @@ export class Light extends LitElement {
       <h1 slot="brand">
         ${this.full || this.name === "" ? "Just ask" : this.name}
       </h1>
-      <div slot="actions" class="end">
-        ${this.reconnectingView()}
-        ${
-          this.full
-            ? html`<gw-button
-                data-dashboard
-                appearance="plain"
-                variant="neutral"
-                labels="auto"
-                label="Dashboard"
-                icon=${phSquaresFour}
-                @click=${this.toDashboard}
-                >Dashboard</gw-button
-              >`
-            : nothing
-        }
-        ${this.freshView("auto")}
-        <gw-theme-picker
-          layout="popover"
-          no-import
-          no-reset
-          ${ref(this.bindPicker)}
-        ></gw-theme-picker>
-        ${
-          this.full
-            ? nothing
-            : html`<gw-button
-                data-sign-out
-                appearance="plain"
-                variant="neutral"
-                labels="hide"
-                label="Sign out"
-                icon=${phSignOut}
-                @click=${(event: Event) =>
-                  this.signOutPopover?.show(
-                    event.currentTarget instanceof Element
-                      ? event.currentTarget
-                      : undefined,
-                  )}
-                >Sign out</gw-button
-              >`
-        }
-      </div>
+      ${this.reconnectingView("actions")}
+      ${
+        this.full
+          ? html`<gw-button
+              slot="actions"
+              data-overflow
+              data-dashboard
+              appearance="plain"
+              variant="neutral"
+              labels="auto"
+              label="Dashboard"
+              icon=${phSquaresFour}
+              @click=${this.toDashboard}
+              >Dashboard</gw-button
+            >`
+          : nothing
+      }
+      ${this.freshView("auto", "actions")}
+      <gw-theme-picker
+        slot="actions"
+        data-overflow
+        layout="popover"
+        no-import
+        no-reset
+        ${ref(this.bindPicker)}
+      ></gw-theme-picker>
+      ${
+        this.full
+          ? nothing
+          : html`<gw-button
+              slot="actions"
+              data-overflow
+              data-sign-out
+              appearance="plain"
+              variant="neutral"
+              labels="hide"
+              label="Sign out"
+              icon=${phSignOut}
+              @click=${(event: Event) =>
+                this.signOutPopover?.show(
+                  event.currentTarget instanceof Element
+                    ? event.currentTarget
+                    : undefined,
+                )}
+              >Sign out</gw-button
+            >`
+      }
     </gw-app-bar>`;
   }
 
