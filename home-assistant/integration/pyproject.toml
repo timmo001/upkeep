@@ -21,6 +21,10 @@ dev = [
   "gazetteer-matcher==1.1.0",
   "hassil==3.12.1",
   "home-assistant-intents==2026.10.6",
+  # Instead of orjson, which has vulnerabilities and no fixed release. Home
+  # Assistant 2026.12 uses this patched copy too: `import orjson` gets it
+  "meteorjson==3.13.0",
+  "meteorjson-orjson==0.1.0",
   "pymicro-vad==1.0.1",
   "pyspeex-noise==1.0.2",
   "zeroconf==0.151.5",
@@ -28,9 +32,10 @@ dev = [
 
 [tool.uv]
 package = false
-# What Home Assistant 2026.12 pins, as the test package's 2026.10 pins versions
-# with known vulnerabilities. Drop both once it reaches 2026.12
-override-dependencies = ["orjson==3.13.0", "Pillow==13.0.0"]
+# What Home Assistant 2026.12 pins, as the test package's 2026.10 pins a version
+# with known vulnerabilities. Drop it once the test package reaches 2026.12
+override-dependencies = ["Pillow==13.0.0"]
+exclude-dependencies = ["orjson"]
 
 [tool.uv.sources]
 upkeep-connector = { path = "../connector", editable = true }
