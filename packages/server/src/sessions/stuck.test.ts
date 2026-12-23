@@ -21,6 +21,7 @@ import {
   endingOf,
   idleText,
   lastDoing,
+  readsAsReport,
   runningStuckAfter,
   stallOf,
   startingStuckAfter,
@@ -402,3 +403,22 @@ propTest(
     },
   ),
 );
+
+test("with background work out, a plain note about the wait isn't a report, and one laid out or long is", () => {
+  const notes = [
+    "The full test run is going. The report follows when it's done.",
+    "Waiting on the demo, now giving batched coordinator wakes time to go out.",
+    "I've created the detached worktree at `a1dab474` under `~/.cache/agent-scratch/upkeep-review-a1dab474`, read the full diff (`6e5fc3da..a1dab474`) and surrounding dashboard/server code, and started `mise run build` through `one-check.sh` in the background. Waiting for the build to finish before running the Settings browser suite and browser checks.",
+  ];
+
+  for (const note of notes) expect(readsAsReport(note)).toBe(false);
+
+  for (const report of [
+    "## Verdict\nSound.",
+    "**Checks:** pass.",
+    "Done.\n\n- one\n- two",
+    "Done.\n\n| Commit | Subject |\n| --- | --- |",
+    "Nothing to raise. ".repeat(40),
+  ])
+    expect(readsAsReport(report)).toBe(true);
+});

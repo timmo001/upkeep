@@ -162,6 +162,8 @@ import {
   runningStuckAfter,
   stallOf,
   stuckText,
+  isBackgroundResult,
+  readsAsReport,
   turnDue,
 } from "./stuck.ts";
 import { folderTitle, unownedSummary, unownedTitle } from "./unowned.ts";
@@ -503,6 +505,14 @@ export const layerSql = Layer.effectContext(
         ON CONFLICT (key) DO NOTHING RETURNING key`.pipe(Effect.orDie);
 
       return claimed.length > 0;
+    });
+
+    const hasKey = Effect.fnUntraced(function* (key: string) {
+      const found = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${key}`.pipe(Effect.orDie);
+
+      return found.length > 0;
     });
 
     /** When the session entered its state (and `until`), in ms: kept in the store so a restart doesn't start the clock again. */
@@ -2805,7 +2815,7 @@ export const layerSql = Layer.effectContext(
       return false;
     });
 
-    /** Whether an idle worker is only paused: its next turn is about to start, or background work it started is still out and it asks nothing. */
+    /** Whether an idle worker is only paused: its next turn is about to start, or background work it started is still out. */
     const pausedOn = Effect.fnUntraced(function* (
       row: Row,
       message: TranscriptMessage,
@@ -2814,15 +2824,37 @@ export const layerSql = Layer.effectContext(
         return true;
 
       return (
-        message.role === "assistant" &&
-        !asksYou(message.text) &&
+        (message.role === "assistant" || isBackgroundResult(message)) &&
         (yield* backgroundOut(row))
       );
+    });
+
+    /** What the worker itself said last: its newest message, or the reply before a background result. */
+    const lastReply = Effect.fnUntraced(function* (
+      row: Row,
+      newest: TranscriptMessage,
+    ) {
+      if (!isBackgroundResult(newest)) return newest;
+
+      const read = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.transcript"]({
+          session: decodeSessionId(row.id),
+          limit: 25,
+        }),
+      ).pipe(Effect.option);
+
+      return Option.isNone(read)
+        ? undefined
+        : read.value.messages.find((message) => message.role === "assistant");
     });
 
     /** A paused idle, kept so the sweep looks at it again, even across a restart. */
     const pausedKey = (row: Row) =>
       `paused:${row.id}:${row.state_at ?? row.started_at}`;
+
+    /** A report its coordinator was told of with background work still out, so it isn't told again. */
+    const reportedKey = (id: string, message: string) =>
+      `told:${id}:${message}`;
 
     /** Clears a failed turn once a later one has finished: the newest message is a reply from since, with no error of its own. */
     const unstopIfFinished = Effect.fnUntraced(function* (row: Row) {
@@ -2845,28 +2877,59 @@ export const layerSql = Layer.effectContext(
      * report clears the count of stops; a second idle in a row that stopped
      * partway, with no report between, is held as a `failure` on its
      * coordinator, and Held's own wake tells it, so this adds none. A turn
-     * waiting on something it started never counts and wakes no one. One
-     * `overdue` has waited as long as it can, so its wording no longer does.
+     * waiting on something it started never counts and wakes no one, unless
+     * it reads as a report with background work still out. One `overdue` has
+     * waited as long as it can, so its wording no longer does.
      */
     const idleSaid = Effect.fnUntraced(function* (row: Row, overdue: boolean) {
       const looked = yield* lookAt(row);
+      const message = looked?.message;
 
-      if (
-        looked?.message !== undefined &&
-        (yield* pausedOn(row, looked.message))
-      ) {
-        yield* claimKey(pausedKey(row), row.id);
+      if (message !== undefined) {
+        const reply = yield* lastReply(row, message);
 
-        return {
-          text: idleText({
-            title: row.title,
-            session: row.id,
-            last: looked.message,
-            ending: "waiting",
-          }),
-          wake: false,
-          final: false,
-        };
+        const told =
+          reply !== undefined && (yield* hasKey(reportedKey(row.id, reply.id)))
+            ? reply
+            : undefined;
+
+        if (yield* pausedOn(row, message)) {
+          yield* claimKey(pausedKey(row), row.id);
+
+          // Background work left running, such as a dev server, mustn't hold a report back. A turn about to start has its own to give
+          const report =
+            message.role === "assistant" &&
+            (asksYou(message.text) || readsAsReport(message.text));
+
+          const wake =
+            report &&
+            (yield* claimKey(reportedKey(row.id, message.id), row.id));
+
+          if (wake) partway.delete(row.id);
+
+          return {
+            text: idleText({
+              title: row.title,
+              session: row.id,
+              last: message,
+              ending: wake ? "report" : "waiting",
+              background: wake,
+            }),
+            wake,
+            final: false,
+          };
+        }
+
+        if (told !== undefined)
+          return {
+            text: idleText({
+              title: row.title,
+              session: row.id,
+              last: message,
+            }),
+            wake: false,
+            final: endingOf(told) === "report" && !asksYou(told.text),
+          };
       }
 
       // Told to carry on after a restart: a turn that ends with no report is flagged at once
@@ -3023,15 +3086,7 @@ export const layerSql = Layer.effectContext(
     const markRead = (id: string, idleAt: string) =>
       claimKey(readKey(id, idleAt), id);
 
-    const wasRead = Effect.fnUntraced(function* (id: string, idleAt: string) {
-      const found = yield* sql<{
-        readonly key: string;
-      }>`SELECT key FROM session_says WHERE key = ${readKey(id, idleAt)}`.pipe(
-        Effect.orDie,
-      );
-
-      return found.length > 0;
-    });
+    const wasRead = (id: string, idleAt: string) => hasKey(readKey(id, idleAt));
 
     /** Ends a session nothing needs any more, saying why in the Log (not notable: the end itself is). */
     const endFinished = Effect.fnUntraced(function* (row: Row, why: string) {
@@ -3114,20 +3169,17 @@ export const layerSql = Layer.effectContext(
 
       if (said === undefined) return;
 
-      if (!said.wake) {
-        yield* note(said.text, after, "info", false);
+      if (!said.wake) yield* note(said.text, after, "info", false);
+      else {
+        if (after.state === "waiting")
+          waitedAt.set(after.id, DateTime.toEpochMillis(yield* DateTime.now));
 
-        return;
+        yield* wakeCoordinator(
+          decodeCoordinatorId(after.owner_coordinator),
+          "worker",
+          said.text,
+        );
       }
-
-      if (after.state === "waiting")
-        waitedAt.set(after.id, DateTime.toEpochMillis(yield* DateTime.now));
-
-      yield* wakeCoordinator(
-        decodeCoordinatorId(after.owner_coordinator),
-        "worker",
-        said.text,
-      );
 
       // A reviewer or researcher is done once its report is in; the coordinator
       // reads it from the transcript, which stays. One something is still
@@ -4155,6 +4207,14 @@ export const layerSql = Layer.effectContext(
       yield* endGoneRunSessions(own);
     });
 
+    /** Takes a worker's idle again, as its event did, if it's still the same one. */
+    const hearIdle = Effect.fnUntraced(function* (row: Row, overdue: boolean) {
+      const live = yield* rowOf(row.id);
+
+      if (live?.state === "idle" && live.state_at === row.state_at)
+        yield* workerReacted({ ...live, state: "running" }, live, overdue);
+    });
+
     /**
      * The sweep, at startup and every `checkStuckEvery`, over every idle
      * session whatever its age or how it got there, since the events that end
@@ -4172,7 +4232,7 @@ export const layerSql = Layer.effectContext(
      * None of them ends while an open item is about it, a wake is stored for
      * it or something below it is busy. A worker whose idle was only a pause
      * is left until what it waits on is over or overdue, and then its
-     * coordinator hears from it.
+     * coordinator hears from it, unless it already has.
      */
     const sweepFinished = Effect.gen(function* () {
       const idle =
@@ -4192,12 +4252,7 @@ export const layerSql = Layer.effectContext(
 
         const reviews = endsAfterReport.includes(row.role);
 
-        const paused =
-          (yield* sql<{
-            readonly key: string;
-          }>`SELECT key FROM session_says WHERE key = ${pausedKey(row)}`.pipe(
-            Effect.orDie,
-          )).length > 0;
+        const paused = yield* hasKey(pausedKey(row));
 
         if (!paused && (!reviews || (yield* wasRead(row.id, idleAt)))) continue;
 
@@ -4226,7 +4281,9 @@ export const layerSql = Layer.effectContext(
         const message = read.message;
 
         if (yield* pausedOn(row, message)) {
-          yield* claimKey(pausedKey(row), row.id);
+          // Newly paused here, so its idle event was lost: heard now, as that would have
+          if (yield* claimKey(pausedKey(row), row.id))
+            yield* hearIdle(row, false);
 
           continue;
         }
@@ -4235,11 +4292,7 @@ export const layerSql = Layer.effectContext(
           yield* sql`DELETE FROM session_says WHERE key = ${pausedKey(row)}`.pipe(
             Effect.orDie,
           );
-
-          const live = yield* rowOf(row.id);
-
-          if (live?.state === "idle" && live.state_at === row.state_at)
-            yield* workerReacted({ ...live, state: "running" }, live, true);
+          yield* hearIdle(row, true);
 
           continue;
         }

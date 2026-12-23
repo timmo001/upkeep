@@ -4515,7 +4515,11 @@ test("a reviewer or researcher ends after the turn that reports, once its coordi
   ).toHaveLength(1);
 });
 
-const note = `Read the diff and the callers. ${"Nothing to raise so far. ".repeat(20)}The build is still going in the background.`;
+const note =
+  "I've created the detached worktree at `a1dab474`, read the full diff (`6e5fc3da..a1dab474`) and surrounding dashboard/server code, and started `mise run build` through `one-check.sh` in the background. Waiting for the build to finish before running the Settings browser suite and browser checks. I will look at the dialog at three widths after that.";
+
+const servedReport =
+  "**Verdict:** the change is sound.\n\n- nothing to raise\n- the dev server is still up";
 
 /** The transcript of a turn that ended with a background shell it started, newest first, with whatever came after. */
 const withShellOut = (
@@ -4621,6 +4625,36 @@ test("a worker waiting on its own background shell, or whose turn is about to st
       yield* turn(lost.id);
       yield* pass("2 hours");
 
+      // A report with something left running is heard at once, and only once
+      const served = yield* on("reviewer", "Served");
+
+      yield* Ref.set(fixture.transcript, []);
+      yield* withShellOut(["assistant", servedReport]);
+      yield* turn(served.id);
+      yield* pass("6 minutes");
+
+      const running = {
+        state: yield* stateOf(served.id),
+        heard: yield* heard("Served"),
+      };
+
+      // Its shell ends and no turn starts on the result
+      yield* withShellOut(["system", buildResult]);
+      yield* pass("6 minutes");
+
+      const over = {
+        state: yield* stateOf(served.id),
+        heard: yield* heard("Served"),
+      };
+
+      // Its server never stops
+      const left = yield* on("reviewer", "Left");
+
+      yield* Ref.set(fixture.transcript, []);
+      yield* withShellOut(["assistant", servedReport]);
+      yield* turn(left.id);
+      yield* pass("2 hours");
+
       // A background result came in and no turn started on it
       const unstarted = yield* on("builder", "Unstarted");
 
@@ -4638,6 +4672,12 @@ test("a worker waiting on its own background shell, or whose turn is about to st
           state: yield* stateOf(lost.id),
           heard: yield* heard("Lost"),
         },
+        running,
+        over,
+        left: {
+          state: yield* stateOf(left.id),
+          heard: yield* heard("Left"),
+        },
         due,
         unstarted: yield* heard("Unstarted"),
       };
@@ -4649,6 +4689,17 @@ test("a worker waiting on its own background shell, or whose turn is about to st
   expect(result.reported.heard[0]).toContain("Its turn ended with a report");
   expect(result.lost.state).toBe("ended");
   expect(result.lost.heard[0]).toContain("Its turn ended with a report");
+  expect(result.running.state).toBe("idle");
+  expect(result.running.heard).toHaveLength(1);
+  expect(result.running.heard[0]).toContain(
+    "Its turn ended with a report. It still has background work running.",
+  );
+  expect(result.over).toEqual({
+    state: "ended",
+    heard: result.running.heard,
+  });
+  expect(result.left.state).toBe("ended");
+  expect(result.left.heard).toHaveLength(1);
   expect(result.due).toEqual([]);
   expect(result.unstarted).toHaveLength(1);
   expect(result.unstarted[0]).toContain(

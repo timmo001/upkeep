@@ -140,7 +140,7 @@ const startedIn = (message: TranscriptMessage) =>
   });
 
 /** OpenCode's message that background work sent something back. */
-const isBackgroundResult = (message: TranscriptMessage) =>
+export const isBackgroundResult = (message: TranscriptMessage) =>
   message.role === "system" && message.text.startsWith("<background-result ");
 
 const resultOf =
@@ -282,11 +282,21 @@ const startedThings =
 const outcomeWords =
   /\b(?:pushed|committed|done|passed|fixed|landed|merged|green|finished|completed|failed)\b/i;
 
-/** Headings, bold lead-ins, bullets and numbered lists: how a report is laid out. */
-const reportLayout = /^\s*(?:#{1,6}\s|\*\*|[-*+]\s|\d+[.)]\s)/m;
+/** Headings, bold lead-ins, bullets, numbered lists and tables: how a report is laid out. */
+const reportLayout = /^\s*(?:#{1,6}\s|\*\*|\||[-*+]\s|\d+[.)]\s)/m;
 
 /** A status line is short; anything longer than this is a report. */
 const statusLength = 300;
+
+/** A note that long, with background work still out, is more than a note about the wait. */
+const noteLength = 600;
+
+/**
+ * Whether a message reads as a report even with background work out, as one
+ * that left a dev server or a watch running does: laid out as one, or long.
+ */
+export const readsAsReport = (text: string): boolean =>
+  text.trim().length > noteLength || reportLayout.test(ownWords(text));
 
 const closingSentence = (text: string) =>
   text.split(/[.!?]\s+/).findLast((sentence) => sentence.trim() !== "") ?? text;
@@ -351,6 +361,8 @@ export const idleText = (input: {
   readonly last: TranscriptMessage | undefined;
   /** How the turn ended, where more than its last message says so. */
   readonly ending?: Ending;
+  /** It reports with background work still out. */
+  readonly background?: boolean;
 }) => {
   const who = `${input.title} (${input.session}) is idle`;
 
@@ -376,5 +388,9 @@ export const idleText = (input: {
       ? ""
       : ` Its last message: ${clip(input.last.text, trimLast)}`;
 
-  return `${who}. ${ended}.${said} sessions.transcript reads its output.`;
+  const running = input.background
+    ? " It still has background work running."
+    : "";
+
+  return `${who}. ${ended}.${running}${said} sessions.transcript reads its output.`;
 };
