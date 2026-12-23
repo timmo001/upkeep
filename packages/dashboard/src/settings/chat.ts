@@ -49,6 +49,9 @@ export class ChatSettings extends LitElement {
 
       section {
         display: grid;
+        /* Or a row wider than the sheet widens the column, and its segmented
+           control lists nothing in More */
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
       }
     `,
@@ -112,6 +115,7 @@ export class ChatSettings extends LitElement {
           data-display
           .options=${options}
           .value=${this.display}
+          overflow
           @change=${this.onChange}
         ></gw-segmented>
       </gw-setting-row>
