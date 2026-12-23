@@ -13,7 +13,7 @@ import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import type { ReactiveController, ReactiveControllerHost } from "lit";
 import { splitNarrowQuery } from "./split.ts";
-import { pushDetail } from "./entry.ts";
+import { pushRow } from "./entry.ts";
 
 export interface PickedHost extends ReactiveControllerHost, HTMLElement {
   readonly updateComplete: Promise<boolean>;
@@ -209,7 +209,7 @@ export class Picked implements ReactiveController {
     url.searchParams.set(this.options.param, id);
 
     if (this.isNarrow && this.chosen === undefined)
-      pushDetail({ [this.options.mark]: true }, url);
+      pushRow({ [this.options.mark]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id, "gw-forward");

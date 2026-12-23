@@ -71,6 +71,7 @@ import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { pushRow } from "../shell/entry.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
 import {
   DateTime,
@@ -1061,7 +1062,7 @@ export class AutomationsSheet extends LitElement {
     url.searchParams.set("automation", id);
 
     if (this.narrow && this.selected === undefined)
-      history.pushState({ [fromList]: true }, "", url);
+      pushRow({ [fromList]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id);

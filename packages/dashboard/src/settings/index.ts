@@ -193,7 +193,7 @@ import {
   type Setting,
   settingsOf,
 } from "./sections.ts";
-import { pushDetail } from "../shell/entry.ts";
+import { pushDetail, pushRow } from "../shell/entry.ts";
 
 interface Note {
   readonly tone: "ok" | "bad";
@@ -3685,7 +3685,7 @@ export class SettingsSheet extends Sheet implements Guard {
     url.searchParams.set("section", id);
 
     if (this.narrow && this.section === undefined)
-      pushDetail({ [fromList]: true }, url);
+      pushRow({ [fromList]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id, slide(this.shownSection(), id));

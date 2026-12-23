@@ -174,6 +174,7 @@ export class App extends LitElement {
     shownId: { state: true },
     drawer: { state: true },
     drawers: { state: true },
+    depth: { state: true },
     collapsed: { state: true },
     widths: { state: true },
     bodyWidth: { state: true },
@@ -375,6 +376,15 @@ export class App extends LitElement {
       --gw-sheet-width: 32rem;
     }
 
+    /* Its back is set only so Android's Back steps out of a detail, which has a chevron of its own: the header stays as it is */
+    gw-sheet[data-name="sheet"]::part(back) {
+      display: none;
+    }
+
+    gw-sheet[data-name="sheet"]::part(close) {
+      order: -1;
+    }
+
     /* A sheet that is more than a list (wide in the registry) takes about three quarters of the window up to a cap,
        still over the page and from its own edge. It is never narrower than the 60rem a list and its detail need side
        by side (the width the panes turn into pages below), so a window narrower than that gets it whole. The one place
@@ -417,6 +427,8 @@ export class App extends LitElement {
   declare private drawer: Drawer | undefined;
   /** The columns that are drawers at this width. */
   declare private drawers: ReadonlyArray<Drawer>;
+  /** How far the current entry is into its sheet, such as at a list's detail. */
+  declare private depth: number;
   /** The docked columns collapsed on this device. */
   declare private collapsed: ReadonlyArray<Drawer>;
   /** The widths the handles set on this device; none while a column is at its default. */
@@ -490,6 +502,7 @@ export class App extends LitElement {
     this.shownId = this.sheetId;
     this.drawer = undefined;
     this.drawers = this.drawersNow();
+    this.depth = 0;
     this.collapsed = storedCollapsed();
     this.widths = storedWidths();
     this.bodyWidth = window.innerWidth;
@@ -596,8 +609,12 @@ export class App extends LitElement {
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("popstate", this.onPop);
 
-    if ("navigation" in window)
+    if ("navigation" in window) {
       window.navigation.addEventListener("currententrychange", this.onEntry);
+      // A reload keeps the entry's place
+      this.depth = entryHere().depth;
+    }
+
     window.addEventListener("storage", this.onStorage);
 
     // Put back on the page after being taken off it
@@ -662,12 +679,15 @@ export class App extends LitElement {
 
     this.target = target;
 
+    // A link to a row, such as a commit, opens the sheet at it
+    const jump = Object.keys(target.params ?? {}).length > 0;
+
     if (isSheet(target.area)) {
-      this.setSheet(target.area, "from-sheet");
+      this.setSheet(target.area, "from-sheet", jump);
       void found.load();
     } else if (found.place === "activity") {
       // Runs and checks and the Log are tabs of the Activity sheet
-      this.setSheet("activity", "from-sheet");
+      this.setSheet("activity", "from-sheet", jump);
       void sheet("activity")?.load();
     } else {
       this.closeSheets(() => {
@@ -782,6 +802,12 @@ export class App extends LitElement {
     const index = window.navigation.currentEntry?.index;
 
     this.taken = index === undefined ? undefined : index - event.from.index;
+    this.depth = entryHere().depth;
+  };
+
+  /** Android's Back asks the open sheet first, which steps back through history like the browser's while it's into a detail. */
+  private readonly sheetBack = (event: Event) => {
+    if (event.target === event.currentTarget) history.back();
   };
 
   /** Unsaved edits hold their sheet against Back: the step is undone, then taken again once they're let go. */
@@ -907,7 +933,11 @@ export class App extends LitElement {
    * sheet takes a history entry of its own, so Back closes it; going from one
    * sheet to another any other way keeps to the entry there is.
    */
-  private setSheet(id: SheetId | undefined, how?: "from-sheet") {
+  private setSheet(
+    id: SheetId | undefined,
+    how?: "from-sheet",
+    jump?: boolean,
+  ) {
     const url = new URL(location.href);
 
     if (id === undefined) url.searchParams.delete("sheet");
@@ -928,7 +958,7 @@ export class App extends LitElement {
 
     if (id === undefined) history.replaceState(null, "", url);
     else if (from === undefined) history.replaceState(history.state, "", url);
-    else pushSheet(from, url);
+    else pushSheet(from, url, jump);
 
     this.showSheet(id);
   }
@@ -1401,6 +1431,8 @@ export class App extends LitElement {
         ?data-wide=${areaOf(shown?.id)?.wide === true}
         heading=${shown?.title ?? ""}
         wide-side="end"
+        ?back=${this.depth > 0}
+        @back=${this.sheetBack}
         @close=${this.sheetClosed}
         >${shown === undefined ? nothing : element(shown)}
         <div slot="actions" data-sheet-actions ${ref(this.sheetActions)}></div

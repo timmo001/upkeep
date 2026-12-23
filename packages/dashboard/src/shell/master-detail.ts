@@ -33,7 +33,7 @@ import {
 } from "lit";
 import { phCaretLeft } from "../icons.ts";
 import { isKey, stepped } from "./stops.ts";
-import { pushDetail } from "./entry.ts";
+import { pushDetail, pushRow } from "./entry.ts";
 
 /** Below this the list and the detail are pages: Groundwork's side layout turns its column into a sheet at the same width. */
 export const narrowQuery = "(width < 60rem)";
@@ -291,7 +291,7 @@ export class MasterDetail<Id extends string> implements ReactiveController {
     url.searchParams.set(this.options.param, id);
 
     if (this.narrow && this.selected === undefined)
-      pushDetail({ [fromList]: true }, url);
+      pushRow({ [fromList]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id, "gw-forward");
