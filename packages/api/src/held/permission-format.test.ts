@@ -86,6 +86,152 @@ test("a secret is hidden and the name it's passed by stays", () => {
   expect(kept.map(redactSecrets)).toEqual(kept);
 });
 
+test("each shape of secret is hidden, and no more than the secret", () => {
+  // [as typed, as shown]
+  const hidden = [
+    [
+      'curl -H "Cookie: a=1; session=abc123def" https://example.com',
+      'curl -H "Cookie: [redacted]" https://example.com',
+    ],
+    [
+      `curl -H 'Authorization: Digest username="me", response="abc123"' x`,
+      "curl -H 'Authorization: Digest [redacted]' x",
+    ],
+    [
+      'curl --header="Set-Cookie: a=1; b=2" x && ls',
+      'curl --header="Set-Cookie: [redacted]" x && ls',
+    ],
+    [
+      "curl --header=X-Api-Key:abcdefgh x",
+      "curl --header=X-Api-Key:[redacted] x",
+    ],
+    [
+      'cat <<E\nCookie: a=1; s=2\nAuthorization: Digest a="b", c="d"\nE',
+      "cat <<E\nCookie: [redacted]\nAuthorization: Digest [redacted]\nE",
+    ],
+    [
+      'printf "GET /\\r\\nCookie: a=1; s=2\\r\\n" | nc host 80',
+      'printf "GET /\\r\\nCookie: [redacted]\\r\\n" | nc host 80',
+    ],
+    [
+      '{"Cookie": "a=1; session=x", "n": 1}',
+      '{"Cookie": "[redacted]", "n": 1}',
+    ],
+    [
+      '-H "Authorization: Bearer abc\\\ndefghijkl" next',
+      '-H "Authorization: Bearer [redacted]" next',
+    ],
+    [
+      "password=correcthorsebatterystaple echo hi",
+      "password=[redacted] echo hi",
+    ],
+    ["curl 'x?token=mytokenvalue&a=b'", "curl 'x?token=[redacted]&a=b'"],
+    ["password: correcthorsebatterystaple", "password: [redacted]"],
+    ['-H "X-Custom-Token: supersecret" x', '-H "X-Custom-Token: [redacted]" x'],
+    ["password=correct\\\nhorsebattery next", "password=[redacted] next"],
+    ["--password \\\n  correcthorse next", "--password \\\n  [redacted] next"],
+    ["x --client-secret abcdefgh y", "x --client-secret [redacted] y"],
+    ["echo ghp_abcdefghij\\\n0123456789 ok", "echo [redacted] ok"],
+    [
+      `curl -d '{"password":"correcthorse","a":1}' x`,
+      `curl -d '{"password":[redacted],"a":1}' x`,
+    ],
+    [
+      'curl -d "{\\"password\\":\\"correcthorse\\",\\"a\\":1}" x',
+      'curl -d "{\\"password\\":[redacted],\\"a\\":1}" x',
+    ],
+    ["curl -u admin:123456 x", "curl -u admin:[redacted] x"],
+    [
+      "t=$(curl -u a:123456)&&curl -b s=abcdef;ls",
+      "t=$(curl -u a:[redacted])&&curl -b [redacted];ls",
+    ],
+    ["curl -su 'admin:12 34' x", "curl -su 'admin:[redacted]' x"],
+    [
+      "curl x \\\n  --user=1000:123456 -s",
+      "curl x \\\n  --user=1000:[redacted] -s",
+    ],
+    [
+      "docker run -u 1000:1000 curlimages/curl -u a:123456 x",
+      "docker run -u 1000:1000 curlimages/curl -u a:[redacted] x",
+    ],
+    ["curl --cookie 'sid=abcdef; a=b' x", "curl --cookie '[redacted]' x"],
+    ["curl -b sid=abcdef -c jar x", "curl -b [redacted] -c jar x"],
+    ["PGPASSWORD=letmein psql", "PGPASSWORD=[redacted] psql"],
+    ["MYSQL_PWD='pass word' mysqldump db", "MYSQL_PWD=[redacted] mysqldump db"],
+    [
+      "mysql -P 3306 -u root -psecret app && mkdir -p build",
+      "mysql -P 3306 -u root -p[redacted] app && mkdir -p build",
+    ],
+    [
+      "sshpass -p hunter2 ssh -p 22 me@h",
+      "sshpass -p [redacted] ssh -p 22 me@h",
+    ],
+    ["gpg --passphrase hunter -d f", "gpg --passphrase [redacted] -d f"],
+    ["docker login -u me -p hunter2 r", "docker login -u me -p [redacted] r"],
+    ["git push glpat-abcdefghij1234567890", "git push [redacted]"],
+    ["echo npm_abcdefghijklmnopqrstuvwxyz0123456789", "echo [redacted]"],
+    [
+      "curl https://hooks.slack.com/services/T000/B000/abcdef -d x",
+      "curl https://hooks.slack.com/services/[redacted] -d x",
+    ],
+    [
+      "echo sk_live_abcdefghij123456 sk-proj-abcdefghij1234567890",
+      "echo [redacted] [redacted]",
+    ],
+    [
+      "echo AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE",
+      "echo [redacted] [redacted]",
+    ],
+    [
+      "aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG",
+      "aws configure set aws_secret_access_key [redacted]",
+    ],
+    [
+      "aws_secret_access_key = abcdefgh\nAws_Session_Token=abcdefgh",
+      "aws_secret_access_key = [redacted]\nAws_Session_Token=[redacted]",
+    ],
+  ] as const;
+
+  const made = hidden.map(([text]) => redactSecrets(text));
+
+  expect(made).toEqual(hidden.map(([, shown]) => shown));
+  // The server hides what a worker already has
+  expect(made.map(redactSecrets)).toEqual(made);
+
+  const kept = [
+    "token = sys.argv[1]",
+    "password=$PASS",
+    "token: string",
+    "  token: string;\n  password: Schema.String,\n  secret: userSecret,",
+    "const token = getToken()",
+    "f(password=password, token=auth_token)",
+    "token = self.token",
+    'token = os.environ["TOKEN"]',
+    'TOKEN = os.environ["TOKEN"]',
+    "{ authorization: req.headers.authorization, cookie: userCookie }",
+    "  cookie: req.headers.cookie,",
+    "  authorization: string;",
+    'curl -H "Cookie: session=$SESSION" x',
+    'curl -H "Authorization: Bearer $TOKEN" x',
+    'grep "password=" notes.txt && echo "done"',
+    "grep -n 'token:' a.ts; echo 'x'",
+    'echo "token=" + token',
+    "grep '-----BEGIN PRIVATE KEY-----' f && rm g",
+    "permissions:\n  id-token: write\n  secrets: inherit",
+    "docker build --secret id=npmrc,src=.npmrc .",
+    "Check the token: rotation is due",
+    "docker run --user 1000:1000 -p 8080:80 image",
+    "git checkout -b fix=1",
+    "curl -b cookies.txt x",
+    "sshpass -e ssh -p 22 me@host",
+    'mysql -p"$PASS" app',
+    "unset AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN",
+    "echo npm_config_registry",
+  ];
+
+  expect(kept.map(redactSecrets)).toEqual(kept);
+});
+
 test("a command keeps its line breaks, and an inline script is shown on its own", () => {
   const command = `G=~/sim; python3 - <<'E'\nimport pathlib\nprint("\`\`\`")\nE\ncp a b\ngit status`;
 
