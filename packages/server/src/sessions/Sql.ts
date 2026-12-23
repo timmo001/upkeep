@@ -152,6 +152,7 @@ import {
   stuckText,
 } from "./stuck.ts";
 import { folderTitle, unownedSummary, unownedTitle } from "./unowned.ts";
+import { workerNotes } from "./workerNotes.ts";
 
 interface Row {
   readonly id: string;
@@ -1245,7 +1246,7 @@ export const layerSql = Layer.effectContext(
       role: Role,
       coordinator: CoordinatorId,
     ) {
-      if (role !== "coordinator") return undefined;
+      if (role !== "coordinator") return workerNotes[role];
 
       return (yield* coordinators.brief({ coordinator })).text;
     });

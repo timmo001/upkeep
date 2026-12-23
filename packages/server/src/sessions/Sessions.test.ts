@@ -51,6 +51,7 @@ import { Files } from "../requests/Files.ts";
 import { Fixture, layer, type Options } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 import { Relocation } from "./Relocation.ts";
+import { workerNotes } from "./workerNotes.ts";
 
 type Services = Layer.Success<ReturnType<typeof layer>>;
 
@@ -273,9 +274,9 @@ test("a session starts under each owner path, and nothing unowned goes anywhere 
   );
 
   expect(result.briefs[0]).toContain("upkeep");
-  expect(result.briefs.slice(1).every((brief) => brief === undefined)).toBe(
-    true,
-  );
+  expect(
+    result.briefs.slice(1).every((brief) => brief === workerNotes.builder),
+  ).toBe(true);
 
   expect(
     result.rows
@@ -1367,7 +1368,9 @@ test("fresh keeps the title and owner, ends the old session and moves its pendin
     [result.successor.id, "to the old one"],
   ]);
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
-  expect(result.briefs.every((brief) => brief === undefined)).toBe(true);
+  expect(result.briefs.every((brief) => brief === workerNotes.builder)).toBe(
+    true,
+  );
 });
 
 test("a fresh coordinator session is attached, given a rebuilt brief, and freshSession starts one for a coordinator with none", async () => {
@@ -3673,7 +3676,7 @@ test("a start that OpenCode refuses for a limit goes on to the next entry, and o
       const fixture = yield* ready;
 
       yield* listed([opus, copilot, gemini], {
-        "claude-agent/opus": 100,
+        "claude-agent/opus": 500,
         "github-copilot/claude-opus-5.5": 1_000_000,
         "github-copilot/gemini-4-neon": 1_000_000,
       });
