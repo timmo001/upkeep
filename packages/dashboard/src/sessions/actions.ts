@@ -7,6 +7,7 @@
  * list.
  */
 import { Cause, Effect, Option, Schema } from "effect";
+import { copyText } from "@timmo001/groundwork-ui/copy.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { unauthorized } from "@upkeep/api/remote";
@@ -335,14 +336,13 @@ export const archiveSessions = async (
   return failed.map((each) => each.session);
 };
 
-/** Copies text to the clipboard and says what was copied. */
+/**
+ * Copies text to the clipboard and says what was copied. Call it straight from
+ * a press: over plain HTTP the browser only copies then.
+ */
 export const copy = async (text: string, what: string) => {
-  try {
-    await navigator.clipboard.writeText(text);
-    said(`Copied ${what}`, "success");
-  } catch {
-    said(`Couldn't copy ${what}`, "danger");
-  }
+  if (await copyText(text)) said(`Copied ${what}`, "success");
+  else said(`Couldn't copy ${what}`, "danger");
 };
 
 /** Where a menu's action runs from: the connection, what's open, the dialogs it may ask with, and the element its events leave from. */
