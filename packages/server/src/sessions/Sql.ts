@@ -481,12 +481,13 @@ export const layerSql = Layer.effectContext(
     const claimKey = Effect.fnUntraced(function* (
       key: string,
       session: string,
+      message?: string,
     ) {
       const at = yield* nowIso;
 
       const claimed = yield* sql<{
         readonly key: string;
-      }>`INSERT INTO session_says (key, session, at) VALUES (${key}, ${session}, ${at})
+      }>`INSERT INTO session_says (key, session, at, message) VALUES (${key}, ${session}, ${at}, ${message ?? null})
         ON CONFLICT (key) DO NOTHING RETURNING key`.pipe(Effect.orDie);
 
       return claimed.length > 0;
@@ -2912,16 +2913,24 @@ export const layerSql = Layer.effectContext(
       const key = `command:${input.key}`;
 
       const run = yield* sql<{
-        readonly key: string;
-      }>`SELECT key FROM session_says WHERE key = ${key}`.pipe(Effect.orDie);
+        readonly message: string | null;
+      }>`SELECT message FROM session_says WHERE key = ${key}`.pipe(
+        Effect.orDie,
+      );
 
-      if (run.length > 0) return {};
+      if (run[0] !== undefined)
+        return run[0].message === null ? {} : { message: run[0].message };
 
       // Upkeep's own, not OpenCode's: its apps run compaction themselves
       if (input.name === "compact") {
         if ((input.skills ?? []).length > 0)
           return yield* new SkillsRefused({
             message: "/compact takes no skills.",
+          });
+
+        if ((input.files ?? []).length > 0)
+          return yield* new CommandFailed({
+            message: "/compact takes no files.",
           });
 
         yield* compact({ session: input.session });
@@ -2957,7 +2966,7 @@ export const layerSql = Layer.effectContext(
         return yield* noRunner(row);
       }
 
-      yield* claimKey(key, row.id);
+      yield* claimKey(key, row.id, done.success.message);
       yield* pruneKeys;
 
       return done.success;

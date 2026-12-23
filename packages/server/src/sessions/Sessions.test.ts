@@ -24,6 +24,7 @@ import {
   SessionId,
   WorkId,
 } from "@upkeep/api/ids";
+import { RequestFileId } from "@upkeep/api/files";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Profiles } from "@upkeep/api/infra/Schema";
 import * as Log from "@upkeep/api/log/Service";
@@ -1051,6 +1052,16 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
         }),
       );
 
+      const filed = yield* Effect.flip(
+        sessions.command({
+          key: "c-5",
+          session: worker.id,
+          name: "compact",
+          text: "",
+          files: [RequestFileId.make("file_01J00000000000000000000000")],
+        }),
+      );
+
       const say = (key: string, skill: string) =>
         sessions.say({
           key,
@@ -1068,6 +1079,7 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
         again,
         refused,
         skilled,
+        filed,
         unlisted,
         delivered: yield* fixture.delivered,
         ran: yield* fixture.commands,
@@ -1083,7 +1095,11 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
   expect(result.delivered[0]?.skills).toEqual(["testing"]);
 
   expect(result.first).toEqual({ message: "msg_cmd1" });
-  expect(result.again).toEqual({});
+  expect(result.again).toEqual(result.first);
+  expect(result.filed).toMatchObject({
+    _tag: "CommandFailed",
+    message: "/compact takes no files.",
+  });
   expect(result.ran.map((each) => each.name)).toEqual(["init"]);
   expect(result.refused).toMatchObject({
     _tag: "CommandFailed",

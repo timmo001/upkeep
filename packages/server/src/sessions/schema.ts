@@ -85,4 +85,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "moved", type: "TEXT" },
   /** The request files that go with a wake, as a JSON list of ids. */
   { table: "session_wakes", name: "files", type: "TEXT" },
+  /** The message a command made, to answer its key with again. */
+  { table: "session_says", name: "message", type: "TEXT" },
 ];
