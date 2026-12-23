@@ -40,7 +40,10 @@ import { Socket, SocketServer } from "effect/socket";
 import { layerMemory } from "../settings/testing.ts";
 import * as Authenticate from "../tokens/Authenticated.ts";
 import { Channel } from "./Channel.ts";
-import { hello as helloHandler } from "./Handlers.ts";
+import {
+  hello as helloHandler,
+  reportLoad as reportLoadHandler,
+} from "./Handlers.ts";
 import { layerChannel, layerService } from "./Sql.ts";
 
 export const machineId = Schema.decodeUnknownSync(MachineId);
@@ -67,6 +70,7 @@ export class TestRpcs extends RpcGroup.make(
       "machines.setName",
       "machines.place",
       "machines.forget",
+      "machines.changes",
     ),
   )
   .middleware(Authenticated) {}
@@ -90,6 +94,7 @@ export const handlers = (hooks: ServerHooks) =>
   TestRpcs.toLayer(
     Effect.gen(function* () {
       const hello = yield* helloHandler;
+      const reportLoad = yield* reportLoadHandler;
 
       return TestRpcs.of({
         "test.whoami": ({ text }) =>
@@ -107,6 +112,7 @@ export const handlers = (hooks: ServerHooks) =>
             ),
           ),
         "machines.hello": hello,
+        "machines.reportLoad": reportLoad,
       });
     }),
   );

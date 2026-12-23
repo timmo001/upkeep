@@ -2,7 +2,9 @@
  * The machines' shapes: each connected worker, what it can run, and where a
  * run or session is placed. A worker says hello with its protocol and
  * capabilities when its WebSocket opens; the server refuses one on another
- * protocol.
+ * protocol. While connected, it reports its load every 15 seconds; the server
+ * keeps the latest in memory and says whether the machine is calm, full or
+ * stressed.
  */
 import { Schema } from "effect";
 import { Instant, MachineId } from "../ids.ts";
@@ -53,6 +55,57 @@ export const Restart = Schema.Struct({
 
 export interface Restart extends Schema.Schema.Type<typeof Restart> {}
 
+/** How much of something there is and how much of it is taken, in bytes. */
+export const Usage = Schema.Struct({ used: Schema.Int, total: Schema.Int });
+
+export interface Usage extends Schema.Schema.Type<typeof Usage> {}
+
+/** What a worker reads from `/proc` and `/sys`. What a machine can't say is left out. */
+export const MachineLoad = Schema.Struct({
+  /** When it was taken, by the machine's clock. */
+  at: Instant,
+  /** `used` is the total less what's available. */
+  memory: Usage,
+  /** Both zero on a machine with no swap. */
+  swap: Usage,
+  /** Processor used since the last reading, 0 to 100. A first reading has none. */
+  processor: Schema.optionalKey(Schema.Finite),
+  /** The 5 minute load average. */
+  loadAverage: Schema.Finite,
+  threads: Schema.Int,
+  /** Linux's memory pressure, `some avg60`, 0 to 100. */
+  memoryPressure: Schema.optionalKey(Schema.Finite),
+  /** The disk the worktrees are on. */
+  disk: Schema.optionalKey(
+    Schema.Struct({ free: Schema.Int, total: Schema.Int }),
+  ),
+  /** Left out when it has no battery. */
+  pluggedIn: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface MachineLoad extends Schema.Schema.Type<typeof MachineLoad> {}
+
+/** `full` takes no new work and shows as busy; `stressed` is short of memory. */
+export const LoadState = Schema.Literals(["calm", "full", "stressed"]);
+
+export type LoadState = Schema.Schema.Type<typeof LoadState>;
+
+export const LoadCause = Schema.Literals(["memory", "swap", "processor"]);
+
+export type LoadCause = Schema.Schema.Type<typeof LoadCause>;
+
+/** A machine's latest reading and what the server makes of it. */
+export const Load = Schema.Struct({
+  reading: MachineLoad,
+  state: LoadState,
+  /** When it entered this state. */
+  since: Instant,
+  /** The reading that caused it; left out while calm. */
+  cause: Schema.optionalKey(LoadCause),
+});
+
+export interface Load extends Schema.Schema.Type<typeof Load> {}
+
 export const Machine = Schema.Struct({
   id: MachineId,
   /** What people call it, set from the dashboard or CLI: the id stays the key everywhere. Left out, the id shows. */
@@ -69,6 +122,14 @@ export const Machine = Schema.Struct({
   restart: Schema.optionalKey(Restart),
   /** Set while the machine's worker is away: when its link dropped. Its `restart`, when there is one, says why; otherwise the link was lost. Cleared when it connects again. */
   awaySince: Schema.optionalKey(Instant),
+  /** Its load, while it's connected and has reported in the last 60 seconds; left out, unknown. */
+  load: Schema.optionalKey(Load),
+  /** Upkeep's live agent sessions on it. */
+  agents: Schema.optionalKey(Schema.Int),
+  /** Upkeep's runs it has in hand. */
+  runs: Schema.optionalKey(Schema.Int),
+  /** The address of its System Bridge, from the worker's config. */
+  systemBridge: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export interface Machine extends Schema.Schema.Type<typeof Machine> {}
@@ -85,6 +146,8 @@ export const Hello = Schema.Struct({
   capabilities: Capabilities,
   /** Names this process of the worker, so the server can tell a dropped link that came back from a worker that restarted. */
   instance: Schema.NonEmptyString,
+  /** The address of this machine's System Bridge, when its config names one. */
+  systemBridge: Schema.optionalKey(Schema.NonEmptyString),
   /** Said again while the worker drains to restart, so the server can show a restart is pending; left out otherwise, and a new process says none. */
   restart: Schema.optionalKey(
     Schema.Struct({

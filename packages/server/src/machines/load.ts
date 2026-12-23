@@ -1,0 +1,154 @@
+/**
+ * Pure: what a machine's readings say about it. `full` as soon as memory, swap
+ * or the 5 minute load passes its limit; `stressed` once memory has been short
+ * for 60 seconds, which a busy processor alone never is; either one until it
+ * has been well under for 60 seconds. Times are milliseconds by the server's
+ * clock, as the machines' own may disagree.
+ */
+import type { LoadLimits } from "@upkeep/api/infra/Schema";
+import type {
+  LoadCause,
+  LoadState,
+  Machine,
+  MachineLoad,
+  Usage,
+} from "@upkeep/api/machines/Schema";
+
+export interface Verdict {
+  readonly state: LoadState;
+  readonly since: number;
+  readonly cause?: LoadCause;
+  /** Since when a reading has been over the stressed limits without a break. */
+  readonly stressedFrom?: number;
+  /** Since when a full or stressed machine has been calm enough to clear. */
+  readonly calmFrom?: number;
+}
+
+/** How long a reading has to hold to make a machine stressed, or clear it. */
+export const holdFor = 60_000;
+
+/** A reading older than this says nothing. */
+export const staleAfter = 60_000;
+
+const percent = ({ used, total }: Usage) =>
+  total === 0 ? 0 : (used * 100) / total;
+
+/** Past these, one of memory or swap is nearly full and enough on its own. */
+const alone = ({ stressed }: LoadLimits) => ({
+  memory: Math.min(100, stressed.memory + 7),
+  swap: Math.min(100, stressed.swap + 15),
+});
+
+const fullBy = (
+  reading: MachineLoad,
+  limits: LoadLimits,
+): LoadCause | undefined => {
+  if (percent(reading.memory) > limits.full.memory) return "memory";
+
+  if (percent(reading.swap) > limits.full.swap) return "swap";
+
+  if (reading.loadAverage >= limits.loadMultiple * reading.threads)
+    return "processor";
+
+  return undefined;
+};
+
+const stressedBy = (
+  reading: MachineLoad,
+  limits: LoadLimits,
+): LoadCause | undefined => {
+  const memory = percent(reading.memory);
+  const swap = percent(reading.swap);
+
+  if (memory > limits.stressed.memory && swap > limits.stressed.swap)
+    return "memory";
+
+  if (memory >= alone(limits).memory) return "memory";
+
+  if (swap >= alone(limits).swap) return "swap";
+
+  return undefined;
+};
+
+/** Memory 5 and swap 10 points under full, and the load 0.4 of the threads under. */
+const cleared = (reading: MachineLoad, limits: LoadLimits) =>
+  percent(reading.memory) < limits.full.memory - 5 &&
+  percent(reading.swap) < limits.full.swap - 10 &&
+  reading.loadAverage < (limits.loadMultiple - 0.4) * reading.threads;
+
+/** The verdict after `reading`, taken at `now`; `before` is left out when the last one is stale. */
+export const judge = (
+  before: Verdict | undefined,
+  reading: MachineLoad,
+  now: number,
+  limits: LoadLimits,
+): Verdict => {
+  const stressed = stressedBy(reading, limits);
+
+  const held =
+    stressed === undefined ? {} : { stressedFrom: before?.stressedFrom ?? now };
+
+  const state = before?.state ?? "calm";
+
+  if (stressed !== undefined && now - (before?.stressedFrom ?? now) >= holdFor)
+    return {
+      state: "stressed",
+      since: state === "stressed" ? (before?.since ?? now) : now,
+      cause: stressed,
+      ...held,
+    };
+
+  const full = fullBy(reading, limits);
+
+  if (before === undefined || state === "calm")
+    return full === undefined
+      ? { state: "calm", since: before?.since ?? now }
+      : { state: "full", since: now, cause: full, ...held };
+
+  const calmFrom = cleared(reading, limits)
+    ? (before.calmFrom ?? now)
+    : undefined;
+
+  if (calmFrom !== undefined && now - calmFrom >= holdFor)
+    return { state: "calm", since: now };
+
+  const cause = (state === "stressed" ? stressed : full) ?? before.cause;
+
+  return {
+    state,
+    since: before.since,
+    ...(cause !== undefined && { cause }),
+    ...held,
+    ...(calmFrom !== undefined && { calmFrom }),
+  };
+};
+
+const tenth = (bytes: number) => Math.round(bytes / 1e8);
+
+/**
+ * What a page shows of the machines, rounded as it would be, so two lists that
+ * look the same compare the same. A reading's time isn't shown.
+ */
+export const shown = (machines: ReadonlyArray<Machine>) =>
+  JSON.stringify(
+    machines.map(({ load, lastSeen: _lastSeen, ...machine }) => [
+      machine,
+      load === undefined
+        ? null
+        : [
+            load.state,
+            load.cause,
+            load.since,
+            tenth(load.reading.memory.used),
+            tenth(load.reading.memory.total),
+            tenth(load.reading.swap.used),
+            tenth(load.reading.swap.total),
+            Math.round(load.reading.processor ?? -1),
+            load.reading.loadAverage.toFixed(1),
+            load.reading.threads,
+            Math.round(load.reading.memoryPressure ?? -1),
+            Math.round((load.reading.disk?.free ?? -1) / 1e9),
+            load.reading.pluggedIn,
+          ],
+    ]),
+  );

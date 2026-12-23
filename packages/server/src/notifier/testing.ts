@@ -204,6 +204,8 @@ export const desktops = (
         setName: unused,
         place: unused,
         forget: unused,
+        reportLoad: unused,
+        changes: () => Stream.empty,
       });
 
       const channel = Channel.of({

@@ -8,10 +8,21 @@
  */
 import { expect, test } from "bun:test";
 import { CurrentCaller } from "@upkeep/api/auth";
+import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
-import { Effect, type Layer, Option, type Scope, Stream } from "effect";
+import {
+  DateTime,
+  Effect,
+  type Layer,
+  Option,
+  type Scope,
+  Stream,
+  Struct,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
 import { Channel } from "./Channel.ts";
 import { hello as helloHandler } from "./Handlers.ts";
 import {
@@ -700,4 +711,104 @@ test("forget closes the connection, deletes the row and announces the drop", asy
     open: false,
     missing: "MachineNotFound",
   });
+});
+
+const reading = {
+  at: DateTime.makeUnsafe(0),
+  memory: { used: 8, total: 10 },
+  swap: { used: 0, total: 0 },
+  loadAverage: 1,
+  threads: 8,
+};
+
+test("a load report is filed under the machine whose channel it came on, and no other", async () => {
+  const listed = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const box = yield* attach(machineId("box"));
+      const other = yield* attach(machineId("other"));
+
+      yield* sayHello(box);
+      yield* sayHello(other);
+      yield* box.server["machines.reportLoad"](reading);
+
+      return yield* machines.list();
+    }),
+  );
+
+  expect(listed.map((each) => [each.id, each.load?.state])).toEqual([
+    [machineId("box"), "full"],
+    [machineId("other"), undefined],
+  ]);
+});
+
+test("a machine that never reported, or not for 60 seconds, has no load", async () => {
+  const seen = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const box = yield* attach(machineId("box"));
+
+      yield* sayHello(box);
+
+      const before = yield* machines.get({ machine: machineId("box") });
+
+      yield* box.server["machines.reportLoad"](reading);
+
+      const fresh = yield* machines.get({ machine: machineId("box") });
+
+      yield* TestClock.adjust("61 seconds");
+
+      const stale = yield* machines.get({ machine: machineId("box") });
+
+      return [before, fresh, stale].map((each) => [
+        each.connected,
+        each.load !== undefined,
+      ]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  expect(seen).toEqual([
+    [true, false],
+    [true, true],
+    [true, false],
+  ]);
+});
+
+test("forgetting a machine takes it out of coordinators' lists and the settings", async () => {
+  const left = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const infra = yield* Infra;
+      const sql = yield* SqlClient.SqlClient;
+      const box = yield* attach(machineId("box"));
+
+      yield* sayHello(box);
+      yield* infra.setSettings(
+        Struct.assign(yield* infra.settings(), {
+          coordinatorMachine: machineId("box"),
+        }),
+      );
+
+      for (const [id, list] of [
+        ["both", '["box","other"]'],
+        ["only", '["box"]'],
+      ])
+        yield* sql`INSERT INTO coordinators (id, name, description, remit, state, position, worker_machines)
+          VALUES (${id}, ${id}, '', '{}', 'active', 0, ${list})`;
+
+      yield* machines.forget({ machine: machineId("box") });
+
+      const lists = yield* sql<{
+        readonly worker_machines: string | null;
+      }>`SELECT worker_machines FROM coordinators ORDER BY id`;
+
+      return { lists, settings: yield* infra.settings() };
+    }),
+  );
+
+  expect(left.lists.map((each) => each.worker_machines)).toEqual([
+    '["other"]',
+    null,
+  ]);
+  expect(left.settings.coordinatorMachine).toBeUndefined();
 });

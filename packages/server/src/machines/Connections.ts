@@ -4,13 +4,16 @@
  * unusable until its worker's hello succeeds on it (`ready`); then it is the
  * machine's, and an older one for the same machine is closed first. Every
  * change runs under one permit and is published in the order it happened, so
- * a machine's changes alternate connected and disconnected.
+ * a machine's changes alternate connected and disconnected. Each connection's
+ * latest load reading is kept here too.
  */
 import type { MachineId } from "@upkeep/api/ids";
+import type { LoadLimits } from "@upkeep/api/infra/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { wentAway } from "@upkeep/api/machines/away";
-import { Restart } from "@upkeep/api/machines/Schema";
+import { type MachineLoad, Restart } from "@upkeep/api/machines/Schema";
 import {
+  Clock,
   Context,
   DateTime,
   Effect,
@@ -24,6 +27,7 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql";
 import type { Change, WorkerClient } from "./Channel.ts";
+import { judge, staleAfter, type Verdict } from "./load.ts";
 
 const decodeRestart = Schema.decodeUnknownOption(
   Schema.fromJsonString(Restart),
@@ -36,6 +40,13 @@ export interface Connection {
   /** Closes the real socket under the link. */
   readonly close: Effect.Effect<void>;
   readonly isOpen: () => boolean;
+}
+
+/** A machine's latest report, with what the server made of it. */
+export interface Reported {
+  readonly reading: MachineLoad;
+  readonly at: number;
+  readonly verdict: Verdict;
 }
 
 /** The connection a request arrived on, provided by the channel's middleware so `hello` knows which one it makes usable. */
@@ -73,6 +84,21 @@ export class Connections extends Context.Service<
       machine: MachineId,
       persist: Effect.Effect<void>,
     ) => Effect.Effect<void>;
+    /**
+     * Keeps a machine's latest reading and its verdict, only from the
+     * connection that's its own. Gone when that connection goes.
+     */
+    readonly report: (
+      connection: Connection,
+      reading: MachineLoad,
+      limits: LoadLimits,
+    ) => Effect.Effect<void>;
+    /** Each machine's latest report that isn't stale. */
+    readonly loads: Effect.Effect<ReadonlyMap<MachineId, Reported>>;
+    /** Emits when something a machine list shows may have changed. */
+    readonly moved: Stream.Stream<void>;
+    /** Says a machine list may have changed. */
+    readonly touch: Effect.Effect<void>;
     readonly get: (
       machine: MachineId,
     ) => Effect.Effect<Option.Option<Connection>>;
@@ -90,22 +116,82 @@ export const layer = Layer.effect(
     const live = yield* Ref.make<ReadonlyMap<MachineId, Connection>>(new Map());
     const permit = yield* Semaphore.make(1);
 
+    const reports = yield* Ref.make<ReadonlyMap<MachineId, Reported>>(
+      new Map(),
+    );
+
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Change>(),
       PubSub.shutdown,
     );
 
-    const announce = (machine: MachineId, connected: boolean) =>
-      PubSub.publish(pubsub, { machine, connected });
+    // A missed one says nothing more than the next, so only the latest is kept
+    const nudges = yield* Effect.acquireRelease(
+      PubSub.sliding<void>(1),
+      PubSub.shutdown,
+    );
 
-    const remove = (machine: MachineId) =>
-      Ref.update(live, (map) => {
+    const touch = Effect.asVoid(PubSub.publish(nudges, undefined));
+
+    const announce = (machine: MachineId, connected: boolean) =>
+      PubSub.publish(pubsub, { machine, connected }).pipe(
+        Effect.andThen(touch),
+      );
+
+    const without =
+      <A>(machine: MachineId) =>
+      (map: ReadonlyMap<MachineId, A>) => {
         const next = new Map(map);
 
         next.delete(machine);
 
         return next;
-      });
+      };
+
+    const remove = (machine: MachineId) =>
+      Ref.update(live, without<Connection>(machine)).pipe(
+        Effect.andThen(Ref.update(reports, without<Reported>(machine))),
+      );
+
+    const report = (
+      connection: Connection,
+      reading: MachineLoad,
+      limits: LoadLimits,
+    ) =>
+      permit.withPermit(
+        Effect.gen(function* () {
+          const current = (yield* Ref.get(live)).get(connection.machine);
+
+          if (current?.number !== connection.number) return;
+
+          const now = yield* Clock.currentTimeMillis;
+          const last = (yield* Ref.get(reports)).get(connection.machine);
+
+          const before =
+            last !== undefined && now - last.at <= staleAfter
+              ? last.verdict
+              : undefined;
+
+          yield* Ref.update(reports, (map) =>
+            new Map(map).set(connection.machine, {
+              reading,
+              at: now,
+              verdict: judge(before, reading, now, limits),
+            }),
+          );
+          yield* touch;
+        }),
+      );
+
+    const loads = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+
+      return new Map(
+        [...(yield* Ref.get(reports))].filter(
+          ([, each]) => now - each.at <= staleAfter,
+        ),
+      );
+    });
 
     const ready = (connection: Connection, persist: Effect.Effect<void>) =>
       permit.withPermit(
@@ -195,6 +281,10 @@ export const layer = Layer.effect(
       ready,
       closed,
       evict,
+      report,
+      loads,
+      moved: Stream.fromPubSub(nudges),
+      touch,
       get: (machine) =>
         Ref.get(live).pipe(
           Effect.map((map) => Option.fromNullishOr(map.get(machine))),

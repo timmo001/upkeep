@@ -1,12 +1,13 @@
 /**
  * The Machines tags' handlers on the server's one RPC group. Reading is for
- * every scope; `hello` is the worker's own, made on its channel; placing and
+ * every scope; `hello` and `reportLoad` are the worker's own, made on its
+ * channel; placing and
  * changing a machine's placement or name is for the dashboard, CLI, plugin and
  * workers, and forgetting it for those but the plugin. The integrator merges
  * this layer into the channel's handlers and the RPC route.
  */
 import { Service } from "@upkeep/api/machines/Service";
-import type { Hello } from "@upkeep/api/machines/Schema";
+import type { Hello, MachineLoad } from "@upkeep/api/machines/Schema";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer, Option } from "effect";
@@ -36,6 +37,14 @@ export const hello = Effect.gen(function* () {
 
       return yield* machines.hello(payload);
     });
+});
+
+/** The `machines.reportLoad` handler, on its own for the same reason. */
+export const reportLoad = Effect.gen(function* () {
+  const machines = yield* Service;
+
+  return (payload: MachineLoad) =>
+    requireScope("worker").pipe(Effect.andThen(machines.reportLoad(payload)));
 });
 
 export const layer = Layer.mergeAll(
@@ -87,6 +96,15 @@ export const layer = Layer.mergeAll(
         requireScope("dashboard", "cli", "plugin", "worker").pipe(
           Effect.andThen(machines.place(payload)),
         );
+    }),
+  ),
+  ServerRpcs.toLayerHandler("machines.reportLoad", reportLoad),
+  ServerRpcs.toLayerHandler(
+    "machines.changes",
+    Effect.gen(function* () {
+      const machines = yield* Service;
+
+      return () => machines.changes();
     }),
   ),
   ServerRpcs.toLayerHandler(

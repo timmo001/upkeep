@@ -24,4 +24,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "machines", name: "restart", type: "TEXT" },
   // When a worker's link last dropped, while it's away
   { table: "machines", name: "away_since", type: "TEXT" },
+  // Where the worker's config says its System Bridge is
+  { table: "machines", name: "system_bridge", type: "TEXT" },
 ];

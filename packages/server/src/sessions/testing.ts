@@ -862,6 +862,8 @@ export const standIns = Layer.effectContext(
               : Effect.succeed(placed),
           ),
         ),
+      reportLoad: () => Effect.die("unused"),
+      changes: () => Stream.empty,
       forget: (input) =>
         Ref.get(connections).pipe(
           Effect.flatMap((all) =>

@@ -6,10 +6,11 @@ import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { MachineId } from "../ids.ts";
 import { Authenticated } from "../auth.ts";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
 import {
   Hello,
   Machine,
+  MachineLoad,
   MachineNotFound,
   MachineRef,
   NoMachine,
@@ -50,6 +51,11 @@ export class Rpcs extends RpcGroup.make(
     error: NoMachine,
   }),
   Rpc.make("machines.forget", { payload: MachineRef, error: MachineNotFound }),
+  Rpc.make("machines.reportLoad", { payload: MachineLoad }),
+  Rpc.make("machines.changes", {
+    success: Schema.Array(Machine),
+    stream: true,
+  }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -65,6 +71,8 @@ export const layerRemote = Layer.effect(
       setName: (input) => call(client["machines.setName"](input)),
       place: (input) => call(client["machines.place"](input)),
       forget: (input) => call(client["machines.forget"](input)),
+      reportLoad: (input) => call(client["machines.reportLoad"](input)),
+      changes: () => stream(client["machines.changes"]()),
     });
   }),
 );

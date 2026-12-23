@@ -31,7 +31,7 @@ import { protocol } from "@upkeep/api/protocol";
 import { Rpcs as RunRpcs } from "@upkeep/api/runs/Rpc";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { LeaseLost, RunNotFound } from "@upkeep/api/runs/Schema";
-import { Clock, Deferred, Effect } from "effect";
+import { Clock, Deferred, Effect, Stream } from "effect";
 import { at, machineId } from "./fixtures.ts";
 
 export const leaseMs = 30_000;
@@ -327,6 +327,9 @@ export const handlers = (
           placement: sim.placement,
         };
       }),
+
+    "machines.reportLoad": () => Effect.void,
+    "machines.changes": () => Stream.empty,
 
     "machines.get": ({ machine }) =>
       Effect.gen(function* () {

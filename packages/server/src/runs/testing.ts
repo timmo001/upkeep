@@ -293,6 +293,8 @@ export const standIns = Layer.effectContext(
       setName: unused,
       place: unused,
       forget: unused,
+      reportLoad: unused,
+      changes: () => Stream.empty,
     });
 
     const channelService = Channel.of({

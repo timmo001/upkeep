@@ -1,7 +1,10 @@
 /**
  * Machines and the server's end of the worker channel, over the store. The
  * `machines` table holds what each worker said in its hello and how it's
- * placed; whether it's connected is live state in `Connections`. `layerService`
+ * placed; whether it's connected and what its load is are live state in
+ * `Connections`, and what Upkeep has live on it is counted from the sessions
+ * and runs. Forgetting a machine also takes it out of the coordinators' lists
+ * and the settings. `layerService`
  * builds `Machines.Service` over that state and `layerChannel` builds
  * `Channel` over the same state. Each connection serves the group it's
  * handed with the handlers from the connecting effect's context (the HTTP
@@ -16,11 +19,13 @@ import { Authenticated } from "@upkeep/api/auth";
 import { WorkerRpcs } from "@upkeep/api/channel";
 import { CurrentCaller } from "@upkeep/api/auth";
 import type { MachineId } from "@upkeep/api/ids";
-import type { Caller } from "@upkeep/api/infra/Schema";
+import { defaultLoadLimits, type Caller } from "@upkeep/api/infra/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import {
   Capabilities,
+  type Load,
   Machine,
+  type MachineLoad,
   MachineNotFound,
   type MachineRef,
   NoMachine,
@@ -49,6 +54,7 @@ import {
   Schedule,
   Schema,
   Scope,
+  Stream,
 } from "effect";
 import {
   type Rpc,
@@ -59,10 +65,12 @@ import {
 } from "effect/rpc";
 import { Socket, SocketServer } from "effect/socket";
 import { SqlClient } from "effect/sql";
+import * as Settings from "../settings/Settings.ts";
 import { forCaller } from "../tokens/Authenticated.ts";
 import { version } from "../version.ts";
 import { Channel, type Served, type WorkerClient } from "./Channel.ts";
 import * as Live from "./Connections.ts";
+import { shown } from "./load.ts";
 import { place } from "./place.ts";
 
 interface Row {
@@ -77,6 +85,13 @@ interface Row {
   readonly name: string | null;
   readonly restart: string | null;
   readonly away_since: string | null;
+  readonly system_bridge: string | null;
+}
+
+/** What Upkeep has live on each machine now. */
+interface Held {
+  readonly machine: string;
+  readonly held: number;
 }
 
 const capabilitiesJson = Schema.fromJsonString(Capabilities);
@@ -113,7 +128,15 @@ const toMachine = (row: Row, connected: boolean): Machine =>
       }),
     // Only a machine that isn't connected is away
     ...(!connected && row.away_since !== null && { awaySince: row.away_since }),
+    ...(row.system_bridge !== null && { systemBridge: row.system_bridge }),
   });
+
+const toLoad = ({ reading, verdict }: Live.Reported): Load => ({
+  reading,
+  state: verdict.state,
+  since: DateTime.makeUnsafe(verdict.since),
+  ...(verdict.cause !== undefined && { cause: verdict.cause }),
+});
 
 export const layerService = Layer.effect(
   Service,
@@ -121,6 +144,7 @@ export const layerService = Layer.effect(
     const sql = yield* SqlClient.SqlClient;
     const log = yield* Log;
     const connections = yield* Live.Connections;
+    const { settings } = yield* Settings.make;
 
     const rowOf = (machine: MachineId) =>
       sql<Row>`SELECT * FROM machines WHERE id = ${machine}`.pipe(
@@ -128,14 +152,44 @@ export const layerService = Layer.effect(
         Effect.orDie,
       );
 
+    const counts = (rows: ReadonlyArray<Held>) =>
+      new Map(rows.map((row) => [row.machine, row.held]));
+
+    /** Adds what isn't stored: the load, and what Upkeep has live there. */
+    const withLive = Effect.gen(function* () {
+      const loads = yield* connections.loads;
+
+      const agents = counts(
+        yield* sql<Held>`SELECT machine, COUNT(*) AS held FROM sessions
+          WHERE state IN ('starting', 'running', 'waiting', 'compacting')
+          GROUP BY machine`.pipe(Effect.orDie),
+      );
+
+      const runs = counts(
+        yield* sql<Held>`SELECT lease_machine AS machine, COUNT(*) AS held FROM runs
+          WHERE state = 'leased' GROUP BY lease_machine`.pipe(Effect.orDie),
+      );
+
+      return (machine: Machine): Machine => {
+        const reported = loads.get(machine.id);
+
+        return Object.assign({}, machine, {
+          agents: agents.get(machine.id) ?? 0,
+          runs: runs.get(machine.id) ?? 0,
+          ...(reported !== undefined && { load: toLoad(reported) }),
+        });
+      };
+    });
+
     const all = Effect.gen(function* () {
       const rows = yield* sql<Row>`SELECT * FROM machines ORDER BY id`.pipe(
         Effect.orDie,
       );
 
       const connected = new Set<string>(yield* connections.connected);
+      const live = yield* withLive;
 
-      return rows.map((row) => toMachine(row, connected.has(row.id)));
+      return rows.map((row) => live(toMachine(row, connected.has(row.id))));
     });
 
     const list = Effect.fn("Machines.list")(() => all);
@@ -146,10 +200,31 @@ export const layerService = Layer.effect(
       if (row === undefined)
         return yield* new MachineNotFound({ machine: input.machine });
 
-      return toMachine(
-        row,
-        Option.isSome(yield* connections.get(input.machine)),
+      const live = yield* withLive;
+
+      return live(
+        toMachine(row, Option.isSome(yield* connections.get(input.machine))),
       );
+    });
+
+    const changes = () =>
+      // The tick covers what nothing announces: counts, and a reading going stale
+      Stream.merge(connections.moved, Stream.tick("10 seconds")).pipe(
+        Stream.mapEffect(() => all),
+        Stream.changesWith((a, b) => shown(a) === shown(b)),
+      );
+
+    const reportLoad = Effect.fn("Machines.reportLoad")(function* (
+      reading: MachineLoad,
+    ) {
+      // The connection's machine is its token's, so no report names one
+      const connection = yield* Effect.serviceOption(Live.CurrentConnection);
+
+      if (Option.isNone(connection)) return;
+
+      const { loadLimits = defaultLoadLimits } = yield* settings();
+
+      yield* connections.report(connection.value, reading, loadLimits);
     });
 
     /** Without a caller or a connection (a call made in process) there's nothing to check or mark. */
@@ -209,12 +284,12 @@ export const layerService = Layer.effect(
                     ),
                   });
 
-            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen, instance, started_at, restart)
-              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now}, ${input.instance}, ${now}, ${restart})
+            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen, instance, started_at, restart, system_bridge)
+              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now}, ${input.instance}, ${now}, ${restart}, ${input.systemBridge ?? null})
               ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
                 capabilities = excluded.capabilities, last_seen = excluded.last_seen,
                 started_at = CASE WHEN machines.instance IS excluded.instance THEN machines.started_at ELSE excluded.started_at END,
-                instance = excluded.instance, restart = excluded.restart, away_since = NULL`;
+                instance = excluded.instance, restart = excluded.restart, system_bridge = excluded.system_bridge, away_since = NULL`;
 
             yield* Ref.set(before, existing);
           }),
@@ -224,6 +299,8 @@ export const layerService = Layer.effect(
       yield* Option.isSome(connection)
         ? connections.ready(connection.value, persist)
         : persist;
+      // A hello said again on a live connection announces nothing
+      yield* connections.touch;
 
       const known = yield* Ref.get(before);
       const changed = known === undefined || known.version !== input.version;
@@ -281,6 +358,8 @@ export const layerService = Layer.effect(
 
       if (!done) return yield* new MachineNotFound({ machine: input.machine });
 
+      yield* connections.touch;
+
       yield* log.append({
         kind: "system",
         text: `Placement of ${input.machine} changed: ${input.placement.lanes} lanes, ${input.placement.takesRuns ? "takes runs" : "no runs"}, ${input.placement.takesSessions ? "takes sessions" : "no sessions"}${input.placement.herdrHome ? ", Herdr home" : ""}`,
@@ -301,6 +380,8 @@ export const layerService = Layer.effect(
 
       if (changed.length === 0)
         return yield* new MachineNotFound({ machine: input.machine });
+
+      yield* connections.touch;
 
       yield* log.append({
         kind: "system",
@@ -334,11 +415,22 @@ export const layerService = Layer.effect(
 
       yield* connections.evict(
         input.machine,
-        sql`DELETE FROM machines WHERE id = ${input.machine}`.pipe(
-          Effect.orDie,
-          Effect.asVoid,
-        ),
+        // Its id goes from every list that names it too, or a coordinator's list couldn't be changed
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`DELETE FROM machines WHERE id = ${input.machine}`;
+              yield* sql`UPDATE coordinators SET worker_machines = NULLIF(
+                  (SELECT json_group_array(value) FROM json_each(coordinators.worker_machines)
+                    WHERE value != ${input.machine}), '[]')
+                WHERE worker_machines IS NOT NULL`;
+              yield* sql`UPDATE settings SET value = json_remove(value, '$.coordinatorMachine')
+                WHERE key = 'settings' AND json_extract(value, '$.coordinatorMachine') = ${input.machine}`;
+            }),
+          )
+          .pipe(Effect.orDie),
       );
+      yield* connections.touch;
       yield* log.append({
         kind: "system",
         text: `${input.machine} forgotten`,
@@ -355,6 +447,8 @@ export const layerService = Layer.effect(
       setName,
       place: placeOn,
       forget,
+      reportLoad,
+      changes,
     });
   }),
 ).pipe(Layer.provideMerge(Live.layer));

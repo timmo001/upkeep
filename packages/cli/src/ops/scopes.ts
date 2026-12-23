@@ -57,6 +57,7 @@ export const restricted: Readonly<
   "checks.start": writers,
   "checks.finish": writers,
   "machines.hello": ["worker"],
+  "machines.reportLoad": ["worker"],
   "machines.forget": operators,
   "runs.claim": ["worker"],
   "runs.heartbeat": ["worker"],

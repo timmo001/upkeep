@@ -4,11 +4,12 @@
  * each new connection with the machine its login named. The server
  * implements it in `server/src/machines/`, beside the channel's server end.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
 import type { MachineId } from "../ids.ts";
 import type {
   Hello,
   Machine,
+  MachineLoad,
   MachineNotFound,
   MachineRef,
   NoMachine,
@@ -40,6 +41,10 @@ export interface Interface {
   ) => Effect.Effect<MachineId, NoMachine>;
   /** Forgets a machine that has gone for good. */
   readonly forget: (input: MachineRef) => Effect.Effect<void, MachineNotFound>;
+  /** Takes the calling machine's load; nothing from anywhere but its own worker's channel. */
+  readonly reportLoad: (input: MachineLoad) => Effect.Effect<void>;
+  /** Every machine, at once and then whenever something a page shows changes. */
+  readonly changes: () => Stream.Stream<ReadonlyArray<Machine>>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(
