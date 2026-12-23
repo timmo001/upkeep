@@ -39,11 +39,12 @@ import {
   WrongMachine,
   type Hello,
 } from "@upkeep/api/machines/Schema";
-import { Service } from "@upkeep/api/machines/Service";
+import { Service, type PlaceOptions } from "@upkeep/api/machines/Service";
 import { announced, awayFor } from "@upkeep/api/machines/away";
 import { openLink, makeLinkServer } from "@upkeep/api/mux";
 import { protocol } from "@upkeep/api/protocol";
 import {
+  Clock,
   Context,
   DateTime,
   Effect,
@@ -54,6 +55,7 @@ import {
   Schedule,
   Schema,
   Scope,
+  Semaphore,
   Stream,
 } from "effect";
 import {
@@ -70,8 +72,8 @@ import { forCaller } from "../tokens/Authenticated.ts";
 import { version } from "../version.ts";
 import { Channel, type Served, type WorkerClient } from "./Channel.ts";
 import * as Live from "./Connections.ts";
-import { shown } from "./load.ts";
-import { place } from "./place.ts";
+import { holdOf, shown } from "./load.ts";
+import { Choice, placeWithReason } from "./place.ts";
 
 interface Row {
   readonly id: string;
@@ -146,6 +148,9 @@ export const layerService = Layer.effect(
     const connections = yield* Live.Connections;
     const { settings } = yield* Settings.make;
 
+    /** One placement at a time, so two starts never read the same reservations. */
+    const placing = yield* Semaphore.make(1);
+
     const rowOf = (machine: MachineId) =>
       sql<Row>`SELECT * FROM machines WHERE id = ${machine}`.pipe(
         Effect.map((rows) => rows[0]),
@@ -155,9 +160,12 @@ export const layerService = Layer.effect(
     const counts = (rows: ReadonlyArray<Held>) =>
       new Map(rows.map((row) => [row.machine, row.held]));
 
-    /** Adds what isn't stored: the load, and what Upkeep has live there. */
+    /** Adds what isn't stored: the load, why it's held, and what Upkeep has live there. */
     const withLive = Effect.gen(function* () {
       const loads = yield* connections.loads;
+      const reported = yield* connections.reported;
+      const now = yield* Clock.currentTimeMillis;
+      const { loadLimits = defaultLoadLimits } = yield* settings();
 
       const agents = counts(
         yield* sql<Held>`SELECT machine, COUNT(*) AS held FROM sessions
@@ -167,16 +175,23 @@ export const layerService = Layer.effect(
 
       const runs = counts(
         yield* sql<Held>`SELECT lease_machine AS machine, COUNT(*) AS held FROM runs
-          WHERE state = 'leased' GROUP BY lease_machine`.pipe(Effect.orDie),
+          WHERE state IN ('leased', 'running') GROUP BY lease_machine`.pipe(
+          Effect.orDie,
+        ),
       );
 
       return (machine: Machine): Machine => {
-        const reported = loads.get(machine.id);
+        const load = loads.get(machine.id);
+
+        const hold = machine.connected
+          ? holdOf(reported.get(machine.id), now, loadLimits)
+          : undefined;
 
         return Object.assign({}, machine, {
           agents: agents.get(machine.id) ?? 0,
           runs: runs.get(machine.id) ?? 0,
-          ...(reported !== undefined && { load: toLoad(reported) }),
+          ...(load !== undefined && { load: toLoad(load) }),
+          ...(hold !== undefined && { hold }),
         });
       };
     });
@@ -399,12 +414,38 @@ export const layerService = Layer.effect(
     const placeOn = Effect.fn("Machines.place")(function* (
       request: PlaceRequest,
       live?: ReadonlyMap<MachineId, number>,
+      options: PlaceOptions = {},
     ) {
-      const chosen = place(request, yield* all, live);
+      const { loadLimits = defaultLoadLimits } = yield* settings();
 
-      if (chosen === undefined) return yield* new NoMachine({ request });
+      return yield* placing.withPermit(
+        Effect.gen(function* () {
+          const machines = yield* all;
+          const reserved = yield* connections.reserved;
 
-      return chosen;
+          const placed = placeWithReason(
+            request,
+            // As if calm and unheld, with no reservations to fill up
+            options.anyLoad === true
+              ? machines.map(({ load: _load, hold: _hold, ...rest }) => rest)
+              : machines,
+            live,
+            options.anyLoad === true ? new Map() : reserved,
+            loadLimits,
+          );
+
+          if (!Choice.$is("Placed")(placed))
+            return yield* new NoMachine({
+              request,
+              ...(Choice.$is("Busy")(placed) && { busy: true }),
+            });
+
+          if (options.reserve === true)
+            yield* connections.reserve(placed.machine);
+
+          return placed.machine;
+        }),
+      );
     });
 
     const forget = Effect.fn("Machines.forget")(function* (input: MachineRef) {

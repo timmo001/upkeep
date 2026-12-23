@@ -203,22 +203,26 @@ without an agent runner never gets an agent step.
 
 A coordinator can have an ordered list of machines for its workers, set beside
 its remit in **Settings**. A worker started without naming a machine goes to
-the first one on the list that can take it, and doesn't start if none can; a
-start that names a machine goes there. Without a list it goes to the machine
-with the fewest live sessions for its lanes. **Coordinators run on**, under
-Times and rules, starts every coordinator's own session on one machine: a fresh
-session moves there, and its workers stay where they are. Forgetting a machine
-takes it off every list, and clears **Coordinators run on** if it named it.
+the first one on the list that can take it now, and doesn't start if none can; a
+start that names a machine goes there, however loaded it is. Without a list it
+goes to the machine with the most room under its load limits, ahead of one that
+reports no load. **Coordinators run on**, under Times and rules, starts every
+coordinator's own session on one machine: a fresh session moves there, and its
+workers stay where they are. Forgetting a machine takes it off every list, and
+clears **Coordinators run on** if it named it.
 
 ### Machine load
 
 Every 15 seconds a connected worker reports its memory, swap, processor use,
 5 minute load average, memory pressure, the free disk where its worktrees are
 and, with a battery, whether it's plugged in. It reads them from `/proc` and
-`/sys`, so only Linux machines report. The server keeps the latest reading in
-memory, and after 60 seconds without one the load is unknown. `upkeep machines
-list` shows it, with how many agent sessions and runs each machine has, and
-says what state it's in:
+`/sys`, so only Linux machines report. On a machine running System Bridge with a
+graphical session, it also reads from System Bridge's data files whether
+someone is at it (input in the last 5 minutes and not locked) and whether a game
+or full-screen app is showing. The server keeps the latest reading in memory,
+and after 60 seconds without one the load is unknown. `upkeep machines list`
+shows it, with how many agent sessions and runs each machine has, and says what
+state it's in:
 
 | State      | When                                                                                                         |
 | ---------- | ------------------------------------------------------------------------------------------------------------ |
@@ -228,13 +232,32 @@ says what state it's in:
 
 The state says since when, and whether memory, swap or the processor caused it.
 A stressed machine stays so until it has met no stressed limit for 60 seconds,
-then is full, or calm if it has been under the lower numbers that long. Nothing
-is placed by it yet.
+then is full, or calm if it has been under the lower numbers that long. While
+someone is at a machine it's full over 65% memory or a load of 0.8 times the
+threads.
+
+A machine that's full or stressed takes no new work, and nor does one with a
+`hold`:
+
+| Hold         | When                                                     |
+| ------------ | -------------------------------------------------------- |
+| `battery`    | It isn't plugged in                                      |
+| `fullscreen` | A game or full-screen app is showing                     |
+| `disk`       | Under 25 GB free where its worktrees are                 |
+| `stale`      | It was reporting its load and hasn't for over 35 seconds |
+
+A new session goes to another machine, and a run waits in the queue until a
+machine can take it, though one already leased keeps going. A machine also takes
+no more new sessions within 30 seconds than it has lanes (one while someone is at
+it), and runs one run at a time while someone is at it. A machine whose worker
+reports no load is never held back.
 
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
-`memory` and `swap` in percent, and `loadMultiple`. A machine clears at 5 points
-of memory, 10 of swap and 0.4 of its threads under `full`, and one of memory or
-swap is enough to be stressed at 7 and 15 points over `stressed`.
+`memory` and `swap` in percent, `loadMultiple`, `inUse` with its own `memory`
+and `loadMultiple` (neither over `full`'s), and `minFreeDiskGb`, where 0 means
+no floor. A machine clears at 5 points of memory, 10 of swap and 0.4 of its
+threads under `full`, and one of memory or swap is enough to be stressed at 7
+and 15 points over `stressed`.
 
 ### Self-update
 

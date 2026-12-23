@@ -1317,6 +1317,7 @@ export const layerSql = Layer.effectContext(
             ...(prefer.length > 0 && { prefer }),
           },
           yield* liveByMachine,
+          { reserve: true },
         )
         .pipe(
           Effect.retry({
@@ -3496,12 +3497,17 @@ export const layerSql = Layer.effectContext(
         const { coordinatorMachine } = yield* infra.settings();
 
         machine = yield* machines
-          .place({
-            kind: "session",
-            ...(coordinatorMachine !== undefined && {
-              machine: coordinatorMachine,
-            }),
-          })
+          .place(
+            {
+              kind: "session",
+              ...(coordinatorMachine !== undefined && {
+                machine: coordinatorMachine,
+              }),
+            },
+            undefined,
+            // Listing commands starts nothing, so a busy machine can answer
+            { anyLoad: true },
+          )
           .pipe(
             Effect.catchTag("NoMachine", () =>
               Effect.fail(noRunnerFor(undefined, coordinatorMachine)),

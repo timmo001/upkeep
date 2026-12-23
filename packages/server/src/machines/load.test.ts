@@ -2,7 +2,13 @@ import { expect, test } from "bun:test";
 import { defaultLoadLimits } from "@upkeep/api/infra/Schema";
 import type { MachineLoad } from "@upkeep/api/machines/Schema";
 import { DateTime } from "effect";
-import { judge, type Verdict } from "./load.ts";
+import {
+  holdOf,
+  judge,
+  silentAfter,
+  staleAfter,
+  type Verdict,
+} from "./load.ts";
 
 /** A reading in percent of memory and swap, with the 5 minute load on 10 threads. */
 const reading = (memory: number, swap: number, load = 1): MachineLoad => ({
@@ -191,4 +197,52 @@ test("stressed becomes full once no stressed limit has been met for 60 seconds",
     "full",
   ]);
   expect(after.at(-1)).toMatchObject({ since: 195_000, cause: "memory" });
+});
+
+test("a machine in use is full at the lower limits, and calms down under those", () => {
+  const used = (memory: number, load = 1) =>
+    Object.assign({}, reading(memory, 0, load), { inUse: true });
+
+  expect(judged([[0, used(66)]])).toEqual([["full", "memory"]]);
+  expect(judged([[0, used(10, 8)]])).toEqual([["full", "processor"]]);
+  expect(judged([[0, reading(66, 0, 8)]])).toEqual([["calm", undefined]]);
+
+  // 61% is within 5 points of 65, so it stays; 59% clears after 60 seconds
+  expect(
+    judged([
+      [0, used(66)],
+      [15, used(61)],
+      [90, used(61)],
+      [105, used(59)],
+      [165, used(59)],
+    ]).map(([state]) => state),
+  ).toEqual(["full", "full", "full", "full", "calm"]);
+});
+
+test("a machine is held on battery, with something full screen, short of disk, or once its reports stop", () => {
+  const gb = 1024 ** 3;
+
+  const held = (
+    more: Partial<MachineLoad>,
+    after = 0,
+    limits = defaultLoadLimits,
+  ) =>
+    holdOf(
+      { reading: Object.assign({}, reading(10, 0), more), at: 0 },
+      after,
+      limits,
+    );
+
+  const disk = { disk: { free: 24 * gb, total: 100 * gb } };
+  const noFloor = Object.assign({}, defaultLoadLimits, { minFreeDiskGb: 0 });
+
+  expect(holdOf(undefined, 1_000_000, defaultLoadLimits)).toBeUndefined();
+  expect(held({}, silentAfter)).toBeUndefined();
+  expect(held({}, silentAfter + 1)).toBe("stale");
+  expect(held({}, staleAfter * 10)).toBe("stale");
+  expect(held({ fullscreen: true })).toBe("fullscreen");
+  expect(held({ pluggedIn: false })).toBe("battery");
+  expect(held({ pluggedIn: true, fullscreen: false })).toBeUndefined();
+  expect(held(disk)).toBe("disk");
+  expect(held(disk, 0, noFloor)).toBeUndefined();
 });

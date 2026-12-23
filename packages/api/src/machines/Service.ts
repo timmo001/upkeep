@@ -33,11 +33,14 @@ export interface Interface {
   ) => Effect.Effect<Machine, MachineNotFound>;
   /** Sets or clears the name people see for a machine. */
   readonly setName: (input: SetName) => Effect.Effect<Machine, MachineNotFound>;
-  /** Picks a connected machine for a run's step or a session. */
-  /** `live` counts each machine's live sessions; a call over RPC has none. */
+  /**
+   * Picks a connected machine for a run's step or a session. `live` counts
+   * each machine's live sessions; a call over RPC has none, and no options.
+   */
   readonly place: (
     input: PlaceRequest,
     live?: ReadonlyMap<MachineId, number>,
+    options?: PlaceOptions,
   ) => Effect.Effect<MachineId, NoMachine>;
   /** Forgets a machine that has gone for good. */
   readonly forget: (input: MachineRef) => Effect.Effect<void, MachineNotFound>;
@@ -45,6 +48,13 @@ export interface Interface {
   readonly reportLoad: (input: MachineLoad) => Effect.Effect<void>;
   /** Every machine, at once and then whenever something a page shows changes. */
   readonly changes: () => Stream.Stream<ReadonlyArray<Machine>>;
+}
+
+export interface PlaceOptions {
+  /** A session is about to start there, so it counts against the machine for a while. */
+  readonly reserve?: boolean;
+  /** For a question that starts no work: any capable machine, however loaded or held back. */
+  readonly anyLoad?: boolean;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

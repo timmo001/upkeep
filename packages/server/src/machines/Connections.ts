@@ -49,6 +49,9 @@ export interface Reported {
   readonly verdict: Verdict;
 }
 
+/** How long a session just placed counts against its machine, before its reading shows it. */
+export const reservationTtl = 30_000;
+
 /** The connection a request arrived on, provided by the channel's middleware so `hello` knows which one it makes usable. */
 export class CurrentConnection extends Context.Service<
   CurrentConnection,
@@ -95,6 +98,12 @@ export class Connections extends Context.Service<
     ) => Effect.Effect<void>;
     /** Each machine's latest report that isn't stale. */
     readonly loads: Effect.Effect<ReadonlyMap<MachineId, Reported>>;
+    /** Each connection's latest report however old, so one that stopped reporting is told from one that never did. */
+    readonly reported: Effect.Effect<ReadonlyMap<MachineId, Reported>>;
+    /** How many sessions each machine was given in the last `reservationTtl`. */
+    readonly reserved: Effect.Effect<ReadonlyMap<MachineId, number>>;
+    /** Counts a session about to start there; forgotten when its connection goes. */
+    readonly reserve: (machine: MachineId) => Effect.Effect<void>;
     /** Emits when something a machine list shows may have changed. */
     readonly moved: Stream.Stream<void>;
     /** Says a machine list may have changed. */
@@ -119,6 +128,10 @@ export const layer = Layer.effect(
     const reports = yield* Ref.make<ReadonlyMap<MachineId, Reported>>(
       new Map(),
     );
+
+    const given = yield* Ref.make<
+      ReadonlyMap<MachineId, ReadonlyArray<number>>
+    >(new Map());
 
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Change>(),
@@ -151,7 +164,42 @@ export const layer = Layer.effect(
     const remove = (machine: MachineId) =>
       Ref.update(live, without<Connection>(machine)).pipe(
         Effect.andThen(Ref.update(reports, without<Reported>(machine))),
+        Effect.andThen(
+          Ref.update(given, without<ReadonlyArray<number>>(machine)),
+        ),
       );
+
+    /** The reservations still counting, dropping the rest. */
+    const recent = (now: number) =>
+      Ref.updateAndGet(
+        given,
+        (map) =>
+          new Map(
+            [...map].flatMap(([machine, times]) => {
+              const left = times.filter((at) => now - at < reservationTtl);
+
+              return left.length === 0 ? [] : [[machine, left] as const];
+            }),
+          ),
+      );
+
+    const reserved = Effect.gen(function* () {
+      const all = yield* recent(yield* Clock.currentTimeMillis);
+
+      return new Map(
+        [...all].map(([machine, times]) => [machine, times.length]),
+      );
+    });
+
+    const reserve = (machine: MachineId) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* recent(now);
+        yield* Ref.update(given, (map) =>
+          new Map(map).set(machine, [...(map.get(machine) ?? []), now]),
+        );
+      });
 
     const report = (
       connection: Connection,
@@ -283,6 +331,9 @@ export const layer = Layer.effect(
       evict,
       report,
       loads,
+      reported: Ref.get(reports),
+      reserved,
+      reserve,
       moved: Stream.fromPubSub(nudges),
       touch,
       get: (machine) =>

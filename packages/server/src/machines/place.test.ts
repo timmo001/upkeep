@@ -6,13 +6,13 @@
  * the rest the most lanes win; there's an answer whenever there's a
  * candidate; and the answer doesn't depend on the order the machines came in.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { MachineId } from "@upkeep/api/ids";
 import { Machine, type PlaceRequest } from "@upkeep/api/machines/Schema";
 import { Schema, type Types } from "effect";
-import { place } from "./place.ts";
+import { Choice, place, placeWithReason } from "./place.ts";
 
 const decodeMachine = Schema.decodeUnknownSync(Machine);
 
@@ -259,3 +259,127 @@ propTest(
     expect(place(req, machines, live)).toBe(expected);
   }),
 );
+
+/** A connected machine with two lanes; with `memory` it reports its load. */
+const machine = (
+  id: string,
+  {
+    memory,
+    inUse,
+    state = "calm",
+    hold,
+  }: {
+    readonly memory?: number;
+    readonly inUse?: boolean;
+    readonly state?: "calm" | "full" | "stressed";
+    readonly hold?: "battery";
+  } = {},
+): Machine =>
+  decodeMachine({
+    id,
+    version: "1",
+    protocol: 32,
+    capabilities: {
+      os: "linux",
+      arch: "x64",
+      runners: ["headless"],
+      tools: [],
+      steps: [],
+    },
+    placement: {
+      lanes: 2,
+      takesRuns: true,
+      takesSessions: true,
+      herdrHome: false,
+    },
+    connected: true,
+    lastSeen: "2026-12-18T12:00:00.000Z",
+    startedAt: "2026-12-18T12:00:00.000Z",
+    ...(hold !== undefined && { hold }),
+    ...(memory !== undefined && {
+      load: {
+        state,
+        since: "2026-12-18T12:00:00.000Z",
+        reading: {
+          at: "2026-12-18T12:00:00.000Z",
+          memory: { used: memory, total: 100 },
+          swap: { used: 0, total: 100 },
+          loadAverage: 1,
+          threads: 10,
+          ...(inUse !== undefined && { inUse }),
+        },
+      },
+    }),
+  });
+
+const listedOn = (...names: ReadonlyArray<string>): PlaceRequest => ({
+  kind: "session",
+  prefer: names.map((name) => decodeMachineId(name)),
+});
+
+const counted = (entries: Record<string, number>) =>
+  new Map(
+    Object.entries(entries).map(([id, count]) => [decodeMachineId(id), count]),
+  );
+
+test("a full or held machine is passed over for the next on the list; all of them is busy, and none capable is none", () => {
+  const full = machine("a", { memory: 90, state: "full" });
+  const held = machine("b", { memory: 10, hold: "battery" });
+  const free = machine("c", { memory: 50 });
+
+  expect(place(listedOn("a", "b", "c"), [full, held, free])).toBe(free.id);
+  expect(placeWithReason(listedOn("a", "b"), [full, held, free])).toEqual(
+    Choice.Busy(),
+  );
+  expect(placeWithReason(listedOn("d"), [full, held, free])).toEqual(
+    Choice.None(),
+  );
+
+  // A named machine takes it however loaded
+  for (const named of [full, held])
+    expect(
+      place({ kind: "session", machine: named.id }, [full, held, free]),
+    ).toBe(named.id);
+});
+
+test("without a list the most room wins, and a machine that reports its load before one that doesn't", () => {
+  const any: PlaceRequest = { kind: "session" };
+  const roomy = machine("c", { memory: 20 });
+  const tight = machine("b", { memory: 60 });
+  const silent = machine("a");
+
+  expect(place(any, [silent, tight, roomy])).toBe(roomy.id);
+  expect(place(any, [silent, tight])).toBe(tight.id);
+  expect(place(any, [silent])).toBe(silent.id);
+
+  // Each session or run there is 15 points of room
+  expect(place(any, [tight, roomy], counted({ c: 3 }))).toBe(tight.id);
+
+  // In use, its limits are 10 points lower and the load's room smaller
+  expect(
+    place(any, [machine("a", { memory: 20, inUse: true }), tight, roomy]),
+  ).toBe(roomy.id);
+});
+
+test("sessions just given to a machine spread the next ones, and cap a burst on the first of a list", () => {
+  const first = machine("a", { memory: 10 });
+  const second = machine("b", { memory: 10 });
+
+  const given = (request: PlaceRequest, reserved: Record<string, number>) =>
+    place(request, [first, second], new Map(), counted(reserved));
+
+  expect(given({ kind: "session" }, {})).toBe(first.id);
+  expect(given({ kind: "session" }, { a: 1 })).toBe(second.id);
+  expect(given(listedOn("a", "b"), { a: 1 })).toBe(first.id);
+  expect(given(listedOn("a", "b"), { a: 2 })).toBe(second.id);
+  expect(
+    placeWithReason(listedOn("a"), [first], new Map(), counted({ a: 2 })),
+  ).toEqual(Choice.Busy());
+
+  // One at a time while someone is at it
+  const used = machine("a", { memory: 10, inUse: true });
+
+  expect(
+    place(listedOn("a", "b"), [used, second], new Map(), counted({ a: 1 })),
+  ).toBe(second.id);
+});

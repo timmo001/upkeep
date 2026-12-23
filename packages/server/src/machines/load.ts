@@ -3,17 +3,23 @@
  * or the 5 minute load passes its limit; `stressed` once memory has been short
  * for 60 seconds, which a busy processor alone never is. A machine stays
  * stressed until no stressed limit has been met for 60 seconds, and full until
- * it has been well under for 60 seconds. Times are milliseconds by the server's
- * clock, as the machines' own may disagree.
+ * it has been well under for 60 seconds. While someone is at the machine, the
+ * tighter in-use limits say when it's full. Apart from the state, a connected
+ * machine is held back on its battery, with a game or full-screen app up, short
+ * of free disk, or once its reports stop. Times are milliseconds by the
+ * server's clock, as the machines' own may disagree.
  */
-import type { LoadLimits } from "@upkeep/api/infra/Schema";
+import { type LoadLimits, resolveLoadLimits } from "@upkeep/api/infra/Schema";
 import type {
   LoadCause,
   LoadState,
   Machine,
+  MachineHold,
   MachineLoad,
   Usage,
 } from "@upkeep/api/machines/Schema";
+
+import { Struct } from "effect";
 
 export interface Verdict {
   readonly state: LoadState;
@@ -32,6 +38,9 @@ export const holdFor = 60_000;
 
 /** A reading older than this says nothing. */
 export const staleAfter = 60_000;
+
+/** A machine that was reporting and hasn't for this long is held back: two missed reports, and 5 seconds. */
+export const silentAfter = 35_000;
 
 const percent = ({ used, total }: Usage) =>
   total === 0 ? 0 : (used * 100) / total;
@@ -88,6 +97,59 @@ const keptBy = (
   return undefined;
 };
 
+/** What says a machine is full as `reading` finds it: in use, or not. */
+export const fullLimits = (reading: MachineLoad, limits: LoadLimits) => {
+  if (reading.inUse !== true) return limits;
+
+  const { inUse } = resolveLoadLimits(limits);
+
+  return Struct.assign(limits, {
+    full: { memory: inUse.memory, swap: limits.full.swap },
+    loadMultiple: inUse.loadMultiple,
+  });
+};
+
+/** How far under full a reading is, in points: more is more room for work. */
+export const headroom = (reading: MachineLoad, limits: LoadLimits) => {
+  const { full, loadMultiple } = fullLimits(reading, limits);
+
+  return (
+    full.memory -
+    percent(reading.memory) +
+    0.5 * (full.swap - percent(reading.swap)) +
+    20 * (loadMultiple - reading.loadAverage / Math.max(1, reading.threads))
+  );
+};
+
+/** Why a machine takes nothing new, from its connection's latest report however old; one that never reported isn't held. */
+export const holdOf = (
+  reported: { readonly reading: MachineLoad; readonly at: number } | undefined,
+  now: number,
+  limits: LoadLimits,
+): MachineHold | undefined => {
+  if (reported === undefined) return undefined;
+
+  const { reading, at } = reported;
+  const floor = resolveLoadLimits(limits).minFreeDiskGb * 1024 ** 3;
+
+  if (now - at > silentAfter) return "stale";
+
+  if (reading.fullscreen === true) return "fullscreen";
+
+  if (reading.pluggedIn === false) return "battery";
+
+  if (reading.disk !== undefined && reading.disk.free < floor) return "disk";
+
+  return undefined;
+};
+
+/** Whether unpinned work may go to it now. */
+export const canTakeWork = (machine: Machine) =>
+  machine.connected &&
+  machine.hold === undefined &&
+  machine.load?.state !== "full" &&
+  machine.load?.state !== "stressed";
+
 /** The verdict after `reading`, taken at `now`; `before` is left out when the last one is stale. */
 export const judge = (
   before: Verdict | undefined,
@@ -114,7 +176,8 @@ export const judge = (
       ...held,
     };
 
-  const full = fullBy(reading, limits);
+  const busy = fullLimits(reading, limits);
+  const full = fullBy(reading, busy);
 
   // A busy limit of 100 is never passed, so a calm machine keeps count too
   if (before === undefined || state === "calm")
@@ -122,7 +185,7 @@ export const judge = (
       ? { state: "calm", since: before?.since ?? now, ...held }
       : { state: "full", since: now, cause: full, ...held };
 
-  const kept = keptBy(reading, limits);
+  const kept = keptBy(reading, busy);
   const calmFrom = kept === undefined ? (before.calmFrom ?? now) : undefined;
   const calming = calmFrom === undefined ? {} : { calmFrom };
   const easedFrom = before.easedFrom ?? now;
@@ -173,6 +236,8 @@ export const shown = (machines: ReadonlyArray<Machine>) =>
             load.reading.threads,
             Math.round((load.reading.disk?.free ?? -1) / 1e9),
             load.reading.pluggedIn,
+            load.reading.inUse,
+            load.reading.fullscreen,
           ],
     ]),
   );
