@@ -48,6 +48,27 @@ export interface PendingCommand extends Schema.Schema.Type<
   typeof PendingCommand
 > {}
 
+/** Something in Upkeep attached to a message, which names it in a line at its end. */
+export const PendingItem = Schema.Struct({
+  kind: Schema.Literals([
+    "work",
+    "pull",
+    "issue",
+    "decision",
+    "wiki",
+    "run",
+    "commit",
+    "view",
+  ]),
+  /** What an agent opens it by: an id, a wiki path, `owner/repo@sha` or an address. */
+  id: Schema.NonEmptyString,
+  title: Schema.String,
+  /** Where it is, as its chip says. */
+  where: Schema.String,
+});
+
+export interface PendingItem extends Schema.Schema.Type<typeof PendingItem> {}
+
 export const Entry = Schema.Struct({
   /** The say key: sending the same entry again sends it once. */
   key: Schema.String,
@@ -68,6 +89,8 @@ export const Entry = Schema.Struct({
   skills: Schema.optional(Schema.Array(PendingSkill)),
   /** Set when `text` runs a command rather than being said. */
   command: Schema.optional(PendingCommand),
+  /** What `text`'s closing lines name, for Edit to bring back as chips. */
+  items: Schema.optional(Schema.Array(PendingItem)),
 });
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
@@ -112,6 +135,7 @@ export const enqueue = (
     readonly steer?: boolean | undefined;
     readonly skills?: ReadonlyArray<PendingSkill> | undefined;
     readonly command?: PendingCommand | undefined;
+    readonly items?: ReadonlyArray<PendingItem> | undefined;
   },
 ): ReadonlyArray<Entry> => {
   const text = add.text.trim();
@@ -133,6 +157,8 @@ export const enqueue = (
     ...(add.skills !== undefined &&
       add.skills.length > 0 && { skills: add.skills }),
     ...(add.command !== undefined && { command: add.command }),
+    ...(add.items !== undefined &&
+      add.items.length > 0 && { items: add.items }),
   };
 
   const before =
@@ -172,6 +198,7 @@ const withStatus = (
   ...(each.steer === true && { steer: true }),
   ...(each.skills !== undefined && { skills: each.skills }),
   ...(each.command !== undefined && { command: each.command }),
+  ...(each.items !== undefined && { items: each.items }),
   ...(message !== undefined && { message }),
 });
 
@@ -273,6 +300,7 @@ export const encode = (entries: ReadonlyArray<Entry>) =>
             status: "failed" as const,
             ...(each.skills !== undefined && { skills: each.skills }),
             ...(each.command !== undefined && { command: each.command }),
+            ...(each.items !== undefined && { items: each.items }),
           },
         ],
   );
@@ -289,5 +317,6 @@ export const decode = (stored: Json | undefined): ReadonlyArray<Entry> =>
       error: "Not confirmed sent before the page closed.",
       ...(each.skills !== undefined && { skills: each.skills }),
       ...(each.command !== undefined && { command: each.command }),
+      ...(each.items !== undefined && { items: each.items }),
     }),
   );
