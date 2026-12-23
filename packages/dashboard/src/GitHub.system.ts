@@ -457,8 +457,10 @@ export default rightTest({
       "the-list-is-read-once-for-each-feed-opened",
     ).toEqual(snap.httpCalls["GET /api/pull-requests/changes"] ?? 0);
 
+    // One the sheet doesn't keep is read again each time it's come back to
     expect(
-      (snap.httpCalls["GET /api/pull-requests/detail"] ?? 0) <=
+      (snap.httpCalls["GET /api/pull-requests/detail"] ?? 0) -
+        Number(host["outsideReads"] ?? 0) <=
         view.items.length,
       "a-detail-is-read-at-most-once-for-each-item",
     ).toEqual(true);
@@ -540,9 +542,12 @@ export default rightTest({
       const selected = host["selected"] ?? "";
       const picked = view.items.find((item) => item.url === selected);
 
+      // A pull request or issue has its page whether or not the sheet keeps it
       if (selected !== "")
         expect(detail?.row, "the-picked-item-has-its-detail").toEqual(
-          picked === undefined ? undefined : `detail:${picked.url}`,
+          picked === undefined && !/\/(pull|issues)\/\d+$/.test(selected)
+            ? undefined
+            : `detail:${selected}`,
         );
       else expect(detail, "nothing-picked-has-no-detail").toEqual(undefined);
 

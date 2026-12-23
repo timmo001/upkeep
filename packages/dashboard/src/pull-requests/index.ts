@@ -382,6 +382,8 @@ export class UpkeepPullRequests extends LitElement {
   private seenTarget: Target | undefined;
   /** The item the sheet doesn't keep that's shown, read again each time it's come back to. */
   private lastOutside: string | undefined;
+  /** How many of those reads it has made, so the system model can tell them from a kept item's. */
+  private outsideReads = 0;
   private shepherdTimer: ReturnType<typeof setInterval> | undefined;
   private stopFollowing: (() => void) | undefined;
 
@@ -649,7 +651,8 @@ export class UpkeepPullRequests extends LitElement {
   /**
    * Reads a detail unless the one held is of the item's present state; `fresh`
    * reads it past the server's cache, and `again` asks the server whatever is
-   * held. One the sheet doesn't keep has an empty fingerprint.
+   * held. One the sheet doesn't keep has an empty fingerprint. Says whether it
+   * asked the server.
    */
   private readDetail(
     url: string,
@@ -660,7 +663,7 @@ export class UpkeepPullRequests extends LitElement {
   ) {
     const server = serverOf(this.server.value);
 
-    if (server === undefined) return;
+    if (server === undefined) return false;
 
     const held = this.details.get(url);
 
@@ -668,7 +671,7 @@ export class UpkeepPullRequests extends LitElement {
       again &&
       (held?.kind === "failed" || (held?.kind === "ready" && !held.refreshing));
 
-    if (!revisited && !needsRead(held, fingerprint, fresh)) return;
+    if (!revisited && !needsRead(held, fingerprint, fresh)) return false;
 
     this.details.set(
       url,
@@ -698,6 +701,8 @@ export class UpkeepPullRequests extends LitElement {
         });
       })
       .finally(() => this.touch());
+
+    return true;
   }
 
   /** Follows a link in one item's page to another's. */
@@ -3558,9 +3563,13 @@ export class UpkeepPullRequests extends LitElement {
     const item = this.selectedItem();
     const outside = this.outsideSelected();
 
-    if (outside !== undefined)
-      this.readDetail(outside, "", false, true, outside !== this.lastOutside);
+    if (
+      outside !== undefined &&
+      this.readDetail(outside, "", false, true, outside !== this.lastOutside)
+    )
+      this.outsideReads += 1;
 
+    this.dataset["outsideReads"] = String(this.outsideReads);
     this.lastOutside = outside;
 
     if (item !== undefined) {
