@@ -35,7 +35,12 @@ const Linked = Schema.Struct({
 
 const decodeLinked = Schema.decodeUnknownOption(Linked);
 
-export const make = (call: Call, where: Where, repoOf = originRepo) => {
+export const make = (
+  call: Call,
+  where: Where,
+  own: Effect.Effect<boolean>,
+  repoOf = originRepo,
+) => {
   // The coordinator's sessions, by the coordinator they belong to
   const coordinators = new Map<string, string>();
   const pending = new Map<string, Array<string>>();
@@ -82,6 +87,18 @@ export const make = (call: Call, where: Where, repoOf = originRepo) => {
       }
 
       if (fromHomeAssistant(created)) return;
+
+      // `session.created` isn't sent again, so a "no" is looked at twice
+      if (
+        !(yield* own) &&
+        !(yield* Effect.sleep("1 second").pipe(Effect.andThen(own)))
+      ) {
+        yield* Effect.logWarning(
+          `upkeep: not linking ${created.sessionID}: this process (pid ${process.pid}) isn't this machine's OpenCode service, as opencode/service.json under XDG_STATE_HOME names another pid or can't be read`,
+        );
+
+        return;
+      }
 
       const input = linkInput(created, where);
 

@@ -1,9 +1,10 @@
 /**
  * The upkeep OpenCode plugin: Upkeep's agent tools (`upkeep_<service>_<op>`,
- * read from `upkeep ops --json` at load), the session link when OpenCode
- * starts a session, the coordinator's brief rebuilt after a compaction, and
- * for the Inbox: where a session is at the end of each thread it starts
- * (`inbox.ts`), and a review link's public twin beside it (`reviews.ts`).
+ * read from `upkeep ops --json` at load), the session link when the machine's
+ * own OpenCode starts a session (`service.ts`), the coordinator's brief rebuilt
+ * after a compaction, and for the Inbox: where a session is at the end of each
+ * thread it starts (`inbox.ts`), and a review link's public twin beside it
+ * (`reviews.ts`).
  * It calls the `upkeep` binary for everything, so it imports nothing of
  * Upkeep's and stays on the `effect` OpenCode pins.
  *
@@ -22,6 +23,7 @@ import { Effect, Option, Result, Schema, Stream } from "effect";
 import { hostname } from "node:os";
 import * as Inbox from "./inbox";
 import * as Reviews from "./reviews";
+import { isOwnService } from "./service";
 import { make } from "./sessions";
 import { missingNotice, pluginToken } from "./token";
 import { call, callTool, inputOf, loadManifest, usable } from "./upkeep";
@@ -76,10 +78,14 @@ export default Plugin.define({
         });
       }
 
-      const sessions = make(call, {
-        machine: process.env.UPKEEP_MACHINE ?? hostname(),
-        runner: process.env.HERDR_ENV === "1" ? "herdr" : "headless",
-      });
+      const sessions = make(
+        call,
+        {
+          machine: process.env.UPKEEP_MACHINE ?? hostname(),
+          runner: process.env.HERDR_ENV === "1" ? "herdr" : "headless",
+        },
+        Effect.promise(() => isOwnService()),
+      );
 
       // Without a binary that speaks this protocol, a session event has nothing to call
       if (Result.isSuccess(ready))

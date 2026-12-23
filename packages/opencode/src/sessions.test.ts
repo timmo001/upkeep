@@ -2,18 +2,23 @@
  * The plugin's reaction to OpenCode's session events, against a stand-in for
  * the binary: a coordinator session this process didn't see created still gets
  * its brief after a compaction, a session Upkeep's worker started isn't linked
- * again, the server's role beats the metadata's, and a step waits for the link
- * or brief still under way for its session. Also when the plugin counts the
- * binary as usable.
+ * again, the server's role beats the metadata's, a session is linked only from
+ * the machine's own OpenCode, and a step waits for the link or brief still under
+ * way for its session. Also when the plugin counts the binary as usable.
  */
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type -- the stand-in binary answers each operation with whatever JSON the test gives it */
 import { expect, test } from "bun:test";
 import { Deferred, Effect, Result } from "effect";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { protocol } from "./protocol";
+import { isOwnService } from "./service";
 import { type Manifest, usable } from "./upkeep";
 import { make, type Call } from "./sessions";
 
 const where = { machine: "station", runner: "headless" } as const;
+const mine = Effect.succeed(true);
 
 const coordinator = {
   role: "coordinator",
@@ -48,6 +53,7 @@ test("a coordinator session this process never saw created still gets its brief 
   const sessions = make(
     binary({ "sessions.get": coordinator, "coordinators.brief": brief }, calls),
     where,
+    mine,
   );
 
   await Effect.runPromise(sessions.onCompacted("ses_old"));
@@ -68,6 +74,7 @@ test("a session the server says isn't a coordinator's gets no brief", async () =
       calls,
     ),
     where,
+    mine,
   );
 
   await Effect.runPromise(sessions.onCompacted("ses_worker"));
@@ -89,6 +96,7 @@ test("the server's role beats the metadata's when it can be read", async () => {
       calls,
     ),
     where,
+    mine,
   );
 
   await Effect.runPromise(
@@ -113,6 +121,7 @@ test("the metadata stands in only for an answer that can't be read", async () =>
       calls,
     ),
     where,
+    mine,
   );
 
   await Effect.runPromise(
@@ -136,7 +145,7 @@ test.each([
   "a session the worker started with %s isn't linked again",
   async (_name, marking) => {
     const calls: Array<string> = [];
-    const sessions = make(binary({}, calls), where);
+    const sessions = make(binary({}, calls), where, mine);
 
     await Effect.runPromise(
       sessions.onCreated({
@@ -160,6 +169,7 @@ test("a session Upkeep didn't start is linked", async () => {
       calls,
     ),
     where,
+    mine,
   );
 
   await Effect.runPromise(
@@ -178,6 +188,7 @@ test("a link nothing else places carries its folder's repository; one with a par
         sent.push(input);
       }),
     where,
+    mine,
     (directory) =>
       Effect.succeed(
         directory === "/work/printbed" ? "timmo001/printbed" : undefined,
@@ -222,6 +233,7 @@ test("a binary that doesn't know `repo` still links the session, without it", as
           : Effect.succeed({ role: "builder", owner: coordinator.owner });
       }),
     where,
+    mine,
     () => Effect.succeed("timmo001/printbed"),
   );
 
@@ -236,7 +248,7 @@ test("a binary that doesn't know `repo` still links the session, without it", as
 
 test("a Home Assistant conversation or AI task isn't linked", async () => {
   const calls: Array<string> = [];
-  const sessions = make(binary({}, calls), where);
+  const sessions = make(binary({}, calls), where, mine);
 
   await Effect.runPromise(
     sessions.onCreated({
@@ -253,7 +265,11 @@ test("a Home Assistant conversation or AI task isn't linked", async () => {
 test("a started coordinator session keeps its brief without a link", async () => {
   const calls: Array<string> = [];
 
-  const sessions = make(binary({ "coordinators.brief": brief }, calls), where);
+  const sessions = make(
+    binary({ "coordinators.brief": brief }, calls),
+    where,
+    mine,
+  );
 
   await Effect.runPromise(
     sessions.onCreated({
@@ -270,6 +286,58 @@ test("a started coordinator session keeps its brief without a link", async () =>
   expect(calls).toEqual(["coordinators.brief"]);
 });
 
+/** A state folder, and the check against it for a process with pid 42. */
+const serviceState = async () => {
+  const state = await mkdtemp(join(tmpdir(), "upkeep-service-"));
+  const file = join(state, "opencode", "service.json");
+
+  return {
+    write: (text: string) => Bun.write(file, text),
+    own: Effect.promise(() => isOwnService({ XDG_STATE_HOME: state }, 42)),
+    remove: () => rm(state, { recursive: true, force: true }),
+  };
+};
+
+const created = { sessionID: "ses_1", directory: "/work" };
+
+test.each([
+  ["names another process", JSON.stringify({ pid: 43 }), []],
+  ["is half written", '{"pid":4', []],
+  ["names this process", JSON.stringify({ pid: 42 }), ["sessions.link"]],
+])(
+  "a session is linked only from the machine's own OpenCode: service.json %s",
+  async (_, text, linked) => {
+    const calls: Array<string> = [];
+    const service = await serviceState();
+
+    await service.write(text);
+    await Effect.runPromise(
+      make(binary({}, calls), where, service.own).onCreated(created),
+    );
+    await service.remove();
+
+    expect(calls).toEqual(linked);
+  },
+);
+
+test("a service.json that appears by the second look still links", async () => {
+  const calls: Array<string> = [];
+  const service = await serviceState();
+
+  const own = service.own.pipe(
+    Effect.tap(() =>
+      Effect.promise(() => service.write(JSON.stringify({ pid: 42 }))),
+    ),
+  );
+
+  await Effect.runPromise(
+    make(binary({}, calls), where, own).onCreated(created),
+  );
+  await service.remove();
+
+  expect(calls).toEqual(["sessions.link"]);
+});
+
 test("a step waits for the link still under way for its session, then has its notice", async () => {
   await Effect.runPromise(
     Effect.scoped(
@@ -283,6 +351,7 @@ test("a step waits for the link still under way for its session, then has its no
               Effect.andThen(Effect.fail({ message: "no server" })),
             ),
           where,
+          mine,
         );
 
         yield* Effect.forkScoped(
@@ -316,7 +385,7 @@ test("a step waits for the link still under way for its session, then has its no
 });
 
 test("a session with nothing under way doesn't wait", async () => {
-  const sessions = make(binary({}), where);
+  const sessions = make(binary({}), where, mine);
 
   await Effect.runPromise(sessions.settled("ses_idle"));
 });
