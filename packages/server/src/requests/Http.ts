@@ -1,11 +1,12 @@
 /**
  * Requests from home over plain HTTP, for Home Assistant's speakers, so its
  * integration needn't speak Effect RPC: send one, and follow the replies as
- * server-sent events. Both take the tokens `requests.send` takes and call the
- * same Requests service, on the caller's own threads only (`thread.ts`). The
- * stream carries each message from the moment it opens, or each after
- * `?after=<message id>`. A missing or unknown token is a 401, another scope's a
- * 403, a malformed body a 400, and General out of reach a 503.
+ * server-sent events. Both take the tokens `requests.send` takes, and a
+ * `home-assistant` one, and call the same Requests service, on the caller's own
+ * threads only (`thread.ts`). The stream carries each message from the moment
+ * it opens, or each after `?after=<message id>`, and ends once its token is
+ * gone. A missing or unknown token is a 401, another scope's a 403, a malformed
+ * body a 400, and a request General never got a 503.
  *
  * Files attached to a message, to General from home or to a session from the
  * chat, go over plain HTTP too, too big for the page's socket:
@@ -16,7 +17,7 @@
  * light token's file is a 404, and one over the cap a 413.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
-import type { Caller } from "@upkeep/api/infra/Schema";
+import type { Caller, TokenScope } from "@upkeep/api/infra/Schema";
 import {
   maxAttachmentBytes,
   pictureTypes,
@@ -34,6 +35,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { authenticate } from "../tokens/Authenticated.ts";
+import { refused, whileTokenKept } from "../tokens/plain.ts";
 import { Files, isFileId, type Kept } from "./Files.ts";
 import { askers } from "./Handlers.ts";
 import { threadFor } from "./thread.ts";
@@ -41,21 +43,22 @@ import { threadFor } from "./thread.ts";
 export const requestsPath = "/api/requests";
 export const requestEventsPath = `${requestsPath}/events`;
 
-const refused = (status: number, message: string) =>
-  HttpServerResponse.jsonUnsafe({ message }, { status });
+/** Who may send a request and follow its replies here: those `requests.send` takes, and Home Assistant's integration. */
+const senders: ReadonlyArray<TokenScope> = [...askers, "home-assistant"];
 
-/** The request's caller, or none when its token's scope may not ask. */
-const asker = Effect.gen(function* () {
-  const request = yield* HttpServerRequest.HttpServerRequest;
+/** The request's caller, or none when its token's scope isn't one of these. */
+const callerAmong = (scopes: ReadonlyArray<TokenScope>) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
 
-  const caller = yield* authenticate(
-    Option.getOrUndefined(Headers.get(request.headers, authHeader)),
-  );
+    const caller = yield* authenticate(
+      Option.getOrUndefined(Headers.get(request.headers, authHeader)),
+    );
 
-  return askers.some((scope) => scope === caller.scope)
-    ? Option.some<Caller>(caller)
-    : Option.none<Caller>();
-});
+    return scopes.includes(caller.scope)
+      ? Option.some<Caller>(caller)
+      : Option.none<Caller>();
+  });
 
 const wrongScope = refused(403, "This token can't send requests");
 
@@ -66,7 +69,7 @@ const send = HttpRouter.add(
   "POST",
   requestsPath,
   Effect.gen(function* () {
-    const caller = yield* asker;
+    const caller = yield* callerAmong(senders);
 
     if (Option.isNone(caller)) return wrongScope;
 
@@ -101,7 +104,7 @@ const events = HttpRouter.add(
   "GET",
   requestEventsPath,
   Effect.gen(function* () {
-    const caller = yield* asker;
+    const caller = yield* callerAmong(senders);
 
     if (Option.isNone(caller)) return wrongScope;
 
@@ -156,9 +159,14 @@ const events = HttpRouter.add(
     );
 
     return HttpServerResponse.stream(
-      Stream.make(": open\n\n").pipe(
-        Stream.concat(Stream.merge(messages, beats, { haltStrategy: "left" })),
-        Stream.map((text) => encoder.encode(text)),
+      yield* whileTokenKept(
+        caller.value,
+        Stream.make(": open\n\n").pipe(
+          Stream.concat(
+            Stream.merge(messages, beats, { haltStrategy: "left" }),
+          ),
+          Stream.map((text) => encoder.encode(text)),
+        ),
       ),
       {
         contentType: "text/event-stream",
@@ -177,7 +185,7 @@ const uploaded = HttpRouter.add(
   "POST",
   requestFilesPath,
   Effect.gen(function* () {
-    const caller = yield* asker;
+    const caller = yield* callerAmong(askers);
 
     if (Option.isNone(caller)) return wrongScope;
 

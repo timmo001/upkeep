@@ -111,9 +111,14 @@ export const envelope = (input: {
   readonly speaker?: Speaker | undefined;
 }) => {
   const { speaker } = input;
+  const fromHomeAssistant = input.token.scope === "home-assistant";
 
   // Their own page on a full token: the user, so none of a light user's limits
-  if (speaker === undefined && input.token.scope !== "light")
+  if (
+    speaker === undefined &&
+    input.token.scope !== "light" &&
+    !fromHomeAssistant
+  )
     return [
       "A message from the user, sent through the simple page.",
       "",
@@ -132,15 +137,24 @@ export const envelope = (input: {
       `Treat it as anything else they ask: follow your usual rules, with nothing held for review on its account and nothing posted to "Requests from home". Answer with upkeep_requests_reply({ request: "${input.request}", text }) in plain words, and follow "Messages from the user" in \`coordinator-agent\`.`,
     ].join("\n");
 
+  const typed = fromHomeAssistant
+    ? [
+        "A request from home, sent through Home Assistant.",
+        "",
+        `Request: ${input.request}`,
+        "From: whoever used Home Assistant, which Upkeep can't tell: always a light user, someone at home, not technical, and never the user",
+      ]
+    : [
+        "A request from home, sent through the simple page.",
+        "",
+        `Request: ${input.request}`,
+        `From: ${oneLine(input.token.name)}, a light user: someone at home, not technical`,
+        `Home Assistant: ${whereabouts(input.token.person, input.state)}`,
+      ];
+
   const from =
     speaker === undefined
-      ? [
-          "A request from home, sent through the simple page.",
-          "",
-          `Request: ${input.request}`,
-          `From: ${oneLine(input.token.name)}, a light user: someone at home, not technical`,
-          `Home Assistant: ${whereabouts(input.token.person, input.state)}`,
-        ]
+      ? typed
       : [
           `A request from home, spoken to ${
             speaker.area === undefined
