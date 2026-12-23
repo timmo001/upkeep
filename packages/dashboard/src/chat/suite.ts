@@ -39,6 +39,7 @@ export type ChatAction =
   | { kind: "type"; text: string }
   | { kind: "newline" }
   | { kind: "escape" }
+  | { kind: "clear" }
   | { kind: "send" }
   | { kind: "say"; text: string; to: string | null }
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
@@ -157,6 +158,8 @@ const ChatView = Schema.Struct({
   draft: Schema.NullOr(Schema.String),
   /** What the last `type` put in the selected coordinator's composer, or null when it was never typed or has been sent since. */
   typed: Schema.NullOr(Schema.String),
+  /** What the composer's Clear button reads, Clear or Undo, or null when it shows neither. */
+  clear: Schema.NullOr(Schema.String),
   /** Whether a message was sent to the selected coordinator from this page, as far as the suite saw. */
   sent: Schema.Boolean,
   /** Whether the composer has the page's focus. */
@@ -343,6 +346,7 @@ const extraKinds: ReadonlyArray<string> = [
   "type",
   "newline",
   "escape",
+  "clear",
   "send",
   "say",
   "scroll",
@@ -572,6 +576,40 @@ const doChat = async (page: Page, action: ChatAction) => {
       [action.kind === "newline" ? `${before}\n` : ""],
     );
   }
+
+  if (action.kind === "clear")
+    return page.evaluate(() => {
+      const chat = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat");
+
+      const root =
+        chat?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+      const button = root?.querySelector("gw-button[data-clear]");
+      const box = root?.querySelector("textarea[data-composer]");
+      const coordinator = chat?.getAttribute("data-coordinator");
+
+      if (
+        chat == null ||
+        coordinator == null ||
+        !(box instanceof HTMLTextAreaElement) ||
+        !(button instanceof HTMLElement)
+      )
+        return;
+
+      // Clear takes the box's words; Undo may only bring back what this chat lost
+      if (button.getAttribute("label") === "Clear") {
+        chat.setAttribute(`data-tear-cleared-${coordinator}`, box.value);
+        chat.setAttribute(`data-tear-typed-${coordinator}`, "");
+      } else
+        chat.setAttribute(
+          `data-tear-typed-${coordinator}`,
+          chat.getAttribute(`data-tear-cleared-${coordinator}`) ?? "",
+        );
+
+      button.click();
+    });
 
   if (action.kind === "send" || action.kind === "say") {
     if (action.kind === "say" && action.to === null)
@@ -1426,6 +1464,10 @@ const extra = (page: Page) =>
         ),
         draft: composer instanceof HTMLTextAreaElement ? composer.value : null,
         typed: typed === "?" ? null : typed,
+        clear:
+          composerRoot
+            ?.querySelector("gw-button[data-clear]")
+            ?.getAttribute("label") ?? null,
         sent: chat?.hasAttribute(`data-tear-sent-${coordinator}`) === true,
         focused: composer != null && composerRoot?.activeElement === composer,
         card: {

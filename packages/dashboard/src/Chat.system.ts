@@ -566,6 +566,10 @@ export default areaTest<Server>({
       ...(quiet && !chat.noSession && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
         : []),
+      // Whichever it reads: Clear empties the box, Undo brings it back
+      ...(quiet && chat.clear !== null
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "clear" } })]
+        : []),
       // Files alone are a message too
       ...(quiet && !chat.noSession && chat.draft === "" && chat.files.length > 0
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
@@ -850,6 +854,13 @@ export default areaTest<Server>({
 
     if (chat.typed !== null && chat.draft !== null)
       expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
+
+    // Anything newer in the box takes Undo away, so it never writes over it
+    if (chat.clear === "Undo")
+      expect(
+        [chat.draft ?? "", chat.files.length],
+        "undo-stands-only-over-an-empty-box",
+      ).toEqual(["", 0]);
 
     if (chat.last === "send" || chat.last === "say") {
       // What he sent leaves the box at once, wherever it ends up

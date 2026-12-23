@@ -11,6 +11,10 @@
  * a browser's undo doesn't reach. The draft and the history are kept per
  * coordinator in the browser, so they outlast a reload and a switch of chat.
  *
+ * While there is text, a file or a chip the toolbar has Clear, which takes all
+ * of them at once and sets the text aside as Escape does. Undo stands in its
+ * place for a few seconds, only while the box stays as Clear left it.
+ *
  * It is always a card, as in T3 Code and OpenCode: a note when Send starts a
  * session, a box at least two lines tall that grows to a cap, the files
  * attached (chips with a remove button, a thumbnail for an image), and a
@@ -64,6 +68,7 @@ import type { Catalog, UpkeepAction } from "@upkeep/api/sessions/Schema";
 import { appSpeech, cameraAvailable } from "../android-app.ts";
 import {
   phArrowCircleUp,
+  phArrowCounterClockwise,
   phArrowUp,
   phCamera,
   phCaretDown,
@@ -118,6 +123,17 @@ const itemsKey = (scope: string) => `upkeep.chat.items.${scope}`;
 
 /** How long Send waits for the catalogue before sending the words as they are. */
 const catalogLimit = 5000;
+
+/** How long Undo stands where Clear was. */
+const undoLimit = 6000;
+
+/** What Clear took from the box. */
+interface Cleared {
+  readonly text: string;
+  readonly attached: ReadonlyArray<Attached>;
+  readonly skills: ReadonlyArray<PendingSkill>;
+  readonly items: ReadonlyArray<PendingItem>;
+}
 
 /** Whether the box was last used by voice or typed in, on this phone. */
 const inputKey = "upkeep.chat.input";
@@ -263,6 +279,7 @@ export class Composer extends LitElement {
     items: { state: true },
     text: { state: true },
     attached: { state: true },
+    cleared: { state: true },
     problem: { state: true },
     dragging: { state: true },
     voice: { state: true },
@@ -420,8 +437,8 @@ export class Composer extends LitElement {
       background: transparent;
     }
 
-    .toolbar.plain {
-      justify-content: space-between;
+    .toolbar.plain .act {
+      margin-inline-start: auto;
     }
 
     /* The queued count never shrinks: the model button gives way to it */
@@ -491,7 +508,8 @@ export class Composer extends LitElement {
       gap: var(--gw-space-1, 0.25rem);
     }
 
-    .attach {
+    .attach,
+    [data-clear] {
       flex: none;
     }
 
@@ -657,6 +675,8 @@ export class Composer extends LitElement {
   declare private text: string;
   /** The files that will go with the message, read and ready. */
   declare private attached: ReadonlyArray<Attached>;
+  /** What Undo would bring back. */
+  declare private cleared: Cleared | undefined;
   /** What the last file offered couldn't do, until the next is. */
   declare private problem: string | undefined;
   /** Files are being dragged over the card. */
@@ -674,6 +694,7 @@ export class Composer extends LitElement {
   private pasted = 0;
   /** A Send waiting for the catalogue. */
   private held: { steer: boolean; readonly timer: number } | undefined;
+  private undoTimer: number | undefined;
   // Each coordinator's files, while another's chat is open
   private readonly kept = new Map<string, ReadonlyArray<Attached>>();
 
@@ -682,6 +703,9 @@ export class Composer extends LitElement {
   private readonly adder = createRef<AddPicker>();
   private readonly heardRef = createRef<HTMLElement>();
   private readonly speakRef = createRef<HTMLElement>();
+  private readonly clearRef = createRef<HTMLElement>();
+  /** Which of Clear and Undo was last drawn. */
+  private clearShown: string | undefined;
 
   constructor() {
     super();
@@ -703,6 +727,7 @@ export class Composer extends LitElement {
     this.skills = [];
     this.text = "";
     this.attached = [];
+    this.cleared = undefined;
     this.problem = undefined;
     this.dragging = false;
     this.voice = storage.get(inputKey) === "voice";
@@ -758,6 +783,7 @@ export class Composer extends LitElement {
     this.unsubscribe = undefined;
     this.loaded = undefined;
     this.unhold();
+    this.forget();
   }
 
   /** Keeps the box's text under the coordinator it was written for. */
@@ -774,6 +800,7 @@ export class Composer extends LitElement {
     if (this.loaded !== undefined) this.kept.set(this.loaded, this.attached);
 
     this.unhold();
+    this.forget();
     this.loaded = this.scope;
     this.skills = this.plain ? [] : readSkills(this.scope);
     this.items = this.plain ? [] : readItems(this.scope);
@@ -811,6 +838,9 @@ export class Composer extends LitElement {
 
   override willUpdate(changed: PropertyValues<this>) {
     if (changed.has("scope") || this.loaded === undefined) this.load();
+
+    // Anything newer in the box, however it got there, is never overwritten
+    if (!this.bare) this.forget();
   }
 
   private readonly onInput = (event: Event) => {
@@ -848,9 +878,7 @@ export class Composer extends LitElement {
    * so ArrowUp does where a browser's undo doesn't reach.
    */
   private clear(box: HTMLTextAreaElement) {
-    this.history = setAside(this.history, this.text);
-    storage.set(historyKey(this.scope), [...this.history]);
-
+    this.keepAside();
     box.select();
 
     if (!document.execCommand("delete") || box.value !== "") {
@@ -858,6 +886,69 @@ export class Composer extends LitElement {
       this.recall = idle;
       this.keep();
     }
+  }
+
+  private keepAside() {
+    this.history = setAside(this.history, this.text);
+    storage.set(historyKey(this.scope), [...this.history]);
+  }
+
+  /** Nothing in the box at all, not even blank lines. */
+  private get bare() {
+    return (
+      this.text === "" &&
+      this.attached.length === 0 &&
+      this.skills.length === 0 &&
+      this.items.length === 0
+    );
+  }
+
+  /** Clear: empties the box of everything at once, which Undo can bring back. */
+  private clearAll() {
+    const { text, attached, skills, items } = this;
+
+    this.keepAside();
+    this.unhold();
+    this.text = "";
+    this.recall = idle;
+    this.keep();
+    this.attached = [];
+    this.setSkills([]);
+    this.setItems([]);
+    this.problem = undefined;
+    this.cleared = { text, attached, skills, items };
+    this.undoTimer = window.setTimeout(() => this.expireUndo(), undoLimit);
+    this.focusInput();
+  }
+
+  private undoClear() {
+    const { cleared } = this;
+
+    if (cleared === undefined || !this.bare) return;
+
+    window.clearTimeout(this.undoTimer);
+    this.cleared = undefined;
+    this.attached = cleared.attached;
+    this.setSkills(cleared.skills);
+    this.setItems(cleared.items);
+    this.write(cleared.text, cleared.text.length);
+  }
+
+  private expireUndo() {
+    // It never goes from under the keyboard: it waits for the focus to move on
+    if (this.renderRoot.activeElement === this.clearRef.value)
+      this.undoTimer = window.setTimeout(() => this.expireUndo(), undoLimit);
+    else this.forget();
+  }
+
+  /** Lets go of what Clear took, and its files' previews. */
+  private forget() {
+    window.clearTimeout(this.undoTimer);
+
+    for (const each of this.cleared?.attached ?? [])
+      if (each.preview !== undefined) URL.revokeObjectURL(each.preview);
+
+    this.cleared = undefined;
   }
 
   /** Whether there is anything to send: text, or files or chips with or without it. */
@@ -1593,6 +1684,17 @@ export class Composer extends LitElement {
     }
 
     this.noteShown = note !== undefined;
+
+    const clear = this.clearRef.value;
+    const shown = clear?.getAttribute("label") ?? undefined;
+
+    if (clear !== undefined && shown !== this.clearShown) {
+      fadeIn(clear, {
+        duration: motionDuration(clear, "--gw-motion-fast", 150),
+      });
+    }
+
+    this.clearShown = shown;
   }
 
   private noteView() {
@@ -1808,6 +1910,36 @@ export class Composer extends LitElement {
     </div>`;
   }
 
+  /** Clear, or Undo once it's pressed: one button, so the focus stays on it. */
+  private clearView(size: "small" | "medium") {
+    const undo = this.cleared !== undefined;
+
+    if (!undo && this.bare) return nothing;
+
+    const label = undo ? "Undo" : "Clear";
+
+    return html`<gw-button
+      data-clear
+      size=${size}
+      appearance="plain"
+      variant="neutral"
+      icon=${undo ? phArrowCounterClockwise : phX}
+      labels="auto"
+      label=${label}
+      title=${label}
+      @click=${() => (undo ? this.undoClear() : this.clearAll())}
+      ${ref(this.clearRef)}
+      >${label}</gw-button
+    >`;
+  }
+
+  /** Said when Clear empties the box, which is otherwise silent. */
+  private clearedView() {
+    return html`<span class="sr" role="status" data-cleared
+      >${this.cleared === undefined ? "" : "Cleared. Undo is available."}</span
+    >`;
+  }
+
   /** The way between typing and voice, where there's a speech prompt. */
   private swapView(size: "small" | "medium") {
     if (appSpeech === undefined) return nothing;
@@ -1865,7 +1997,7 @@ export class Composer extends LitElement {
       }
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar plain">
-        ${this.addView("medium")}
+        ${this.addView("medium")} ${this.clearView("medium")}
         <div class="act">
           ${this.swapView("medium")}
           <gw-button
@@ -1882,6 +2014,7 @@ export class Composer extends LitElement {
         >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.
         Paste or drop files to attach them.</span
       >
+      ${this.clearedView()}
     </form>`;
   }
 
@@ -1932,7 +2065,7 @@ export class Composer extends LitElement {
         }
         ${this.filesView()} ${this.problemView()}
         <div class="toolbar">
-          ${this.addView("small")}
+          ${this.addView("small")} ${this.clearView("small")}
           ${
             this.queued > 0
               ? html`<div class="queue">
@@ -2018,6 +2151,7 @@ export class Composer extends LitElement {
         <span class="sr" aria-live="polite" data-announce
           >${this.announce}</span
         >
+        ${this.clearedView()}
       </form>
       <upkeep-add-picker
         .catalog=${this.catalog}

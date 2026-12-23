@@ -76,6 +76,12 @@ box, then leaves it. Clearing never loses the draft: **Ctrl+Z** puts it back, an
 **ArrowUp** finds it in the history. The draft and that history are kept per
 coordinator in the browser, so they outlast a reload and a switch of chat.
 
+While there is text, a file or a chip, the bar has **Clear** (an ✕ alone on a
+narrow screen), which empties all of them at once and sets the text aside in the
+history. **Undo** takes its place for a few seconds and brings everything back,
+and goes early once you type, attach or send something, or change chat. Every
+chat box has it, the light page and [Just ask](#just-ask) included.
+
 In the [Android app](/android), on a phone with a speech app, a microphone
 button beside **Send** swaps the box for **Tap to speak**, which opens the
 phone's own speech prompt, such as Google's on a Pixel. Switching to voice
