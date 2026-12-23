@@ -40,6 +40,13 @@ import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Stream } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
+import { phChatCircle, phStack } from "../icons.ts";
+import {
+  moreButton,
+  moreStyles,
+  type RowAction,
+  RowMenu,
+} from "../row-menu.ts";
 import { valueOf } from "../search/sheet.ts";
 import {
   openContext,
@@ -173,22 +180,26 @@ export class LivePanel extends LitElement {
 
   static override readonly styles = [
     masterDetailStyles,
+    moreStyles,
     css`
       .item {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto minmax(1.75rem, auto);
         grid-template-areas:
-          "title coordinator"
-          "meta meta";
+          "title coordinator more"
+          "meta meta more";
       }
 
       @container (width >= 34rem) {
         .item {
-          grid-template-columns: minmax(10rem, 1.4fr) minmax(6rem, 2fr) minmax(
-              4rem,
-              7rem
-            );
-          grid-template-areas: "title why coordinator";
+          grid-template-columns:
+            minmax(10rem, 1.4fr) minmax(6rem, 2fr) minmax(4rem, 7rem)
+            minmax(1.75rem, auto);
+          grid-template-areas: "title why coordinator more";
         }
+      }
+
+      .item > [data-menu-trigger] {
+        grid-area: more;
       }
 
       .item .open {
@@ -626,8 +637,51 @@ export class LivePanel extends LitElement {
           .filter((part) => part !== undefined && part !== "")
           .join(" · ")}</span
       >
+      ${this.actionsFor(item).length === 0 ? nothing : moreButton}
     </li>`;
   }
+
+  /** What a row can do: its detail's buttons and its menu's entries. */
+  private actionsFor(item: LiveItem): ReadonlyArray<RowAction> {
+    const { work, coordinator } = item;
+    const actions: Array<RowAction> = [];
+
+    if (work !== undefined)
+      actions.push({
+        value: "work",
+        label: "Open the work",
+        icon: phStack,
+        run: () => this.open.value?.open({ area: "work", params: { work } }),
+      });
+
+    if (LiveItem.guards.Session(item))
+      actions.push({
+        value: "chat",
+        label: "Open chat",
+        icon: phChatCircle,
+        run: () => {
+          this.selected.value?.select(coordinator);
+          this.selected.value?.selectSession(item.session);
+          this.open.value?.open("chat");
+        },
+      });
+
+    return actions;
+  }
+
+  private readonly rowMenu = new RowMenu((row) => {
+    const key = row.getAttribute("data-row");
+
+    const found = this.described(this.items, this.names()).find(
+      (each) => each.key === key,
+    );
+
+    const actions = found === undefined ? [] : this.actionsFor(found.item);
+
+    return found === undefined || actions.length === 0
+      ? undefined
+      : { name: found.label, actions };
+  });
 
   private bar(counts: ReadonlyMap<string, number>) {
     return html`<div
@@ -805,40 +859,19 @@ export class LivePanel extends LitElement {
           : nothing
       }
       <div class="actions">
-        ${
-          item?.work === undefined
-            ? nothing
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-work
-                @click=${() => {
-                  if (item.work !== undefined)
-                    this.open.value?.open({
-                      area: "work",
-                      params: { work: item.work },
-                    });
-                }}
-                >Open the work</gw-button
-              >`
-        }
-        ${
-          item !== undefined && LiveItem.guards.Session(item)
-            ? html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-open-chat
-                @click=${() => {
-                  this.selected.value?.select(item.coordinator);
-                  this.selected.value?.selectSession(item.session);
-                  this.open.value?.open("chat");
-                }}
-                >Open chat</gw-button
-              >`
-            : nothing
-        }
+        ${repeat(
+          item === undefined ? [] : this.actionsFor(item),
+          (action) => action.value,
+          (action) =>
+            html`<gw-button
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              data-action=${action.value}
+              @click=${action.run}
+              >${action.label}</gw-button
+            >`,
+        )}
       </div>
       ${
         detail === undefined || detail.kind === "loading"
@@ -936,13 +969,19 @@ export class LivePanel extends LitElement {
                       : "Change the search or the kinds."
                   }</gw-empty-state
                 >`
-            : html`<ul>
-                ${repeat(
-                  view.shown,
-                  (each) => each.key,
-                  (each) => this.row(each, now, each.key === tabbable),
-                )}
-              </ul>`
+            : html`<gw-context-menu
+                targets=".item"
+                @open=${this.rowMenu.open}
+                @select=${this.rowMenu.select}
+              >
+                <ul>
+                  ${repeat(
+                    view.shown,
+                    (each) => each.key,
+                    (each) => this.row(each, now, each.key === tabbable),
+                  )}
+                </ul>
+              </gw-context-menu>`
         }
       </div>`;
 

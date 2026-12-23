@@ -236,14 +236,16 @@ screen, or the ContextMenu key or Shift+F10 with the row in focus. Its **⋮**
 opens the same menu; it shows on the row under the pointer or in focus, and
 always on a touch screen. This covers pull request, issue and notification
 rows, Shepherd's rows, Decisions' rows and cards, Work's rows and board cards,
-automations, the agents' cards in a chat, the wiki changes of a review and the
-Log's rows. A cell in the per-machine grid opens the same menu as its
+automations, the agents' cards in a chat, the wiki changes of a review, the
+rows of Runs and checks and the Log's rows. A cell in the per-machine grid opens the same menu as its
 automation's row, without a **⋮**: its detail has the same actions.
 
 An agent's card offers **Open**, **Open in new tab**, **Copy link** and what the
 agent's row in the left column offers; one that has ended, only the first three
 and **Copy session ID**. In a review of several wiki changes, a change that
-isn't queued yet offers **Approve** and **Reject**. A Log row offers its
+isn't queued yet offers **Approve** and **Reject**. A row of Runs and checks
+offers its detail's **Open the work** and **Open chat**, each only where it
+applies, and one with neither has no menu. A Log row offers its
 detail's **Open the automation**, **Open the work**, **Open the decision**,
 **Open the session**, **Undo** and **Unpark**, each only where it applies.
 **Undo** and **Unpark** pick the row, so how they went shows in its detail.

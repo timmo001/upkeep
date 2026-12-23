@@ -109,12 +109,12 @@ export type SuiteAction =
   | { kind: "forward" }
   | { kind: "key"; key: string }
   | { kind: "scroll"; selector: string; to: "top" | "end" }
-  /** A row's menu, opened by right-click, the menu key or a touch hold, then closed, or one of its entries pressed, which must change the row's `data-enabled`. */
+  /** A row's menu, opened by right-click, the menu key or a touch hold, then closed, or one of its entries pressed: `enable` must change the row's `data-enabled`, `chat` must open the session's chat, and the page is loaded again. */
   | {
       kind: "menu";
       selector: string;
       via: "right" | "key" | "hold";
-      pick?: "enable";
+      pick?: "enable" | "chat";
     };
 
 const tags = [
@@ -302,6 +302,26 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
           if ((await found.count()) === 0) return;
 
           await openRowMenu(found, action.via);
+
+          if (action.pick === "chat") {
+            const before = page.url();
+
+            const session = (await found.getAttribute("data-row"))?.replace(
+              "session:",
+              "",
+            );
+
+            if (!(await chooseInRowMenu(found, action.pick)))
+              throw new Error("a-sessions-menu-has-open-chat");
+
+            await page.waitForURL(
+              (url) => url.searchParams.get("session") === session,
+              { timeout: 3000 },
+            );
+            await page.goto(before);
+
+            return;
+          }
 
           if (action.pick !== undefined) {
             // What the entry asks of the server, checked on the next look once its answer has landed

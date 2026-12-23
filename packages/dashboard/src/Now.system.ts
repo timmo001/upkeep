@@ -10,7 +10,9 @@
  * its why and until, and nothing else does; each change lands in its row in
  * place and nothing refetches (the snapshot is read once for each stream
  * opened, and the checks and work time once); a check shows how fresh the
- * last run of it is; the work-time banner shows exactly outside work time.
+ * last run of it is; the work-time banner shows exactly outside work time; a
+ * row that can open something has a menu, which right-click, the menu key and
+ * a held press open without picking the row.
  */
 import * as Checks from "@upkeep/api/checks/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -281,6 +283,22 @@ export default rightTest<never, Act>({
           },
         }),
       ),
+      ...rows.flatMap((row) =>
+        row.data["kind"] === "Session"
+          ? (["right", "key", "hold"] as const).flatMap((via) =>
+              [undefined, "chat" as const].map((pick) =>
+                choice<Action<never, Act>>({
+                  page: {
+                    kind: "menu",
+                    selector: `upkeep-live [data-row="${row.row}"]`,
+                    via,
+                    ...(pick !== undefined && { pick }),
+                  },
+                }),
+              ),
+            )
+          : [],
+      ),
       ...["Session", "Run", "Check"].map((kind) =>
         choice<Action<never, Act>>({
           page: {
@@ -410,6 +428,15 @@ export default rightTest<never, Act>({
         (snap.rpcCalls["runs.workTime"] ?? 0) <= 1 + snap.rightMoves,
         "work-time-read-once",
       ).toEqual(true);
+
+      for (const row of rowsOf(snap, "upkeep-live"))
+        if (row.data["kind"] !== undefined)
+          expect(
+            row.text.includes("More actions"),
+            "a-row-has-a-menu-when-it-can-open-something",
+          ).toEqual(
+            row.data["kind"] === "Session" || (row.data["work"] ?? "") !== "",
+          );
 
       // Freshness comes from the checks read when the panel opened
       for (const row of rowsOf(snap, "upkeep-live")) {
