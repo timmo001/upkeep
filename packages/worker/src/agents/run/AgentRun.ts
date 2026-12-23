@@ -484,6 +484,7 @@ export const make = Effect.gen(function* () {
         );
 
         const started = yield* Clock.currentTimeMillis;
+
         const answer = yield* opencode
           .asking(session)
           .pipe(Effect.timeout(lookWithin), Effect.option);
