@@ -10,7 +10,7 @@ export const workerNotes: Partial<Readonly<Record<Role, string>>> = {
 - Stick to one area. If the spec turns out to need more, finish yours and report the rest.
 - Read the line ranges your brief names, not whole files or every drawing. In findings, read only the section that applies.
 - Start writing by about 40% context. If you're still reading then, report what's left instead of reading more.
-- Keep tool output short: no long logs or full test output in the conversation. Save it to a file and \`grep\` the failing lines.`,
+- Keep tool output short: no long logs or full test output in the conversation. \`grep\` the saved output file for the failing lines.`,
   investigator:
     "Keep your context small: read line ranges, not whole files, and `grep` saved logs and test output instead of printing them.",
 };
