@@ -20,6 +20,7 @@
  * follow each other, Back and Forward included.
  */
 import { ContextConsumer } from "@lit/context";
+import "@timmo001/groundwork-ui/define/gw-action-button.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
@@ -37,6 +38,7 @@ import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import * as Automations from "@upkeep/api/automations/Service";
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -69,10 +71,10 @@ import {
   type PropertyValues,
   type TemplateResult,
 } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { openOutside } from "../android-app.ts";
-import { announce } from "../decisions/toast.ts";
 import {
   phArrowLeft,
   phArrowRight,
@@ -249,6 +251,13 @@ const metaOf = (list: PullRequestList): Meta => ({
   error: list.error,
 });
 
+/** Where an action on an item was pressed: a button that stays, or a menu that has closed. */
+type From = "button" | "menu";
+
+/** Says how something went in the one toast of this page, for a control that's gone. */
+const toasted = (message: string, tone: "success" | "danger") =>
+  toast(message, { tone, key: "pull-request" });
+
 const Chosen = Schema.Struct({ value: Schema.String });
 
 /** The value an item or action of a Groundwork menu was chosen with. */
@@ -369,7 +378,6 @@ export class UpkeepPullRequests extends LitElement {
   private readonly outcomes = new Map<string, Outcome>();
   private readonly approving = new Map<string, Approving>();
   private readonly expanded = new Set<string>();
-  private readonly busy = new Set<string>();
   private repositories: ReadonlyArray<Repository> = [];
   private ticker: ReturnType<typeof setInterval> | undefined;
   private connection: AbortController | undefined;
@@ -592,6 +600,7 @@ export class UpkeepPullRequests extends LitElement {
     );
   }
 
+  /** Collects again. It throws why it couldn't, for the button to show under itself. */
   private async refresh() {
     const server = serverOf(this.server.value);
 
@@ -606,9 +615,9 @@ export class UpkeepPullRequests extends LitElement {
       this.meta = metaOf(list);
       this.load = "ready";
     } catch (error) {
-      announce(
+      throw new Error(
         error instanceof Refused ? error.message : "Couldn't collect.",
-        "warning",
+        { cause: error },
       );
     } finally {
       this.refreshing = false;
@@ -846,7 +855,12 @@ export class UpkeepPullRequests extends LitElement {
     });
   }
 
-  /** Runs one of the server's actions on an item, saying how it went and settling the item it answers with. */
+  /**
+   * Runs one of the server's actions on an item, saying how it went in the
+   * item's detail and settling the item it answers with. It says so in a toast
+   * too when the button pressed is gone: it came from a menu, or another item
+   * is picked.
+   */
   private act(
     item: PullRequestItem,
     working: string,
@@ -856,6 +870,7 @@ export class UpkeepPullRequests extends LitElement {
       readonly notMerged?: string;
       readonly item: PullRequestItem | null;
     }>,
+    from: From = "button",
   ) {
     const server = serverOf(this.server.value);
 
@@ -874,7 +889,9 @@ export class UpkeepPullRequests extends LitElement {
           kind: "done",
           text: `${result.message}${extra}`,
         });
-        announce(result.message, "success");
+
+        if (this.gone(item, from)) toasted(result.message, "success");
+
         this.ensureDetail(item, true, false);
       })
       .catch((error: Error) => {
@@ -884,8 +901,38 @@ export class UpkeepPullRequests extends LitElement {
             : "The server didn't answer.";
 
         this.say(item.url, { kind: "failed", text: `Couldn't: ${text}` });
-        announce(text, "danger");
+
+        if (this.gone(item, from)) toasted(text, "danger");
       });
+  }
+
+  /** Whether the control that ran something on an item is no longer on screen. */
+  private gone(item: PullRequestItem, from: From) {
+    return (
+      from === "menu" || !this.isConnected || this.md.selected !== item.url
+    );
+  }
+
+  /** How a menu's action went, in a toast, since the menu has closed. */
+  private fromMenu(run: Promise<void>, done?: string) {
+    void run.then(
+      () => {
+        if (done !== undefined) toasted(done, "success");
+      },
+      (error: Error) => toasted(error.message, "danger"),
+    );
+  }
+
+  /** A detail button's action, with a toast for a failure whose button has gone by then. */
+  private async fromButton(item: PullRequestItem, run: Promise<void>) {
+    try {
+      await run;
+    } catch (error) {
+      if (error instanceof Error && this.gone(item, "button"))
+        toasted(error.message, "danger");
+
+      throw error;
+    }
   }
 
   private startTicker() {
@@ -947,7 +994,7 @@ export class UpkeepPullRequests extends LitElement {
     this.touch();
   }
 
-  private hide(
+  private async hide(
     item: PullRequestItem,
     how: "shown" | "until-changed" | "forever",
   ) {
@@ -961,23 +1008,29 @@ export class UpkeepPullRequests extends LitElement {
 
     if (how === "shown") this.trail = forget(this.trail, item.url);
 
-    void hideItem(server, { url: item.url, hide: how })
-      .then((updated) => this.settle(item.url, updated))
-      .catch((error: Error) =>
-        announce(
-          error instanceof Refused ? error.message : "Couldn't hide it.",
-          "danger",
-        ),
+    try {
+      this.settle(
+        item.url,
+        await hideItem(server, { url: item.url, hide: how }),
       );
+    } catch (error) {
+      throw new Error(
+        error instanceof Refused ? error.message : "Couldn't hide it.",
+        { cause: error },
+      );
+    }
   }
 
-  private readNotification(item: PullRequestItem) {
-    this.act(item, "Marking read…", (server) =>
-      markRead(server, { url: item.url }),
+  private readNotification(item: PullRequestItem, from: From) {
+    this.act(
+      item,
+      "Marking read…",
+      (server) => markRead(server, { url: item.url }),
+      from,
     );
   }
 
-  private addToShepherd(item: PullRequestItem) {
+  private async addToShepherd(item: PullRequestItem) {
     const remote = this.remote.value;
 
     if (remote === undefined || item.number === null) return;
@@ -985,23 +1038,18 @@ export class UpkeepPullRequests extends LitElement {
     const { number } = item;
 
     this.note(item, "Gave to Shepherd");
-    remote.runFork(
-      Effect.flatMap(GitHub.Service, (service) =>
-        service.shepherdAdd({ repo: item.repo, number }),
-      ).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            announce(`Shepherd is on ${refOf(item)}`, "success");
-            this.loadShepherd();
-          }),
+
+    try {
+      await remote.runPromise(
+        Effect.flatMap(GitHub.Service, (service) =>
+          service.shepherdAdd({ repo: item.repo, number }),
         ),
-        Effect.catchCause(() =>
-          Effect.sync(() =>
-            announce("Couldn't hand it to Shepherd.", "danger"),
-          ),
-        ),
-      ),
-    );
+      );
+    } catch (error) {
+      throw new Error("Couldn't hand it to Shepherd.", { cause: error });
+    }
+
+    this.loadShepherd();
   }
 
   private openInGitHub(item: PullRequestItem) {
@@ -1140,14 +1188,15 @@ export class UpkeepPullRequests extends LitElement {
   private agentPrompt: GwPopover | undefined;
   private agentInput: GwInput | undefined;
   private agentWhere: GwSelect | undefined;
-  private agentFor: PullRequestItem | undefined;
+  private agentFor:
+    { readonly item: PullRequestItem; readonly from: From } | undefined;
 
-  private askAgent(event: Event, item: PullRequestItem) {
+  private askAgent(event: Event, item: PullRequestItem, from: From) {
     const prompt = this.agentPrompt;
 
     if (prompt === undefined) return;
 
-    this.agentFor = item;
+    this.agentFor = { item, from };
     prompt.heading = `Start an agent on ${refOf(item)}`;
 
     if (this.agentInput !== undefined) this.agentInput.value = "";
@@ -1170,23 +1219,29 @@ export class UpkeepPullRequests extends LitElement {
   }
 
   private agentAnswered() {
-    const item = this.agentFor;
+    const asked = this.agentFor;
 
     if (
       this.agentPrompt?.returnValue === "start" &&
-      item !== undefined &&
+      asked !== undefined &&
       this.agentWhere !== undefined
     )
       this.startAgent(
-        item,
-        this.agentWhere.value === "" ? item.repo : this.agentWhere.value,
+        asked.item,
+        this.agentWhere.value === "" ? asked.item.repo : this.agentWhere.value,
         this.agentInput?.value.trim() ?? "",
+        asked.from,
       );
 
     this.agentFor = undefined;
   }
 
-  private startAgent(item: PullRequestItem, repo: string, ask: string) {
+  private startAgent(
+    item: PullRequestItem,
+    repo: string,
+    ask: string,
+    from: From,
+  ) {
     const remote = this.remote.value;
 
     if (remote === undefined) return;
@@ -1227,7 +1282,8 @@ export class UpkeepPullRequests extends LitElement {
               kind: "done",
               text: `Started an agent in ${repo}.`,
             });
-            announce("Started an agent", "success");
+
+            if (this.gone(item, from)) toasted("Started an agent", "success");
           }),
         ),
         Effect.catchCause(() =>
@@ -1236,7 +1292,9 @@ export class UpkeepPullRequests extends LitElement {
               kind: "failed",
               text: "Couldn't start an agent.",
             });
-            announce("Couldn't start an agent.", "danger");
+
+            if (this.gone(item, from))
+              toasted("Couldn't start an agent.", "danger");
           }),
         ),
       ),
@@ -1297,57 +1355,43 @@ export class UpkeepPullRequests extends LitElement {
       }, 60_000);
   }
 
-  private shepherdCall(
-    key: string,
-    done: string,
+  /** Asks Shepherd for a change, then reads what it has now. It throws when it couldn't. */
+  private async shepherdCall(
     run: (service: GitHub.Interface) => Effect.Effect<unknown, unknown>,
   ) {
     const remote = this.remote.value;
 
     if (remote === undefined) return;
 
-    this.busy.add(key);
-    this.touch();
-    remote.runFork(
-      Effect.flatMap(GitHub.Service, run).pipe(
-        Effect.tap(() => Effect.sync(() => announce(done, "success"))),
-        Effect.catchCause(() =>
-          Effect.sync(() => announce("Shepherd couldn't do that.", "danger")),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            this.busy.delete(key);
-            this.touch();
-            this.loadShepherd();
-          }),
-        ),
+    try {
+      await remote.runPromise(Effect.flatMap(GitHub.Service, run));
+    } catch (error) {
+      throw new Error("Shepherd couldn't do that.", { cause: error });
+    } finally {
+      this.loadShepherd();
+    }
+  }
+
+  private setSetting(pr: ShepherdPr, setting: ShepherdSetting) {
+    // The menu button's label says the new one, so only a failure needs saying
+    this.fromMenu(
+      this.shepherdCall((service) =>
+        service.shepherdUpdate({ repo: pr.repo, number: pr.number, setting }),
       ),
     );
   }
 
-  private setSetting(pr: ShepherdPr, setting: ShepherdSetting) {
-    this.shepherdCall(
-      `${urlOf(pr)}:setting`,
-      `${settingWords[setting]} on ${pr.repo}#${pr.number}`,
-      (service) =>
-        service.shepherdUpdate({ repo: pr.repo, number: pr.number, setting }),
-    );
-  }
-
   private setHours(pr: ShepherdPr, hours: ShepherdHours) {
-    this.shepherdCall(
-      `${urlOf(pr)}:hours`,
-      `${hoursWords[hours]} for ${pr.repo}#${pr.number}`,
-      (service) =>
+    this.fromMenu(
+      this.shepherdCall((service) =>
         service.shepherdUpdate({ repo: pr.repo, number: pr.number, hours }),
+      ),
     );
   }
 
   private stopShepherd(pr: ShepherdPr) {
-    this.shepherdCall(
-      `${urlOf(pr)}:stop`,
-      `Took ${pr.repo}#${pr.number} away from Shepherd`,
-      (service) => service.shepherdStop({ repo: pr.repo, number: pr.number }),
+    return this.shepherdCall((service) =>
+      service.shepherdStop({ repo: pr.repo, number: pr.number }),
     );
   }
 
@@ -1358,42 +1402,30 @@ export class UpkeepPullRequests extends LitElement {
     );
   }
 
-  private pauseShepherd(paused: boolean) {
+  private async pauseShepherd(paused: boolean) {
     const remote = this.remote.value;
 
     if (remote === undefined) return;
 
-    this.busy.add("pause");
-    this.touch();
-    remote.runFork(
-      Effect.flatMap(Automations.Service, (service) =>
-        Effect.forEach(
-          this.shepherdAutomations,
-          (found) =>
-            service.setEnabled({
-              automation: found.definition.id,
-              enabled: !paused,
-            }),
-          { discard: true },
-        ),
-      ).pipe(
-        Effect.tap(() =>
-          Effect.sync(() =>
-            announce(paused ? "Shepherd is paused" : "Shepherd carries on"),
+    try {
+      await remote.runPromise(
+        Effect.flatMap(Automations.Service, (service) =>
+          Effect.forEach(
+            this.shepherdAutomations,
+            (found) =>
+              service.setEnabled({
+                automation: found.definition.id,
+                enabled: !paused,
+              }),
+            { discard: true },
           ),
         ),
-        Effect.catchCause(() =>
-          Effect.sync(() => announce("Couldn't change Shepherd.", "danger")),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            this.busy.delete("pause");
-            this.touch();
-            this.loadShepherd();
-          }),
-        ),
-      ),
-    );
+      );
+    } catch (error) {
+      throw new Error("Couldn't change Shepherd.", { cause: error });
+    } finally {
+      this.loadShepherd();
+    }
   }
 
   /** The held fix of a pull request on the sheet that Shepherd looks after, from the page's held items. */
@@ -1621,22 +1653,25 @@ export class UpkeepPullRequests extends LitElement {
         @select=${(event: Event) => {
           switch (chosen(event)) {
             case "read":
-              this.readNotification(item);
+              this.readNotification(item, "menu");
               break;
             case "show":
-              this.hide(item, "shown");
+              this.fromMenu(this.hide(item, "shown"));
               break;
             case "hide":
-              this.hide(item, "until-changed");
+              this.fromMenu(this.hide(item, "until-changed"));
               break;
             case "hide-forever":
-              this.hide(item, "forever");
+              this.fromMenu(this.hide(item, "forever"));
               break;
             case "agent":
-              this.askAgent(event, item);
+              this.askAgent(event, item, "menu");
               break;
             case "shepherd":
-              this.addToShepherd(item);
+              this.fromMenu(
+                this.addToShepherd(item),
+                `Shepherd is on ${refOf(item)}`,
+              );
               break;
             default:
               break;
@@ -1884,17 +1919,16 @@ export class UpkeepPullRequests extends LitElement {
                   this.label = kept.label;
                 }}
               ></gw-segmented>
-              <gw-button
+              <gw-action-button
                 size="small"
                 appearance="outlined"
                 variant="neutral"
                 icon=${phArrowClockwise}
                 data-action="refresh"
-                ?loading=${this.refreshing || this.meta.collecting}
-                ?disabled=${tooSoon}
+                ?disabled=${tooSoon || (this.meta.collecting && !this.refreshing)}
                 title=${tooSoon ? "Collected a moment ago" : "Collect from GitHub again"}
-                @click=${() => void this.refresh()}
-                >Refresh</gw-button
+                .action=${() => this.refresh()}
+                >Refresh</gw-action-button
               >
               <span class="stamp">${stamp}</span>
             </div>`
@@ -2108,20 +2142,19 @@ export class UpkeepPullRequests extends LitElement {
         ${
           this.shepherdAutomations.length === 0
             ? nothing
-            : html`<gw-button
+            : html`<gw-action-button
                 size="small"
                 appearance="outlined"
                 variant=${this.paused ? "success" : "neutral"}
                 icon=${this.paused ? phPlay : phPause}
                 data-action="pause"
-                ?loading=${this.busy.has("pause")}
                 title=${
                   this.paused
                     ? "Turn Shepherd's automations on again"
                     : "Turn Shepherd's automations off: nothing is read or fixed until you carry on"
                 }
-                @click=${() => this.pauseShepherd(!this.paused)}
-                >${this.paused ? "Carry on" : "Pause Shepherd"}</gw-button
+                .action=${() => this.pauseShepherd(!this.paused)}
+                >${this.paused ? "Carry on" : "Pause Shepherd"}</gw-action-button
               >`
         }
         <span class="description"
@@ -2298,17 +2331,19 @@ export class UpkeepPullRequests extends LitElement {
         ${
           stopped
             ? html`<span class="description">${pr.stopped ?? "Stopped"}</span>`
-            : html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="danger"
-                icon=${phStop}
-                data-action="shepherd-stop"
-                ?loading=${this.busy.has(`${urlOf(pr)}:stop`)}
-                title="Take it away from Shepherd"
-                @click=${() => this.stopShepherd(pr)}
-                >Stop</gw-button
-              >`
+            : keyed(
+                urlOf(pr),
+                html`<gw-action-button
+                  size="small"
+                  appearance="outlined"
+                  variant="danger"
+                  icon=${phStop}
+                  data-action="shepherd-stop"
+                  title="Take it away from Shepherd"
+                  .action=${() => this.stopShepherd(pr)}
+                  >Stop</gw-action-button
+                >`,
+              )
         }
       </div>
       ${
@@ -2407,7 +2442,8 @@ export class UpkeepPullRequests extends LitElement {
                 @click=${() => {
                   const target = this.itemOf(each.url);
 
-                  if (target !== undefined) this.hide(target, "shown");
+                  if (target !== undefined)
+                    this.fromMenu(this.hide(target, "shown"));
                   else this.trail = forget(this.trail, each.url);
                 }}
                 >Show</gw-button
@@ -2674,13 +2710,14 @@ export class UpkeepPullRequests extends LitElement {
     >`;
   }
 
-  private secondary(item: PullRequestItem) {
+  private secondary(item: PullRequestItem, from: From) {
     return [
       {
         value: "github",
         label: "Open on GitHub",
         description: "Open it on GitHub, in a new tab",
         icon: phGithubLogo,
+        press: undefined,
         run: () => this.openInGitHub(item),
       },
       ...(item.notification?.unread === true
@@ -2690,7 +2727,9 @@ export class UpkeepPullRequests extends LitElement {
               label: "Mark read",
               description: "Clear its GitHub notification",
               icon: phEnvelopeOpen,
-              run: () => this.readNotification(item),
+              press: undefined,
+              // The detail's line says how it went
+              run: () => this.readNotification(item, from),
             },
           ]
         : []),
@@ -2701,7 +2740,8 @@ export class UpkeepPullRequests extends LitElement {
               label: "Show",
               description: "Put it back in its section",
               icon: phEye,
-              run: () => this.hide(item, "shown"),
+              press: () => this.hide(item, "shown"),
+              run: () => this.fromMenu(this.hide(item, "shown")),
             },
           ]
         : [
@@ -2710,14 +2750,16 @@ export class UpkeepPullRequests extends LitElement {
               label: "Hide",
               description: "Hide it until anything about it changes",
               icon: phEyeSlash,
-              run: () => this.hide(item, "until-changed"),
+              press: () => this.hide(item, "until-changed"),
+              run: () => this.fromMenu(this.hide(item, "until-changed")),
             },
             {
               value: "hide-forever",
               label: "Hide forever",
               description: "Never show it again, whatever changes",
               icon: phEyeClosed,
-              run: () => this.hide(item, "forever"),
+              press: () => this.hide(item, "forever"),
+              run: () => this.fromMenu(this.hide(item, "forever")),
             },
           ]),
       ...(item.kind === "pull" && item.shepherd === null && item.number !== null
@@ -2727,7 +2769,12 @@ export class UpkeepPullRequests extends LitElement {
               label: "Add to Shepherd",
               description: "Let Shepherd look after it",
               icon: phGitMerge,
-              run: () => this.addToShepherd(item),
+              press: () => this.addToShepherd(item),
+              run: () =>
+                this.fromMenu(
+                  this.addToShepherd(item),
+                  `Shepherd is on ${refOf(item)}`,
+                ),
             },
           ]
         : []),
@@ -2744,7 +2791,9 @@ export class UpkeepPullRequests extends LitElement {
     const [way, ...others] = ways;
     const reviewable = pull && !item.yours;
     const blocked = mergeBlock(item, detail ?? null);
-    const secondary = this.secondary(item);
+    // The buttons of a wide detail, and the menu a narrow one has instead
+    const secondary = this.secondary(item, "button");
+    const menu = this.secondary(item, "menu");
 
     return html`<div class="bar-actions">
       ${
@@ -2875,23 +2924,40 @@ export class UpkeepPullRequests extends LitElement {
                 icon=${phRobot}
                 data-action="agent"
                 title="Open a coding agent on it with where it stands, in the repository you pick"
-                @click=${(event: Event) => this.askAgent(event, item)}
+                @click=${(event: Event) => this.askAgent(event, item, "button")}
                 >Start agent</gw-button
               >`
       }
-      ${secondary.map(
-        (action) =>
-          html`<gw-button
-            class="secondary"
-            size="small"
-            appearance="outlined"
-            variant="neutral"
-            icon=${action.icon}
-            data-action=${action.value}
-            title=${action.description}
-            @click=${() => action.run()}
-            >${action.label}</gw-button
-          >`,
+      ${repeat(
+        secondary,
+        (action) => `${item.url} ${action.value}`,
+        (action) => {
+          const { press } = action;
+
+          return press === undefined
+            ? html`<gw-button
+                class="secondary"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${action.icon}
+                data-action=${action.value}
+                title=${action.description}
+                @click=${() => action.run()}
+                >${action.label}</gw-button
+              >`
+            : html`<gw-action-button
+                class="secondary"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${action.icon}
+                data-action=${action.value}
+                title=${action.description}
+                .action=${() => this.fromButton(item, press())}
+                >${action.label}</gw-action-button
+              >`;
+        },
       )}
       <gw-menu-button
         class="more"
@@ -2901,14 +2967,14 @@ export class UpkeepPullRequests extends LitElement {
         icon=${phDotsThreeVertical}
         label="More actions"
         title="Open on GitHub, mark read, hide or hand to Shepherd"
-        .items=${secondary.map((action) => ({
+        .items=${menu.map((action) => ({
           value: action.value,
           label: action.label,
           description: action.description,
           icon: action.icon,
         }))}
         @select=${(event: Event) =>
-          secondary.find((action) => action.value === chosen(event))?.run()}
+          menu.find((action) => action.value === chosen(event))?.run()}
       ></gw-menu-button>
     </div>`;
   }
@@ -3445,7 +3511,7 @@ export class UpkeepPullRequests extends LitElement {
             label="In"
             search="always"
             search-label="Search repositories"
-            .value=${this.agentFor?.repo ?? ""}
+            .value=${this.agentFor?.item.repo ?? ""}
             .options=${places}
             ${ref((element) => {
               this.agentWhere =
@@ -3479,7 +3545,7 @@ export class UpkeepPullRequests extends LitElement {
 
   /** Where an agent can start on an item: its own repository first, then the repositories the server knows. */
   private agentPlaces() {
-    const own = this.agentFor?.repo;
+    const own = this.agentFor?.item.repo;
 
     const known = this.repositories.flatMap((each) =>
       each.slug === null ? [] : [{ slug: each.slug, name: each.name }],
