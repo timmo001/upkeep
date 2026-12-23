@@ -46,7 +46,7 @@ const filePatterns = {
   "docker-compose": ["/(^|/)(?:docker-)?compose[^/]*\\.ya?ml$/"],
   gomod: ["/(^|/)go\\.mod$/"],
   gradle: ["/\\.gradle(\\.kts)?$/"],
-  pip_requirements: ["/(^|/)[\\w-]*requirements([-.]\\w+)?\\.(txt|pip)$/"],
+  pip_requirements: ["/(^|/)[\\w-]*requirements([-._]\\w+)?\\.(txt|pip)$/"],
 };
 
 /** What extraction found, with what it couldn't read. */
