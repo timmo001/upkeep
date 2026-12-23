@@ -59,6 +59,14 @@ into Search. **Ctrl or Cmd+click** on one of those links opens GitHub instead.
 A pull request or issue the sheet doesn't keep, such as a merged one, can be
 read but not acted on, and has **Open in GitHub**.
 
+**Ask coordinator** on a pull request or issue sends the coordinator you pick
+what you type (or, with nothing typed, asks what it would do next), the link,
+and only what Upkeep itself says or counts: the kind, repository, author,
+section and signals, whether it has conflicts, and how many checks are failing
+and review threads are open. The message goes in with your authority, so its
+title, labels, branches, check names and anything else other people wrote stay
+out: the coordinator reads those on GitHub.
+
 Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
 **Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
