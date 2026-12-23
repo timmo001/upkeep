@@ -29,7 +29,6 @@ import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
-import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import type { GwAppBar } from "@timmo001/groundwork-ui/gw-app-bar.ts";
 import type { GwMenuButton } from "@timmo001/groundwork-ui/gw-menu-button.ts";
@@ -46,6 +45,7 @@ import {
   runningContext,
 } from "./contexts.ts";
 import { handoverContext, heldContext, needCount } from "./held.ts";
+import { reconnecting, reconnectingStyles } from "./reconnecting.ts";
 import { signOut } from "./sign-out.ts";
 import { bindTheme } from "./theme.ts";
 
@@ -113,21 +113,9 @@ export class Header extends LitElement {
       pointer-events: none;
     }
 
-    .reconnecting {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--gw-space-2);
-      color: var(--gw-color-text-secondary);
-      font-size: var(--gw-font-size-s);
-      white-space: nowrap;
-    }
+    ${reconnectingStyles}
 
-    /* A phone's row has no room for the words: the ring stays, named for assistive tech */
     @media ${phone} {
-      .reconnecting .note {
-        display: none;
-      }
-
       .start {
         gap: var(--gw-space-1);
       }
@@ -274,18 +262,7 @@ export class Header extends LitElement {
           <upkeep-search .held=${needs}></upkeep-search>
           <slot name="session"></slot>
         </div>
-        ${
-          held?.connection === "unreachable"
-            ? html`<span
-                slot="actions"
-                class="reconnecting"
-                role="status"
-                title="Lost the server, trying again"
-                ><gw-spinner label="Reconnecting to the server"></gw-spinner
-                ><span class="note">Reconnecting</span></span
-              >`
-            : nothing
-        }
+        ${held?.connection === "unreachable" ? reconnecting("actions") : nothing}
         <gw-button
           slot="actions"
           data-overflow

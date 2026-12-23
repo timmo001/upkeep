@@ -74,6 +74,7 @@ import "./reload.ts";
 import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
+import { reconnectingStyles } from "./reconnecting.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
 import {
   entryChanged,
@@ -435,6 +436,8 @@ export class App extends LitElement {
     [data-sheet-actions]:empty {
       display: none;
     }
+
+    ${reconnectingStyles}
   `;
 
   declare private sheetId: SheetId | undefined;

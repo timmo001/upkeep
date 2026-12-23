@@ -72,6 +72,7 @@ import { Refused, type Server } from "../shell/plain-http.ts";
 import "../shell/reload.ts";
 import { addressOf, followGithubLink } from "../shell/github-link.ts";
 import { followAddress } from "../shell/route.ts";
+import { reconnecting } from "../shell/reconnecting.ts";
 import { passOn, takePendingShares } from "../shell/share.ts";
 import { signOut } from "../shell/sign-out.ts";
 import { bindTheme } from "../shell/theme.ts";
@@ -856,11 +857,14 @@ export class Light extends LitElement {
   };
 
   protected reconnectingView(slot?: "actions") {
-    return this.connection === "unreachable"
-      ? html`<span slot=${slot ?? nothing} class="quiet" role="status"
+    if (this.connection !== "unreachable") return nothing;
+
+    // The sheet shares its heading row with these, so it shows the header's mark
+    return this.sheet
+      ? reconnecting(slot)
+      : html`<span slot=${slot ?? nothing} class="quiet" role="status"
           >Reconnecting</span
-        >`
-      : nothing;
+        >`;
   }
 
   /** Start from scratch, with its words where `labels` shows them. */
