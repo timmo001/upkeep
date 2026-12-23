@@ -208,7 +208,7 @@ export const check = Effect.fn("notifications.check")(function* (
   );
 
   const repos = new Set(
-    (yield* tracked.repos()).map((repo) => repo.toLowerCase()),
+    (yield* tracked.known()).map((repo) => repo.toLowerCase()),
   );
 
   const findings: Array<Finding> = [];

@@ -282,7 +282,7 @@ export const check = Effect.fn("triage.check")(function* (
 
   const followed = [
     ...new Set([
-      ...(yield* tracked.repos()),
+      ...(yield* tracked.known()),
       ...(yield* coordinators.list()).flatMap((each) =>
         each.state === "active" ? each.remit.repos : [],
       ),

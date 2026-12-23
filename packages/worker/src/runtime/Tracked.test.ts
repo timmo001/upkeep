@@ -1,4 +1,5 @@
 /** What a step over the tracked repositories does while there are none. */
+import { CoordinatorId } from "@upkeep/api/ids";
 import { layer as runsLayer } from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
@@ -58,6 +59,21 @@ test("a sweep over an empty list fails, saying where to add repositories", async
   expect((await run(undefined)).found).toBe(
     "No repositories are tracked, so this sweep did nothing. Add them in Settings, Repositories Upkeep follows.",
   );
+});
+
+test("a step that only sorts by the list carries on while it's empty", async () => {
+  expect(
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const tracked = yield* Tracked;
+
+        return [
+          yield* tracked.known(),
+          yield* tracked.of(CoordinatorId.make("upkeep")),
+        ];
+      }).pipe(Effect.provide(trackedLayer.pipe(Layer.provide(runsLayer())))),
+    ),
+  ).toEqual([[], []]);
 });
 
 test("one named repository over an empty list is only skipped", async () => {

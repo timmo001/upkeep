@@ -284,6 +284,7 @@ const tracked = Layer.succeed(
   Tracked,
   Tracked.of({
     repos: () => Effect.succeed([a, b, c]),
+    known: () => Effect.succeed([a, b, c]),
     of: () => Effect.succeed([]),
   }),
 );
