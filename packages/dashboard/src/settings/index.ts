@@ -626,7 +626,7 @@ export class SettingsSheet extends Sheet implements Guard {
       }
 
       .roles {
-        grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr));
         align-items: start;
       }
 
