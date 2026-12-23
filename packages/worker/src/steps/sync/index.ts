@@ -31,6 +31,7 @@ import {
 } from "../../checkouts/Checkouts.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
 import { Host } from "../deps/Host.ts";
+import { holdUnchecked, noCheck } from "../deps/apply.ts";
 import {
   commandsFor,
   exec,
@@ -379,17 +380,20 @@ const land = Effect.fnUntraced(function* (
 
   const commands = yield* commandsFor(config.checks[repo], worktree.path);
 
-  if (commands.length === 0)
-    yield* host.log.warn(
-      `${repo}: has no check or build task, so nothing ran before the push`,
-    );
-
   const sha = yield* checkouts.commit(worktree, {
     message,
     run: context.run,
   });
 
   if (Option.isNone(sha)) return kept("nothing to commit");
+
+  if (commands.length === 0) {
+    if (config.checks[repo] === undefined) return yield* leave(noCheck);
+
+    yield* host.log.warn(
+      `${repo}: its checks setting is empty, so nothing ran before the push`,
+    );
+  }
 
   const checked = yield* runChecks(worktree, commands);
 
@@ -609,17 +613,35 @@ export const act = Effect.fn("sync.act")(function* (
     Effect.mapError(failureOf(id, input.repo)),
   );
 
-  for (const item of left)
+  // A repository with no check is said once in Decisions: no agent could check it either
+  const others = left.filter((item) => item.reason !== noCheck);
+
+  const unchecked = left.flatMap((item) =>
+    item.reason === noCheck ? [item.repo] : [],
+  );
+
+  for (const item of others)
     yield* host.log.warn(`${item.repo}: left for an agent: ${item.reason}`);
 
-  return summarise(findings, outputs, left);
+  const said: Array<Output> = [];
+
+  for (const repo of unchecked) {
+    yield* host.log.warn(`${repo}: ${noCheck}`);
+    said.push(...Option.toArray(yield* holdUnchecked(repo, context)));
+  }
+
+  return summarise(findings, outputs, others, unchecked, said);
 });
 
 const summarise = (
   findings: ReadonlyArray<Finding>,
-  outputs: ReadonlyArray<Output>,
+  pushed: ReadonlyArray<Output>,
   kept: Result["kept"],
+  unchecked: ReadonlyArray<RepoSlug>,
+  said: ReadonlyArray<Output>,
 ): StepOutcome => {
+  const outputs = [...pushed, ...said];
+
   const left = kept.flatMap((item): Array<Finding> => {
     const { repo, reason } = item;
 
@@ -661,11 +683,20 @@ const summarise = (
       agent: false,
     };
 
-  if (outputs.some((output) => Predicate.isTagged(output, "Held")))
+  if (pushed.some((output) => Predicate.isTagged(output, "Held")))
     return {
       outcome: "held",
       summary: "Held the sync pushes",
       findings: left,
+      outputs,
+      agent: false,
+    };
+
+  if (unchecked.length > 0 && pushed.length === 0 && left.length === 0)
+    return {
+      outcome: outputs.length === 0 ? "nothing" : "done",
+      summary: `Pushed nothing to ${unchecked.join(", ")}: no check`,
+      findings: [],
       outputs,
       agent: false,
     };
@@ -681,7 +712,7 @@ const summarise = (
 
   return {
     outcome: "done",
-    summary: `Synced ${outputs.length} repositories${left.length > 0 ? `, ${left.length} copies left for an agent` : ""}`,
+    summary: `Synced ${pushed.length} repositories${left.length > 0 ? `, ${left.length} copies left for an agent` : ""}`,
     findings: left,
     outputs,
     agent: false,

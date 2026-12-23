@@ -11,6 +11,7 @@ import type { RepoSlug } from "@upkeep/api/ids";
 import { StepFailed } from "@upkeep/api/steps";
 import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { gitlinksOf } from "../../checkouts/Git.ts";
+import { githubFailure } from "../../runtime/GitHub.ts";
 import { Host } from "./Host.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import * as Managers from "./engine/Managers.ts";
@@ -44,7 +45,7 @@ const readRemote = (repo: string, path: string, ref?: string) =>
         : Effect.fail(
             new DepsError({
               message: `couldn't read ${repo}/${path}: ${messageOf(cause)}`,
-              transient: false,
+              transient: githubFailure("deps", cause).transient,
             }),
           ),
     ),

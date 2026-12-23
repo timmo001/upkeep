@@ -209,3 +209,28 @@ test("what is left for an agent keeps a distinct key for each item, so a failed 
     await world.close();
   }
 }, 60_000);
+
+test("an app with no check is never pushed, left for no agent, and said in Decisions", async () => {
+  const world = open();
+
+  try {
+    world.recording.settings.sync = { checks: { [aardvark]: ["true"] } };
+
+    const before = tipOn(world.root, widgets, "main");
+
+    const outcome = await world.act([
+      finding(aardvark, "synced.txt", "sync-change"),
+      finding(widgets, "synced.txt", "sync-change"),
+    ]);
+
+    expect(tipOn(world.root, widgets, "main")).toBe(before);
+    expect(world.has(aardvark)).toBe(true);
+    expect(outcome.findings).toEqual([]);
+    expect(outcome.outputs.map((output) => output._tag)).toEqual([
+      "Push",
+      "Held",
+    ]);
+  } finally {
+    await world.close();
+  }
+}, 60_000);

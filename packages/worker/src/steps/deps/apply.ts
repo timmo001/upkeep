@@ -168,9 +168,9 @@ export const noCheck = "it has no check or build task, so it isn't pushed";
 
 /**
  * Says in Decisions that nothing is pushed to a repository for want of a
- * check, instead of an agent that couldn't check the change either. The item
- * is keyed by the repository, so it is said once: the output is returned only
- * to the run that held it.
+ * check, instead of an agent that couldn't check the change either. It's said
+ * once while an item waits, and again after that one is settled: the output is
+ * returned only to the run that held it.
  */
 export const holdUnchecked = Effect.fnUntraced(function* (
   repo: RepoSlug,
@@ -182,15 +182,21 @@ export const holdUnchecked = Effect.fnUntraced(function* (
   const title = `${repo} has no check, so Upkeep pushes nothing to it`;
   const summary = `Upkeep had an update for ${repo}, which has no check or build task to try it by, so it wasn't pushed and no agent was started. Give it a \`check\` task in \`mise.toml\`, or set its \`checks\` to \`[]\` in the worker's config to push unchecked.`;
 
-  const item = yield* held.hold({
-    key: `no-check:${repo.toLowerCase()}`,
-    kind: "output",
-    coordinator: context.coordinator,
-    title,
-    summary,
-    choices: [],
-    about: { run: context.run, repo },
-  });
+  const waiting = (yield* held.list({
+    kinds: ["output"],
+    states: ["open"],
+  })).find((each) => each.title === title);
+
+  const item =
+    waiting ??
+    (yield* held.hold({
+      kind: "output",
+      coordinator: context.coordinator,
+      title,
+      summary,
+      choices: [],
+      about: { run: context.run, repo },
+    }));
 
   return item.about.run === context.run
     ? Option.some(Output.cases.Held.make({ held: item.id, title, summary }))

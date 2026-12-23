@@ -29,6 +29,7 @@ import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { Host } from "../deps/Host.ts";
+import { holdUnchecked, noCheck } from "../deps/apply.ts";
 import { leftToRenovate } from "../deps/plan.ts";
 import {
   commandsFor,
@@ -361,7 +362,11 @@ const takeOverIn = Effect.fnUntraced(function* (
 
         // Its checks already failed, so without a check here a push is a guess
         if (commands.length === 0) {
-          yield* keep("it has no check or build task to try the update here");
+          yield* keep(
+            config.checks[repo] === undefined
+              ? noCheck
+              : "it has no check or build task to try the update here",
+          );
 
           continue;
         }
@@ -479,7 +484,19 @@ export const act = Effect.fn("stalled.act")(function* (
     takeOverIn(repo, byRepo.get(repo) ?? [], context),
   );
 
-  return summarise(findings, done, failed);
+  // A repository with no check is said once in Decisions, and no agent gets its pull requests
+  const unchecked = done.flatMap((each) =>
+    each.taken.some((one) => one.kind === "Kept" && one.reason === noCheck)
+      ? [each.repo]
+      : [],
+  );
+
+  const said: Array<Output> = [];
+
+  for (const repo of unchecked)
+    said.push(...Option.toArray(yield* holdUnchecked(repo, context)));
+
+  return summarise(findings, done, failed, unchecked, said);
 });
 
 const summarise = (
@@ -495,13 +512,17 @@ const summarise = (
     readonly repo: RepoSlug;
     readonly error: { readonly message: string };
   }>,
+  unchecked: ReadonlyArray<RepoSlug>,
+  said: ReadonlyArray<Output>,
 ): StepOutcome => {
-  const outputs = done.flatMap((each) => each.outputs);
+  const outputs = [...done.flatMap((each) => each.outputs), ...said];
 
   const reasons = new Map(
     done.flatMap((each) => [
       ...each.taken.flatMap((one): Array<readonly [string, string]> =>
-        one.kind === "Kept" ? [[`${each.repo}#${one.number}`, one.reason]] : [],
+        one.kind === "Kept" && one.reason !== noCheck
+          ? [[`${each.repo}#${one.number}`, one.reason]]
+          : [],
       ),
       ...each.unclosed.map((one): readonly [string, string] => [
         `${each.repo}#${one.number}`,
@@ -538,6 +559,19 @@ const summarise = (
       outcome: "held",
       summary: "Held the pushes of taken over updates",
       findings: left,
+      outputs,
+      agent: false,
+    };
+
+  if (
+    unchecked.length > 0 &&
+    left.length === 0 &&
+    outputs.length === said.length
+  )
+    return {
+      outcome: outputs.length === 0 ? "nothing" : "done",
+      summary: `Pushed nothing to ${unchecked.join(", ")}: no check`,
+      findings: [],
       outputs,
       agent: false,
     };
