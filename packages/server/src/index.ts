@@ -3,7 +3,7 @@
  * HTTP server, with the dashboard built into the binary, the events
  * queue's poller, which starts only when the environment names the queue, and
  * the GitHub App key's start check, which holds a failure when it can't sign,
- * and the daily backup.
+ * the daily backup, and the announcement on the home network.
  * Other packages, such as the system tests, import its modules by path
  * (`@upkeep/server/host/Host`) so they never build the dashboard.
  */
@@ -15,6 +15,7 @@ import * as GitHubConfig from "./github/config.ts";
 import * as EventsQueue from "./github/Queue.ts";
 import * as GitHubTokens from "./github/Tokens.ts";
 import * as Bundled from "./host/bundled.ts";
+import * as Announce from "./home/Announce.ts";
 import * as Host from "./host/Host.ts";
 import * as Services from "./host/services.ts";
 import * as Probes from "./coordinators/Probes.ts";
@@ -37,6 +38,7 @@ export const serve = (options: ServeOptions) =>
     EventsQueue.layer.pipe(Layer.provide(FetchHttpClient.layer)),
     GitHubTokens.layerStartCheck,
     Daily.layer,
+    Announce.layer,
   ).pipe(
     Layer.provideMerge(Services.layer),
     Layer.provideMerge(GitHubConfig.layer),

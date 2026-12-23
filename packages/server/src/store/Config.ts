@@ -15,10 +15,14 @@ export class ServerConfig extends Context.Service<
     readonly hold: boolean;
     /** The dashboard's address as people reach it, so a link can be absolute; empty when it isn't set. */
     readonly publicUrl: string;
+    /** Whether an https `publicUrl` is announced on the home network. */
+    readonly announce: boolean;
+    /** The name it's announced under; empty for one made from the server's id. */
+    readonly announceName: string;
   }
 >()("@upkeep/server/store/ServerConfig") {}
 
-/** `UPKEEP_STATE_DIR`, `UPKEEP_WIKI_DIR`, `UPKEEP_ZONE` (the host's zone by default), `UPKEEP_HOLD` (false) and `UPKEEP_PUBLIC_URL` (none). */
+/** `UPKEEP_STATE_DIR`, `UPKEEP_WIKI_DIR`, `UPKEEP_ZONE` (the host's zone by default), `UPKEEP_HOLD` (false), `UPKEEP_PUBLIC_URL` (none), `UPKEEP_ANNOUNCE` (true) and `UPKEEP_ANNOUNCE_NAME` (none). */
 export const layer = Layer.effect(
   ServerConfig,
   Effect.gen(function* () {
@@ -43,7 +47,23 @@ export const layer = Layer.effect(
       Config.withDefault(""),
     );
 
-    return ServerConfig.of({ stateDir, wikiDir, zone, hold, publicUrl });
+    const announce = yield* Config.Boolean("UPKEEP_ANNOUNCE").pipe(
+      Config.withDefault(true),
+    );
+
+    const announceName = yield* Config.String("UPKEEP_ANNOUNCE_NAME").pipe(
+      Config.withDefault(""),
+    );
+
+    return ServerConfig.of({
+      stateDir,
+      wikiDir,
+      zone,
+      hold,
+      publicUrl,
+      announce,
+      announceName,
+    });
   }),
 );
 
@@ -63,6 +83,8 @@ export const layerStore = Layer.effect(
       zone: DateTime.zoneMakeLocal(),
       hold: false,
       publicUrl: "",
+      announce: false,
+      announceName: "",
     });
   }),
 );
@@ -77,6 +99,8 @@ export const layerTest = (overrides: Partial<ServerConfig["Service"]> = {}) =>
       zone: DateTime.zoneMakeOffset(0),
       hold: false,
       publicUrl: "",
+      announce: false,
+      announceName: "",
       ...overrides,
     }),
   );
