@@ -62,6 +62,31 @@ const failing =
       (error) => new MoveStepFailed({ message: `${what}: ${why(error)}` }),
     );
 
+/** A session and its subagents at any depth, parents first. */
+export const treeOf = Effect.fnUntraced(function* (
+  oc: OpenCode["Service"],
+  root: string,
+) {
+  const found: Array<Wire.SessionInfo> = [
+    yield* oc.get(root).pipe(failing(`Couldn't read ${root}`)),
+  ];
+
+  for (let at = 0; at < found.length && found.length < mostSessions; at++) {
+    const parent = found[at];
+
+    if (parent === undefined) break;
+
+    const children = yield* oc
+      .children(parent.id)
+      .pipe(failing(`Couldn't list ${parent.id}'s subagents`));
+
+    for (const child of children)
+      if (!found.some((each) => each.id === child.id)) found.push(child);
+  }
+
+  return found;
+});
+
 export const layer = Layer.effect(
   SessionMover,
   Effect.gen(function* () {
@@ -74,28 +99,6 @@ export const layer = Layer.effect(
       yield* config.section("checkouts", CheckoutsConfig),
     );
 
-    /** A session and its subagents at any depth, parents first. */
-    const treeOf = Effect.fnUntraced(function* (root: string) {
-      const found: Array<Wire.SessionInfo> = [
-        yield* oc.get(root).pipe(failing(`Couldn't read ${root}`)),
-      ];
-
-      for (let at = 0; at < found.length && found.length < mostSessions; at++) {
-        const parent = found[at];
-
-        if (parent === undefined) break;
-
-        const children = yield* oc
-          .children(parent.id)
-          .pipe(failing(`Couldn't list ${parent.id}'s subagents`));
-
-        for (const child of children)
-          if (!found.some((each) => each.id === child.id)) found.push(child);
-      }
-
-      return found;
-    });
-
     /** The folders of a tree's sessions, each once. */
     const directoriesOf = (all: ReadonlyArray<Wire.SessionInfo>) => [
       ...new Set(all.map((info) => info.location.directory)),
@@ -106,7 +109,7 @@ export const layer = Layer.effect(
       const all: Array<Wire.SessionInfo> = [];
 
       for (const top of [input.session, ...input.members])
-        for (const info of yield* treeOf(top))
+        for (const info of yield* treeOf(oc, top))
           if (!all.some((each) => each.id === info.id)) all.push(info);
 
       if (all.length > mostSessions)

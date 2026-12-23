@@ -3,10 +3,20 @@
  * message on the channel, it travels as one file over HTTP
  * (`movePackPath`). The old machine uploads it when it has packed, and the
  * new machine downloads it when it lands. The server keeps it, in a file of
- * its own, until the move is over.
+ * its own, until the move is over. A working session's copy goes up the same
+ * way (`sessionSnapshotPath`).
  */
-import { MoveStepFailed, Pack } from "@upkeep/api/moves/Schema";
-import { authHeader, bearer, movePackPath } from "@upkeep/api/protocol";
+import {
+  MoveStepFailed,
+  Pack,
+  SnapshotSkipped,
+} from "@upkeep/api/moves/Schema";
+import {
+  authHeader,
+  bearer,
+  movePackPath,
+  sessionSnapshotPath,
+} from "@upkeep/api/protocol";
 import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -14,6 +24,10 @@ const packJson = Schema.fromJsonString(Pack);
 
 const encodePack = Schema.encodeEffect(packJson);
 const decodePack = Schema.decodeUnknownEffect(packJson);
+
+const encodeCopy = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Union([SnapshotSkipped, Pack])),
+);
 
 export class Transfer extends Context.Service<
   Transfer,
@@ -23,8 +37,29 @@ export class Transfer extends Context.Service<
       pack: Pack,
     ) => Effect.Effect<void, MoveStepFailed>;
     readonly download: (move: string) => Effect.Effect<Pack, MoveStepFailed>;
+    /** Sends a session's copy, or why there's none, gzipped. */
+    readonly snapshot: (
+      session: string,
+      copy: Pack | SnapshotSkipped,
+    ) => Effect.Effect<Sent, MoveStepFailed>;
   }
 >()("@upkeep/worker/moves/Transfer") {}
+
+/** Whether the server kept a copy, wouldn't for that session, or is from before it kept any. */
+export type Sent = "kept" | "refused" | "unsupported";
+
+// A schema's complaint quotes what it was given, so it isn't passed on
+const unwritable = () =>
+  new MoveStepFailed({ message: "Couldn't write the copy" });
+
+/** What the server's answer to a copy means; only its own refusals name an `error`. */
+const sentOf = (status: number, body: string): Sent | undefined => {
+  if (status >= 200 && status < 300) return "kept";
+
+  if (status !== 404 && status !== 405) return undefined;
+
+  return body.includes('"error"') ? "refused" : "unsupported";
+};
 
 const failed = (what: string) => (error: { readonly message: string }) =>
   new MoveStepFailed({ message: `${what}: ${error.message}` });
@@ -91,7 +126,43 @@ export const layer = (options: Options) =>
         );
       });
 
-      return Transfer.of({ upload, download });
+      const snapshot = Effect.fnUntraced(function* (
+        session: string,
+        copy: Pack | SnapshotSkipped,
+      ) {
+        const body = yield* encodeCopy(copy).pipe(Effect.mapError(unwritable));
+
+        const response = yield* http
+          .execute(
+            HttpClientRequest.put(
+              new URL(sessionSnapshotPath(session), options.server).toString(),
+            ).pipe(
+              HttpClientRequest.setHeaders({
+                ...headers,
+                "content-encoding": "gzip",
+              }),
+              HttpClientRequest.bodyUint8Array(
+                Bun.gzipSync(body),
+                "application/json",
+              ),
+            ),
+          )
+          .pipe(Effect.mapError(failed("Couldn't upload the copy")));
+
+        const sent = sentOf(
+          response.status,
+          yield* response.text.pipe(Effect.orElseSucceed(() => "")),
+        );
+
+        if (sent === undefined)
+          return yield* new MoveStepFailed({
+            message: `The server refused the copy (${response.status})`,
+          });
+
+        return sent;
+      });
+
+      return Transfer.of({ upload, download, snapshot });
     }),
   );
 
@@ -118,6 +189,15 @@ export const layerMemory = (kept: Map<string, string>) =>
               Effect.mapError(failed("The pack isn't one")),
             );
       },
+      snapshot: (session, copy) =>
+        encodeCopy(copy).pipe(
+          Effect.mapError(unwritable),
+          Effect.map((text): Sent => {
+            kept.set(session, text);
+
+            return "kept";
+          }),
+        ),
     }),
   );
 
@@ -129,5 +209,9 @@ export const layerNone = Layer.sync(Transfer, () => {
     }),
   );
 
-  return Transfer.of({ upload: () => none, download: () => none });
+  return Transfer.of({
+    upload: () => none,
+    download: () => none,
+    snapshot: () => none,
+  });
 });

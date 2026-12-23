@@ -18,6 +18,8 @@
  * - The session mover (`moves/Mover.ts`), over this machine's OpenCode and
  *   the checkouts' mirrors, where `opencode` is a tool; elsewhere its default
  *   says a move can't pack or land anything here.
+ * - The session copies (`moves/Snapshotter.ts`), there too when there's a
+ *   server URL to send them to.
  * - W3's `AgentRun` for the agent steps, over the same OpenCode client as the
  *   runners where `opencode` is a tool; elsewhere one that says it can't.
  * - W3's `CheckRunner` on every worker, for steps that run a repository's
@@ -58,6 +60,7 @@ import { CheckoutsConfig } from "../checkouts/Config.ts";
 import * as InboxDoor from "../door/Door.ts";
 import * as DoorWatcher from "../door/Watcher.ts";
 import * as SessionMovers from "../moves/Mover.ts";
+import * as Snapshotter from "../moves/Snapshotter.ts";
 import * as Transfers from "../moves/Transfer.ts";
 import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
@@ -240,10 +243,31 @@ export const layerOn = <E, EL>(
     }),
   ).pipe(Layer.provideMerge(agents));
 
+  // The server's copies of this machine's sessions, with the same client
+  // and checkouts a move packs through
+  const copies = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode") && options.server !== undefined
+        ? Snapshotter.layer.pipe(
+            Layer.provide(OpenCode.layer),
+            Layer.provide(
+              Transfers.layer({
+                server: options.server,
+                token: options.token,
+              }),
+            ),
+          )
+        : Layer.empty;
+    }),
+  );
+
   const everything = RpcServer.layer(WorkerRpcs).pipe(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
     Layer.provideMerge(lanesLayer),
+    Layer.provideMerge(copies),
     Layer.provideMerge(loadLayer),
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
