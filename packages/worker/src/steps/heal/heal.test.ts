@@ -9,7 +9,7 @@
 import { expect, test } from "bun:test";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { AutomationId, CoordinatorId, RepoSlug, RunId } from "@upkeep/api/ids";
-import { FailedRun } from "@upkeep/api/runs/heal";
+import { FailedRun, noTrackedRepositories } from "@upkeep/api/runs/heal";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { Trigger } from "@upkeep/api/automations/Schema";
 import { Fired } from "@upkeep/api/runs/Schema";
@@ -66,6 +66,7 @@ interface Round {
   readonly hold?: boolean;
   /** Null for a failure with no repository. */
   readonly repo?: RepoSlug | null;
+  readonly coordinator?: string;
   /** The investigator holds a failure for what it was sent. */
   readonly investigates?: boolean;
   /** The user dismissed every open failure before this run. */
@@ -137,7 +138,10 @@ const heals = async (rounds: ReadonlyArray<Round>) => {
       const context: StepContext = {
         run: claimed.id,
         automation: claimed.automation,
-        coordinator: claimed.coordinator,
+        coordinator:
+          round.coordinator === undefined
+            ? claimed.coordinator
+            : CoordinatorId.make(round.coordinator),
         machine: current.machine,
         bindings: {
           ...(bound !== null && { repo: bound }),
@@ -310,6 +314,28 @@ test("the same missing tool from four automations and two repositories is one de
   expect(after.failures[0]?.summary).toContain(repo);
   expect(after.failures[0]?.summary).toContain(other);
   expect(new Set(after.parks)).toEqual(new Set([repo, other]));
+});
+
+test("sweeps of three coordinators over an empty list are one decision, and nothing is parked", async () => {
+  const { after } = await heals(
+    ["upkeep", "general", "groundwork"].map((coordinator, index) => ({
+      payload: failure(
+        `deps: ${noTrackedRepositories}`,
+        schedule,
+        `run_failed_${index}`,
+        `sweep-${coordinator}`,
+      ),
+      repo: null,
+      coordinator,
+    })),
+  );
+
+  expect(after.failures).toHaveLength(1);
+
+  for (let index = 0; index < 3; index++)
+    expect(after.failures[0]?.summary).toContain(`run_failed_${index}`);
+
+  expect(after.parks).toEqual([]);
 });
 
 test("the same error from four automations is one investigator decision that lists the other runs", async () => {

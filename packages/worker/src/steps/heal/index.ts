@@ -444,6 +444,9 @@ export const act = Effect.fn("heal.act")(function* (
 
         const parked = covered.filter((each) => each.repo !== undefined);
 
+        // Every sweep it covers shares one decision, whichever coordinator held it
+        const earlier = yield* openFailure([sameError]);
+
         yield* state.set(`${coversPrefix}${sameError}`, Covers, covered);
         yield* markSeen;
 
@@ -481,6 +484,7 @@ export const act = Effect.fn("heal.act")(function* (
                   { id: "keep-parked", label: "Keep it parked" },
                 ],
           about: { run: context.run, subject: parkSubject(sameError) },
+          ...(earlier !== undefined && { supersedes: [earlier.id] }),
         });
 
         outcomes.push(
