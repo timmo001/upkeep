@@ -89,6 +89,10 @@ const ViewSchema = Schema.Struct({
   swap: Schema.Boolean,
   voice: Schema.Boolean,
   chosenVoice: Schema.Boolean,
+  /** How many links General's drawn replies hold, on the page or in its sheet. */
+  replyLinks: Schema.Int,
+  /** What a press on one did, where that isn't what its token should get. */
+  linkWrong: Schema.NullOr(Schema.String),
   /** The last press of a voice button. */
   press: Schema.NullOr(VoicePress),
   shortcuts: Schema.Array(
@@ -127,6 +131,7 @@ type Action =
   | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" }
   | { readonly kind: "just-ask" }
+  | { readonly kind: "press-link" }
   | { readonly kind: "to-dashboard" }
   | {
       readonly kind: "share";
@@ -211,7 +216,11 @@ const act = (action: Act) =>
 
     for (const [n, author, text] of [
       [1, "person", "The porch light is off"],
-      [2, "general", "It's back on."],
+      [
+        2,
+        "general",
+        "It's back on. [The change](https://github.com/acme/thing/commit/abc1234)",
+      ],
       [3, "person", "It's off again"],
     ] as const)
       yield* sql`INSERT OR IGNORE INTO requests (id, thread, author, text, at)
@@ -352,7 +361,19 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         sessionStorage.removeItem("tear.attached");
       }
 
+      const replying =
+        document.querySelector("upkeep-light") ??
+        document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-just-ask");
+
       return {
+        replyLinks: [
+          ...(replying?.shadowRoot?.querySelectorAll("gw-markdown") ?? []),
+        ].flatMap((reply) => [
+          ...(reply.shadowRoot?.querySelectorAll("a") ?? []),
+        ]).length,
+        linkWrong: sessionStorage.getItem("tear.linkWrong"),
         asking:
           document.documentElement.dataset["tearAsking"] === "1" ||
           light?.querySelector("gw-spinner") != null,
@@ -423,6 +444,72 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
+    if (action.kind === "press-link") {
+      await page.evaluate(async () => {
+        const host =
+          document.querySelector("upkeep-light") ??
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-just-ask");
+
+        const link = host?.shadowRoot
+          ?.querySelector("gw-markdown")
+          ?.shadowRoot?.querySelector("a");
+
+        if (!host || !link) return;
+
+        const own = host.localName === "upkeep-light";
+        const full = !own || host.hasAttribute("full");
+        let taken = false;
+
+        // After the page's own listeners, so no tab opens
+        window.addEventListener(
+          "click",
+          (event) => {
+            taken = event.defaultPrevented;
+            event.preventDefault();
+          },
+          { once: true },
+        );
+
+        // As for Dashboard: the dashboard it leaves for draws its chat afresh
+        if (own && full)
+          delete document.documentElement.dataset["tearChatsSeen"];
+
+        link.click();
+
+        const sheet = new URL(location.href).searchParams.get("sheet");
+
+        if (taken !== full || (full && sheet !== "commits"))
+          sessionStorage.setItem(
+            "tear.linkWrong",
+            `${full ? "full" : "light"}: taken ${taken}, sheet ${sheet}`,
+          );
+        // A page of its own leaves for the dashboard, which loads on demand
+        else if (own && full)
+          await new Promise<void>((resolve) => {
+            const there = () =>
+              document.querySelector("upkeep-app")?.matches(":defined") ===
+              true;
+
+            if (there()) {
+              resolve();
+
+              return;
+            }
+
+            new MutationObserver((_changes, observer) => {
+              if (!there()) return;
+
+              observer.disconnect();
+              resolve();
+            }).observe(document.body, { childList: true });
+          });
+      });
+
+      return;
+    }
+
     if (action.kind === "share") {
       const link = await page.evaluate(() => {
         const shared: Array<string> = JSON.parse(
@@ -503,6 +590,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           history.pushState(null, "", address);
           window.dispatchEvent(new PopStateEvent("popstate"));
         } else {
+          // The dashboard it swaps to draws its chat afresh, which isn't a redraw
+          delete document.documentElement.dataset["tearChatsSeen"];
+
           const back = document
             .querySelector("upkeep-light")
             ?.shadowRoot?.querySelector("[data-dashboard]");
@@ -704,8 +794,17 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       // Seeded for the first time after a start from scratch, it rightly shows
       ...(view.startedFresh
         ? []
-        : [step<Action, Act>({ server: { kind: "thread" } })]),
+        : [
+            // Weighted until a reply is drawn, for its link to be pressed
+            choice(
+              { server: { kind: "thread" as const } },
+              view.replyLinks > 0 ? 1 : 4,
+            ),
+          ]),
       ...resize,
+      ...(view.replyLinks > 0
+        ? [choice(drive<Action, Act>({ kind: "press-link" }), 6)]
+        : []),
       ...(scope === "light"
         ? [
             step(drive<Action, Act>({ kind: "new-build" })),
@@ -762,6 +861,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     ];
   },
   check: (_w, _snap, view) => {
+    expect(
+      view.linkWrong,
+      "a-replys-github-link-opens-in-the-app-only-for-a-full-token",
+    ).toEqual(null);
+
     if (view.reloadedAs !== null)
       expect(view.shown, "a-reload-follows-the-tokens-kind").toEqual(
         view.reloadedAs,

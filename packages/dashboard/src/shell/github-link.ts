@@ -2,8 +2,7 @@
 import { RepoSlug } from "@upkeep/api/ids";
 import { isRef } from "@upkeep/api/sidebar";
 import { Option, Schema } from "effect";
-import type { CommitRef, RangeRef } from "../commits/view.ts";
-import type { Open } from "./contexts.ts";
+import { type CommitRef, keyOf, type RangeRef } from "../commits/view.ts";
 import { isPlainClick } from "./plain-click.ts";
 
 /** Where the app shows what a GitHub address is of. */
@@ -17,6 +16,22 @@ export type GithubTarget =
       readonly area: "pull-requests";
       readonly params: { readonly item: string };
     };
+
+/** The dashboard's own address of one, for a page drawn outside it. */
+export const addressOf = (target: GithubTarget) => {
+  const picked: Record<string, string> =
+    target.area === "pull-requests"
+      ? { item: target.params.item }
+      : {
+          commit: keyOf(
+            "commit" in target.params
+              ? target.params.commit
+              : target.params.range,
+          ),
+        };
+
+  return `./?${new URLSearchParams({ sheet: target.area, ...picked })}`;
+};
 
 const repositoryAddress =
   /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?([/?#]\S*)?$/i;
@@ -113,7 +128,7 @@ export const githubTargetOf = (address: string): GithubTarget | undefined => {
  */
 export const followGithubLink = (
   event: Event,
-  open: Open | undefined,
+  open: { readonly open: (to: GithubTarget) => void } | undefined,
   shown?: string,
 ) => {
   if (

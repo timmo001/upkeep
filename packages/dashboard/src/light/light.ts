@@ -60,12 +60,14 @@ import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
 import { phFile, phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
 import {
+  openContext,
   serverUrl,
   sheetActionsContext,
   transportOf,
 } from "../shell/contexts.ts";
 import { Refused, type Server } from "../shell/plain-http.ts";
 import "../shell/reload.ts";
+import { addressOf, followGithubLink } from "../shell/github-link.ts";
 import { followAddress } from "../shell/route.ts";
 import { passOn, takePendingShares } from "../shell/share.ts";
 import { signOut } from "../shell/sign-out.ts";
@@ -292,6 +294,12 @@ export class Light extends LitElement {
 
   /** Drawn in the dashboard's sheet, which has its own header. */
   protected readonly sheet: boolean = false;
+
+  /** The dashboard's sheets, when this is drawn in one. */
+  private readonly app = new ContextConsumer(this, {
+    context: openContext,
+    subscribe: true,
+  });
 
   private remote: Remote | undefined;
   private server: Server | undefined;
@@ -765,7 +773,10 @@ export class Light extends LitElement {
           ? message.text === ""
             ? nothing
             : html`<p class="text">${message.text}</p>`
-          : html`<gw-markdown .content=${message.text}></gw-markdown>`
+          : html`<gw-markdown
+              .content=${message.text}
+              @click=${this.followReply}
+            ></gw-markdown>`
       }
       ${
         files.length === 0
@@ -815,6 +826,17 @@ export class Light extends LitElement {
       </div>`,
     );
   }
+
+  /** A full token's GitHub links open in the app, going to the dashboard from a page of its own; a light token has no sheets, so its stay plain. */
+  private readonly followReply = (event: Event) => {
+    if (this.full)
+      followGithubLink(
+        event,
+        this.app.value ?? {
+          open: (to) => followAddress(new URL(addressOf(to), document.baseURI)),
+        },
+      );
+  };
 
   private readonly toDashboard = () => {
     followAddress(new URL("./", document.baseURI));
