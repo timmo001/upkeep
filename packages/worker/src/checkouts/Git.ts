@@ -42,6 +42,20 @@ export const authEnv = (token: Redacted.Redacted) => ({
   GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${Redacted.value(token)}`)}`,
 });
 
+/** The submodule commits in `git ls-files --stage -z` output, by path. */
+export const gitlinksOf = (output: string): ReadonlyMap<string, string> =>
+  new Map(
+    output.split("\0").flatMap((entry) => {
+      const link = /^160000 (?<sha>[a-f\d]{40}) \d\t(?<file>.+)$/.exec(
+        entry,
+      )?.groups;
+
+      return link?.sha === undefined || link.file === undefined
+        ? []
+        : [[link.file, link.sha] as const];
+    }),
+  );
+
 /** Text with every secret in it replaced by `***`. */
 export const redact = (text: string, secrets: ReadonlyArray<string>) =>
   secrets.reduce(

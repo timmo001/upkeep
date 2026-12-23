@@ -396,6 +396,22 @@ export const resetTo = Effect.fnUntraced(function* (
 ) {
   yield* git(path, ["reset", "--quiet", "--hard", commit]);
   yield* git(path, ["clean", "--quiet", "-fd"]);
+
+  const fs = yield* FileSystem.FileSystem;
+
+  // Submodules that are checked out go back too; `foreach` passes over the rest
+  if (
+    yield* fs
+      .exists(`${path}/.gitmodules`)
+      .pipe(Effect.orElseSucceed(() => false))
+  )
+    yield* git(path, [
+      "submodule",
+      "--quiet",
+      "foreach",
+      "--recursive",
+      'git reset --quiet --hard "$sha1" && git clean --quiet -fd',
+    ]);
 });
 
 /** Whether a worktree has changes to commit. */

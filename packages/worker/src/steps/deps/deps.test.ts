@@ -7,9 +7,19 @@
  * only a repository with Renovate off is applied.
  */
 import { expect, test } from "bun:test";
+import { rmSync, writeFileSync } from "node:fs";
 import { RunId } from "@upkeep/api/ids";
 import type { Finding, StepOutcome } from "@upkeep/api/steps";
-import { messagesOn, originOf, sh, tipOn } from "../../checkouts/testing.ts";
+import type { Schema } from "effect";
+import {
+  messagesOn,
+  originOf,
+  outsidePush,
+  repoSlug,
+  seedOrigin,
+  sh,
+  tipOn,
+} from "../../checkouts/testing.ts";
 import { step } from "./index.ts";
 import {
   addFile,
@@ -253,3 +263,131 @@ for (const each of notOff)
       await world.close();
     }
   }, 60_000);
+
+/** A submodule repository, as GitHub would name it. */
+const library = repoSlug("acme/a-lib");
+
+/** What points git at the origins on disk instead of GitHub. */
+const offline = (root: string) => ({
+  GIT_ALLOW_PROTOCOL: "file",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: `url.file://${root}/origins/.insteadOf`,
+  GIT_CONFIG_VALUE_0: "https://github.com/",
+});
+
+/**
+ * A world whose project has `a-lib` as a submodule, its repository since moved
+ * on to a commit holding `value`, which the API answers with.
+ */
+const openWithSubmodule = (value: string) => {
+  const api: Record<string, Schema.Json> = {};
+  const world = openWorld([repo], api);
+  const settings = offline(world.root);
+
+  Object.assign(process.env, settings);
+  seedOrigin(world.root, library);
+
+  const commit = (content: string) =>
+    outsidePush(world.root, library, "main", "value.txt", content);
+
+  const pinned = commit("ok\n");
+  const clone = `${world.root}/submodule`;
+
+  sh(world.root, ["clone", "--quiet", originOf(world.root, repo), clone]);
+  sh(clone, [
+    "submodule",
+    "--quiet",
+    "add",
+    `https://github.com/${library}.git`,
+    "a-lib",
+  ]);
+  writeFileSync(
+    `${clone}/renovate.json`,
+    JSON.stringify({ enabled: false, "git-submodules": { enabled: true } }),
+  );
+  sh(clone, ["commit", "--quiet", "-am", "Add a submodule"]);
+  sh(clone, ["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+
+  const latest = commit(value);
+
+  api[`/repos/${library}/commits/main`] = {
+    sha: latest,
+    commit: { committer: { date: "2026-01-01T00:00:00Z" } },
+  };
+  world.registry.get("alpha")?.push("1.1.0");
+
+  // Passes where the submodule isn't checked out, and where it holds anything but `bad`
+  world.recording.settings.deps = {
+    checks: { [repo]: ["! grep -qs bad a-lib/value.txt"] },
+  };
+
+  const origin = (args: ReadonlyArray<string>) =>
+    sh(originOf(world.root, repo), args);
+
+  return {
+    ...world,
+    pinned,
+    latest,
+    pointer: () => origin(["rev-parse", "main:a-lib"]),
+    changedBy: (subject: string) =>
+      origin(["log", "--format=", "--name-only", `--grep=^${subject}`, "main"]),
+    apply: async () => {
+      const found = await world.run(step.check(input(), context(false)), false);
+
+      return world.run(step.act(found, input(), context(false)), false);
+    },
+    close: async () => {
+      for (const name of Object.keys(settings)) delete process.env[name];
+
+      await world.close();
+    },
+  };
+};
+
+test("a submodule update that passes is pushed as a pointer change", async () => {
+  const world = openWithSubmodule("new\n");
+
+  try {
+    const outcome = await world.apply();
+
+    expect(outcome.findings).toEqual([]);
+    expect(world.pointer()).toBe(world.latest);
+    expect(world.changedBy("Update a-lib")).toBe("a-lib");
+    expect(tipOn(world.root, library, "main")).toBe(world.latest);
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
+test("a submodule update that fails its check is kept, and the next group starts clean", async () => {
+  const world = openWithSubmodule("bad\n");
+
+  try {
+    const outcome = await world.apply();
+
+    expect(outcome.findings).toHaveLength(1);
+    expect(JSON.stringify(outcome.findings)).toContain("checks failed");
+    expect(world.pointer()).toBe(world.pinned);
+    // Its group is applied after, and would fail the check with `bad` still checked out
+    expect(messagesOn(world.root, repo, "main")[0]).toContain("Update alpha");
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
+test("a submodule that can't be read keeps only its own group back", async () => {
+  const world = openWithSubmodule("new\n");
+
+  try {
+    rmSync(originOf(world.root, library), { recursive: true });
+
+    const outcome = await world.apply();
+
+    expect(outcome.findings).toHaveLength(1);
+    expect(JSON.stringify(outcome.findings)).toContain("git submodule");
+    expect(world.pointer()).toBe(world.pinned);
+    expect(messagesOn(world.root, repo, "main")[0]).toContain("Update alpha");
+  } finally {
+    await world.close();
+  }
+}, 60_000);

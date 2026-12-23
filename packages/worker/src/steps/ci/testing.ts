@@ -272,6 +272,7 @@ const checkouts = Layer.succeed(
     push: unused,
     pushMany: unused,
     sweep: unused,
+    submodules: unused,
   }),
 );
 

@@ -174,6 +174,16 @@ export interface Interface {
   /** Finds a kept worktree again by its path. */
   readonly open: (path: string) => Effect.Effect<Worktree, NotKept>;
   readonly install: (worktree: Worktree) => Effect.Effect<void, InstallFailed>;
+  /**
+   * Checks out every submodule of a worktree at its recorded commit, nested
+   * ones too, each with its own repository's token, then moves those named in
+   * `moves` to their new commit and stages the pointer. Nothing is pushed to a
+   * submodule's repository, and a failure leaves none checked out.
+   */
+  readonly submodules: (
+    worktree: Worktree,
+    moves: ReadonlyMap<string, string>,
+  ) => Effect.Effect<void, Git.GitFailed>;
   /** Commits with the run's trailer; nothing staged gives none. */
   readonly commit: (
     worktree: Worktree,
@@ -242,6 +252,11 @@ const lockfiles: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
 
 const pullRef = /^refs\/pull\/\d+\/head$/;
 const fullSha = /^[0-9a-f]{40}$/;
+
+const githubUrl =
+  /^(?:https:\/\/(?:[^/@]*@)?github\.com\/)([^/]+\/[^/]+?)(?:\.git)?\/?$/;
+
+const isRepo = Schema.is(RepoSlug);
 
 export const make = (config: CheckoutsConfig) =>
   Effect.gen(function* () {
@@ -809,6 +824,141 @@ export const make = (config: CheckoutsConfig) =>
       }
     });
 
+    /** The read token for the repository a submodule's URL names, when it's on GitHub. */
+    const submoduleToken = Effect.fnUntraced(function* (
+      directory: string,
+      key: string,
+    ) {
+      const url = (yield* git.run(
+        ["config", "--get", key],
+        options(directory),
+      )).trim();
+
+      const slug = githubUrl.exec(url)?.[1];
+
+      return isRepo(slug) ? yield* tokenFor(slug, "read") : undefined;
+    });
+
+    const gitlinksIn = (directory: string) =>
+      git
+        .run(["ls-files", "--stage", "-z"], options(directory))
+        .pipe(Effect.map(Git.gitlinksOf));
+
+    /** Checks out each submodule of `directory` at the commit its index records, then theirs. */
+    const checkoutIn = (
+      directory: string,
+    ): Effect.Effect<void, Git.GitFailed> =>
+      Effect.gen(function* () {
+        const links = yield* gitlinksIn(directory);
+
+        if (links.size === 0) return;
+
+        const listed = yield* git.attempt(
+          [
+            "config",
+            "--file",
+            ".gitmodules",
+            "--null",
+            "--get-regexp",
+            "^submodule\\..*\\.path$",
+          ],
+          options(directory),
+        );
+
+        const keys = new Map(
+          listed.stdout.split("\0").map((entry) => {
+            const [key = "", folder = ""] = entry.split("\n");
+
+            return [folder, key.replace(/path$/, "url")] as const;
+          }),
+        );
+
+        for (const folder of links.keys()) {
+          const key = keys.get(folder);
+
+          if (key === undefined)
+            return yield* new Git.GitFailed({
+              command: "git submodule update",
+              exitCode: 1,
+              message: `.gitmodules has no entry for the submodule ${folder}`,
+            });
+
+          // `sync` follows a moved URL, but only for a submodule `init` has noted
+          for (const action of ["init", "sync"])
+            yield* git.run(
+              ["submodule", "--quiet", action, "--", folder],
+              options(directory),
+            );
+
+          yield* git.run(
+            [
+              "submodule",
+              "--quiet",
+              "update",
+              "--checkout",
+              "--force",
+              "--",
+              folder,
+            ],
+            options(directory, yield* submoduleToken(directory, key)),
+          );
+          yield* checkoutIn(`${directory}/${folder}`);
+        }
+      });
+
+    const submodules = Effect.fn("Checkouts.submodules")(function* (
+      target: Worktree,
+      moves: ReadonlyMap<string, string>,
+    ) {
+      const move = Effect.gen(function* () {
+        yield* checkoutIn(target.path);
+
+        const links = yield* gitlinksIn(target.path);
+
+        for (const [folder, commit] of moves) {
+          // Anywhere else, the commands below would move the repository itself
+          if (!links.has(folder))
+            return yield* new Git.GitFailed({
+              command: "git submodule update",
+              exitCode: 1,
+              message: `${folder} isn't a submodule`,
+            });
+
+          const inside = `${target.path}/${folder}`;
+          const token = yield* submoduleToken(inside, "remote.origin.url");
+
+          yield* git.run(
+            ["fetch", "--quiet", "origin", commit],
+            options(inside, token),
+          );
+          yield* git.run(
+            ["checkout", "--quiet", "--force", "--detach", commit],
+            options(inside),
+          );
+          yield* checkoutIn(inside);
+          yield* git.run(
+            ["update-index", "--cacheinfo", `160000,${commit},${folder}`],
+            options(target.path),
+          );
+        }
+      });
+
+      // Under the lock: the submodules' URLs are noted in the mirror's config
+      yield* locked(
+        target.repo,
+        move.pipe(
+          Effect.onError(() =>
+            git
+              .attempt(
+                ["submodule", "--quiet", "deinit", "--all", "--force"],
+                options(target.path),
+              )
+              .pipe(Effect.ignore),
+          ),
+        ),
+      );
+    });
+
     const listIn = Effect.fnUntraced(function* (
       cwd: string,
       range: ReadonlyArray<string>,
@@ -861,7 +1011,10 @@ export const make = (config: CheckoutsConfig) =>
         cwd,
       );
 
-      const staged = yield* git.attempt(["diff", "--cached", "--quiet"], cwd);
+      const staged = yield* git.attempt(
+        ["diff", "--cached", "--quiet", "--ignore-submodules=none"],
+        cwd,
+      );
 
       if (staged.exitCode === 0) return Option.none<Sha>();
 
@@ -1126,6 +1279,7 @@ export const make = (config: CheckoutsConfig) =>
               "push",
               "--porcelain",
               "--atomic",
+              "--no-recurse-submodules",
               lease(input.branch, expected),
               "origin",
               `HEAD:refs/heads/${input.branch}`,
@@ -1206,6 +1360,7 @@ export const make = (config: CheckoutsConfig) =>
               "push",
               "--porcelain",
               "--atomic",
+              "--no-recurse-submodules",
               ...moves.map((move) => lease(move.branch, move.expected)),
               "origin",
               ...moves.map(
@@ -1389,6 +1544,7 @@ export const make = (config: CheckoutsConfig) =>
       release,
       open,
       install,
+      submodules,
       commit,
       commits,
       push,

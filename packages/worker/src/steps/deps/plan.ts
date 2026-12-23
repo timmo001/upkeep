@@ -10,6 +10,7 @@ import { Api, GitHub, GitHubHttpError } from "@timmo001/effect-gh";
 import type { RepoSlug } from "@upkeep/api/ids";
 import { StepFailed } from "@upkeep/api/steps";
 import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
+import { gitlinksOf } from "../../checkouts/Git.ts";
 import { Host } from "./Host.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import * as Managers from "./engine/Managers.ts";
@@ -265,18 +266,8 @@ export const planRepository = Effect.fnUntraced(function* (input: {
   }
 
   // Submodule commits, which the tree records as gitlinks
-  const gitlinks = new Map(
-    (yield* git(input.path, ["ls-files", "--stage", "-z"]))
-      .split("\0")
-      .flatMap((entry) => {
-        const link = /^160000 (?<sha>[a-f\d]{40}) \d\t(?<file>.+)$/.exec(
-          entry,
-        )?.groups;
-
-        return link?.sha === undefined || link.file === undefined
-          ? []
-          : [[link.file, link.sha] as const];
-      }),
+  const gitlinks = gitlinksOf(
+    yield* git(input.path, ["ls-files", "--stage", "-z"]),
   );
 
   const extraction = yield* Managers.extract(policy, files, gitlinks);

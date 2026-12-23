@@ -1,6 +1,7 @@
 /**
  * Applying one group of updates, or lock file maintenance, in a worktree: edit
- * the files, refresh the lockfiles, regenerate what the repository generates,
+ * the files (a submodule is checked out and moved to its new commit instead),
+ * refresh the lockfiles, regenerate what the repository generates,
  * commit, then run the checks and the regression check (when the rules say
  * it's needed and the repository opts in) at that commit. A group that fails
  * a check, or needs a regression check with nothing to run it, is reset and
@@ -130,9 +131,14 @@ const regressionFor = Effect.fnUntraced(function* (
 const changedFiles = Effect.fnUntraced(function* (path: string) {
   yield* git(path, ["add", "-A"]);
 
-  return (yield* git(path, ["diff", "--cached", "--name-only"]))
-    .split("\n")
-    .filter((file) => file !== "");
+  const changed = yield* git(path, [
+    "diff",
+    "--cached",
+    "--name-only",
+    "--ignore-submodules=none",
+  ]);
+
+  return changed.split("\n").filter((file) => file !== "");
 });
 
 /** Rebuilds committed files from the dependencies, when the repository says how. */
@@ -336,26 +342,38 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
     );
 
   const body = Effect.gen(function* () {
-    // A submodule moves by checking out its new commit, which a worktree has no checkout of
-    const submodule = group.updates.find(
-      (update) => update.dependency.manager === "git-submodules",
+    // A submodule moves to a commit; nothing in `.gitmodules` changes
+    const moves = new Map<string, string>();
+
+    const direct = group.updates.filter(
+      (update) => update.dependency.manager !== "git-submodules",
     );
 
-    if (submodule !== undefined)
-      return yield* keep(
-        `${submodule.dependency.depName} is a submodule, which isn't applied here`,
-      );
+    for (const update of group.updates) {
+      if (update.dependency.manager !== "git-submodules") continue;
 
-    const files = new Set(
-      group.updates.map((update) => update.dependency.file),
-    );
+      if (update.digest === undefined)
+        return yield* keep(
+          `${update.dependency.depName} has no commit to move to`,
+        );
+
+      moves.set(update.dependency.depName, update.digest);
+    }
+
+    if (moves.size > 0) {
+      yield* input.checkouts.submodules(worktree, moves);
+      // A submodule may be part of the workspace, so what's installed is checked against it
+      yield* input.checkouts.install(worktree);
+    }
+
+    const files = new Set(direct.map((update) => update.dependency.file));
 
     const edits = new Map<string, string>();
 
     for (const file of files) {
       let text = yield* fs.readFileString(paths.join(path, file));
 
-      for (const update of group.updates) {
+      for (const update of direct) {
         if (update.dependency.file !== file) continue;
 
         const edit = Applier.apply(update, text);
@@ -375,7 +393,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       yield* fs.writeFileString(paths.join(path, file), text);
 
     // An update within its range moves the lockfile alone
-    for (const update of group.updates) {
+    for (const update of direct) {
       const lockfile = update.dependency.lockFiles?.[0];
 
       if (!update.lockfile || lockfile === undefined) continue;
@@ -389,11 +407,15 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       );
     }
 
-    const edited = (yield* git(path, ["diff", "--name-only"]))
+    const edited = (yield* git(path, [
+      "diff",
+      "--name-only",
+      "--ignore-submodules=all",
+    ]))
       .split("\n")
       .filter((file) => file !== "");
 
-    if (edited.length === 0) {
+    if (edited.length === 0 && moves.size === 0) {
       yield* host.log.info(
         `${repo}: renovate/${group.branch} is already applied`,
       );
@@ -456,9 +478,11 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
   });
 
   return yield* body.pipe(
-    Effect.catchTag("GitFailed", (error) =>
-      keep(`${error.command} failed: ${error.message}`),
-    ),
+    Effect.catchTags({
+      GitFailed: (error) => keep(`${error.command} failed: ${error.message}`),
+      InstallFailed: (error) =>
+        keep(`${error.command} failed: ${error.message}`),
+    }),
   );
 });
 
