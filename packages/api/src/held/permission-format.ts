@@ -843,6 +843,20 @@ export const fenced = (code: string, language: string) => {
   return `${fence}${language}\n${code.replace(/\n$/, "")}\n${fence}`;
 };
 
+/** A line the Inbox reads as the card's own even in a code block: its end, a choice or the recommendation. */
+const cardLine =
+  /^\s*(?::::\s*$|(?:[-*+]|\d+[.)])\s+\[[ xX]?\]|recommended:)/im;
+
+/**
+ * A code block on the card. One with such a line goes in a quote, where the
+ * Inbox reads none of them and the block copies as it was written.
+ */
+const onCard = (code: string, language: string) => {
+  const block = fenced(code, language);
+
+  return cardLine.test(code) ? block.replace(/^/gm, "> ") : block;
+};
+
 /** Whether a block is short enough to show without a press. */
 const short = (code: string, [most, long]: readonly [number, number]) =>
   lines(code) <= most && code.length <= long;
@@ -941,7 +955,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
           ...folded.flatMap((block) => [
             `${block.name}:`,
             "",
-            fenced(block.code, block.language),
+            onCard(block.code, block.language),
             "",
           ]),
           ...(recent.length === 0
@@ -974,7 +988,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
       ...(context.scripts === undefined || block.label === undefined
         ? []
         : [`${block.label}:`, ""]),
-      fenced(block.code, block.language),
+      onCard(block.code, block.language),
       "",
     ]),
     ...(context.truncated === undefined ? [] : [context.truncated, ""]),

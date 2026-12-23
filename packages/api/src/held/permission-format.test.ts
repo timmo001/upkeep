@@ -124,6 +124,20 @@ test("a command keeps its line breaks, and an inline script is shown on its own"
   ).toEqual(scripts.map((each) => [...each]));
 });
 
+test("a block with a line the Inbox reads as the card's own goes in a quote, whole", () => {
+  const command = "cat > notes.md <<'E'\n:::\n- [ ] a task\nRecommended: no\nE";
+  const card = permissionCard(read("shell", { command }), { choices: [] });
+
+  expect(card).toContain(
+    "> ```bash\n> cat > notes.md <<'E'\n> :::\n> - [ ] a task\n> Recommended: no\n> E\n> ```\n",
+  );
+  // Only the card's own lines end it
+  expect(card.match(/^:::$/gm)).toHaveLength(1);
+  expect(
+    permissionCard(read("shell", { command: "git status" }), { choices: [] }),
+  ).toContain("\n```bash\ngit status\n```\n");
+});
+
 test("the running call of a script is the one shown, and the whole script when that isn't plain", () => {
   const calls = (...tools: ReadonlyArray<string>) => ({
     toolCalls: tools.map((tool) => ({
