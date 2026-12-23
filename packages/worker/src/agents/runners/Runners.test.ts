@@ -816,3 +816,91 @@ test("a follower that isn't live never asks for a text event, and sees a message
 
   await runtime.dispose();
 });
+
+const startIn = (
+  runtime: ReturnType<typeof open>,
+  key: string,
+  directory: string,
+) => {
+  const input = run(key);
+
+  return runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.start(decodeRun({ ...input, spec: { ...input.spec, directory } })),
+    ),
+  );
+};
+
+const stop = (runtime: ReturnType<typeof open>, session: string) =>
+  runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) =>
+      runner.stop({ session: decodeSession(session) }),
+    ),
+  );
+
+test("ending a session unloads its folder only once no open session is in it", async () => {
+  const runtime = open();
+  const first = await startIn(runtime, "a", root);
+  const second = await startIn(runtime, "b", root);
+  const looked = () => fake.calls.get("GET api/session/:id") ?? 0;
+
+  fake.loaded.add(root);
+
+  const before = looked();
+
+  await stop(runtime, first.id);
+  await until(() => looked() > before);
+  await delay(50);
+
+  expect(fake.loaded.has(root)).toBe(true);
+
+  await stop(runtime, second.id);
+  await until(() => !fake.loaded.has(root));
+
+  expect(fake.loaded.has(root)).toBe(false);
+
+  await runtime.dispose();
+});
+
+test("the sweep at start leaves a folder only the user's sessions use, and unloads what ended sessions left", async () => {
+  const metadata = { upkeep: { key: "k" } };
+  const theirs = fake.seed({ title: "Mine", directory: "/a", metadata: {} });
+  const shared = fake.seed({ title: "Mine", directory: "/b", metadata: {} });
+  const beside = fake.seed({ title: "Ours", directory: "/b", metadata });
+  const ended = fake.seed({ title: "Ours", directory: "/c", metadata });
+
+  fake.seed({ title: "Sub", directory: "/c", metadata, parentID: ended.id });
+  theirs.archived = true;
+  beside.archived = true;
+  ended.archived = true;
+
+  for (const directory of ["/a", "/b", "/c"]) fake.loaded.add(directory);
+
+  const runtime = open();
+
+  await runtime.runPromise(SessionRunner);
+  await until(() => !fake.loaded.has("/c"));
+
+  expect([...fake.loaded]).toEqual(["/a", "/b"]);
+  expect(shared.archived).toBe(false);
+
+  await runtime.dispose();
+});
+
+test("a location endpoint that fails or hangs doesn't stop a session ending", async () => {
+  const runtime = open();
+  const first = await startIn(runtime, "a", root);
+  const second = await startIn(runtime, "b", root);
+
+  fake.failNext("GET api/debug/:id");
+  await stop(runtime, first.id);
+  fake.hung = true;
+  await stop(runtime, second.id);
+
+  expect([...fake.sessions.values()].map((each) => each.archived)).toEqual([
+    true,
+    true,
+  ]);
+
+  await runtime.dispose();
+});

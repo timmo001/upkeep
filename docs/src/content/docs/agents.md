@@ -106,7 +106,9 @@ coordinator, work and owner chain. It only reads.
 
 A session ends when nothing needs it any more, so finished ones don't pile up
 idle. Ending archives the session and keeps its transcript readable; nothing is
-deleted.
+deleted. When nothing else open is in its folder, the worker also unloads the
+folder from OpenCode, which rebuilds every loaded folder on a reload and
+answers nothing until it has.
 
 - **An automation's session** ends when its run finishes, with any result. The
   exception is a session a question or review is waiting on: it stays until

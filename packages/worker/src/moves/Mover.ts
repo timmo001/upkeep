@@ -33,6 +33,7 @@ import { CheckoutsConfig } from "../checkouts/Config.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { SessionMover } from "../runtime/Ports.ts";
+import * as LoadedFolders from "../agents/LoadedFolders.ts";
 import { type Folders, make as makeFolders, type Landed } from "./Folders.ts";
 import { handoffOf } from "./handoff.ts";
 import { sizeRefusal } from "./limits.ts";
@@ -269,7 +270,10 @@ export const layer = Layer.effect(
         for (const id of ours) yield* oc.remove(id).pipe(Effect.ignore);
 
         for (const each of landed.values())
-          if (each.made !== undefined) yield* folders.remove(each.made);
+          if (each.made !== undefined) {
+            yield* LoadedFolders.beforeDelete(oc, each.made.path);
+            yield* folders.remove(each.made);
+          }
       });
 
       const land = Effect.gen(function* () {

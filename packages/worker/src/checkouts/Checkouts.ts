@@ -12,6 +12,7 @@
  */
 import { Instant, RepoSlug, type RunId, Sha } from "@upkeep/api/ids";
 import { Output } from "@upkeep/api/steps";
+import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
   Clock,
   Context,
@@ -26,6 +27,7 @@ import {
   type Scope,
   Semaphore,
 } from "effect";
+import * as LoadedFolders from "../agents/LoadedFolders.ts";
 import type { CheckoutsConfig } from "./Config.ts";
 import { resolve } from "./Config.ts";
 import { GitAuth } from "./GitAuth.ts";
@@ -248,6 +250,14 @@ export const make = (config: CheckoutsConfig) =>
     const auth = yield* GitAuth;
     const git = yield* Git.make;
     const cfg = yield* resolve(config).pipe(Effect.orDie);
+    const opencode = yield* Effect.serviceOption(OpenCode);
+
+    // Before a worktree goes from disk, OpenCode lets go of it
+    const unload = (target: string) =>
+      Option.match(opencode, {
+        onNone: () => Effect.void,
+        onSome: (oc) => LoadedFolders.beforeDelete(oc, target),
+      });
 
     const locks = new Map<string, Semaphore.Semaphore>();
     const held = new Map<string, Worktree>();
@@ -499,6 +509,8 @@ export const make = (config: CheckoutsConfig) =>
       target: string,
     ) {
       const directory = Paths.mirror(cfg.mirrors, repo);
+
+      yield* unload(target);
 
       const removed = yield* git.attempt(
         ["worktree", "remove", "--force", target],
@@ -1327,6 +1339,8 @@ export const make = (config: CheckoutsConfig) =>
         yield* lockOf(owner.mirror).withPermit(
           Effect.gen(function* () {
             if (held.has(target)) return;
+
+            yield* unload(target);
 
             const removed = yield* git.attempt(
               ["worktree", "remove", "--force", target],

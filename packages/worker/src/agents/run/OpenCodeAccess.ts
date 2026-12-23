@@ -17,6 +17,7 @@ import type {
   SessionGone,
 } from "@upkeep/opencode-client/Errors";
 import { Context, Effect, Layer, Match, Schema } from "effect";
+import * as LoadedFolders from "../LoadedFolders.ts";
 
 /** `unavailable`: no service or no answer. `gone`: the session isn't there. `rejected`: the service refused. */
 export class OpenCodeProblem extends Schema.TaggedError<OpenCodeProblem>()(
@@ -104,6 +105,7 @@ export const layer = Layer.effect(
   OpenCodeAccess,
   Effect.gen(function* () {
     const oc = yield* OpenCode;
+    const scope = yield* Effect.scope;
 
     return OpenCodeAccess.of({
       create: (input) =>
@@ -152,7 +154,13 @@ export const layer = Layer.effect(
       interrupt: (session) =>
         oc.interrupt(session).pipe(Effect.mapError(problemOf)),
       archive: (session) =>
-        oc.update(session, { archived: true }).pipe(Effect.mapError(problemOf)),
+        oc.update(session, { archived: true }).pipe(
+          Effect.mapError(problemOf),
+          // Behind the answer, so ending never waits on it
+          Effect.tap(() =>
+            Effect.forkIn(LoadedFolders.afterSession(oc, session), scope),
+          ),
+        ),
       available: () =>
         oc.active().pipe(
           Effect.as(true),

@@ -43,6 +43,7 @@ import { SessionRunner } from "../../runtime/Ports.ts";
 import { Attachments, type Prompt } from "./Attachments.ts";
 import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
+import * as LoadedFolders from "../LoadedFolders.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
 import { inert } from "./inert.ts";
@@ -65,6 +66,7 @@ export const layer = Layer.effect(
   SessionRunner,
   Effect.gen(function* () {
     const oc = yield* OpenCode;
+    const scope = yield* Effect.scope;
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
     const runners = yield* config.section("runners", Herdr.RunnersConfig);
@@ -242,6 +244,9 @@ export const layer = Layer.effect(
 
       return session;
     });
+
+    // Folders that sessions ended before this start left loaded
+    yield* Effect.forkIn(LoadedFolders.sweep(oc), scope);
 
     return SessionRunner.of({
       runners: () => available.pipe(Effect.map((list) => [...list])),
@@ -425,6 +430,9 @@ export const layer = Layer.effect(
             )
           )
             yield* terminals.close(session);
+
+          // Behind the answer, so ending never waits on it
+          yield* Effect.forkIn(LoadedFolders.afterSession(oc, session), scope);
         }).pipe(
           Effect.tapError(Effect.logError),
           Effect.mapError(() => new NotRunningHere({ session })),
