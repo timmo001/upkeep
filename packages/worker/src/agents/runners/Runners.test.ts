@@ -267,7 +267,7 @@ test("a cold folder is read until it settles, denied skills are left out, and a 
   );
 
   expect(fake.commands.at(-1)?.text).toBe(
-    "!\u200B`a` !\u200B'`b`' !\u200B\"'`c`\" !!\u200B`d` !\u200B `e` if (!x) wow!\u200B",
+    "!\u200B`a` !\u200B'\u200B`b`' !\u200B\"'\u200B`c`\" !!\u200B`d` !\u200B \u200B`e` if (!x) wow!\u200B",
   );
 
   const unsure =

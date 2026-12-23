@@ -45,6 +45,7 @@ import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
+import { inert } from "./inert.ts";
 import { markingOfSession, withTitle } from "./meta.ts";
 import { rankModels } from "./models.ts";
 import * as Transcript from "./Transcript.ts";
@@ -53,14 +54,6 @@ import * as Transcript from "./Transcript.ts";
 export const sentKeys = 1_000;
 
 const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
-
-/**
- * OpenCode puts a command's text into its template and then runs every !`...`
- * in the result, so no `!` sent may meet a backtick. A command taking `$1`
- * strips quotes and splits on spaces, then may join the pieces, so those count
- * as nothing in between, and only a zero-width space survives it.
- */
-const inert = (text: string) => text.replace(/!(?=[\s"']*(?:`|$))/g, "!\u200B");
 
 /** For a command OpenCode may have run without saying so. */
 const unsure = (name: string) =>
