@@ -4,6 +4,7 @@
  * Any other server (`serve --port`, `--standalone`, a test's) isn't the one
  * the worker watches, so its sessions aren't Upkeep's to link.
  */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the plugin imports nothing from Upkeep, so it reads the registration with plain Bun */
 import { Option, Schema } from "effect";
 import { join } from "node:path";
 

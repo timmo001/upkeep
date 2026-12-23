@@ -7,6 +7,7 @@
  * way for its session. Also when the plugin counts the binary as usable.
  */
 /* oxlint-disable anti-slop/no-unsafe-dictionary-type -- the stand-in binary answers each operation with whatever JSON the test gives it */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the service check reads a real state folder, outside Effect */
 import { expect, test } from "bun:test";
 import { Deferred, Effect, Result } from "effect";
 import { mkdtemp, rm } from "node:fs/promises";
