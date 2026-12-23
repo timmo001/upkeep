@@ -28,6 +28,8 @@ const toaster = (): GwToaster => {
 
   made.setAttribute(mark, "");
   made.duration = duration;
+  // A warning or danger toast outlasts `duration`
+  made.max = 1;
   document.body.append(made);
 
   return made;
