@@ -3,9 +3,9 @@
  * or `:memory:` for tests. On acquire it checks the store before touching
  * it: a file with tables but no generation marker is the legacy store, and
  * the layer dies naming it rather than running the baseline over it. Only
- * then does it set WAL, foreign keys and the busy timeout (WAL is set after
- * the check so a refused store's bytes are never changed) and run the
- * baseline.
+ * then does it set WAL, how commits sync, foreign keys and the busy timeout
+ * (WAL is set after the check so a refused store's bytes are never changed)
+ * and run the baseline.
  */
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { Effect, FileSystem, Layer } from "effect";
@@ -37,6 +37,10 @@ const open = (filename: string) =>
     }
 
     yield* sql.unsafe("PRAGMA journal_mode = WAL");
+    // The default, FULL, waits for the disk on every commit, and the server's
+    // one thread with it. NORMAL waits only at a checkpoint: a power cut can
+    // lose the last few writes, but never leaves the store broken.
+    yield* sql.unsafe("PRAGMA synchronous = NORMAL");
     yield* sql.unsafe("PRAGMA foreign_keys = ON");
     yield* sql.unsafe("PRAGMA busy_timeout = 5000");
     yield* baseline;

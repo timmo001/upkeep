@@ -40,6 +40,36 @@ test("the memory store runs the baseline, and running it again changes nothing",
   expect(second).toEqual(first);
 });
 
+test("a file store doesn't wait for the disk on every commit", async () => {
+  const [journal, synchronous] = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped();
+
+      return yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+
+        const journal = yield* sql<{
+          readonly journal_mode: string;
+        }>`PRAGMA journal_mode`;
+
+        const synchronous = yield* sql<{
+          readonly synchronous: number;
+        }>`PRAGMA synchronous`;
+
+        return [journal[0]?.journal_mode, synchronous[0]?.synchronous] as const;
+      }).pipe(
+        Effect.provide(
+          Store.layer.pipe(Layer.provide(Config.layerTest({ stateDir }))),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(BunFileSystem.layer)),
+  );
+
+  expect(journal).toBe("wal");
+  expect(synchronous).toBe(1);
+});
+
 test("a legacy file store fails to open and its bytes stay unchanged", async () => {
   const outcome = await Effect.runPromise(
     Effect.gen(function* () {
