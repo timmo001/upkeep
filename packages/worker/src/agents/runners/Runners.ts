@@ -307,6 +307,7 @@ export const layer = Layer.effect(
               // arguments by position and drops the rest, so its files are
               // listed in a message of their own
               const apart = name.includes(":") && (files?.length ?? 0) > 0;
+
               const prompt = yield* attachments.prompt(
                 apart ? "" : text,
                 files ?? [],

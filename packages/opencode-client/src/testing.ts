@@ -965,6 +965,7 @@ export class FakeOpenCode {
       const bad = (input.value.files ?? []).find((file) =>
         this.unreadable.has(file.name),
       );
+
       const failure =
         command.fails ??
         (bad === undefined
@@ -977,6 +978,7 @@ export class FakeOpenCode {
           500,
           CommandExecution.make({ command: name, message: failure }),
         );
+
       if (command.expands !== undefined)
         this.admit(session, `${command.expands}\n\n${text}`.trim());
 

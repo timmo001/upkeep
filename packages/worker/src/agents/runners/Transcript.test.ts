@@ -146,6 +146,7 @@ test("an assistant message lists the sessions its subagent calls started, each o
 test("files listed inside a command's expanded message are chips, whatever its template did with them", () => {
   const id = "file_01J00000000000000000000000";
   const path = `/home/a user/.cache/upkeep/attachments/${id}/${id}.txt`;
+
   const prompt = withFiles("fix it", [
     {
       file: {
@@ -160,6 +161,7 @@ test("files listed inside a command's expanded message are chips, whatever its t
 
   // $ARGUMENTS mid-template, and $1 $2, which joins words and drops the apostrophe
   const inside = user(`Triage this: ${prompt}. Then report.`, []);
+
   const byPosition = user(
     `Look at fix\n${prompt.split(/\s+|'/).slice(1).join(" ")}`,
     [],

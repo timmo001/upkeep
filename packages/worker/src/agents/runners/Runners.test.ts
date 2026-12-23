@@ -293,6 +293,7 @@ test("a command is run again without a picture OpenCode can't read, and any othe
     );
 
   const ran = await runtime.runPromise(command("c-1", "look"));
+
   const refused = await runtime.runPromise(
     Effect.flip(command("c-2", "broken")),
   );
