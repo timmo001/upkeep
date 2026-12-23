@@ -62,7 +62,12 @@ const open = () =>
 
 const sendNew = (key: string) =>
   Effect.flatMap(Door, (door) =>
-    door.send(decodeSend({ key, send: { subject: "S", body: "asking" } })),
+    door.send(
+      decodeSend({
+        key: `ibx_${key}`,
+        send: { subject: "S", body: "asking" },
+      }),
+    ),
   );
 
 test("a send into a thread whose answer was lost is repeated under the same message", async () => {
@@ -742,7 +747,7 @@ test("an Inbox that isn't running is started once per worker run and the call tr
 
   expect((await sendTried(runtime, "c"))._tag).toBe("Failure");
   expect(inbox.started).toBe(1);
-  expect(inbox.posts.map((post) => post.key)).toEqual(["a", "b"]);
+  expect(inbox.posts.map((post) => post.key)).toEqual(["ibx_a", "ibx_b"]);
 
   await runtime.dispose();
 });
@@ -1366,7 +1371,7 @@ const sendHeld = (held: string) =>
   Effect.flatMap(Door, (door) =>
     door.send(
       decodeSend({
-        key: `send-${held}`,
+        key: `ibx_send-${held}`,
         send: { subject: "S", body: "the card", held },
       }),
     ),
@@ -1456,4 +1461,129 @@ test("a choice picked with a note keeps the note", () => {
   );
   expect(answerText({ selected: ["Approve"] })).toBe("Approve");
   expect(answerText({ other: "Something else" })).toBe("Something else");
+});
+
+const card = ":::question\nRun it?\n\n- [ ] Allow\n- [ ] Deny\n:::";
+
+/** The door puts a card into a session's thread, and the server now lists the thread. */
+const cardInto = async (runtime: ReturnType<typeof open>, thread: string) => {
+  const sent = await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.send(decodeSend({ key: "ibx_card", send: { thread, body: card } })),
+    ),
+  );
+
+  inbox.ask(thread, "q1");
+  server.threads.add(thread);
+
+  return String(sent.message);
+};
+
+const readBy = (session: string, thread: string) =>
+  inbox.call("read_thread", { thread_id: thread, format: "full" }, session);
+
+test("a card put into a session's thread passes on nothing he wrote there before it, then or after a restart", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "start now");
+  readBy("ses_coord", thread);
+
+  // The Inbox's own wake put this one into the session
+  const woken = inbox.person(thread, "and this");
+
+  if (woken !== undefined)
+    woken.delivery = { state: "delivered", session: "ses_coord" };
+
+  inbox.person(thread, "that too");
+  readBy("ses_coord", thread);
+
+  const under = await cardInto(runtime, thread);
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  const answer =
+    inbox.person(thread, "", { q1: "Allow" }, { replyTo: under })?.id ?? "";
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([[answer, null, "Coordinator"]]);
+  expect(answersOf(answer)).toEqual({ [`${under}/q1`]: "Allow" });
+
+  await runtime.dispose();
+
+  const restarted = open();
+
+  await passes(restarted);
+  await passes(restarted);
+
+  expect(heard().map(([message]) => message)).toEqual([answer, answer]);
+
+  await restarted.dispose();
+});
+
+test("in a session's thread with a card, a reply nobody read before it is passed on once with the session, and words under the card then its answer both reach the server", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const unread = inbox.person(thread, "one thing")?.id ?? "";
+  const under = await cardInto(runtime, thread);
+
+  const words =
+    inbox.person(thread, "what is it?", {}, { replyTo: under })?.id ?? "";
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([
+    [unread, "ses_coord", "Coordinator"],
+    [words, null, "Coordinator"],
+  ]);
+
+  const answer =
+    inbox.person(thread, "", { q1: "Allow" }, { replyTo: under })?.id ?? "";
+
+  agentPosts(thread, "ses_coord");
+
+  const later = inbox.person(thread, "and the other?")?.id ?? "";
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard().slice(2)).toEqual([
+    [later, "ses_coord", "Coordinator"],
+    [answer, null, "Coordinator"],
+  ]);
+  expect(answersOf(answer)).toEqual({ [`${under}/q1`]: "Allow" });
+
+  await runtime.dispose();
+});
+
+test("a later look at a thread passes on nothing the first one left as answered", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "old");
+  agentPosts(thread, "ses_coord");
+
+  const first = inbox.person(thread, "new")?.id ?? "";
+
+  await passes(runtime);
+
+  const next = inbox.person(thread, "newer")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([first, next]);
+
+  await runtime.dispose();
 });

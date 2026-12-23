@@ -1393,12 +1393,14 @@ export const layerSql = Layer.effect(
           Effect.orDie,
         );
 
-        // A thread Upkeep didn't send into is linked to the session that
-        // posted in it, once, and never over a link Upkeep gave it
+        // A thread Upkeep didn't start is linked to the session that posted
+        // in it, once, and never over a link Upkeep gave it: a permission's
+        // card in such a thread (permission_only 0) links it to no session
         if (reply.session !== undefined)
           yield* sql`UPDATE inbox_threads SET session = ${reply.session}
             WHERE id = ${reply.thread} AND session IS NULL
-              AND coordinator IS NULL AND work IS NULL`.pipe(Effect.orDie);
+              AND (permission_only = 0
+                OR (coordinator IS NULL AND work IS NULL))`.pipe(Effect.orDie);
 
         const thread = yield* threadRow(reply.thread);
 

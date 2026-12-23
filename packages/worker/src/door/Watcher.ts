@@ -8,9 +8,10 @@
  * replies to. The server de-duplicates by
  * message id, so a reply passed twice is routed once; the marks of what was
  * last seen are in memory only, so on start each thread is read once from its
- * last 24 hours, then from its newest message on. A mark moves only after
- * every reply before it was ingested, so a thread that can't be read, or an
- * ingest that fails, is looked at again on the next pass.
+ * last 24 hours, then from its newest message on. A full read is the whole
+ * thread whatever it asks for, so what a mark has passed is left out here. A
+ * mark moves only after every reply before it was ingested, so a thread that
+ * can't be read, or an ingest that fails, is looked at again on the next pass.
  *
  * Threads are read in full, so a verdict on a guided review (`review_verdict`,
  * `approved` or `changes_requested`) rides on his reply as an answer keyed
@@ -29,8 +30,14 @@
  * ten minutes after the Inbox says so. The Inbox lists only one session's
  * threads, in one folder, per call, so there is no one call for several.
  * A reply found that way carries the
- * session, so the server links the thread to it. A thread the server already
- * knows from Upkeep's own sends is read as before, not twice.
+ * session, so the server links the thread to it. A thread Upkeep started is
+ * read as one the server knows, not twice.
+ *
+ * The server also knows a thread somebody else started once one of Upkeep's
+ * cards went into it. There only the replies about what the door posted
+ * (under it, or answering it) are read as Upkeep's own; the rest stay with
+ * the session, as before the card, and one an agent has already had is not
+ * passed on again but as the paragraph below says.
  *
  * A reply the Inbox lists as unread by every agent is never skipped, whatever
  * an agent wrote after it, on the first read of a thread, after a restart
@@ -137,6 +144,8 @@ const Question = Schema.Struct({
   key: Schema.String,
   state: Schema.optionalKey(Schema.String),
   answer: Schema.optionalKey(Schema.NullOr(Answer)),
+  /** His reply that sent the answer. */
+  sent_reply_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
 const settled = new Set(["sent", "closed"]);
@@ -153,6 +162,11 @@ const Message = Schema.Struct({
   ),
   reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  idempotency_key: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** On a reply of his the Inbox put into a session. */
+  delivery: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ state: Schema.String })),
+  ),
   questions: Schema.optionalKey(Schema.Array(Question)),
   /** In a full read, his verdict on a guided review of ours: `of` is the review's message. */
   review_verdict: Schema.optionalKey(
@@ -174,6 +188,12 @@ const Message = Schema.Struct({
 });
 
 type Message = typeof Message.Type;
+
+/** A message the door posted: written as no session, under the key of a send (`ibx_…`) or of a withdrawal's line. */
+const fromDoor = (message: Message) =>
+  message.author.kind === "agent" &&
+  message.author.session == null &&
+  /^(ibx_|withdraw:)/.test(message.idempotency_key ?? "");
 
 /** A session id as Plannotator names it: `<host>:<id>` or the bare id. */
 const bare = (session: string) => session.slice(session.lastIndexOf(":") + 1);
@@ -235,6 +255,10 @@ export const make = Effect.gen(function* () {
   const sessions = yield* Sessions.Service;
   const files = yield* FileSystem.FileSystem;
   const marks = new Map<string, string>();
+  /** The marks of the door's own look at a thread somebody else started, apart from the session's. */
+  const cardMarks = new Map<string, string>();
+  /** The threads a session posted in that turned out to be Upkeep's own. */
+  const ownThreads = new Set<string>();
   /** The answers already passed on, so a later reply doesn't carry them again. */
   const passed = new Set<string>();
   /** For a thread found under a session, the message of his last read and ingested. */
@@ -295,25 +319,28 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Reads one thread and ingests his messages in it. `session` is the Upkeep
-   * session found to have posted there: the replies carry it. `person` is the
-   * message the Inbox lists as unread by every agent, which is never skipped,
-   * whatever an agent wrote after it and however old it is, unless `session`
-   * itself wrote in the thread after it: that is its answer, and sent with the
-   * Inbox's own tool without reading. On a first read his messages before the
-   * run that ends in it are taken as answered. `elsewhere` is a thread the
-   * Inbox lists as read, which it does when any agent has: only `person`,
-   * and only when the agent that read it isn't `session` and nobody handled
-   * it (see `passedOn`), is ingested.
+   * Reads one thread and ingests his messages in it. `known` is a thread the
+   * server has from Upkeep's sends. `found` is what a thread found under a
+   * session carries: `session` is the Upkeep session that posted there, and
+   * the replies carry it. `person` is the message the Inbox lists as unread
+   * by every agent, which is never skipped, whatever an agent wrote after it
+   * and however old it is, unless `session` itself wrote in the thread after
+   * it: that is its answer, and sent with the Inbox's own tool without
+   * reading. On a first read his messages before the run that ends in it are
+   * taken as answered. `elsewhere` is a thread the Inbox lists as read, which
+   * it does when any agent has: only `person`, and only when the agent that
+   * read it isn't `session` and nobody handled it (see `passedOn`), is
+   * ingested.
    */
   const watch = Effect.fnUntraced(function* (
     thread: string,
     now: number,
-    session?: Session["id"],
-    person?: string,
-    elsewhere = false,
+    known: boolean,
+    found?: Found,
   ) {
-    const mark = marks.get(thread);
+    const session = found?.session;
+    const person = found?.person;
+    const elsewhere = found?.elsewhere ?? false;
 
     const read = yield* call(
       "read_thread",
@@ -322,7 +349,6 @@ export const make = Effect.gen(function* () {
         limit: 100,
         include_resolved: true,
         format: "full",
-        ...(mark !== undefined && { after: mark }),
       },
       Read,
     ).pipe(Effect.option);
@@ -330,6 +356,27 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(read)) return false;
 
     const messages = read.value.thread.messages;
+
+    // A thread the server knows that somebody else started: Upkeep only put
+    // a card into it
+    const first = messages.find((message) => message.id === thread);
+    const joined = known && first !== undefined && !fromDoor(first);
+
+    if (known && !joined && session !== undefined) {
+      ownThreads.add(thread);
+
+      return true;
+    }
+
+    const posted = new Set(
+      messages.filter(fromDoor).map((message) => message.id),
+    );
+
+    const marked = joined && session === undefined ? cardMarks : marks;
+    const mark = marked.get(thread);
+
+    /** Where the last look got to; -1 reads as a first look. */
+    const passedMark = messages.findIndex((message) => message.id === mark);
 
     const people = messages.filter(
       (message) => message.author.kind === "person",
@@ -407,7 +454,12 @@ export const make = Effect.gen(function* () {
     // and from those the thread lists for messages outside the window.
     const answers = new Map<
       string,
-      { readonly asked: string; readonly key: string; readonly text: string }
+      {
+        readonly asked: string;
+        readonly key: string;
+        readonly text: string;
+        readonly by: string | undefined;
+      }
     >();
 
     for (const { asked, question } of [
@@ -432,11 +484,14 @@ export const make = Effect.gen(function* () {
           asked,
           key: question.key,
           text: answerText(question.answer),
+          by: question.sent_reply_id ?? undefined,
         });
 
-    // An answer rides on the reply to the message that asked it; failing
-    // that, on the first reply of his after that message.
-    const replyOf = (asked: string) => {
+    // An answer rides on the reply that sent it; failing that, on the reply
+    // to the message that asked it, or the first reply of his after that one.
+    const replyOf = (asked: string, by: string | undefined) => {
+      if (people.some((person) => person.id === by)) return by;
+
       const direct = people.find((person) => person.reply_to === asked);
 
       if (direct !== undefined) return direct.id;
@@ -451,13 +506,39 @@ export const make = Effect.gen(function* () {
 
       const mine = [...answers].filter(
         ([id, answer]) =>
-          !passed.has(id) && replyOf(answer.asked) === message.id,
+          !passed.has(id) && replyOf(answer.asked, answer.by) === message.id,
       );
 
       const index = messages.indexOf(message);
 
+      // In a thread somebody else started, a reply about what the door posted
+      // is the door's and any other the session's: neither touches the
+      // other's, nor its answers
+      if (joined) {
+        const about =
+          posted.has(message.reply_to ?? "") ||
+          posted.has(message.review_verdict?.of ?? "") ||
+          mine.some(([, answer]) => posted.has(answer.asked));
+
+        if (about !== (session === undefined)) continue;
+      }
+
       const forwarded =
         elsewhere && message.id === person ? yield* passedOn(message) : false;
+
+      // There, one an agent already had is never passed on because the card
+      // is new, and one no agent had is never taken as answered
+      const had =
+        message.delivery?.state === "delivered" ||
+        message.read_by_agent?.session != null;
+
+      const settledBefore =
+        joined && session !== undefined
+          ? had &&
+            (index < answered ||
+              message.delivery?.state === "delivered" ||
+              !(yield* passedOn(message)))
+          : index < answered;
 
       if (
         // The session answered it itself, or another agent that isn't it
@@ -465,11 +546,12 @@ export const make = Effect.gen(function* () {
         // or the agent that read it, or one that replied to it, was its
         // coordinator's own)
         index <= replied ||
+        index <= passedMark ||
         (elsewhere && !forwarded) ||
         (message.id !== person &&
-          ((mark === undefined &&
+          ((passedMark < 0 &&
             now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)) ||
-            index < answered))
+            settledBefore))
       ) {
         for (const [id] of mine) passed.add(id);
 
@@ -505,7 +587,7 @@ export const make = Effect.gen(function* () {
 
     const newest = messages.at(-1);
 
-    if (newest !== undefined) marks.set(thread, newest.id);
+    if (newest !== undefined) marked.set(thread, newest.id);
 
     return true;
   });
@@ -747,9 +829,13 @@ export const make = Effect.gen(function* () {
         [
           ...retry.map(([thread, one]) => ({ thread, ...one })),
           ...[...found].map(([thread, one]) => ({ thread, ...one })),
-        ].filter((one) => !known.has(one.thread)),
+        ].filter((one) => !ownThreads.has(one.thread)),
         ({ thread, session, person, elsewhere }) =>
-          watch(thread, now, session, person, elsewhere).pipe(
+          watch(thread, now, known.has(thread), {
+            session,
+            person,
+            ...(elsewhere !== undefined && { elsewhere }),
+          }).pipe(
             Effect.tap((read) =>
               Effect.sync(() => {
                 if (!read) return;
@@ -773,7 +859,7 @@ export const make = Effect.gen(function* () {
       );
     }).pipe(Effect.catchCause(() => Effect.void));
 
-    yield* Effect.forEach(threads, (thread) => watch(thread.id, now), {
+    yield* Effect.forEach(threads, (thread) => watch(thread.id, now, true), {
       discard: true,
     });
   });

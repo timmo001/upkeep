@@ -85,6 +85,7 @@ const reply = (
     readonly inReplyTo?: string;
     readonly text?: string;
     readonly answers?: Record<string, string>;
+    readonly session?: string;
   },
 ): IncomingReply => ({
   door: MachineId.make("a"),
@@ -95,6 +96,9 @@ const reply = (
   at: DateTime.makeUnsafe("2026-12-19T12:00:00.000Z"),
   ...(body.inReplyTo !== undefined && {
     inReplyTo: InboxMessageId.make(body.inReplyTo),
+  }),
+  ...(body.session !== undefined && {
+    session: SessionId.make(body.session),
   }),
 });
 
@@ -250,6 +254,39 @@ test("a work thread the Inbox doesn't have gives the permission a thread of its 
     "The work's Inbox thread couldn't be found, so this has a thread of its own.",
   );
   expect(result.withdrawals).toEqual([true]);
+});
+
+test("a card in a thread Upkeep didn't start leaves a later reply there to link the session that posted it", async () => {
+  const threads = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+
+      yield* attachDoor(machineId("a"));
+
+      const id = yield* working("thr_work");
+
+      yield* sent(
+        permission("one", {
+          context: { workTitle: "Fix it" },
+          about: { work: id },
+        }),
+      );
+
+      yield* inbox.ingest(
+        reply("thr_work", {
+          inReplyTo: "msg_theirs",
+          text: "start now",
+          session: "ses_poster",
+        }),
+      );
+
+      return yield* inbox.threads({});
+    }),
+  );
+
+  expect(threads).toMatchObject([
+    { id: threadId("thr_work"), session: SessionId.make("ses_poster") },
+  ]);
 });
 
 test("one reply that answers a permission and a coordinator's question in its thread gives the coordinator its own part", async () => {

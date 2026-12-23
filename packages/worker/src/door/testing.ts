@@ -127,6 +127,8 @@ export interface FakeQuestion {
   answer: string | undefined;
   /** How many times he has picked on it again: the `@<n>` of its replacing id (1 when unset). */
   revision?: number;
+  /** His reply that sent the answer. */
+  sentBy?: string;
 }
 
 export interface FakeMessage {
@@ -146,6 +148,8 @@ export interface FakeMessage {
   verdict?: { readonly of: string; readonly verdict: string };
   /** The question its block asks, as the Inbox compares two: its prompt and choices, case, punctuation and spacing aside. */
   readonly asks?: string;
+  /** On a reply of his the Inbox's own wake put into a session. */
+  delivery?: { readonly state: "delivered"; readonly session: string };
 }
 
 const words = (text: string) =>
@@ -422,6 +426,8 @@ export class FakeInbox {
       question.answer = text;
     }
 
+    const id = this.id("msg");
+
     for (const [key, text] of Object.entries(answers)) {
       if (under === undefined) break;
 
@@ -429,10 +435,11 @@ export class FakeInbox {
 
       question.state = "closed";
       question.answer = text;
+      question.sentBy = id;
     }
 
     const message: FakeMessage = {
-      id: this.id("msg"),
+      id,
       author: "person",
       body,
       replyTo,
@@ -797,12 +804,16 @@ export class FakeInbox {
 
       const after = input.after;
 
+      const full = input.format === "full";
+
+      // As the live Inbox: a full read is every message, whatever `after`
+      // and `limit` ask for
       const from =
-        after === undefined
+        after === undefined || full
           ? 0
           : thread.findIndex((each) => each.id === after) + 1;
 
-      const limit = input.limit ?? thread.length;
+      const limit = full ? thread.length : (input.limit ?? thread.length);
 
       const shown = thread.slice(from).slice(-limit);
       const inline = new Set(shown.map((message) => message.id));
@@ -813,9 +824,10 @@ export class FakeInbox {
         ...(question.answer !== undefined && {
           answer: { selected: [question.answer] },
         }),
+        ...(question.sentBy !== undefined && {
+          sent_reply_id: question.sentBy,
+        }),
       });
-
-      const full = input.format === "full";
 
       const result = ok({
         thread: {
@@ -830,6 +842,9 @@ export class FakeInbox {
             created_at: new Date(this.timeOf(message)).toISOString(),
             reply_to: message.replyTo ?? null,
             body: message.body,
+            ...(full && { idempotency_key: message.key ?? null }),
+            ...(full &&
+              message.delivery !== undefined && { delivery: message.delivery }),
             ...(full &&
               message.author === "person" &&
               this.readers.has(message.id) && {
@@ -861,7 +876,9 @@ export class FakeInbox {
       });
 
       for (const message of shown)
-        if (message.author === "person" && !this.readers.has(message.id))
+        // A read with no session is recorded too, and a session's later one
+        // takes its place
+        if (message.author === "person" && !this.readers.get(message.id))
           this.readers.set(message.id, session ?? "");
 
       return result;
