@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { Schema } from "effect";
+import { Schema } from "effect";
+import { CoordinatorId, InboxThreadId, SessionId } from "../ids.ts";
 import {
   codeCap,
   permissionCard,
@@ -7,6 +8,10 @@ import {
   permissionNotification,
 } from "./permission-format.ts";
 import { redactSecrets } from "./redact.ts";
+
+const threadId = Schema.decodeSync(InboxThreadId);
+const coordinatorId = Schema.decodeSync(CoordinatorId);
+const sessionId = Schema.decodeSync(SessionId);
 
 /** A prompt as OpenCode raises it, with the call that raised it. */
 const read = (
@@ -406,5 +411,48 @@ test("an edit shows the service's own diff", () => {
     "diff",
     patch.trimEnd(),
     "+1 / -1 lines",
+  ]);
+});
+
+const asked = {
+  id: "per_1",
+  sentence: "Run `git status`",
+  tool: "shell",
+  code: "git status",
+  language: "bash",
+  sessionTitle: "Fix ](https://evil.example) | [now]",
+  coordinator: "Upkeep",
+  machine: "Server",
+  workTitle: "Close `a|b]` ](#thread=msg_evil) |",
+  workThread: threadId("msg_work"),
+  asker: {
+    coordinator: coordinatorId("upkeep"),
+    session: sessionId("ses_agent"),
+  },
+};
+
+const rowsOf = (card: string) =>
+  card.split("\n").filter((line) => /^\| (Asked by|Work) \|/.test(line));
+
+test("a title can't break its link or the table, and each name links to its chat and thread", () => {
+  const card = permissionCard(
+    {
+      ...asked,
+      upkeepUrl: "https://upkeep.example.test/",
+      inboxUrl: "https://inbox.example.test/",
+    },
+    { choices: [] },
+  );
+
+  expect(rowsOf(card)).toEqual([
+    "| Asked by | [Fix \\](https://evil.example) \\| \\[now\\]](https://upkeep.example.test/?coordinator=upkeep&session=ses_agent) ([Upkeep](https://upkeep.example.test/?coordinator=upkeep), Server) |",
+    "| Work | [Close `a\\|b]` \\](#thread=msg\\_evil) \\|](#thread=msg_work) · [remote](https://inbox.example.test/#thread=msg_work) |",
+  ]);
+});
+
+test("with no address of its own or the Inbox's, a card leaves those links out", () => {
+  expect(rowsOf(permissionCard(asked, { choices: [] }))).toEqual([
+    "| Asked by | Fix \\](https://evil.example) \\| \\[now\\] (Upkeep, Server) |",
+    "| Work | [Close `a\\|b]` \\](#thread=msg\\_evil) \\|](#thread=msg_work) |",
   ]);
 });

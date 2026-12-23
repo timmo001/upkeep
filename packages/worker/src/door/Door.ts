@@ -55,6 +55,7 @@ export const DoorConfig = Schema.Struct({
 const Sent = Schema.Struct({
   message_id: Schema.String,
   thread_id: Schema.String,
+  url: Schema.optionalKey(Schema.String),
 });
 
 /** A question the Inbox held back as one already asked in its thread (`kind: "repeat"`), or a merge after a look he approved (`"look"`): nothing was posted. */
@@ -362,6 +363,7 @@ export const layer = Layer.effect(
         return yield* decodeSent({
           thread: sent.thread_id,
           message: sent.message_id,
+          ...("url" in sent && sent.url !== undefined && { url: sent.url }),
         }).pipe(Effect.orDie);
       }).pipe(
         Effect.mapError((error) =>

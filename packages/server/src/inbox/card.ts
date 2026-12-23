@@ -42,10 +42,10 @@ export const withNote = (card: string, note: string) =>
     (table) => `${table}\n${note}\n`,
   );
 
-/** A link to a thread by its subject, when it has one of its own. */
-export const threadLink = (id: string, subject: string) => {
+/** A thread's subject as a link's words, when it has one of its own. */
+export const threadName = (id: string, subject: string) => {
   const name =
     subject === id ? "" : subject.replace(/[[\]`*_<>|\\\s]+/g, " ").trim();
 
-  return `[${name === "" ? "open it" : name}](#thread=${id})`;
+  return name === "" ? "open it" : name;
 };

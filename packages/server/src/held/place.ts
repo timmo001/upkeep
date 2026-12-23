@@ -14,18 +14,30 @@ import type {
   PermissionContext,
   PermissionRefs,
 } from "@upkeep/api/held/Schema";
-import { RepoSlug, type SessionId } from "@upkeep/api/ids";
+import { InboxThreadId, RepoSlug, type SessionId } from "@upkeep/api/ids";
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { type BranchClaim, Link, type Work } from "@upkeep/api/work/Schema";
 import { Service as Works } from "@upkeep/api/work/Service";
-import { Effect, Option, Schema } from "effect";
+import { DateTime, Effect, Option, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { inboxAddress, talkThread } from "../inbox/address.ts";
+import { ServerConfig } from "../store/Config.ts";
 
 const unsure = "Not certain which piece of work this session is on";
 
 const repoOf = Schema.decodeUnknownOption(RepoSlug);
+
+/** A held context without the links a sender may not name. */
+const withoutLinks = ({
+  asker: _asker,
+  upkeepUrl: _upkeepUrl,
+  inboxUrl: _inboxUrl,
+  nearThread: _nearThread,
+  ...context
+}: typeof PermissionContext.Type) => context;
 
 export interface Candidates {
   /** The coordinator's work that isn't done. */
@@ -106,6 +118,45 @@ export const chooseWork = (
   return found?.length === 1 ? found[0] : undefined;
 };
 
+/**
+ * The thread nearest a piece of work: one of a work related to it, blocking
+ * or blocked by it, or split from or into it, open before done and then the
+ * newest updated.
+ */
+export const nearestWorkThread = <E, R>(
+  work: Work,
+  all: ReadonlyArray<Work>,
+  talk: (work: Work["id"]) => Effect.Effect<InboxThreadId | undefined, E, R>,
+) =>
+  Effect.gen(function* () {
+    const linksTo = (from: Work, to: Work) =>
+      from.links.some((link) => Link.guards.Work(link) && link.work === to.id);
+
+    const linked = all
+      .filter(
+        (other) =>
+          other.id !== work.id &&
+          (linksTo(work, other) || linksTo(other, work)),
+      )
+      .toSorted(
+        (a, b) =>
+          Number(a.state === "done") - Number(b.state === "done") ||
+          DateTime.toEpochMillis(b.updatedAt) -
+            DateTime.toEpochMillis(a.updatedAt),
+      );
+
+    for (const other of linked) {
+      const [own] = threadsOf(other);
+
+      const thread =
+        own === undefined ? yield* talk(other.id) : InboxThreadId.make(own);
+
+      if (thread !== undefined) return { thread, title: other.title };
+    }
+
+    return undefined;
+  });
+
 /** A permission held with its piece of work, its thread and the names a person knows. */
 export const place = Effect.gen(function* () {
   const sessions = yield* Sessions;
@@ -113,6 +164,42 @@ export const place = Effect.gen(function* () {
   const coordinators = yield* Coordinators;
   const machines = yield* Machines;
   const inbox = yield* Inbox;
+  const config = yield* ServerConfig;
+  const sql = yield* SqlClient.SqlClient;
+
+  /** The server's own address and the Inbox's, each when another device can open it. */
+  const addresses = Effect.gen(function* () {
+    const upkeepUrl = URL.canParse(config.publicUrl)
+      ? new URL(config.publicUrl)
+      : undefined;
+
+    const inboxUrl = yield* inboxAddress.pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+    );
+
+    return {
+      ...(upkeepUrl !== undefined &&
+        /^https?:$/.test(upkeepUrl.protocol) && { upkeepUrl: upkeepUrl.href }),
+      ...(inboxUrl !== undefined && { inboxUrl }),
+    };
+  });
+
+  /** For work with no thread of its own, the nearest to link to. */
+  const near = (work: Work | undefined, thread: string | undefined) =>
+    Effect.gen(function* () {
+      if (work === undefined || thread !== undefined) return {};
+
+      const found = yield* nearestWorkThread(
+        work,
+        yield* works.list({}),
+        (other) =>
+          talkThread(other).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          ),
+      );
+
+      return found === undefined ? {} : { nearThread: found };
+    });
 
   /** The session's own work, or its parent's for a subagent's session. */
   const ownWork = (
@@ -187,17 +274,21 @@ export const place = Effect.gen(function* () {
         : session.why.trim();
 
     const permission: PermissionContext = {
-      ...context,
+      // Where a card links to is the server's alone to say
+      ...withoutLinks(context),
       sentence:
         context.tool === "shell"
           ? `${context.sentence} on ${machine}`
           : context.sentence,
       machine,
       coordinator: name,
+      asker: { coordinator, session: id },
       ...(repo !== undefined && { repo }),
       ...(why !== "" && { why }),
       ...(work === undefined ? { unsure } : { workTitle: work.title }),
       ...(thread !== undefined && { workThread: thread }),
+      ...(yield* addresses),
+      ...(yield* near(work, thread)),
     };
 
     return {

@@ -6,6 +6,7 @@
  */
 import { Option, Schema } from "effect";
 import { codeSpans } from "./code-spans.ts";
+import { linked, remoteChat, threadLinks } from "./links.ts";
 import { redactSecrets } from "./redact.ts";
 import type {
   PermissionContext,
@@ -849,7 +850,7 @@ const unfenced = (text: string) =>
   text.replaceAll(":::", `:${wordJoiner}:${wordJoiner}:`);
 
 /** Someone else's words on the card: their code spans stay, and nothing else in them means anything. */
-const literal = (text: string) => {
+export const literal = (text: string) => {
   const flat = oneLine(text);
 
   const tame = (plain: string) =>
@@ -922,21 +923,38 @@ export interface Card {
 
 /** The Inbox card: all of it inside the question, since a card is often shown alone. */
 export const permissionCard = (context: PermissionContext, card: Card) => {
+  const { asker, upkeepUrl } = context;
+
+  /** A name linked to a chat in Upkeep, the only address of it that opens from the Inbox. */
+  const toChat = (name: string, session?: string) =>
+    linked(
+      literal(name),
+      asker === undefined || upkeepUrl === undefined
+        ? undefined
+        : remoteChat(upkeepUrl, asker.coordinator, session),
+    );
+
   const work =
     context.workTitle === undefined
       ? context.unsure
       : context.workThread === undefined
         ? literal(context.workTitle)
-        : `[${literal(context.workTitle)}](#thread=${context.workThread})`;
+        : threadLinks(
+            literal(context.workTitle),
+            context.workThread,
+            context.inboxUrl,
+          );
 
   const rows = [
     [
       "Asked by",
-      `${literal(context.sessionTitle)} (${[
-        context.coordinator,
-        context.machine,
+      `${toChat(context.sessionTitle, asker?.session)} (${[
+        context.coordinator === undefined
+          ? undefined
+          : toChat(context.coordinator),
+        context.machine === undefined ? undefined : literal(context.machine),
       ]
-        .flatMap((each) => (each === undefined ? [] : [literal(each)]))
+        .filter((each) => each !== undefined)
         .join(", ")})`,
     ],
     ["Work", work],

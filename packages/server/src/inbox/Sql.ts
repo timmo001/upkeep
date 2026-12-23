@@ -54,7 +54,8 @@ import type { KeyedInboxSend } from "@upkeep/api/channel";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { AnswerHeld, Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
-import { plainSentence } from "@upkeep/api/held/permission-format";
+import { literal, plainSentence } from "@upkeep/api/held/permission-format";
+import { threadLinks } from "@upkeep/api/held/links";
 import * as HeldService from "@upkeep/api/held/Service";
 import {
   type Door,
@@ -101,7 +102,8 @@ import { answerLabel, isStanding, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { choiceOfVerdict, splitAnswer } from "./answer.ts";
 import { takesWords } from "../held/stopped.ts";
-import { askedAs, promptOf, sameCard, threadLink, withNote } from "./card.ts";
+import { askedAs, promptOf, sameCard, threadName, withNote } from "./card.ts";
+import { learnInboxAddress } from "./address.ts";
 import {
   aboutOf,
   plan,
@@ -422,6 +424,15 @@ export const layerSql = Layer.effect(
         client["worker.inboxSend"](payload),
       );
 
+      // A card can't wait on this, so one that fails is only logged
+      if (sent.url !== undefined)
+        yield* learnInboxAddress(sent.url).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Couldn't keep the Inbox's address", cause),
+          ),
+        );
+
       const at = DateTime.formatIso(yield* DateTime.now);
 
       // A new thread, or a send that landed in another one than it asked for
@@ -566,6 +577,16 @@ export const layerSql = Layer.effect(
     /** What a permission's card says about having a thread to itself. */
     const ownThread = (item: Held, missing: boolean) =>
       Effect.gen(function* () {
+        const near = item.permission?.nearThread;
+        const inboxUrl = item.permission?.inboxUrl;
+
+        if (
+          !missing &&
+          item.permission?.workTitle !== undefined &&
+          near !== undefined
+        )
+          return `This work has no Inbox thread yet. The nearest is ${threadLinks(literal(near.title), near.thread, inboxUrl)}.`;
+
         const why = missing
           ? "The work's Inbox thread couldn't be found"
           : item.permission?.workTitle === undefined
@@ -577,7 +598,7 @@ export const layerSql = Layer.effect(
         return `${why}, so this has a thread of its own.${
           nearest === undefined
             ? ""
-            : ` Closest thread: ${threadLink(nearest.id, nearest.subject)}`
+            : ` Closest thread: ${threadLinks(threadName(nearest.id, nearest.subject), nearest.id, inboxUrl)}`
         }`;
       });
 

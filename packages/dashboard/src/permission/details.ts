@@ -10,9 +10,16 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import { codeSpans } from "@upkeep/api/held/code-spans";
+import { chatQuery, remoteChat, remoteThread } from "@upkeep/api/held/links";
 import type { PermissionContext } from "@upkeep/api/held/Schema";
-import type { WorkId } from "@upkeep/api/ids";
+import type { SessionId, WorkId } from "@upkeep/api/ids";
 import { css, html, LitElement, nothing } from "lit";
+import { isPlainClick } from "../shell/plain-click.ts";
+import { followAddress } from "../shell/route.ts";
+
+/** A link that leaves this page: the Inbox, or Upkeep at its own address. */
+const outside = (href: string, text: string) =>
+  html`<a href=${href} data-outside target="_blank" rel="noopener">${text}</a>`;
 
 /** Text with its backticked parts as code, and nothing else read as markup. */
 export const spans = (text: string) => {
@@ -141,6 +148,17 @@ export class PermissionDetails extends LitElement {
     li + li {
       margin-block-start: var(--gw-space-1, 0.25rem);
     }
+
+    /* As Groundwork's markdown colours a link, with room above and below for a finger */
+    a {
+      color: var(--gw-color-link);
+      overflow-wrap: anywhere;
+      padding-block: var(--gw-space-1, 0.25rem);
+    }
+
+    [data-near] {
+      margin-block: var(--gw-space-1, 0.25rem) 0;
+    }
   `;
 
   declare context: PermissionContext | undefined;
@@ -223,22 +241,70 @@ export class PermissionDetails extends LitElement {
     })}`;
   }
 
-  private facts(context: PermissionContext) {
-    const by = [context.coordinator, context.machine]
-      .filter((each) => each !== undefined)
-      .join(", ");
+  private readonly follow = (event: MouseEvent) => {
+    const link = event.currentTarget;
 
+    if (!(link instanceof HTMLAnchorElement) || !isPlainClick(event)) return;
+
+    event.preventDefault();
+    followAddress(new URL(link.href));
+  };
+
+  /** A name linked to its chat here, then to the same chat from another device. */
+  private chat(context: PermissionContext, name: string, session?: SessionId) {
+    const { asker, upkeepUrl } = context;
+
+    if (asker === undefined) return name;
+
+    return html`<a
+        href=${`./${chatQuery(asker.coordinator, session)}`}
+        data-chat=${session === undefined ? "coordinator" : "agent"}
+        @click=${this.follow}
+        >${name}</a
+      >${
+        upkeepUrl === undefined
+          ? nothing
+          : html` ·
+            ${outside(
+              remoteChat(upkeepUrl, asker.coordinator, session),
+              "remote",
+            )}`
+      }`;
+  }
+
+  /** A thread by name, linked when the Inbox has a full address. */
+  private thread(context: PermissionContext, name: string, thread: string) {
+    return context.inboxUrl === undefined
+      ? name
+      : outside(remoteThread(context.inboxUrl, thread), name);
+  }
+
+  private facts(context: PermissionContext) {
     const { work } = this;
+    const { asker, coordinator, machine, workThread, nearThread } = context;
 
     return html`<gw-facts>
       <dt>Asked by</dt>
-      <dd data-asked-by>${context.sessionTitle} (${by})</dd>
+      <dd data-asked-by>
+        ${this.chat(context, context.sessionTitle, asker?.session)}
+        <div>
+          ${
+            coordinator === undefined
+              ? machine
+              : html`${this.chat(context, coordinator)}, ${machine}`
+          }
+        </div>
+      </dd>
       ${
         context.workTitle === undefined && context.unsure === undefined
           ? nothing
           : html`<dt>Work</dt>
               <dd data-work>
-                ${context.workTitle ?? context.unsure}
+                ${
+                  context.workTitle !== undefined && workThread !== undefined
+                    ? this.thread(context, context.workTitle, workThread)
+                    : (context.workTitle ?? context.unsure)
+                }
                 ${
                   context.workTitle === undefined || work === undefined
                     ? nothing
@@ -250,6 +316,18 @@ export class PermissionDetails extends LitElement {
                         @click=${() => this.openWork(work)}
                         >Open work</gw-button
                       >`
+                }
+                ${
+                  nearThread === undefined
+                    ? nothing
+                    : html`<p data-near>
+                        This work has no Inbox thread yet. The nearest is
+                        ${this.thread(
+                          context,
+                          nearThread.title,
+                          nearThread.thread,
+                        )}.
+                      </p>`
                 }
               </dd>`
       }

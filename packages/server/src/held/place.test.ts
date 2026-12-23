@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { RepoSlug } from "@upkeep/api/ids";
 import { BranchClaim, defaultFlow, Link, Work } from "@upkeep/api/work/Schema";
-import { Schema } from "effect";
-import { chooseWork } from "./place.ts";
+import { Effect, Schema } from "effect";
+import { chooseWork, nearestWorkThread } from "./place.ts";
 
 const work = (
   id: string,
   links: ReadonlyArray<typeof Link.Type>,
   thread?: string,
+  changed: { readonly state?: string; readonly updatedAt?: string } = {},
 ) =>
   Schema.decodeUnknownSync(Work)({
     id: `work_${id}`,
@@ -24,6 +25,7 @@ const work = (
     links,
     createdAt: "2026-12-01T00:00:00.000Z",
     updatedAt: "2026-12-01T00:00:00.000Z",
+    ...changed,
   });
 
 const core = Schema.decodeUnknownSync(RepoSlug)("home-assistant/core");
@@ -77,4 +79,37 @@ test("a coordinator's permission goes to the work its call names, and to none wh
       },
     ),
   ).toBeUndefined();
+});
+
+test("the nearest thread is a linked work's, either way round, open before done and then the newest", async () => {
+  const relates = (to: Work, relation: "related" | "blocks" | "split-from") =>
+    Link.cases.Work.make({ work: to.id, relation });
+
+  const none = work("none", []);
+  const main = work("main", [relates(none, "related")]);
+
+  const done = work("done", [relates(main, "blocks")], "msg_done", {
+    state: "done",
+    updatedAt: "2026-12-09T00:00:00.000Z",
+  });
+
+  const older = work("older", [relates(main, "split-from")], "msg_older");
+
+  const newer = work("newer", [relates(main, "related")], "msg_newer", {
+    updatedAt: "2026-12-02T00:00:00.000Z",
+  });
+
+  const unlinked = work("unlinked", [], "msg_unlinked");
+
+  const nearest = (all: ReadonlyArray<Work>) =>
+    Effect.runPromise(
+      nearestWorkThread(main, all, () => Effect.succeed(undefined)),
+    );
+
+  expect([
+    (await nearest([none, done, older, newer, unlinked]))?.title,
+    (await nearest([none, done, older]))?.title,
+    (await nearest([none, done]))?.title,
+    await nearest([none, unlinked]),
+  ]).toEqual(["newer", "older", "done", undefined]);
 });

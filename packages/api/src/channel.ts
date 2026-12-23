@@ -182,6 +182,8 @@ export interface KeyedInboxSend extends Schema.Schema.Type<
 export const InboxSent = Schema.Struct({
   thread: InboxThreadId,
   message: InboxMessageId,
+  /** The thread's address as the Inbox gave it; a worker a version behind says none. */
+  url: Schema.optionalKey(Schema.String),
 });
 
 export interface InboxSent extends Schema.Schema.Type<typeof InboxSent> {}

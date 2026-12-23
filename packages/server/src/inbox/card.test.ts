@@ -1,6 +1,6 @@
 /** The prompt a thread has never had, and the line a lone card carries. */
 import { expect, test } from "bun:test";
-import { askedAs, promptOf, sameCard, threadLink, withNote } from "./card.ts";
+import { askedAs, promptOf, sameCard, threadName, withNote } from "./card.ts";
 
 const card = [
   ":::question",
@@ -36,8 +36,6 @@ test("a prompt with a replacement pattern in it is kept as written", () => {
 
 test("a note goes under the table, and a thread's link survives its subject", () => {
   expect(withNote(card, "Why.")).toContain("| Build (Station) |\n\nWhy.\n\n");
-  expect(threadLink("msg_1", "Fix [it] `now`")).toBe(
-    "[Fix it now](#thread=msg_1)",
-  );
-  expect(threadLink("msg_1", "msg_1")).toBe("[open it](#thread=msg_1)");
+  expect(threadName("msg_1", "Fix [it] `now`")).toBe("Fix it now");
+  expect(threadName("msg_1", "msg_1")).toBe("open it");
 });

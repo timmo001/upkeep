@@ -452,6 +452,18 @@ export const PermissionContext = Schema.Struct({
   truncated: Schema.optionalKey(Schema.String),
   /** Why no piece of work is named. */
   unsure: Schema.optionalKey(Schema.String),
+  /** The agent that asked: its coordinator and session, which name its chat. */
+  asker: Schema.optionalKey(
+    Schema.Struct({ coordinator: CoordinatorId, session: SessionId }),
+  ),
+  /** Upkeep's own address, for links that open from another device. */
+  upkeepUrl: Schema.optionalKey(Schema.String),
+  /** The Inbox's full address, likewise. */
+  inboxUrl: Schema.optionalKey(Schema.String),
+  /** The nearest thread when the work has none: only linked, never posted in. */
+  nearThread: Schema.optionalKey(
+    Schema.Struct({ thread: InboxThreadId, title: Schema.String }),
+  ),
   refs: Schema.optionalKey(PermissionRefs),
 });
 

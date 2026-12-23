@@ -40,6 +40,10 @@ export const statements: ReadonlyArray<string> = [
     routed TEXT NOT NULL,
     at TEXT NOT NULL
   ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS inbox_address (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    url TEXT NOT NULL
+  ) STRICT`,
   `CREATE TABLE IF NOT EXISTS inbox_primary (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     machine TEXT NOT NULL
