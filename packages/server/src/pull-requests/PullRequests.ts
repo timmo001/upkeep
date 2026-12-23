@@ -45,13 +45,17 @@ export class PullRequests extends Context.Service<
     readonly refresh: (input: {
       readonly force: boolean;
     }) => Effect.Effect<PullRequestList, GitHubUnavailable>;
-    /** An item's detail, from the cache while the item is as it was, unless `fresh`. */
+    /**
+     * A pull request's or issue's detail, on the sheet or not: from the cache
+     * while a kept item is as it was, or for a minute for any other, unless
+     * `fresh`.
+     */
     readonly detail: (input: {
       readonly url: string;
       readonly fresh: boolean;
     }) => Effect.Effect<
       PullRequestDetailState,
-      NotKept | NotReadable | GitHubUnavailable
+      NotReadable | GitHubUnavailable
     >;
     readonly hide: (
       input: HideRequest,

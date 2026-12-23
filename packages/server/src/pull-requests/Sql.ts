@@ -94,6 +94,9 @@ interface Flight {
 
 const startAfter = Duration.seconds(15);
 const keptDetails = 100;
+
+/** How long a read of an item the sheet doesn't keep answers for. */
+const outsideDetailMs = 60_000;
 const teamsFor = Duration.hours(1);
 
 const Found = Schema.fromJsonString(PullRequestFound);
@@ -780,15 +783,23 @@ export const layerSql = Layer.effect(
       readonly url: string;
       readonly fresh: boolean;
     }) {
-      const item = yield* keptItem(input.url);
-      const fingerprint = item.found.fingerprint;
+      const item = (yield* itemRows).find((row) => row.url === input.url);
+
+      // One the sheet doesn't keep has no state to tell a change by, so its
+      // read only lasts a little while
+      const fingerprint =
+        item === undefined ? "" : stored(item).found.fingerprint;
+
+      const at = yield* Clock.currentTimeMillis;
 
       const cached = (yield* Ref.get(details)).get(input.url);
 
-      if (!input.fresh && cached?.fingerprint === fingerprint)
+      if (
+        !input.fresh &&
+        cached?.fingerprint === fingerprint &&
+        (item !== undefined || at - cached.detail.at < outsideDetailMs)
+      )
         return { detail: cached.detail, cached: true };
-
-      const at = yield* Clock.currentTimeMillis;
 
       const read_ = yield* user.use((client) =>
         Detail.readDetail(client, { url: input.url, fingerprint, at }),

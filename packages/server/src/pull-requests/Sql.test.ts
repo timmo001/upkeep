@@ -167,6 +167,11 @@ const world = (fields: Partial<World> = {}): World => ({
 
 const detailResource = {
   __typename: "PullRequest",
+  url: "https://github.com/acme/thing/pull/7",
+  number: 7,
+  title: "Do the thing",
+  createdAt: "2026-12-16T09:00:00Z",
+  author: { __typename: "User", login: "someone" },
   state: "OPEN",
   body: "Does the thing.<!-- hidden -->",
   isDraft: false,
@@ -261,7 +266,10 @@ const detailResource = {
 const GraphqlBody = Schema.fromJsonString(
   Schema.Struct({
     query: Schema.String,
-    variables: Schema.Struct({ q: Schema.optionalKey(Schema.String) }),
+    variables: Schema.Struct({
+      q: Schema.optionalKey(Schema.String),
+      url: Schema.optionalKey(Schema.String),
+    }),
   }),
 );
 
@@ -298,8 +306,19 @@ const answer = (state: World, seen: ReadonlyArray<Seen>, call: Seen): Reply => {
         body: { data: { viewer: { organizations: { nodes: [] } } } },
       };
 
+    // As GitHub does, a pull request asked for as an issue is read as one, with
+    // its own address
     if (query.includes("squashMergeAllowed"))
-      return { status: 200, body: { data: { resource: detailResource } } };
+      return {
+        status: 200,
+        body: {
+          data: {
+            resource: variables.url?.includes("/issues/")
+              ? { ...detailResource, __typename: "Issue" }
+              : detailResource,
+          },
+        },
+      };
 
     if (query.includes("mergeStateStatus") && query.includes("id state"))
       return {
@@ -717,24 +736,49 @@ test("the detail is read once for an item as it is, again when asked, with faile
   expect(detail.semantic.map((file) => file.path)).toEqual(["src/a.ts"]);
 });
 
-test("an item that isn't on the sheet has no detail and takes no action", async () => {
+test("an item that isn't on the sheet is read from GitHub for a minute at a time, and takes no action", async () => {
   const seen: Array<Seen> = [];
+  const asIssue = "https://github.com/acme/thing/issues/7";
 
   const result = await fresh(world(), seen, (sheet) =>
     Effect.gen(function* () {
-      const detail = yield* sheet
-        .detail({ url: other, fresh: false })
+      const first = yield* sheet.detail({ url: asIssue, fresh: false });
+      const second = yield* sheet.detail({ url: asIssue, fresh: false });
+
+      yield* TestClock.adjust("2 minutes");
+
+      const later = yield* sheet.detail({ url: asIssue, fresh: false });
+
+      const unreadable = yield* sheet
+        .detail({ url: "https://github.com/acme/thing", fresh: false })
         .pipe(Effect.flip);
 
       const approve = yield* sheet
-        .review({ url: other, event: "approve", body: null })
+        .review({ url: asIssue, event: "approve", body: null })
         .pipe(Effect.flip);
 
-      return { detail, approve };
+      return { first, second, later, unreadable, approve };
     }),
   );
 
-  expect(result.detail._tag).toBe("NotKept");
+  expect(result.first.detail.url).toBe(asIssue);
+  expect(result.first.detail.header).toMatchObject({
+    url,
+    kind: "pull",
+    repo: "acme/thing",
+    number: 7,
+    title: "Do the thing",
+  });
+  expect([
+    result.first.cached,
+    result.second.cached,
+    result.later.cached,
+  ]).toEqual([false, true, false]);
+  // Each read asks by the address given, then by the pull request's own
+  expect(
+    seen.filter((call) => call.body.includes("squashMergeAllowed")),
+  ).toHaveLength(4);
+  expect(result.unreadable._tag).toBe("NotReadable");
   expect(result.approve._tag).toBe("NotKept");
   expect(mutating(seen)).toEqual([]);
 });

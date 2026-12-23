@@ -8,9 +8,10 @@
  *   issue that involves the user, with the section each falls in (`order` sorts
  *   a section), and the notifications that stand alone. `POST refreshPath`
  *   collects again (at most every `refreshEveryMs`) and answers the same.
- * - `GET detailPath?url=` answers a `PullRequestDetailState`, from a cache that
- *   holds while the pull request's head commit, activity and checks stay as
- *   they are; `fresh=1` reads it again.
+ * - `GET detailPath?url=` answers a `PullRequestDetailState` for any pull
+ *   request or issue the user can read, on the sheet or not. It's cached while
+ *   a kept one's head commit, activity and checks stay as they are, and for a
+ *   minute for any other; `fresh=1` reads it again.
  * - `POST hidePath`, `reviewPath`, `mergePath`, `commentPath` and
  *   `markReadPath` answer an `ActionResult`; after each the item is read again
  *   and its change is on the feed.
@@ -21,7 +22,8 @@
  *   every 25 seconds to keep it open.
  *
  * A refused request answers `{ error }`: 400 for a body that doesn't read, 401
- * for no token or another scope, 404 for an item that isn't kept, 409 for an
+ * for no token or another scope, 404 for an action on an item that isn't kept
+ * or a page that isn't there to read, 409 for an
  * action GitHub won't take, 502 for GitHub being unreachable. Times are epoch
  * milliseconds.
  */
@@ -43,8 +45,8 @@ export const changesPath = `${pullRequestsPath}/changes`;
 /** How long after a collection one asked for by hand is allowed, unless forced. */
 export const refreshEveryMs = 60_000;
 
-/** Most changed lines a pull request can have for its detail to carry the diff. */
-export const detailDiffLines = 400;
+/** Most of a pull request's diff its detail carries; files past it say they're left out. */
+export const detailDiffBytes = 2 * 1024 * 1024;
 
 /** Something GitHub says about an item, which decides its section. */
 export const SignalKind = Schema.Literals([
@@ -431,10 +433,26 @@ export const SemanticFile = Schema.Struct({
 
 export interface SemanticFile extends Schema.Schema.Type<typeof SemanticFile> {}
 
+/** What a page's header shows, which is all there is to draw one the sheet doesn't keep. */
+export const DetailHeader = Schema.Struct({
+  /** GitHub's own address, `/pull/N` for a pull request however it was asked for. */
+  url: Schema.NonEmptyString,
+  kind: Schema.Literals(["pull", "issue"]),
+  repo: RepoSlug,
+  number: Schema.Int,
+  title: Schema.String,
+  author: Schema.NullOr(Schema.String),
+  avatar: Schema.NullOr(Schema.String),
+  createdAt: Schema.Finite,
+});
+
+export interface DetailHeader extends Schema.Schema.Type<typeof DetailHeader> {}
+
 /** Everything an item's detail shows, read from GitHub for one state of the item. */
 export const PullRequestDetail = Schema.Struct({
   url: Schema.NonEmptyString,
-  /** The item's fingerprint when it was read. */
+  header: DetailHeader,
+  /** The item's fingerprint when it was read; empty for one the sheet doesn't keep. */
   fingerprint: Schema.String,
   /** When it was read. */
   at: Schema.Finite,
@@ -496,7 +514,7 @@ export const PullRequestDetail = Schema.Struct({
       deletions: Schema.Int,
     }),
   ),
-  /** The unified diff, for a pull request up to `detailDiffLines` changed lines. */
+  /** A pull request's unified diff, up to `detailDiffBytes`; null when GitHub won't give it. */
   diff: Schema.NullOr(Schema.String),
   /** The semantic diff of each changed file sem-jiff reads; files it doesn't keep the plain diff. */
   semantic: Schema.Array(SemanticFile),

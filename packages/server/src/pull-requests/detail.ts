@@ -1,13 +1,16 @@
 /**
- * Everything an item's page on the Pull requests sheet shows, read from
- * GitHub as the user: its description, conversation, open review threads
- * with the code they're on, checks with the end of each failed run's log, the
- * files it changes and, for a small pull request, its diff and the semantic
- * diff of each changed file sem-jiff reads.
+ * Everything a pull request's or issue's page on the Pull requests sheet
+ * shows, on the sheet or not, read from GitHub as the user: its header,
+ * description, conversation, open review threads with the code they're on,
+ * checks with the end of each failed run's log, the files it changes and, for
+ * a pull request, its diff and the semantic diff of each changed file
+ * sem-jiff reads.
  */
 import type { GitHub, GitHubError } from "@timmo001/effect-gh";
+import { capPatch } from "@upkeep/api/held/patch";
+import { RepoSlug } from "@upkeep/api/ids";
 import {
-  detailDiffLines,
+  detailDiffBytes,
   type MergeMethod,
   type PullRequestDetail,
 } from "@upkeep/api/pull-requests";
@@ -51,6 +54,11 @@ const Read = Schema.Struct({
   resource: Schema.NullOr(
     Schema.Struct({
       __typename: Schema.String,
+      url: Schema.String,
+      number: Schema.Int,
+      title: Schema.String,
+      createdAt: Schema.String,
+      author: Author,
       state: Schema.String,
       body: Schema.String,
       isDraft: Schema.optionalKey(Schema.Boolean),
@@ -154,10 +162,12 @@ query ($url: URI!) {
   resource(url: $url) {
     __typename
     ... on Issue {
+      url number title createdAt ${author}
       state body ${repository}
       comments(last: 50) { nodes { ${author} body createdAt } }
     }
     ... on PullRequest {
+      url number title createdAt ${author}
       state body isDraft headRefName baseRefName mergeable mergeStateStatus
       additions deletions changedFiles baseRefOid headRefOid authorAssociation
       ${repository}
@@ -257,9 +267,11 @@ export const changedFilesOf = (patch: string) =>
       {
         oldPath: /^rename from (.+)$/m.exec(part)?.[1] ?? header[1],
         path: /^rename to (.+)$/m.exec(part)?.[1] ?? header[2],
-        // Only a file on both sides has something to compare
+        // Only a file on both sides, whose diff the page shows, is compared
         bothSides:
-          !/^new file mode/m.test(part) && !/^deleted file mode/m.test(part),
+          !/^(?:new file mode|deleted file mode|# Upkeep kept none)/m.test(
+            part,
+          ),
       },
     ];
   });
@@ -344,17 +356,32 @@ export const readDetail = Effect.fn("PullRequests.readDetail")(function* (
     readonly at: number;
   },
 ): Effect.fn.Return<PullRequestDetail | null, GitHubError> {
-  const page = locate(input.url);
+  const asked = locate(input.url);
 
-  if (page === undefined) return null;
+  if (asked === undefined) return null;
 
-  const { resource } = yield* client.graphql(
-    readDocument,
-    { url: input.url },
-    Read,
-  );
+  const resourceAt = (url: string) =>
+    client
+      .graphql(readDocument, { url }, Read)
+      .pipe(Effect.map((read) => read.resource));
+
+  let resource = yield* resourceAt(input.url);
 
   if (resource === null) return null;
+
+  let page = locate(resource.url);
+
+  // GitHub reads a pull request asked for as `/issues/N` as an issue, whatever
+  // `__typename` says, and only its own address gives the pull request away
+  if (page !== undefined && page.kind !== asked.kind) {
+    resource = yield* resourceAt(resource.url);
+
+    if (resource === null) return null;
+
+    page = locate(resource.url);
+  }
+
+  if (page === undefined) return null;
 
   const contexts = (resource.commits?.nodes ?? []).flatMap(
     (node) => node?.commit.statusCheckRollup?.contexts.nodes ?? [],
@@ -392,11 +419,10 @@ export const readDetail = Effect.fn("PullRequests.readDetail")(function* (
     ),
   );
 
-  const changed = (resource.additions ?? 0) + (resource.deletions ?? 0);
-
-  // Only a small pull request's diff, which the page can show in place
+  // GitHub refuses the diff of a very large pull request, and the page then
+  // shows its files without it
   const diff =
-    page.kind === "pull" && changed <= detailDiffLines
+    page.kind === "pull"
       ? yield* client
           .send({
             method: "GET",
@@ -404,7 +430,9 @@ export const readDetail = Effect.fn("PullRequests.readDetail")(function* (
             headers: { accept: "application/vnd.github.diff" },
           })
           .pipe(
-            Effect.map((response) => response.text),
+            Effect.map(
+              (response) => capPatch(response.text, detailDiffBytes).patch,
+            ),
             Effect.orElseSucceed(() => null),
           )
       : null;
@@ -428,6 +456,16 @@ export const readDetail = Effect.fn("PullRequests.readDetail")(function* (
 
   return {
     url: input.url,
+    header: {
+      url: resource.url,
+      kind: page.kind === "pull" ? "pull" : "issue",
+      repo: RepoSlug.make(page.repo),
+      number: resource.number,
+      title: resource.title,
+      author: resource.author?.login ?? null,
+      avatar: resource.author?.avatarUrl ?? null,
+      createdAt: Date.parse(resource.createdAt),
+    },
     fingerprint: input.fingerprint,
     at: input.at,
     state: resource.state,
