@@ -832,6 +832,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
     expect(view.title !== "", "the-chat-loads").toEqual(true);
     expect(view.skeleton, "a-loaded-chat-shows-no-skeleton").toEqual(false);
+
     // Nothing runs on the worker's machine, so its chat may say it can't be reached
     if (view.title !== worker.title || view.banner !== "unreachable")
       expect(view.banner, "a-paired-chat-has-no-banner").toEqual(null);
