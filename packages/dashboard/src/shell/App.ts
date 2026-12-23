@@ -72,7 +72,15 @@ import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
-import { entryHere, pushSheet } from "./entry.ts";
+import {
+  entryChanged,
+  entryHere,
+  numberEntry,
+  pushEntry,
+  pushSheet,
+  replaceEntry,
+  spendJump,
+} from "./entry.ts";
 import { guardOf } from "./guard.ts";
 import {
   type Area,
@@ -130,6 +138,9 @@ const chatMinRem = 27;
 
 /** The width below which docking both columns at their least would leave the chat under its room: the right becomes a drawer there. */
 const dockedRem = chatMinRem + limits.left.min + limits.right.min;
+
+/** How long a step through history has to land before it's taken to have had nowhere to go. */
+const stepWait = 1000;
 
 const storage = getStorage();
 
@@ -608,12 +619,12 @@ export class App extends LitElement {
 
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("popstate", this.onPop);
-
-    if ("navigation" in window) {
-      window.navigation.addEventListener("currententrychange", this.onEntry);
-      // A reload keeps the entry's place
-      this.depth = entryHere().depth;
-    }
+    window.addEventListener(entryChanged, this.onEntry);
+    document.addEventListener("click", this.onOwnMove, true);
+    document.addEventListener("keydown", this.onOwnMove, true);
+    numberEntry();
+    // A reload keeps the entry's place
+    this.onEntry();
 
     window.addEventListener("storage", this.onStorage);
 
@@ -653,11 +664,12 @@ export class App extends LitElement {
     document.removeEventListener("keydown", this.onKey);
     window.removeEventListener("popstate", this.onPop);
     window.removeEventListener("storage", this.onStorage);
-
-    if ("navigation" in window)
-      window.navigation.removeEventListener("currententrychange", this.onEntry);
+    window.removeEventListener(entryChanged, this.onEntry);
+    document.removeEventListener("click", this.onOwnMove, true);
+    document.removeEventListener("keydown", this.onOwnMove, true);
 
     this.landing = undefined;
+    clearTimeout(this.stranded);
     this.size.disconnect();
     clearTimeout(this.leaving);
     clearTimeout(this.settling);
@@ -757,19 +769,24 @@ export class App extends LitElement {
 
   /** Back and Forward: the address says which chat and which sheet are open, and the history entry already is. */
   private readonly onPop = (event: PopStateEvent) => {
-    const landing = this.landing;
+    const before = this.at;
 
-    // Our own step back over a sheet's entries: what was waiting on it runs now
-    if (landing !== undefined) {
-      this.landing = undefined;
+    this.onEntry();
 
-      for (const then of landing) then();
+    // Our own step through history: what was waiting on it runs now
+    if (this.landing !== undefined) {
+      this.land(true);
 
       return;
     }
 
-    if (this.holds(event)) return;
+    if (this.holds(event, before)) return;
 
+    this.follow();
+  };
+
+  /** Puts the chat and the sheet the address names on show. */
+  private follow() {
     const url = new URL(location.href);
     const coordinator = coordinatorIn(url);
     const session = sessionIn(url);
@@ -781,7 +798,7 @@ export class App extends LitElement {
     }
 
     this.takeSheet(sheetIn(url));
-  };
+  }
 
   private takeSheet(id: SheetId | undefined) {
     if (id !== this.sheetId) {
@@ -795,14 +812,19 @@ export class App extends LitElement {
     this.provideOpen();
   }
 
-  /** How many entries the last move through history went, where the browser says. */
-  private taken: number | undefined;
+  /** The number of the entry on show, to tell which way a move through history went and how far. */
+  private at: number | undefined;
 
-  private readonly onEntry = (event: NavigationCurrentEntryChangeEvent) => {
-    const index = window.navigation.currentEntry?.index;
+  private readonly onEntry = () => {
+    const { number, depth } = entryHere();
 
-    this.taken = index === undefined ? undefined : index - event.from.index;
-    this.depth = entryHere().depth;
+    this.at = number;
+    this.depth = depth;
+  };
+
+  /** A press or a key is the user's own: a row picked after it isn't the one the sheet was opened at. */
+  private readonly onOwnMove = () => {
+    spendJump();
   };
 
   /** Android's Back asks the open sheet first, which steps back through history like the browser's while it's into a detail. */
@@ -811,36 +833,67 @@ export class App extends LitElement {
   };
 
   /** Unsaved edits hold their sheet against Back: the step is undone, then taken again once they're let go. */
-  private holds(event: PopStateEvent) {
+  private holds(event: PopStateEvent, before: number | undefined) {
     const guard = guardOf(this.sheets.get("sheet")?.firstElementChild);
+    const url = new URL(location.href);
 
     if (
       guard?.unsaved !== true ||
       this.sheetId === undefined ||
-      sheetIn(new URL(location.href)) === this.sheetId
+      sheetIn(url) === this.sheetId
     )
       return false;
 
-    // Where the browser doesn't say, its own step is one Back, and a followed address one forward
-    const taken = this.taken || (event.isTrusted ? -1 : 1);
+    // Only a followed address sends its own event, and it goes one forward
+    const taken = !event.isTrusted
+      ? 1
+      : before === undefined || this.at === undefined
+        ? 0
+        : this.at - before;
 
     // Nothing else is to read the address it won't stay at
     event.stopImmediatePropagation();
-    this.landing = [() => guard.leave(() => history.go(taken))];
-    history.go(-taken);
+
+    if (taken !== 0 && Math.abs(taken) < history.length) {
+      this.step(-taken, (landed) =>
+        guard.leave(() => (landed ? history.go(taken) : this.follow())),
+      );
+    } else {
+      // No telling which way it came: the sheet takes an entry over this one, and leaving goes back to it
+      url.searchParams.set("sheet", this.sheetId);
+      pushSheet("page", url);
+      guard.leave(() => history.back());
+    }
 
     return true;
   }
 
-  /** What follows the step back under way, if one is: `history.go` lands later. */
-  private landing: Array<() => void> | undefined;
+  /** What follows the step through history under way, if one is: `history.go` lands later. */
+  private landing: Array<(landed: boolean) => void> | undefined;
 
-  private stepBack(steps: number, then: () => void) {
+  private stranded: ReturnType<typeof setTimeout> | undefined;
+
+  /** `then` runs once the step lands, or is told it never did: with nowhere to go, `history.go` says nothing. */
+  private step(by: number, then: (landed: boolean) => void) {
     this.landing = [then];
-    history.go(-steps);
+    this.stranded = setTimeout(() => {
+      // The entry claims more behind it than there is, so it stops claiming any
+      replaceEntry(new URL(location.href));
+      this.land(false);
+    }, stepWait);
+    history.go(by);
   }
 
-  /** Keeps `then` for after the step back under way, when there is one. */
+  private land(landed: boolean) {
+    const landing = this.landing ?? [];
+
+    clearTimeout(this.stranded);
+    this.landing = undefined;
+
+    for (const then of landing) then(landed);
+  }
+
+  /** Keeps `then` for after the step under way, when there is one. */
   private waiting(then: () => void) {
     this.landing?.push(then);
 
@@ -866,7 +919,7 @@ export class App extends LitElement {
       (session === undefined && this.session === undefined)
     )
       history.replaceState(history.state, "", url);
-    else history.pushState(null, "", url);
+    else pushEntry(url);
   }
 
   private drawerClosed(side: Drawer) {
@@ -889,15 +942,26 @@ export class App extends LitElement {
 
   /** Escape, the scrim or the chevron closes the sheet: one opened from another returns to it, one opened from the page leaves the page's entry. */
   private leaveSheet() {
-    if (this.under() === undefined) {
+    const under = this.under();
+
+    if (under === undefined) {
       this.closeSheets();
 
       return;
     }
 
-    this.stepBack(entryHere().depth + 1, () => {
+    this.step(-(entryHere().depth + 1), (landed) => {
       this.carryChat();
-      this.takeSheet(sheetIn(new URL(location.href)));
+
+      const url = new URL(location.href);
+
+      // With no step to it, the sheet under takes this entry
+      if (!landed) {
+        url.searchParams.set("sheet", under);
+        history.replaceState(history.state, "", url);
+      }
+
+      this.takeSheet(sheetIn(url));
     });
   }
 
@@ -917,7 +981,7 @@ export class App extends LitElement {
     }
 
     this.showSheet(undefined);
-    this.stepBack(height, () => {
+    this.step(-height, () => {
       this.carryChat();
 
       if (sheetIn(new URL(location.href)) !== undefined)
@@ -956,7 +1020,7 @@ export class App extends LitElement {
           ? this.sheetId
           : undefined;
 
-    if (id === undefined) history.replaceState(null, "", url);
+    if (id === undefined) replaceEntry(url);
     else if (from === undefined) history.replaceState(history.state, "", url);
     else pushSheet(from, url, jump);
 
@@ -1064,7 +1128,7 @@ export class App extends LitElement {
     // Under a sheet it's written in place, and closing carries it to the page's entry
     if (this.session === undefined || entryHere().height > 0)
       history.replaceState(history.state, "", url);
-    else history.pushState(null, "", url);
+    else pushEntry(url);
 
     this.coordinator = coordinator;
     this.session = undefined;
@@ -1080,7 +1144,7 @@ export class App extends LitElement {
       else url.searchParams.set("session", session);
 
       if (entryHere().height > 0) history.replaceState(history.state, "", url);
-      else history.pushState(null, "", url);
+      else pushEntry(url);
     }
 
     this.session = session;

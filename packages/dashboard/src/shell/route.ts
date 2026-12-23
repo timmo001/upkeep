@@ -2,7 +2,7 @@
  * Going to one of the dashboard's own addresses from inside the page: a
  * tapped notification or shortcut in the Android app, or a link in a report.
  */
-import { pushDetail, pushSheet } from "./entry.ts";
+import { pushDetail, pushEntry, pushSheet } from "./entry.ts";
 
 /**
  * Shows an address on the page's own origin the way Back and Forward do: the
@@ -37,7 +37,7 @@ export const followAddress = (url: URL) => {
 
   const sheet = url.searchParams.get("sheet");
 
-  if (sheet === null) history.pushState(null, "", url);
+  if (sheet === null) pushEntry(url);
   else if (sheet === here.get("sheet")) pushDetail({}, url);
   else pushSheet(here.get("sheet") ?? "page", url);
 
