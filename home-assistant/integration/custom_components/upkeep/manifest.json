@@ -10,6 +10,7 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/timmo001/upkeep/issues",
   "loggers": ["upkeepconnector"],
+  "quality_scale": "platinum",
   "requirements": ["upkeep-connector==0.0.0"],
   "version": "0.0.0",
   "zeroconf": ["_upkeep._tcp.local."]

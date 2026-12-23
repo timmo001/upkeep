@@ -21,10 +21,11 @@ rules:
     status: done
     comment: config_flow.py, with a description for every field. The address and token are in data, and the wait in options.
   dependency-transparency:
-    status: todo
+    status: done
     comment: |
-      upkeep-connector is Apache-2.0, and release.yml builds and publishes it
-      from the tagged source. Done once its first version is on PyPI.
+      upkeep-connector is Apache-2.0, and release.yml builds it from the tagged
+      source and publishes it to PyPI before each copy of the integration, so no
+      published version exists without it.
   docs-actions:
     status: exempt
     comment: It has no actions.
