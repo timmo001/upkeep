@@ -437,7 +437,9 @@ export const openRowMenu = (
       )
         return;
 
-      const picked = () => root.querySelector("li[aria-current=true]");
+      const picked = () =>
+        root.querySelector(":is(li, button.cell)[aria-current=true]");
+
       const before = picked();
       const at = element.getBoundingClientRect();
       const point = { clientX: at.x + 8, clientY: at.y + 8 };
@@ -490,6 +492,29 @@ export const openRowMenu = (
         throw new Error(`opening-a-rows-menu-by-${via}-picks-nothing`);
     },
     via,
+    { timeout: 3000 },
+  );
+
+/** Presses an entry of the menu `openRowMenu` left open on a row, by its value: false when it has none. */
+export const chooseInRowMenu = (
+  row: ReturnType<Page["locator"]>,
+  value: string,
+) =>
+  row.evaluate(
+    (element, value) => {
+      const item = element
+        .closest("gw-context-menu")
+        ?.shadowRoot?.querySelector(
+          `[role^=menuitem][value="${CSS.escape(value)}"]`,
+        );
+
+      if (!(item instanceof HTMLElement)) return false;
+
+      item.click();
+
+      return true;
+    },
+    value,
     { timeout: 3000 },
   );
 

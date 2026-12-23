@@ -38,7 +38,12 @@ import {
 import * as Work from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
-import { pickInMenu, serverView } from "./system-harness.ts";
+import {
+  chooseInRowMenu,
+  openRowMenu,
+  pickInMenu,
+  serverView,
+} from "./system-harness.ts";
 import { boardStep, isBoardKey } from "./work/board.ts";
 import {
   buildTree,
@@ -289,6 +294,8 @@ const ViewSchema = Schema.Struct({
     }),
   ),
   focused: Schema.NullOr(Schema.String),
+  /** `work:state` just asked for from a row's menu, read once. */
+  fromMenu: Schema.String,
 });
 
 type DriveAct =
@@ -312,7 +319,12 @@ type DriveAct =
   | { readonly kind: "stage"; readonly work: string; readonly stage: Stage }
   | { readonly kind: "refuse"; readonly work: string }
   | { readonly kind: "retitle"; readonly work: string }
-  | { readonly kind: "state"; readonly work: string; readonly state: State };
+  | { readonly kind: "state"; readonly work: string; readonly state: State }
+  | {
+      readonly kind: "menu";
+      readonly work: string;
+      readonly via: "right" | "key" | "hold";
+    };
 
 const allStages: ReadonlyArray<Stage> = ["research", "spec", "build", "review"];
 
@@ -372,8 +384,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       );
 
       const active = root?.activeElement;
+      const fromMenu = document.body.dataset["fromMenu"] ?? "";
+
+      delete document.body.dataset["fromMenu"];
 
       return {
+        fromMenu,
         present: root != null,
         width: window.innerWidth,
         loaded: dataset("load") === "ready",
@@ -819,6 +835,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         );
       }
 
+      // The row's menu opens each way, and its State entry lands as the detail's select does
+      case "menu": {
+        const row = page.locator(`upkeep-work li[data-work="${action.work}"]`);
+
+        if ((await row.count()) === 0) return;
+
+        const shown = await row.getAttribute("data-state");
+        const from = states.find((state) => state === shown);
+
+        if (from === undefined) return;
+
+        await openRowMenu(row, action.via);
+
+        if (!(await chooseInRowMenu(row, `state:${nextState(from)}`)))
+          throw new Error("a-rows-menu-sets-the-state-its-detail-does");
+
+        // Checked on the next look, once the server's answer has landed
+        return page.evaluate(
+          (asked) => {
+            document.body.dataset["fromMenu"] = asked;
+          },
+          `${action.work}:${nextState(from)}`,
+        );
+      }
+
       case "state":
         await open(action.work);
 
@@ -915,6 +956,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ...states.map((state) =>
           step(drive<DriveAct, Act>({ kind: "state", work: row.id, state })),
         ),
+        ...(["right", "key", "hold"] as const).map((via) =>
+          step(drive<DriveAct, Act>({ kind: "menu", work: row.id, via })),
+        ),
       );
     }
 
@@ -952,6 +996,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const stored = new Map(
       server.work.map((found) => [String(found.id), found]),
     );
+
+    const [asked = "", state] = view.fromMenu.split(":");
+
+    if (asked !== "")
+      expect(
+        String(stored.get(asked)?.state),
+        "a-rows-menu-lands-as-its-select-would",
+      ).toEqual(state ?? "");
 
     // At most one piece of work has its detail, and it is the picked one
     expect(

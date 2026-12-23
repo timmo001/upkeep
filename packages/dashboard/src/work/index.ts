@@ -53,6 +53,7 @@ import type {
 } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import {
   DateTime,
   Effect,
@@ -87,7 +88,14 @@ import {
   stop,
   Clock,
 } from "../live/support.ts";
+import {
+  moreButton,
+  moreStyles,
+  type RowAction,
+  RowMenu,
+} from "../row-menu.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
+import { copy } from "../sessions/actions.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -116,6 +124,9 @@ import {
 } from "./tree.ts";
 
 const kinds: ReadonlyArray<Kind> = ["task", "bug", "feature", "research"];
+
+/** Where a change was asked for: a control that stays, or a row's menu, which has closed. */
+type From = "button" | "menu";
 
 const allStages: ReadonlyArray<Stage> = ["research", "spec", "build", "review"];
 
@@ -235,21 +246,26 @@ export class WorkSheet extends Sheet {
 
   static override readonly styles = [
     masterDetailStyles,
+    moreStyles,
     css`
       .item {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
         grid-template-areas:
-          "title state"
-          "meta meta";
+          "title state more"
+          "meta meta meta";
       }
 
       @container (width >= 34rem) {
         .item {
           grid-template-columns:
             minmax(8rem, 1fr) 5rem 5.5rem 6.5rem minmax(4rem, 7rem)
-            2.5rem;
-          grid-template-areas: "title kind stage state coordinator age";
+            2.5rem auto;
+          grid-template-areas: "title kind stage state coordinator age more";
         }
+      }
+
+      .item > [data-menu-trigger] {
+        grid-area: more;
       }
 
       .item .open {
@@ -408,7 +424,9 @@ export class WorkSheet extends Sheet {
 
       .card {
         display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
         gap: var(--gw-space-1);
+        align-items: start;
         min-width: 0;
         padding: var(--gw-space-1) var(--gw-space-2) var(--gw-space-2);
         cursor: pointer;
@@ -441,6 +459,7 @@ export class WorkSheet extends Sheet {
 
       .card .meta {
         display: flex;
+        grid-column: 1 / -1;
         gap: var(--gw-space-2);
         align-items: center;
         min-width: 0;
@@ -857,6 +876,7 @@ export class WorkSheet extends Sheet {
     run: (
       service: WorkService.Interface,
     ) => Effect.Effect<Work, StageNotAllowed | WorkNotFound | GoalNotFound>,
+    from: From = "button",
   ) {
     const remote = this.remote.value;
 
@@ -864,6 +884,14 @@ export class WorkSheet extends Sheet {
 
     this.flag(work.id, true);
     this.fail(work.id, undefined);
+
+    // A menu has closed, so with the work's detail not showing, the refusal goes in a toast
+    const refuse = (message: string) => {
+      this.fail(work.id, message);
+
+      if (from === "menu" && this.md.selected !== work.id)
+        toast(`${work.title}: ${message}`, { tone: "danger", key: "work" });
+    };
 
     this.calls.run(
       remote,
@@ -874,29 +902,29 @@ export class WorkSheet extends Sheet {
             Match.value(error).pipe(
               Match.tagsExhaustive({
                 StageNotAllowed: (refused) =>
-                  this.fail(
-                    work.id,
+                  refuse(
                     `${refused.stage} isn't a stage this work can move to. It has: ${refused.stages.length === 0 ? "none" : refused.stages.join(", ")}.`,
                   ),
                 WorkNotFound: () =>
-                  this.fail(work.id, "The server no longer has this work."),
-                GoalNotFound: () =>
-                  this.fail(work.id, "That goal no longer exists."),
+                  refuse("The server no longer has this work."),
+                GoalNotFound: () => refuse("That goal no longer exists."),
               }),
             ),
         }),
         Effect.catchCause(() =>
-          Effect.sync(() =>
-            this.fail(work.id, "The server didn't answer. Try again."),
-          ),
+          Effect.sync(() => refuse("The server didn't answer. Try again.")),
         ),
         Effect.ensuring(Effect.sync(() => this.flag(work.id, false))),
       ),
     );
   }
 
-  private patch(work: Work, patch: WorkPatch) {
-    this.change(work, (service) => service.update({ work: work.id, patch }));
+  private patch(work: Work, patch: WorkPatch, from: From = "button") {
+    this.change(
+      work,
+      (service) => service.update({ work: work.id, patch }),
+      from,
+    );
   }
 
   /** Saves the title and body, then drops the draft so the saved work shows, and later remote changes aren't masked. */
@@ -915,12 +943,23 @@ export class WorkSheet extends Sheet {
     );
   }
 
-  private advance(work: Work, to: Stage | undefined) {
-    this.change(work, (service) =>
-      service.advance(
-        to === undefined ? { work: work.id } : { work: work.id, to },
-      ),
+  private advance(work: Work, to: Stage | undefined, from: From = "button") {
+    this.change(
+      work,
+      (service) =>
+        service.advance(
+          to === undefined ? { work: work.id } : { work: work.id, to },
+        ),
+      from,
     );
+  }
+
+  private moveTo(work: Work, stage: Stage, from: From = "button") {
+    if (stage !== work.stage) this.advance(work, stage, from);
+  }
+
+  private setState(work: Work, state: State, from: From = "button") {
+    if (state !== work.state) this.patch(work, { state }, from);
   }
 
   private link(work: Work) {
@@ -1001,6 +1040,62 @@ export class WorkSheet extends Sheet {
     });
   }
 
+  private readonly rowMenu = new RowMenu((row) => {
+    const id = Option.getOrUndefined(decodeWork(row.getAttribute("data-work")));
+    const work = id === undefined ? undefined : this.tree.byId.get(id);
+
+    return work === undefined
+      ? undefined
+      : { name: work.title, actions: this.menuOf(work) };
+  });
+
+  /** A row's or card's menu: the detail's stage and state controls and its way to Activity, and the ID to copy. */
+  private menuOf(work: Work): ReadonlyArray<RowAction> {
+    // Another device may have moved the work while the menu was open
+    const latest = () => this.tree.byId.get(work.id) ?? work;
+
+    return [
+      ...(this.busy.has(work.id)
+        ? []
+        : [
+            {
+              value: "advance",
+              label: "Next stage",
+              run: () => this.advance(latest(), undefined, "menu"),
+            },
+            ...work.stages.map((stage) => ({
+              value: `stage:${stage}`,
+              label: stage,
+              group: "Move to stage",
+              checked: work.stage === stage,
+              run: () => this.moveTo(latest(), stage, "menu"),
+            })),
+            ...states.map((state) => ({
+              value: `state:${state}`,
+              label: stateLabel[state],
+              group: "State",
+              checked: work.state === state,
+              run: () => this.setState(latest(), state, "menu"),
+            })),
+          ]),
+      {
+        value: "activity",
+        label: "Open in Activity",
+        separator: true,
+        run: () => this.openActivity(work),
+      },
+      {
+        value: "copy-id",
+        label: "Copy ID",
+        run: () => void copy(work.id, "the work's ID"),
+      },
+    ];
+  }
+
+  private openActivity(work: Work) {
+    this.open.value?.open({ area: "live", params: { work: work.id } });
+  }
+
   private row(work: Work, now: number, tabbable: boolean) {
     const id = String(work.id);
     const picked = this.md.selected === work.id;
@@ -1043,6 +1138,7 @@ export class WorkSheet extends Sheet {
       <span class="meta quiet"
         >${[work.kind, work.stage ?? "no stage", coordinator, ago(work, now)].join(" · ")}</span
       >
+      ${moreButton}
     </li>`;
   }
 
@@ -1119,6 +1215,7 @@ export class WorkSheet extends Sheet {
       >
         <span class="title">${work.title}</span>
       </button>
+      ${moreButton}
       <span class="meta">
         <gw-chip size="xs">${work.kind}</gw-chip>
         <span class="quiet"
@@ -1551,8 +1648,7 @@ export class WorkSheet extends Sheet {
             @change=${(event: Event) => {
               const stage = allStages.find((found) => found === valueOf(event));
 
-              if (stage !== undefined && stage !== work.stage)
-                this.advance(work, stage);
+              if (stage !== undefined) this.moveTo(work, stage);
             }}
           ></gw-select>
           <gw-select
@@ -1564,8 +1660,7 @@ export class WorkSheet extends Sheet {
             @change=${(event: Event) => {
               const state = states.find((found) => found === valueOf(event));
 
-              if (state !== undefined && state !== work.state)
-                this.patch(work, { state });
+              if (state !== undefined) this.setState(work, state);
             }}
           ></gw-select>
         </div>
@@ -1705,8 +1800,7 @@ export class WorkSheet extends Sheet {
           appearance="outlined"
           variant="neutral"
           data-now
-          @click=${() =>
-            this.open.value?.open({ area: "live", params: { work: work.id } })}
+          @click=${() => this.openActivity(work)}
           >Open in Activity</gw-button
         >
       </div>
@@ -1820,9 +1914,19 @@ export class WorkSheet extends Sheet {
                   data-empty
                   aria-busy="true"
                 ></gw-skeleton-lines>`
-            : this.layout === "board"
-              ? this.board(view.columns, now, tabbable)
-              : view.groups.map((group) => this.group(group, now, tabbable))
+            : html`<gw-context-menu
+                targets="li.item, li.card"
+                @open=${this.rowMenu.open}
+                @select=${this.rowMenu.select}
+              >
+                ${
+                  this.layout === "board"
+                    ? this.board(view.columns, now, tabbable)
+                    : view.groups.map((group) =>
+                        this.group(group, now, tabbable),
+                      )
+                }
+              </gw-context-menu>`
         }
       </div>`;
 
