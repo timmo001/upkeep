@@ -29,19 +29,27 @@ import * as PullRequestsHttp from "../pull-requests/Http.ts";
 import * as RepositoriesHttp from "../repositories/Http.ts";
 import * as RequestsHttp from "../requests/Http.ts";
 import * as SidebarHttp from "../sidebar/Http.ts";
+import { serverId } from "../store/baseline.ts";
 import * as TokensHttp from "../tokens/Http.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Guard from "./guard.ts";
 import * as RpcSocket from "./socket.ts";
 
-const health = HttpRouter.add(
-  "GET",
-  "/api/health",
+const health = Layer.unwrap(
   Effect.gen(function* () {
-    return HttpServerResponse.jsonUnsafe({
-      version: yield* Guard.RunningVersion,
-      protocol,
-    });
+    const id = yield* serverId.pipe(Effect.orDie);
+
+    return HttpRouter.add(
+      "GET",
+      "/api/health",
+      Effect.gen(function* () {
+        return HttpServerResponse.jsonUnsafe({
+          version: yield* Guard.RunningVersion,
+          protocol,
+          id,
+        });
+      }),
+    );
   }),
 );
 

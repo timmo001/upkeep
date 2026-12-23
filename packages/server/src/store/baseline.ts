@@ -32,6 +32,7 @@ import * as sidebar from "../sidebar/schema.ts";
 import * as tokens from "../tokens/schema.ts";
 import * as wiki from "../wiki/schema.ts";
 import * as work from "../work/schema.ts";
+import { newId } from "./ids.ts";
 
 /** Every service's statements, in the order the baseline runs them. */
 export const order = [
@@ -58,7 +59,7 @@ export const order = [
   ["requests", requests],
 ] as const;
 
-/** Where the generation marker lives. Every other table belongs to a service. */
+/** Where the generation marker and the server's id live. Every other table belongs to a service. */
 const meta = `CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -102,6 +103,9 @@ export const baseline = Effect.gen(function* () {
 
       yield* sql`INSERT INTO meta (key, value) VALUES ('generation', ${schemaGeneration})
         ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+
+      yield* sql`INSERT INTO meta (key, value) VALUES ('id', ${yield* newId("srv")})
+        ON CONFLICT (key) DO NOTHING`;
     }),
   );
 });
@@ -121,4 +125,15 @@ export const generation = Effect.gen(function* () {
   }>`SELECT value FROM meta WHERE key = 'generation'`;
 
   return rows[0]?.value;
+});
+
+/** The server's lasting id, made with its store, so a restart or a restore keeps it. */
+export const serverId = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  const rows = yield* sql<{
+    readonly value: string;
+  }>`SELECT value FROM meta WHERE key = 'id'`;
+
+  return rows[0]?.value ?? (yield* Effect.die("The store has no server id"));
 });

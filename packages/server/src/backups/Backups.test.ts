@@ -7,6 +7,7 @@
  * too.
  */
 import { Database } from "bun:sqlite";
+import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { expect, test } from "bun:test";
 import { schemaGeneration } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -14,6 +15,7 @@ import { Duration, Effect, FileSystem, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { layerFile } from "../settings/testing.ts";
+import { baseline, serverId } from "../store/baseline.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { sha256Hex } from "../tokens/hash.ts";
 
@@ -39,6 +41,31 @@ const tamper = (file: string, change: (copy: Database) => void) =>
 
 const exists = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(path));
+
+test("a restored copy carries the server's id", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const { stateDir } = yield* ServerConfig;
+      const live = yield* serverId;
+      const backup = yield* infra.backup();
+
+      // As a server started on the copy would: the baseline, then the read
+      const restored = yield* baseline.pipe(
+        Effect.andThen(serverId),
+        Effect.provide(
+          SqliteClient.layer({
+            filename: `${stateDir}/backups/${backup.id}.db`,
+          }),
+        ),
+      );
+
+      return { live, restored };
+    }),
+  );
+
+  expect(outcome.restored).toBe(outcome.live);
+});
 
 test("a backup is recorded intact, and checkRestore passes it with each table's row count", async () => {
   const outcome = await run(
@@ -70,7 +97,7 @@ test("a backup is recorded intact, and checkRestore passes it with each table's 
   expect(outcome.check.backup).toEqual(outcome.backup);
   expect(outcome.check.tables.tokens).toBe(1);
   expect(outcome.check.tables.pairings).toBe(0);
-  expect(outcome.check.tables.meta).toBe(1);
+  expect(outcome.check.tables.meta).toBe(2);
   expect(Object.keys(outcome.check.tables)).not.toContain("sqlite_sequence");
 });
 

@@ -1308,7 +1308,11 @@ test("a real RpcClient over HTTP is refused with a 426 when it names another bui
   expect(result.current).toEqual({ ended: "ok", statuses: [200] });
   expect(result.swappedOfThisCommit).toEqual({ ended: "ok", statuses: [200] });
   expect(result.namingNone).toEqual({ ended: "ok", statuses: [200] });
-  expect(result.health).toEqual({ version: running, protocol });
+  expect(result.health).toEqual({
+    version: running,
+    protocol,
+    id: expect.stringMatching(/^srv_/),
+  });
 });
 
 test("a backup download matches its own route before the dashboard's catch-all", async () => {

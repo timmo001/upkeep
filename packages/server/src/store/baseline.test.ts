@@ -8,7 +8,7 @@ import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { schemaGeneration } from "@upkeep/api/infra/Schema";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { baseline, generation } from "./baseline.ts";
+import { baseline, generation, serverId } from "./baseline.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(
@@ -26,6 +26,23 @@ test("the baseline writes the generation marker, and again changes nothing", asy
   );
 
   expect(marker).toBe(schemaGeneration);
+});
+
+test("a restart keeps the server's id, and another store has its own", async () => {
+  const restarted = await run(
+    Effect.gen(function* () {
+      yield* baseline;
+      const first = yield* serverId;
+      yield* baseline;
+
+      return [first, yield* serverId];
+    }),
+  );
+
+  const other = await run(baseline.pipe(Effect.andThen(serverId)));
+
+  expect(restarted[1]).toBe(restarted[0]);
+  expect(other).not.toBe(restarted[0]);
 });
 
 test("a store the baseline never ran on has no generation", async () => {
