@@ -6,6 +6,7 @@
  * catch up. `sessions.link`'s optional `repo` didn't raise it: an older server
  * ignores it, the plugin retries without it on an older binary, and a bump
  * would strand machines not yet upgraded.
+ * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;
 
