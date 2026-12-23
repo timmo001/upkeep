@@ -104,6 +104,8 @@ export const toolName = (op: Pick<Operation, "service" | "op">) =>
   `upkeep_${op.service}_${op.op}`;
 
 const notes: Readonly<Record<string, string>> = {
+  "sessions.start":
+    "When every capable machine is full it returns at once with a waiting session (queued: true, state: 'waiting') and starts it once a machine has room, as a new session that replaces it. sessions.end cancels it, and wakes follow through once it starts",
   "wiki.propose":
     "heading names the ### entry text writes, and text leaves that heading line out: a decision needs it, and so does a fix unless text is the whole page below its title, sent with no section either. section, the ## section a new entry goes in, never stands in for heading. A new-page also takes indexLine, its line in index.md as one list item that names the page first, such as '- [[sources/hex]]: what it covers.'; landing adds it under the ## section of the page's first path segment in sorted place, so don't propose index.md. It is required when the wiki's check would refuse the page for not being listed there. said is { quote, where } when the user said or picked what text writes: it lands without asking, a decision as theirs. Without it a decision goes in as proposed by an agent, a change that would overturn or remove a decision of theirs (or any under automations/) waits for them, and marking a decision theirs is refused",
   "requests.reply":

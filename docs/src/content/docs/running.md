@@ -252,6 +252,14 @@ no more new sessions within 30 seconds than it has lanes (one while someone is a
 it), and runs one run at a time while someone is at it. A machine whose worker
 reports no load is never held back.
 
+A new worker's session that names no machine, with none able to take it, waits
+rather than fails: `sessions start` returns it at once as `waiting` with
+`queued`, and its `wait_` id. Waiting starts launch oldest first as machines
+have room, each as a new session that `replaces` the waiting one. Wakes and
+`sessions end` on the `wait_` id follow through to it, and so does reading its
+transcript. They survive a server restart, and are cancelled when their work is
+done.
+
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
 `memory` and `swap` in percent, `loadMultiple`, `inUse` with its own `memory`
 and `loadMultiple` (neither over `full`'s), and `minFreeDiskGb`, where 0 means
