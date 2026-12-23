@@ -111,7 +111,7 @@ export class SessionMenu extends LitElement {
       }).filter((item) => item.value !== "open"),
   );
 
-  /** The chat's own actions, under the session's name, then the session's under a separator. */
+  /** The chat's own actions, under the session's name, then the session's, divided off by the end of that group. */
   private readonly listed = memoised(
     (
       more: ReadonlyArray<MenuItem>,
@@ -126,9 +126,7 @@ export class SessionMenu extends LitElement {
               value: `${moreValue}${item.value}`,
               group: name,
             })),
-            ...items.map((item, index) =>
-              index === 0 ? { ...item, separator: true } : item,
-            ),
+            ...items,
           ],
   );
 
