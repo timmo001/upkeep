@@ -38,6 +38,8 @@ export interface PromptInput {
   readonly workspace: {
     readonly kind: "checkout" | "scratch";
     readonly path: string;
+    /** Another session worked there before this one. */
+    readonly earlier?: boolean;
   };
   readonly edits: boolean;
   readonly contract: OutputContract;
@@ -91,7 +93,14 @@ const findingsBlock = (
 
 const workspaceLine = (input: PromptInput) =>
   [
-    `Your workspace is ${input.workspace.path}, ${input.workspace.kind === "checkout" ? "a checkout of the repository" : "an empty scratch folder"}.`,
+    `Your workspace is ${input.workspace.path}, ${input.workspace.kind === "checkout" ? "a checkout of the repository" : input.workspace.earlier === true ? "a scratch folder" : "an empty scratch folder"}.`,
+    ...(input.workspace.earlier === true
+      ? [
+          input.workspace.kind === "checkout"
+            ? "An earlier session worked here, so read git status and git log before starting."
+            : "An earlier session worked here, so look at what's in it before starting.",
+        ]
+      : []),
     input.edits
       ? "You may edit files and commit there. Never push: Upkeep pushes."
       : "Don't edit files or commit there.",

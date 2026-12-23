@@ -198,6 +198,9 @@ const handedBack = (cause: Cause.Cause<unknown>) =>
     ? Effect.flatMap(HandBack, (state) => state.requested)
     : Effect.succeed(false);
 
+/** Leaves time a session spent out of its time-box. */
+type Excuse = (time: Duration.Duration) => Effect.Effect<void>;
+
 /** The session didn't answer, which Outages decides is an outage or not. */
 class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {
   message: Schema.String,
@@ -450,21 +453,54 @@ export const make = Effect.gen(function* () {
       Exit.isFailure(exit) ? exit.cause : undefined,
     );
 
+  /**
+   * Whether the session was idle within `minutes` of its time-box. A minute
+   * that ends with a permission open on it isn't one of them, and is told to
+   * `excuse`: an agent waiting to be answered is never out of time.
+   */
+  const idleWithin = Effect.fnUntraced(function* (
+    session: SessionId,
+    minutes: number,
+    excuse: Excuse,
+  ) {
+    const outOfTime = Effect.gen(function* () {
+      let left = minutes;
+      let asking = false;
+
+      while (left > 0) {
+        const tick = Math.min(left, 1);
+
+        yield* Effect.sleep(Duration.minutes(tick));
+        // A look that fails says what the last one did
+        asking = yield* opencode
+          .asking(session)
+          .pipe(Effect.orElseSucceed(() => asking));
+
+        if (asking) yield* excuse(Duration.minutes(tick));
+        else left -= tick;
+      }
+
+      return false;
+    });
+
+    return yield* opencode
+      .wait(session)
+      .pipe(
+        Effect.as(true),
+        Effect.mapError(problem),
+        Effect.raceFirst(outOfTime),
+      );
+  });
+
   /** Waits for the session to be idle; at the time-box it gets one warning turn and two more minutes, then is interrupted. */
   const awaitIdle = Effect.fnUntraced(function* (
     session: SessionId,
     minutes: number,
+    excuse: Excuse,
   ) {
     for (const phase of expiry(minutes)) {
       if (Phase.guards.Wait(phase)) {
-        const done = yield* opencode
-          .wait(session)
-          .pipe(
-            Effect.timeoutOption(Duration.minutes(phase.minutes)),
-            Effect.mapError(problem),
-          );
-
-        if (Option.isSome(done)) return;
+        if (yield* idleWithin(session, phase.minutes, excuse)) return;
       } else if (Phase.guards.Warn(phase)) {
         yield* runLog.warn(
           `Timed out after ${minutes} minutes, asking it to stop`,
@@ -484,7 +520,8 @@ export const make = Effect.gen(function* () {
   const readConversation = Effect.fnUntraced(function* (
     session: SessionId,
     contract: OutputContract,
-    closing?: string,
+    closing: string | undefined,
+    excuse: Excuse,
   ) {
     const read = () =>
       opencode.lastAssistantText(session).pipe(
@@ -513,14 +550,7 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(problem));
 
-    const repaired = yield* opencode
-      .wait(session)
-      .pipe(
-        Effect.timeoutOption(Duration.minutes(graceMinutes)),
-        Effect.mapError(problem),
-      );
-
-    if (Option.isNone(repaired)) {
+    if (!(yield* idleWithin(session, graceMinutes, excuse))) {
       yield* opencode.interrupt(session).pipe(Effect.ignore);
 
       return yield* failed(`Broken output: ${issue}`);
@@ -550,14 +580,28 @@ export const make = Effect.gen(function* () {
     since: number,
   ) {
     let from = since;
+    const ledger = yield* Tracking;
+
+    // Left out of the box here and in the record, for an attempt that picks
+    // the session up
+    const excuse: Excuse = (time) =>
+      Effect.suspend(() => {
+        from += Duration.toMillis(time);
+
+        return ledger?.excuse(session, time) ?? Effect.void;
+      });
 
     for (let drop = 1; ; drop++) {
       const spent = Math.floor(
         ((yield* Clock.currentTimeMillis) - from) / 60_000,
       );
 
-      const read = yield* awaitIdle(session, Math.max(1, minutes - spent)).pipe(
-        Effect.andThen(readConversation(session, contract, closing)),
+      const read = yield* awaitIdle(
+        session,
+        Math.max(1, minutes - spent),
+        excuse,
+      ).pipe(
+        Effect.andThen(readConversation(session, contract, closing, excuse)),
         Effect.result,
       );
 
@@ -618,20 +662,25 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-      const prompt = compose({
-        role: spec.role,
-        run: current.run.id,
-        automation: current.automation,
-        coordinator: coordinator.name,
-        prompt: spec.prompt,
-        findings: spec.findings,
-        ...(all !== undefined && { all }),
-        workspace: { kind: workspace.kind, path: workspace.path },
-        edits: spec.edits,
-        contract: spec.contract,
-        hold: current.hold,
-        ...(spec.standing !== undefined && { standing: spec.standing }),
-      });
+      const promptFor = (earlier: boolean) =>
+        compose({
+          role: spec.role,
+          run: current.run.id,
+          automation: current.automation,
+          coordinator: coordinator.name,
+          prompt: spec.prompt,
+          findings: spec.findings,
+          ...(all !== undefined && { all }),
+          workspace: {
+            kind: workspace.kind,
+            path: workspace.path,
+            earlier,
+          },
+          edits: spec.edits,
+          contract: spec.contract,
+          hold: current.hold,
+          ...(spec.standing !== undefined && { standing: spec.standing }),
+        });
 
       const attempt = Effect.gen(function* () {
         const ledger = yield* Tracking;
@@ -663,7 +712,8 @@ export const make = Effect.gen(function* () {
             ),
           );
 
-        const start = Effect.gen(function* () {
+        /** A new session, told whether another worked in the workspace before it. */
+        const start = Effect.fnUntraced(function* (earlier: boolean) {
           yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
 
           // Not cut off between the session's start and the record of it, or a
@@ -674,7 +724,7 @@ export const make = Effect.gen(function* () {
                 title: spec.title,
                 role: spec.role,
                 why: spec.why,
-                prompt,
+                prompt: promptFor(earlier),
                 run: current.run.id,
                 machine: current.machine,
                 runner: "headless",
@@ -724,11 +774,11 @@ export const make = Effect.gen(function* () {
           if (Option.isSome(picked)) return picked.value;
         }
 
-        const first = yield* start;
+        const first = yield* start(workspace.adopted === true);
 
         if (Option.isSome(first)) return first.value;
 
-        const second = yield* start;
+        const second = yield* start(true);
 
         if (Option.isSome(second)) return second.value;
 
@@ -1795,7 +1845,7 @@ export const make = Effect.gen(function* () {
 
     const execute = Effect.gen(function* () {
       const earlier = pickable
-        ? yield* handoffs.load(request.key)
+        ? yield* handoffs.load(current.run.id, request.key)
         : Option.none<Handoffs.Stored>();
 
       const adopted = Option.isSome(earlier)
@@ -1814,7 +1864,7 @@ export const make = Effect.gen(function* () {
           (each) => end(each.session),
           { discard: true },
         );
-        yield* handoffs.drop(request.key);
+        yield* handoffs.drop(current.run.id, request.key);
       }
 
       const workspace =
@@ -1837,6 +1887,7 @@ export const make = Effect.gen(function* () {
 
       const ledger = pickable
         ? yield* handoffs.ledger(
+            current.run.id,
             request.key,
             { kind: workspace.kind, path: workspace.path },
             Option.isSome(adopted) ? earlier : Option.none(),
@@ -1854,8 +1905,9 @@ export const make = Effect.gen(function* () {
           });
 
           // Cut off for a hand-back, the workspace stays for the next attempt
-          // and the run is pinned here to pick it up; any other way out drops
-          // the record
+          // and the run is pinned here to pick it up. A failure keeps it too,
+          // unpinned, for a retry to carry on in; a success, a held item (whose
+          // workspace it then is) and a cancel drop the record
           if (ledger !== undefined)
             yield* Effect.addFinalizer((exit) =>
               Effect.gen(function* () {
@@ -1866,8 +1918,15 @@ export const make = Effect.gen(function* () {
                   return;
                 }
 
-                yield* handoffs.drop(request.key);
-              }).pipe(Effect.ignore),
+                if (
+                  Exit.isFailure(exit) &&
+                  !Cause.hasInterrupts(exit.cause) &&
+                  !leaveOpen
+                )
+                  return yield* workspace.keep;
+
+                yield* handoffs.drop(current.run.id, request.key);
+              }).pipe(Effect.ignoreCause),
             );
 
           const standing = yield* standingFor(request);

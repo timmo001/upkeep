@@ -1,9 +1,9 @@
 /**
  * Where an agent works: a worktree of the repository from W4's Checkouts, or
  * an empty scratch folder under the XDG cache directory. It lives until the
- * scope closes and is then removed, unless the run ended held (his say is
- * needed and the session stays open on it), when `keep` lets it outlive the
- * scope for a week.
+ * scope closes and is then removed, unless `keep` lets it outlive the scope
+ * for a week: for a run that ended held (his say is needed and the session
+ * stays open on it), and for the next attempt after a hand-back or a failure.
  */
 import type { RepoSlug, RunId } from "@upkeep/api/ids";
 import { StepFailed } from "@upkeep/api/steps";
@@ -33,6 +33,8 @@ export interface Workspace {
   readonly kind: "checkout" | "scratch";
   readonly path: string;
   readonly worktree?: Worktree;
+  /** An earlier attempt of the request left it, with whatever it had done there. */
+  readonly adopted?: true;
   /** Lets the workspace outlive its scope, for a run that ended held. */
   readonly keep: Effect.Effect<void>;
 }
@@ -116,10 +118,9 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * The workspace an earlier attempt of the request kept for a hand-back,
-   * taken up again: removed when the scope closes, unless it's kept once
-   * more. Fails when it isn't there, which the caller takes as no workspace
-   * to take up.
+   * The workspace an earlier attempt of the request kept, taken up again:
+   * removed when the scope closes, unless it's kept once more. Fails when it
+   * isn't there, which the caller takes as no workspace to take up.
    */
   const adopt = Effect.fnUntraced(function* (found: {
     readonly kind: "checkout" | "scratch";
@@ -144,6 +145,7 @@ export const make = Effect.gen(function* () {
       return {
         kind: "scratch",
         path: found.path,
+        adopted: true,
         keep: Ref.set(kept, true),
       } satisfies Workspace;
     }
@@ -170,6 +172,7 @@ export const make = Effect.gen(function* () {
 
     return {
       ...workspace,
+      adopted: true,
       keep: workspace.keep.pipe(Effect.andThen(Ref.set(kept, true))),
     } satisfies Workspace;
   });

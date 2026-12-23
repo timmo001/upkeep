@@ -22,12 +22,15 @@
  * always fails and never guesses; that nothing is pushed under hold or in a
  * review-first repository, and a push-first one pushes exactly when its change
  * passed through to a Push output; that a held outcome leaves its workspace
- * and session and every other outcome removes the workspace and ends every
- * session; that a session stays open only while Held has something open; that
+ * every success that isn't held removes the workspace and ends every
+ * session, and a failure leaves the workspace; that a session stays open only while Held has something open; that
  * waiting out an outage is transient when it never ends; that a run handed
  * back (cut off while its builder works, its session and workspace left) is
  * picked up by the attempt after it on that session and workspace, with no
- * second builder; and that a session OpenCode drops out under mid-turn is
+ * second builder; that an attempt after a failed one finds the commit and the
+ * uncommitted file in the same place and is told of them; that a permission
+ * open for longer than the time-box doesn't use it, across a hand-back too;
+ * and that a session OpenCode drops out under mid-turn is
  * carried on, never ended or doubled, and replaced only when OpenCode comes
  * back without it.
  */
@@ -99,6 +102,7 @@ import {
   type Interface as OpenCodeInterface,
 } from "./OpenCodeAccess.ts";
 import { layerOf as outagesLayer } from "./Outages.ts";
+import { warning } from "./timebox.ts";
 
 const widgets = "acme/widgets";
 const gadgets = "acme/gadgets";
@@ -164,6 +168,10 @@ interface RunAct {
   readonly checks?: "pass" | "fail";
   /** The worker hands the run back while the builder works, and the run's next attempt picks it up. */
   readonly handBack?: true;
+  /** The attempt that fails is followed by another of the same run, as the step's retry is. */
+  readonly retry?: true;
+  /** The agent asks for a permission that's open for longer than its time-box, then works on a few minutes. */
+  readonly asks?: true;
 }
 
 type Act = RunAct;
@@ -225,6 +233,18 @@ const Reply = Schema.Struct({
       attempts: Schema.Number,
     }),
   ),
+  /** Warnings that its time was up, sent to any session. */
+  warned: Schema.Number,
+  /** What a retry found when it started its session, null for a run not tried again. */
+  retried: Schema.NullOr(
+    Schema.Struct({
+      failedTransiently: Schema.Boolean,
+      samePath: Schema.Boolean,
+      uncommitted: Schema.Boolean,
+      committed: Schema.Boolean,
+      told: Schema.Boolean,
+    }),
+  ),
 });
 
 const decodeReply = Schema.decodeUnknownSync(Reply);
@@ -243,6 +263,8 @@ interface Seen {
   vouchedRebases: number;
   handedBack: number;
   carried: number;
+  retried: number;
+  answered: number;
 }
 
 interface Snap {
@@ -262,6 +284,8 @@ interface FakeSession {
   ended: boolean;
   /** OpenCode came back without it. */
   vanished: boolean;
+  /** Set while it has a permission to ask for: how often it's been looked at, and what ends its turn. */
+  asks?: { looks: number; idle: () => void };
 }
 
 interface App {
@@ -279,6 +303,13 @@ interface App {
   reviewer: Reviewer;
   rework: Rework;
   end: End;
+  /** Sessions started next ask for a permission. */
+  asks: boolean;
+  warned: number;
+  /** The prompt of the newest builder session. */
+  prompted: string;
+  /** Called as a builder session starts, with its directory. */
+  starting: (directory: string) => void;
   reviewCount: number;
   feedback: number;
   up: boolean;
@@ -444,6 +475,8 @@ const newRuntime = (app: () => App, root: string) => {
 
         const state = app();
 
+        if (text === warning) state.warned += 1;
+
         if (text.startsWith("Your last message didn't end")) {
           if (state.agent === "repaired") {
             if (needsCommit(state)) commitIn(state, found.directory);
@@ -473,6 +506,19 @@ const newRuntime = (app: () => App, root: string) => {
         const found = state.sessions.find((each) => each.id === id);
 
         if (found?.parked === true) return Effect.never;
+
+        const asks = found?.asks;
+
+        if (asks !== undefined) {
+          app().stalled = true;
+
+          return Effect.callback<void>((resume) => {
+            asks.idle = () => {
+              app().stalled = false;
+              resume(Effect.void);
+            };
+          });
+        }
 
         if (found?.vanished === true) {
           state.dropped = false;
@@ -516,6 +562,19 @@ const newRuntime = (app: () => App, root: string) => {
             }),
           ),
         );
+      }),
+    // Open for the first 100 looks, a minute apart; then 5 more of work
+    asking: (id) =>
+      Effect.sync(() => {
+        const asks = app().sessions.find((each) => each.id === id)?.asks;
+
+        if (asks === undefined) return false;
+
+        asks.looks += 1;
+
+        if (asks.looks === 105) asks.idle();
+
+        return asks.looks <= 100;
       }),
     lastAssistantText: (id) =>
       Effect.sync(
@@ -561,6 +620,13 @@ const newRuntime = (app: () => App, root: string) => {
           ended: false,
           vanished: false,
         };
+
+        if (spec.role !== "reviewer") {
+          state.prompted = spec.prompt;
+          state.starting(created.directory);
+
+          if (state.asks) created.asks = { looks: 0, idle: () => {} };
+        }
 
         if (spec.role === "reviewer") {
           state.reviewCount += 1;
@@ -805,6 +871,10 @@ const agentHost = host<App, Act, Reply, Snap>({
       rebase: "none",
       checks: "none",
       parking: false,
+      asks: false,
+      warned: 0,
+      prompted: "",
+      starting: () => {},
     };
 
     current = app;
@@ -839,6 +909,10 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.dropped = false;
     app.endedMidOutage = 0;
     app.parking = false;
+    app.asks = a.asks === true;
+    app.warned = 0;
+    app.prompted = "";
+    app.starting = () => {};
 
     const run = `run_${app.turn}`;
     const branch = `follow-${app.turn}`;
@@ -956,6 +1030,14 @@ const agentHost = host<App, Act, Reply, Snap>({
       while (!app.sessions.slice(firstSession).some((each) => each.parked))
         await Bun.sleep(1);
 
+      // The permission is open for an hour before the worker drains
+      const asked = app.sessions.slice(firstSession)[0]?.asks;
+
+      while (asked !== undefined && asked.looks < 60) {
+        await app.runtime.runPromise(TestClock.adjust("1 minute"));
+        await Bun.sleep(1);
+      }
+
       requested = true;
       await app.runtime.runPromise(Fiber.interrupt(first));
 
@@ -982,9 +1064,40 @@ const agentHost = host<App, Act, Reply, Snap>({
       }
     }
 
-    const exit = await drive(app, execution);
+    let exit = await drive(app, execution);
 
     if (handedBack !== null) handedBack = { ...handedBack, attempts: 2 };
+
+    let retried: Reply["retried"] = null;
+
+    if (a.retry === true) {
+      const failedTransiently =
+        Exit.isFailure(exit) &&
+        Option.getOrUndefined(Exit.findErrorOption(exit))?.transient === true;
+
+      const left = app.sessions[firstSession]?.directory ?? "";
+      const commit = `agent-${app.commits - 1}.txt`;
+
+      writeFileSync(`${left}/half-done.txt`, "half done\n");
+      app.up = true;
+      app.outage = "none";
+      app.drops = 0;
+      app.dropped = false;
+      app.stalled = false;
+      app.starting = (directory) => {
+        app.starting = () => {};
+        retried = {
+          failedTransiently,
+          samePath: directory === left,
+          uncommitted: existsSync(`${directory}/half-done.txt`),
+          committed:
+            !change ||
+            tryGit(directory, ["cat-file", "-e", `HEAD:${commit}`]) === 0,
+          told: app.prompted.includes("An earlier session worked here"),
+        };
+      };
+      exit = await drive(app, execution);
+    }
 
     const mine = app.sessions.slice(firstSession);
     const builders = mine.filter((each) => each.role !== "reviewer");
@@ -1077,6 +1190,8 @@ const agentHost = host<App, Act, Reply, Snap>({
       feedback: app.feedback,
       endedMidOutage: app.endedMidOutage,
       handedBack,
+      warned: app.warned,
+      retried,
     };
 
     if (Exit.isSuccess(exit))
@@ -1244,6 +1359,17 @@ const runs: ReadonlyArray<RunAct> = [
       handBack: true,
     })),
   ]),
+  ...(["findings", "change"] as const).flatMap((contract): Array<RunAct> => [
+    { ...plain(contract, "valid", false), outage: "lost", retry: true },
+    { ...plain(contract, "valid", false), asks: true },
+  ]),
+  {
+    ...plain("change", "valid", false),
+    repo: gadgets,
+    outage: "lost",
+    retry: true,
+  },
+  { ...plain("findings", "valid", false), handBack: true, asks: true },
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -1262,6 +1388,8 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     vouchedRebases: 0,
     handedBack: 0,
     carried: 0,
+    retried: 0,
+    answered: 0,
   }),
   choices(): Array<Choice<Act>> {
     return runs.map((each) => choice<Act>(each));
@@ -1278,7 +1406,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       change && a.repo === widgets && !a.hold ? "push-first" : "review-first";
 
     assert(
-      reply.builders <= (a.outage === "gone" ? 2 : 1),
+      reply.builders <= (a.outage === "gone" || a.retry === true ? 2 : 1),
       "one-session-per-step-key",
       String(reply.builders),
     );
@@ -1293,9 +1421,30 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       w.state.carried += 1;
     }
 
-    if (a.outage === "lost") {
+    if (a.outage === "lost" && a.retry !== true) {
       assert(reply.failure !== null, "a-session-lost-for-good-fails", "ok");
       expect(reply.failure?.transient, "and-is-transient").toEqual(true);
+    }
+
+    if (a.retry === true) {
+      expect(reply.retried, "a-retry-finds-what-the-last-attempt-did").toEqual({
+        failedTransiently: true,
+        samePath: true,
+        uncommitted: true,
+        committed: true,
+        told: true,
+      });
+      expect(reply.failure, "and-carries-it-on").toEqual(null);
+      w.state.retried += 1;
+    }
+
+    if (a.asks === true) {
+      expect(reply.failure, "an-asking-agent-is-never-out-of-time").toEqual(
+        null,
+      );
+      expect(reply.warned, "nor-told-its-time-is-up").toEqual(0);
+      expect(reply.builders, "on-the-one-session").toEqual(1);
+      w.state.answered += 1;
     }
 
     if (a.outage === "gone") {
@@ -1534,7 +1683,10 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         reply.outputs.join(","),
       );
       expect(reply.workspaceExists, "held-keeps-its-workspace").toEqual(true);
-      expect(reply.builderEnded, "held-keeps-its-session").toEqual(0);
+      // A retried run's first session ended as its attempt failed
+      expect(reply.builderEnded, "held-keeps-its-session").toEqual(
+        a.retry === true ? 1 : 0,
+      );
       expect(reply.heldWithSubject, "held-items-carry-the-subject").toEqual(
         reply.heldOpened,
       );
@@ -1547,10 +1699,12 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         String(reply.heldOpened),
       );
     } else {
+      // A failed attempt leaves it for a retry
       if (reply.workspaceExists !== null)
-        expect(reply.workspaceExists, "else-removes-its-workspace").toEqual(
-          false,
-        );
+        expect(
+          reply.workspaceExists,
+          "else-removes-its-workspace-unless-it-failed",
+        ).toEqual(reply.failure !== null);
 
       expect(reply.builderEnded, "else-ends-its-session").toEqual(
         reply.builders,
@@ -1687,6 +1841,10 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
     if (w.state.handedBack > 0) w.collect("handed-back");
 
+    if (w.state.retried > 0) w.collect("retried");
+
+    if (w.state.answered > 0) w.collect("answered");
+
     if (w.state.carried > 0) w.collect("carried-through");
   },
   cover: {
@@ -1699,5 +1857,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
     "vouched-rebase": 0.3,
     "handed-back": 1,
     "carried-through": 0.3,
+    retried: 0.3,
+    answered: 0.3,
   },
 });

@@ -1,6 +1,7 @@
 /**
  * What AgentRun and Ask use of the machine's OpenCode service: make a session,
- * prompt it, wait until it's idle, read its last answer, interrupt it,
+ * prompt it, wait until it's idle, say whether it's asking for a
+ * permission, read its last answer, interrupt it,
  * archive it, and say whether the service answers at all. It's
  * `@upkeep/opencode-client`'s `OpenCode` (W2) narrowed to what an agent run
  * needs, with its three failures as one `OpenCodeProblem`; `layer` is that
@@ -47,6 +48,10 @@ export interface Interface {
   ) => Effect.Effect<void, OpenCodeProblem>;
   /** Until the session is idle. */
   readonly wait: (session: SessionId) => Effect.Effect<void, OpenCodeProblem>;
+  /** Whether a permission is open on the session, waiting to be answered. */
+  readonly asking: (
+    session: SessionId,
+  ) => Effect.Effect<boolean, OpenCodeProblem>;
   /** The text parts of the newest assistant message, joined with newlines, or "". */
   readonly lastAssistantText: (
     session: SessionId,
@@ -121,6 +126,11 @@ export const layer = Layer.effect(
       prompt: (session, text) =>
         oc.prompt(session, text).pipe(Effect.mapError(problemOf)),
       wait: (session) => oc.wait(session).pipe(Effect.mapError(problemOf)),
+      asking: (session) =>
+        oc.permissions(session).pipe(
+          Effect.map((pending) => pending.length > 0),
+          Effect.mapError(problemOf),
+        ),
       lastAssistantText: (session) =>
         oc.lastAssistantText(session).pipe(Effect.mapError(problemOf)),
       interrupt: (session) =>

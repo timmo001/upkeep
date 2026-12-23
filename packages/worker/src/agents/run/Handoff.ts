@@ -1,14 +1,14 @@
 /**
- * What an agent run leaves on this machine for the attempt that follows a
- * hand-back (the worker restarting with the run in hand): where its workspace
- * is and which session each of its conversations is in, kept in a file per
- * request under the XDG cache, keyed by the request's key. The run's next
- * attempt reads it and carries on in that workspace and those sessions
- * instead of starting new ones; a run that ends any other way drops it.
- * Files nothing took back, such as those of a worker that was killed, go
- * after a week.
+ * What an agent run leaves on this machine for its next attempt, after a
+ * hand-back (the worker restarting with the run in hand) or a failure: where
+ * its workspace is and which session each of its conversations is in, kept in
+ * a file per run and request under the XDG cache. The run's next attempt
+ * reads it and carries on in that workspace, and in the sessions a hand-back
+ * left running; a success or a cancel drops it. Files nothing took back, such
+ * as those of a run's last attempt, go after a week, a scratch folder with
+ * them (a checkout has its own week).
  */
-import { SessionId } from "@upkeep/api/ids";
+import { type RunId, SessionId } from "@upkeep/api/ids";
 import {
   Clock,
   Config,
@@ -23,7 +23,7 @@ import { sha16 } from "../runners/Headless.ts";
 
 const Remembered = Schema.Struct({
   session: SessionId,
-  /** When the conversation started, in epoch milliseconds, so its time-box carries on rather than starting again. */
+  /** When the conversation started, in epoch milliseconds, moved on by the time its time-box doesn't count, so the box carries on rather than starting again. */
   at: Schema.Finite,
 });
 
@@ -58,6 +58,11 @@ export interface Ledger {
   readonly remember: (key: string, session: SessionId) => Effect.Effect<void>;
   /** The conversation's session has ended, so a later attempt must not look for it. */
   readonly forget: (key: string) => Effect.Effect<void>;
+  /** Time the session spent that its time-box doesn't count. */
+  readonly excuse: (
+    session: SessionId,
+    time: Duration.Duration,
+  ) => Effect.Effect<void>;
 }
 
 export const make = Effect.gen(function* () {
@@ -70,21 +75,32 @@ export const make = Effect.gen(function* () {
     return path.join(cache, "upkeep", "handoffs");
   }).pipe(Effect.orDie);
 
-  const fileOf = Effect.fnUntraced(function* (key: string) {
-    return path.join(yield* directory, `${yield* sha16(key)}.json`);
+  const named = Effect.fnUntraced(function* (name: string) {
+    return path.join(yield* directory, `${yield* sha16(name)}.json`);
   });
 
-  /** What an earlier attempt left for the request, nothing when it left none or the file can't be read. */
-  const load = Effect.fnUntraced(function* (key: string) {
-    const text = yield* fs
-      .readFileString(yield* fileOf(key))
-      .pipe(Effect.option);
+  // By run too, as some keys name a thing (a repository, an issue) that a
+  // later run asks about again
+  const fileOf = (run: RunId, key: string) => named(`${run}\n${key}`);
 
-    if (Option.isNone(text)) return Option.none<Stored>();
+  const read = (file: string) =>
+    fs
+      .readFileString(file)
+      .pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(storedJson)),
+        Effect.option,
+      );
 
-    return yield* Schema.decodeUnknownEffect(storedJson)(text.value).pipe(
-      Effect.option,
-    );
+  /** What an earlier attempt of the run left for the request, nothing when it left none or the file can't be read. */
+  const load = Effect.fnUntraced(function* (run: RunId, key: string) {
+    const file = yield* fileOf(run, key);
+
+    // A restart may have left a record named by its key alone, as they once
+    // were: the first run to ask for it takes it over
+    if (!(yield* fs.exists(file)))
+      yield* fs.rename(yield* named(key), file).pipe(Effect.ignore);
+
+    return yield* read(file);
   });
 
   /** Files a week old or more, best effort: nothing took them back. */
@@ -99,20 +115,28 @@ export const make = Effect.gen(function* () {
       if (
         Option.isSome(info.mtime) &&
         now - info.mtime.value.getTime() > Duration.toMillis(keptFor)
-      )
+      ) {
+        const old = yield* read(file);
+
+        // Nothing else removes a scratch folder that was kept for a retry
+        if (Option.isSome(old) && old.value.workspace.kind === "scratch")
+          yield* fs.remove(old.value.workspace.path, {
+            recursive: true,
+            force: true,
+          });
+
         yield* fs.remove(file, { force: true });
+      }
     }
   });
 
-  const write = Effect.fnUntraced(function* (key: string, stored: Stored) {
-    const file = yield* fileOf(key);
-
+  const write = Effect.fnUntraced(function* (file: string, stored: Stored) {
     yield* fs.makeDirectory(path.dirname(file), { recursive: true });
     yield* fs.writeFileString(file, Schema.encodeSync(storedJson)(stored));
   });
 
-  const drop = Effect.fnUntraced(function* (key: string) {
-    yield* fs.remove(yield* fileOf(key), { force: true });
+  const drop = Effect.fnUntraced(function* (run: RunId, key: string) {
+    yield* fs.remove(yield* fileOf(run, key), { force: true });
   });
 
   /**
@@ -120,10 +144,13 @@ export const make = Effect.gen(function* () {
    * failure to write or read a file is logged and never the run's.
    */
   const ledger = Effect.fnUntraced(function* (
+    run: RunId,
     key: string,
     workspace: Stored["workspace"],
     earlier: Option.Option<Stored>,
   ) {
+    const file = yield* fileOf(run, key);
+
     const sessions = new Map<string, Remembered>(
       Option.match(earlier, {
         onNone: () => [],
@@ -132,7 +159,7 @@ export const make = Effect.gen(function* () {
     );
 
     const save = Effect.suspend(() =>
-      write(key, {
+      write(file, {
         workspace,
         sessions: Object.fromEntries(sessions),
       }),
@@ -163,15 +190,26 @@ export const make = Effect.gen(function* () {
 
           return save;
         }),
+      excuse: (session, time) =>
+        Effect.suspend(() => {
+          for (const [conversation, remembered] of sessions)
+            if (remembered.session === session)
+              sessions.set(conversation, {
+                session,
+                at: remembered.at + Duration.toMillis(time),
+              });
+
+          return save;
+        }),
     } satisfies Ledger;
   });
 
   return {
-    load: (key: string) =>
-      load(key).pipe(
+    load: (run: RunId, key: string) =>
+      load(run, key).pipe(
         Effect.catchCause(() => Effect.succeed(Option.none<Stored>())),
       ),
     ledger,
-    drop: (key: string) => drop(key).pipe(Effect.ignore),
+    drop: (run: RunId, key: string) => drop(run, key).pipe(Effect.ignore),
   };
 });

@@ -66,11 +66,17 @@ test("a session is made, prompted, read back and archived through W2's client", 
       fake.write(id, "assistant", "Done.\n```outcome\n{}\n```");
       yield* access.wait(id);
 
+      const quiet = yield* access.asking(id);
+
+      fake.ask(id);
+
+      const asking = yield* access.asking(id);
       const text = yield* access.lastAssistantText(id);
 
       yield* access.archive(id);
 
       return {
+        asking: [quiet, asking],
         text,
         prompts: fake.prompts.map((each) => each.text),
         archived: fake.sessions.get(id)?.archived,
@@ -80,6 +86,7 @@ test("a session is made, prompted, read back and archived through W2's client", 
   );
 
   expect(result).toEqual({
+    asking: [false, true],
     text: "Done.\n```outcome\n{}\n```",
     prompts: ["Go"],
     archived: true,

@@ -210,7 +210,8 @@ earlier review, about the same automation, step and repository, still waits in
 Decisions: it ends with nothing and says which review it waits on.
 
 `timeBox` is the minutes an agent may take. At expiry it gets one warning turn
-and two more minutes before it's interrupted. A role has a default.
+and two more minutes before it's interrupted. A role has a default. Time spent
+asking for a permission isn't counted.
 
 A run's agent sessions end when the run finishes, with any result, and their
 transcripts stay readable. A session a question or review is waiting on stays
