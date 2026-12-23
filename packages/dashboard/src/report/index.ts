@@ -33,6 +33,7 @@ import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { openOutside } from "../android-app.ts";
 import { phCaretLeft } from "../icons.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
+import { githubTargetOf } from "../shell/github-link.ts";
 import { Picked, within } from "../shell/picked.ts";
 import { followAddress } from "../shell/route.ts";
 import "../shell/split.ts";
@@ -66,6 +67,8 @@ const Followed = Schema.Struct({
   upkeepReportLink: Schema.String,
   /** The key of the frame's page. */
   key: Schema.String,
+  /** A plain press, with no key held. */
+  plain: Schema.Boolean,
 });
 
 const decodeFollowed = Schema.decodeUnknownOption(Followed);
@@ -93,7 +96,7 @@ for (const type of ["click", "auxclick"])
     if (url.origin === ${JSON.stringify(origin)} && !plain) return;
 
     event.preventDefault();
-    parent.postMessage({ upkeepReportLink: href, key: ${JSON.stringify(key)} }, "*");
+    parent.postMessage({ upkeepReportLink: href, plain, key: ${JSON.stringify(key)} }, "*");
   });
 </script>`;
 
@@ -485,7 +488,14 @@ export class ReportSheet extends LitElement {
     if (url?.protocol !== "http:" && url?.protocol !== "https:") return;
 
     if (url.origin !== location.origin) {
-      openOutside(url.href);
+      const target = followed.value.plain
+        ? githubTargetOf(url.href)
+        : undefined;
+
+      const open = this.open.value;
+
+      if (target === undefined || open === undefined) openOutside(url.href);
+      else open.open(target);
 
       return;
     }

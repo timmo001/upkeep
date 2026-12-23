@@ -58,6 +58,8 @@ import {
   searchOptions,
 } from "./options.ts";
 import { type Services, Sheet } from "./sheet.ts";
+import { openOutside } from "../android-app.ts";
+import { githubTargetOf, repoLinkOf } from "../shell/github-link.ts";
 
 /** Where Groundwork's popups become sheets: a phone, upright or on its side. */
 const phone = unsafeCSS(sheetQuery());
@@ -78,8 +80,6 @@ const decodeSearch = Schema.decodeUnknownOption(
 const decodePick = Schema.decodeUnknownOption(
   Schema.Struct({ value: Schema.String }),
 );
-
-const githubLink = /^https?:\/\/(?:www\.)?github\.com\/[^/\s?#]+\/[^/\s?#]+/i;
 
 /** An id a pick names, read through its schema so a stale or odd one opens nothing. */
 const idOf = <A>(schema: Schema.Codec<A, string>, id: string) =>
@@ -255,7 +255,7 @@ export class SearchMenu extends Sheet {
       { onNone: () => "", onSome: ({ query }) => query },
     );
 
-    const link = githubLink.test(text.trim()) ? text.trim() : "";
+    const link = repoLinkOf(text.trim()) === undefined ? "" : text.trim();
 
     // Plain typing leaves the pinned places be; only a link coming or going changes them
     if (link !== this.link) this.link = link;
@@ -415,14 +415,16 @@ export class SearchMenu extends Sheet {
 
         return;
 
-      case "item":
-        open?.open({ area: "pull-requests", params: { item: command.id } });
+      case "item": {
+        const target = githubTargetOf(command.id);
+
+        if (target !== undefined) open?.open(target);
 
         return;
+      }
 
       case "link":
-        if (githubLink.test(command.id))
-          window.open(command.id, "_blank", "noopener,noreferrer");
+        if (repoLinkOf(command.id) !== undefined) openOutside(command.id);
 
         return;
     }

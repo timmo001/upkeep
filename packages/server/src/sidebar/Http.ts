@@ -11,6 +11,7 @@ import {
   catchUpPath,
   CommitCompare,
   commitComparePath,
+  isRef,
   CommitDetail,
   commitDetailPath,
   CommitList,
@@ -75,13 +76,6 @@ const repoOf = (query: URLSearchParams) =>
       (slug) => !slug.split("/").some((part) => /^\.+$/.test(part)),
     ),
   );
-
-/** A sha, branch or tag as git allows one to be named, with no `..` to walk out of an endpoint or be read as a range. */
-const isRef = (ref: string) =>
-  ref.length <= 200 &&
-  /^[^\s~^:?*[\\]+$/.test(ref) &&
-  !ref.includes("..") &&
-  !ref.split("/").some((part) => part === "" || /^\.+$/.test(part));
 
 /** A route: authorised first, then given the query it was asked with. */
 const guarded = <E extends Failure, R>(

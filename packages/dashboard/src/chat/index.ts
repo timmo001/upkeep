@@ -134,6 +134,7 @@ import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
 import { setLauncherShortcuts } from "../android-app.ts";
+import { followGithubLink } from "../shell/github-link.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import {
   phArrowClockwise,
@@ -2306,7 +2307,7 @@ export class Chat extends LitElement {
     >`;
   }
 
-  /** A press on an `[Image N]` link in a message's text opens its picture. */
+  /** A press on an `[Image N]` link in a message's text opens its picture, and one on a GitHub link its page here. */
   private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
     const link = event
       .composedPath()
@@ -2317,7 +2318,11 @@ export class Chat extends LitElement {
         ? indexOf(link.getAttribute("href") ?? "")
         : undefined;
 
-    if (index === undefined) return;
+    if (index === undefined) {
+      followGithubLink(event, this.openConsumer.value);
+
+      return;
+    }
 
     event.preventDefault();
     this.openImage(images, index);

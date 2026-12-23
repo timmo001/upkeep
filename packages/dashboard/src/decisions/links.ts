@@ -1,13 +1,14 @@
 /**
  * Where an item's Open button goes: the Log at its run, Work at its piece of
  * work, a wiki page, the chat of one of its sessions, the review sheet at it,
- * the pull request or issue on the Pull requests sheet, or the repository on
- * GitHub in a new tab. One place for it, so the rail and the
+ * a GitHub address the app has a page for, or any other outside it, such as
+ * the repository's. One place for it, so the rail and the
  * Decisions sheet send an item's links the same way.
  */
 import type { CoordinatorId } from "@upkeep/api/ids";
+import { openOutside } from "../android-app.ts";
 import type { Open, Selected } from "../shell/contexts.ts";
-import { itemUrlOf } from "../shell/item-link.ts";
+import { githubTargetOf } from "../shell/github-link.ts";
 import type { Link } from "./view.ts";
 
 export const followLink = (
@@ -32,11 +33,11 @@ export const followLink = (
 
       return open?.open("chat");
     case "github": {
-      const item = itemUrlOf(place.href);
+      const target = githubTargetOf(place.href);
 
-      return item === undefined
-        ? void window.open(place.href, "_blank", "noopener")
-        : open?.open({ area: "pull-requests", params: { item } });
+      return target === undefined
+        ? openOutside(place.href)
+        : open?.open(target);
     }
 
     case "review":

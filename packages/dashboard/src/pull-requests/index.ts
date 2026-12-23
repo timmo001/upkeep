@@ -109,7 +109,8 @@ import {
   type Target,
 } from "../shell/contexts.ts";
 import { heldContext, emptyHeld } from "../shell/held.ts";
-import { itemLink, itemUrlOf } from "../shell/item-link.ts";
+import { followGithubLink, itemUrlOf } from "../shell/github-link.ts";
+import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import {
@@ -433,6 +434,9 @@ export class UpkeepPullRequests extends LitElement {
   constructor() {
     super();
     new Clock(this);
+    this.addEventListener("click", (event) =>
+      followGithubLink(event, this.open.value, this.md.selected),
+    );
     this.items = [];
     this.meta = emptyMeta;
     this.load = "loading";
@@ -1055,7 +1059,7 @@ export class UpkeepPullRequests extends LitElement {
   private openInGitHub(item: PullRequestItem) {
     const link = linkOf(item.url);
 
-    if (link !== undefined) window.open(link, "_blank", "noopener,noreferrer");
+    if (link !== undefined) openOutside(link);
   }
 
   // Popovers
@@ -3219,6 +3223,7 @@ export class UpkeepPullRequests extends LitElement {
                   (file) =>
                     html`<li class="file">
                       <a
+                        data-outside
                         href=${linkOf(`${page.url}/files`) ?? ""}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -3253,6 +3258,7 @@ export class UpkeepPullRequests extends LitElement {
       </p>
       <p class="description">
         <a
+          data-outside
           href=${linkOf(item.url) ?? ""}
           target="_blank"
           rel="noopener noreferrer"
@@ -3360,7 +3366,11 @@ export class UpkeepPullRequests extends LitElement {
           heading="That one isn't on the sheet"
           data-empty="missing"
           >It closed, was merged, or no longer involves you.
-          <a href=${linkOf(url) ?? ""} target="_blank" rel="noopener noreferrer"
+          <a
+            data-outside
+            href=${linkOf(url) ?? ""}
+            target="_blank"
+            rel="noopener noreferrer"
             >Open it on GitHub</a
           ></gw-empty-state
         >

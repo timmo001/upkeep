@@ -27,6 +27,7 @@ import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { phCaretLeft, phMagnifyingGlass } from "../icons.ts";
 import { valueOf } from "../search/sheet.ts";
 import { openContext, remoteContext } from "./contexts.ts";
+import { followGithubLink } from "./github-link.ts";
 import { Picked, within } from "./picked.ts";
 import "./split.ts";
 
@@ -568,7 +569,10 @@ export class WikiSheet extends LitElement {
         >`;
       case "page":
         // A page that opens with its own H1 already says its title
-        return html`<article data-path=${shown.path}>
+        return html`<article
+          data-path=${shown.path}
+          @click=${(event: Event) => followGithubLink(event, this.open.value)}
+        >
           ${
             /^\s*#\s/.test(shown.page.markdown)
               ? nothing

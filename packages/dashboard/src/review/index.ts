@@ -83,6 +83,7 @@ import {
   filesOfChange,
 } from "./code.ts";
 import { followLink } from "../decisions/links.ts";
+import { followGithubLink } from "../shell/github-link.ts";
 import { apply, chainOf, land, unified, wholePage } from "./diff.ts";
 import { type Noted, type NoteOption } from "./note.ts";
 import "./note.ts";
@@ -566,6 +567,9 @@ export class Review extends Sheet implements AnswerHost {
     this.names = new Map();
     this.done = false;
 
+    this.addEventListener("click", (event) =>
+      followGithubLink(event, this.open.value),
+    );
     this.addEventListener("keydown", this.onKey);
 
     new ContextConsumer(this, {

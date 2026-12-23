@@ -33,7 +33,8 @@ import {
   phUser,
 } from "../icons.ts";
 import { capitalised } from "../sessions/title.ts";
-import { itemUrlOf } from "../shell/item-link.ts";
+import { keyOf, shortRef } from "../commits/view.ts";
+import { githubTargetOf, repoLinkOf } from "../shell/github-link.ts";
 
 /** The kinds of thing it finds, each a group, in the order they show. */
 type Kind =
@@ -534,9 +535,6 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
     .map(({ option }) => option);
 };
 
-const githubLink =
-  /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?(?:\/(pull|issues)\/(\d+))?(?:[/?#]\S*)?$/i;
-
 /**
  * For a pasted GitHub link, the places it has in Upkeep, pinned above
  * everything: the held items about it, the work that links to it (or, for a
@@ -548,14 +546,19 @@ export const linkOptions = (
   data: SearchData,
 ): ReadonlyArray<OptionItem> => {
   const link = query.trim();
-  const match = githubLink.exec(link);
+  const found = repoLinkOf(link);
 
-  if (match === null) return [];
+  if (found === undefined) return [];
 
-  const [, owner = "", name = "", , number] = match;
+  const { owner, name } = found;
+  const target = githubTargetOf(link);
+
+  const page =
+    target?.area === "pull-requests" ? target.params.item : undefined;
+
+  const number = page?.slice(page.lastIndexOf("/") + 1);
   const repo = `${owner}/${name}`.toLowerCase();
   const wanted = link.toLowerCase().replace(/\/+$/, "");
-  const page = itemUrlOf(link);
 
   const pinned = (
     command: Command,
@@ -581,6 +584,26 @@ export const linkOptions = (
             },
           ),
         ]),
+
+    ...(target?.area === "commits"
+      ? [
+          pinned(
+            { kind: "item", id: link },
+            {
+              label: "Open in Commits",
+              icon: phGitCommit,
+              description: keyOf(
+                "commit" in target.params
+                  ? {
+                      ...target.params.commit,
+                      sha: shortRef(target.params.commit.sha),
+                    }
+                  : target.params.range,
+              ),
+            },
+          ),
+        ]
+      : []),
 
     ...data.held
       .filter(

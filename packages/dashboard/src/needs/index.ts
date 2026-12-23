@@ -52,6 +52,7 @@ import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
 import type { Remote } from "../shell/remote.ts";
 import { serverContext } from "../shell/contexts.ts";
+import { followGithubLink } from "../shell/github-link.ts";
 import { isPlainClick } from "../shell/plain-click.ts";
 import { caughtUp, fetchCatchUp, fetchCommits } from "./client.ts";
 import { needsOf } from "./groups.ts";
@@ -689,7 +690,12 @@ export class Needs extends Sheet {
                 ${
                   link === undefined
                     ? note.label
-                    : html`<a href=${link} target="_blank" rel="noopener"
+                    : html`<a
+                        href=${link}
+                        target="_blank"
+                        rel="noopener"
+                        @click=${(event: Event) =>
+                          followGithubLink(event, this.open.value)}
                         >${note.label}</a
                       >`
                 }

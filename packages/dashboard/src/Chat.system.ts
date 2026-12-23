@@ -256,7 +256,7 @@ export const seed = Effect.gen(function* () {
         {
           id: "w2",
           role: "assistant",
-          text: "**Started** on `chat/index.ts` v0",
+          text: "**Started** on `chat/index.ts` v0, after [abc1234](https://github.com/timmo001/upkeep/commit/abc1234)",
         },
         {
           id: "w2b",
@@ -591,6 +591,13 @@ export default areaTest<Server>({
         : []),
       ...(chat.heldLinks.length > 0
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "held-link" } })]
+        : []),
+      ...(chat.githubLinks > 0
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "github-link" },
+            }),
+          ]
         : []),
       ...(chat.divider === null
         ? []
@@ -1168,6 +1175,9 @@ export default areaTest<Server>({
 
     if (chat.last === "held-link")
       expect(snap.sheet, "a-held-link-opens-decisions").toEqual("decisions");
+
+    if (chat.last === "github-link")
+      expect(snap.sheet, "a-commit-link-opens-commits").toEqual("commits");
 
     // The agents a session started are cards in its transcript, and only there
     const started = chat.agents.flatMap((row) => row.cards);

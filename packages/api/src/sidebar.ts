@@ -40,6 +40,14 @@ import { SemanticFile } from "./pull-requests.ts";
 export const commitsPath = "/api/commits";
 export const commitDetailPath = "/api/commits/detail";
 export const commitComparePath = "/api/commits/compare";
+
+/** A sha, branch or tag as git allows one to be named, with no `..` to walk out of an endpoint or be read as a range. */
+export const isRef = (ref: string) =>
+  ref.length <= 200 &&
+  /^[^\s~^:?*[\\]+$/.test(ref) &&
+  !ref.includes("..") &&
+  !ref.split("/").some((part) => part === "" || /^\.+$/.test(part));
+
 export const catchUpPath = "/api/catch-up/seen";
 
 /** Upkeep's own repository, the one whose commits are marked against builds. */

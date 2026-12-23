@@ -45,6 +45,8 @@ const linked = ids[3] ?? "landing:04";
 /** A server a report's link names, which the page must not take up. */
 const elsewhere = "https://elsewhere.invalid";
 
+const commitAddress = "https://github.com/timmo001/upkeep/commit/abc1234";
+
 const seed = Effect.gen(function* () {
   const log = yield* Log.Service;
 
@@ -61,7 +63,7 @@ const seed = Effect.gen(function* () {
           Output.cases.Report.make({
             id,
             title: `Report ${id}`,
-            markdown: `# Report ${id}\n\n${body}\n\n[Previous](${reportLink("", ids.at(index - 1) ?? id)})\n\n[Waiting on you](/?sheet=decisions&server=${encodeURIComponent(elsewhere)})\n\n[Elsewhere](https://github.com/timmo001/upkeep)\n`,
+            markdown: `# Report ${id}\n\n${body}\n\n[Previous](${reportLink("", ids.at(index - 1) ?? id)})\n\n[Waiting on you](/?sheet=decisions&server=${encodeURIComponent(elsewhere)})\n\n[Elsewhere](https://github.com/timmo001/upkeep)\n\n[Commit](${commitAddress})\n`,
           }),
         ],
       },
@@ -115,12 +117,15 @@ const follows = [
   "elsewhere",
   "elsewhere-modified",
   "elsewhere-middle",
+  "commit",
+  "commit-modified",
   "kept",
   "forged",
 ] as const;
 
 const github = "https://github.com/timmo001/upkeep";
 const githubLink = `a[href="${github}"]`;
+const commitLink = `a[href="${commitAddress}"]`;
 
 /** Presses a link in the report's frame, or posts what only that frame may, and notes where the page should be after. */
 const follow = async (
@@ -200,13 +205,14 @@ const follow = async (
   const opensOutside = async (
     type: "click" | "auxclick",
     init: { readonly button?: number; readonly ctrlKey?: boolean },
+    address = github,
   ) => {
     await note(open);
     await page.evaluate((to) => {
       document.documentElement.dataset["reportOutside"] =
         `${to} _blank noopener,noreferrer;`;
-    }, github);
-    await press(githubLink, type, init);
+    }, address);
+    await press(`a[href="${address}"]`, type, init);
   };
 
   switch (link) {
@@ -246,6 +252,16 @@ const follow = async (
       return opensOutside("click", { ctrlKey: true });
     case "elsewhere-middle":
       return opensOutside("auxclick", { button: 1 });
+    case "commit":
+      await note("commits");
+      await press(commitLink, "click", {});
+      await page.waitForURL(
+        (url) => url.searchParams.get("sheet") === "commits",
+      );
+
+      return;
+    case "commit-modified":
+      return opensOutside("click", { ctrlKey: true }, commitAddress);
     case "kept": {
       // A right press is the menu's, and a modified one on a dashboard link stays the frame's
       const right = await press(githubLink, "auxclick", { button: 2 });
@@ -277,8 +293,8 @@ const follow = async (
           for (const message of messages) window.postMessage(message, "*");
         },
         [
-          { upkeepReportLink: other, key },
-          { upkeepReportLink: github, key },
+          { upkeepReportLink: other, key, plain: true },
+          { upkeepReportLink: github, key, plain: true },
         ],
       );
       await frame.evaluate(
@@ -286,10 +302,10 @@ const follow = async (
           for (const message of messages) parent.postMessage(message, "*");
         },
         [
-          { upkeepReportLink: other, key: "elsewhere" },
-          { upkeepReportLink: github, key: "elsewhere" },
-          { upkeepReportLink: "javascript:void 0", key },
-          { upkeepReportLink: "data:text/html,elsewhere", key },
+          { upkeepReportLink: other, key: "elsewhere", plain: true },
+          { upkeepReportLink: github, key: "elsewhere", plain: true },
+          { upkeepReportLink: "javascript:void 0", key, plain: true },
+          { upkeepReportLink: "data:text/html,elsewhere", key, plain: true },
         ],
       );
     }
@@ -449,9 +465,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
     );
 
     // A link to another of the dashboard's addresses has taken the page there
-    if (view.followed === "decisions") {
-      expect(view.sheet, "a-dashboard-link-takes-the-page-there").toEqual(
-        "decisions",
+    if (view.followed === "decisions" || view.followed === "commits") {
+      expect(view.sheet, "a-link-the-app-has-a-page-for-goes-there").toEqual(
+        view.followed,
       );
 
       return;

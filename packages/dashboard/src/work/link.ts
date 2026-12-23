@@ -6,7 +6,7 @@
 import { RepoSlug } from "@upkeep/api/ids";
 import { Link } from "@upkeep/api/work/Schema";
 import { Option, Schema } from "effect";
-import { itemUrlOf } from "../shell/item-link.ts";
+import { itemUrlOf } from "../shell/github-link.ts";
 
 export type LinkKind = "issue" | "pull-request" | "branch" | "url";
 

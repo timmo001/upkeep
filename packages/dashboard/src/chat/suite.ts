@@ -43,6 +43,7 @@ export type ChatAction =
   | { kind: "say"; text: string; to: string | null }
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
   | { kind: "held-link" }
+  | { kind: "github-link" }
   | { kind: "divider" }
   | { kind: "successor" }
   | { kind: "agent"; id: string }
@@ -207,6 +208,7 @@ const ChatView = Schema.Struct({
   clientHeight: Schema.Number,
   messages: Schema.Array(MessageRow),
   heldLinks: Schema.Array(Schema.String),
+  githubLinks: Schema.Number,
   /** The pictures a person's messages carry: for each message that has any, how many thumbnails it draws and the labels of the `[Image N]` links in its text. */
   pictures: Schema.Array(
     Schema.Struct({
@@ -345,6 +347,7 @@ const extraKinds: ReadonlyArray<string> = [
   "say",
   "scroll",
   "held-link",
+  "github-link",
   "divider",
   "successor",
   "agent",
@@ -1125,6 +1128,7 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   if (
     action.kind === "held-link" ||
+    action.kind === "github-link" ||
     action.kind === "divider" ||
     action.kind === "successor"
   )
@@ -1139,6 +1143,7 @@ const doChat = async (page: Page, action: ChatAction) => {
       },
       {
         "held-link": "[data-held]",
+        "github-link": '[data-message] a[href^="https://github.com/"]',
         divider: "[data-divider] button",
         successor: "[data-successor]",
       }[action.kind],
@@ -1509,6 +1514,10 @@ const extra = (page: Page) =>
           (each) => each.getAttribute("data-work") ?? "",
         ),
         details: chatRoot?.querySelectorAll("details").length ?? 0,
+        githubLinks:
+          chatRoot?.querySelectorAll(
+            '[data-message] a[href^="https://github.com/"]',
+          ).length ?? 0,
         heldLinks: [...(chatRoot?.querySelectorAll("[data-held]") ?? [])].map(
           (link) => link.getAttribute("data-held") ?? "",
         ),
