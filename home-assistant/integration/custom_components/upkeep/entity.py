@@ -17,6 +17,10 @@ from .devices import coordinator_identifier, machine_identifier, server_identifi
 # Entities are looked up by the thing in the status they're about
 type Pick[T] = Callable[[Status], T | None]
 
+# A device's own identifier, and its info. The identifier is beside it as Home
+# Assistant 2026.12 changed how it's read back from the info
+type Device = tuple[str, DeviceInfo | ChildDeviceInfo]
+
 
 class UpkeepEntity[T](CoordinatorEntity[UpkeepCoordinator]):
     """An entity about the server, a machine or a coordinator."""
@@ -27,15 +31,14 @@ class UpkeepEntity[T](CoordinatorEntity[UpkeepCoordinator]):
         self,
         coordinator: UpkeepCoordinator,
         description: EntityDescription,
-        device: DeviceInfo | ChildDeviceInfo,
+        device: Device,
         pick: Pick[T],
     ) -> None:
         """Describe an entity on a device."""
         super().__init__(coordinator)
         self.entity_description = description
         self._pick = pick
-        self._attr_device_info = device
-        ((_, identifier),) = device["identifiers"]
+        identifier, self._attr_device_info = device
         self._attr_unique_id = f"{identifier}_{description.key}"
 
     @property
@@ -50,9 +53,10 @@ class UpkeepEntity[T](CoordinatorEntity[UpkeepCoordinator]):
         return self.coordinator.connected and self.subject is not None
 
 
-def server_device(entry: ConfigEntry) -> DeviceInfo:
+def server_device(entry: ConfigEntry) -> Device:
     """Return the server's device."""
-    return DeviceInfo(identifiers={server_identifier(entry)})
+    identifier = server_identifier(entry)
+    return identifier[1], DeviceInfo(identifiers={identifier})
 
 
 def whole(status: Status) -> Status:
@@ -60,12 +64,11 @@ def whole(status: Status) -> Status:
     return status
 
 
-def machine_parts(
-    entry: ConfigEntry, machine_id: str
-) -> tuple[DeviceInfo, Pick[Machine]]:
+def machine_parts(entry: ConfigEntry, machine_id: str) -> tuple[Device, Pick[Machine]]:
     """Return a machine's device, and how to find it in a status."""
+    identifier = machine_identifier(entry, machine_id)
     return (
-        DeviceInfo(identifiers={machine_identifier(entry, machine_id)}),
+        (identifier[1], DeviceInfo(identifiers={identifier})),
         lambda status: next(
             (each for each in status.machines if each.id == machine_id), None
         ),
@@ -74,12 +77,15 @@ def machine_parts(
 
 def coordinator_parts(
     entry: ConfigEntry, server_device_id: str, coordinator_id: str
-) -> tuple[ChildDeviceInfo, Pick[Coordinator]]:
+) -> tuple[Device, Pick[Coordinator]]:
     """Return a coordinator's device, and how to find it in a status."""
+    identifier = coordinator_identifier(entry, coordinator_id)
     return (
-        ChildDeviceInfo(
-            identifiers={coordinator_identifier(entry, coordinator_id)},
-            parent_device_id=server_device_id,
+        (
+            identifier[1],
+            ChildDeviceInfo(
+                identifiers={identifier}, parent_device_id=server_device_id
+            ),
         ),
         lambda status: next(
             (each for each in status.coordinators if each.id == coordinator_id), None

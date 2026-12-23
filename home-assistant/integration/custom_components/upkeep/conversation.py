@@ -48,7 +48,7 @@ class UpkeepConversationEntity(conversation.ConversationEntity):
         self._entry = entry
         self._requests = entry.runtime_data.requests
         self._attr_unique_id = f"{entry.unique_id}_conversation"
-        self._attr_device_info = server_device(entry)
+        _, self._attr_device_info = server_device(entry)
 
     @override
     async def async_added_to_hass(self) -> None:
