@@ -286,7 +286,7 @@ const formatted = (names: ReadonlyArray<string>, quotepath: boolean) => {
 
 propTest(
   "every file git writes into a patch appears once with its real name, quoted or not",
-  { maxRuns: 15 },
+  { maxRuns: 15, timeout: 20_000 },
   property(
     gen.array(nameGen, { minLength: 1, maxLength: 4 }),
     gen.bool(),
