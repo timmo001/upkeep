@@ -1,5 +1,7 @@
 /**
  * The one page, `<upkeep-app>`: the header, one row across the whole window,
+ * the stressed machine's strip under it (`<upkeep-machine-strip>`, only while
+ * the right column isn't showing),
  * then the coordinators on the left, the chat in the middle, what needs him
  * on the right, and a sheet over them when one is open. It provides the
  * page's contexts
@@ -66,6 +68,7 @@ import {
 // The app's token is in the page's storage before this module runs: its
 // top-level await holds this one back, as the shell reads the token once
 import "../android-app.ts";
+import "../machines/strip.ts";
 import "./header.ts";
 import "./reload.ts";
 import type { Reload } from "./reload.ts";
@@ -195,7 +198,7 @@ export class App extends LitElement {
   static override readonly styles = css`
     :host {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-rows: auto auto minmax(0, 1fr) auto;
       height: 100dvh;
       overflow: hidden;
     }
@@ -1454,6 +1457,9 @@ export class App extends LitElement {
       <upkeep-header>
         <div slot="session" data-session-bar ${ref(this.sessionBar)}></div>
       </upkeep-header>
+      <upkeep-machine-strip
+        .columnShowing=${this.docked("right") && opened("right")}
+      ></upkeep-machine-strip>
       <div
         class="body"
         ${ref(this.body)}
