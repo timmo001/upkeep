@@ -2152,11 +2152,12 @@ export const layerSql = Layer.effectContext(
         if (turnEnded && message.error !== undefined && row.stopped === null)
           return;
 
-        // A model Upkeep didn't move it to was picked in OpenCode, so it stays
+        // A model Upkeep didn't move it to was picked in OpenCode, so it stays.
+        // The one it left counts too, unless the reply is that model failing
         if (
           message.model !== undefined &&
           message.model !== modelOf(profile) &&
-          message.model !== modelOf(moved.from)
+          (message.model !== modelOf(moved.from) || message.error === undefined)
         ) {
           yield* recordModel(row, Profile.make(message.model));
           yield* saveMoved(id, undefined);
