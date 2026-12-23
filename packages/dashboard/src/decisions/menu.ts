@@ -104,7 +104,7 @@ export const heldActions = (
       ? { value: "send", label: "Send to Inbox", run: host.preview }
       : {
           value: "sent",
-          label: `In the Inbox: ${host.sent.thread}`,
+          label: "In the Inbox",
           disabled: true,
           run: () => {},
         },

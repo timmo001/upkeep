@@ -91,6 +91,11 @@ const item = (
     extra,
   );
 
+const script = Array.from(
+  { length: 14 },
+  (_, at) => `row_${at} = connection.execute("select ${at}").fetchone()`,
+).join("\n");
+
 const seed = Effect.gen(function* () {
   const held = yield* Held.Service;
   const sessions = yield* Sessions.Service;
@@ -165,6 +170,43 @@ const seed = Effect.gen(function* () {
       about: { subject: "skills:plannotator" },
     }),
   );
+  // A permission as a current worker holds it: what it asks, with a script long enough to fold
+  yield* held.hold(
+    Object.assign(
+      item(
+        "asks",
+        "permission",
+        "builder asks: Run a Python script on Station",
+        {
+          area: "work",
+          urgent: true,
+        },
+      ),
+      {
+        permission: {
+          id: "per_suite00000000000000000000",
+          sentence: "Run a Python script on Station",
+          tool: "shell",
+          code: `python3 - <<'E'\n${script}\nE`,
+          language: "bash",
+          scripts: [
+            {
+              language: "python",
+              code: script,
+              label: "Python script (14 lines)",
+            },
+          ],
+          sessionTitle: "builder",
+          machine: "Station",
+          coordinator: "General",
+          said: "Counting the rows before the migration.",
+          recent: ["Ran `ls` (exit 0)", "Edited `migrate.py`"],
+          hidden: true,
+        },
+      },
+    ),
+  );
+
   yield* held.hold(item("drift", "failure", "Branch drift needs you"));
 
   const old = yield* held.hold(
@@ -307,7 +349,18 @@ const CardSchema = Schema.Struct({
   sendIdle: Schema.Boolean,
   sendPanel: Schema.Boolean,
   sendFailed: Schema.NullOr(Schema.String),
-  thread: Schema.NullOr(Schema.String),
+  sent: Schema.NullOr(Schema.String),
+  context: Schema.NullOr(
+    Schema.Struct({
+      title: Schema.String,
+      asked: Schema.String,
+      said: Schema.String,
+      hidden: Schema.Boolean,
+      folded: Schema.Number,
+      steps: Schema.Number,
+      ids: Schema.Boolean,
+    }),
+  ),
 });
 
 const ViewSchema = Schema.Struct({
@@ -635,6 +688,27 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
         return {
           id: host.getAttribute("data-held") ?? "",
+          context: (() => {
+            const details = card.querySelector(
+              "upkeep-permission-details",
+            )?.shadowRoot;
+
+            if (details == null) return null;
+
+            const written = `${text(card.querySelector("[data-title]")) ?? ""} ${details.textContent}`;
+
+            return {
+              title: text(card.querySelector("[data-title]")) ?? "",
+              asked: text(details.querySelector("[data-asked-by]")) ?? "",
+              said:
+                text(details.querySelector("[data-said] p:last-child")) ?? "",
+              hidden: details.querySelector("[data-hidden]") != null,
+              folded: details.querySelectorAll("gw-expansion[data-folded]")
+                .length,
+              steps: details.querySelectorAll("[data-recent] li").length,
+              ids: /\b(per|msg|ses|held)_[A-Za-z0-9]{8,}/.test(written),
+            };
+          })(),
           title: text(card.querySelector("[data-title]")) ?? "",
           chip: text(card.querySelector(".kind")) ?? "",
           answers: [...card.querySelectorAll("[data-answer]")]
@@ -667,7 +741,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           sendIdle: menuValues(menu).includes("send"),
           sendPanel: card.querySelector("[data-send-panel]") != null,
           sendFailed: text(card.querySelector("[data-send-failed]")),
-          thread: sentLabel(menu)?.replace("In the Inbox: ", "") ?? null,
+          sent: sentLabel(menu) ?? null,
         };
       })();
 
@@ -1930,10 +2004,22 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         "open",
       );
 
-    // The overflow menu that says it, Send to Inbox or the thread it went to, is on the page's card
+    // A permission held with its context says all of it, folds only the long command and shows no id
+    if (view.detail?.context != null)
+      expect(view.detail.context, "a-permission-says-what-it-asks").toEqual({
+        title: "Run a Python script on Station?",
+        asked: "builder (General, Station)",
+        said: "Counting the rows before the migration.",
+        hidden: true,
+        folded: 2,
+        steps: 2,
+        ids: false,
+      });
+
+    // The overflow menu that says it, Send to Inbox or that it's in the Inbox, is on the page's card, and it names no thread id
     if (view.detail !== null)
-      expect(view.detail.thread, "sent-items-show-their-thread").toEqual(
-        stateOf.get(view.detail.id)?.sent?.thread ?? null,
+      expect(view.detail.sent, "sent-items-say-so-with-no-thread-id").toEqual(
+        stateOf.get(view.detail.id)?.sent === undefined ? null : "In the Inbox",
       );
   },
 });
