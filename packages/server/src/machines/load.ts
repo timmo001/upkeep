@@ -171,7 +171,6 @@ export const shown = (machines: ReadonlyArray<Machine>) =>
             Math.round(load.reading.processor ?? -1),
             load.reading.loadAverage.toFixed(1),
             load.reading.threads,
-            Math.round(load.reading.memoryPressure ?? -1),
             Math.round((load.reading.disk?.free ?? -1) / 1e9),
             load.reading.pluggedIn,
           ],
