@@ -439,6 +439,8 @@ export const CatalogCommand = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
   /** The MCP server whose prompt it is; a menu groups them under it. */
   server: Schema.optionalKey(Schema.String),
+  /** Its template takes arguments by position, `$1`, so it splits what it's given; an older worker never says. */
+  positional: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface CatalogCommand extends Schema.Schema.Type<

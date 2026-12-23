@@ -179,6 +179,10 @@ export class OpenCode extends Context.Service<
     readonly references: (
       directory: string,
     ) => Effect.Effect<Wire.References["data"], CallError>;
+    /** What the folder's config is read from, later entries over earlier ones. */
+    readonly config: (
+      directory: string,
+    ) => Effect.Effect<Wire.Config, CallError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
     readonly messages: (
@@ -632,6 +636,8 @@ export class OpenCode extends Context.Service<
           plain(
             decoded(Wire.References, "GET", `/api/reference?${at(directory)}`),
           ).pipe(Effect.map((found) => found.data)),
+        config: (directory) =>
+          plain(decoded(Wire.Config, "GET", `/api/config?${at(directory)}`)),
         wait: (session) =>
           done(
             send(
@@ -810,6 +816,7 @@ export class OpenCode extends Context.Service<
       skills: () => none,
       agents: () => none,
       references: () => none,
+      config: () => none,
       wait: () => none,
       messages: () => none,
       lastAssistantText: () => none,

@@ -1016,15 +1016,24 @@ export class Composer extends LitElement {
     const draft = this.text;
 
     // An MCP prompt, `<server>:<prompt>`, takes its arguments by position and
-    // drops the rest, so the lines would be lost
-    if (
-      typed.kind === "command" &&
-      typed.name.includes(":") &&
-      items.length > 0
-    ) {
-      this.problem = `/${typed.name} can't take anything from Upkeep. Remove it to run this.`;
+    // drops the rest, so the lines would be lost; a command taking `$1` splits
+    // them, and the list of files too when there are no words before it
+    if (typed.kind === "command") {
+      const positional =
+        this.catalog?.commands.find((each) => each.name === typed.name)
+          ?.positional === true;
 
-      return;
+      if (items.length > 0 && (positional || typed.name.includes(":"))) {
+        this.problem = `/${typed.name} can't take anything from Upkeep. Remove it to run this.`;
+
+        return;
+      }
+
+      if (positional && attachments.length > 0 && typed.text === "") {
+        this.problem = `/${typed.name} can't take files on their own. Add some words after it, or remove the files.`;
+
+        return;
+      }
     }
 
     if (text !== "") this.recalled(text);

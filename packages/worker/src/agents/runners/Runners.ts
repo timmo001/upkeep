@@ -24,6 +24,7 @@ import {
   type PromptOptions,
 } from "@upkeep/opencode-client/Client";
 import * as ModelState from "@upkeep/opencode-client/ModelState";
+import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
   Effect,
   Exit,
@@ -297,18 +298,24 @@ export const layer = Layer.effect(
         ),
       catalog: ({ session }) =>
         Effect.gen(function* () {
+          const list = (directory: string, info?: Wire.SessionInfo) =>
+            onService(
+              Catalog.list(oc, directory, info).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+              ),
+            );
+
           if (session !== undefined) {
             const info = yield* oc.get(session).pipe(onSession(session));
 
-            return yield* onService(
-              Catalog.list(oc, info.location.directory, info),
-            );
+            return yield* list(info.location.directory, info);
           }
 
           // One folder of this machine's own, so it stays booted between asks
           const directory = yield* scratch("catalog");
 
-          return yield* onService(Catalog.list(oc, directory));
+          return yield* list(directory);
         }),
       command: ({ key, session, name, text, files, skills, steer }) =>
         messageLock.withPermits(1)(

@@ -1744,7 +1744,11 @@ export class Chat extends LitElement {
       }).pipe(
         Effect.matchCause({
           onSuccess: () => this.say(`Compacted ${coordinator.name}`),
-          onFailure: () => this.say(`Couldn't compact ${coordinator.name}`),
+          onFailure: () =>
+            toast(`Couldn't compact ${coordinator.name}`, {
+              tone: "danger",
+              key: "session",
+            }),
         }),
       ),
     );

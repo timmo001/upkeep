@@ -207,6 +207,26 @@ export const Commands = Schema.Struct({
 
 export interface Commands extends Schema.Schema.Type<typeof Commands> {}
 
+/** What a folder's config is read from, in the order applied: documents, and folders of files such as commands. */
+export const Config = Schema.Array(
+  Schema.Struct({
+    type: Schema.String,
+    path: Schema.optionalKey(Schema.String),
+    info: Schema.optionalKey(
+      Schema.Struct({
+        commands: Schema.optionalKey(
+          Schema.Record(
+            Schema.String,
+            Schema.Struct({ template: Schema.String }),
+          ),
+        ),
+      }),
+    ),
+  }),
+);
+
+export type Config = typeof Config.Type;
+
 /** The skills a folder's OpenCode discovers, the ones an agent may not use among them. */
 export const Skills = Schema.Struct({
   data: Schema.Array(

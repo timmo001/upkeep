@@ -231,6 +231,8 @@ export class FakeOpenCode {
     skills: ReadonlyArray<{ readonly id: string; readonly name: string }>;
     agents: ReadonlyArray<Schema.Json>;
     references: ReadonlyArray<Schema.Json>;
+    /** What `/api/config` answers. */
+    config?: ReadonlyArray<Schema.Json>;
   } = { commands: [], skills: [], agents: [], references: [] };
   /** How many more reads of each list answer nothing, as a folder still booting does. */
   cold = 0;
@@ -730,6 +732,9 @@ export class FakeOpenCode {
         root === "reference")
     )
       return this.listed(request, root);
+
+    if (root === "config" && request.method === "GET")
+      return this.json(request, 200, this.lists.config ?? []);
 
     if (root === "event") {
       this.watched.push(url.searchParams.getAll("types"));

@@ -304,6 +304,58 @@ test("a cold folder is read until it settles, denied skills are left out, and a 
   await runtime.dispose();
 });
 
+test("the catalogue says which commands take their arguments by position", async () => {
+  mkdirSync(`${root}/config/commands/pr`, { recursive: true });
+  writeFileSync(
+    `${root}/config/commands/pr/check.md`,
+    "---\ndescription: Check it\n---\nCheck pull request $1",
+  );
+  writeFileSync(
+    `${root}/config/commands/whole.md`,
+    "---\ndescription: Costs $1\n---\nLook at $ARGUMENTS",
+  );
+  // A later entry overrides an earlier one
+  writeFileSync(`${root}/config/commands/again.md`, "Again, all of it");
+
+  const runtime = open();
+
+  fake.lists = {
+    commands: [
+      { name: "pr/check" },
+      { name: "whole" },
+      { name: "again" },
+      { name: "inline" },
+    ],
+    skills: [{ id: "testing", name: "testing" }],
+    agents: [],
+    references: [],
+    config: [
+      {
+        type: "document",
+        info: {
+          commands: {
+            again: { template: "$1" },
+            inline: { template: "Compare $1 with $2" },
+          },
+        },
+      },
+      { type: "directory", path: `${root}/config` },
+    ],
+  };
+
+  const found = await runtime.runPromise(
+    Effect.flatMap(SessionRunner, (runner) => runner.catalog({})),
+  );
+
+  expect(
+    found.commands
+      .filter((command) => command.positional === true)
+      .map((command) => command.name),
+  ).toEqual(["pr/check", "inline"]);
+
+  await runtime.dispose();
+});
+
 test("a command is run again without a picture OpenCode can't read, and any other refusal stands", async () => {
   const runtime = open({
     attachments: Layer.succeed(
