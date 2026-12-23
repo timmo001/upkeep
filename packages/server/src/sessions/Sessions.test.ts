@@ -5676,12 +5676,23 @@ test("a restarted server launches what was left waiting once a machine with room
 
       yield* fixture.connect("alpha");
       yield* fixture.busy("alpha", true);
+      const work = yield* Work.Service;
+      const finished = yield* newWork(upkeep);
 
-      const waiting = yield* Effect.scoped(
-        server.pipe(Effect.flatMap((sessions) => sessions.start(spec()))),
+      const [waiting, moot] = yield* Effect.scoped(
+        server.pipe(
+          Effect.flatMap((sessions) =>
+            Effect.all([
+              sessions.start(spec()),
+              sessions.start(spec({ work: finished.id })),
+            ]),
+          ),
+        ),
       );
 
       yield* fixture.disconnect("alpha");
+      // Nothing is listening: the restarted server has to see it for itself
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
 
       return yield* Effect.scoped(
         Effect.gen(function* () {
@@ -5694,7 +5705,7 @@ test("a restarted server launches what was left waiting once a machine with room
           yield* fixture.connect("alpha");
           yield* drained;
 
-          return { waiting, early, all: yield* sessions.list({}) };
+          return { waiting, moot, early, all: yield* sessions.list({}) };
         }),
       );
     }).pipe(Effect.provide(withoutSessions())),
@@ -5704,6 +5715,12 @@ test("a restarted server launches what was left waiting once a machine with room
   expect(
     result.all.find((each) => each.replaces === result.waiting.id),
   ).toMatchObject({ machine: "alpha" });
+  expect(result.all.find((each) => each.id === result.moot.id)).toMatchObject({
+    state: "ended",
+  });
+  expect(
+    result.all.find((each) => each.replaces === result.moot.id),
+  ).toBeUndefined();
 });
 
 test("a start waiting for a machine is never taken for a stall", async () => {

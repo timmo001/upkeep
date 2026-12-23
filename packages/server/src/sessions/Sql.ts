@@ -1715,6 +1715,9 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
+      // Its work may have finished while the server was down
+      if (yield* endIfWorkDone(row)) return;
+
       const session = toSession(row);
       const { owner } = session;
       const coordinator = owner.coordinator;
