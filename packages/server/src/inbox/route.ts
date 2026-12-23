@@ -9,7 +9,7 @@
 import {
   CoordinatorId,
   HeldId,
-  type InboxMessageId,
+  InboxMessageId,
   SessionId,
   WorkId,
 } from "@upkeep/api/ids";
@@ -38,7 +38,8 @@ export interface RouteState {
 }
 
 export const Target = Schema.TaggedUnion({
-  Held: { held: HeldId },
+  /** The item, and the message that asked it. */
+  Held: { held: HeldId, message: InboxMessageId },
   Session: { session: SessionId },
   Work: { work: WorkId },
   Coordinator: { coordinator: CoordinatorId },
@@ -57,7 +58,9 @@ export const plan = (state: RouteState): ReadonlyArray<Target> => {
   const targets: Array<Target> = [];
 
   if (about?.held !== undefined)
-    targets.push(Target.cases.Held.make({ held: about.held }));
+    targets.push(
+      Target.cases.Held.make({ held: about.held, message: about.message }),
+    );
 
   const session = about?.session ?? state.thread.session;
 

@@ -95,15 +95,17 @@ propTest(
   property(stateSpec, (raw) => {
     const state = asState(raw);
     const targets = plan(state);
-    const heldQuestion = aboutOf(state)?.held;
+    const about = aboutOf(state);
 
-    if (heldQuestion === undefined) {
+    if (about?.held === undefined) {
       expect(targets.map(rank)).not.toContain(0);
 
       return;
     }
 
-    expect(targets[0]).toEqual(Target.cases.Held.make({ held: heldQuestion }));
+    expect(targets[0]).toEqual(
+      Target.cases.Held.make({ held: about.held, message: about.message }),
+    );
   }),
 );
 

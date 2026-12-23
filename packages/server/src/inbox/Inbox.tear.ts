@@ -440,7 +440,7 @@ const inboxHost = host<App, Act, Reply, Snap>({
                   target?.held == null
                     ? {}
                     : {
-                        [`q-${id}`]: target.permission
+                        [`${target.message}/q-${id}`]: target.permission
                           ? (permissionAnswers[
                               a.v % permissionAnswers.length
                             ] ?? "Deny")
@@ -451,15 +451,31 @@ const inboxHost = host<App, Act, Reply, Snap>({
                 at: yield* DateTime.now,
               };
 
-              if (target !== undefined && a.v % 2 === 0)
-                reply.inReplyTo = messageId(target.message);
+              // An answer can ride on a reply to another message of its thread,
+              // or on one to none
+              const under =
+                a.v === 3
+                  ? targets.find(
+                      (each) =>
+                        each.thread === target?.thread &&
+                        each.message !== target.message,
+                    )
+                  : a.v % 2 === 0
+                    ? target
+                    : undefined;
+
+              if (under !== undefined)
+                reply.inReplyTo = messageId(under.message);
 
               const routed = yield* inbox.ingest(reply).pipe(
                 Effect.matchCause({
                   onSuccess: (value) =>
                     Effect.succeed(
                       Routed.match(value, {
-                        Held: ({ held: id }) => `Held:${heldNumber(app, id)}`,
+                        Held: ({ held: id }) =>
+                          heldNumber(app, id) === target?.held
+                            ? `Held:${target.held}`
+                            : `Misplaced:${heldNumber(app, id)}`,
                         Session: () => "Session",
                         Coordinator: () => "Coordinator",
                         Duplicate: () => "Duplicate",
@@ -707,6 +723,12 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
     );
 
     for (const [id, outcomes] of Object.entries(w.state.attempts)) {
+      assert(
+        !outcomes.some((outcome) => outcome.startsWith("Misplaced:")),
+        "an-answer-settles-only-the-item-it-was-for",
+        `${id}: ${outcomes.join(",")}`,
+      );
+
       const taken = outcomes.filter(
         (outcome) => outcome !== "Duplicate" && outcome !== "died",
       );

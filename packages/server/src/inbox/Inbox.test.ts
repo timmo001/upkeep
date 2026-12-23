@@ -333,7 +333,7 @@ test("a reply that answers a held item answers it, and the other door's copy is 
 
       const extras = {
         inReplyTo: sent.message,
-        answers: { "q-9k2": "Yes" },
+        answers: { [`${sent.message}/q-9k2`]: "Yes" },
       };
 
       const routed = yield* inbox.ingest(
@@ -440,7 +440,7 @@ test("an item answered in the dashboard has its Inbox question withdrawn once, a
       yield* inbox.ingest(
         incoming("a", sentInbox.thread, "r1", {
           inReplyTo: sentInbox.message,
-          answers: { q: "no" },
+          answers: { [`${sentInbox.message}/q`]: "no" },
         }),
       );
 
@@ -2092,6 +2092,204 @@ const review = (title: string): NewHeld => ({
     { id: "drop", label: "Drop" },
   ],
   about: {},
+});
+
+/** Two items, A open and B answered in the dashboard (permissions share one thread), then one reply in A's thread, and what it did to each. */
+const lateOnB = (
+  make: (title: string) => NewHeld,
+  settled: string,
+  reply: (cards: { readonly a: string; readonly b: string }) => {
+    readonly inReplyTo?: string;
+    readonly text?: string;
+    readonly answers?: Record<string, string>;
+  },
+  options: { readonly withdrawA?: boolean; readonly shareB?: boolean } = {},
+) =>
+  run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const coordinators = yield* Coordinators.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const a = yield* held.hold(make("A"));
+      const cardA = yield* inbox.sendHeld({ held: a.id });
+      const b = yield* held.hold(make("B"));
+      const cardB = yield* inbox.sendHeld({ held: b.id });
+
+      // A repeat of B that joined its card, still open
+      const shared =
+        options.shareB === true ? yield* held.hold(decision("C")) : undefined;
+
+      if (shared !== undefined)
+        yield* held.markSent({
+          held: shared.id,
+          thread: cardB.thread,
+          message: cardB.message,
+        });
+
+      yield* held.answer({ held: b.id, choice: settled, from: "dashboard" });
+
+      if (options.withdrawA === true) yield* held.withdraw({ held: a.id });
+
+      yield* settle;
+
+      const before = door.state.sends.length;
+
+      const { inReplyTo, ...rest } = reply({
+        a: cardA.message,
+        b: cardB.message,
+      });
+
+      const routed = yield* inbox.ingest(
+        incoming("a", cardA.thread, "r1", {
+          ...rest,
+          ...(inReplyTo !== undefined && { inReplyTo: messageId(inReplyTo) }),
+        }),
+      );
+
+      yield* settle;
+
+      const itemA = yield* held.get({ held: a.id });
+
+      return {
+        cards: { a: cardA.message, b: cardB.message },
+        routed: routed._tag,
+        a: { state: itemA.state, answer: itemA.answer },
+        b: (yield* held.get({ held: b.id })).answer,
+        shared:
+          shared === undefined
+            ? undefined
+            : (yield* held.get({ held: shared.id })).answer,
+        told: door.state.sends
+          .slice(before)
+          .map(({ send }) => ({ under: send.replyTo, body: send.body })),
+        wakes: sessions.wakes.map((wake) => wake.message ?? ""),
+      };
+    }),
+  );
+
+const asks = (title: string) => permission(title, homeAssistant, "ses_one");
+
+for (const [where, to] of [
+  ["the open card", "a"],
+  ["its own card", "b"],
+  ["no message", undefined],
+] as const)
+  test(`an answer to a settled permission, in reply to ${where}, never settles the thread's open one`, async () => {
+    const result = await lateOnB(asks, "allow-once", (cards) => ({
+      ...(to !== undefined && { inReplyTo: cards[to] }),
+      text: "Allow once",
+      answers: { [`${cards.b}/q-b`]: "Allow once" },
+    }));
+
+    expect(result.a).toEqual({ state: "open", answer: undefined });
+    expect(result.b).toMatchObject({ from: "dashboard" });
+    expect(result.told).toHaveLength(1);
+    expect(result.told[0]?.under).toBe(result.cards.b);
+    expect(result.told[0]?.body).toContain("Already answered in the dashboard");
+    expect(result.routed).toBe("Coordinator");
+  });
+
+test("an answer to a settled permission leaves a withdrawn one alone and is told under its own card", async () => {
+  const result = await lateOnB(
+    asks,
+    "allow-once",
+    (cards) => ({
+      inReplyTo: cards.a,
+      answers: { [`${cards.b}/q-b`]: "Deny" },
+    }),
+    { withdrawA: true },
+  );
+
+  expect(result.a).toEqual({ state: "withdrawn", answer: undefined });
+  expect(result.told.map((line) => line.under)).toEqual([result.cards.b]);
+});
+
+test("a reply that answers an open permission and a settled one gives each only its own answer", async () => {
+  const result = await lateOnB(asks, "allow-once", (cards) => ({
+    inReplyTo: cards.b,
+    answers: {
+      [`${cards.b}/q-b`]: "Allow once",
+      [`${cards.a}/q-a`]: "Deny",
+    },
+  }));
+
+  expect(result.routed).toBe("Held");
+  expect(result.a.answer).toMatchObject({ from: "inbox", choice: "deny" });
+  expect(result.told.map((line) => line.under)).toEqual([result.cards.b]);
+});
+
+test("a plain typed reply that names a choice still settles the card it's under, or the thread's one open card", async () => {
+  const under = await lateOnB(asks, "allow-once", (cards) => ({
+    inReplyTo: cards.a,
+    text: "Deny",
+  }));
+
+  const loose = await lateOnB(asks, "allow-once", () => ({ text: "Deny" }));
+
+  const late = await lateOnB(asks, "allow-once", (cards) => ({
+    inReplyTo: cards.b,
+    text: "Deny",
+  }));
+
+  expect(under.a.answer).toMatchObject({ from: "inbox", choice: "deny" });
+  expect(loose.a.answer).toMatchObject({ from: "inbox", choice: "deny" });
+  expect(late.a.state).toBe("open");
+  expect(late.told.map((line) => line.under)).toEqual([late.cards.b]);
+});
+
+test("an answer to a card a repeat shares settles the repeat still open on it, and never the thread's other card", async () => {
+  const result = await lateOnB(
+    asks,
+    "allow-once",
+    (cards) => ({
+      inReplyTo: cards.a,
+      answers: { [`${cards.b}/q-b`]: "No" },
+    }),
+    { shareB: true },
+  );
+
+  expect(result.a.state).toBe("open");
+  expect(result.shared).toMatchObject({ from: "inbox", choice: "no" });
+  expect(result.b).toMatchObject({ from: "dashboard", choice: "allow-once" });
+});
+
+test("an answer to a card Upkeep doesn't know settles nothing and reaches the coordinator as words", async () => {
+  const replies = await Promise.all(
+    [true, false].map((under) =>
+      lateOnB(asks, "allow-once", (cards) => ({
+        ...(under && { inReplyTo: cards.a }),
+        text: "Allow once",
+        answers: { "msg_unknown/q-x": "Allow once" },
+      })),
+    ),
+  );
+
+  for (const result of replies) {
+    expect(result.a).toEqual({ state: "open", answer: undefined });
+    expect(result.routed).toBe("Coordinator");
+    expect(result.told).toEqual([]);
+    expect(result.wakes).toHaveLength(1);
+    expect(result.wakes[0]).toContain("msg_unknown/q-x: Allow once");
+  }
+});
+
+test("a verdict on a settled review never settles the thread's open one, whatever was written with it", async () => {
+  const result = await lateOnB(review, "drop", (cards) => ({
+    inReplyTo: cards.a,
+    text: "Approve",
+    answers: { [`${cards.b}/verdict`]: "approved" },
+  }));
+
+  expect(result.a).toEqual({ state: "open", answer: undefined });
+  expect(result.told.map((line) => line.under)).toEqual([result.cards.b]);
 });
 
 test("a verdict on a guided review answers Approve, or the item's way of sending it back with his comments", async () => {

@@ -221,6 +221,14 @@ type Taken =
       };
     };
 
+/** An answer that wasn't taken, with the card it was for. */
+type Late = Exclude<Taken, { readonly taken: true }> & {
+  readonly card: InboxMessageId;
+};
+
+/** The message that asked what an answer's key is for: `<message>/<question>`. */
+const askedBy = (key: string) => key.split("/", 1)[0] ?? key;
+
 /** Where an answer was given, as a person would say it. */
 const sourceWords = (from: string) =>
   Match.value(from).pipe(
@@ -419,6 +427,13 @@ export const layerSql = Layer.effect(
       return { thread: sent.thread, message: sent.message } satisfies Sent;
     });
 
+    /** What Upkeep sent as this message, open, settled or withdrawn. */
+    const sentCard = (message: string) =>
+      sql<SentRow>`SELECT * FROM inbox_sent WHERE message = ${message}`.pipe(
+        Effect.map(([row]) => (row === undefined ? undefined : toSentRef(row))),
+        Effect.orDie,
+      );
+
     /** Whether the held item behind a sent card is still open on his side; one that's gone isn't. */
     const isOpen = (card: string) =>
       held.get({ held: HeldId.make(card) }).pipe(
@@ -586,45 +601,28 @@ export const layerSql = Layer.effect(
           );
       });
 
-    /** Hands an answer from the Inbox to Decisions, or says why it wasn't taken. `asked` is the message that asked it: its own entry of a reply that answers several. */
+    /** Hands an answer from the Inbox to Decisions, or says why it wasn't taken. `asked` is the message that asked it: only its own entry of the reply answers it, else the reply's words. */
     const answerHeld = (
       id: HeldId,
       reply: IncomingReply,
-      asked?: InboxMessageId,
+      asked: InboxMessageId,
     ): Effect.Effect<Taken> =>
       Effect.gen(function* () {
         const item = yield* held.get({ held: id });
 
-        const entries = Object.entries(reply.answers);
-
-        const isVerdict = ([key]: readonly [string, string]) =>
-          key.endsWith(`/${verdictKey}`);
-
-        const cards = entries.filter((entry) => !isVerdict(entry));
+        const verdictOf = `${asked}/${verdictKey}`;
 
         // His verdict on a guided review that asked this item
-        const verdict =
-          asked === undefined
-            ? undefined
-            : entries.find(
-                (entry) => isVerdict(entry) && entry[0].startsWith(`${asked}/`),
-              )?.[1];
+        const verdict = reply.answers[verdictOf];
 
-        const own =
-          asked === undefined
-            ? undefined
-            : cards.find(([key]) => key.startsWith(`${asked}/`));
+        const own = Object.entries(reply.answers).find(
+          ([key]) => askedBy(key) === asked && key !== verdictOf,
+        )?.[1];
 
         // Words that answer no card are a comment, unless they name a choice
-        const typed =
-          verdict === undefined && own === undefined && cards.length !== 1;
+        const typed = verdict === undefined && own === undefined;
 
-        const value =
-          own !== undefined
-            ? own[1]
-            : cards.length === 1
-              ? (cards[0]?.[1] ?? "")
-              : reply.text;
+        const value = own ?? reply.text;
 
         const { pick, note } = typed
           ? { pick: value.trim(), note: "" }
@@ -730,29 +728,28 @@ export const layerSql = Layer.effect(
         }),
       );
 
-    /** Tries the plan's targets in order; the first that takes the reply is where it went. What it has to tell him about an answer that came too late is added to `told`. */
+    /** Tries the plan's targets in order; the first that takes the reply is where it went. What it has to tell him about an answer that came too late is added to `told`, by the card it was for. */
     const deliver = (
       reply: IncomingReply,
       state: RouteState,
-      told: Array<string>,
+      told: Map<InboxMessageId, Array<string>>,
     ) =>
       Effect.gen(function* () {
         const notes: Array<string> = [];
 
-        const messageOf = (id: HeldId) =>
-          [state.answered, ...state.open].find((sent) => sent?.held === id)
-            ?.message;
+        // A reply can answer several questions at once, each entry keyed by
+        // the message that asked it, whether or not that one is still open
+        const asked = new Set(Object.keys(reply.answers).map(askedBy));
 
-        // A reply can answer several held questions of the thread at once,
-        // each entry keyed by the message that asked it
-        const keyed = new Map<string, SentRef>();
+        const cards: Array<SentRef> = [];
 
-        for (const sent of [state.answered, ...state.open])
-          if (sent?.held !== undefined) keyed.set(sent.message, sent);
+        for (const message of asked) {
+          const card = yield* sentCard(message);
 
-        // What each card did with its answer: asked once, here, whatever the
-        // plan does after
-        const results = new Map<HeldId, Taken>();
+          if (card !== undefined) cards.push(card);
+        }
+
+        const late: Array<Late> = [];
 
         const taken: Array<HeldId> = [];
 
@@ -761,10 +758,10 @@ export const layerSql = Layer.effect(
         // on only when that wake went through
         const woke = new Set<CoordinatorId>();
 
-        const tell = (late: ReadonlyArray<Exclude<Taken, { taken: true }>>) =>
+        const tell = (results: ReadonlyArray<Late>) =>
           Effect.gen(function* () {
             for (const coordinator of new Set(
-              late.flatMap((result) =>
+              results.flatMap((result) =>
                 result.standing === undefined
                   ? []
                   : [result.standing.coordinator],
@@ -779,14 +776,17 @@ export const layerSql = Layer.effect(
               )
                 woke.add(coordinator);
 
-            for (const result of late) {
+            for (const result of results) {
+              const lines = told.get(result.card) ?? [];
+
               const line =
                 result.standing !== undefined &&
                 woke.has(result.standing.coordinator)
                   ? result.standing.told
                   : result.told;
 
-              if (line !== undefined && !told.includes(line)) told.push(line);
+              if (line !== undefined && !lines.includes(line))
+                told.set(result.card, [...lines, line]);
             }
           });
 
@@ -797,21 +797,19 @@ export const layerSql = Layer.effect(
             for (const id of ids) {
               const result = yield* answerHeld(id, reply, message);
 
-              results.set(id, result);
+              if ("taken" in result) {
+                taken.push(id);
+                continue;
+              }
 
-              if ("taken" in result) taken.push(id);
-              else if (!notes.includes(result.note)) notes.push(result.note);
+              late.push({ ...result, card: message });
+
+              if (!notes.includes(result.note)) notes.push(result.note);
             }
           });
 
-        for (const sent of keyed.values()) {
-          if (
-            sent.held === undefined ||
-            !Object.keys(reply.answers).some((key) =>
-              key.startsWith(`${sent.message}/`),
-            )
-          )
-            continue;
+        for (const sent of cards) {
+          if (sent.held === undefined) continue;
 
           // A card a repeat joined is shared by every open item marked sent
           // with its message: one answer settles each of them
@@ -824,11 +822,7 @@ export const layerSql = Layer.effect(
           );
         }
 
-        yield* tell(
-          [...results.values()].flatMap((result) =>
-            "taken" in result ? [] : [result],
-          ),
-        );
+        yield* tell(late);
 
         const first = taken[0];
 
@@ -846,41 +840,25 @@ export const layerSql = Layer.effect(
 
         const attempt = (target: Target): Effect.Effect<Routed | undefined> =>
           Target.match(target, {
-            Held: ({ held: id }) => {
-              const cached = results.get(id);
-
-              if (cached !== undefined)
-                return Effect.succeed(
-                  "taken" in cached
-                    ? Routed.cases.Held.make({ held: id })
-                    : undefined,
-                );
-
-              const message = messageOf(id);
-
-              return answerHeld(id, reply, message).pipe(
+            Held: ({ held: id, message }) =>
+              answerHeld(id, reply, message).pipe(
                 Effect.flatMap((result): Effect.Effect<Routed | undefined> => {
                   if ("taken" in result)
-                    return message === undefined
-                      ? Effect.succeed(Routed.cases.Held.make({ held: id }))
-                      : sharing(message).pipe(
-                          Effect.flatMap((others) =>
-                            settle(
-                              others
-                                .map((each) => each.id)
-                                .filter(
-                                  (other) =>
-                                    other !== id && !results.has(other),
-                                ),
-                              message,
-                            ),
-                          ),
-                          Effect.as(Routed.cases.Held.make({ held: id })),
-                        );
+                    return sharing(message).pipe(
+                      Effect.flatMap((others) =>
+                        settle(
+                          others
+                            .map((each) => each.id)
+                            .filter((other) => other !== id),
+                          message,
+                        ),
+                      ),
+                      Effect.as(Routed.cases.Held.make({ held: id })),
+                    );
 
                   if (!notes.includes(result.note)) notes.push(result.note);
 
-                  return tell([result]).pipe(
+                  return tell([{ ...result, card: message }]).pipe(
                     Effect.map(() =>
                       result.standing !== undefined &&
                       woke.has(result.standing.coordinator)
@@ -891,8 +869,7 @@ export const layerSql = Layer.effect(
                     ),
                   );
                 }),
-              );
-            },
+              ),
             Session: ({ session }) =>
               sessions
                 .wake({
@@ -935,7 +912,24 @@ export const layerSql = Layer.effect(
               ),
           });
 
-        for (const target of plan(state)) {
+        // Entries have answered every card they can by now, so a reply that
+        // has any goes on as words, which never settle another card
+        const about =
+          cards.find((card) => card.message === state.answered?.message) ??
+          cards[0] ??
+          state.answered;
+
+        const targets = plan(
+          asked.size === 0
+            ? state
+            : {
+                thread: state.thread,
+                answered: about && { ...about, held: undefined },
+                open: [],
+              },
+        );
+
+        for (const target of targets) {
           const routed = yield* attempt(target);
 
           if (routed !== undefined) return routed;
@@ -1003,9 +997,7 @@ export const layerSql = Layer.effect(
         const answered =
           reply.inReplyTo === undefined
             ? undefined
-            : (yield* sql<SentRow>`SELECT * FROM inbox_sent WHERE message = ${reply.inReplyTo}`.pipe(
-                Effect.orDie,
-              ))[0];
+            : yield* sentCard(reply.inReplyTo);
 
         const open: Array<SentRef> = [];
 
@@ -1039,11 +1031,11 @@ export const layerSql = Layer.effect(
                 ? CoordinatorId.make(thread.coordinator)
                 : Option.getOrUndefined(owner)?.coordinator,
           },
-          answered: answered === undefined ? undefined : toSentRef(answered),
+          answered,
           open,
         };
 
-        const told: Array<string> = [];
+        const told = new Map<InboxMessageId, Array<string>>();
 
         const delivered = yield* deliver(reply, state, told);
 
@@ -1061,13 +1053,14 @@ export const layerSql = Layer.effect(
 
       const routed = outcome.delivered;
 
-      // What happened to an answer that came too late is told in the thread,
-      // once the reply is safely delivered: a door that's away loses the line
-      // but never the reply
-      if (outcome.told.length > 0)
+      // What happened to an answer that came too late is told under its own
+      // card, once the reply is safely delivered: a door that's away loses
+      // the line but never the reply
+      for (const [card, lines] of outcome.told)
         yield* send({
           thread: InboxThreadId.make(reply.thread),
-          body: outcome.told.join("\n\n"),
+          replyTo: card,
+          body: lines.join("\n\n"),
         }).pipe(
           Effect.catch((error) =>
             Effect.logWarning(
