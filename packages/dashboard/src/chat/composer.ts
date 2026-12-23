@@ -476,13 +476,6 @@ export class Composer extends LitElement {
       }
     }
 
-    /* Mid-turn with Clear and voice, a small phone has no room for the count too */
-    @media (max-width: 21.5rem) {
-      .toolbar:has([data-clear]):has([data-stop]):has([data-swap]) .queue {
-        display: none;
-      }
-    }
-
     /* Clear mid-turn on a phone: what can't be pressed closes up, so none is squeezed out */
     @media (max-width: 30rem) {
       .toolbar:has([data-clear]):has([data-stop]) {
