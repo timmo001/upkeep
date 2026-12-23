@@ -322,6 +322,11 @@ export class SearchMenu extends Sheet {
 
         return;
 
+      case "machines":
+        open?.open({ area: "settings", params: { section: "machines" } });
+
+        return;
+
       case "home":
       case "coordinator": {
         const id = idOf(CoordinatorId, command.id);

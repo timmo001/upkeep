@@ -24,6 +24,7 @@ import {
   phGearSix,
   phGitCommit,
   phGitPullRequest,
+  phCpu,
   phHouse,
   phPalette,
   phPlay,
@@ -121,6 +122,7 @@ export const needsChip = (id: string, needs: number) =>
 /** What a picked option asks for. */
 export type CommandKind =
   | "sheet"
+  | "machines"
   | "home"
   | "coordinator"
   | "session"
@@ -143,7 +145,7 @@ export interface Command {
 
 const commandKinds: ReadonlySet<string> = new Set<CommandKind>([
   "sheet",
-  "home",
+  "machines",  "home",
   "coordinator",
   "session",
   "held",
@@ -339,6 +341,23 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
         1.3 * (sheet.id === data.here.sheet ? aboutWeight : 1),
       ),
     ),
+
+    // The one section of Settings looked up as often as a sheet
+    ...(data.sheets.some((sheet) => sheet.id === "settings")
+      ? [
+          optionOf(
+            { kind: "machines", id: "machines" },
+            "sheets",
+            {
+              label: "Machines",
+              icon: phCpu,
+              description: "Settings, Machines",
+              keywords: ["settings, load, memory, busy, stressed"],
+            },
+            data.here.sheet === "settings" ? aboutWeight : 1,
+          ),
+        ]
+      : []),
 
     ...(data.coordinators.some((found) => found.id === "general")
       ? [
