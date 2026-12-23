@@ -4,9 +4,13 @@
  * commit, then run the checks and the regression check (when the rules say
  * it's needed and the repository opts in) at that commit. A group that fails
  * a check, or needs a regression check with nothing to run it, is reset and
- * kept, with why, for the agent step. Nothing here pushes.
+ * kept, with why, for the agent step. With no check at all, and a `checks`
+ * setting that isn't explicitly empty, it is kept and held for you instead.
+ * Nothing here pushes.
  */
-import type { StepContext } from "@upkeep/api/steps";
+import type { RepoSlug } from "@upkeep/api/ids";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { Output, type StepContext } from "@upkeep/api/steps";
 import { Effect, FileSystem, Option, Path } from "effect";
 import type { Checkouts } from "../../checkouts/Checkouts.ts";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
@@ -153,9 +157,45 @@ interface Regressing {
   readonly compare?: string | undefined;
 }
 
+/** Why a change to a repository with nothing to check it by is left unpushed. */
+export const noCheck = "it has no check or build task, so it isn't pushed";
+
+/**
+ * Says in Decisions that nothing is pushed to a repository for want of a
+ * check, instead of an agent that couldn't check the change either. The item
+ * is keyed by the repository, so it is said once: the output is returned only
+ * to the run that held it.
+ */
+export const holdUnchecked = Effect.fnUntraced(function* (
+  repo: RepoSlug,
+  context: StepContext,
+) {
+  if (context.hold) return Option.none<Output>();
+
+  const held = yield* Held;
+  const title = `${repo} has no check, so Upkeep pushes nothing to it`;
+  const summary = `Upkeep had an update for ${repo}, which has no check or build task to try it by, so it wasn't pushed and no agent was started. Give it a \`check\` task in \`mise.toml\`, or set its \`checks\` to \`[]\` in the worker's config to push unchecked.`;
+
+  const item = yield* held.hold({
+    key: `no-check:${repo.toLowerCase()}`,
+    kind: "output",
+    coordinator: context.coordinator,
+    title,
+    summary,
+    choices: [],
+    about: { run: context.run, repo },
+  });
+
+  return item.about.run === context.run
+    ? Option.some(Output.cases.Held.make({ held: item.id, title, summary }))
+    : Option.none<Output>();
+});
+
 /**
  * The checks and regression check of a change committed in a worktree, run at
  * the commit it made. Returns the reason it can't land, or none when it can.
+ * With no check there is nothing to push by, unless the `checks` setting is
+ * explicitly empty.
  */
 const verify = Effect.fnUntraced(function* (input: {
   readonly repo: string;
@@ -168,10 +208,13 @@ const verify = Effect.fnUntraced(function* (input: {
 
   const commands = yield* commandsFor(config.checks[repo], worktree.path);
 
-  if (commands.length === 0)
+  if (commands.length === 0) {
+    if (config.checks[repo] === undefined) return Option.some(noCheck);
+
     yield* host.log.warn(
-      `${repo}: has no check or build task, so nothing ran before the push`,
+      `${repo}: its checks setting is empty, so nothing ran before the push`,
     );
+  }
 
   const checked = yield* runChecks(worktree, commands);
 

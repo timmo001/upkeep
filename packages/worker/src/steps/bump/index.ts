@@ -10,7 +10,8 @@
  * consumer's pins in a worktree, installs its tools, refreshes its lockfile,
  * commits `Bump <package> to <version>`, then runs the regression check when
  * the release calls for one and the checks at that commit, and pushes. A
- * consumer that can't land keeps its finding, with why, for an agent.
+ * consumer that can't land keeps its finding, with why, for an agent; one
+ * with no check at all isn't pushed, and is held for you once instead.
  */
 import { Api, GitHub, Repository, Search } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -29,7 +30,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
-import { land } from "../deps/apply.ts";
+import { holdUnchecked, land, noCheck } from "../deps/apply.ts";
 import { Host } from "../deps/Host.ts";
 import * as Lock from "../deps/lock.ts";
 import { leftToRenovate } from "../deps/plan.ts";
@@ -640,7 +641,25 @@ export const act = Effect.fn("bump.act")(function* (
     ),
   );
 
-  return summarise(input, done, failed, findings);
+  const unchecked = done.flatMap(({ finding, landed }) =>
+    landed.kind === "Kept" &&
+    landed.reason === noCheck &&
+    finding.repo !== undefined
+      ? [finding.repo]
+      : [],
+  );
+
+  const reported = yield* Effect.forEach(unchecked, (repo) =>
+    holdUnchecked(repo, context),
+  );
+
+  return summarise(
+    input,
+    done,
+    failed,
+    findings,
+    reported.flatMap(Option.toArray),
+  );
 });
 
 const summarise = (
@@ -648,14 +667,24 @@ const summarise = (
   done: ReadonlyArray<{ readonly finding: Finding; readonly landed: Landed }>,
   failed: ReadonlyArray<Failed>,
   findings: ReadonlyArray<Finding>,
+  reported: ReadonlyArray<Output>,
 ): StepOutcome => {
-  const outputs = done.flatMap(({ landed }) =>
+  const pushes = done.flatMap(({ landed }) =>
     landed.kind === "Pushed" ? [landed.result] : [],
   );
 
+  const outputs = [...pushes, ...reported];
+
+  // A consumer with no check is no work for an agent, which couldn't check it either
   const kept = done.flatMap(({ finding, landed }) =>
-    landed.kind === "Kept" ? [withReason(finding, landed.reason)] : [],
+    landed.kind === "Kept" && landed.reason !== noCheck
+      ? [withReason(finding, landed.reason)]
+      : [],
   );
+
+  const unchecked = done.filter(
+    ({ landed }) => landed.kind === "Kept" && landed.reason === noCheck,
+  ).length;
 
   const errored = failed.flatMap((each) => {
     const finding = findings.find((one) => one.repo === each.repo);
@@ -666,13 +695,16 @@ const summarise = (
   });
 
   const unfinished = [...kept, ...errored];
-  const held = outputs.filter((output) => Predicate.isTagged(output, "Held"));
-  const pushed = outputs.filter((output) => Predicate.isTagged(output, "Push"));
+  // Only a held push: the item saying a consumer has no check holds nothing back to approve
+  const held = pushes.filter((output) => Predicate.isTagged(output, "Held"));
+  const pushed = pushes.filter((output) => Predicate.isTagged(output, "Push"));
 
   // Every consumer that was asked for and none landed, nor was already current
   const checksFailed = done.filter(
     ({ landed }) =>
-      landed.kind === "Kept" && landed.reason !== Regression.needsCheck,
+      landed.kind === "Kept" &&
+      landed.reason !== Regression.needsCheck &&
+      landed.reason !== noCheck,
   ).length;
 
   const allFailed =
@@ -694,6 +726,15 @@ const summarise = (
       outcome: "held",
       summary: `Held the bump of ${name} in ${held.length} consumers`,
       findings: unfinished,
+      outputs,
+      agent: false,
+    };
+
+  if (pushed.length === 0 && unfinished.length === 0 && unchecked > 0)
+    return {
+      outcome: outputs.length === 0 ? "nothing" : "done",
+      summary: `Left ${unchecked} consumers of ${name} with no check unpushed`,
+      findings: [],
       outputs,
       agent: false,
     };

@@ -954,12 +954,9 @@ export const read = Effect.fnUntraced(function* (
   const merged = mergeChildConfig(defaults, resolved.config);
   const { enabled, ...rest } = merged;
 
-  // Off through a preset alone doesn't count while another preset, which
-  // might have turned Renovate back on, can't be resolved
-  const unsure =
-    enabled === false &&
-    config.enabled !== false &&
-    resolved.unknown.length > 0;
+  // Off doesn't count while a preset can't be resolved: it might have turned
+  // Renovate back on, or hold the rules that keep a version back
+  const unsure = enabled === false && resolved.unknown.length > 0;
 
   return toPolicy(unsure ? rest : merged, file, resolved.unknown);
 });

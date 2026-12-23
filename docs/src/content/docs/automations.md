@@ -206,6 +206,9 @@ empty a filled list.
 `bump` and `stalled-updates` leave a repository where Renovate still runs, or
 where its config can't be read for certain.
 
+A repository with no check command isn't pushed to, unless the change is only
+under `.github/` or its `checks` setting is `[]`; it is held for you once.
+
 `review`'s `target` is a pull request (`pr`), a `branch`, or a range (`from`
 and `to`). When the definition leaves it out, it comes from the firing's pull
 request, else a range the event carries, else its branch. The reviewer gets a

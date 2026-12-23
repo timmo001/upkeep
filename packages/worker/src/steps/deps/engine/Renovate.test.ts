@@ -11,6 +11,7 @@ import type { Dependency } from "./Policy.ts";
 import {
   mergeChildConfig,
   parsePreset,
+  read,
   resolvePresets,
   toPolicy,
 } from "./Renovate.ts";
@@ -423,6 +424,18 @@ const readFile: ReadFile = (repo, path) =>
 
 const resolve = (config: Schema.JsonObject) =>
   Effect.runPromise(resolvePresets(config, readFile, "timmo001"));
+
+test("off beside a preset that can't be resolved only reports", async () => {
+  const policy = await Effect.runPromise(
+    read("acme/widgets", "renovate.json", () =>
+      Effect.succeed(
+        Option.some('{ "enabled": false, "extends": ["npm>nothing"] }'),
+      ),
+    ),
+  );
+
+  expect(policy.updaterRuns).toBe(true);
+});
 
 const packageRules = Schema.decodeUnknownSync(Schema.Array(Schema.JsonObject));
 

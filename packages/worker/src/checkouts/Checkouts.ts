@@ -354,12 +354,19 @@ export const make = (config: CheckoutsConfig) =>
     });
 
     // Git's own auto maintenance, detached after a fetch, prunes a worktree
-    // that `worktree add` is still making; Upkeep prunes its worktrees itself
-    const noAutoPrune = (directory: string) =>
-      git.run(
+    // that `worktree add` is still making; Upkeep prunes its worktrees itself.
+    // Every fetch moves `origin/HEAD` with the default branch, not only the
+    // first, or a renamed default would go on being pushed to
+    const configure = Effect.fnUntraced(function* (directory: string) {
+      yield* git.run(
         ["config", "maintenance.worktree-prune.auto", "0"],
         options(directory),
       );
+      yield* git.run(
+        ["config", "remote.origin.followRemoteHEAD", "always"],
+        options(directory),
+      );
+    });
 
     const ensure = Effect.fnUntraced(function* (repo: RepoSlug) {
       const directory = Paths.mirror(cfg.mirrors, repo);
@@ -368,7 +375,7 @@ export const make = (config: CheckoutsConfig) =>
 
       if (yield* usable(directory)) {
         yield* clearLocks(directory);
-        yield* noAutoPrune(directory);
+        yield* configure(directory);
         yield* git.run(
           ["fetch", "--prune", "--quiet", "origin"],
           options(directory, token),
@@ -394,13 +401,9 @@ export const make = (config: CheckoutsConfig) =>
           ],
           options(partial),
         );
-        yield* noAutoPrune(partial);
+        yield* configure(partial);
         yield* git.run(
           ["fetch", "--prune", "--quiet", "origin"],
-          options(partial, token),
-        );
-        yield* git.attempt(
-          ["remote", "set-head", "origin", "--auto"],
           options(partial, token),
         );
         yield* fs.rename(partial, directory).pipe(Effect.orDie);

@@ -7,8 +7,9 @@
  * repositories whose config on that branch turns Renovate off, applies each
  * group in order, refreshes the lockfile, runs the regression check when the
  * rules say so and the checks, and commits it, or resets it and keeps it for
- * the agent step; then pushes once. Elsewhere it reports what it would do and
- * edits nothing.
+ * the agent step; then pushes once. With nothing to check a repository by,
+ * nothing is pushed or left for an agent, and it is held for you once.
+ * Elsewhere it reports what it would do and edits nothing.
  */
 import { GitHub } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -28,7 +29,13 @@ import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { applyGroup, maintainLockfiles } from "./apply.ts";
+import {
+  type Applied,
+  applyGroup,
+  holdUnchecked,
+  maintainLockfiles,
+  noCheck,
+} from "./apply.ts";
 import { DepsConfig, sectionKey } from "./config.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import { Updaters } from "./engine/Updaters.ts";
@@ -179,6 +186,8 @@ interface Result {
   readonly pushed: boolean;
   readonly held: boolean;
   readonly kept: ReadonlyArray<Finding>;
+  /** Something was left unpushed for want of a check. */
+  readonly unchecked: boolean;
 }
 
 const reportOf = (repo: string, findings: ReadonlyArray<Finding>) =>
@@ -228,48 +237,60 @@ const applyIn = Effect.fnUntraced(function* (
       const kept: Array<Finding> = [];
       const mise = yield* Lock.usesMise(worktree.path);
       let committed = 0;
+      let unchecked = false;
+
+      /** What an applied change leaves: a commit to push, a finding for the agent, or a repository to say has no check. */
+      const note = (finding: Finding, applied: Applied) => {
+        if (applied.kind === "Committed") committed += 1;
+
+        if (applied.kind !== "Kept") return;
+
+        if (applied.reason === noCheck) unchecked = true;
+        else kept.push(withReason(finding, applied.reason));
+      };
 
       for (const group of plan.value.groups) {
         const finding = wanted.get(keyOf(repo, group.branch));
 
         if (finding === undefined || group.owner !== "upkeep") continue;
 
-        const applied = yield* applyGroup({
-          repo,
-          worktree,
-          group,
-          config,
-          context,
-          mise,
-          checkouts,
-        });
-
-        if (applied.kind === "Committed") committed += 1;
-
-        if (applied.kind === "Kept")
-          kept.push(withReason(finding, applied.reason));
+        note(
+          finding,
+          yield* applyGroup({
+            repo,
+            worktree,
+            group,
+            config,
+            context,
+            mise,
+            checkouts,
+          }),
+        );
       }
 
       const maintenance = wanted.get(keyOf(repo, maintenanceBranch));
 
-      if (maintenance !== undefined) {
-        const applied = yield* maintainLockfiles({
-          repo,
-          worktree,
-          policy: plan.value.policy,
-          config,
-          context,
-          mise,
-          checkouts,
-        });
+      // Its config is read again here, and may have turned maintenance off since
+      if (
+        maintenance !== undefined &&
+        plan.value.policy.maintenance === undefined
+      )
+        yield* host.log.info(`${repo}: lock file maintenance is off now`);
+      else if (maintenance !== undefined)
+        note(
+          maintenance,
+          yield* maintainLockfiles({
+            repo,
+            worktree,
+            policy: plan.value.policy,
+            config,
+            context,
+            mise,
+            checkouts,
+          }),
+        );
 
-        if (applied.kind === "Committed") committed += 1;
-
-        if (applied.kind === "Kept")
-          kept.push(withReason(maintenance, applied.reason));
-      }
-
-      if (committed === 0) return { kept };
+      if (committed === 0) return { kept, unchecked };
 
       const result = yield* checkouts.push(worktree, {
         branch: worktree.branch ?? "main",
@@ -277,7 +298,7 @@ const applyIn = Effect.fnUntraced(function* (
         hold: context.hold,
       });
 
-      return { kept, result };
+      return { kept, unchecked, result };
     }),
   );
 
@@ -298,16 +319,22 @@ const applyIn = Effect.fnUntraced(function* (
       pushed: false,
       held: false,
       kept: [],
+      unchecked: false,
     } satisfies Result;
   }
+
+  const said = landed.unchecked
+    ? Option.toArray(yield* holdUnchecked(repo, context))
+    : [];
 
   if (landed.result === undefined)
     return {
       repo,
-      outputs: [],
+      outputs: said,
       pushed: false,
       held: false,
       kept: landed.kept,
+      unchecked: landed.unchecked,
     } satisfies Result;
 
   if (Predicate.isTagged(landed.result, "WouldPush")) {
@@ -320,19 +347,21 @@ const applyIn = Effect.fnUntraced(function* (
 
     return {
       repo,
-      outputs: [output],
+      outputs: [output, ...said],
       pushed: false,
       held: true,
       kept: landed.kept,
+      unchecked: landed.unchecked,
     } satisfies Result;
   }
 
   return {
     repo,
-    outputs: [Output.cases.Push.make(landed.result)],
+    outputs: [Output.cases.Push.make(landed.result), ...said],
     pushed: true,
     held: false,
     kept: landed.kept,
+    unchecked: landed.unchecked,
   } satisfies Result;
 });
 
@@ -347,6 +376,9 @@ const summarise = (
   const kept = done.flatMap((result) => result.kept);
   const pushed = done.flatMap((result) => (result.pushed ? [result.repo] : []));
   const held = done.flatMap((result) => (result.held ? [result.repo] : []));
+  const unchecked = done.flatMap((result) =>
+    result.unchecked && !result.pushed ? [result.repo] : [],
+  );
 
   if (failed.length > 0)
     return {
@@ -367,6 +399,15 @@ const summarise = (
       outcome: "held",
       summary: `Held the updates for ${listed(held)}`,
       findings: kept,
+      outputs,
+      agent: false,
+    };
+
+  if (unchecked.length > 0 && pushed.length === 0 && kept.length === 0)
+    return {
+      outcome: outputs.length === 0 ? "nothing" : "done",
+      summary: `Pushed nothing to ${listed(unchecked)}: no check`,
+      findings: [],
       outputs,
       agent: false,
     };

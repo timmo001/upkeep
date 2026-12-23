@@ -539,12 +539,7 @@ export const openWorld = (
   for (const slug of slugs) seed(root, slug);
 
   const runtime = ManagedRuntime.make(
-    stepLayer(
-      root,
-      newHttp(registry, counters, github),
-      recording,
-      pushes,
-    ),
+    stepLayer(root, newHttp(registry, counters, github), recording, pushes),
   );
 
   let sequence = 0;

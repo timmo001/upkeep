@@ -7,6 +7,7 @@
  * only a repository with Renovate off is applied.
  */
 import { expect, test } from "bun:test";
+import { RunId } from "@upkeep/api/ids";
 import type { Finding, StepOutcome } from "@upkeep/api/steps";
 import { messagesOn, originOf, sh, tipOn } from "../../checkouts/testing.ts";
 import { step } from "./index.ts";
@@ -135,6 +136,34 @@ test("checks run at the commit that is pushed, never at the base, and a group th
     await world.close();
   }
 }, 60_000);
+
+test("a repository with no check is never pushed, left for no agent, and held once", async () => {
+  const world = open();
+
+  try {
+    world.recording.settings.deps = {};
+    world.registry.get("alpha")?.push("1.1.0");
+
+    const before = tipOn(world.root, repo, "main");
+    const found = await world.check();
+    const first = await world.act(found, false);
+    const again = await world.run(
+      step.act(found, input(), {
+        ...context(false),
+        run: RunId.make("run_2"),
+      }),
+      false,
+    );
+
+    expect(first.outputs.map((output) => output._tag)).toEqual(["Held"]);
+    expect(again.outputs).toEqual([]);
+    expect([...first.findings, ...again.findings]).toEqual([]);
+    expect(tipOn(world.root, repo, "main")).toBe(before);
+    expect(world.pushes.asked).toBe(0);
+  } finally {
+    await world.close();
+  }
+});
 
 test("under hold the origin is left as it is and the push is held once", async () => {
   const world = open();
