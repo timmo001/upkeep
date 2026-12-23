@@ -1,0 +1,51 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "needs_you": {
+        "default": "mdi:hand-back-right-off-outline",
+        "state": {
+          "on": "mdi:hand-back-right"
+        }
+      },
+      "working": {
+        "default": "mdi:account-clock-outline",
+        "state": {
+          "on": "mdi:account-wrench"
+        }
+      }
+    },
+    "conversation": {
+      "upkeep": {
+        "default": "mdi:message-text-outline"
+      }
+    },
+    "event": {
+      "new_decision": {
+        "default": "mdi:head-question-outline"
+      }
+    },
+    "sensor": {
+      "agents": {
+        "default": "mdi:robot-outline"
+      },
+      "backup": {
+        "default": "mdi:backup-restore"
+      },
+      "decisions": {
+        "default": "mdi:tray-full",
+        "state": {
+          "0": "mdi:tray"
+        }
+      },
+      "personal_decisions": {
+        "default": "mdi:account-outline"
+      },
+      "runs": {
+        "default": "mdi:cog-play-outline"
+      },
+      "work_decisions": {
+        "default": "mdi:briefcase-outline"
+      }
+    }
+  }
+}

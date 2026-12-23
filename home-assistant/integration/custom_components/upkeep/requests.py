@@ -8,6 +8,7 @@ are stored by id, without their words, so a restart picks them up again.
 
 import asyncio
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -111,7 +112,19 @@ class UpkeepRequests:
         self._last_id: str | None = None
         self._opened: asyncio.Future[None] = hass.loop.create_future()
         self._stopped = False
+        self._listeners: list[Callable[[], None]] = []
         self.connected = False
+
+    @property
+    def waiting(self) -> int:
+        """How many requests still wait for a reply."""
+        return len(self._pending)
+
+    @callback
+    def async_add_listener(self, listener: Callable[[], None]) -> Callable[[], None]:
+        """Call a listener each time the stream opens again or drops."""
+        self._listeners.append(listener)
+        return partial(self._listeners.remove, listener)
 
     async def async_start(self) -> None:
         """Open the stream, and pick up what was waiting before a restart."""
@@ -287,12 +300,20 @@ class UpkeepRequests:
         self.connected = True
         if not self._opened.done():
             self._opened.set_result(None)
+        self._async_tell()
 
     @callback
     def _async_dropped(self, err: UpkeepError) -> None:
-        self.connected = False
+        was_connected, self.connected = self.connected, False
         if not self._opened.done():
             self._opened.set_exception(err)
+        if was_connected:
+            self._async_tell()
+
+    @callback
+    def _async_tell(self) -> None:
+        for listener in tuple(self._listeners):
+            listener()
 
     @callback
     def _async_received(self, message: Message) -> None:

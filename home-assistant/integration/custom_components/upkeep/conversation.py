@@ -17,7 +17,7 @@ from upkeepconnector import UpkeepAuthError, UpkeepError, UpkeepUnavailableError
 
 from . import UpkeepConfigEntry
 from .const import DEFAULT_TIMEOUT, DOMAIN, HANDOFF_MESSAGE, LOGGER
-from .entity import server_identifier
+from .entity import server_device
 
 # Replies come over one stream, so turns don't wait for each other
 PARALLEL_UPDATES = 0
@@ -48,7 +48,21 @@ class UpkeepConversationEntity(conversation.ConversationEntity):
         self._entry = entry
         self._requests = entry.runtime_data.requests
         self._attr_unique_id = f"{entry.unique_id}_conversation"
-        self._attr_device_info = dr.DeviceInfo(identifiers={server_identifier(entry)})
+        self._attr_device_info = server_device(entry)
+
+    @override
+    async def async_added_to_hass(self) -> None:
+        """Follow whether Upkeep is there."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._requests.async_add_listener(self.async_write_ha_state)
+        )
+
+    @property
+    @override
+    def available(self) -> bool:
+        """Whether Upkeep is there to answer."""
+        return self._requests.connected
 
     @property
     @override

@@ -71,6 +71,86 @@
       }
     }
   },
+  "device": {
+    "coordinator": {
+      "name": "{name} coordinator"
+    },
+    "machine": {
+      "name": "Upkeep on {name}"
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "needs_you": {
+        "name": "Needs you now"
+      },
+      "working": {
+        "name": "Working"
+      }
+    },
+    "event": {
+      "new_decision": {
+        "name": "New decision",
+        "state_attributes": {
+          "area": {
+            "name": "Area",
+            "state": {
+              "personal": "Personal",
+              "work": "Work"
+            }
+          },
+          "coordinator": {
+            "name": "Coordinator"
+          },
+          "event_type": {
+            "state": {
+              "asks_you": "Question from an agent",
+              "decision": "Decision",
+              "failure": "Failure",
+              "landing": "Change to land",
+              "other": "Something else",
+              "output": "Output to read",
+              "permission": "Permission",
+              "review": "Review",
+              "unowned_session": "Session without a coordinator",
+              "wiki_change": "Wiki change"
+            }
+          },
+          "id": {
+            "name": "ID"
+          },
+          "urgent": {
+            "name": "Urgent"
+          }
+        }
+      }
+    },
+    "sensor": {
+      "agents": {
+        "name": "Agents working",
+        "unit_of_measurement": "agents"
+      },
+      "backup": {
+        "name": "Last backup"
+      },
+      "decisions": {
+        "name": "Decisions waiting",
+        "unit_of_measurement": "decisions"
+      },
+      "personal_decisions": {
+        "name": "Personal decisions waiting",
+        "unit_of_measurement": "decisions"
+      },
+      "runs": {
+        "name": "Automations running",
+        "unit_of_measurement": "automations"
+      },
+      "work_decisions": {
+        "name": "Work decisions waiting",
+        "unit_of_measurement": "decisions"
+      }
+    }
+  },
   "exceptions": {
     "cannot_connect": {
       "message": "Sorry, I can't reach Upkeep right now."
@@ -86,6 +166,12 @@
     },
     "timeout": {
       "message": "Upkeep hasn't replied yet. The reply will be in Upkeep."
+    }
+  },
+  "issues": {
+    "no_status": {
+      "title": "Update Upkeep to get its sensors",
+      "description": "This Upkeep is too old to tell Home Assistant what's waiting and what's running. Talking to it still works.\n\nUpdate Upkeep, and its sensors appear by themselves."
     }
   },
   "options": {
