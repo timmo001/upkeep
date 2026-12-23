@@ -79,7 +79,7 @@
       },
       "dependencies": {
         "@effect/platform-bun": "4.2.1",
-        "@timmo001/effect-gh": "1.0.1",
+        "@timmo001/effect-gh": "1.0.2",
         "@upkeep/api": "workspace:*",
         "@upkeep/migrate": "workspace:*",
         "@upkeep/server": "workspace:*",
@@ -255,7 +255,7 @@
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-sqlite-bun": "4.2.1",
         "@plannotator/sem-jiff": "0.2.6",
-        "@timmo001/effect-gh": "1.0.1",
+        "@timmo001/effect-gh": "1.0.2",
         "@timmo001/effect-triage": "0.29.0",
         "@timmo001/groundwork-pwa": "0.97.0",
         "@upkeep/api": "workspace:*",
@@ -287,7 +287,7 @@
         "@effect/ai-typesafe": "4.2.1",
         "@effect/platform-bun": "4.2.1",
         "@plannotator/sem-jiff": "0.2.6",
-        "@timmo001/effect-gh": "1.0.1",
+        "@timmo001/effect-gh": "1.0.2",
         "@upkeep/api": "workspace:*",
         "@upkeep/opencode-client": "workspace:*",
         "@upkeep/report-page": "workspace:*",
@@ -1306,7 +1306,7 @@
 
     "@timmo001/docs-kit": ["@timmo001/docs-kit@0.97.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.97.0", "@timmo001/groundwork-ui": "0.97.0", "sharp": "0.35.6" }, "peerDependencies": { "blume": "^2.2.6" } }, "sha512-ltxGWIgUtjs13k+XJtjSNcBpL6IxasqN6JO//4FkYQlYbTbr1i03YDwPLfKz8OhL7y9lfKHsRWJGhA4gvsk2sQ=="],
 
-    "@timmo001/effect-gh": ["@timmo001/effect-gh@1.0.1", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-JiiywTQLVlaPR27nUgHJBLoEOnnwrIHcNe9mSM+KLAXEpw6keFb/zjJAdkD/f4kBdMPB/Uz0D6KbATjRdnyYEA=="],
+    "@timmo001/effect-gh": ["@timmo001/effect-gh@1.0.2", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-m9dpf3QA1X24/BNQeiySDoEEcTfOad0TmyJTOF7uR0mZkPgfRY282PlTJbODAJvDy19s8w84zV6ZJqrDXxVByw=="],
 
     "@timmo001/effect-triage": ["@timmo001/effect-triage@0.29.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-iJTdY2fq5zbV/BCKRvS5LCqAHKnRnI8DqUHX+GJPT7roBM5O+VcVrq08t3IuogeXOoaucx38CMBFT+zRgY+AmA=="],
 
