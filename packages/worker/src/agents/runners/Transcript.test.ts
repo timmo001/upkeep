@@ -37,6 +37,7 @@ test("a user message's files are named under its text, or alone", () => {
 
 test("a user message keeps its skills' names, with words or alone, and none of their text", () => {
   const skill = { id: "porch-check", name: "porch-check" };
+  const recorded = { ...skill, text: "<skill_content>" };
 
   const sent = (text: string) =>
     Option.map(
@@ -45,7 +46,7 @@ test("a user message keeps its skills' names, with words or alone, and none of t
         type: "user",
         time: { created: 1_700_000_000_000 },
         text,
-        skills: [{ ...skill, ...{ text: "<skill_content>" } }],
+        skills: [recorded],
       }),
       (shown) => [shown.text, shown.skills],
     );
