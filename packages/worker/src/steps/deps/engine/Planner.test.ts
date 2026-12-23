@@ -59,6 +59,22 @@ test("an action pinned at a major tag moves to the next major tag", () => {
   expect(updates).toEqual([["major", "v7", "v8"]]);
 });
 
+test("a full version pinned to a commit never counts a floating tag as itself", () => {
+  const releases: Releases = { releases: v7Tags };
+
+  const pinned = {
+    ...checkout,
+    currentValue: "v7.0.0",
+    currentDigest: v7Tags[1]?.digest,
+  };
+
+  const updates = updatesFor(policy, pinned, releases, 0).updates.map(
+    ({ updateType, from, to }) => [updateType, from, to],
+  );
+
+  expect(updates).toEqual([["patch", "v7.0.0", "v7.0.1"]]);
+});
+
 const astro: Dependency = {
   manager: "bun",
   file: "docs/package.json",

@@ -29,6 +29,9 @@ export interface DockerVersion extends Version {
   readonly suffix: string;
 }
 
+/** A version short of its patch, such as `v7` or `7.1`: how a floating tag is named. */
+const partialVersion = /^v?\d+(?:\.\d+)?$/;
+
 /**
  * Parse a tag as Renovate's docker versioning does: numbers, then any
  * letters as a prerelease, such as `3.13.0rc1`, then a suffix after the first
@@ -135,7 +138,7 @@ export const parseVersion = (
 
   const parsed =
     semver.parse(version, { loose: true }) ??
-    (/^v?\d+(?:\.\d+)?$/.test(version) ? semver.coerce(version) : null);
+    (partialVersion.test(version) ? semver.coerce(version) : null);
 
   if (parsed === null) return undefined;
 
@@ -599,7 +602,7 @@ const versionUpdates = (
   const precision =
     docker ||
     (withSource.datasource === "github-tags" &&
-      /^v?\d+(?:\.\d+)?$/.test(currentValue))
+      partialVersion.test(currentValue))
       ? partsOf(currentValue)
       : undefined;
 
@@ -760,6 +763,10 @@ const versionUpdates = (
     const order = compareVersions(next, current);
 
     if (order === 0) {
+      // A floating tag such as `v7` isn't the release `v7.0.0`, though they compare equal
+      if (partialVersion.test(text) && !partialVersion.test(currentValue))
+        continue;
+
       const update = digestUpdate(release, next);
 
       if (update !== undefined)
