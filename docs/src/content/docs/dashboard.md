@@ -208,6 +208,21 @@ command and the answers on it: **Allow once**, **Allow always**, **Allow for…*
 and **Deny**. Under them are the other held items, in groups, and unread
 handovers between coordinators. The count shows on the header's jump button.
 
+### Machines
+
+The right column's **Machines** card has a line for each machine on every
+coordinator: its memory and processor use, **Busy** when it takes nothing new,
+what's short when it's stressed, **Off** when its worker isn't connected, and
+**Connected** before it has a reading. Stressed machines come first, then busy,
+calm and off, each by name. Press the card for each machine's reason, meters,
+load, agents and runs, and its System Bridge.
+
+While a machine is stressed and the right column isn't showing (on a phone, or
+with the column closed), a red strip under the header names it, with a button
+that opens the same popover. Nothing is pushed, toasted or put in Decisions.
+[Running it](/running#machine-load) says when a machine counts as busy or
+stressed.
+
 ### Activity
 
 The **Activity** sheet has three tabs, and remembers the one you last looked at.
@@ -344,7 +359,10 @@ in a toast.
 - **Models**, the model for each role.
 - **Tokens and pairing**: issue a token (its secret shows once), and **Start
   pairing** a phone or machine.
-- **Machines**, the workers connected and what each can do.
+- **Machines**, a card for each machine: its load, the agents and runs on it,
+  free disk, power, what it takes, its version, a pending restart, its System
+  Bridge and **Rename**. An off machine says when it was last seen. Below the
+  cards are the limits for busy and stressed, with **Use defaults**.
 - **Backups**, and **Notifications**, the push subscriptions.
 - **Coordinators**: each one's description, remit and the machines its workers
   use, in order. A remit change shows where a sample routes now and after, and
@@ -356,7 +374,7 @@ The jump button's menu asks the wiki, the work, the sessions and the log at
 once, each group showing as its answer arrives, and matches coordinators by
 name. A result opens where it lives: a wiki page in its own sheet, work in
 Work, a session in the chat, a log row in the Log. Pages also open from links
-and the knowledge lists.
+and the knowledge lists. **Machines** opens its section of Settings.
 
 ### Sharing to the dashboard
 
