@@ -66,8 +66,7 @@ const views = [
 type View = (typeof views)[number]["value"];
 
 /** Why Semantic can't be picked for a change sem-jiff has not read. */
-const noSemantic =
-  "Semantic needs sem-jiff's read of the change, which isn't there";
+const noSemantic = "There's no Semantic view of this change";
 
 /** sem-jiff's semantic diff of one file it read: both whole texts, the patch its operations sit on, and what it found. */
 export interface SemanticFile {
