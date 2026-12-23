@@ -1899,6 +1899,11 @@ export const layerSql = Layer.effectContext(
       }),
     );
 
+    const anyQueued = sql`SELECT 1 FROM session_queued LIMIT 1`.pipe(
+      Effect.orDie,
+      Effect.map((rows) => rows.length > 0),
+    );
+
     /** `start`, with files to go with the prompt. */
     const startWith = Effect.fnUntraced(function* (
       spec: StartSpec,
@@ -1918,7 +1923,7 @@ export const layerSql = Layer.effectContext(
       const waits = spec.role !== "coordinator" && spec.machine === undefined;
 
       // Those already waiting go first; a caller that gives up doesn't cut their launch short
-      if (waits)
+      if (waits && (yield* anyQueued))
         yield* Fiber.join(yield* drainQueued.pipe(Effect.forkIn(scope)));
 
       const files = yield* attached(fileIds);
