@@ -2919,6 +2919,11 @@ export const layerSql = Layer.effectContext(
 
       // Upkeep's own, not OpenCode's: its apps run compaction themselves
       if (input.name === "compact") {
+        if ((input.skills ?? []).length > 0)
+          return yield* new SkillsRefused({
+            message: "/compact takes no skills.",
+          });
+
         yield* compact({ session: input.session });
         yield* claimKey(key, row.id);
 

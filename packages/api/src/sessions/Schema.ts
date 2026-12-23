@@ -584,7 +584,7 @@ export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
   { session: SessionId },
 ) {}
 
-/** A send attached a skill its session's catalogue didn't return, so nothing was sent. */
+/** A send attached a skill its session's catalogue didn't return, or one to `/compact`, so nothing was sent. */
 export class SkillsRefused extends Schema.TaggedError<SkillsRefused>()(
   "SkillsRefused",
   { message: Schema.String },

@@ -1040,6 +1040,17 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
       yield* send("c-3", "compact");
       yield* send("c-3", "compact");
 
+      // Compaction has nowhere to take them, so it doesn't run without them
+      const skilled = yield* Effect.flip(
+        sessions.command({
+          key: "c-4",
+          session: worker.id,
+          name: "compact",
+          text: "",
+          skills: ["testing"],
+        }),
+      );
+
       const say = (key: string, skill: string) =>
         sessions.say({
           key,
@@ -1056,6 +1067,7 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
         first,
         again,
         refused,
+        skilled,
         unlisted,
         delivered: yield* fixture.delivered,
         ran: yield* fixture.commands,
@@ -1065,6 +1077,7 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
     }),
   );
 
+  expect(result.skilled._tag).toBe("SkillsRefused");
   expect(result.unlisted._tag).toBe("SkillsRefused");
   expect(result.delivered.map((each) => each.key)).toEqual(["say-listed"]);
   expect(result.delivered[0]?.skills).toEqual(["testing"]);
