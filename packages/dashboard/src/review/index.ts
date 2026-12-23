@@ -368,7 +368,7 @@ export class Review extends Sheet implements AnswerHost {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
-        align-items: center;
+        align-items: baseline;
       }
 
       .body {
