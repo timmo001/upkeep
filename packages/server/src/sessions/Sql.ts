@@ -3454,6 +3454,8 @@ export const layerSql = Layer.effectContext(
       const { files: ids, ...command } = input;
       const files = yield* attached(ids);
 
+      yield* goBack(input.session);
+
       const done = yield* viaNewerWorker(
         row.machine,
         "run commands",
