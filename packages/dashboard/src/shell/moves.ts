@@ -1,14 +1,15 @@
 /**
  * The moves and the machines they go between, followed once for the whole
- * page: the left column's rows and menus and the chat's banner and header
- * menu all read them from `movingContext` rather than each opening
- * `moves.changes` of their own. As with the held feed, it subscribes first,
- * then loads `moves.list` and `machines.list` and applies any change that
- * landed in between over them; after that it applies one move at a time. There
- * is no stream of who is online, so the machines are loaded again after a move
- * change and when a session menu opens (`refresh`, which loads the moves and
- * targets again too); loads never overlap, one waits behind the one running. A
- * dropped stream reconnects and loads the lists again.
+ * page: the left column's rows and menus, the chat's banner and header menu,
+ * and the Machines card and strip all read them from `movingContext` rather
+ * than each opening streams of their own. As with the held feed, it subscribes
+ * to `moves.changes` first, then loads `moves.list` and `machines.list` and
+ * applies any change that landed in between over them; after that it applies
+ * one move at a time, and takes the machines from each `machines.changes`,
+ * which carries the whole list. The targets have no stream, so they and the
+ * moves are loaded again when a session menu opens (`refresh`); loads never
+ * overlap, one waits behind the one running. A dropped stream reconnects and
+ * loads the lists again.
  */
 import { createContext } from "@lit/context";
 import type { MachineId } from "@upkeep/api/ids";
@@ -28,7 +29,7 @@ export interface Moving {
   readonly targets: ReadonlyArray<MachineId>;
   readonly machines: ReadonlyArray<Machine>;
   readonly connection: Connection;
-  /** Loads the machines again, for a menu that is about to open. */
+  /** Loads the moves and targets again, for a menu that is about to open. */
   readonly refresh: () => void;
 }
 
@@ -48,11 +49,11 @@ export class MovesFeed {
   private remote: Remote | undefined;
   private state: Moving;
   private loading = false;
-  private queued: "machines" | "all" | undefined;
+  private queued = false;
   private generation = 0;
 
   constructor(private readonly emit: (state: Moving) => void) {
-    this.state = { ...emptyMoving, refresh: () => this.refresh() };
+    this.state = { ...emptyMoving, refresh: () => this.load() };
   }
 
   private set(state: Moving) {
@@ -67,17 +68,15 @@ export class MovesFeed {
     this.watching = undefined;
   }
 
-  /** Loads the machines, and with `all` the moves and targets too, once the feed has listed them. */
-  private load(scope: "machines" | "all") {
+  /** Loads the moves and targets, once the feed has listed them. */
+  private load() {
     const { remote } = this;
 
     if (remote === undefined || this.state.connection !== "connected") return;
 
-    // One load in flight and at most one waiting behind it, which asks for
-    // whatever the loads it stands in for asked for
+    // One load in flight and at most one waiting behind it
     if (this.loading) {
-      this.queued =
-        this.queued === "all" || scope === "all" ? "all" : "machines";
+      this.queued = true;
 
       return;
     }
@@ -88,29 +87,13 @@ export class MovesFeed {
 
     void remote.runFork(
       Effect.gen({ self: this }, function* () {
-        const machines = yield* MachinesService.Service;
-
-        if (scope === "machines") {
-          const all = yield* machines.list();
-
-          if (generation === this.generation)
-            this.set({ ...this.state, machines: all });
-
-          return;
-        }
-
         const moves = yield* MovesService.Service;
-
-        const [listed, all] = yield* Effect.all(
-          [moves.list(), machines.list()],
-          { concurrency: 2 },
-        );
+        const listed = yield* moves.list();
 
         if (generation === this.generation)
           this.set({
             ...this.state,
             targets: listed.targets,
-            machines: all,
             moves: listed.moves.reduce(applyMove, this.state.moves),
           });
       }).pipe(
@@ -119,20 +102,16 @@ export class MovesFeed {
           Effect.sync(() => {
             if (generation !== this.generation) return;
 
-            const next = this.queued;
+            const again = this.queued;
 
             this.loading = false;
-            this.queued = undefined;
+            this.queued = false;
 
-            if (next !== undefined) this.load(next);
+            if (again) this.load();
           }),
         ),
       ),
     );
-  }
-
-  private refresh() {
-    this.load("all");
   }
 
   start(remote: Remote | undefined) {
@@ -140,7 +119,7 @@ export class MovesFeed {
     this.remote = remote;
     this.generation += 1;
     this.loading = false;
-    this.queued = undefined;
+    this.queued = false;
 
     if (remote === undefined) {
       this.set({ ...emptyMoving, refresh: this.state.refresh });
@@ -154,13 +133,6 @@ export class MovesFeed {
       const moves = applyMove(this.state.moves, move);
 
       if (moves !== this.state.moves) this.set({ ...this.state, moves });
-    };
-
-    // A move changes who is busy, which the machines say, not what the move
-    // list or the targets say
-    const take = (move: Move) => {
-      apply(move);
-      this.load("machines");
     };
 
     const failed = (cause: Cause.Cause<unknown>) => {
@@ -177,11 +149,23 @@ export class MovesFeed {
       const machines = yield* MachinesService.Service;
       // Changes that land before the lists do are applied over them
       const early: Array<Move> = [];
+      let latest: ReadonlyArray<Machine> | undefined;
       let listed = false;
 
       const following = yield* moves.changes().pipe(
         Stream.runForEach((move) =>
-          Effect.sync(() => (listed ? take(move) : early.push(move))),
+          Effect.sync(() => (listed ? apply(move) : early.push(move))),
+        ),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      const watching = yield* machines.changes().pipe(
+        Stream.runForEach((all) =>
+          Effect.sync(() => {
+            latest = all;
+
+            if (listed) this.set({ ...this.state, machines: all });
+          }),
         ),
         Effect.forkChild({ startImmediately: true }),
       );
@@ -194,17 +178,15 @@ export class MovesFeed {
         ...this.state,
         moves: list.moves.reduce<ReadonlyArray<Move>>(applyMove, []),
         targets: list.targets,
-        machines: all,
+        machines: latest ?? all,
         connection: "connected",
       });
 
       for (const move of early) apply(move);
 
-      if (early.length > 0) this.load("machines");
-
       listed = true;
 
-      yield* Fiber.join(following);
+      yield* Effect.raceFirst(Fiber.join(following), Fiber.join(watching));
     }).pipe(
       Effect.tapCause((cause) => Effect.sync(() => failed(cause))),
       Effect.sandbox,
