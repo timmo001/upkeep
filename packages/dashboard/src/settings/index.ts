@@ -240,7 +240,7 @@ interface Scoped {
   readonly person: string;
 }
 
-/** A pairing names a light user before their phone redeems the code. */
+/** A pairing names a light user or Home Assistant before the code is redeemed. */
 interface Pairs extends Scoped {
   readonly name: string;
 }
@@ -287,14 +287,24 @@ const scopes: ReadonlyArray<TokenScope> = [
   "plugin",
   "worker",
   "light",
+  "home-assistant",
 ];
+
+const scopeLabel = (scope: string) =>
+  scope === "home-assistant" ? "Home Assistant" : scope;
+
+const homeAssistantCan =
+  "Sends requests, and sees what needs you and what's working. It can't read your work or answer for you.";
 
 const decodeSettings = Schema.decodeUnknownOption(SettingsSchema);
 const decodeProfiles = Schema.decodeUnknownOption(ProfilesSchema);
 const decodeToken = Schema.decodeUnknownOption(NewToken);
 const decodePairing = Schema.decodeUnknownOption(StartPairing);
 
-const scopeOptions = scopes.map((scope) => ({ value: scope, label: scope }));
+const scopeOptions = scopes.map((scope) => ({
+  value: scope,
+  label: scopeLabel(scope),
+}));
 
 const remitFields: ReadonlyArray<{
   readonly key: keyof RemitTexts;
@@ -2829,6 +2839,10 @@ export class SettingsSheet extends Sheet implements Guard {
           name: form.name.trim(),
           ...(form.person !== "" && { person: form.person }),
         })),
+        Match.when("home-assistant", (scope) => ({
+          scope,
+          name: form.name.trim(),
+        })),
         Match.when("worker", (scope) => ({
           scope,
           machine: form.machine.trim(),
@@ -2840,10 +2854,14 @@ export class SettingsSheet extends Sheet implements Guard {
     if (Option.isNone(decoded)) {
       this.say("pairing", {
         tone: "bad",
-        text:
-          form.scope === "light"
-            ? "Pairing a light user needs their name."
-            : "Pairing a worker needs the machine it is for.",
+        text: Match.value(form.scope).pipe(
+          Match.when("light", () => "Pairing a light user needs their name."),
+          Match.when(
+            "home-assistant",
+            () => "Pairing Home Assistant needs a name.",
+          ),
+          Match.orElse(() => "Pairing a worker needs the machine it is for."),
+        ),
       });
 
       return;
@@ -2957,7 +2975,12 @@ export class SettingsSheet extends Sheet implements Guard {
             (each) =>
               html`<li class="item" data-token=${each.id}>
                 <strong>${each.name}</strong>
-                <gw-chip size="small">${each.scope}</gw-chip>
+                <gw-chip size="small">${scopeLabel(each.scope)}</gw-chip>
+                ${
+                  each.scope === "home-assistant"
+                    ? html`<span class="muted">${homeAssistantCan}</span>`
+                    : nothing
+                }
                 ${
                   each.machine === undefined
                     ? nothing
@@ -3002,6 +3025,7 @@ export class SettingsSheet extends Sheet implements Guard {
           <gw-select
             label="Scope"
             data-field="token-scope"
+            hint=${token.scope === "home-assistant" ? homeAssistantCan : ""}
             .value=${token.scope}
             .options=${scopeOptions}
             @change=${(event: Event) => {
@@ -3036,12 +3060,13 @@ export class SettingsSheet extends Sheet implements Guard {
         </div>
       </div>
       <div class="group">
-        <h3>Pair a phone, machine or light user</h3>
+        <h3>Pair a phone, machine, light user or Home Assistant</h3>
         <div class="fields">
           <gw-select
             label="Scope"
             data-field="pair-scope"
             data-find="pair-scope"
+            hint=${pair.scope === "home-assistant" ? homeAssistantCan : ""}
             .value=${pair.scope}
             .options=${scopeOptions}
             @change=${(event: Event) => {
@@ -3072,6 +3097,13 @@ export class SettingsSheet extends Sheet implements Guard {
                 ]
               : nothing
           }
+          ${
+            pair.scope === "home-assistant"
+              ? this.text("pair-name", "Its name", pair.name, (name) => {
+                  this.pairForm = { ...this.pairForm, name };
+                })
+              : nothing
+          }
         </div>
         <div class="row">
           <gw-button size="small" data-pair @click=${() => this.pair()}
@@ -3091,7 +3123,7 @@ export class SettingsSheet extends Sheet implements Guard {
                   this.pairing.code,
                 )}
                 expires=${DateTime.formatIso(this.pairing.expiresAt)}
-                label=${`Pairing code for ${this.pairing.scope}`}
+                label=${`Pairing code for ${scopeLabel(this.pairing.scope)}`}
               ></gw-pairing>`
         }
       </div>

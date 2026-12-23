@@ -62,7 +62,7 @@ export const sections: Readonly<Record<SectionId, Section>> = {
   },
   access: {
     title: "Tokens and pairing",
-    hint: "Issue or revoke a token, pair a phone, machine or light user",
+    hint: "Issue or revoke a token, pair a device, person or Home Assistant",
     icon: phLink,
   },
   machines: {
@@ -289,7 +289,7 @@ export const settingsOf = (
   entry("tokens", "Revoke a token", "Stop a token from working.", "access"),
   entry(
     "pair-scope",
-    "Pair a phone, machine or light user",
+    "Pair a phone, machine, light user or Home Assistant",
     "Start pairing: a code and a QR code to scan or type on the other device.",
     "access",
   ),
