@@ -4,6 +4,15 @@
  * the one primary door. The store's baseline runs these in its fixed order;
  * no other service reads or writes them.
  */
+import type { Column } from "../store/baseline.ts";
+
+export const columns: ReadonlyArray<Column> = [
+  // A thread started for one permission, archived with its card
+  { table: "inbox_threads", name: "permission_only", type: "INTEGER" },
+  // A permission's card as sent: one thread never asks the same words twice
+  { table: "inbox_sent", name: "card", type: "TEXT" },
+];
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS inbox_threads (
     id TEXT PRIMARY KEY,

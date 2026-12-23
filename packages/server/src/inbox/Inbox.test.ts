@@ -1295,7 +1295,7 @@ const permission = (
     about: { session: SessionId.make(session) },
   });
 
-test("permissions that block sessions are sent by themselves, one thread for each coordinator, and withdrawn when answered elsewhere", async () => {
+test("permissions that block sessions are sent by themselves, a thread each when no work has one, and withdrawn when answered elsewhere", async () => {
   const result = await run(
     Effect.gen(function* () {
       const held = yield* Held.Service;
@@ -1338,19 +1338,19 @@ test("permissions that block sessions are sent by themselves, one thread for eac
 
   expect(result.sends).toHaveLength(3);
   expect(result.sends[0]).toMatchObject({
-    subject: "Permissions: home-assistant",
+    subject: "Build asks: rm -rf dist",
+    agentName: "Upkeep",
   });
   expect(result.sends[0]).not.toHaveProperty("session");
-  expect(result.sends[1]).toMatchObject({ thread: result.sentOne?.thread });
-  expect(result.sends[2]).toMatchObject({ subject: "Permissions: general" });
-  expect(result.sentTwo?.thread).toBe(result.sentOne?.thread);
+  expect(result.sends[1]).toMatchObject({ subject: "Build asks: git push" });
+  expect(result.sentTwo?.thread).not.toBe(result.sentOne?.thread);
   expect(result.sentOther?.thread).not.toBe(result.sentOne?.thread);
   expect(result.withdrawals.map(String)).toEqual([
     String(result.sentOne?.message),
   ]);
 });
 
-test("the last permission closed in a coordinator's thread archives it with its closing line, one with another still open doesn't, and a question that isn't a permission never does", async () => {
+test("a permission thread of its own is archived with its card, and a question that isn't a permission never is", async () => {
   const result = await run(
     Effect.gen(function* () {
       const held = yield* Held.Service;
@@ -1412,9 +1412,9 @@ test("the last permission closed in a coordinator's thread archives it with its 
 
   const { one, two, alone, urgent } = result.messages;
 
-  expect(result.afterFirst).toEqual([[one, false]]);
+  expect(result.afterFirst).toEqual([[one, true]]);
   expect(result.all).toHaveLength(4);
-  expect(result.all).toContainEqual([one, false]);
+  expect(result.all).toContainEqual([one, true]);
   expect(result.all).toContainEqual([urgent, false]);
   expect(result.all).toContainEqual([alone, true]);
   expect(result.all).toContainEqual([two, true]);
@@ -1486,7 +1486,7 @@ test("one reply in a permissions thread answers each permission it has an answer
   expect(result.wakes).toBe(0);
 });
 
-test("a permission answered in the Inbox gets a closing line naming the choice, one answered elsewhere says where and what, and the next permission starts a new thread", async () => {
+test("a permission answered in the Inbox gets a closing line naming the choice in a thread of its own, and one answered elsewhere says where and what", async () => {
   const result = await run(
     Effect.gen(function* () {
       const inbox = yield* Inbox;
@@ -1560,7 +1560,7 @@ test("a permission answered in the Inbox gets a closing line naming the choice, 
       reason: "Answered in dashboard: Allow everywhere",
     },
   ]);
-  expect(result.last).toHaveProperty("subject", "Permissions: home-assistant");
+  expect(result.last).toHaveProperty("subject", "Build asks: gh pr merge");
   expect(result.sentThree?.thread).not.toBe(result.sentOne?.thread);
 });
 
@@ -1738,12 +1738,11 @@ test("an answer in the Inbox after the item was answered elsewhere is told in th
   );
 
   expect(result.answer).toMatchObject({ from: "cli", choice: "allow-once" });
-  expect(result.same).toHaveLength(1);
-  expect(result.same[0]).toContain("Already answered in the command line");
-  expect(result.same[0]).not.toContain("standing rule");
-  expect(result.all).toHaveLength(2);
-  expect(result.all[1]).toContain("Already answered in the command line");
-  expect(result.all[1]).toContain("standing rule");
+  // The same answer twice needs no line
+  expect(result.same).toEqual([]);
+  expect(result.all).toHaveLength(1);
+  expect(result.all[0]).toContain("Already answered in the command line");
+  expect(result.all[0]).toContain("standing rule");
   expect(result.wide).toEqual(
     Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
   );
@@ -2183,7 +2182,7 @@ for (const [where, to] of [
   ["no message", undefined],
 ] as const)
   test(`an answer to a settled permission, in reply to ${where}, never settles the thread's open one`, async () => {
-    const result = await lateOnB(asks, "allow-once", (cards) => ({
+    const result = await lateOnB(asks, "deny", (cards) => ({
       ...(to !== undefined && { inReplyTo: cards[to] }),
       text: "Allow once",
       answers: { [`${cards.b}/q-b`]: "Allow once" },
@@ -2213,7 +2212,7 @@ test("an answer to a settled permission leaves a withdrawn one alone and is told
 });
 
 test("a reply that answers an open permission and a settled one gives each only its own answer", async () => {
-  const result = await lateOnB(asks, "allow-once", (cards) => ({
+  const result = await lateOnB(asks, "deny", (cards) => ({
     inReplyTo: cards.b,
     answers: {
       [`${cards.b}/q-b`]: "Allow once",

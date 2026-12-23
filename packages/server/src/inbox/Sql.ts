@@ -15,14 +15,17 @@
  * - `markHandled` claims the replies the replaced Upkeep had handled, at the
  *   switch, with `imported` as where they went, so each is a `Duplicate` too.
  * - Held's changes are reacted to: an urgent item, and any permission that
- *   blocks a session, is sent by itself (a permission into its coordinator's
- *   one thread of permissions), and a sent item that was answered elsewhere,
- *   superseded or withdrawn has its Inbox question withdrawn once, and the
- *   last permission closed in a coordinator's thread of permissions asks the
- *   door to archive that thread with it. Both are
- *   caught up on start, and a send or withdraw that found the door away or
- *   its Plannotator down is tried again when the door is back and, while it
- *   waits, every minute at first and then less often, to every ten.
+ *   blocks a session, is sent by itself, and a sent item that was answered
+ *   elsewhere, superseded or withdrawn has its Inbox question withdrawn once.
+ *   Both are caught up on start, and a send or withdraw that found the door
+ *   away or its Plannotator down is tried again when the door is back and,
+ *   while it waits, every minute at first and then less often, to every ten.
+ * - A permission goes in its work's own thread, else one of its own, which
+ *   alone is archived with its card. A thread is never asked a card in words
+ *   it has had, or the Inbox would answer two commands with one. Words about a
+ *   permission still open neither allow nor deny it: they go to its
+ *   coordinator (General when that one is waiting on it), and a card they
+ *   closed is asked again.
  * - A reply can answer several held questions at once: its answers are keyed
  *   `<asking message>/<question key>`, and each goes to the item that message
  *   asked. A permission's "Allow for" is one Inbox choice per scope. A choice
@@ -49,7 +52,7 @@ import {
 } from "@upkeep/api/ids";
 import type { KeyedInboxSend } from "@upkeep/api/channel";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import type { AnswerHeld, Held } from "@upkeep/api/held/Schema";
+import type { AnswerHeld, Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
 import * as HeldService from "@upkeep/api/held/Service";
 import {
@@ -95,7 +98,14 @@ import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { answerLabel, isStanding, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { choiceOfVerdict, splitAnswer } from "./answer.ts";
-import { plan, type RouteState, type SentRef, Target } from "./route.ts";
+import { askedAs, promptOf, sameCard, threadLink, withNote } from "./card.ts";
+import {
+  aboutOf,
+  plan,
+  type RouteState,
+  type SentRef,
+  Target,
+} from "./route.ts";
 
 interface ThreadRow {
   readonly id: string;
@@ -104,6 +114,8 @@ interface ThreadRow {
   readonly work: string | null;
   readonly session: string | null;
   readonly door: string;
+  /** 1 for a thread started for one permission. */
+  readonly permission_only: number | null;
 }
 
 interface SentRow {
@@ -160,6 +172,24 @@ const toSentRef = (row: SentRow): SentRef => ({
   coordinator:
     row.coordinator === null ? undefined : CoordinatorId.make(row.coordinator),
 });
+
+/** What he said about a permission that is still open, and whether saying it closed the card. */
+interface Asking {
+  readonly item: Held;
+  readonly message: InboxMessageId;
+  readonly words: string;
+  readonly closed: boolean;
+}
+
+/** A reply's own words, without the list of answers the Inbox writes for a card's reply. */
+const typedWords = (text: string) =>
+  /^Answered \d+ questions?\./.test(text) ? "" : text;
+
+/** How a thread being sent into is recorded; `card` is a permission's, as it goes. */
+interface Posting {
+  readonly subject: string;
+  readonly card?: string;
+}
 
 const clip = (text: string, length: number) =>
   text.length > length ? text.slice(0, length) : text;
@@ -366,13 +396,8 @@ export const layerSql = Layer.effect(
         ),
       );
 
-    const send = Effect.fn("Inbox.send")(function* (input: Send) {
-      const existing =
-        "thread" in input ? yield* threadRow(input.thread) : undefined;
-
-      if ("thread" in input && existing === undefined)
-        return yield* new ThreadNotFound({ thread: input.thread });
-
+    /** Sends through the primary door and records the thread and the message. */
+    const post = Effect.fn("Inbox.post")(function* (input: Send, as: Posting) {
       const primary = (yield* readDoors).find((door) => door.primary);
 
       if (primary === undefined)
@@ -396,35 +421,59 @@ export const layerSql = Layer.effect(
 
       const at = DateTime.formatIso(yield* DateTime.now);
 
+      // A new thread, or a send that landed in another one than it asked for
+      // (a repeat asked again after its card was answered)
+      const started = "subject" in input || sent.thread !== input.thread;
+
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            // A new thread, or a send that landed in another one than it
-            // asked for (a repeat asked again after its card was answered)
-            if ("subject" in input || sent.thread !== input.thread)
-              yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, coordinator, work, session, door)
-                VALUES (${sent.thread}, ${"subject" in input ? input.subject : (existing?.subject ?? input.thread)}, ${input.coordinator ?? null},
-                  ${input.work ?? null}, ${input.session ?? null}, ${primary.machine})`;
+            if (started)
+              yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, coordinator, work, session, door, permission_only)
+                VALUES (${sent.thread}, ${as.subject}, ${input.coordinator ?? null},
+                  ${input.work ?? null}, ${input.session ?? null}, ${primary.machine},
+                  ${as.card === undefined ? null : 1})`;
+            // A work's thread may be new here, or known only by a reply in
+            // it, under its own id: Upkeep's door reads the ones it has named
+            else if (as.card !== undefined)
+              yield* sql`INSERT INTO inbox_threads (id, subject, coordinator, work, door, permission_only)
+                VALUES (${sent.thread}, ${as.subject}, ${input.coordinator ?? null},
+                  ${input.work ?? null}, ${primary.machine}, 0)
+                ON CONFLICT (id) DO UPDATE SET
+                  subject = CASE WHEN subject = id THEN excluded.subject ELSE subject END,
+                  door = CASE WHEN subject = id THEN excluded.door ELSE door END,
+                  coordinator = COALESCE(coordinator, excluded.coordinator),
+                  work = COALESCE(work, excluded.work)`;
 
-            yield* sql`INSERT OR IGNORE INTO inbox_sent (key, thread, message, held, session, coordinator, withdrawn, at)
+            yield* sql`INSERT OR IGNORE INTO inbox_sent (key, thread, message, held, session, coordinator, withdrawn, at, card)
               VALUES (${key}, ${sent.thread}, ${sent.message}, ${input.held ?? null},
-                ${input.session ?? null}, ${input.coordinator ?? null}, 0, ${at})`;
+                ${input.session ?? null}, ${input.coordinator ?? null}, 0, ${at},
+                ${as.card ?? null})`;
           }),
         )
         .pipe(Effect.orDie);
 
       yield* log.append(
-        logEntry(
-          `Sent to the Inbox: ${"subject" in input ? input.subject : (existing?.subject ?? input.thread)}`,
-          {
-            coordinator: input.coordinator,
-            work: input.work,
-            session: input.session,
-          },
-        ),
+        logEntry(`Sent to the Inbox: ${as.subject}`, {
+          coordinator: input.coordinator,
+          work: input.work,
+          session: input.session,
+        }),
       );
 
       return { thread: sent.thread, message: sent.message } satisfies Sent;
+    });
+
+    const send = Effect.fn("Inbox.send")(function* (input: Send) {
+      if ("subject" in input)
+        return yield* post(input, { subject: input.subject });
+
+      const existing = yield* threadRow(input.thread);
+
+      if (existing === undefined)
+        return yield* new ThreadNotFound({ thread: input.thread });
+
+      return yield* post(input, { subject: existing.subject });
     });
 
     /** What Upkeep sent as this message, open, settled or withdrawn. */
@@ -451,28 +500,146 @@ export const layerSql = Layer.effect(
           ),
         );
 
-    /** The newest of a coordinator's permissions threads that has a held item still open in it. */
-    const openPermissionThread = (
-      subject: string,
-      coordinator: CoordinatorId,
-    ) =>
+    /**
+     * The permission's card as this thread is to be asked it. One the same as
+     * a card still open there is left alone, so the Inbox shares it; any other
+     * gets a prompt the thread hasn't had, or the Inbox would hold it back as
+     * a repeat and answer two commands with one.
+     */
+    const worded = (thread: string, card: string, again: boolean) =>
       Effect.gen(function* () {
-        const candidates = yield* sql<{
-          readonly id: string;
-        }>`SELECT id FROM inbox_threads WHERE subject = ${subject}
-          AND coordinator = ${coordinator} ORDER BY id DESC`.pipe(Effect.orDie);
+        const rows = yield* sql<{
+          readonly card: string;
+          readonly held: string;
+          readonly withdrawn: number;
+        }>`SELECT card, held, withdrawn FROM inbox_sent
+          WHERE thread = ${thread} AND card IS NOT NULL AND held IS NOT NULL
+          ORDER BY at, key`.pipe(Effect.orDie);
 
-        for (const { id } of candidates) {
-          const cards = yield* sql<{
-            readonly held: string;
-          }>`SELECT held FROM inbox_sent
-            WHERE thread = ${id} AND held IS NOT NULL`.pipe(Effect.orDie);
+        if (!again)
+          for (const row of rows)
+            if (
+              row.withdrawn === 0 &&
+              sameCard(card, row.card) &&
+              (yield* isOpen(row.held))
+            )
+              return row.card;
 
-          for (const { held: card } of cards)
-            if (yield* isOpen(card)) return id;
+        return askedAs(card, new Set(rows.map((row) => promptOf(row.card))), {
+          again,
+        });
+      });
+
+    /** The thread nearest a permission that has none: one its turn names, else one its session or a session above it posted in. */
+    const nearestThread = (item: Held) =>
+      Effect.gen(function* () {
+        for (const named of item.permission?.refs?.threads ?? []) {
+          const [row] = yield* sql<ThreadRow>`SELECT * FROM inbox_threads
+            WHERE (id = ${named} OR id IN
+                (SELECT thread FROM inbox_sent WHERE message = ${named}))
+              AND COALESCE(permission_only, 0) = 0`.pipe(Effect.orDie);
+
+          if (row !== undefined) return row;
+        }
+
+        let session = item.about.session;
+
+        for (let hops = 0; hops < 4 && session !== undefined; hops++) {
+          const [row] = yield* sql<ThreadRow>`SELECT * FROM inbox_threads
+            WHERE session = ${session} AND COALESCE(permission_only, 0) = 0
+            ORDER BY id DESC LIMIT 1`.pipe(Effect.orDie);
+
+          if (row !== undefined) return row;
+
+          session = yield* sessions.ownerOf({ session }).pipe(
+            Effect.map((owner) => owner.parent),
+            Effect.catchTag("SessionNotFound", () => Effect.succeed(undefined)),
+          );
         }
 
         return undefined;
+      });
+
+    /** What a permission's card says about having a thread to itself. */
+    const ownThread = (item: Held, missing: boolean) =>
+      Effect.gen(function* () {
+        const why = missing
+          ? "The work's Inbox thread couldn't be found"
+          : item.permission?.workTitle === undefined
+            ? "The piece of work isn't certain"
+            : "This work has no Inbox thread yet";
+
+        const nearest = yield* nearestThread(item);
+
+        return `${why}, so this has a thread of its own.${
+          nearest === undefined
+            ? ""
+            : ` Closest thread: ${threadLink(nearest.id, nearest.subject)}`
+        }`;
+      });
+
+    const permissionLinks = (item: Held) => {
+      const links: Mutable<
+        Pick<Send, "held" | "coordinator" | "work" | "agentName">
+      > = {
+        held: item.id,
+        coordinator: item.coordinator,
+        agentName: item.permission?.sessionTitle ?? "Upkeep",
+      };
+
+      if (item.about.work !== undefined) links.work = item.about.work;
+
+      return links;
+    };
+
+    /**
+     * A permission goes in its work's own thread, else one of its own. It's
+     * linked to no session: a reply that answers nothing there is the work's
+     * or the coordinator's, not for the session that's waiting.
+     */
+    const sendPermission = (item: Held, payload: InboxPayload) =>
+      Effect.gen(function* () {
+        const context = item.permission;
+        const thread = context?.workThread ?? payload.thread;
+
+        if (thread !== undefined) {
+          const body = yield* worded(thread, payload.body, false);
+
+          const sent = yield* post(
+            {
+              thread: InboxThreadId.make(thread),
+              body,
+              ...permissionLinks(item),
+            },
+            { subject: context?.workTitle ?? payload.subject, card: body },
+          ).pipe(
+            Effect.catchTag("InboxUnreachable", (error) =>
+              error.threadMissing === true
+                ? Effect.succeed(undefined)
+                : Effect.fail(error),
+            ),
+          );
+
+          if (sent !== undefined) return sent;
+        }
+
+        const subject =
+          context === undefined
+            ? payload.subject
+            : `Permission: ${context.sentence}`;
+
+        const body =
+          context === undefined
+            ? payload.body
+            : withNote(
+                payload.body,
+                yield* ownThread(item, thread !== undefined),
+              );
+
+        return yield* post(
+          { subject, body, ...permissionLinks(item) },
+          { subject, card: body },
+        );
       });
 
     const sendHeld = Effect.fn("Inbox.sendHeld")(function* (input: SendHeld) {
@@ -484,8 +651,6 @@ export const layerSql = Layer.effect(
 
           const payload = yield* held.inboxPayload({ held: input.held });
 
-          const permission = item.kind === "permission";
-
           const links: Mutable<
             Pick<Send, "body" | "held" | "coordinator" | "work" | "session">
           > = {
@@ -494,39 +659,28 @@ export const layerSql = Layer.effect(
             coordinator: item.coordinator,
           };
 
-          // A permission goes in its coordinator's one thread of permissions,
-          // linked to the coordinator alone: a reply there that answers none
-          // of them is the coordinator's, not the first session's that asked
-          if (!permission) {
-            if (item.about.work !== undefined) links.work = item.about.work;
+          if (item.about.work !== undefined) links.work = item.about.work;
 
-            if (item.about.session !== undefined)
-              links.session = item.about.session;
-          }
+          if (item.about.session !== undefined)
+            links.session = item.about.session;
 
-          const subject = permission
-            ? `Permissions: ${item.coordinator}`
-            : payload.subject;
+          const subject = payload.subject;
 
-          // ...and while one of its cards is still open on his side: once
-          // every item in it is answered, superseded or withdrawn (whether or
-          // not its card has been closed yet), the next permission starts a
-          // new thread
-          const existing = permission
-            ? yield* openPermissionThread(subject, item.coordinator)
-            : payload.thread;
-
-          const sent = yield* (
-            existing === undefined
-              ? send({ subject, ...links })
-              : send({ thread: InboxThreadId.make(existing), ...links }).pipe(
-                  Effect.catchTag("ThreadNotFound", () =>
-                    send({ subject, ...links }),
-                  ),
-                )
-          ).pipe(
-            Effect.catchTag("ThreadNotFound", (error) => Effect.die(error)),
-          );
+          const sent = yield* item.kind === "permission"
+            ? sendPermission(item, payload)
+            : (payload.thread === undefined
+                ? send({ subject, ...links })
+                : send({
+                    thread: InboxThreadId.make(payload.thread),
+                    ...links,
+                  }).pipe(
+                    Effect.catchTag("ThreadNotFound", () =>
+                      send({ subject, ...links }),
+                    ),
+                  )
+              ).pipe(
+                Effect.catchTag("ThreadNotFound", (error) => Effect.die(error)),
+              );
 
           yield* held.markSent({
             held: input.held,
@@ -538,6 +692,54 @@ export const layerSql = Layer.effect(
         }),
       );
     });
+
+    /** His words closed a permission's card in the Inbox: it's asked again in the same thread, for every item still open on it. */
+    const askAgain = (message: InboxMessageId) =>
+      sending
+        .withPermit(
+          Effect.gen(function* () {
+            const open = (yield* sharing(message)).filter(
+              (item) => item.state === "open" && item.kind === "permission",
+            );
+
+            const [first] = open;
+
+            if (first?.sent === undefined) return;
+
+            const thread = first.sent.thread;
+            const payload = yield* held.inboxPayload({ held: first.id });
+            const body = yield* worded(thread, payload.body, true);
+
+            const sent = yield* post(
+              { thread, body, ...permissionLinks(first) },
+              {
+                subject: first.permission?.workTitle ?? payload.subject,
+                card: body,
+              },
+            );
+
+            for (const item of open)
+              yield* held.markSent({
+                held: item.id,
+                thread: sent.thread,
+                message: sent.message,
+                replace: true,
+              });
+
+            yield* sql`UPDATE inbox_sent SET withdrawn = 1 WHERE message = ${message}`.pipe(
+              Effect.orDie,
+            );
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            HeldNotFound: () => Effect.void,
+            InboxUnreachable: (error) =>
+              Effect.logWarning(
+                `A permission's card wasn't asked again: ${error.message}`,
+              ),
+          }),
+        );
 
     const withdraw = Effect.fn("Inbox.withdraw")(function* (input: Withdraw) {
       const row = yield* threadRow(input.thread);
@@ -662,7 +864,9 @@ export const layerSql = Layer.effect(
                     choice: picked.id,
                     ...(note !== "" && { text: note }),
                   }
-                : typed && item.choices.length > 0 && item.state === "open"
+                : typed &&
+                    item.choices.length > 0 &&
+                    (item.state === "open" || item.kind === "permission")
                   ? undefined
                   : { held: id, from: "inbox", text: value };
 
@@ -670,10 +874,24 @@ export const layerSql = Layer.effect(
         // to whoever owns the thread
         if (request === undefined)
           return {
-            note: `A comment on "${item.title}": its card is still open, so nothing was answered`,
+            note:
+              item.state === "open"
+                ? `A comment on "${item.title}": its card is still open, so nothing was answered`
+                : `A comment on "${item.title}", which was already settled`,
           } satisfies Taken;
 
         const said = verdictChoice ?? pick;
+
+        // He answered in the card's own box, which closes it: a thread that is
+        // more than this permission's gets no closing line as well
+        if (
+          item.kind === "permission" &&
+          !typed &&
+          request.choice !== undefined
+        )
+          yield* sql`UPDATE inbox_sent SET withdrawn = 1 WHERE message = ${asked}
+            AND thread IN (SELECT id FROM inbox_threads
+              WHERE COALESCE(permission_only, 0) = 0)`.pipe(Effect.orDie);
 
         return yield* held.answer(request).pipe(
           Effect.as<Taken>({ taken: true }),
@@ -696,13 +914,20 @@ export const layerSql = Layer.effect(
 
               const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.`;
 
+              // The same answer twice needs no line
+              const same =
+                item.kind === "permission" &&
+                note === "" &&
+                request.choice === error.answer.choice &&
+                request.scope === error.answer.scope;
+
               return {
                 note: `Decisions already had an answer from ${error.answer.from}${
                   standing
                     ? ` (${chosen ?? "answered"}). The user then chose "${said}" on "${item.title}", a standing rule: make the wider config change and report done`
                     : ""
                 }`,
-                told: late,
+                ...(!same && { told: late }),
                 ...(standing && {
                   standing: {
                     coordinator: item.coordinator,
@@ -727,6 +952,137 @@ export const layerSql = Layer.effect(
             }),
         }),
       );
+
+    /** What he said about a permission still open rather than answering it, when the reply is about this card. */
+    const wordsAbout = (reply: IncomingReply, sent: SentRef) =>
+      Effect.gen(function* () {
+        if (sent.held === undefined) return undefined;
+
+        const own = Object.entries(reply.answers).find(
+          ([key]) =>
+            askedBy(key) === sent.message &&
+            key !== `${sent.message}/${verdictKey}`,
+        )?.[1];
+
+        // A reply that answers other questions, or is under another message,
+        // isn't about this card
+        if (
+          own === undefined &&
+          (Object.keys(reply.answers).length > 0 ||
+            (reply.inReplyTo !== undefined && reply.inReplyTo !== sent.message))
+        )
+          return undefined;
+
+        const ids = new Set([
+          sent.held,
+          ...(yield* sharing(sent.message)).map((each) => each.id),
+        ]);
+
+        const items = yield* Effect.forEach(ids, (id) =>
+          held
+            .get({ held: id })
+            .pipe(
+              Effect.catchTag("HeldNotFound", () => Effect.succeed(undefined)),
+            ),
+        );
+
+        const item = items.find(
+          (each) => each?.state === "open" && each.kind === "permission",
+        );
+
+        const words = (own ?? reply.text).trim();
+
+        if (item === undefined || words === "") return undefined;
+
+        const pick = own === undefined ? words : splitAnswer(own).pick;
+
+        const picks =
+          scopeOfLabel(pick) !== undefined ||
+          item.choices.some(
+            (choice) => choice.id === pick || choice.label === pick,
+          );
+
+        // Typed under a shared card whose first item is settled, even a
+        // choice's name is words: it answers none of the others
+        if (picks && (own !== undefined || items[0]?.state === "open"))
+          return undefined;
+
+        return {
+          item,
+          message: sent.message,
+          words,
+          closed: own !== undefined,
+        } satisfies Asking;
+      });
+
+    /**
+     * Hands his words about an open permission to its coordinator, or to
+     * General when that one's own session is the one waiting, and asks the
+     * card again when his words closed it.
+     */
+    const passOn = (reply: IncomingReply, asking: Asking) =>
+      Effect.gen(function* () {
+        const { item, message } = asking;
+
+        const waiting = new Set(
+          (yield* held.list({})).flatMap((each) =>
+            each.state === "open" &&
+            each.kind === "permission" &&
+            each.about.session !== undefined
+              ? [each.about.session]
+              : [],
+          ),
+        );
+
+        const blocked = (id: CoordinatorId) =>
+          coordinators.get({ coordinator: id }).pipe(
+            Effect.map(
+              (found) =>
+                found.session !== undefined && waiting.has(found.session),
+            ),
+            Effect.catchTag("CoordinatorNotFound", () => Effect.succeed(false)),
+          );
+
+        const own = yield* blocked(item.coordinator);
+        const target = own ? general : item.coordinator;
+
+        if (own && (item.coordinator === general || (yield* blocked(general))))
+          yield* send({
+            thread: InboxThreadId.make(reply.thread),
+            replyTo: message,
+            body: "General is waiting on a permission itself, so it can't answer until you allow or deny it, here or in Decisions.",
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `The Inbox line about General waiting wasn't sent: ${error._tag}`,
+              ),
+            ),
+          );
+
+        if (asking.closed) yield* askAgain(message);
+
+        const body = [
+          `The user wrote about a permission that is still waiting, so nothing was allowed or denied: "${item.title}".`,
+          ...(target === item.coordinator
+            ? []
+            : [
+                `It belongs to the ${item.coordinator} coordinator, whose own session is the one waiting, so it has come to you.`,
+              ]),
+          `Answer them in Inbox thread ${reply.thread}.`,
+          "",
+          asking.words,
+        ].join("\n");
+
+        const woken =
+          (yield* toCoordinator(target, body)) ??
+          (yield* toCoordinator(general, body));
+
+        return woken === undefined
+          ? yield* Effect.die(
+              new Error("The General coordinator can't take a reply"),
+            )
+          : woken;
+      });
 
     /** Tries the plan's targets in order; the first that takes the reply is where it went. What it has to tell him about an answer that came too late is added to `told`, by the card it was for. */
     const deliver = (
@@ -808,8 +1164,18 @@ export const layerSql = Layer.effect(
             }
           });
 
+        // Words about a permission still open answer nothing on its card
+        const asking: Array<Asking> = [];
+
         for (const sent of cards) {
           if (sent.held === undefined) continue;
+
+          const words = yield* wordsAbout(reply, sent);
+
+          if (words !== undefined) {
+            asking.push(words);
+            continue;
+          }
 
           // A card a repeat joined is shared by every open item marked sent
           // with its message: one answer settles each of them
@@ -822,95 +1188,162 @@ export const layerSql = Layer.effect(
           );
         }
 
+        const under = asked.size === 0 ? aboutOf(state) : undefined;
+
+        if (under !== undefined) {
+          const words = yield* wordsAbout(reply, under);
+
+          if (words !== undefined) asking.push(words);
+        }
+
         yield* tell(late);
-
-        const first = taken[0];
-
-        if (first !== undefined) return Routed.cases.Held.make({ held: first });
 
         const toRouted = (coordinator: CoordinatorId | undefined) =>
           coordinator === undefined
             ? undefined
             : Routed.cases.Coordinator.make({ coordinator });
 
+        /** Sends what is left of a reply to the first target that takes it. */
+        const onward = (
+          heard: IncomingReply,
+          heardNotes: ReadonlyArray<string>,
+          targets: ReadonlyArray<Target>,
+        ) =>
+          Effect.gen(function* () {
+            const attempt = (
+              target: Target,
+            ): Effect.Effect<Routed | undefined> =>
+              Target.match(target, {
+                Held: ({ held: id, message }) =>
+                  answerHeld(id, heard, message).pipe(
+                    Effect.flatMap(
+                      (result): Effect.Effect<Routed | undefined> => {
+                        if ("taken" in result)
+                          return sharing(message).pipe(
+                            Effect.flatMap((others) =>
+                              settle(
+                                others
+                                  .map((each) => each.id)
+                                  .filter((other) => other !== id),
+                                message,
+                              ),
+                            ),
+                            Effect.as(Routed.cases.Held.make({ held: id })),
+                          );
+
+                        if (!notes.includes(result.note))
+                          notes.push(result.note);
+
+                        return tell([{ ...result, card: message }]).pipe(
+                          Effect.map(() =>
+                            result.standing !== undefined &&
+                            woke.has(result.standing.coordinator)
+                              ? Routed.cases.Coordinator.make({
+                                  coordinator: result.standing.coordinator,
+                                })
+                              : undefined,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                Session: ({ session }) =>
+                  sessions
+                    .wake({
+                      session,
+                      reason: "reply",
+                      message: wakeMessage(heard, heardNotes),
+                    })
+                    .pipe(
+                      Effect.as(Routed.cases.Session.make({ session })),
+                      Effect.catchTag(
+                        ["SessionNotFound", "SessionEnded", "NoRunner"],
+                        () => Effect.succeed(undefined),
+                      ),
+                    ),
+                Work: ({ work: id }) =>
+                  work.ownerOf({ work: id }).pipe(
+                    Effect.flatMap((owner) =>
+                      toCoordinator(
+                        owner.coordinator,
+                        wakeMessage(heard, heardNotes),
+                      ),
+                    ),
+                    Effect.catchTag("WorkNotFound", () =>
+                      Effect.succeed(undefined),
+                    ),
+                    Effect.map(toRouted),
+                  ),
+                Coordinator: ({ coordinator }) =>
+                  toCoordinator(
+                    coordinator,
+                    wakeMessage(heard, heardNotes),
+                  ).pipe(Effect.map(toRouted)),
+                General: () =>
+                  toCoordinator(general, wakeMessage(heard, heardNotes)).pipe(
+                    Effect.flatMap((coordinator) =>
+                      coordinator === undefined
+                        ? Effect.die(
+                            new Error(
+                              "The General coordinator can't take a reply",
+                            ),
+                          )
+                        : Effect.succeed(
+                            Routed.cases.Coordinator.make({ coordinator }),
+                          ),
+                    ),
+                  ),
+              });
+
+            for (const target of targets) {
+              const routed = yield* attempt(target);
+
+              if (routed !== undefined) return routed;
+            }
+
+            return yield* Effect.die(new Error("A reply's plan had no target"));
+          });
+
+        // The answers that belong to no held card: a coordinator's own question
+        const heldCards = new Set<string>(
+          cards.flatMap((card) =>
+            card.held === undefined ? [] : [card.message],
+          ),
+        );
+
+        const rest = Object.entries(reply.answers).filter(
+          ([key]) => !heldCards.has(askedBy(key)),
+        );
+
+        let passed: CoordinatorId | undefined;
+
+        for (const each of asking) passed = yield* passOn(reply, each);
+
+        // They still go where they would have, however the cards were dealt with
+        if (rest.length > 0 && (taken.length > 0 || asking.length > 0)) {
+          const other = cards.find((card) => card.held === undefined);
+
+          yield* onward(
+            {
+              ...reply,
+              text: typedWords(reply.text),
+              answers: Object.fromEntries(rest),
+            },
+            [],
+            plan({ thread: state.thread, answered: other, open: [] }),
+          );
+        }
+
+        const first = taken[0];
+
+        if (first !== undefined) return Routed.cases.Held.make({ held: first });
+
         const [woken] = woke;
 
-        if (woken !== undefined)
-          return Routed.cases.Coordinator.make({ coordinator: woken });
+        const heard = passed ?? woken;
 
-        const attempt = (target: Target): Effect.Effect<Routed | undefined> =>
-          Target.match(target, {
-            Held: ({ held: id, message }) =>
-              answerHeld(id, reply, message).pipe(
-                Effect.flatMap((result): Effect.Effect<Routed | undefined> => {
-                  if ("taken" in result)
-                    return sharing(message).pipe(
-                      Effect.flatMap((others) =>
-                        settle(
-                          others
-                            .map((each) => each.id)
-                            .filter((other) => other !== id),
-                          message,
-                        ),
-                      ),
-                      Effect.as(Routed.cases.Held.make({ held: id })),
-                    );
-
-                  if (!notes.includes(result.note)) notes.push(result.note);
-
-                  return tell([{ ...result, card: message }]).pipe(
-                    Effect.map(() =>
-                      result.standing !== undefined &&
-                      woke.has(result.standing.coordinator)
-                        ? Routed.cases.Coordinator.make({
-                            coordinator: result.standing.coordinator,
-                          })
-                        : undefined,
-                    ),
-                  );
-                }),
-              ),
-            Session: ({ session }) =>
-              sessions
-                .wake({
-                  session,
-                  reason: "reply",
-                  message: wakeMessage(reply, notes),
-                })
-                .pipe(
-                  Effect.as(Routed.cases.Session.make({ session })),
-                  Effect.catchTag(
-                    ["SessionNotFound", "SessionEnded", "NoRunner"],
-                    () => Effect.succeed(undefined),
-                  ),
-                ),
-            Work: ({ work: id }) =>
-              work.ownerOf({ work: id }).pipe(
-                Effect.flatMap((owner) =>
-                  toCoordinator(owner.coordinator, wakeMessage(reply, notes)),
-                ),
-                Effect.catchTag("WorkNotFound", () =>
-                  Effect.succeed(undefined),
-                ),
-                Effect.map(toRouted),
-              ),
-            Coordinator: ({ coordinator }) =>
-              toCoordinator(coordinator, wakeMessage(reply, notes)).pipe(
-                Effect.map(toRouted),
-              ),
-            General: () =>
-              toCoordinator(general, wakeMessage(reply, notes)).pipe(
-                Effect.flatMap((coordinator) =>
-                  coordinator === undefined
-                    ? Effect.die(
-                        new Error("The General coordinator can't take a reply"),
-                      )
-                    : Effect.succeed(
-                        Routed.cases.Coordinator.make({ coordinator }),
-                      ),
-                ),
-              ),
-          });
+        if (heard !== undefined)
+          return Routed.cases.Coordinator.make({ coordinator: heard });
 
         // Entries have answered every card they can by now, so a reply that
         // has any goes on as words, which never settle another card
@@ -919,23 +1352,19 @@ export const layerSql = Layer.effect(
           cards[0] ??
           state.answered;
 
-        const targets = plan(
-          asked.size === 0
-            ? state
-            : {
-                thread: state.thread,
-                answered: about && { ...about, held: undefined },
-                open: [],
-              },
+        return yield* onward(
+          reply,
+          notes,
+          plan(
+            asked.size === 0
+              ? state
+              : {
+                  thread: state.thread,
+                  answered: about && { ...about, held: undefined },
+                  open: [],
+                },
+          ),
         );
-
-        for (const target of targets) {
-          const routed = yield* attempt(target);
-
-          if (routed !== undefined) return routed;
-        }
-
-        return yield* Effect.die(new Error("A reply's plan had no target"));
       });
 
     const ingest = Effect.fn("Inbox.ingest")(function* (reply: IncomingReply) {
@@ -1004,12 +1433,19 @@ export const layerSql = Layer.effect(
         for (const row of sent) {
           if (row.held === null) continue;
 
-          const state = yield* held.get({ held: HeldId.make(row.held) }).pipe(
-            Effect.map((item) => item.state),
-            Effect.catchTag("HeldNotFound", () => Effect.succeed("gone")),
+          const found = yield* held.get({ held: HeldId.make(row.held) }).pipe(
+            Effect.map(
+              (item) =>
+                item.state === "open" &&
+                // A reply under another message isn't about a permission
+                (item.kind !== "permission" ||
+                  reply.inReplyTo === undefined ||
+                  reply.inReplyTo === row.message),
+            ),
+            Effect.catchTag("HeldNotFound", () => Effect.succeed(false)),
           );
 
-          if (state === "open") open.push(toSentRef(row));
+          if (found) open.push(toSentRef(row));
         }
 
         const state: RouteState = {
@@ -1201,7 +1637,7 @@ export const layerSql = Layer.effect(
         return true;
       });
 
-    /** Withdraws the item's Inbox question, once; a permission's also archives its thread when it was the last card open in it. */
+    /** Withdraws the item's Inbox question, once; a permission's also archives its thread when the thread was only its own and no card is left open there. */
     const withdrawQuestion = (item: Held, reason: string) => {
       const run = Effect.gen(function* () {
         if (item.sent === undefined) return;
@@ -1241,7 +1677,9 @@ export const layerSql = Layer.effect(
         });
 
         const archive =
-          item.kind === "permission" && (yield* closesThread(item, thread));
+          item.kind === "permission" &&
+          (yield* threadRow(thread))?.permission_only === 1 &&
+          (yield* closesThread(item, thread));
 
         yield* withdraw({
           thread,

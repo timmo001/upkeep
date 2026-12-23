@@ -156,11 +156,14 @@ export interface DoorState {
   dieWithdraws: number;
   /** How many of the next withdraws the door refuses with its own `InboxUnreachable`, as one does while its Plannotator is down. */
   failWithdraws: number;
+  /** Threads this door's Inbox doesn't have. */
+  readonly missing: Set<string>;
   /** Sends already answered by key, kept across reconnects as a real worker's would be. */
   readonly answered: Map<string, InboxSent>;
 }
 
 export const newDoorState = (): DoorState => ({
+  missing: new Set(),
   sends: [],
   withdrawals: [],
   failSends: 0,
@@ -259,6 +262,13 @@ export const doorEnd = Effect.fnUntraced(function* (
               const first = state.answered.get(key);
 
               if (first !== undefined) return first;
+
+              if ("thread" in send && state.missing.has(send.thread))
+                return yield* new InboxUnreachable({
+                  door: machine,
+                  message: "message_not_found: no such message",
+                  threadMissing: true,
+                });
 
               if (state.hang > 0) {
                 state.hang -= 1;
