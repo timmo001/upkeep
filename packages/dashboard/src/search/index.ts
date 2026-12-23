@@ -39,7 +39,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-control-group.ts";
-import "@timmo001/groundwork-ui/define/gw-toast.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { sheetQuery } from "@timmo001/groundwork-ui";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { Effect, Fiber, Option, Predicate, Schema } from "effect";
@@ -277,10 +277,8 @@ export class SearchMenu extends Sheet {
     if (command !== undefined) this.run(command);
   };
 
-  private toast(message: string, tone: "success" | "warning" | "danger") {
-    const toaster = this.renderRoot.querySelector("gw-toaster");
-
-    toaster?.show(message, tone);
+  private say(message: string, tone: "success" | "warning" | "danger") {
+    toast(message, { tone, key: "command-menu" });
   }
 
   private queue(automation: AutomationId) {
@@ -298,14 +296,14 @@ export class SearchMenu extends Sheet {
       ).pipe(
         Effect.match({
           onSuccess: ({ decision }) =>
-            this.toast(
+            this.say(
               `${automation}: ${decisionWords(decision)}`,
               Predicate.isTagged(decision, "Queued") ? "success" : "warning",
             ),
-          onFailure: () => this.toast("That automation isn't there.", "danger"),
+          onFailure: () => this.say("That automation isn't there.", "danger"),
         }),
         Effect.catchCause(() =>
-          Effect.sync(() => this.toast("The server didn't answer.", "danger")),
+          Effect.sync(() => this.say("The server didn't answer.", "danger")),
         ),
       ),
     );
@@ -544,8 +542,7 @@ export class SearchMenu extends Sheet {
         .chips=${searchChips}
         @search=${this.onSearch}
         @pick=${this.onPick}
-      ></gw-command-menu>
-      <gw-toaster></gw-toaster>`;
+      ></gw-command-menu>`;
   }
 }
 
