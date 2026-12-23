@@ -970,10 +970,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     // Once told, the Reload prompt is pressable over whatever is open, even a sheet, and never covers the header or a sheet's heading at the top
     if (view.reload !== null) {
-      expect(
-        view.reload.pressable,
-        "the-reload-prompt-is-pressable-over-any-open-sheet",
-      ).toEqual(true);
+      // The command menu is modal: a press outside it only closes it
+      if (!view.menuOpen)
+        expect(
+          view.reload.pressable,
+          "the-reload-prompt-is-pressable-over-any-open-sheet",
+        ).toEqual(true);
       expect(
         view.reload.belowHeader && view.reload.inLowerHalf,
         "the-reload-prompt-keeps-clear-of-the-header-and-a-sheets-heading",
