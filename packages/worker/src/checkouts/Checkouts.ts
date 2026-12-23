@@ -890,6 +890,7 @@ export const make = (config: CheckoutsConfig) =>
               options(directory),
             );
 
+          // One commit of history, as CI's checkout takes: a submodule can be large
           yield* git.run(
             [
               "submodule",
@@ -897,6 +898,7 @@ export const make = (config: CheckoutsConfig) =>
               "update",
               "--checkout",
               "--force",
+              "--depth=1",
               "--",
               folder,
             ],
@@ -928,7 +930,7 @@ export const make = (config: CheckoutsConfig) =>
           const token = yield* submoduleToken(inside, "remote.origin.url");
 
           yield* git.run(
-            ["fetch", "--quiet", "origin", commit],
+            ["fetch", "--quiet", "--depth=1", "origin", commit],
             options(inside, token),
           );
           yield* git.run(
