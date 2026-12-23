@@ -1215,6 +1215,7 @@ export class Review extends Sheet implements AnswerHost {
     if (running !== undefined) return running;
 
     const remote = this.remote.value;
+
     const answered =
       remote === undefined
         ? Promise.resolve(
