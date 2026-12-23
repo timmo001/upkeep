@@ -473,7 +473,8 @@ export const mergeBlock = (
 export interface Done {
   readonly url: string;
   readonly title: string;
-  readonly did: string;
+  /** Absent until the server has said yes, while the trail only shows how it stands. */
+  readonly did?: string;
 }
 
 /** The trail with `entry` newest first, over any earlier one for the same item. */

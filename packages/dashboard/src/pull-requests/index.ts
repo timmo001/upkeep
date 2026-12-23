@@ -604,11 +604,19 @@ export class UpkeepPullRequests extends LitElement {
     );
   }
 
-  /** Collects again. It throws why it couldn't, for the button to show under itself. */
-  private async refresh() {
+  private collecting: Promise<void> | undefined;
+
+  /** Collects again, or waits for the collect already running. It throws why it couldn't, for the button to show under itself. */
+  private refresh() {
+    return (this.collecting ??= this.collect().finally(() => {
+      this.collecting = undefined;
+    }));
+  }
+
+  private async collect() {
     const server = serverOf(this.server.value);
 
-    if (server === undefined || this.refreshing) return;
+    if (server === undefined) throw new Error("Couldn't collect.");
 
     this.refreshing = true;
 
@@ -851,19 +859,20 @@ export class UpkeepPullRequests extends LitElement {
     this.touch();
   }
 
-  private note(item: PullRequestItem, did: string) {
-    this.trail = remember(this.trail, {
-      url: item.url,
-      title: item.title,
-      did,
-    });
+  private note(item: PullRequestItem, did?: string) {
+    const entry = { url: item.url, title: item.title };
+
+    this.trail = remember(
+      this.trail,
+      did === undefined ? entry : { ...entry, did },
+    );
   }
 
   /**
    * Runs one of the server's actions on an item, saying how it went in the
    * item's detail and settling the item it answers with. It says so in a toast
    * too when the button pressed is gone: it came from a menu, or another item
-   * is picked.
+   * is picked. `did` is what the trail says of it once the server has said yes.
    */
   private act(
     item: PullRequestItem,
@@ -875,15 +884,21 @@ export class UpkeepPullRequests extends LitElement {
       readonly item: PullRequestItem | null;
     }>,
     from: From = "button",
+    did?: string,
   ) {
     const server = serverOf(this.server.value);
 
     if (server === undefined) return;
 
+    if (did !== undefined) this.note(item);
+
     this.say(item.url, { kind: "working", text: working });
 
     void run(server)
       .then((result) => {
+        if (did !== undefined)
+          this.note(item, result.notMerged === undefined ? did : "Approved");
+
         this.settle(item.url, result.item);
 
         const extra =
@@ -975,6 +990,8 @@ export class UpkeepPullRequests extends LitElement {
             method === undefined ? base : { ...base, merge: method },
           );
         },
+        "button",
+        method === undefined ? "Approved" : "Approved and merging",
       );
     }, undoMs);
 
@@ -983,7 +1000,8 @@ export class UpkeepPullRequests extends LitElement {
       deadline: Date.now() + undoMs,
       timer,
     });
-    this.note(item, method === undefined ? "Approved" : "Approved and merging");
+    // For Undo to be in reach from the other items
+    this.note(item);
     this.startTicker();
     this.touch();
   }
@@ -1004,19 +1022,18 @@ export class UpkeepPullRequests extends LitElement {
   ) {
     const server = serverOf(this.server.value);
 
-    if (server === undefined) return;
-
-    if (how === "until-changed") this.note(item, "Hid");
-
-    if (how === "forever") this.note(item, "Hid forever");
-
-    if (how === "shown") this.trail = forget(this.trail, item.url);
+    if (server === undefined) throw new Error("Couldn't hide it.");
 
     try {
-      this.settle(
-        item.url,
-        await hideItem(server, { url: item.url, hide: how }),
-      );
+      const answered = await hideItem(server, { url: item.url, hide: how });
+
+      if (how === "until-changed") this.note(item, "Hid");
+
+      if (how === "forever") this.note(item, "Hid forever");
+
+      if (how === "shown") this.trail = forget(this.trail, item.url);
+
+      this.settle(item.url, answered);
     } catch (error) {
       throw new Error(
         error instanceof Refused ? error.message : "Couldn't hide it.",
@@ -1037,11 +1054,11 @@ export class UpkeepPullRequests extends LitElement {
   private async addToShepherd(item: PullRequestItem) {
     const remote = this.remote.value;
 
-    if (remote === undefined || item.number === null) return;
+    if (item.number === null) return;
+
+    if (remote === undefined) throw new Error("Couldn't hand it to Shepherd.");
 
     const { number } = item;
-
-    this.note(item, "Gave to Shepherd");
 
     try {
       await remote.runPromise(
@@ -1053,6 +1070,7 @@ export class UpkeepPullRequests extends LitElement {
       throw new Error("Couldn't hand it to Shepherd.", { cause: error });
     }
 
+    this.note(item, "Gave to Shepherd");
     this.loadShepherd();
   }
 
@@ -1178,9 +1196,13 @@ export class UpkeepPullRequests extends LitElement {
     const asked = this.mergeFor;
 
     if (this.mergePrompt?.returnValue === "merge" && asked !== undefined) {
-      this.note(asked.item, "Merged");
-      this.act(asked.item, "Merging…", (server) =>
-        mergeItem(server, { url: asked.item.url, method: asked.way.value }),
+      this.act(
+        asked.item,
+        "Merging…",
+        (server) =>
+          mergeItem(server, { url: asked.item.url, method: asked.way.value }),
+        "button",
+        "Merged",
       );
     }
 
@@ -1267,7 +1289,7 @@ export class UpkeepPullRequests extends LitElement {
       ...(checkout !== undefined && { directory: checkout.path }),
     };
 
-    this.note(item, "Started an agent on");
+    this.note(item);
     this.say(item.url, { kind: "working", text: "Starting an agent…" });
     remote.runFork(
       Effect.all([Coordinators.Service, SessionsService.Service]).pipe(
@@ -1280,6 +1302,7 @@ export class UpkeepPullRequests extends LitElement {
         ),
         Effect.tap(() =>
           Effect.sync(() => {
+            this.note(item, "Started an agent on");
             this.say(item.url, {
               kind: "done",
               text: `Started an agent in ${repo}.`,
@@ -1363,7 +1386,7 @@ export class UpkeepPullRequests extends LitElement {
   ) {
     const remote = this.remote.value;
 
-    if (remote === undefined) return;
+    if (remote === undefined) throw new Error("Shepherd couldn't do that.");
 
     try {
       await remote.runPromise(Effect.flatMap(GitHub.Service, run));
@@ -1407,7 +1430,7 @@ export class UpkeepPullRequests extends LitElement {
   private async pauseShepherd(paused: boolean) {
     const remote = this.remote.value;
 
-    if (remote === undefined) return;
+    if (remote === undefined) throw new Error("Couldn't change Shepherd.");
 
     try {
       await remote.runPromise(
@@ -2428,8 +2451,12 @@ export class UpkeepPullRequests extends LitElement {
   private trailLines(item: PullRequestItem | undefined) {
     return this.trail
       .filter((each) => each.url !== item?.url)
-      .map((each) =>
-        each.did === "Hid" || each.did === "Hid forever"
+      .map((each) => {
+        const unclaimed =
+          each.did === undefined ||
+          this.outcomes.get(each.url)?.kind === "failed";
+
+        return each.did === "Hid" || each.did === "Hid forever"
           ? html`<p class="status" data-trail=${each.url}>
               <span
                 ><strong>Hid “${each.title}”</strong>
@@ -2452,16 +2479,21 @@ export class UpkeepPullRequests extends LitElement {
               >
             </p>`
           : html`<div data-trail=${each.url}>
-              ${this.status(each.url, `${each.did} “${each.title}”`)}
+              ${this.status(
+                each.url,
+                unclaimed ? `“${each.title}”` : `${each.did} “${each.title}”`,
+              )}
               ${
-                this.approving.has(each.url) || this.outcomes.has(each.url)
+                unclaimed ||
+                this.approving.has(each.url) ||
+                this.outcomes.has(each.url)
                   ? nothing
                   : html`<p class="status">
                       <span><strong>${each.did}</strong> “${each.title}”.</span>
                     </p>`
               }
-            </div>`,
-      );
+            </div>`;
+      });
   }
 
   private stepBar(place: Neighbours | undefined) {
@@ -2842,13 +2874,17 @@ export class UpkeepPullRequests extends LitElement {
                     "What to change",
                     false,
                     (body) => {
-                      this.note(item, "Asked for changes on");
-                      this.act(item, "Asking for changes…", (server) =>
-                        reviewItem(server, {
-                          url: item.url,
-                          event: "request-changes",
-                          body,
-                        }),
+                      this.act(
+                        item,
+                        "Asking for changes…",
+                        (server) =>
+                          reviewItem(server, {
+                            url: item.url,
+                            event: "request-changes",
+                            body,
+                          }),
+                        "button",
+                        "Asked for changes on",
                       );
                     },
                   )}
@@ -2914,9 +2950,12 @@ export class UpkeepPullRequests extends LitElement {
                     "Your comment",
                     false,
                     (body) => {
-                      this.note(item, "Commented on");
-                      this.act(item, "Commenting…", (server) =>
-                        commentOn(server, { url: item.url, body }),
+                      this.act(
+                        item,
+                        "Commenting…",
+                        (server) => commentOn(server, { url: item.url, body }),
+                        "button",
+                        "Commented on",
                       );
                     },
                   )}
