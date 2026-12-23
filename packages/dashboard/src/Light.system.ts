@@ -9,14 +9,19 @@
  * changed, share a link with it: to the app (with and without a sharing
  * shortcut's id) or through the web app's share target, press the box's way
  * between typing and voice or its Tap to speak, with words heard or none, and
- * reload in an app built before speech or since; with a full token, follow the
- * Just ask shortcut and press its way back to the dashboard.
+ * reload in an app built before speech or since, store a reply with
+ * suggestions, and open Ideas to pick a suggestion, pick from a starter or
+ * close it; with a full token, follow the Just ask shortcut and press its way
+ * back to the dashboard.
  * Invariants: a reload draws the page the token now gets, and until one the
  * light page is the one drawn; a light page never has the full shell defined
  * around it, never names Upkeep, General or Assistant (its title, its thread,
  * its box, its speech prompt and its reload prompt), labels a reply `Reply`,
  * has no way to the dashboard and gives the launcher the one `Just ask`
- * shortcut; a connected one always has its row of suggestions, and each link
+ * shortcut; a connected one has Ideas in Send's place only while its box is
+ * empty with nothing attached, counts a reply's suggestions until Ideas is
+ * opened on it, after a reload too, and a pick fills the box and sends
+ * nothing; it has each link
  * shared with it once in its box until sent, shows what was sent with a
  * message as a picture and a name with its size, after a reload too, saves a
  * file through the app, and once started from scratch never shows the stored
@@ -68,7 +73,16 @@ const ViewSchema = Schema.Struct({
   replyLabels: Schema.Array(Schema.String),
   /** Whether it's joined to the server, so Start from scratch can be pressed. */
   connected: Schema.Boolean,
-  suggestions: Schema.Int,
+  /** What the box's Ideas button says, where it's there instead of Send. */
+  ideas: Schema.NullOr(Schema.String),
+  /** What it should say. */
+  expected: Schema.String,
+  /** How many files are waiting in the box. */
+  chips: Schema.Int,
+  /** The words in the open Ideas list. */
+  offered: Schema.String,
+  /** What a pick did, where that isn't filling the box and no more. */
+  pickWrong: Schema.NullOr(Schema.String),
   messages: Schema.Int,
   /** How many sends with files are on the thread since it last started from scratch. */
   attached: Schema.Int,
@@ -134,6 +148,10 @@ type Action =
   | { readonly kind: "press-link" }
   | { readonly kind: "to-dashboard" }
   | {
+      readonly kind: "ideas";
+      readonly pick: "reply" | "starter" | "none";
+    }
+  | {
       readonly kind: "share";
       readonly shortcutId?: string;
       /** Through the installed web app's share target, which loads the page with it. */
@@ -142,7 +160,7 @@ type Action =
 
 type Act =
   | { readonly kind: "scope"; readonly scope: typeof Scope.Type }
-  | { readonly kind: "thread" };
+  | { readonly kind: "thread"; readonly suggests?: boolean };
 
 /** The page's own token: the one that's light or full, not a worker's. */
 const paired = Effect.gen(function* () {
@@ -225,6 +243,10 @@ const act = (action: Act) =>
     ] as const)
       yield* sql`INSERT OR IGNORE INTO requests (id, thread, author, text, at)
         VALUES (${`req_${n}`}, ${token.id}, ${author}, ${text}, ${`2026-01-01T12:0${n}:00.000Z`})`;
+
+    if (action.suggests === true)
+      yield* sql`INSERT OR IGNORE INTO requests (id, thread, author, text, at, suggestions)
+        VALUES (${"req_4"}, ${token.id}, ${"general"}, ${"Shall I widen it?"}, ${"2026-01-01T12:04:00.000Z"}, ${JSON.stringify(["Yes, widen it", "Show me the clip"])})`;
   });
 
 const fullShortcuts = [
@@ -367,7 +389,35 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           .querySelector("upkeep-app")
           ?.shadowRoot?.querySelector("upkeep-just-ask");
 
+      const ideas = composer?.querySelector("[data-ideas]");
+
+      const list = light
+        ?.querySelector("upkeep-ideas")
+        ?.shadowRoot?.querySelector("gw-option-list");
+
+      const chips = composer?.querySelectorAll("li[data-file]").length ?? 0;
+
+      const last = [...(light?.querySelectorAll("li.message") ?? [])].at(-1);
+      const opened = localStorage.getItem("tear.opened");
+      const count = light?.querySelectorAll("li.message").length ?? 0;
+
+      const expected =
+        light?.querySelector("li[data-pending]") === null &&
+        last?.textContent?.includes("Shall I widen it?") === true &&
+        opened !== String(count)
+          ? "2 suggestions"
+          : "Ideas";
+
+      const connected =
+        light?.querySelector("[data-fresh]:not([disabled])") != null;
+
       return {
+        ideas: ideas?.textContent?.trim() ?? null,
+        expected,
+        chips,
+        offered:
+          list != null && "options" in list ? JSON.stringify(list.options) : "",
+        pickWrong: sessionStorage.getItem("tear.pickWrong"),
         replyLinks: [
           ...(replying?.shadowRoot?.querySelectorAll("gw-markdown") ?? []),
         ].flatMap((reply) => [
@@ -384,7 +434,14 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             light.querySelector("li[data-pending]") !== null ||
             composer?.querySelector("[data-speak][loading]") != null ||
             sessionStorage.getItem("tear.freshing") !== null ||
-            asked > saves),
+            asked > saves ||
+            // Send stays greyed a moment after sending, then Ideas is back
+            (connected &&
+              chips === 0 &&
+              (textarea?.value ??
+                composer?.querySelector("[data-heard]")?.textContent ??
+                "") === "" &&
+              composer?.querySelector("[data-send][disabled]") != null)),
         problem,
         shown,
         reloadedAs,
@@ -400,10 +457,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         replyLabels: [
           ...(light?.querySelectorAll('li[data-from="general"] strong') ?? []),
         ].map((each) => each.textContent?.trim() ?? ""),
-        connected: light?.querySelector("[data-fresh]:not([disabled])") != null,
-        suggestions:
-          light?.querySelectorAll("gw-row [data-suggestion]").length ?? 0,
-        messages: light?.querySelectorAll("li.message").length ?? 0,
+        connected,
+        messages: count,
         attached: Number(sessionStorage.getItem("tear.attached") ?? "0"),
         pictures:
           light?.querySelectorAll("li.message [data-picture] img").length ?? 0,
@@ -444,6 +499,91 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       };
     }),
   drive: async (page, action) => {
+    if (action.kind === "ideas") {
+      await page.evaluate(async (pick) => {
+        const light = document.querySelector("upkeep-light")?.shadowRoot;
+        const composer = light?.querySelector("upkeep-composer");
+        const button = composer?.shadowRoot?.querySelector("[data-ideas]");
+        const ideas = light?.querySelector("upkeep-ideas");
+
+        if (!(button instanceof HTMLElement) || !ideas?.shadowRoot) return;
+
+        const root = ideas.shadowRoot;
+        const sheet = root.querySelector("gw-popover");
+
+        const rendered = async (element: Element | null | undefined) => {
+          if (element != null && "updateComplete" in element)
+            await element.updateComplete;
+        };
+
+        const sent = light?.querySelectorAll("li.message").length ?? 0;
+
+        localStorage.setItem("tear.opened", String(sent));
+        button.click();
+        await rendered(ideas);
+
+        const choose = async (value: string) => {
+          root
+            .querySelector("gw-option-list")
+            ?.dispatchEvent(
+              new CustomEvent("pick", { detail: { value }, bubbles: true }),
+            );
+          await rendered(ideas);
+        };
+
+        const offered = root.querySelector("gw-option-list");
+
+        const reply =
+          offered != null &&
+          "options" in offered &&
+          JSON.stringify(offered.options).includes('"reply:0"');
+
+        const closed = new Promise<void>((resolve) => {
+          sheet?.addEventListener("close", () => resolve(), { once: true });
+        });
+
+        let wanted = "";
+
+        if (pick === "reply" && reply) {
+          wanted = "Yes, widen it";
+          await choose("reply:0");
+        } else if (pick === "starter") {
+          wanted = "The cameras aren't working. ";
+          await choose("home-broken");
+          await choose("choice:0");
+        } else {
+          const surface = sheet?.shadowRoot?.querySelector("[popover]");
+
+          if (surface instanceof HTMLElement) surface.hidePopover();
+        }
+
+        await closed;
+        await rendered(composer);
+
+        const box =
+          composer?.shadowRoot?.querySelector("textarea")?.value ??
+          composer?.shadowRoot?.querySelector("[data-heard]")?.textContent ??
+          "";
+
+        if (
+          box !== wanted ||
+          light?.querySelector("li[data-pending]") !== null ||
+          light.querySelectorAll("li.message").length !== sent
+        )
+          sessionStorage.setItem("tear.pickWrong", `${pick}: ${box}`);
+
+        // Deleted as a person would, so there's no Undo and Ideas is back
+        const input = composer?.shadowRoot?.querySelector("textarea");
+
+        if (wanted !== "" && input != null) {
+          input.value = "";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }, action.pick);
+
+      return;
+    }
+
     if (action.kind === "press-link") {
       await page.evaluate(async () => {
         const host =
@@ -800,6 +940,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
               { server: { kind: "thread" as const } },
               view.replyLinks > 0 ? 1 : 4,
             ),
+            choice({ server: { kind: "thread" as const, suggests: true } }, 2),
           ]),
       ...resize,
       ...(view.replyLinks > 0
@@ -826,6 +967,19 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
               ? [
                   choice(speech("speak", "and the light"), 3),
                   choice(speech("speak", null), 1),
+                ]
+              : []),
+            ...(view.connected && view.ideas !== null
+              ? [
+                  choice(
+                    drive<Action, Act>({ kind: "ideas", pick: "none" }),
+                    2,
+                  ),
+                  choice(
+                    drive<Action, Act>({ kind: "ideas", pick: "reply" }),
+                    2,
+                  ),
+                  step(drive<Action, Act>({ kind: "ideas", pick: "starter" })),
                 ]
               : []),
             ...(view.connected
@@ -912,11 +1066,28 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           "What's wrong, or what would you like?",
         );
 
-      if (view.connected)
+      if (view.connected) {
         expect(
-          view.suggestions >= 4,
-          "a-connected-light-page-has-its-suggestions",
-        ).toEqual(true);
+          view.ideas !== null,
+          "ideas-is-there-only-while-the-box-is-empty",
+        ).toEqual(view.box === "" && view.chips === 0);
+
+        if (view.ideas !== null)
+          expect(
+            view.ideas,
+            "a-replys-suggestions-are-counted-until-opened",
+          ).toEqual(view.expected);
+      }
+
+      expect(view.pickWrong, "a-pick-fills-the-box-and-sends-nothing").toEqual(
+        null,
+      );
+      expect(
+        view.offered.match(
+          /upkeep|general|(?<!home )assistant|agent|coordinator|kestrel/i,
+        )?.[0],
+        "a-light-pages-ideas-never-name-what-answers",
+      ).toEqual(undefined);
 
       if (view.startedFresh)
         expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);

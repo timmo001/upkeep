@@ -2,8 +2,8 @@
  * Just ask, the simple page: what a light token gets, `<upkeep-light>`, and
  * what every other token has beside its dashboard, `<upkeep-just-ask>` in a
  * sheet or `<upkeep-light full>` as a page of its own (`?view=simple`). It
- * shows the thread, a row of things to say and a box to ask for something,
- * with Start from scratch. A light token's page has their name, the theme and
+ * shows the thread and a box to ask for something, with Ideas in Send's place
+ * while it's empty, and Start from scratch. A light token's page has their name, the theme and
  * sign out, and draws nothing else of the dashboard, which the server would
  * refuse it anyway. A full token's page has the theme and Dashboard, the way
  * back. A reply arrives on the thread's stream, which reconnects by itself;
@@ -23,6 +23,7 @@ import { type Share, shareText } from "@timmo001/groundwork-pwa";
 import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
 import { pictureTypes, type RequestFile } from "@upkeep/api/files";
 import { unauthorized } from "@upkeep/api/remote";
@@ -35,6 +36,7 @@ import {
   Fiber,
   Option,
   Schedule,
+  Schema,
   Stream,
 } from "effect";
 import {
@@ -45,7 +47,6 @@ import {
   type PropertyValues,
   render,
 } from "lit";
-import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { type Attached, sendingLabel, sizeLabel } from "../chat/attachments.ts";
@@ -59,6 +60,8 @@ import { save, stored, upload } from "../chat/files.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
 import { phFile, phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
+import { type Ideas } from "./ideas.ts";
+import "./ideas.ts";
 import {
   openContext,
   serverUrl,
@@ -78,13 +81,12 @@ import { type Remote, remote } from "./remote.ts";
 /** What the composer's draft is kept under. */
 const draft = "light";
 
-/** Things worth asking, to show how: each goes into the box to send or change. */
-const examples = [
-  "Kestrel is down",
-  "Why wasn't I detected leaving the house?",
-  "Why was the parcel on the drive missed?",
-  "Home Assistant isn't working",
-];
+/** The reply whose suggestions have been opened, so they're no longer counted. */
+const openedKey = "upkeep.light.ideas";
+
+const storage = getStorage();
+
+const Opened = Schema.String;
 
 const when = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -119,19 +121,20 @@ export class Light extends LitElement {
     connection: { state: true },
     problem: { state: true },
     pictures: { state: true },
+    opened: { state: true },
   };
 
   static override readonly styles = css`
     :host {
       display: grid;
-      grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+      grid-template-rows: auto minmax(0, 1fr) auto auto;
       height: 100dvh;
       overflow: hidden;
     }
 
     /* In the dashboard's sheet: no header of its own, filling the sheet */
     :host([sheet]) {
-      grid-template-rows: minmax(0, 1fr) auto auto auto;
+      grid-template-rows: minmax(0, 1fr) auto auto;
       flex: 1 1 100dvh;
       height: auto;
       min-height: 0;
@@ -256,18 +259,6 @@ export class Light extends LitElement {
       white-space: nowrap;
     }
 
-    /* Lines the row up with the box under it */
-    .suggestions {
-      min-width: 0;
-      padding-inline: max(var(--gw-space-3, 0.75rem), env(safe-area-inset-left))
-        max(var(--gw-space-3, 0.75rem), env(safe-area-inset-right));
-    }
-
-    .suggestions gw-row {
-      max-inline-size: 60rem;
-      margin-inline: auto;
-    }
-
     h2 {
       margin: 0;
       font-size: var(--gw-font-size-l, 1.25rem);
@@ -291,6 +282,8 @@ export class Light extends LitElement {
   declare private problem: string | undefined;
   /** The stored pictures fetched so far, by file id, each at an object URL. */
   declare private pictures: ReadonlyMap<string, string>;
+  /** The id of the reply whose suggestions were last opened. */
+  declare private opened: string | undefined;
 
   /** Drawn in the dashboard's sheet, which has its own header. */
   protected readonly sheet: boolean = false;
@@ -324,6 +317,7 @@ export class Light extends LitElement {
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
   private readonly viewer = createRef<ImageViewer>();
+  private readonly ideas = createRef<Ideas>();
 
   constructor() {
     super();
@@ -334,10 +328,16 @@ export class Light extends LitElement {
     this.connection = "connecting";
     this.problem = undefined;
     this.pictures = new Map();
+    this.opened = undefined;
   }
 
   override connectedCallback() {
     super.connectedCallback();
+
+    // The page and the sheet share it, so it's read as each is put up
+    this.opened = Option.getOrUndefined(
+      Schema.decodeUnknownOption(Opened)(storage.get(openedKey)),
+    );
 
     // In the sheet, the dashboard keeps its title and takes its own shares
     if (!this.sheet) {
@@ -593,11 +593,6 @@ export class Light extends LitElement {
     }
   }
 
-  private ask(suggestion: string) {
-    writeDraft(draft, suggestion);
-    this.composer.value?.focus();
-  }
-
   /** A share sent to a coordinator's chat is the dashboard's, so a full token's page goes there. */
   private onShare(share: ShellShare) {
     if (!this.full || share.shortcutId === undefined) {
@@ -792,40 +787,50 @@ export class Light extends LitElement {
     return html`<div data-empty>
       <h2>What can I help with?</h2>
       <p class="quiet">
-        Say what's wrong or what you'd like, in your own words.
+        Say what's wrong or what you'd like, in your own words. Ideas has things
+        to start from.
       </p>
     </div>`;
   }
 
-  /** What could be said next: the latest reply's suggestions, then the examples. */
-  private suggestionsView() {
+  /** The latest reply's suggestions, until something else is on its way. */
+  private get replies() {
     const latest = this.messages.at(-1);
 
-    const suggested =
-      this.pending.length === 0 && latest?.from === "general"
-        ? (latest.suggestions ?? [])
-        : [];
+    if (this.pending.length > 0 || latest?.from !== "general") return undefined;
 
-    // A new set starts again from the row's start
-    return keyed(
-      suggested.join("\n"),
-      html`<div class="suggestions" data-suggestions>
-        <gw-row scroll role="group" aria-label="Suggestions">
-          ${[...new Set([...suggested, ...examples])].map(
-            (suggestion) =>
-              html`<gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-suggestion
-                @click=${() => this.ask(suggestion)}
-                >${suggestion}</gw-button
-              >`,
-          )}
-        </gw-row>
-      </div>`,
-    );
+    const suggestions = [...new Set(latest.suggestions ?? [])].slice(0, 4);
+
+    return { id: latest.id, suggestions };
   }
+
+  /** What the box's Ideas button says: the count, until it's been opened. */
+  private ideasLabel() {
+    const replies = this.replies;
+    const count = replies?.suggestions.length ?? 0;
+
+    if (count === 0 || replies?.id === this.opened) return "Ideas";
+
+    return count === 1 ? "1 suggestion" : `${count} suggestions`;
+  }
+
+  private readonly onIdeas = (event: CustomEvent<{ anchor: Element }>) => {
+    const replies = this.replies;
+
+    if (replies !== undefined && replies.suggestions.length > 0) {
+      this.opened = replies.id;
+      storage.set(openedKey, replies.id);
+    }
+
+    void this.ideas.value?.show(
+      event.detail.anchor,
+      replies?.suggestions ?? [],
+    );
+  };
+
+  private readonly onIdea = (event: CustomEvent<{ text: string }>) => {
+    this.composer.value?.insert(event.detail.text);
+  };
 
   /** A full token's GitHub links open in the app, going to the dashboard from a page of its own; a light token has no sheets, so its stay plain. */
   private readonly followReply = (event: Event) => {
@@ -1012,7 +1017,6 @@ export class Light extends LitElement {
               >`
         }
       </div>
-      ${joined ? this.suggestionsView() : nothing}
       <upkeep-composer
         plain
         scope=${draft}
@@ -1021,10 +1025,17 @@ export class Light extends LitElement {
             ? "Something to fix, add or remember?"
             : "What's wrong, or what would you like?"
         }
+        .ideas=${joined ? this.ideasLabel() : undefined}
         .blocked=${this.blockedBecause()}
         @composer-send=${this.onSend}
+        @composer-ideas=${this.onIdeas}
         ${ref(this.composer)}
       ></upkeep-composer>
+      <upkeep-ideas
+        ?own=${this.full}
+        @idea=${this.onIdea}
+        ${ref(this.ideas)}
+      ></upkeep-ideas>
       ${
         this.sheet
           ? nothing

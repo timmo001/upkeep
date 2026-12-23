@@ -4,6 +4,23 @@
  * both pages offer the same list.
  */
 import type { Flow } from "@upkeep/api/work/Schema";
+import {
+  phCalendarBlank,
+  phCamera,
+  phDotsThree,
+  phHardDrives,
+  phHouse,
+  phLightbulb,
+  phNotePencil,
+  phPackage,
+  phQuestion,
+  phSun,
+  phTelevisionSimple,
+  phThermometerSimple,
+  phTray,
+  phWifiHigh,
+  phWrench,
+} from "../icons.ts";
 
 export interface Template {
   readonly id: string;
@@ -18,12 +35,43 @@ export interface Template {
   readonly flow?: Partial<Flow>;
   /** Ids of the skills to attach with it. */
   readonly skills?: ReadonlyArray<string>;
+  /** The path of its icon, where its list draws one of its own. */
+  readonly icon?: string;
   /** Choices to pick between, each with its own text. */
-  readonly subitems?: ReadonlyArray<{
-    readonly label: string;
-    readonly text: string;
-  }>;
+  readonly subitems?: ReadonlyArray<Choice>;
 }
+
+interface Choice {
+  readonly label: string;
+  readonly text: string;
+  readonly icon?: string;
+  readonly description?: string;
+}
+
+/** A Just ask starter whose last choice is its own text, to carry on from. */
+const withOther = (
+  starter: Omit<Template, "group" | "subitems">,
+  choices: ReadonlyArray<Choice>,
+): Template => ({
+  ...starter,
+  group: "More ideas",
+  subitems: [
+    ...choices,
+    { label: "Something else", icon: phDotsThree, text: starter.text },
+  ],
+});
+
+const cameras: Choice = {
+  label: "Cameras",
+  icon: phCamera,
+  text: "The cameras aren't working. ",
+};
+
+const homeAssistant: Choice = {
+  label: "Home Assistant",
+  icon: phHouse,
+  text: "Home Assistant isn't working. ",
+};
 
 export const templates: ReadonlyArray<Template> = [
   {
@@ -177,5 +225,120 @@ export const templates: ReadonlyArray<Template> = [
     scope: "project",
     text: "Check what changed since the last tag, draft release notes in Groundwork format, and flag any blockers.",
     skills: ["groundwork-release-notes"],
+  },
+  // Just ask's starters. A light user reads the home ones, so they never name
+  // what answers or what runs it
+  withOther(
+    {
+      id: "home-broken",
+      title: "Something isn't working",
+      description: "Cameras, Wi-Fi, TV",
+      icon: phWrench,
+      scope: "simple-home",
+      text: "Something isn't working: ",
+    },
+    [
+      cameras,
+      homeAssistant,
+      {
+        label: "Internet or Wi-Fi",
+        icon: phWifiHigh,
+        text: "The Wi-Fi isn't working. ",
+      },
+      {
+        label: "TV",
+        icon: phTelevisionSimple,
+        text: "The TV isn't working. ",
+      },
+    ],
+  ),
+  withOther(
+    {
+      id: "home-ask",
+      title: "Ask about…",
+      description: "The door, a delivery, today",
+      icon: phQuestion,
+      scope: "simple-home",
+      text: "I'd like to know ",
+    },
+    [
+      {
+        label: "What happened today",
+        icon: phHouse,
+        text: "What happened at home today?",
+      },
+      {
+        label: "Who's been at the door",
+        icon: phCamera,
+        text: "Who's been at the door ",
+      },
+      { label: "A delivery", icon: phPackage, text: "Did a delivery come " },
+      {
+        label: "Heating",
+        icon: phThermometerSimple,
+        text: "Why is the heating ",
+      },
+    ],
+  ),
+  withOther(
+    {
+      id: "user-broken",
+      title: "Something isn't working",
+      description: "Cameras, network, server",
+      icon: phWrench,
+      scope: "simple-user",
+      text: "Something isn't working: ",
+    },
+    [
+      { ...cameras, description: "Kestrel" },
+      homeAssistant,
+      {
+        label: "Network",
+        icon: phWifiHigh,
+        text: "The network isn't working. ",
+      },
+      {
+        label: "Server",
+        icon: phHardDrives,
+        text: "The server isn't working. ",
+      },
+    ],
+  ),
+  withOther(
+    {
+      id: "user-ask",
+      title: "Ask about…",
+      description: "What needs you, what changed",
+      icon: phQuestion,
+      scope: "simple-user",
+      text: "I'd like to know ",
+    },
+    [
+      { label: "What needs me", icon: phTray, text: "What needs me today?" },
+      {
+        label: "What changed",
+        icon: phSun,
+        text: "What changed since yesterday?",
+      },
+      {
+        label: "The house",
+        icon: phHouse,
+        text: "What happened at home today?",
+      },
+    ],
+  ),
+  {
+    id: "user-note",
+    title: "Note this…",
+    description: "An idea, a to-do, a bug",
+    icon: phNotePencil,
+    group: "More ideas",
+    scope: "simple-user",
+    text: "Note this: ",
+    subitems: [
+      { label: "Idea", icon: phLightbulb, text: "Idea: " },
+      { label: "To-do", icon: phCalendarBlank, text: "To do: " },
+      { label: "Bug", icon: phWrench, text: "I found a bug: " },
+    ],
   },
 ];

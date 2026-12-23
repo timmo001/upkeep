@@ -354,10 +354,13 @@ workers that fetch it for a session can read it.
 For a light user, a link or text shared to it goes into the box, unsent, with no
 picker, and the share sheet lists only the app itself.
 
-Above the box, a row of suggestions scrolls sideways, as a keyboard's does:
-pressing one puts its words in the box to send or change. It holds up to four
-next replies General offered with its latest answer, when nothing has been said
-since, then a few things worth asking.
+While the box is empty, **Ideas** stands where **Send** was. It opens one sheet:
+up to four next replies General offered with its latest answer, when nothing has
+been said since, then a few starters such as **Something isn't working**, each
+with choices of its own. A pick puts its words in the box to send or change, and
+never sends them. While those replies haven't been looked at, the button reads
+how many there are, such as **3 suggestions**. A light user's starters are about
+the house; yours add notes and the server.
 
 **Start from scratch**, once confirmed, takes the earlier messages off every
 page of that thread. They stay stored. The next request starts a new

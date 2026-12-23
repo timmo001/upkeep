@@ -50,7 +50,8 @@
  *
  * `plain` cuts it down for a light user's page: the box, +, voice and Send,
  * the + offering only photos and files, no one named, nothing to stop or
- * steer, and `prompt` as its hint.
+ * steer, and `prompt` as its hint. With `ideas`, a button so named takes
+ * Send's place while the box is empty, and fires `composer-ideas`.
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -77,6 +78,7 @@ import {
   phImage,
   phInfo,
   phKeyboard,
+  phLightbulb,
   phMicrophone,
   phMonitor,
   phPlus,
@@ -126,6 +128,9 @@ const catalogLimit = 5000;
 
 /** How long Undo stands where Clear was. */
 const undoLimit = 6000;
+
+/** How long Send stays greyed after sending, before Ideas takes its place. */
+const sentPause = 1000;
 
 /** What Clear took from the box. */
 interface Cleared {
@@ -272,6 +277,8 @@ export class Composer extends LitElement {
     announce: {},
     plain: { type: Boolean },
     prompt: {},
+    ideas: {},
+    justSent: { state: true },
     catalog: { attribute: false },
     catalogFailure: { attribute: false },
     upkeep: { attribute: false },
@@ -667,6 +674,9 @@ export class Composer extends LitElement {
   declare plain: boolean;
   /** The plain box's hint. */
   declare prompt: string;
+  /** What the Ideas button says, where the page offers ideas. */
+  declare ideas: string | undefined;
+  declare private justSent: boolean;
   /** What the box can offer, once the chat has read it. */
   declare catalog: Catalog | undefined;
   /** Why the catalogue couldn't be read, as a sentence. */
@@ -700,6 +710,7 @@ export class Composer extends LitElement {
   /** A Send waiting for the catalogue. */
   private held: { steer: boolean; readonly timer: number } | undefined;
   private undoTimer: number | undefined;
+  private sentTimer: number | undefined;
   // Each coordinator's files, while another's chat is open
   private readonly kept = new Map<string, ReadonlyArray<Attached>>();
 
@@ -725,6 +736,8 @@ export class Composer extends LitElement {
     this.announce = "";
     this.plain = false;
     this.prompt = "";
+    this.ideas = undefined;
+    this.justSent = false;
     this.catalog = undefined;
     this.catalogFailure = undefined;
     this.upkeep = undefined;
@@ -789,6 +802,8 @@ export class Composer extends LitElement {
     this.loaded = undefined;
     this.unhold();
     this.forget();
+    window.clearTimeout(this.sentTimer);
+    this.justSent = false;
   }
 
   /** Keeps the box's text under the coordinator it was written for. */
@@ -1068,6 +1083,14 @@ export class Composer extends LitElement {
       this.setItems(items);
       this.problem = "Couldn't send that, try again";
       this.keep();
+    }
+
+    if (accepted && this.ideas !== undefined) {
+      window.clearTimeout(this.sentTimer);
+      this.justSent = true;
+      this.sentTimer = window.setTimeout(() => {
+        this.justSent = false;
+      }, sentPause);
     }
 
     // The pointer or the Send button had the focus; typing carries on from here
@@ -1975,10 +1998,42 @@ export class Composer extends LitElement {
     >`;
   }
 
+  /**
+   * Ideas, in Send's place while there's nothing to send or bring back. Send
+   * stays greyed a moment after sending, so a second tap doesn't open Ideas.
+   */
+  private sendView() {
+    const ideas = this.ideas;
+
+    return ideas !== undefined &&
+      this.bare &&
+      this.cleared === undefined &&
+      !this.justSent &&
+      this.blocked === undefined
+      ? html`<gw-button
+          data-ideas
+          appearance="filled"
+          icon=${phLightbulb}
+          @click=${(event: Event) =>
+            this.dispatchEvent(
+              new CustomEvent("composer-ideas", {
+                detail: { anchor: event.currentTarget },
+              }),
+            )}
+          >${ideas}</gw-button
+        >`
+      : html`<gw-button
+          type="submit"
+          data-send
+          appearance="accent"
+          icon=${phArrowUp}
+          ?disabled=${this.blank || this.blocked !== undefined}
+          >Send</gw-button
+        >`;
+  }
+
   private plainView() {
     const touch = touchFirst();
-
-    const unsendable = this.blank || this.blocked !== undefined;
 
     return html`<form
       class="composer"
@@ -2012,17 +2067,7 @@ export class Composer extends LitElement {
       ${this.filesView()} ${this.problemView()}
       <div class="toolbar plain">
         ${this.addView("medium")} ${this.clearView("medium")}
-        <div class="act">
-          ${this.swapView("medium")}
-          <gw-button
-            type="submit"
-            data-send
-            appearance="accent"
-            icon=${phArrowUp}
-            ?disabled=${unsendable}
-            >Send</gw-button
-          >
-        </div>
+        <div class="act">${this.swapView("medium")} ${this.sendView()}</div>
       </div>
       <span class="sr" id="how"
         >${touch ? "Ctrl+Enter to send, Enter for a new line" : "Enter to send, Shift+Enter for a new line"}.
