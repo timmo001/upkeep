@@ -3038,6 +3038,38 @@ test("a landing works with unrelated uncommitted edits when the remote has moved
   );
 });
 
+test("saves of one page land in the order they came, past one given up in the queue", async () => {
+  await run(
+    Effect.gen(function* () {
+      const hooks = yield* AutomationHooks;
+      const save = (text: string) =>
+        Effect.forkChild(
+          hooks.write({
+            path: path("repos/timmo001/kestrel.md"),
+            text: `# Kestrel\n\n${text}\n`,
+          }),
+        );
+
+      yield* edit("repos/timmo001/kestrel.md", "# Kestrel\n\nTheirs.\n");
+
+      const older = yield* save("Older.");
+      yield* realMillis(500);
+      const dropped = yield* save("Dropped.");
+      yield* realMillis(100);
+      yield* Fiber.interrupt(dropped);
+
+      yield* inCheckout(["commit", "--quiet", "-am", "Theirs"]);
+      const newer = yield* save("Newer.");
+      yield* realMillis(500);
+      yield* waitOut(older);
+      yield* waitOut(newer);
+
+      expect(yield* read("repos/timmo001/kestrel.md")).toContain("Newer.");
+      expect(yield* dirty).toBe("");
+    }),
+  );
+});
+
 test("an ignored file is never written over, by a pull or by a save", async () => {
   await run(
     Effect.gen(function* () {

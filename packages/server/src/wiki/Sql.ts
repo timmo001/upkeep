@@ -97,6 +97,7 @@ import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
   Clock,
   DateTime,
+  Deferred,
   Effect,
   Exit,
   FileSystem,
@@ -2443,6 +2444,39 @@ export const layerSql = Layer.effect(
       );
     });
 
+    /** For each page with saves in hand, the end of the newest one. */
+    const saving = new Map<string, Effect.Effect<void>>();
+
+    /**
+     * Runs one page's saves one at a time, in the order they came: one that
+     * waits out a blocked write holds its text without the lock, and would
+     * otherwise land over a newer one.
+     */
+    const inTurn = <A, E, R>(file: string, save: Effect.Effect<A, E, R>) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const before = saving.get(file) ?? Effect.void;
+          const done = Deferred.makeUnsafe<void>();
+          const turn = Deferred.await(done);
+          saving.set(file, turn);
+
+          return { before, done, turn };
+        }),
+        ({ before }) => Effect.andThen(before, save),
+        // One interrupted while queued keeps its place until the one ahead ends
+        ({ before, done, turn }) =>
+          before.pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                Deferred.doneUnsafe(done, Effect.void);
+
+                if (saving.get(file) === turn) saving.delete(file);
+              }),
+            ),
+            Effect.forkDetach,
+          ),
+      );
+
     /** A page written whole and committed, with no proposal and no landing guard: the user's own edit from the dashboard, or a coordinator's state page. */
     const saveFile = Effect.fn("Wiki.write")(function* (
       input: Save,
@@ -2454,21 +2488,28 @@ export const layerSql = Layer.effect(
       if (!isSafe(input.path))
         return yield* failed(`${input.path} isn't a path in the wiki`);
 
-      yield* retryBlocked(
-        checkout.withPermit(
-          commitChanges(
-            () => ({
-              subject: `Save ${input.path}`,
-              trailers: [`Saved-by: ${by}`],
-            }),
-            ({ write }) =>
-              Effect.gen(function* () {
-                yield* write(fileOf(config.wikiDir, input.path), input.text);
+      const file = fileOf(config.wikiDir, input.path);
 
-                return [
-                  input.path.endsWith(".md") ? input.path : `${input.path}.md`,
-                ];
+      yield* inTurn(
+        file,
+        retryBlocked(
+          checkout.withPermit(
+            commitChanges(
+              () => ({
+                subject: `Save ${input.path}`,
+                trailers: [`Saved-by: ${by}`],
               }),
+              ({ write }) =>
+                Effect.gen(function* () {
+                  yield* write(file, input.text);
+
+                  return [
+                    input.path.endsWith(".md")
+                      ? input.path
+                      : `${input.path}.md`,
+                  ];
+                }),
+            ),
           ),
         ),
       ).pipe(
