@@ -40,6 +40,7 @@ import {
   Effect,
   FileSystem,
   Exit,
+  identity,
   Layer,
   Option,
   Predicate,
@@ -704,15 +705,27 @@ export const make = Effect.gen(function* () {
       const attempt = Effect.gen(function* () {
         const ledger = yield* Tracking;
 
-        /** The session's turn to its end; none when OpenCode no longer has it, so another is started. */
-        const turnOf = (session: SessionId, since: number) =>
-          readTurn(
-            spec.title,
-            session,
-            spec.contract,
-            spec.closing,
-            spec.minutes,
-            since,
+        /**
+         * The session's turn to its end; none when OpenCode no longer has it,
+         * so another is started. A caller that can't be cut off passes
+         * `restore`, so one already due ends the session as any other does.
+         */
+        const turnOf = (
+          session: SessionId,
+          since: number,
+          restore: <A, E, R>(
+            turn: Effect.Effect<A, E, R>,
+          ) => Effect.Effect<A, E, R> = identity,
+        ) =>
+          restore(
+            readTurn(
+              spec.title,
+              session,
+              spec.contract,
+              spec.closing,
+              spec.minutes,
+              since,
+            ),
           ).pipe(
             Effect.map((read) =>
               Option.some({ session, ...read } satisfies Conversation),
@@ -736,8 +749,9 @@ export const make = Effect.gen(function* () {
           yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
 
           // Not cut off between the session's start and the record of it, or a
-          // hand-back there would leave a session no later attempt knows of
-          const session = yield* Effect.uninterruptible(
+          // hand-back there would leave a session no later attempt knows of,
+          // nor from there to the wait, where a session cut off is ended
+          return yield* Effect.uninterruptibleMask((restore) =>
             sessions
               .start({
                 title: spec.title,
@@ -773,12 +787,16 @@ export const make = Effect.gen(function* () {
                       failed(`Coordinator ${error.coordinator} isn't there`),
                     ),
                 }),
+                Effect.tap((started) =>
+                  runLog.info(`Waiting on session ${started.id}`),
+                ),
+                Effect.flatMap((started) =>
+                  Effect.flatMap(Clock.currentTimeMillis, (since) =>
+                    turnOf(started.id, since, restore),
+                  ),
+                ),
               ),
           );
-
-          yield* runLog.info(`Waiting on session ${session.id}`);
-
-          return yield* turnOf(session.id, yield* Clock.currentTimeMillis);
         });
 
         const left = ledger?.earlier(spec.key) ?? Option.none();

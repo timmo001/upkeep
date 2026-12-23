@@ -175,6 +175,8 @@ interface RunAct {
   readonly asks?: true | "fails";
   /** The first attempt is cut off part way through for a lost lease, which keeps its work, or a cancel, which doesn't. */
   readonly cut?: "lost" | "cancel";
+  /** The hand-back or `cut` lands as the session has started, before the run waits on it. */
+  readonly atStart?: true;
 }
 
 type Act = RunAct;
@@ -240,7 +242,7 @@ const Reply = Schema.Struct({
   cut: Schema.NullOr(
     Schema.Struct({
       left: Schema.Number,
-      sessionEnded: Schema.Boolean,
+      ends: Schema.Number,
       workspaceKept: Schema.Boolean,
       uncommitted: Schema.Boolean,
       committed: Schema.Boolean,
@@ -304,6 +306,8 @@ interface FakeSession {
   waited?: true;
   interrupted: boolean;
   ended: boolean;
+  /** How often it's been told to end. */
+  ends: number;
   /** OpenCode came back without it. */
   vanished: boolean;
   /** Set while it has a permission to ask for: how often it's been looked at, when, and what ends its turn. */
@@ -332,6 +336,8 @@ interface App {
   end: End;
   /** Sessions started next ask for a permission, or say they do and then can't be looked at. */
   asks: boolean | "fails";
+  /** The next builder's run is interrupted as its session starts. */
+  cutAtStart: boolean;
   warned: number;
   /** The prompt of the newest builder session. */
   prompted: string;
@@ -672,6 +678,7 @@ const newRuntime = (app: () => App, root: string) => {
           parked: false,
           interrupted: false,
           ended: false,
+          ends: 0,
           vanished: false,
         };
 
@@ -709,6 +716,15 @@ const newRuntime = (app: () => App, root: string) => {
 
         state.sessions.push(created);
 
+        // The start can't be cut off, so this lands as soon as it has returned
+        if (spec.role !== "reviewer" && state.cutAtStart) {
+          state.cutAtStart = false;
+
+          yield* Effect.withFiber((fiber) =>
+            Effect.sync(() => fiber.interruptUnsafe()),
+          );
+        }
+
         return {
           id,
           title: spec.title,
@@ -740,6 +756,7 @@ const newRuntime = (app: () => App, root: string) => {
           state.endedMidOutage += 1;
 
         found.ended = true;
+        found.ends += 1;
 
         return Effect.void;
       }),
@@ -931,6 +948,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       rebase: "none",
       checks: "none",
       parking: false,
+      cutAtStart: false,
       asks: false,
       warned: 0,
       prompted: "",
@@ -969,6 +987,7 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.dropped = false;
     app.endedMidOutage = 0;
     app.parking = false;
+    app.cutAtStart = false;
     app.asks = a.asks ?? false;
     app.warned = 0;
     app.prompted = "";
@@ -1073,9 +1092,10 @@ const agentHost = host<App, Act, Reply, Snap>({
     if (a.handBack === true) {
       // The first attempt is cut off for a hand-back while its builder works,
       // as a draining worker does it; nothing here ends the builder's session
-      let requested = false;
+      let requested = a.atStart === true;
 
       app.parking = true;
+      app.cutAtStart = a.atStart === true;
 
       const first = app.runtime.runFork(
         execution.pipe(
@@ -1089,19 +1109,22 @@ const agentHost = host<App, Act, Reply, Snap>({
         ),
       );
 
-      while (!app.sessions.slice(firstSession).some((each) => each.parked))
-        await Bun.sleep(1);
+      if (a.atStart === true) await app.runtime.runPromise(Fiber.await(first));
+      else {
+        while (!app.sessions.slice(firstSession).some((each) => each.parked))
+          await Bun.sleep(1);
 
-      // The permission is open for an hour before the worker drains
-      const asked = app.sessions.slice(firstSession)[0]?.asks;
+        // The permission is open for an hour before the worker drains
+        const asked = app.sessions.slice(firstSession)[0]?.asks;
 
-      while (asked !== undefined && asked.looks < 60) {
-        await app.runtime.runPromise(TestClock.adjust("1 minute"));
-        await Bun.sleep(1);
+        while (asked !== undefined && asked.looks < 60) {
+          await app.runtime.runPromise(TestClock.adjust("1 minute"));
+          await Bun.sleep(1);
+        }
+
+        requested = true;
+        await app.runtime.runPromise(Fiber.interrupt(first));
       }
-
-      requested = true;
-      await app.runtime.runPromise(Fiber.interrupt(first));
 
       const parked = app.sessions
         .slice(firstSession)
@@ -1131,7 +1154,26 @@ const agentHost = host<App, Act, Reply, Snap>({
     if (a.cut !== undefined) {
       // The first attempt is cut off while its builder is part way through: a
       // commit made, a file not yet committed
+      let where = "";
+      let commit = "";
+
+      const work = (directory: string) => {
+        where = directory;
+        commitIn(app, where);
+        commit = `agent-${app.commits - 1}.txt`;
+        writeFileSync(`${where}/half-done.txt`, "half done\n");
+      };
+
       app.parking = true;
+
+      if (a.atStart === true) {
+        app.cutAtStart = true;
+        app.starting = (directory) => {
+          app.starting = () => {};
+
+          work(directory);
+        };
+      }
 
       const first = app.runtime.runFork(
         execution.pipe(
@@ -1145,28 +1187,24 @@ const agentHost = host<App, Act, Reply, Snap>({
         ),
       );
 
-      while (!app.sessions.slice(firstSession).some((each) => each.waited))
-        await Bun.sleep(1);
+      if (a.atStart === true) await app.runtime.runPromise(Fiber.await(first));
+      else {
+        while (!app.sessions.slice(firstSession).some((each) => each.waited))
+          await Bun.sleep(1);
+
+        work(app.sessions[firstSession]?.directory ?? "");
+        await app.runtime.runPromise(Fiber.interrupt(first));
+      }
 
       const parked = app.sessions
         .slice(firstSession)
         .find((each) => each.parked);
 
-      const where = parked?.directory ?? "";
-
-      commitIn(app, where);
-
-      const commit = `agent-${app.commits - 1}.txt`;
-
-      writeFileSync(`${where}/half-done.txt`, "half done\n");
-
-      await app.runtime.runPromise(Fiber.interrupt(first));
-
       const kept = existsSync(where);
 
       cut = {
         left,
-        sessionEnded: parked?.ended === true,
+        ends: parked?.ends ?? 0,
         workspaceKept: kept,
         uncommitted: existsSync(`${where}/half-done.txt`),
         committed:
@@ -1507,10 +1545,11 @@ const runs: ReadonlyArray<RunAct> = [
   },
   { ...plain("findings", "valid", false), handBack: true, asks: true },
   { ...plain("findings", "valid", false), asks: "fails" },
-  ...(["lost", "cancel"] as const).map((cut): RunAct => ({
-    ...plain("change", "valid", false),
-    cut,
-  })),
+  ...(["lost", "cancel"] as const).flatMap((cut): Array<RunAct> => [
+    { ...plain("change", "valid", false), cut },
+    { ...plain("change", "valid", false), cut, atStart: true },
+  ]),
+  { ...plain("change", "valid", false), handBack: true, atStart: true },
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -1616,7 +1655,7 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
       expect(reply.cut, `a-${a.cut}-run-keeps-what-it-should`).toEqual({
         left: 0,
-        sessionEnded: true,
+        ends: 1,
         workspaceKept: keeps,
         uncommitted: keeps,
         committed: keeps,
