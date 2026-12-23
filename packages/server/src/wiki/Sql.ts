@@ -95,6 +95,7 @@ import { nextLanding, named } from "@upkeep/api/wiki/landing";
 import { headingProblem, rewrite, sectionOf } from "@upkeep/api/wiki/rewrite";
 import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import {
+  Cause,
   Clock,
   DateTime,
   Deferred,
@@ -1485,8 +1486,10 @@ export const layerSql = Layer.effect(
       yield* git
         .run(["rebase", "--quiet", "--no-autostash", "--fork-point", upstream])
         .pipe(
-          Effect.onError(() =>
-            theirs
+          Effect.onError((cause) =>
+            // Git says so too when theirs started after the check
+            theirs ||
+            /already a rebase-(merge|apply) directory/.test(Cause.pretty(cause))
               ? Effect.void
               : git.attempt(["rebase", "--abort"]).pipe(Effect.ignore),
           ),
