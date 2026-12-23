@@ -13,6 +13,9 @@
  * top, which a bar there would hide. The element holds the room it takes in
  * the page's layout, so the page sits above it rather than under it.
  */
+// Up front, not on demand: after an update their chunks are gone from the server
+import "@timmo001/groundwork-ui/define/gw-banner.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
@@ -81,9 +84,6 @@ export class Reload extends LitElement {
 
     if (running === undefined) return;
 
-    // Defined on demand, so a page that's never behind doesn't load them here
-    void import("@timmo001/groundwork-ui/define/gw-banner.ts");
-    void import("@timmo001/groundwork-ui/define/gw-button.ts");
     this.running = running;
   };
 

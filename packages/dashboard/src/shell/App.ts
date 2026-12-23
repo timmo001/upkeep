@@ -37,8 +37,6 @@ import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import { shortcutKey } from "@timmo001/groundwork-ui/keys.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
-// Up front for `reload.ts`: after an update its chunk is gone from the server
-import "@timmo001/groundwork-ui/define/gw-banner.ts";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
