@@ -2417,6 +2417,7 @@ export const layerSql = Layer.effectContext(
     // A session's subagents go with it, deepest first, as archiving it always did
     const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
       const asked = yield* requireRow(input.session);
+
       // A waiting start's id ends what it became
       const row =
         waitingStart(asked.id) && asked.state === "ended"
@@ -5151,8 +5152,10 @@ export const layerSql = Layer.effectContext(
       Effect.forkScoped,
     );
 
+    // A machine says it's connected just before it says how loaded it is, so let the two arrive
     yield* machines.changes().pipe(
       Stream.filter((all) => all.some(canTakeWork)),
+      Stream.debounce("2 seconds"),
       Stream.runForEach(() => drainSoon),
       Effect.forkScoped,
     );

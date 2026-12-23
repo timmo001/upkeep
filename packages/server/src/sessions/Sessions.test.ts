@@ -5573,6 +5573,7 @@ test("a wake sent to a waiting start reaches what it becomes, and so does readin
       });
 
       const stored = yield* wakeRows;
+
       const before = yield* sessions.transcript({
         session: waiting.id,
         limit: 10,
@@ -5636,6 +5637,7 @@ test("ending a waiting start cancels it, and one ended while its machine is star
         ),
       );
       yield* fixture.busy("alpha", false);
+      yield* settle;
       yield* Deferred.await(entered);
       yield* sessions.end({ session: again.id });
       yield* Deferred.succeed(answer, undefined);
@@ -5661,10 +5663,12 @@ test("a restarted server launches what was left waiting once a machine with room
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const fixture = yield* Fixture;
+
       const context =
         yield* Effect.context<
           Layer.Success<ReturnType<typeof withoutSessions>>
         >();
+
       const server = Layer.build(Layer.fresh(layerSql)).pipe(
         Effect.provideContext(context),
         Effect.map((built) => Context.get(built, Service)),
