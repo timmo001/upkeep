@@ -340,19 +340,33 @@ export const sessionsOn = (
     ];
   });
 
-/** The sheets as a nav list under a Sheets heading, each with its icon and Decisions with the count that needs the user, the same as the command menu offers them. */
+/** The sheets the command menu offers, as the column's two nav lists: those always shown, under a Sheets heading, and those kept under Show more. Each has its icon, and Decisions the count that needs the user. */
 export const sheetsNav = (
-  sheets: ReadonlyArray<{ readonly id: string; readonly title: string }>,
+  sheets: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly folded: boolean;
+  }>,
   needs: number,
-): ReadonlyArray<NavItem> => [
-  {
-    label: "Sheets",
-    heading: true,
-    children: sheets.map((sheet) => ({
-      label: sheet.title,
-      value: sheet.id,
-      icon: sheetIconOf(sheet.id),
-      ...needsChip(sheet.id, needs),
-    })),
-  },
-];
+) => {
+  const rows = (folded: boolean) =>
+    sheets.flatMap((sheet): ReadonlyArray<NavItem> =>
+      sheet.folded === folded
+        ? [
+            {
+              label: sheet.title,
+              value: sheet.id,
+              icon: sheetIconOf(sheet.id),
+              ...needsChip(sheet.id, needs),
+            },
+          ]
+        : [],
+    );
+
+  return {
+    shown: [
+      { label: "Sheets", heading: true, children: rows(false) },
+    ] satisfies ReadonlyArray<NavItem>,
+    folded: rows(true),
+  };
+};

@@ -22,6 +22,8 @@ export interface Area {
   readonly tag: string;
   /** A sheet the command menu lists first, as its own group. */
   readonly launcher: boolean;
+  /** A launcher the left column keeps under Show more. */
+  readonly folded?: boolean;
   /** A sheet that is more than a list: about three quarters of the window up to a cap, still over the page (`data-wide` on its `gw-sheet`; the width is one setting in the shell). */
   readonly wide?: boolean;
   readonly load: () => Promise<object>;
@@ -74,6 +76,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-activity",
     launcher: true,
+    folded: true,
     wide: true,
     load: () => import("../activity/index.ts"),
   },
@@ -101,6 +104,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-commits",
     launcher: true,
+    folded: true,
     wide: true,
     load: () => import("../commits/index.ts"),
   },
@@ -110,6 +114,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-work",
     launcher: true,
+    folded: true,
     wide: true,
     load: () => import("../work/index.ts"),
   },
@@ -128,6 +133,7 @@ export const areas = [
     place: "sheet",
     tag: "upkeep-settings",
     launcher: true,
+    folded: true,
     wide: true,
     load: () => import("../settings/index.ts"),
   },
@@ -181,5 +187,13 @@ export const isSheet = (id: string | null | undefined): id is SheetId =>
 
 /** The sheets offered by name, in the order they show: the command menu's Sheets group and the left column's list are both made from these. */
 export const launchers = areas.flatMap((area) =>
-  area.launcher ? [{ id: area.id, title: area.title }] : [],
+  area.launcher
+    ? [
+        {
+          id: area.id,
+          title: area.title,
+          folded: "folded" in area && area.folded,
+        },
+      ]
+    : [],
 );

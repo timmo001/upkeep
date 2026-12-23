@@ -17,13 +17,15 @@
  * the snapshot, never on a timer. Changes that arrive while the snapshot
  * loads are applied over it, in the order they came. The permissions asked
  * come from the page's one held feed. Its foot holds the sheets, the same
- * list the command menu offers, as a second nav list pinned below the tree:
+ * list the command menu offers, as nav lists pinned below the tree, the less
+ * used ones folded behind Show more, which stays as it was left on the device.
  * Decisions carries the count that needs the user, and the sheet open is current.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
@@ -243,10 +245,55 @@ export class Sessions extends LitElement {
         --gw-color-surface-lower,
         var(--gw-color-surface-default)
       );
+      /* Show more open on a short window: the foot scrolls rather than
+         leaving the screen */
+      max-block-size: 70dvh;
+      overflow-y: auto;
     }
 
     .foot gw-divider {
       margin-block: var(--gw-space-2, 0.5rem);
+    }
+
+    /* Show more sits flat in the list, with no box: its label and rows start
+       where those above do */
+    gw-expansion.show-more {
+      --gw-expansion-background: transparent;
+      --gw-expansion-summary-height: var(--gw-nav-list-row-height, 2.25rem);
+      --gw-expansion-toggle-size: 1.375rem;
+      margin-block-start: 2px;
+    }
+
+    @media (pointer: coarse) {
+      gw-expansion.show-more {
+        --gw-expansion-summary-height: var(--gw-target-min, 2.75rem);
+      }
+    }
+
+    gw-expansion.show-more::part(details) {
+      border: 0;
+    }
+
+    gw-expansion.show-more::part(summary) {
+      gap: var(--gw-space-2, 0.5rem);
+      padding: 0 var(--gw-space-2, 0.5rem);
+      border-radius: var(--gw-radius-control);
+    }
+
+    /* Inside the row, as the rows' own, so the foot's scroll never clips it */
+    gw-expansion.show-more::part(summary):focus-visible {
+      outline-offset: calc(-1 * var(--gw-focus-width));
+    }
+
+    gw-expansion.show-more::part(heading) {
+      font-size: var(--gw-font-size-m);
+      font-weight: inherit;
+      color: var(--gw-color-text-primary);
+    }
+
+    gw-expansion.show-more::part(content) {
+      padding: 2px 0 0;
+      border: 0;
     }
 
     /* The chips carry the state and the time: give them room to read. A name
@@ -1386,6 +1433,13 @@ export class Sessions extends LitElement {
         ? coordinatorKey(selected?.coordinator ?? CoordinatorId.make("general"))
         : sessionKey(selected.session);
 
+    const sheets = this.sheets(
+      launchers,
+      needCount(this.held.items, this.handoverConsumer.value ?? 0),
+    );
+
+    const open = this.openConsumer.value?.sheet ?? "";
+
     return html`${
         note === undefined
           ? nothing
@@ -1480,13 +1534,23 @@ export class Sessions extends LitElement {
         <gw-nav-list
           class="sheets"
           label="Sheets"
-          current=${this.openConsumer.value?.sheet ?? ""}
-          .items=${this.sheets(
-            launchers,
-            needCount(this.held.items, this.handoverConsumer.value ?? 0),
-          )}
+          current=${open}
+          .items=${sheets.shown}
           @pick=${this.onSheet}
         ></gw-nav-list>
+        <gw-expansion
+          class="show-more"
+          heading="Show more"
+          storage-key="upkeep.nav.more-sheets"
+        >
+          <gw-nav-list
+            class="more-sheets"
+            label="More sheets"
+            current=${open}
+            .items=${sheets.folded}
+            @pick=${this.onSheet}
+          ></gw-nav-list>
+        </gw-expansion>
       </div>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>

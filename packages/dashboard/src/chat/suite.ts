@@ -62,6 +62,7 @@ export type ChatAction =
   | { kind: "row-archive"; id: string }
   | { kind: "fold-key"; id: string }
   | { kind: "sheet-pick"; id: string }
+  | { kind: "more-press" }
   | { kind: "share"; to: string; link: string; byShortcut: boolean }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
 
@@ -306,11 +307,17 @@ const Extra = Schema.Struct({
         ticked: Schema.Number,
       }),
     ),
-    /** The sheets pinned at the column's foot: their keys, Decisions' chip, the one marked current, and the foot's edges while it is drawn (null when the column is shut), with the last press on one and the sheet open straight after it. */
+    /** The sheets pinned at the column's foot: the keys of the rows always shown and of those under Show more, Decisions' chip, the one each list marks current, whether Show more is open and whether the last press on it left it so, and the foot's edges while it is drawn (null when the column is shut), with the last press on a row and the sheet open straight after it. */
     sheets: Schema.Struct({
       keys: Schema.Array(Schema.String),
       chip: Schema.String,
       current: Schema.String,
+      more: Schema.Struct({
+        keys: Schema.Array(Schema.String),
+        current: Schema.String,
+        open: Schema.Boolean,
+        pressed: Schema.Boolean,
+      }),
       foot: Schema.NullOr(
         Schema.Struct({ top: Schema.Number, bottom: Schema.Number }),
       ),
@@ -357,6 +364,7 @@ const extraKinds: ReadonlyArray<string> = [
   "row-archive",
   "fold-key",
   "sheet-pick",
+  "more-press",
   "bulk-archive",
   "share",
 ];
@@ -906,22 +914,50 @@ const doChat = async (page: Page, action: ChatAction) => {
       });
     }, action.id);
 
-  if (action.kind === "sheet-pick")
-    return page.evaluate((id) => {
-      const link = document
-        .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-sessions")
-        ?.shadowRoot?.querySelector("gw-nav-list.sheets")
-        ?.shadowRoot?.querySelector(`[part~=link][data-key="${id}"]`);
+  // A folded sheet's row is pressed as a person would: Show more first
+  if (action.kind === "sheet-pick" || action.kind === "more-press")
+    return page.evaluate(
+      async (id) => {
+        const column = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-sessions")?.shadowRoot;
 
-      if (!(link instanceof HTMLElement)) return;
+        const more = column?.querySelector("gw-expansion.show-more");
+        const details = more?.shadowRoot?.querySelector("details");
 
-      link.click();
-      document.documentElement.dataset["tearSheetPick"] = JSON.stringify({
-        id,
-        sheet: new URL(location.href).searchParams.get("sheet"),
-      });
-    }, action.id);
+        const rowIn = (list: string) =>
+          column
+            ?.querySelector(list)
+            ?.shadowRoot?.querySelector(`[part~=link][data-key="${id}"]`);
+
+        const folded = rowIn("gw-nav-list.more-sheets");
+
+        if (
+          more != null &&
+          details != null &&
+          (id === null || (folded != null && !details.open))
+        ) {
+          const toggled = new Promise((resolve) => {
+            more.addEventListener("toggle", resolve, { once: true });
+          });
+
+          more.shadowRoot?.querySelector("summary")?.click();
+          await toggled;
+          document.documentElement.dataset["tearMore"] = String(details.open);
+        }
+
+        const link = folded ?? rowIn("gw-nav-list.sheets");
+
+        if (!(link instanceof HTMLElement)) return;
+
+        link.click();
+        document.documentElement.dataset["tearSheetPick"] = JSON.stringify({
+          id,
+          sheet: new URL(location.href).searchParams.get("sheet"),
+        });
+      },
+      action.kind === "sheet-pick" ? action.id : null,
+    );
 
   if (action.kind === "bulk-archive")
     return page.evaluate(async (ids) => {
@@ -1608,6 +1644,13 @@ const extra = (page: Page) =>
         ),
         sheets: (() => {
           const list = columnRoot?.querySelector("gw-nav-list.sheets");
+          const moreList = columnRoot?.querySelector("gw-nav-list.more-sheets");
+
+          const keysOf = (of: Element | null | undefined) =>
+            [...(of?.shadowRoot?.querySelectorAll("[part~=link]") ?? [])].map(
+              (link) => link.getAttribute("data-key") ?? "",
+            );
+
           const foot = columnRoot?.querySelector(".foot");
           const box = foot?.getBoundingClientRect();
 
@@ -1617,11 +1660,18 @@ const extra = (page: Page) =>
             getComputedStyle(foot).visibility === "visible";
 
           return {
-            keys: [
-              ...(list?.shadowRoot?.querySelectorAll("[part~=link]") ?? []),
-            ].map((link) => link.getAttribute("data-key") ?? ""),
+            keys: keysOf(list),
             chip: text(list?.shadowRoot?.querySelector("gw-chip")),
             current: list?.getAttribute("current") ?? "",
+            more: {
+              keys: keysOf(moreList),
+              current: moreList?.getAttribute("current") ?? "",
+              open:
+                columnRoot
+                  ?.querySelector("gw-expansion.show-more")
+                  ?.shadowRoot?.querySelector("details")?.open ?? false,
+              pressed: document.documentElement.dataset["tearMore"] === "true",
+            },
             foot:
               shown && box !== undefined
                 ? { top: box.top, bottom: box.bottom }

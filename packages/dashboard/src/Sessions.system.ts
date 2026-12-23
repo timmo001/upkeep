@@ -255,6 +255,7 @@ export default areaTest<Server>({
           page: { kind: "sheet-pick", id },
         }),
       ),
+      choice<Action<ChatAction, Server>>({ page: { kind: "more-press" } }),
       choice<Action<ChatAction, Server>>({ page: { kind: "close" } }),
       ...snap.column.folds.map((fold) =>
         choice<Action<ChatAction, Server>>({
@@ -553,20 +554,35 @@ export default areaTest<Server>({
       expect(row.label !== "", "a-row-always-says-something").toEqual(true);
     }
 
-    // The sheets are pinned at the column's foot, from the list the command
-    // menu offers, with Decisions' count the header shows, the open sheet
-    // marked, kept in view however long the tree, and each press opens its sheet
+    // The sheets are pinned at the column's foot, those the command menu offers,
+    // the less used ones folded behind Show more, with Decisions' count the
+    // header shows, the open sheet marked, kept in view however long the tree,
+    // and each press opens its sheet
     const { sheets } = snap.column;
 
-    expect(sheets.keys, "the-column-lists-the-sheets-the-menu-offers").toEqual(
-      launchers,
+    expect(sheets.keys, "the-column-always-lists-three-sheets").toEqual([
+      "decisions",
+      "pull-requests",
+      "automations",
+    ]);
+    expect(sheets.more.keys, "show-more-holds-the-rest").toEqual([
+      "activity",
+      "commits",
+      "work",
+      "settings",
+    ]);
+    // Shut until pressed, then as it was left, through sheets opened another way
+    // and the column drawn again
+    expect(sheets.more.open, "show-more-is-as-it-was-left").toEqual(
+      sheets.more.pressed,
     );
     expect(sheets.chip, "decisions-carries-the-count-the-header-shows").toEqual(
       (snap.heldCount ?? 0) > 0 ? String(snap.heldCount) : "",
     );
-    expect(sheets.current, "the-open-sheet-is-marked-current").toEqual(
-      snap.sheet ?? "",
-    );
+    expect(
+      [sheets.current, sheets.more.current],
+      "the-open-sheet-is-marked-current",
+    ).toEqual([snap.sheet ?? "", snap.sheet ?? ""]);
 
     if (sheets.foot !== null)
       expect(

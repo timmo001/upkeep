@@ -94,11 +94,17 @@ When the coordinator has no session, or the server says its session has ended or
 isn't there, **Send** starts a new session with your message as its first. The
 card says so beforehand, in a note above the box.
 
-Activity has no button of its own: it opens from the Activity card at the foot of
-the Needs you column (inside the Needs you sheet on a phone) and from the command
-menu. The header has the command menu's jump button, which carries a count of
-what's waiting and
-reaches every other sheet (**Decisions**, **Work**, **Automations**,
+The foot of the left column lists the sheets: **Decisions**, with the count of
+what's waiting, **Pull requests** and **Automations**, then **Show more**, which
+holds **Activity**, **Commits**, **Work** and **Settings**. **Show more** starts
+closed and stays as you left it on that device. Opening one of its sheets some
+other way leaves it closed.
+
+Activity also opens from the Activity card at the foot of the Needs you column
+(inside the Needs you sheet on a phone). The header has the command menu's jump
+button, which carries a count of what's waiting and
+reaches every sheet (**Activity**, **Decisions**, **Pull requests**,
+**Commits**, **Work**, **Automations**,
 **Settings**), the agents, the wiki and a few themes. A sheet slides over the
 page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
