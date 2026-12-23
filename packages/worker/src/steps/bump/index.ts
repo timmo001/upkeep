@@ -5,7 +5,8 @@
  * for the package in `package.json` files and for the repository's workflows
  * pinned to it, plus every tracked repository's `package.json` files read
  * directly, since code search can miss some. One finding for each tracked
- * consumer still behind. `act`, at most four consumers at a time, edits each
+ * consumer still behind, leaving one where Renovate still runs (the reading
+ * `deps` applies by). `act`, at most four consumers at a time, edits each
  * consumer's pins in a worktree, installs its tools, refreshes its lockfile,
  * commits `Bump <package> to <version>`, then runs the regression check when
  * the release calls for one and the checks at that commit, and pushes. A
@@ -31,6 +32,7 @@ import type { CurrentRun } from "../../runtime/Steps.ts";
 import { land } from "../deps/apply.ts";
 import { Host } from "../deps/Host.ts";
 import * as Lock from "../deps/lock.ts";
+import { leftToRenovate } from "../deps/plan.ts";
 import * as Regression from "../deps/regression.ts";
 import {
   git,
@@ -308,7 +310,7 @@ const behindIn = Effect.fnUntraced(function* (repo: RepoSlug, edit: Edit) {
 
   const client = yield* host.github({ repo, use: "read" });
 
-  return yield* Effect.gen(function* () {
+  const stale = yield* Effect.gen(function* () {
     const { tree } = yield* Api.json(
       {
         endpoint: `repos/${repo}/git/trees/${info.default_branch}?recursive=1`,
@@ -345,6 +347,16 @@ const behindIn = Effect.fnUntraced(function* (repo: RepoSlug, edit: Edit) {
     Effect.provideService(GitHub, client),
     Effect.mapError((error) => host.failure(id, error)),
   );
+
+  if (stale.length === 0) return stale;
+
+  const why = yield* leftToRenovate(id, repo, info.default_branch);
+
+  if (Option.isNone(why)) return stale;
+
+  yield* host.log.info(`${repo}: left, ${why.value}`);
+
+  return [] satisfies ReadonlyArray<Behind>;
 });
 
 const keyOf = (consumer: string, input: StepInput<"bump">) =>

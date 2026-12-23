@@ -8,6 +8,7 @@
  */
 import { Api, GitHub, GitHubHttpError } from "@timmo001/effect-gh";
 import type { RepoSlug } from "@upkeep/api/ids";
+import { StepFailed } from "@upkeep/api/steps";
 import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { Host } from "./Host.ts";
 import { Datasources } from "./engine/Datasources.ts";
@@ -122,6 +123,78 @@ export interface Plan {
   readonly policy: Policy;
   readonly updater: string;
 }
+
+const Listing = Schema.Struct({
+  tree: Schema.Array(
+    Schema.Struct({ path: Schema.String, type: Schema.String }),
+  ),
+  truncated: Schema.optionalKey(Schema.Boolean),
+});
+
+/**
+ * Why a step that isn't `deps` leaves a repository to Renovate, or none when
+ * Renovate is turned off or has no config there: the same reading of the
+ * default branch that `deps` applies by. A config that can't be read for
+ * certain counts as running; only a transient failure fails.
+ */
+export const leftToRenovate = Effect.fnUntraced(function* (
+  step: string,
+  repo: RepoSlug,
+  branch: string,
+) {
+  const host = yield* Host;
+  const updaters = yield* Updaters;
+  const client = yield* host.github({ repo, use: "read" });
+
+  const read: ReadFile = (from, file, ref) =>
+    readRemote(from, file, ref).pipe(Effect.provideService(GitHub, client));
+
+  return yield* Effect.gen(function* () {
+    const listing = yield* Api.json(
+      {
+        endpoint: `repos/${repo}/git/trees/${branch}?recursive=1`,
+        method: "GET",
+      },
+      Listing,
+    ).pipe(
+      Effect.provideService(GitHub, client),
+      Effect.mapError((error) => host.failure(step, error)),
+    );
+
+    const detected = updaters.detect(
+      listing.tree.flatMap((entry) =>
+        entry.type === "blob" ? [entry.path] : [],
+      ),
+    );
+
+    if (Option.isNone(detected))
+      return listing.truncated === true
+        ? Option.some("GitHub cut its file list short, so Renovate may run")
+        : Option.none<string>();
+
+    const policy = yield* updaters.read(repo, detected.value, read);
+
+    return policy.updaterRuns
+      ? Option.some("Renovate updates it")
+      : Option.none<string>();
+  }).pipe(
+    Effect.catch((error) =>
+      error.transient === true
+        ? Effect.fail(
+            new StepFailed({
+              step,
+              message: `${repo}: ${error.message}`,
+              transient: true,
+            }),
+          )
+        : Effect.succeed(
+            Option.some(
+              `its Renovate config couldn't be read: ${error.message}`,
+            ),
+          ),
+    ),
+  );
+}, Effect.provide(Updaters.layer));
 
 /**
  * Plan one repository and log its groups. None when it has no updater

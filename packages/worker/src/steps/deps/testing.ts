@@ -176,8 +176,16 @@ export interface Counters {
 }
 
 /** GitHub's repository endpoint and npm's registry, in memory. */
-export const newHttp = (registry: Registry, counters: Counters) =>
+export const newHttp = (
+  registry: Registry,
+  counters: Counters,
+  github: Readonly<Record<string, Schema.Json>> = {},
+) =>
   HttpClient.make((request, url) => {
+    const answer = github[url.pathname];
+
+    if (answer !== undefined) return json(request, 200, answer);
+
     if (url.hostname === "registry.npmjs.org") {
       if (url.pathname.includes("/-/"))
         return Effect.succeed(
@@ -517,7 +525,11 @@ export const stepLayer = (
  * over the real services with the stand-ins in place. `run` provides the
  * run the step is in, held or not.
  */
-export const openWorld = (slugs: ReadonlyArray<RepoSlug> = [repo]) => {
+export const openWorld = (
+  slugs: ReadonlyArray<RepoSlug> = [repo],
+  /** Extra GitHub answers, by path, for a test that reads through the API. */
+  github: Readonly<Record<string, Schema.Json>> = {},
+) => {
   const root = tempRoot();
   const registry = newRegistry();
   const counters: Counters = { requests: 0, refused: new Set() };
@@ -527,7 +539,12 @@ export const openWorld = (slugs: ReadonlyArray<RepoSlug> = [repo]) => {
   for (const slug of slugs) seed(root, slug);
 
   const runtime = ManagedRuntime.make(
-    stepLayer(root, newHttp(registry, counters), recording, pushes),
+    stepLayer(
+      root,
+      newHttp(registry, counters, github),
+      recording,
+      pushes,
+    ),
   );
 
   let sequence = 0;

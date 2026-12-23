@@ -203,6 +203,9 @@ A step that sweeps the repositories Upkeep follows fails while the list in
 Settings is empty, held as one failure for all of them. Saving Settings can't
 empty a filled list.
 
+`bump` and `stalled-updates` leave a repository where Renovate still runs, or
+where its config can't be read for certain.
+
 `review`'s `target` is a pull request (`pr`), a `branch`, or a range (`from`
 and `to`). When the definition leaves it out, it comes from the firing's pull
 request, else a range the event carries, else its branch. The reviewer gets a

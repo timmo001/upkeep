@@ -1,7 +1,8 @@
 /**
  * The `stalled-updates` step: take over dependency update pull requests, from
  * Renovate or Dependabot, whose checks all finished and some failed. `check`
- * searches each repository's open ones, leaves drafts, forks, conflicting and
+ * searches each repository's open ones, leaves a repository where Renovate
+ * still runs (the reading `deps` applies by), leaves drafts, forks, conflicting and
  * still-running ones with why in the run log, and gives one finding for each
  * the rest. It reads the pull request with a `read` token and its workflow
  * runs with a `ci` one; a token GitHub refuses fails the step, for a heal. `act` squashes each onto a worktree of the default branch,
@@ -9,7 +10,7 @@
  * request's title, one after another, pushes once, then comments on and
  * closes each that landed, linking the commit. One whose checks fail here too
  * is reset and kept for an agent. Under `hold` nothing is pushed, closed or
- * commented. It reads no updater config, only the pull request's diff.
+ * commented.
  */
 import { Api, GitHub, Search, Workflow } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -28,6 +29,7 @@ import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { Host } from "../deps/Host.ts";
+import { leftToRenovate } from "../deps/plan.ts";
 import {
   commandsFor,
   git,
@@ -126,7 +128,21 @@ export const check = Effect.fn("stalled.check")(function* (
 
   if (repos.length === 0) return [];
 
-  const candidates = yield* open(repos);
+  const found = yield* open(repos);
+  const ours: Array<Target> = [];
+
+  for (const target of repos) {
+    if (!found.some(({ repo }) => sameRepo(target.repo, repo))) continue;
+
+    const why = yield* leftToRenovate(id, target.repo, target.branch);
+
+    if (Option.isNone(why)) ours.push(target);
+    else yield* host.log.info(`${target.repo}: left, ${why.value}`);
+  }
+
+  const candidates = found.filter(({ repo }) =>
+    ours.some((target) => sameRepo(target.repo, repo)),
+  );
   const findings: Array<Finding> = [];
   let left = 0;
 

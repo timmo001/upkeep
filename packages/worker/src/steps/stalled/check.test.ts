@@ -64,9 +64,23 @@ const pull = {
   },
 };
 
-/** What GitHub answers a token: the workflow runs only when it carries Actions, as the server mints `ci` ones. */
-const stand = (actions: boolean) =>
+/** What GitHub answers a token: the workflow runs only when it carries Actions, as the server mints `ci` ones. With `renovate`, the default branch has that `renovate.json`. */
+const stand = (actions: boolean, renovate?: Schema.Json) =>
   HttpClient.make((request, url) => {
+    if (url.pathname === `/repos/${repo}/git/trees/main`)
+      return json(request, 200, {
+        tree:
+          renovate === undefined
+            ? []
+            : [{ path: "renovate.json", type: "blob" }],
+      });
+
+    if (
+      renovate !== undefined &&
+      url.pathname === `/repos/${repo}/contents/renovate.json`
+    )
+      return json(request, 200, renovate);
+
     if (url.pathname === "/search/issues")
       return json(request, 200, {
         items: url.searchParams.get("q")?.includes("renovate")
@@ -134,7 +148,7 @@ const clientOf = (http: HttpClient.HttpClient) =>
     ),
   );
 
-const run = async (ciToken: boolean) => {
+const run = async (ciToken: boolean, renovate?: Schema.Json) => {
   const lines: Array<string> = [];
   const uses: Array<string> = [];
 
@@ -146,8 +160,8 @@ const run = async (ciToken: boolean) => {
   const host = Layer.effect(
     Host,
     Effect.gen(function* () {
-      const withoutActions = yield* clientOf(stand(false));
-      const withActions = yield* clientOf(stand(ciToken));
+      const withoutActions = yield* clientOf(stand(false, renovate));
+      const withActions = yield* clientOf(stand(ciToken, renovate));
 
       return Host.of({
         log: { info: line("info"), warn: line("warn"), error: line("error") },
@@ -183,6 +197,15 @@ test("the workflow runs are read with a ci token, and the pull request with a re
 
   if (Exit.isSuccess(exit))
     expect(exit.value.map((found) => found.key)).toEqual([`stalled:${repo}:7`]);
+});
+
+test("a repository where Renovate runs is left, with one line in the run log", async () => {
+  const { exit, lines } = await run(true, {});
+
+  expect(Exit.isSuccess(exit) && exit.value).toEqual([]);
+  expect(lines.filter((each) => each.includes(": left, "))).toEqual([
+    `info ${repo}: left, Renovate updates it`,
+  ]);
 });
 
 test("a token GitHub refuses fails the step, not warns for each pull request", async () => {

@@ -61,6 +61,42 @@ const finding = (slug: RepoSlug, name: string, version: string): Finding => ({
   repo: slug,
 });
 
+test("a consumer where Renovate runs is left, with one line in the run log", async () => {
+  const tree = {
+    sha: "main",
+    tree: [
+      { path: "package.json", type: "blob" },
+      { path: "renovate.json", type: "blob" },
+    ],
+  };
+
+  const world = openWorld([repo], {
+    "/search/code": { total_count: 0, incomplete_results: false, items: [] },
+    [`/repos/${repo}/git/trees/HEAD`]: tree,
+    [`/repos/${repo}/git/trees/main`]: tree,
+    [`/repos/${repo}/contents/package.json`]: {
+      dependencies: { alpha: "1.0.0" },
+    },
+    [`/repos/${repo}/contents/renovate.json`]: {},
+  });
+
+  try {
+    world.registry.get("alpha")?.push("1.1.0");
+
+    expect(
+      await world.run(
+        step.check(bumpInput("alpha", "1.1.0"), context(false)),
+        false,
+      ),
+    ).toEqual([]);
+    expect(
+      world.recording.lines.filter((each) => each.includes(": left, ")),
+    ).toEqual([`info ${repo}: left, Renovate updates it`]);
+  } finally {
+    await world.close();
+  }
+});
+
 test("a consumer that can't install is left for an agent and the others still land", async () => {
   const world = open();
 
