@@ -923,7 +923,9 @@ export default areaTest<Server>({
         "no-send-menu-without-a-live-session-of-its-own",
       ).toEqual(false);
     } else {
-      expect(chat.menu, "the-send-menu-comes-with-stop").toEqual(chat.stop);
+      expect(chat.menu, "the-send-menu-comes-with-stop-and-a-send").toEqual(
+        chat.stop && chat.card.sendable,
+      );
 
       // Until a press cuts the page off from the server's changes
       if (snap.inputs === 0)

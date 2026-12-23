@@ -2096,7 +2096,7 @@ export class Composer extends LitElement {
       : `Send to ${who}`;
 
     const unsendable = empty || this.blocked !== undefined;
-    const sendMenu = this.working && this.blocked === undefined;
+    const sendMenu = this.working && !unsendable;
 
     return html`<form
         class="composer"
@@ -2188,8 +2188,8 @@ export class Composer extends LitElement {
           >${shortcut}. Up and Down arrows at the start and end of the box
           recall earlier messages. Escape clears the box, and with the box empty
           stops a running turn; Ctrl+Z or Up arrow brings cleared text back.
-          Paste or drop files to attach them. Right-click or hold Send to choose
-          Queue or Steer.</span
+          Paste or drop files to attach
+          them.${sendMenu ? " Right-click or hold Send to choose Queue or Steer." : ""}</span
         >
         <span class="sr" role="status" data-state
           >${this.blocked === undefined ? this.sessionState : ""}</span

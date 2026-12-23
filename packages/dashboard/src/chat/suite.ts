@@ -178,6 +178,8 @@ const ChatView = Schema.Struct({
     toolbar: Schema.Boolean,
     hint: Schema.String,
     send: Schema.Boolean,
+    /** Whether Send can be pressed. */
+    sendable: Schema.Boolean,
     /** What the composer tells assistive technology of the session. */
     state: Schema.String,
     /** Whether it has a way to voice, which only the app's can. */
@@ -1585,6 +1587,10 @@ const extra = (page: Page) =>
           toolbar: composerRoot?.querySelector(".toolbar") != null,
           hint: composer?.getAttribute("placeholder") ?? "",
           send: composerRoot?.querySelector("gw-button[data-send]") != null,
+          sendable:
+            composerRoot?.querySelector(
+              "gw-button[data-send]:not([disabled])",
+            ) != null,
           state: text(composerRoot?.querySelector("[role=status][data-state]")),
           voice:
             composerRoot?.querySelector("[data-swap], [data-speak]") != null,

@@ -105,7 +105,9 @@ in the box) and **Cancel**. One that didn't go stays as a bubble with **Retry**
 and **Edit**; taking it back lets the ones behind it carry on. What was still
 pending when the page closed comes back as not sent, since the server can't say
 whether it went. While the coordinator's session is at work, the card has
-**Stop** beside **Send**.
+**Stop** beside **Send**. Right-click or hold **Send** then, with something to
+send, to pick **Queue**, which sends it in turn after anything already waiting,
+or **Steer**, which interrupts the turn and sends it now.
 
 The card doesn't name the coordinator: the header's jump button does, and on a
 phone, where that button is an icon, the box's hint does while it's empty.
