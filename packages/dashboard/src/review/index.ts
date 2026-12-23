@@ -44,6 +44,7 @@
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-action-button.ts";
+import { GwActionButton } from "@timmo001/groundwork-ui/gw-action-button.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -65,7 +66,8 @@ import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { HeldAnswers, type AnswerHost } from "../decisions/answers.ts";
 import { ageText, categoryOf, kindLabel } from "../decisions/view.ts";
-import { phCaretLeft } from "../icons.ts";
+import { phCaretLeft, phCheck, phX } from "../icons.ts";
+import { moreButton, type RowAction, RowMenu } from "../row-menu.ts";
 import "../diff/index.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
 import { movingContext } from "../shell/moves.ts";
@@ -316,6 +318,36 @@ export class Review extends Sheet implements AnswerHost {
         font-size: var(--gw-font-size-xs);
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      /* A change's ⋮ sits in its row's top corner, so the lines keep their width */
+      .row[data-proposal]:has([data-menu-trigger]) {
+        position: relative;
+        padding-inline-end: calc(var(--gw-space-3) + 2.5rem);
+      }
+
+      .row > [data-menu-trigger] {
+        position: absolute;
+        inset-block-start: var(--gw-space-1);
+        inset-inline-end: var(--gw-space-2);
+      }
+
+      @media (hover: hover) and (not (any-pointer: coarse)) {
+        .row:not(:hover, :focus-within, [aria-current="true"], [data-menu-open])
+          > [data-menu-trigger] {
+          opacity: 0;
+        }
+      }
+
+      .row[data-menu-open]:not([aria-current="true"]) {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      /* The menu stops a hold selecting its rows; what's only read stays selectable */
+      .group h4,
+      .clash > gw-alert {
+        -webkit-user-select: text;
+        user-select: text;
       }
 
       .back {
@@ -1115,6 +1147,58 @@ export class Review extends Sheet implements AnswerHost {
     this.finish();
   }
 
+  /** The menu of a change's row: what its page's own buttons do, when it has them. */
+  private readonly rowMenu = new RowMenu((row) => {
+    const proposal = this.visible().find(
+      (each) => each.id === row.getAttribute("data-proposal"),
+    );
+
+    return proposal === undefined
+      ? undefined
+      : {
+          name: this.headingOf(proposal),
+          actions: this.menuActions(proposal),
+        };
+  });
+
+  /** Approve and Reject for one change, while the batch holds others and it isn't queued yet. */
+  private menuActions(proposal: Proposal): ReadonlyArray<RowAction> {
+    if (this.visible().length === 1 || this.queued.has(proposal.id)) return [];
+
+    return [
+      {
+        value: "approve",
+        label: "Approve",
+        icon: phCheck,
+        run: () => this.fromMenu("approve", proposal),
+      },
+      {
+        value: "reject",
+        label: "Reject",
+        icon: phX,
+        danger: true,
+        run: () => this.fromMenu("reject", proposal),
+      },
+    ];
+  }
+
+  /** Presses the change's own button when it's in view, so why it didn't work shows under it; else a toast says it. */
+  private fromMenu(verb: "approve" | "reject", proposal: Proposal) {
+    const button = this.renderRoot.querySelector(
+      `[data-${verb}="${proposal.id}"]`,
+    );
+
+    if (button instanceof GwActionButton && button.checkVisibility()) {
+      void button.run();
+
+      return;
+    }
+
+    void this[verb](proposal).catch((error: Error) =>
+      toast(error.message, { tone: "danger", key: "review" }),
+    );
+  }
+
   private reject(proposal: Proposal) {
     const order = this.undecided();
     const at = order.indexOf(proposal.id);
@@ -1667,6 +1751,7 @@ export class Review extends Sheet implements AnswerHost {
           : nothing
       }
       <span class="sub muted">${summaryOf(proposal.text)}</span>
+      ${this.menuActions(proposal).length === 0 ? nothing : moreButton}
     </li>`;
   }
 
@@ -1732,27 +1817,34 @@ export class Review extends Sheet implements AnswerHost {
       storage-key="upkeep.review.list.width"
     >
       <div class="rows" slot="list" data-list data-proposals>
-        ${repeat(
-          layout,
-          ([path]) => path,
-          ([path, clusters]) =>
-            html`<section class="group" data-page=${path}>
-              ${single ? nothing : html`<h4>${path}</h4>`}
-              <ul>
-                ${repeat(
-                  clusters,
-                  (cluster) => cluster.proposals[0]?.id ?? cluster.key,
-                  (cluster) => {
-                    const [only] = cluster.proposals;
+        <gw-context-menu
+          targets="li[data-proposal]"
+          @open=${this.rowMenu.open}
+          @select=${this.rowMenu.select}
+        >
+          ${repeat(
+            layout,
+            ([path]) => path,
+            ([path, clusters]) =>
+              html`<section class="group" data-page=${path}>
+                ${single ? nothing : html`<h4>${path}</h4>`}
+                <ul>
+                  ${repeat(
+                    clusters,
+                    (cluster) => cluster.proposals[0]?.id ?? cluster.key,
+                    (cluster) => {
+                      const [only] = cluster.proposals;
 
-                    return cluster.proposals.length === 1 && only !== undefined
-                      ? this.proposalItem(only, this.headingOf(only))
-                      : this.clash(path, cluster);
-                  },
-                )}
-              </ul>
-            </section>`,
-        )}
+                      return cluster.proposals.length === 1 &&
+                        only !== undefined
+                        ? this.proposalItem(only, this.headingOf(only))
+                        : this.clash(path, cluster);
+                    },
+                  )}
+                </ul>
+              </section>`,
+          )}
+        </gw-context-menu>
       </div>
       <div class="page" slot="detail" data-page-of=${chosen ?? ""}>
         ${this.back("Back to the changes")}

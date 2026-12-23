@@ -23,7 +23,7 @@ import * as Wiki from "@upkeep/api/wiki/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { seedPage } from "./live/seed.ts";
-import { serverView } from "./system-harness.ts";
+import { chooseInRowMenu, openRowMenu, serverView } from "./system-harness.ts";
 
 const proposals = [
   ["repos/acme/thing", "Branch safety"],
@@ -106,7 +106,13 @@ const ViewSchema = Schema.Struct({
       page: Schema.String,
       /** The row says it's queued to land. */
       queued: Schema.Boolean,
+      /** It has a ⋮, so a menu. */
+      more: Schema.Boolean,
     }),
+  ),
+  /** The change the last row menu entry was chosen on, and which entry; null before one, or after any other action. */
+  fromMenu: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, pick: Schema.String }),
   ),
   /** The one picked, as the list marks it and as the address names it. */
   picked: Schema.NullOr(Schema.String),
@@ -155,7 +161,13 @@ type DriveAct =
   | { readonly kind: "approve-first" }
   | { readonly kind: "row"; readonly index: number }
   | { readonly kind: "answer"; readonly answer: "approve" | "reject" }
-  | { readonly kind: "key"; readonly key: "j" | "k" };
+  | { readonly kind: "key"; readonly key: "j" | "k" }
+  | {
+      readonly kind: "menu";
+      readonly index: number;
+      readonly via: "right" | "key" | "hold";
+      readonly pick: "approve" | "reject" | null;
+    };
 
 export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
   id: "review",
@@ -180,7 +192,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           id: li.getAttribute("data-proposal") ?? "",
           page: li.closest("[data-page]")?.getAttribute("data-page") ?? "",
           queued: li.textContent?.includes("Queued to land") === true,
+          more: li.querySelector("[data-menu-trigger]") !== null,
         })),
+        fromMenu: JSON.parse(document.body.dataset["fromMenu"] ?? "null"),
         picked:
           root
             ?.querySelector("li[data-proposal][aria-current=true]")
@@ -233,8 +247,48 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           ).find((text) => /^(Queued to land|Rejected)/.test(text)) ?? null,
       };
     }),
-  drive: (page, action) =>
-    page.evaluate((act) => {
+  drive: async (page, action) => {
+    await page.evaluate(() => {
+      delete document.body.dataset["fromMenu"];
+    });
+
+    if (action.kind === "menu") {
+      const row = page
+        .locator("upkeep-review li[data-proposal]")
+        .nth(action.index);
+
+      if ((await row.count()) === 0) return;
+
+      await page.evaluate(() => {
+        delete document.body.dataset["keyPress"];
+        delete document.body.dataset["pickPress"];
+      });
+      await openRowMenu(row, action.via);
+
+      if (action.pick === null) {
+        await row.evaluate((element) => {
+          const menu = element.closest("gw-context-menu");
+
+          if (menu !== null && "close" in menu) menu.close();
+        });
+
+        return;
+      }
+
+      await row.evaluate((element, pick) => {
+        document.body.dataset["fromMenu"] = JSON.stringify({
+          id: element.getAttribute("data-proposal"),
+          pick,
+        });
+      }, action.pick);
+
+      if (!(await chooseInRowMenu(row, action.pick)))
+        throw new Error("a-changes-menu-has-approve-and-reject");
+
+      return;
+    }
+
+    await page.evaluate((act) => {
       const root = document
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-review")?.shadowRoot;
@@ -317,12 +371,31 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         before: before.at,
         rows: before.rows,
       });
-    }, action),
-  choices: (_w, _snap, view) => {
+    }, action);
+  },
+  choices: (w, _snap, view) => {
     // No resize: a viewport change with a diff drawn never settles under Tear
     const out = [step(drive<DriveAct, never>({ kind: "key", key: "j" }))];
 
     if (!view.present || view.rows.length === 0) return out;
+
+    // A change's row has a menu while the batch holds others and it isn't queued
+    const menus = view.rows.flatMap((row, index) =>
+      view.rows.length === 1 || row.queued
+        ? []
+        : (["right", "key", "hold"] as const).map((via, at) =>
+            step(
+              drive<DriveAct, never>({
+                kind: "menu",
+                index,
+                via,
+                pick:
+                  ([null, "approve", "reject"] as const)[(w.step + at) % 3] ??
+                  null,
+              }),
+            ),
+          ),
+    );
 
     // Once a change is decided on its own the walk carries on one change at a time, so a batch can close on its last
     const started =
@@ -337,6 +410,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       return [
         ...out,
         ...presses,
+        ...menus,
         step(drive<DriveAct, never>({ kind: "reject-first" })),
         step(drive<DriveAct, never>({ kind: "approve-first" })),
         step(drive<DriveAct, never>({ kind: "approve-first" })),
@@ -348,6 +422,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
     return [
       ...out,
       ...presses,
+      ...menus,
       step(drive<DriveAct, never>({ kind: "reject-first" })),
       step(drive<DriveAct, never>({ kind: "approve-first" })),
       step(drive<DriveAct, never>({ kind: "key", key: "k" })),
@@ -367,6 +442,23 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
     const stateOf = new Map(
       server.proposals.map((each) => [each.id, each.state]),
     );
+
+    for (const row of view.rows)
+      expect(row.more, "a-change-has-a-menu-while-it-can-be-decided").toEqual(
+        !lone && !row.queued,
+      );
+
+    if (view.fromMenu?.pick === "approve")
+      expect(
+        stateOf.get(view.fromMenu.id),
+        "approve-from-the-menu-queues-the-change",
+      ).toEqual("queued");
+
+    if (view.fromMenu?.pick === "reject")
+      expect(
+        stateOf.get(view.fromMenu.id) ?? "rejected",
+        "reject-from-the-menu-rejects-the-change",
+      ).toEqual("rejected");
 
     // The closing toast says what happened to the batch, as the server has it: every change is queued or rejected by then
     const said = view.toast;
