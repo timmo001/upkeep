@@ -8,7 +8,8 @@
  * look, once; and
  * one that is no longer pending, or whose session ended, is withdrawn once.
  * A session last seen running that isn't now, when OpenCode restarted since,
- * is to be nudged once.
+ * is to be nudged once. `turnOver` says whether an inactive session's
+ * transcript backs up calling it idle.
  */
 import type { SessionState } from "@upkeep/api/sessions/Schema";
 import type { PermissionRequest } from "@upkeep/opencode-client/Schema";
@@ -76,6 +77,38 @@ export const activityOf = (
       (part) =>
         part.state.status === "running" || part.state.status === "streaming",
     )?.name;
+};
+
+/**
+ * Whether the transcript shows the turn of an inactive session is over, newest
+ * message first. OpenCode marks the end of a turn with an `idle` message. With
+ * none yet, a tool still streaming or running means it isn't, and a session
+ * never seen running has to show a finished answer: one just prompted isn't
+ * active for a moment either.
+ */
+export const turnOver = (
+  messages: ReadonlyArray<{
+    readonly type: string;
+    readonly time: { readonly completed?: number | undefined };
+    readonly content?: ReadonlyArray<Schema.Json> | undefined;
+  }>,
+  sawRunning: boolean,
+): boolean => {
+  const newest = messages.find(
+    (message) =>
+      message.type === "idle" ||
+      message.type === "assistant" ||
+      message.type === "user",
+  );
+
+  if (newest?.type === "idle") return true;
+
+  if (activityOf(messages) !== undefined) return false;
+
+  return (
+    sawRunning ||
+    (newest?.type === "assistant" && newest.time.completed !== undefined)
+  );
 };
 
 /** A change under `contextStep` keeps what the server was last told, and an unread value changes nothing. */

@@ -11,7 +11,8 @@
  * nothing: many old ones are left alone, restart or not, until one is updated
  * or runs again. A child keeps its own title. A turn OpenCode's restart cut off
  * is nudged once (and the server isn't told it went idle), and a nudge that
- * fails wakes the owning coordinator. A linked session OpenCode doesn't list
+ * fails wakes the owning coordinator. A session is only called idle on a
+ * reading of its own, with a transcript that shows its turn is over. A linked session OpenCode doesn't list
  * ends on its 404, never while OpenCode can't be reached, and a server that
  * can't list the linked ones doesn't stop a pass.
  */
@@ -23,6 +24,7 @@ import { Service as HeldService } from "@upkeep/api/held/Service";
 import { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
+import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
   FakeOpenCode,
   type FakeSession,
@@ -55,6 +57,13 @@ let fake = new FakeOpenCode();
 /** The fake's session times are counters, so a test says when a session was last updated, in ms of the test clock. */
 const updatedAt = <S extends FakeSession>(session: S, ms: number): S =>
   Object.assign(session, { created: ms });
+
+/** A session whose turn has ended, so the relay can call it idle. */
+const answered = <S extends FakeSession>(session: S): S => {
+  fake.write(session.id, "assistant", "Done.");
+
+  return session;
+};
 
 beforeEach(() => {
   root = mkdtempSync(`${tmpdir()}/relay-test-`);
@@ -285,16 +294,18 @@ test("a session the server learns of after the first pass is observed on a later
   const { pass } = await base.runPromise(make);
 
   const started = updatedAt(
-    fake.seed({
-      title: "Started",
-      directory: "/d",
-      metadata: { upkeep: { key: "k", title: "Started" } },
-    }),
+    answered(
+      fake.seed({
+        title: "Started",
+        directory: "/d",
+        metadata: { upkeep: { key: "k", title: "Started" } },
+      }),
+    ),
     start,
   );
 
   const linked = updatedAt(
-    fake.seed({ title: "Linked", directory: "/d", metadata: {} }),
+    answered(fake.seed({ title: "Linked", directory: "/d", metadata: {} })),
     start,
   );
 
@@ -323,7 +334,7 @@ test("a session the server still doesn't know after two minutes is looked at aga
   const { pass } = await base.runPromise(make);
 
   const lost = updatedAt(
-    fake.seed({ title: "Lost", directory: "/d", metadata: {} }),
+    answered(fake.seed({ title: "Lost", directory: "/d", metadata: {} })),
     start,
   );
 
@@ -404,7 +415,7 @@ test("a fresh session is learnt among many old ones, and OpenCode is only asked 
     );
 
   const fresh = updatedAt(
-    fake.seed({ title: "Fresh", directory: "/d", metadata: {} }),
+    answered(fake.seed({ title: "Fresh", directory: "/d", metadata: {} })),
     start,
   );
 
@@ -431,7 +442,7 @@ test("an old session the server learned of is picked up once it is updated or ru
   const old = Duration.toMillis(Duration.hours(3));
 
   const idle = updatedAt(
-    fake.seed({ title: "Idle", directory: "/d", metadata: {} }),
+    answered(fake.seed({ title: "Idle", directory: "/d", metadata: {} })),
     start - old,
   );
 
@@ -479,7 +490,7 @@ test("a session's own time sets how long it's looked at every pass, not when the
   const late = Duration.toMillis(lookAgainEvery) + 1;
 
   const session = updatedAt(
-    fake.seed({ title: "Late", directory: "/d", metadata: {} }),
+    answered(fake.seed({ title: "Late", directory: "/d", metadata: {} })),
     start - Duration.toMillis(learnWithin) + 20_000,
   );
 
@@ -518,6 +529,7 @@ test("a child keeps its own title and is observed with it, whatever marking it i
   });
 
   recording.known.add(child.id);
+  answered(child);
 
   await base.runPromise(pass);
   await base.runPromise(pass);
@@ -705,6 +717,92 @@ test("a turn that ends with no restart isn't nudged", async () => {
   await base.dispose();
 });
 
+/** The relay over an OpenCode whose first `active` read, the pass's own, shows nothing running, as one taken before the turn started. */
+const readEarly = Effect.gen(function* () {
+  const real = yield* OpenCode;
+  let reads = 0;
+
+  return yield* make.pipe(
+    Effect.provideService(
+      OpenCode,
+      OpenCode.of({
+        ...real,
+        active: () => (reads++ === 0 ? Effect.succeed([]) : real.active()),
+      }),
+    ),
+  );
+});
+
+test("a session that started after the pass read which are active is called running, not idle", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(readEarly);
+
+  // An earlier turn's answer is still the newest thing in its transcript
+  const session = answered(
+    fake.seed({ title: "t", directory: "/d", metadata: {} }),
+  );
+
+  recording.known.add(session.id);
+  session.busy = true;
+
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => each.state)).toEqual(["running"]);
+
+  await base.dispose();
+});
+
+test("a session never seen running is only idle once its transcript shows a finished turn", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+  const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
+
+  recording.known.add(session.id);
+
+  // Made, then prompted, then in a tool, with `active` showing none of it
+  await base.runPromise(pass);
+  fake.write(session.id, "user", "Do it");
+  session.busy = false;
+  await base.runPromise(pass);
+  fake.tool(session.id, "shell", "running");
+  await base.runPromise(pass);
+
+  expect(recording.observed).toHaveLength(0);
+
+  answered(session);
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => each.state)).toEqual(["idle"]);
+
+  await base.dispose();
+});
+
+test("a session seen running isn't idle while a tool in its transcript still runs", async () => {
+  const { base, pass, session, recording } = await running();
+
+  fake.tool(session.id, "shell", "running");
+  session.busy = false;
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => each.state)).toEqual(["running"]);
+
+  session.messages.pop();
+  answered(session);
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => each.state)).toEqual([
+    "running",
+    "idle",
+  ]);
+
+  await base.dispose();
+});
+
 test("a nudge that fails wakes the owning coordinator once, with what happened", async () => {
   const { base, pass, session, recording } = await running();
 
@@ -757,7 +855,9 @@ test("the tool it's running and the share of its window used reach the server on
   await base.runPromise(pass);
 
   // It's idle: the tool clears, the percentage stays
-  session.busy = false;
+  session.messages.pop();
+  answered(session);
+
   await base.runPromise(pass);
 
   expect(
@@ -943,7 +1043,10 @@ test("one of Upkeep's own sessions OpenCode doesn't list is never asked about by
 });
 
 test("a pass still observes a session OpenCode lists when sessions.list fails", async () => {
-  const session = fake.seed({ title: "t", directory: "/d", metadata: {} });
+  const session = answered(
+    fake.seed({ title: "t", directory: "/d", metadata: {} }),
+  );
+
   const recording = newRecording();
 
   recording.known.add(session.id);

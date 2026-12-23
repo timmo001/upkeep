@@ -19,6 +19,7 @@ import {
   empty,
   type Memory,
   type Seen,
+  turnOver,
 } from "./watch.ts";
 
 const ids = ["p1", "p2", "p3"] as const;
@@ -351,6 +352,43 @@ propTest(
       );
 
       cx.collect(found === undefined ? "none" : "some");
+    },
+  ),
+);
+
+propTest(
+  "a turn is over at OpenCode's idle marker, or with no tool still running and, unless it was seen running, a finished answer",
+  property(
+    gen.record({
+      kinds: gen.array(
+        gen.constantFrom("idle", "user", "open", "done", "tool", "system"),
+        { maxLength: 6 },
+      ),
+      sawRunning: gen.constantFrom(true, false),
+    }),
+    (given, cx) => {
+      const messages = given.kinds.map((kind) => ({
+        ...(kind === "tool"
+          ? message("assistant", ["shell", "running"])
+          : message(kind === "open" || kind === "done" ? "assistant" : kind)),
+        time: kind === "done" ? { completed: 1 } : {},
+      }));
+
+      // Newest first: a system notice says nothing either way
+      const newest = given.kinds.find((kind) => kind !== "system");
+
+      const answer = given.kinds.find(
+        (kind) => kind === "open" || kind === "done" || kind === "tool",
+      );
+
+      const over = turnOver(messages, given.sawRunning);
+
+      expect(over).toBe(
+        newest === "idle" ||
+          (answer !== "tool" && (given.sawRunning || newest === "done")),
+      );
+
+      cx.collect(over ? "over" : "going");
     },
   ),
 );

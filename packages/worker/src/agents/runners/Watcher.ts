@@ -11,7 +11,9 @@
  * prompt is gone. A pass runs every 15 seconds, and soon after each event on
  * OpenCode's one event stream (across sessions) that a pass would see
  * something new in: events that come together share one pass, and passes
- * never overlap. A session the server doesn't know yet, such as one just
+ * never overlap. `active` is read once a pass, so idle is only said after a
+ * reading of the session's own, with a transcript that shows its turn is over
+ * (`turnOver`). A session the server doesn't know yet, such as one just
  * made whose start hasn't returned, costs one call to the server (never one
  * to OpenCode) and is looked at again every pass while it was updated in the
  * last two minutes, every five while it's still live (running, or updated in
@@ -68,6 +70,7 @@ import {
   type Memory,
   type Pending,
   type Seen,
+  turnOver,
 } from "./watch.ts";
 
 export const every = Duration.seconds(15);
@@ -441,16 +444,48 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    const seen = yield* seenOf(
+    let seen = yield* seenOf(
       session,
       listed,
       active,
       before.observed === undefined || before.observed.state === "running",
     );
 
-    const decision = decide(before, seen, restarted);
+    let decision = decide(before, seen, restarted);
+    let unsure = false;
+
+    // `active` was read once, before the pass looked at anyone, and a session
+    // may have started since: idle is said, and a nudge sent, only on a reading
+    // of its own
+    const turned =
+      decision.observe?.state === "idle" && before.observed?.state !== "idle";
+
+    if (!seen.active && (turned || decision.nudge)) {
+      if ((yield* oc.active()).includes(session)) {
+        seen = { ...seen, active: true };
+        decision = decide(before, seen, restarted);
+      } else if (!decision.nudge) {
+        const page = yield* oc
+          .messages(session, { order: "desc", limit: 8 })
+          .pipe(
+            Effect.catchTag("SessionGone", () =>
+              Effect.succeed({ messages: [] }),
+            ),
+          );
+
+        unsure = !turnOver(page.messages, before.observed !== undefined);
+      }
+    }
+
     let next = decision.memory;
     let observing = decision.observe;
+
+    // Not over as far as OpenCode shows: looked at again next pass
+    if (unsure) {
+      observing = undefined;
+      next = { ...next, observed: before.observed };
+      unknown.delete(session);
+    }
 
     if (seen.active) nudged.delete(session);
 

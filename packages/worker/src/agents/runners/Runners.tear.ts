@@ -517,6 +517,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       });
 
       setUpdated(made, updatedAt);
+      app.fake.write(made.id, "assistant", "Done.");
 
       app.extras.push({
         id: made.id,
@@ -544,6 +545,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       });
 
       setUpdated(made, app.clock);
+      app.fake.write(made.id, "assistant", "Done.");
 
       app.extras.push({
         id: made.id,
