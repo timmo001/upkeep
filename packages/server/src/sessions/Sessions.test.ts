@@ -1517,9 +1517,22 @@ test("fresh keeps the title and owner, ends the old session and moves its pendin
         message: "to the old one",
       });
 
+      const third = yield* sessions.fresh({
+        session: successor.id,
+        handover: "And on again",
+      });
+
+      yield* sessions.observe({ session: third.id, state: "idle" });
+      yield* sessions.wake({
+        session: old.id,
+        reason: "reply",
+        message: "two starts on",
+      });
+
       return {
         old,
         successor,
+        third,
         after,
         moved,
         toOld,
@@ -1547,6 +1560,7 @@ test("fresh keeps the title and owner, ends the old session and moves its pendin
   ).toEqual([
     [result.successor.id, "pending"],
     [result.successor.id, "to the old one"],
+    [result.third.id, "two starts on"],
   ]);
   expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
   expect(result.briefs.every((brief) => brief === workerNotes.builder)).toBe(

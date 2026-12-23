@@ -4,7 +4,8 @@
  * own OpenCode starts a session (`service.ts`), the coordinator's brief rebuilt
  * after a compaction, and for the Inbox: where a session is at the end of each
  * thread it starts (`inbox.ts`), and a review link's public twin beside it
- * (`reviews.ts`).
+ * (`reviews.ts`). An Inbox reply to a coordinator's replaced session is passed
+ * on to its current one (`replies.ts`).
  * It calls the `upkeep` binary for everything, so it imports nothing of
  * Upkeep's and stays on the `effect` OpenCode pins.
  *
@@ -22,6 +23,7 @@ import type { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import { hostname } from "node:os";
 import * as Inbox from "./inbox";
+import * as Replies from "./replies";
 import * as Reviews from "./reviews";
 import { isOwnService } from "./service";
 import { make } from "./sessions";
@@ -110,8 +112,34 @@ export default Plugin.define({
             Effect.forkScoped,
           );
 
+      const replies = Replies.make(call);
+
+      if (Result.isSuccess(ready))
+        yield* context.session.hook("prompt", (event) =>
+          replies.onPrompt(event),
+        );
+
       yield* context.session.hook("experimental.step", (step) =>
         Effect.gen(function* () {
+          // The reply went to the coordinator's current session, so this one
+          // makes no model call. The interrupt stops this step, so it can't be
+          // waited for here: the sleep holds the call back until it lands
+          if (replies.takeStub(step.sessionID)) {
+            yield* context.session
+              .interrupt({ sessionID: step.sessionID })
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(
+                    `upkeep: couldn't interrupt ${step.sessionID}`,
+                    cause,
+                  ),
+                ),
+                Effect.forkDetach,
+              );
+
+            return yield* Effect.sleep("5 seconds");
+          }
+
           // A link or a brief still under way for this session lands in this step
           yield* sessions.settled(step.sessionID);
 

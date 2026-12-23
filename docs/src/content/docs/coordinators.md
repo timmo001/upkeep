@@ -196,7 +196,9 @@ handover, and the old one ends and stays readable.
 
 Workers carry on: their owner is the coordinator, not its session. Your
 replies in the Inbox to an old thread route by work, so they reach the new
-session.
+session. A reply Plannotator sends straight to the old session, to a message
+that session wrote, is passed on by the plugin to the new one, and the old
+session doesn't act on it.
 
 ## Retiring a coordinator
 
