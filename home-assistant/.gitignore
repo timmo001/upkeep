@@ -1,0 +1,11 @@
+.venv/
+*.egg-info/
+build/
+dist/
+__pycache__/
+.coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+# Copied in from the root by the build
+LICENSE

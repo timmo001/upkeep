@@ -6,6 +6,7 @@ ignore: |
   dist/
   .mise/
   .agents/skills/
+  .venv/
 
 rules:
   document-start:

@@ -1,0 +1,40 @@
+"""Talks to an Upkeep server: pairing, requests and their replies, and its status."""
+
+from .client import SCOPE, SEND_TIMEOUT, UpkeepClient, parse_address
+from .exceptions import (
+    UpkeepAuthError,
+    UpkeepBadRequestError,
+    UpkeepConnectionError,
+    UpkeepError,
+    UpkeepForbiddenError,
+    UpkeepNotFoundError,
+    UpkeepPairingCodeError,
+    UpkeepPairingKindError,
+    UpkeepResponseError,
+    UpkeepUnavailableError,
+)
+from .models import Coordinator, Health, Machine, Message, OpenItem, Paired, Status
+
+__all__ = [
+    "SCOPE",
+    "SEND_TIMEOUT",
+    "Coordinator",
+    "Health",
+    "Machine",
+    "Message",
+    "OpenItem",
+    "Paired",
+    "Status",
+    "UpkeepAuthError",
+    "UpkeepBadRequestError",
+    "UpkeepClient",
+    "UpkeepConnectionError",
+    "UpkeepError",
+    "UpkeepForbiddenError",
+    "UpkeepNotFoundError",
+    "UpkeepPairingCodeError",
+    "UpkeepPairingKindError",
+    "UpkeepResponseError",
+    "UpkeepUnavailableError",
+    "parse_address",
+]

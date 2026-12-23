@@ -17,3 +17,8 @@ AGENTS.md
 .blume-verify/
 .wrangler/
 .alchemy/
+# Home Assistant's Python environments and test caches
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
