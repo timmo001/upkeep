@@ -72,6 +72,7 @@ import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
+import { entryHere, pushSheet } from "./entry.ts";
 import { guardOf } from "./guard.ts";
 import {
   type Area,
@@ -153,11 +154,6 @@ const storedWidths = () => ({
   left: storedWidth("left"),
   right: storedWidth("right"),
 });
-
-/** What a sheet opened from another sheet leaves on its history entry: the sheet under it, which Back returns to. */
-const decodeUnder = Schema.decodeUnknownOption(
-  Schema.Struct({ upkeepSheetFrom: Schema.String }),
-);
 
 const sheetIn = (url: URL) => {
   const asked = url.searchParams.get("sheet");
@@ -599,6 +595,9 @@ export class App extends LitElement {
 
     document.addEventListener("keydown", this.onKey);
     window.addEventListener("popstate", this.onPop);
+
+    if ("navigation" in window)
+      window.navigation.addEventListener("currententrychange", this.onEntry);
     window.addEventListener("storage", this.onStorage);
 
     // Put back on the page after being taken off it
@@ -637,6 +636,11 @@ export class App extends LitElement {
     document.removeEventListener("keydown", this.onKey);
     window.removeEventListener("popstate", this.onPop);
     window.removeEventListener("storage", this.onStorage);
+
+    if ("navigation" in window)
+      window.navigation.removeEventListener("currententrychange", this.onEntry);
+
+    this.landing = undefined;
     this.size.disconnect();
     clearTimeout(this.leaving);
     clearTimeout(this.settling);
@@ -649,6 +653,8 @@ export class App extends LitElement {
   }
 
   private readonly go = (to: Bare | Target) => {
+    if (this.waiting(() => this.go(to))) return;
+
     const target = targetOf(to);
     const found = areaOf(target.area);
 
@@ -664,37 +670,40 @@ export class App extends LitElement {
       this.setSheet("activity", "from-sheet");
       void sheet("activity")?.load();
     } else {
-      this.setSheet(undefined);
+      this.closeSheets(() => {
+        const side =
+          found.place === "left" || found.place === "right"
+            ? found.place
+            : undefined;
 
-      const side =
-        found.place === "left" || found.place === "right"
-          ? found.place
-          : undefined;
+        // A docked column a jump lands in opens; one that's a sheet opens as its drawer
+        if (side !== undefined && this.docked(side))
+          this.setCollapsed(side, false);
 
-      // A docked column a jump lands in opens; one that's a sheet opens as its drawer
-      if (side !== undefined && this.docked(side))
-        this.setCollapsed(side, false);
-
-      this.drawer =
-        side !== undefined && this.drawers.includes(side) ? side : undefined;
-      void this.updateComplete.then(() => this.reveal(found));
+        this.drawer =
+          side !== undefined && this.drawers.includes(side) ? side : undefined;
+        void this.updateComplete.then(() => this.reveal(found));
+      });
     }
 
     this.provideOpen();
   };
 
   private readonly close = () => {
+    if (this.waiting(this.close)) return;
+
     this.target = undefined;
 
     // A fix reviewed from the Pull requests sheet returns to it, at the same pull request
     if (this.under() === "pull-requests") {
-      history.back();
+      this.leaveSheet();
 
       return;
     }
 
-    this.setSheet(undefined);
-    this.drawer = undefined;
+    this.closeSheets(() => {
+      this.drawer = undefined;
+    });
     this.provideOpen();
   };
 
@@ -718,6 +727,8 @@ export class App extends LitElement {
   };
 
   private closeSheet() {
+    if (this.waiting(() => this.closeSheet())) return;
+
     this.target = undefined;
 
     this.leaveSheet();
@@ -725,9 +736,21 @@ export class App extends LitElement {
   }
 
   /** Back and Forward: the address says which chat and which sheet are open, and the history entry already is. */
-  private readonly onPop = () => {
+  private readonly onPop = (event: PopStateEvent) => {
+    const landing = this.landing;
+
+    // Our own step back over a sheet's entries: what was waiting on it runs now
+    if (landing !== undefined) {
+      this.landing = undefined;
+
+      for (const then of landing) then();
+
+      return;
+    }
+
+    if (this.holds(event)) return;
+
     const url = new URL(location.href);
-    const id = sheetIn(url);
     const coordinator = coordinatorIn(url);
     const session = sessionIn(url);
 
@@ -737,6 +760,10 @@ export class App extends LitElement {
       this.provideSelected();
     }
 
+    this.takeSheet(sheetIn(url));
+  };
+
+  private takeSheet(id: SheetId | undefined) {
     if (id !== this.sheetId) {
       this.target = undefined;
       this.showSheet(id);
@@ -746,7 +773,75 @@ export class App extends LitElement {
 
     // What a sheet reads from the address (the Review's item) is read again
     this.provideOpen();
+  }
+
+  /** How many entries the last move through history went, where the browser says. */
+  private taken: number | undefined;
+
+  private readonly onEntry = (event: NavigationCurrentEntryChangeEvent) => {
+    const index = window.navigation.currentEntry?.index;
+
+    this.taken = index === undefined ? undefined : index - event.from.index;
   };
+
+  /** Unsaved edits hold their sheet against Back: the step is undone, then taken again once they're let go. */
+  private holds(event: PopStateEvent) {
+    const guard = guardOf(this.sheets.get("sheet")?.firstElementChild);
+
+    if (
+      guard?.unsaved !== true ||
+      this.sheetId === undefined ||
+      sheetIn(new URL(location.href)) === this.sheetId
+    )
+      return false;
+
+    // Where the browser doesn't say, its own step is one Back, and a followed address one forward
+    const taken = this.taken || (event.isTrusted ? -1 : 1);
+
+    // Nothing else is to read the address it won't stay at
+    event.stopImmediatePropagation();
+    this.landing = [() => guard.leave(() => history.go(taken))];
+    history.go(-taken);
+
+    return true;
+  }
+
+  /** What follows the step back under way, if one is: `history.go` lands later. */
+  private landing: Array<() => void> | undefined;
+
+  private stepBack(steps: number, then: () => void) {
+    this.landing = [then];
+    history.go(-steps);
+  }
+
+  /** Keeps `then` for after the step back under way, when there is one. */
+  private waiting(then: () => void) {
+    this.landing?.push(then);
+
+    return this.landing !== undefined;
+  }
+
+  /** The entry landed on may name the chat from before the sheet opened: it takes the one on show, as picking it would. */
+  private carryChat() {
+    const url = new URL(location.href);
+    const session = sessionIn(url);
+
+    if (coordinatorIn(url) === this.coordinator && session === this.session)
+      return;
+
+    if (this.coordinator === undefined) url.searchParams.delete("coordinator");
+    else url.searchParams.set("coordinator", this.coordinator);
+
+    if (this.session === undefined) url.searchParams.delete("session");
+    else url.searchParams.set("session", this.session);
+
+    if (
+      entryHere().height > 0 ||
+      (session === undefined && this.session === undefined)
+    )
+      history.replaceState(history.state, "", url);
+    else history.pushState(null, "", url);
+  }
 
   private drawerClosed(side: Drawer) {
     return (event: Event) => {
@@ -757,35 +852,60 @@ export class App extends LitElement {
     };
   }
 
-  /** The sheet this one was opened from, when its history entry was pushed over that sheet's. */
+  /** The sheet this one was opened from, which closing it returns to. */
   private under() {
     if (this.sheetId === undefined) return undefined;
 
-    const found = decodeUnder(history.state);
+    const { from } = entryHere();
 
-    return Option.isSome(found) && isSheet(found.value.upkeepSheetFrom)
-      ? found.value.upkeepSheetFrom
-      : undefined;
+    return from !== undefined && isSheet(from) ? from : undefined;
   }
 
-  /** Escape, the scrim or the chevron closes the sheet: one opened from another returns to it through history, any other leaves history as it is. */
+  /** Escape, the scrim or the chevron closes the sheet: one opened from another returns to it, one opened from the page leaves the page's entry. */
   private leaveSheet() {
-    const under = this.under();
-
-    if (under === undefined) {
-      this.setSheet(undefined);
+    if (this.under() === undefined) {
+      this.closeSheets();
 
       return;
     }
 
-    // The popstate that follows shows the sheet under
-    history.back();
+    this.stepBack(entryHere().depth + 1, () => {
+      this.carryChat();
+      this.takeSheet(sheetIn(new URL(location.href)));
+    });
   }
 
   /**
-   * Puts the sheet in the address. A sheet opened from another sheet gets a
-   * history entry of its own, so Back returns to the one under it; opening
-   * from the page or closing writes over the entry, so a keypress never adds one.
+   * Closes the sheet and any under it, going back over the entries they added,
+   * so none is left for Back; a sheet the page loaded with is only taken out of
+   * the address. `then` runs once that's done.
+   */
+  private closeSheets(then: () => void = () => {}) {
+    const height = this.sheetId === undefined ? 0 : entryHere().height;
+
+    if (height === 0) {
+      this.setSheet(undefined);
+      then();
+
+      return;
+    }
+
+    this.showSheet(undefined);
+    this.stepBack(height, () => {
+      this.carryChat();
+
+      if (sheetIn(new URL(location.href)) !== undefined)
+        this.setSheet(undefined);
+
+      then();
+      this.provideOpen();
+    });
+  }
+
+  /**
+   * Puts the sheet in the address. One opened from the page or from another
+   * sheet takes a history entry of its own, so Back closes it; going from one
+   * sheet to another any other way keeps to the entry there is.
    */
   private setSheet(id: SheetId | undefined, how?: "from-sheet") {
     const url = new URL(location.href);
@@ -794,18 +914,21 @@ export class App extends LitElement {
     else url.searchParams.set("sheet", id);
 
     // A repository or time filter belongs to the sheet that set it
-    if (id !== this.sheetId) {
+    if (id === undefined || id !== this.sheetId) {
       url.searchParams.delete("repo");
       url.searchParams.delete("since");
     }
 
-    if (
-      how === "from-sheet" &&
-      this.sheetId !== undefined &&
-      id !== this.sheetId
-    )
-      history.pushState({ upkeepSheetFrom: this.sheetId }, "", url);
-    else history.replaceState(id === undefined ? null : history.state, "", url);
+    const from =
+      this.sheetId === undefined
+        ? "page"
+        : how === "from-sheet" && id !== this.sheetId
+          ? this.sheetId
+          : undefined;
+
+    if (id === undefined) history.replaceState(null, "", url);
+    else if (from === undefined) history.replaceState(history.state, "", url);
+    else pushSheet(from, url);
 
     this.showSheet(id);
   }
@@ -875,13 +998,16 @@ export class App extends LitElement {
 
   /** A docked side collapses or expands; a sheet side opens or closes, one at a time. */
   private readonly toggle = (side: Drawer) => {
+    if (this.waiting(() => this.toggle(side))) return;
+
     if (this.docked(side)) {
       this.setCollapsed(side, !this.collapsed.includes(side));
     } else if (this.sheetId === undefined && this.drawer === side) {
       this.drawer = undefined;
     } else {
-      this.setSheet(undefined);
-      this.drawer = side;
+      this.closeSheets(() => {
+        this.drawer = side;
+      });
     }
 
     this.provideOpen();
@@ -904,8 +1030,9 @@ export class App extends LitElement {
     url.searchParams.set("coordinator", coordinator);
     url.searchParams.delete("session");
 
-    // Leaving an agent's chat is a step Back returns from; picking from a coordinator's own chat writes over the entry
-    if (this.session === undefined)
+    // Leaving an agent's chat is a step Back returns from; picking from a coordinator's own chat writes over the entry.
+    // Under a sheet it's written in place, and closing carries it to the page's entry
+    if (this.session === undefined || entryHere().height > 0)
       history.replaceState(history.state, "", url);
     else history.pushState(null, "", url);
 
@@ -922,7 +1049,8 @@ export class App extends LitElement {
       if (session === undefined) url.searchParams.delete("session");
       else url.searchParams.set("session", session);
 
-      history.pushState(null, "", url);
+      if (entryHere().height > 0) history.replaceState(history.state, "", url);
+      else history.pushState(null, "", url);
     }
 
     this.session = session;

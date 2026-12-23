@@ -193,6 +193,7 @@ import {
   type Setting,
   settingsOf,
 } from "./sections.ts";
+import { pushDetail } from "../shell/entry.ts";
 
 interface Note {
   readonly tone: "ok" | "bad";
@@ -3684,7 +3685,7 @@ export class SettingsSheet extends Sheet implements Guard {
     url.searchParams.set("section", id);
 
     if (this.narrow && this.section === undefined)
-      history.pushState({ [fromList]: true }, "", url);
+      pushDetail({ [fromList]: true }, url);
     else history.replaceState(history.state, "", url);
 
     this.show(id, slide(this.shownSection(), id));
@@ -3709,6 +3710,8 @@ export class SettingsSheet extends Sheet implements Guard {
 
   /** Back and Forward: the address says which section is open, and the history entry already is; edits that aren't saved are asked about first, over a step that is put back. */
   private readonly onPop = () => {
+    if (new URL(location.href).searchParams.get("sheet") !== "settings") return;
+
     const asked = sectionIn(new URL(location.href));
 
     if (asked === this.section) return;
@@ -3725,7 +3728,7 @@ export class SettingsSheet extends Sheet implements Guard {
       if (this.section === undefined) url.searchParams.delete("section");
       else url.searchParams.set("section", this.section);
 
-      history.pushState({ [fromList]: true }, "", url);
+      pushDetail({ [fromList]: true }, url);
       this.ask({
         heading: `Leave ${sections[left].title}?`,
         text: "Its changes aren't saved. Leaving discards them.",

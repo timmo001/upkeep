@@ -45,6 +45,7 @@ export type ChatAction =
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
   | { kind: "held-link" }
   | { kind: "github-link" }
+  | { kind: "link-trip" }
   | { kind: "divider" }
   | { kind: "successor" }
   | { kind: "agent"; id: string }
@@ -132,6 +133,12 @@ const Section = Schema.Struct({
   chip: Schema.String,
   current: Schema.Boolean,
   sessions: Schema.Array(SessionRow),
+});
+
+const Shown = Schema.Struct({
+  sheet: Schema.NullOr(Schema.String),
+  chat: Schema.String,
+  length: Schema.Number,
 });
 
 const ChatView = Schema.Struct({
@@ -266,6 +273,15 @@ const ChatView = Schema.Struct({
       forward: Schema.String,
     }),
   ),
+  /** What the last `link-trip` found: the sheet, chat and history's length before a chat link was pressed, after it, after Back, and after three more presses each closed with Escape. */
+  linkTrip: Schema.NullOr(
+    Schema.Struct({
+      before: Shown,
+      opened: Shown,
+      back: Shown,
+      after: Shown,
+    }),
+  ),
 });
 
 const Extra = Schema.Struct({
@@ -352,6 +368,7 @@ const extraKinds: ReadonlyArray<string> = [
   "scroll",
   "held-link",
   "github-link",
+  "link-trip",
   "divider",
   "successor",
   "agent",
@@ -385,6 +402,7 @@ const noting = (page: Page, kind: string) =>
     document.documentElement.dataset["tearSelected"] = "0";
     document.documentElement.dataset["tearLast"] = last;
     delete document.documentElement.dataset["tearTrip"];
+    delete document.documentElement.dataset["tearLinkTrip"];
 
     // Typing stops the page's streams, so what a chat's opening reads may never show after it
     if (last === "say" || last === "type")
@@ -1219,6 +1237,63 @@ const doChat = async (page: Page, action: ChatAction) => {
       }[action.kind],
     );
 
+  if (action.kind === "link-trip") {
+    const read = () =>
+      page.evaluate(async () => {
+        await new Promise((done) => setTimeout(done, 200));
+
+        const chat = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat");
+
+        return {
+          sheet: new URL(location.href).searchParams.get("sheet"),
+          chat: `${chat?.getAttribute("data-coordinator") ?? ""}/${chat?.getAttribute("data-worker") ?? ""}`,
+          length: history.length,
+        };
+      });
+
+    const press = () =>
+      page.evaluate(() => {
+        const link = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat")
+          ?.shadowRoot?.querySelector(
+            '[data-message] a[href^="https://github.com/"]',
+          );
+
+        if (link instanceof HTMLElement) link.click();
+      });
+
+    const before = await read();
+
+    // From the chat alone, since the link is under an open sheet otherwise
+    if (before.sheet !== null) return;
+
+    await press();
+
+    const opened = await read();
+
+    await page.evaluate(() => history.back());
+
+    const back = await read();
+
+    for (let time = 0; time < 3; time += 1) {
+      await press();
+      await read();
+      await page.keyboard.press("Escape");
+    }
+
+    const after = await read();
+
+    return page.evaluate(
+      (trip) => {
+        document.documentElement.dataset["tearLinkTrip"] = JSON.stringify(trip);
+      },
+      { before, opened, back, after },
+    );
+  }
+
   if (action.kind === "agent")
     return page.evaluate((id) => {
       const link = document
@@ -1396,6 +1471,7 @@ const extra = (page: Page) =>
     const typed = chat?.getAttribute(`data-tear-typed-${coordinator}`) ?? null;
     const selected = document.documentElement.dataset["tearSelected"] === "1";
     const tripJson = document.documentElement.dataset["tearTrip"];
+    const linkTripJson = document.documentElement.dataset["tearLinkTrip"];
     const [leftTop, leftPinned] = (left ?? "").split(",");
 
     const navList = columnRoot?.querySelector("gw-nav-list");
@@ -1698,6 +1774,7 @@ const extra = (page: Page) =>
               }
             : null,
         trip: tripJson === undefined ? null : JSON.parse(tripJson),
+        linkTrip: linkTripJson === undefined ? null : JSON.parse(linkTripJson),
         share: JSON.parse(
           document.documentElement.dataset["tearShare"] ?? "null",
         ),

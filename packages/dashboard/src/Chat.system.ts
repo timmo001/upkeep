@@ -601,6 +601,9 @@ export default areaTest<Server>({
             choice<Action<ChatAction, Server>>({
               page: { kind: "github-link" },
             }),
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "link-trip" },
+            }),
           ]
         : []),
       ...(chat.divider === null
@@ -1193,6 +1196,21 @@ export default areaTest<Server>({
 
     if (chat.last === "github-link")
       expect(snap.sheet, "a-commit-link-opens-commits").toEqual("commits");
+
+    if (chat.last === "link-trip" && chat.linkTrip !== null) {
+      const { before, opened, back, after } = chat.linkTrip;
+
+      expect(opened.sheet, "a-commit-link-opens-commits").toEqual("commits");
+      expect(back.sheet, "back-closes-the-sheet-a-link-opened").toEqual(null);
+      expect(back.chat, "back-keeps-the-chat").toEqual(before.chat);
+      expect(after.sheet, "escape-closes-the-sheet-a-link-opened").toEqual(
+        null,
+      );
+      expect(
+        after.length - before.length <= 1,
+        "opening-and-closing-adds-one-history-entry-at-most",
+      ).toEqual(true);
+    }
 
     // The agents a session started are cards in its transcript, and only there
     const started = chat.agents.flatMap((row) => row.cards);
