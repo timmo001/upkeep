@@ -225,3 +225,42 @@ test("an HTTP request is authorised by its bearer token and the scopes asked for
   expect(outcome.none._tag).toBe("Unauthorized");
   expect(outcome.none).toMatchObject({ message: "Missing bearer token" });
 });
+
+test("a home-assistant token is taken only where a route names it, and never becomes another", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+
+      const issued = yield* infra.issueToken({
+        name: "Home Assistant",
+        scope: "home-assistant",
+      });
+
+      const headers = Headers.fromInput({
+        authorization: `Bearer ${Redacted.value(issued.secret)}`,
+      });
+
+      return {
+        unnamed: yield* Effect.flip(
+          authorize(headers, "dashboard", "cli", "plugin", "worker"),
+        ),
+        named: yield* authorize(headers, "home-assistant"),
+        full: yield* Effect.flip(
+          infra.setTokenScope({ id: issued.token.id, scope: "dashboard" }),
+        ),
+        light: yield* Effect.flip(
+          infra.setTokenScope({ id: issued.token.id, scope: "light" }),
+        ),
+        listed: yield* infra.tokens(),
+      };
+    }),
+  );
+
+  expect(outcome.unnamed._tag).toBe("Unauthorized");
+  expect(outcome.named.scope).toBe("home-assistant");
+  expect(outcome.full._tag).toBe("TokenNotFound");
+  expect(outcome.light._tag).toBe("TokenNotFound");
+  expect(outcome.listed.map((token) => token.scope)).toEqual([
+    "home-assistant",
+  ]);
+});

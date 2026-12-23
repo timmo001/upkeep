@@ -24,15 +24,13 @@ const handlers = standIn.toLayer(
   Object.fromEntries(tags.map((tag) => [tag, () => Effect.void])),
 );
 
-test("a light token is refused every RPC but its own page's", async () => {
-  const open = await Effect.runPromise(
+/** The tags a new token of this scope gets past the middleware with. */
+const openTo = (scope: "light" | "home-assistant") =>
+  Effect.runPromise(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
 
-      const { secret } = yield* infra.issueToken({
-        name: "Sam",
-        scope: "light",
-      });
+      const { secret } = yield* infra.issueToken({ name: "Sam", scope });
 
       const client = yield* RpcTest.makeClient(standIn, { flatten: true });
       const headers = { [authHeader]: bearer(Redacted.value(secret)) };
@@ -52,6 +50,13 @@ test("a light token is refused every RPC but its own page's", async () => {
       Effect.provide(layerMemory),
     ),
   );
+
+test("a home-assistant token is refused every RPC", async () => {
+  expect(await openTo("home-assistant")).toEqual([]);
+});
+
+test("a light token is refused every RPC but its own page's", async () => {
+  const open = await openTo("light");
 
   expect(open.toSorted()).toEqual([...Authenticate.lightCalls].toSorted());
 

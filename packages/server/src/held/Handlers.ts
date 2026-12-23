@@ -44,6 +44,7 @@ const answerSource = {
   worker: "cli",
   plugin: "session",
   light: undefined,
+  "home-assistant": undefined,
 } as const;
 
 const hold = ServerRpcs.toLayerHandler(

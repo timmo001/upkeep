@@ -7,9 +7,9 @@
  * check the token the same way.
  *
  * A light token is refused here, for every call but its own page's, so a new
- * call is closed to it until it's listed. The plain HTTP routes name the
- * scopes they take, and only the requests from home ones (`requests/Http.ts`)
- * take `light`.
+ * call is closed to it until it's listed, and a `home-assistant` one for every
+ * call. The plain HTTP routes name the scopes they take, and only the requests
+ * from home ones (`requests/Http.ts`) take `light`.
  */
 import { Authenticated, CurrentCaller } from "@upkeep/api/auth";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -40,8 +40,11 @@ export const lightCalls: ReadonlySet<string> = new Set([
 ]);
 
 const admit = (caller: Caller, tag: string) =>
-  caller.scope === "light" && !lightCalls.has(tag)
-    ? Effect.fail(new Unauthorized({ message: "A light token can't do this" }))
+  caller.scope === "home-assistant" ||
+  (caller.scope === "light" && !lightCalls.has(tag))
+    ? Effect.fail(
+        new Unauthorized({ message: `A ${caller.scope} token can't do this` }),
+      )
     : Effect.succeed(caller);
 
 /** The caller a request's `authorization` header names, or `Unauthorized`. */

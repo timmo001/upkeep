@@ -69,10 +69,15 @@ export const make = (
         orDieSql,
       );
 
-      const light = input.scope === "light" ? input : undefined;
+      const name =
+        input.scope === "light" || input.scope === "home-assistant"
+          ? input.name
+          : undefined;
+
+      const person = input.scope === "light" ? input.person : undefined;
 
       yield* sql`INSERT INTO pairings (code, scope, machine, name, person, expires_at)
-        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${light?.name ?? null}, ${light?.person ?? null}, ${DateTime.formatIso(expiresAt)})`.pipe(
+        VALUES (${code}, ${input.scope}, ${input.scope === "worker" ? input.machine : null}, ${name ?? null}, ${person ?? null}, ${DateTime.formatIso(expiresAt)})`.pipe(
         orDieSql,
       );
 

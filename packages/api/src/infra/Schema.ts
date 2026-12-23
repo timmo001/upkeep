@@ -132,6 +132,8 @@ export interface Profiles extends Schema.Schema.Type<typeof Profiles> {}
 /**
  * `light` is for someone at home who only asks for things: the server lets it
  * reach its own thread of requests and its own pushes, and nothing else.
+ * `home-assistant` is for Home Assistant's integration: it's refused every
+ * RPC, and takes only the plain HTTP routes that name it.
  */
 export const TokenScope = Schema.Literals([
   "dashboard",
@@ -139,6 +141,7 @@ export const TokenScope = Schema.Literals([
   "plugin",
   "worker",
   "light",
+  "home-assistant",
 ]);
 
 export type TokenScope = typeof TokenScope.Type;
@@ -172,7 +175,7 @@ export interface IssuedToken extends Schema.Schema.Type<typeof IssuedToken> {}
 export const NewToken = Schema.Union([
   Schema.Struct({
     name: Schema.NonEmptyString,
-    scope: Schema.Literals(["dashboard", "cli", "plugin"]),
+    scope: Schema.Literals(["dashboard", "cli", "plugin", "home-assistant"]),
   }),
   Schema.Struct({
     name: Schema.NonEmptyString,
@@ -235,8 +238,8 @@ export interface Pairing extends Schema.Schema.Type<typeof Pairing> {}
 
 /**
  * As for `NewToken`: pairing a worker names its machine. Pairing a light user
- * names them here, and that name is the token's, whatever the device calls
- * itself.
+ * or Home Assistant names it here, and that name is the token's, whatever the
+ * device calls itself.
  */
 export const StartPairing = Schema.Union([
   Schema.Struct({ scope: Schema.Literals(["dashboard", "cli", "plugin"]) }),
@@ -245,6 +248,10 @@ export const StartPairing = Schema.Union([
     scope: Schema.Literal("light"),
     name: Schema.NonEmptyString,
     person: Schema.optionalKey(Person),
+  }),
+  Schema.Struct({
+    scope: Schema.Literal("home-assistant"),
+    name: Schema.NonEmptyString,
   }),
 ]);
 

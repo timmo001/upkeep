@@ -26,6 +26,7 @@ const byHandFrom: Readonly<
   plugin: "session",
   worker: undefined,
   light: undefined,
+  "home-assistant": undefined,
 };
 
 const isFirstParty = (automation: string) =>
