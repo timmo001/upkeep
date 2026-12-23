@@ -180,19 +180,19 @@ test("a push that finds the branch moved is built again on the new tip, once", a
 const notOff = [
   {
     name: "Renovate on",
-    change: ["renovate.json", '{ "lockFileMaintenance": { "enabled": true } }'],
+    config: '{ "lockFileMaintenance": { "enabled": true } }',
     outcome: "done",
     outputs: ["Report"],
   },
   {
     name: "no config",
-    change: undefined,
+    config: undefined,
     outcome: "done",
     outputs: ["Report"],
   },
   {
     name: "a config that can't be read",
-    change: ["renovate.json", "{"],
+    config: "{",
     outcome: "failed",
     outputs: [],
   },
@@ -207,8 +207,8 @@ for (const each of notOff)
 
       const found = await world.check();
 
-      if (each.change === undefined) removeFile(world.root, "renovate.json");
-      else addFile(world.root, repo, ...each.change);
+      if (each.config === undefined) removeFile(world.root, "renovate.json");
+      else addFile(world.root, repo, "renovate.json", each.config);
 
       const before = tipOn(world.root, repo, "main");
       const outcome = await world.act(found, false);
