@@ -54,6 +54,7 @@ import { place } from "../machines/place.ts";
 import { Packs, layerMemory as packsMemory } from "../moves/Packs.ts";
 import { layerMemory as filesMemory } from "../requests/Files.ts";
 import * as RunsTesting from "../runs/testing.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
 import { layerSql } from "./Sql.ts";
 
 export { start } from "../runs/testing.ts";
@@ -846,12 +847,13 @@ export const standIns = Layer.effectContext(
       hello: unused,
       setPlacement: unused,
       setName: unused,
-      place: (request) =>
+      place: (request, live) =>
         Ref.get(connections).pipe(
           Effect.map((all) =>
             place(
               request,
               [...all.values()].map((entry) => entry.machine),
+              live,
             ),
           ),
           Effect.flatMap((placed) =>
@@ -888,6 +890,14 @@ export const standIns = Layer.effectContext(
       ),
       changes: Stream.fromPubSub(changes),
     });
+
+    const hooks = yield* CoordinatorHooks;
+
+    yield* hooks.registerMachines(
+      Ref.get(connections).pipe(
+        Effect.map((all) => [...all.values()].map((entry) => entry.machine)),
+      ),
+    );
 
     return Context.make(Fixture, fixture).pipe(
       Context.add(Machines.Service, machinesService),

@@ -42,6 +42,8 @@ export const LiveItem = Schema.TaggedUnion({
     contextPct: Schema.optionalKey(ContextPct),
     /** When it entered its current state. */
     stateSince: Schema.optionalKey(Instant),
+    /** On a coordinator's session: the names of the machines its workers use, in order. */
+    workerMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   },
   Run: {
     ...common,

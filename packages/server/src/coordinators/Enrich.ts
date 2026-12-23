@@ -528,6 +528,7 @@ export const layer = Layer.effectDiscard(
       });
 
     yield* hooks.registerTiles(statusRows);
+    yield* hooks.registerMachines(machines.list());
 
     yield* hooks.registerBrief((ask) =>
       Effect.all(

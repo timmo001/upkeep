@@ -1708,6 +1708,135 @@ test("a fresh coordinator session takes over the running workers, archives the i
   );
 });
 
+test("a worker goes within its coordinator's machines, in their order, unless it names one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+
+      yield* fixture.connect("beta");
+      yield* fixture.connect("gamma");
+
+      const work = yield* newWork(kestrel);
+
+      const list = (workerMachines: ReadonlyArray<MachineId>) =>
+        coordinators.update({ coordinator: kestrel, workerMachines });
+
+      const unknown = yield* Effect.flip(list([delta]));
+      const twice = yield* Effect.flip(list([beta, beta]));
+
+      yield* list([gamma, beta]);
+
+      const first = yield* begin({ work: work.id });
+      const named = yield* begin({ work: work.id, machine: alpha });
+
+      yield* fixture.disconnect("gamma");
+
+      const second = yield* begin({ work: work.id });
+
+      yield* fixture.disconnect("beta");
+
+      // Alpha is connected, but off the list
+      const none = yield* Effect.flip(begin({ work: work.id }));
+      const brief = yield* coordinators.brief({ coordinator: kestrel });
+
+      return { unknown, twice, first, named, second, none, brief };
+    }),
+  );
+
+  expect(result.unknown).toMatchObject({
+    _tag: "BadMachineList",
+    reason: "unknown",
+  });
+  expect(result.twice).toMatchObject({ reason: "repeated" });
+  expect(
+    [result.first, result.named, result.second].map((each) => each.machine),
+  ).toEqual([gamma, alpha, beta]);
+  expect(result.none).toMatchObject({
+    _tag: "NoRunner",
+    tried: [gamma, beta],
+  });
+  expect(result.brief.text).toContain("Workers go to, in order: gamma, beta");
+});
+
+test("without a list, a worker goes where the fewest sessions are live", async () => {
+  const machines = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* fixture.connect("beta");
+
+      const started = [yield* begin(), yield* begin(), yield* begin()];
+
+      return started.map((session) => session.machine);
+    }),
+  );
+
+  expect(machines).toEqual([alpha, beta, alpha]);
+});
+
+test("a fresh coordinator session moves to the coordinators' machine in a new folder, its workers reporting to it, and stays put while that machine is off", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const infra = yield* Infra.Service;
+
+      yield* fixture.connect("beta");
+
+      const old = yield* begin({
+        role: "coordinator",
+        coordinator: upkeep,
+        machine: alpha,
+        directory: "/checkout",
+      });
+
+      yield* coordinators.attachSession({
+        coordinator: upkeep,
+        session: old.id,
+      });
+
+      const child = yield* begin({ parent: old.id, machine: alpha });
+
+      yield* sessions.observe({ session: child.id, state: "running" });
+      yield* infra.setSettings(
+        Object.assign({}, yield* infra.settings(), {
+          coordinatorMachine: beta,
+        }),
+      );
+      yield* fixture.disconnect("beta");
+
+      const fresh = coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "work-done",
+      });
+
+      const failed = yield* Effect.flip(fresh);
+      const kept = (yield* coordinators.get({ coordinator: upkeep })).session;
+
+      yield* fixture.connect("beta");
+
+      const moved = yield* fresh;
+
+      return {
+        old,
+        failed,
+        kept,
+        moved,
+        child: yield* sessions.get({ session: child.id }),
+      };
+    }),
+  );
+
+  expect(result.failed).toMatchObject({ _tag: "NoRunner", machine: beta });
+  expect(result.kept).toBe(result.old.id);
+  expect(result.moved.machine).toBe(beta);
+  expect(result.moved.directory).not.toBe(result.old.directory);
+  expect(result.child.machine).toBe(alpha);
+  expect(result.child.owner.parent).toBe(result.moved.id);
+});
+
 test("a fresh coordinator session leaves the old session unarchived while a subagent runs under it", async () => {
   const result = await run(
     Effect.gen(function* () {

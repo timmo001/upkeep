@@ -33,7 +33,11 @@ export interface Interface {
   /** Sets or clears the name people see for a machine. */
   readonly setName: (input: SetName) => Effect.Effect<Machine, MachineNotFound>;
   /** Picks a connected machine for a run's step or a session. */
-  readonly place: (input: PlaceRequest) => Effect.Effect<MachineId, NoMachine>;
+  /** `live` counts each machine's live sessions; a call over RPC has none. */
+  readonly place: (
+    input: PlaceRequest,
+    live?: ReadonlyMap<MachineId, number>,
+  ) => Effect.Effect<MachineId, NoMachine>;
   /** Forgets a machine that has gone for good. */
   readonly forget: (input: MachineRef) => Effect.Effect<void, MachineNotFound>;
 }

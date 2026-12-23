@@ -570,6 +570,8 @@ export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
 export class NoRunner extends Schema.TaggedError<NoRunner>()("NoRunner", {
   runner: Schema.optionalKey(Runner),
   machine: Schema.optionalKey(MachineId),
+  /** The coordinator's machines, none of which could take it. */
+  tried: Schema.optionalKey(Schema.Array(MachineId)),
 }) {}
 
 /** Herdr or hc refused to bring a session to the front; `message` says why, for the person to read. */

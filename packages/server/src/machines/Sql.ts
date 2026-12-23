@@ -317,8 +317,9 @@ export const layerService = Layer.effect(
 
     const placeOn = Effect.fn("Machines.place")(function* (
       request: PlaceRequest,
+      live?: ReadonlyMap<MachineId, number>,
     ) {
-      const chosen = place(request, yield* all);
+      const chosen = place(request, yield* all, live);
 
       if (chosen === undefined) return yield* new NoMachine({ request });
 

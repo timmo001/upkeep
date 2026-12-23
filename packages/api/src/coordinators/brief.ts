@@ -207,6 +207,11 @@ const render = (
     ),
     ...remitLine("Machines", coordinator.remit.machines),
     ...remitLine("Topics", coordinator.remit.topics),
+    ...(brief.workerMachines === undefined
+      ? []
+      : [
+          `Workers go to, in order: ${brief.workerMachines.map((name) => oneLine(name, 60)).join(", ")}`,
+        ]),
     "",
     ...stateSection(brief),
     ...statusSection(brief),

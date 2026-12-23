@@ -2,7 +2,7 @@
  * The Coordinators service's tables, written by S2. The store's baseline runs
  * these in its fixed order; no other service reads or writes them.
  *
- * `remit`, `wiki` and `declined` hold JSON. `chain` is the id of the first
+ * `remit`, `worker_machines`, `wiki` and `declined` hold JSON. `chain` is the id of the first
  * handover in a message's chain, or the message's own id. `coordinator_tiles`
  * holds each coordinator's status tiles as one JSON array, replaced whole.
  */
@@ -52,4 +52,5 @@ export const columns: ReadonlyArray<Column> = [
   { table: "coordinators", name: "checkpoint_reason", type: "TEXT" },
   { table: "coordinators", name: "last_checkpoint_at", type: "TEXT" },
   { table: "coordinators", name: "checkpoints_since", type: "TEXT" },
+  { table: "coordinators", name: "worker_machines", type: "TEXT" },
 ];

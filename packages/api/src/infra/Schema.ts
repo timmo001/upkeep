@@ -50,6 +50,8 @@ export const Settings = Schema.Struct({
     start: Schema.NonEmptyString,
     end: Schema.NonEmptyString,
   }),
+  /** Where every coordinator's session starts. Left out, a coordinator is placed like any session. */
+  coordinatorMachine: Schema.optionalKey(MachineId),
   /** The Herdr connector's optional terminal opener. */
   terminalOpener: Schema.optionalKey(Schema.String),
   /** The Herdr workspace each coordinator's visible sessions open in. */

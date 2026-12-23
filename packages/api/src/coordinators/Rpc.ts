@@ -17,6 +17,7 @@ import {
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
+  BadMachineList,
   CoordinatorNotFound,
   CoordinatorRef,
   CoordinatorRetired,
@@ -50,12 +51,12 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("coordinators.create", {
     payload: NewCoordinator,
     success: Coordinator,
-    error: Schema.Union([CoordinatorExists, RemitClash]),
+    error: Schema.Union([CoordinatorExists, RemitClash, BadMachineList]),
   }),
   Rpc.make("coordinators.update", {
     payload: UpdateCoordinator,
     success: Coordinator,
-    error: Schema.Union([CoordinatorNotFound, RemitClash]),
+    error: Schema.Union([CoordinatorNotFound, RemitClash, BadMachineList]),
   }),
   Rpc.make("coordinators.route", { payload: RouteSubject, success: Routed }),
   Rpc.make("coordinators.send", {

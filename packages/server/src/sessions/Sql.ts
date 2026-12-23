@@ -1121,11 +1121,62 @@ export const layerSql = Layer.effectContext(
     const noRunnerFor = (
       runner: Runner | undefined,
       machine: MachineId | undefined,
+      tried: ReadonlyArray<MachineId> = [],
     ) =>
       new NoRunner({
         ...(runner !== undefined && { runner }),
         ...(machine !== undefined && { machine }),
+        ...(tried.length > 0 && { tried }),
       });
+
+    /** Each machine's live sessions, for spreading what names no machine. */
+    const liveByMachine = sql<{
+      readonly machine: string;
+      readonly live: number;
+    }>`SELECT machine, COUNT(*) AS live FROM sessions
+      WHERE state IN ('starting', 'running', 'waiting', 'compacting')
+      GROUP BY machine`.pipe(
+      Effect.orDie,
+      Effect.map(
+        (rows) =>
+          new Map(rows.map((row) => [MachineId.make(row.machine), row.live])),
+      ),
+    );
+
+    /**
+     * Where a start may go. A coordinator goes to the machine set for
+     * coordinators, in a new folder if the start had one on another. A worker
+     * that names no machine stays within its coordinator's list.
+     */
+    const bounded = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      coordinator: CoordinatorId,
+    ) {
+      if (spec.role === "coordinator") {
+        const { coordinatorMachine } = yield* infra.settings();
+
+        if (coordinatorMachine === undefined) return { spec, prefer: [] };
+
+        const { directory: _elsewhere, ...rest } = spec;
+        const kept = spec.machine === coordinatorMachine ? spec : rest;
+
+        return {
+          spec: Object.assign({}, kept, { machine: coordinatorMachine }),
+          prefer: [],
+        };
+      }
+
+      if (spec.machine !== undefined) return { spec, prefer: [] };
+
+      const found = yield* coordinators
+        .get({ coordinator })
+        .pipe(Effect.option);
+
+      return {
+        spec,
+        prefer: Option.getOrUndefined(found)?.workerMachines ?? [],
+      };
+    });
 
     /** What a start says when it began below the top of its list. */
     const skipped = (profile: Profile, position: number) =>
@@ -1143,23 +1194,28 @@ export const layerSql = Layer.effectContext(
      * start has a session.
      */
     const launch = Effect.fnUntraced(function* (
-      spec: StartSpec,
+      asked: StartSpec,
       models: Models,
       brief: string | undefined,
       coordinator: CoordinatorId,
       fileIds: ReadonlyArray<string> | undefined,
     ) {
       const files = yield* attached(fileIds);
+      const { spec, prefer } = yield* bounded(asked, coordinator);
 
       const placed = yield* machines
-        .place({
-          kind: "session",
-          ...(spec.runner !== undefined && { runner: spec.runner }),
-          ...(spec.machine !== undefined && { machine: spec.machine }),
-        })
+        .place(
+          {
+            kind: "session",
+            ...(spec.runner !== undefined && { runner: spec.runner }),
+            ...(spec.machine !== undefined && { machine: spec.machine }),
+            ...(prefer.length > 0 && { prefer }),
+          },
+          yield* liveByMachine,
+        )
         .pipe(
           Effect.catchTag("NoMachine", () =>
-            Effect.fail(noRunnerFor(spec.runner, spec.machine)),
+            Effect.fail(noRunnerFor(spec.runner, spec.machine, prefer)),
           ),
         );
 

@@ -14,6 +14,7 @@ import type {
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
+  BadMachineList,
   CoordinatorNotFound,
   CoordinatorRef,
   CoordinatorRetired,
@@ -46,10 +47,16 @@ export interface Interface {
   /** General suggests a new coordinator; he adds it. */
   readonly create: (
     input: NewCoordinator,
-  ) => Effect.Effect<Coordinator, CoordinatorExists | RemitClash>;
+  ) => Effect.Effect<
+    Coordinator,
+    CoordinatorExists | RemitClash | BadMachineList
+  >;
   readonly update: (
     input: UpdateCoordinator,
-  ) => Effect.Effect<Coordinator, CoordinatorNotFound | RemitClash>;
+  ) => Effect.Effect<
+    Coordinator,
+    CoordinatorNotFound | RemitClash | BadMachineList
+  >;
   /** Deterministic: the pure `route` over the remits and open work. */
   readonly route: (input: RouteSubject) => Effect.Effect<Routed>;
   /** A handover, FYI or ask. An FYI is read, never woken on. */

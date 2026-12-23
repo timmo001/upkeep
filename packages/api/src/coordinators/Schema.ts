@@ -108,6 +108,8 @@ export const Coordinator = Schema.Struct({
   state: Schema.Literals(["active", "retired"]),
   successor: Schema.optionalKey(CoordinatorId),
   checkpoint: Schema.optionalKey(Checkpoint),
+  /** The machines its workers use, in order of preference. Left out or empty, any machine. */
+  workerMachines: Schema.optionalKey(Schema.Array(MachineId)),
 });
 
 export interface Coordinator extends Schema.Schema.Type<typeof Coordinator> {}
@@ -339,6 +341,8 @@ export interface BriefRepo extends Schema.Schema.Type<typeof BriefRepo> {}
  */
 export const Brief = Schema.Struct({
   coordinator: Coordinator,
+  /** The names of the machines its workers use, in order; left out, any machine. */
+  workerMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   others: Schema.Array(
     Schema.Struct({
       id: CoordinatorId,
@@ -402,6 +406,8 @@ export const UpdateCoordinator = Schema.Struct({
   name: Schema.optionalKey(Schema.NonEmptyString),
   description: Schema.optionalKey(Schema.String),
   remit: Schema.optionalKey(Remit),
+  /** Empty clears the list. */
+  workerMachines: Schema.optionalKey(Schema.Array(MachineId)),
 });
 
 export interface UpdateCoordinator extends Schema.Schema.Type<
@@ -413,6 +419,7 @@ export const NewCoordinator = Schema.Struct({
   name: Schema.NonEmptyString,
   description: Schema.String,
   remit: Remit,
+  workerMachines: Schema.optionalKey(Schema.Array(MachineId)),
 });
 
 export interface NewCoordinator extends Schema.Schema.Type<
@@ -539,6 +546,16 @@ export class RemitClash extends Schema.TaggedError<RemitClash>()("RemitClash", {
 }) {}
 
 /** General can't be retired, nor a coordinator into itself, a retired one or one already retired. */
+/** A coordinator's machines naming one Upkeep doesn't know, or one twice. */
+export class BadMachineList extends Schema.TaggedError<BadMachineList>()(
+  "BadMachineList",
+  {
+    coordinator: CoordinatorId,
+    machine: MachineId,
+    reason: Schema.Literals(["unknown", "repeated"]),
+  },
+) {}
+
 export class CannotRetire extends Schema.TaggedError<CannotRetire>()(
   "CannotRetire",
   {

@@ -210,3 +210,52 @@ propTest(
     expect(place(req, machines)).toBe(place(req, machines));
   }),
 );
+
+const list = gen.array(gen.constantFrom(...ids), {
+  minLength: 1,
+  maxLength: 4,
+});
+
+propTest(
+  "a list is followed in its order, and a machine off it is never used unless named",
+  property(fleet, request, list, (specs, raw, names) => {
+    const machines = asMachines(specs);
+    const prefer = [...new Set(names)].map((name) => decodeMachineId(name));
+
+    const req = Object.assign(asRequest({ ...raw, runner: "headless" }), {
+      prefer,
+    });
+
+    const pool = candidates(req, machines).map((m) => m.id);
+
+    // A named machine is the only candidate, on the list or not
+    expect(place(req, machines)).toBe(
+      req.machine === undefined
+        ? prefer.find((id) => pool.includes(id))
+        : pool[0],
+    );
+  }),
+);
+
+propTest(
+  "without a list, among equal lanes the fewest live sessions win",
+  property(fleet, request, list, (specs, raw, busy) => {
+    const machines = asMachines(specs.map((spec) => ({ ...spec, lanes: 2 })));
+    const req = asRequest({ ...raw, runner: "headless" });
+    const live = new Map<MachineId, number>();
+
+    for (const name of busy) {
+      const id = decodeMachineId(name);
+
+      live.set(id, (live.get(id) ?? 0) + 1);
+    }
+
+    const expected = candidates(req, machines)
+      .map((m) => m.id)
+      .toSorted(
+        (a, b) => (live.get(a) ?? 0) - (live.get(b) ?? 0) || a.localeCompare(b),
+      )[0];
+
+    expect(place(req, machines, live)).toBe(expected);
+  }),
+);

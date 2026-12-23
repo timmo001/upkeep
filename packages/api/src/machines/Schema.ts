@@ -130,6 +130,8 @@ export const PlaceRequest = Schema.Struct({
   runner: Schema.optionalKey(Runner),
   tools: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   machine: Schema.optionalKey(MachineId),
+  /** Only these machines, tried in this order. Left out or empty, any machine. */
+  prefer: Schema.optionalKey(Schema.Array(MachineId)),
 });
 
 export interface PlaceRequest extends Schema.Schema.Type<typeof PlaceRequest> {}

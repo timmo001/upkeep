@@ -17,6 +17,7 @@ import {
   Coordinator,
   CoordinatorChange,
   CoordinatorExists,
+  BadMachineList,
   CoordinatorNotFound,
   type CoordinatorRef,
   CoordinatorRetired,
@@ -48,6 +49,7 @@ import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import {
   CoordinatorId,
+  MachineId,
   MessageId,
   SessionId,
   type WikiPath,
@@ -86,6 +88,7 @@ interface CoordinatorRow {
   readonly checkpoint_reason: string | null;
   readonly last_checkpoint_at: string | null;
   readonly checkpoints_since: string | null;
+  readonly worker_machines: string | null;
 }
 
 interface MessageRow {
@@ -150,6 +153,12 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const encodeRemit = Schema.encodeSync(Schema.fromJsonString(Remit));
 
+/** An empty list is stored as none. */
+const encodeMachines = (machines: ReadonlyArray<string> | undefined) =>
+  machines === undefined || machines.length === 0
+    ? null
+    : JSON.stringify(machines);
+
 const tilesJson = Schema.fromJsonString(Schema.Array(Tile));
 const decodeTiles = Schema.decodeUnknownSync(tilesJson);
 const encodeTiles = Schema.encodeSync(tilesJson);
@@ -171,6 +180,10 @@ const coordinatorOf = (row: CoordinatorRow): Coordinator =>
       ["session", row.session],
       ["state", row.state],
       ["successor", row.successor],
+      [
+        "workerMachines",
+        row.worker_machines === null ? null : decodeJson(row.worker_machines),
+      ],
       [
         "checkpoint",
         row.checkpoint_pending_at === null &&
@@ -418,9 +431,32 @@ export const layerSql = Layer.effect(
       return coordinatorOf(yield* requireCoordinator(input.coordinator));
     });
 
+    /** Refuses a list naming a machine Upkeep doesn't know, or one twice. */
+    const checkMachines = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      list: ReadonlyArray<MachineId> | undefined,
+    ) {
+      if (list === undefined || list.length === 0) return;
+
+      const known = new Set((yield* hooks.machines).map((each) => each.id));
+
+      for (const [index, machine] of list.entries()) {
+        const repeated = list.indexOf(machine) !== index;
+
+        if (repeated || !known.has(machine))
+          return yield* new BadMachineList({
+            coordinator,
+            machine,
+            reason: repeated ? "repeated" : "unknown",
+          });
+      }
+    });
+
     const create = Effect.fn("Coordinators.create")(function* (
       input: NewCoordinator,
     ) {
+      yield* checkMachines(input.id, input.workerMachines);
+
       const created = yield* sql.withTransaction(
         Effect.gen(function* () {
           if ((yield* coordinatorRow(input.id)) !== undefined) {
@@ -441,9 +477,10 @@ export const layerSql = Layer.effect(
             readonly next: number;
           }>`SELECT COALESCE(MAX(position), -1) + 1 AS next FROM coordinators`;
 
-          yield* sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position, checkpoints_since)
+          yield* sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position, checkpoints_since, worker_machines)
             VALUES (${input.id}, ${input.name}, ${input.description}, ${encodeRemit(input.remit)},
-              NULL, 'active', NULL, ${positions[0]?.next ?? 0}, ${DateTime.formatIso(yield* DateTime.now)})`;
+              NULL, 'active', NULL, ${positions[0]?.next ?? 0}, ${DateTime.formatIso(yield* DateTime.now)},
+              ${encodeMachines(input.workerMachines)})`;
 
           return coordinatorOf(yield* storedCoordinator(input.id));
         }),
@@ -458,6 +495,8 @@ export const layerSql = Layer.effect(
     const update = Effect.fn("Coordinators.update")(function* (
       input: UpdateCoordinator,
     ) {
+      yield* checkMachines(input.coordinator, input.workerMachines);
+
       const result = yield* sql.withTransaction(
         Effect.gen(function* () {
           const before = coordinatorOf(
@@ -483,16 +522,24 @@ export const layerSql = Layer.effect(
           const description = input.description ?? before.description;
           const remit = input.remit ?? before.remit;
 
+          const machines = encodeMachines(
+            input.workerMachines ?? before.workerMachines,
+          );
+
           const changed = [
             name === before.name ? undefined : "name",
             description === before.description ? undefined : "description",
             encodeRemit(remit) === encodeRemit(before.remit)
               ? undefined
               : "remit",
+            machines === encodeMachines(before.workerMachines)
+              ? undefined
+              : "worker machines",
           ].filter((key) => key !== undefined);
 
           yield* sql`UPDATE coordinators
-            SET name = ${name}, description = ${description}, remit = ${encodeRemit(remit)}
+            SET name = ${name}, description = ${description}, remit = ${encodeRemit(remit)},
+              worker_machines = ${machines}
             WHERE id = ${before.id}`;
 
           return {
@@ -940,8 +987,16 @@ export const layerSql = Layer.effect(
         since: lastCheckpointAt,
       });
 
+      const listed = self.workerMachines ?? [];
+      const machines = listed.length === 0 ? [] : yield* hooks.machines;
+
       const unrendered: Unrendered = {
         coordinator: self,
+        ...(listed.length > 0 && {
+          workerMachines: listed.map(
+            (id) => machines.find((each) => each.id === id)?.name ?? id,
+          ),
+        }),
         ...(lastCheckpointAt !== undefined && { lastCheckpointAt }),
         others: active
           .filter((c) => c.id !== self.id)

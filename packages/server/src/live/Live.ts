@@ -12,6 +12,7 @@
 import * as Checks from "@upkeep/api/checks/Service";
 import { type Check, Ran } from "@upkeep/api/checks/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Machines from "@upkeep/api/machines/Service";
 import { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
 import type { SessionId } from "@upkeep/api/ids";
 import {
@@ -109,6 +110,7 @@ export const layer = Layer.effect(
     const runs = yield* Runs.Service;
     const checks = yield* Checks.Service;
     const coordinators = yield* Coordinators.Service;
+    const machines = yield* Machines.Service;
     const { zone } = yield* ServerConfig;
 
     const view = yield* Ref.make<ReadonlyMap<string, LiveItem>>(new Map());
@@ -329,17 +331,50 @@ export const layer = Layer.effect(
       }),
     );
 
+    /** A coordinator's session says where its workers go, read as it's asked for, so an edited list shows at once. */
+    const naming = Effect.fnUntraced(function* (
+      items: ReadonlyArray<LiveItem>,
+    ) {
+      const listed = new Map(
+        (yield* coordinators.list()).map((each) => [
+          each.id,
+          each.workerMachines ?? [],
+        ]),
+      );
+
+      const names = new Map(
+        (yield* machines.list()).map((each) => [each.id, each.name ?? each.id]),
+      );
+
+      return items.map((item): LiveItem => {
+        if (!LiveItem.guards.Session(item) || item.role !== "coordinator")
+          return item;
+
+        const list = listed.get(item.coordinator) ?? [];
+
+        return list.length === 0
+          ? item
+          : {
+              ...item,
+              workerMachines: list.map((id) => names.get(id) ?? id),
+            };
+      });
+    });
+
     const snapshot = Effect.fn("Live.snapshot")(function* (filter: LiveFilter) {
       const items = yield* Ref.get(view);
 
-      return [...items.entries()]
-        .filter(([, item]) => matches(filter, item))
-        .toSorted(
-          ([aKey, a], [bKey, b]) =>
-            DateTime.toEpochMillis(a.since) - DateTime.toEpochMillis(b.since) ||
-            (aKey < bKey ? -1 : aKey > bKey ? 1 : 0),
-        )
-        .map(([, item]) => item);
+      return yield* naming(
+        [...items.entries()]
+          .filter(([, item]) => matches(filter, item))
+          .toSorted(
+            ([aKey, a], [bKey, b]) =>
+              DateTime.toEpochMillis(a.since) -
+                DateTime.toEpochMillis(b.since) ||
+              (aKey < bKey ? -1 : aKey > bKey ? 1 : 0),
+          )
+          .map(([, item]) => item),
+      );
     });
 
     const changes = (filter: LiveFilter): Stream.Stream<LiveChange> =>
@@ -397,7 +432,10 @@ export const layer = Layer.effect(
           chain.push(runItem(found.value, yield* runWork(found.value)));
       }
 
-      return Explained.make({ item, chain });
+      return Explained.make({
+        item: (yield* naming([item]))[0] ?? item,
+        chain: yield* naming(chain),
+      });
     });
 
     return Service.of({ snapshot, changes, explain });

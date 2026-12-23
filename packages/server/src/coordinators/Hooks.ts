@@ -3,7 +3,8 @@
  * need it: Sessions wakes and starts coordinator sessions, and the brief's
  * enrichment (the wiki's pages, the workers, the repository scan, pull
  * requests) reads Sessions, Wiki, Machines and GitHub, all above it, as do the
- * server's own status rows for a coordinator. The Wiki
+ * server's own status rows for a coordinator. A coordinator's list of
+ * machines is checked and named against Machines, built above too. The Wiki
  * also gives back a coordinator's state page. None can be a dependency of the
  * Coordinators layer, so this is a registry the later parts fill in when
  * their layers build. Until then waking only logs, a brief has nothing but
@@ -18,6 +19,7 @@ import type {
 } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId, SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import {
   type LinkFailed,
   NoRunner,
@@ -93,6 +95,9 @@ type ServerTiles = (
   marked: ReadonlyArray<Tile>,
 ) => Effect.Effect<ReadonlyArray<Tile>>;
 
+/** The machines Upkeep knows, for a coordinator's list of them. */
+type Machines = Effect.Effect<ReadonlyArray<Machine>>;
+
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 
@@ -102,6 +107,8 @@ export class CoordinatorHooks extends Context.Service<
     readonly registerBrief: (impl: EnrichBrief) => Effect.Effect<void>;
     readonly registerState: (state: WikiState) => Effect.Effect<void>;
     readonly registerTiles: (tiles: ServerTiles) => Effect.Effect<void>;
+    readonly registerMachines: (read: Machines) => Effect.Effect<void>;
+    readonly machines: Machines;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
     readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
@@ -126,6 +133,13 @@ export const layer = Layer.effect(
     const state = yield* Ref.make<WikiState | undefined>(undefined);
     const tiles = yield* Ref.make<ServerTiles | undefined>(undefined);
     const sessions = yield* Ref.make<SessionsImpl | undefined>(undefined);
+    const known = yield* Ref.make<Machines | undefined>(undefined);
+
+    const machines = Effect.gen(function* () {
+      const read = yield* Ref.get(known);
+
+      return read ? yield* read : [];
+    });
 
     const enrichBrief = Effect.fn("CoordinatorHooks.enrichBrief")(function* (
       ask: BriefAsk,
@@ -199,6 +213,8 @@ export const layer = Layer.effect(
       registerBrief: (impl) => Ref.set(brief, impl),
       registerState: (read) => Ref.set(state, read),
       registerTiles: (read) => Ref.set(tiles, read),
+      registerMachines: (read) => Ref.set(known, read),
+      machines,
       registerSessions: (impl) => Ref.set(sessions, impl),
       enrichBrief,
       wikiState,

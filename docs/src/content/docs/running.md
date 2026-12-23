@@ -200,6 +200,14 @@ A worker reads `upkeep/worker.json` under the same config folder, or the file
 The server places each run on a machine that can do its steps, so a machine
 without an agent runner never gets an agent step.
 
+A coordinator can have an ordered list of machines for its workers, set beside
+its remit in **Settings**. A worker started without naming a machine goes to
+the first one on the list that can take it, and doesn't start if none can; a
+start that names a machine goes there. Without a list it goes to the machine
+with the fewest live sessions for its lanes. **Coordinators run on**, under
+Times and rules, starts every coordinator's own session on one machine: a fresh
+session moves there, and its workers stay where they are.
+
 ### Self-update
 
 ```bash

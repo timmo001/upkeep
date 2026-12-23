@@ -41,6 +41,10 @@ owner. Change a remit in **Settings**: it shows where a sample of repositories,
 paths and machines routes now and after the change, and warns of a clash before
 you save.
 
+A coordinator can also list, in order, the machines its workers use: see
+[Running it](/running#workers). That is separate from the machines in its remit,
+which route work to it.
+
 ## Routing
 
 `coordinators.route` answers who owns something. It takes the first match of
