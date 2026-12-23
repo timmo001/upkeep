@@ -223,10 +223,14 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
               },
         keyPress: JSON.parse(document.body.dataset["keyPress"] ?? "null"),
         at: focused === null ? -1 : rows.indexOf(focused),
+        // The one toaster every toast goes to; answers have their own toast in it too
         toast:
-          document
-            .querySelector("gw-toaster[data-held-toaster]")
-            ?.shadowRoot?.querySelector(".toast")?.textContent ?? null,
+          Array.from(
+            document
+              .querySelector("body > gw-toaster")
+              ?.shadowRoot?.querySelectorAll(".toast") ?? [],
+            (shown) => shown.textContent,
+          ).find((text) => /^(Queued to land|Rejected)/.test(text)) ?? null,
       };
     }),
   drive: (page, action) =>
@@ -253,7 +257,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       }
 
       if (act.kind === "reject-first") {
-        const button = root?.querySelector("[data-reject]");
+        const button = root
+          ?.querySelector("[data-reject]")
+          ?.shadowRoot?.querySelector("gw-button");
 
         if (button instanceof HTMLElement) button.click();
 
@@ -261,7 +267,9 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       }
 
       if (act.kind === "approve-first") {
-        const button = root?.querySelector("[data-approve]");
+        const button = root
+          ?.querySelector("[data-approve]")
+          ?.shadowRoot?.querySelector("gw-button");
 
         if (button instanceof HTMLElement) button.click();
 
