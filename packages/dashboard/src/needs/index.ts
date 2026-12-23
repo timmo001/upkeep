@@ -5,7 +5,8 @@
  * the row (`<upkeep-permissions>`); the coordinator's name with a Here / All
  * switch; what needs the user on one line, with the first of it and how many
  * are elsewhere, opening Decisions; since the user last pressed Caught up, what
- * landed, in one line; the Status rows Upkeep fills for the coordinator
+ * landed, in one line; each machine's load (`<upkeep-machines-card>`); the
+ * Status rows Upkeep fills for the coordinator
  * (session, model, version, CI on main, running) and its own notes, open
  * unless closed; the commits, folded, each naming its repository when the
  * coordinator has more than one, with how many aren't live yet and an All
@@ -46,6 +47,7 @@ import { repeat } from "lit/directives/repeat.js";
 import { Roster } from "../decisions/roster.ts";
 import { applyChange, keyOf } from "../live/apply.ts";
 import { Clock, follow, type Following, stop } from "../live/support.ts";
+import "../machines/card.ts";
 import "../permission/list.ts";
 import { Sheet } from "../search/sheet.ts";
 import { type OpenHeld, heldContext } from "../shell/held.ts";
@@ -891,6 +893,7 @@ export class Needs extends Sheet {
         ></gw-segmented>
       </header>
       ${this.needsCard()} ${this.catchUpCard()}
+      <upkeep-machines-card></upkeep-machines-card>
       ${this.statusRows(column.status)} ${this.notesFold(column.notes)}
       ${this.commitsSection()} ${this.workSection()}`;
   }

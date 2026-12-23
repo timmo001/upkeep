@@ -1,0 +1,138 @@
+/**
+ * Pure: how a machine is said, for the Machines card, its popover, the strip
+ * and Settings. The server decides whether it's calm, full or stressed; this
+ * only orders them and puts words and tones to it.
+ */
+import type { Load, Machine, Usage } from "@upkeep/api/machines/Schema";
+import { DateTime } from "effect";
+
+/** Where a machine sorts. One with no reading counts as calm. */
+export type Standing = "stressed" | "busy" | "calm" | "off";
+
+const ranks: Record<Standing, number> = {
+  stressed: 0,
+  busy: 1,
+  calm: 2,
+  off: 3,
+};
+
+export const standingOf = (machine: Machine): Standing => {
+  if (!machine.connected) return "off";
+
+  if (machine.load?.state === "stressed") return "stressed";
+
+  return machine.load?.state === "full" ? "busy" : "calm";
+};
+
+export const nameOf = (machine: Machine) => machine.name ?? machine.id;
+
+/** Stressed first, then busy, calm and off, each by name so rows stay put as numbers move. */
+export const ordered = (machines: ReadonlyArray<Machine>) =>
+  machines.toSorted(
+    (a, b) =>
+      ranks[standingOf(a)] - ranks[standingOf(b)] ||
+      nameOf(a).localeCompare(nameOf(b)),
+  );
+
+export const stateWord = (machine: Machine) => {
+  const standing = standingOf(machine);
+
+  if (standing === "off") return "Off";
+
+  if (machine.load === undefined) return "Connected";
+
+  return { stressed: "Stressed", busy: "Busy", calm: "Calm" }[standing];
+};
+
+export const toneOf = (machine: Machine) =>
+  (
+    ({
+      stressed: "danger",
+      busy: "warning",
+      calm: "success",
+      off: "neutral",
+    }) as const
+  )[standingOf(machine)];
+
+export const percent = ({ used, total }: Usage) =>
+  total === 0 ? 0 : Math.round((used * 100) / total);
+
+/** A machine's one line: what's short when stressed, and otherwise how it is. */
+export const rowWords = (machine: Machine) => {
+  const { load } = machine;
+
+  if (!machine.connected) return "Off";
+
+  if (load === undefined) return "Connected";
+
+  if (load.state === "full") return "Busy";
+
+  const { memory, swap, processor } = load.reading;
+
+  if (load.state === "stressed")
+    return swap.total === 0
+      ? `Memory ${percent(memory)}%`
+      : `Memory ${percent(memory)}%, swap ${percent(swap)}%`;
+
+  return processor === undefined
+    ? `Memory ${percent(memory)}%`
+    : `Memory ${percent(memory)}% · CPU ${Math.round(processor)}%`;
+};
+
+const counted = (count: number, one: string) =>
+  `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** `9 agents · 2 runs`, of what Upkeep has on it. */
+export const workWords = ({ agents, runs }: Machine) =>
+  [
+    ...(agents === undefined ? [] : [counted(agents, "agent")]),
+    ...(runs === undefined ? [] : [counted(runs, "run")]),
+  ].join(" · ");
+
+export const forHowLong = (since: number, now: number) => {
+  const minutes = Math.floor((now - since) / 60_000);
+
+  if (minutes < 1) return "for less than a minute";
+
+  if (minutes < 60) return `for ${counted(minutes, "minute")}`;
+
+  const hours = Math.floor(minutes / 60);
+
+  return hours < 48
+    ? `for ${counted(hours, "hour")}`
+    : `for ${counted(Math.floor(hours / 24), "day")}`;
+};
+
+// Only picks the words: a stressed machine's cause names one of memory and swap, and often both are short
+const swapAlsoShort = 75;
+
+const lead = ({ state, cause, reading }: Load) => {
+  if (cause === "processor")
+    return "More is waiting on the processor than it can run";
+
+  if (state === "full")
+    return cause === "swap" ? "Swap is filling up" : "Memory is filling up";
+
+  if (cause === "swap") return "Swap is nearly full";
+
+  return percent(reading.swap) >= swapAlsoShort
+    ? "Memory and swap are nearly full"
+    : "Memory is nearly full";
+};
+
+/** Why it's stressed or busy and for how long, in one sentence; nothing while calm or off. */
+export const reason = (machine: Machine, now: number) => {
+  const { load } = machine;
+
+  if (!machine.connected || load === undefined || load.state === "calm")
+    return undefined;
+
+  return `${lead(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
+};
+
+/** Bytes as `27.3` or `32`, in GB. */
+export const gigabytes = (bytes: number) =>
+  (bytes / 1024 ** 3).toFixed(1).replace(/\.0$/, "");
+
+export const usageWords = ({ used, total }: Usage) =>
+  `${gigabytes(used)} / ${gigabytes(total)} GB`;
