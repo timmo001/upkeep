@@ -983,9 +983,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...queries.map((text) =>
         step(drive<DriveAct, Act>({ kind: "query", text })),
       ),
-      ...(["left", "right"] as const).map((side) =>
-        step(drive<DriveAct, Act>({ kind: "drawer", side })),
-      ),
+      // A phone's sheet covers the header, so nobody can tap a column's button under it; after Just ask's, a tap answers late
+      ...(["left", "right"] as const)
+        .filter(() => view.sheet === null || view.viewport.width >= 600)
+        .map((side) => step(drive<DriveAct, Act>({ kind: "drawer", side }))),
     ];
 
     if (!view.present) return out;
