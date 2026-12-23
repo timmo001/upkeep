@@ -116,7 +116,8 @@ same rollout. Releases are part of this repository's rollout and need no go-ahea
    `gh run watch <id> --exit-status`. It builds the binary for each
    architecture at that tag, checks `upkeep --version` prints `upkeep v<version>`,
    and attaches `upkeep-linux-x64`, `upkeep-linux-arm64` and `SHA256SUMS`. Check
-   `gh.release_view` lists all three.
+   `gh.release_view` lists all three. The Home Assistant client and
+   integration jobs can fail without affecting the workers' binaries.
 5. Run `upkeep self-update` on each mise-installed worker, or let its service
    do it, and check the worker connects.
 

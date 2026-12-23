@@ -29,6 +29,8 @@ for file in hacs.json README.md "$workflow"; do
   [[ -f "$source/$file" && ! -L "$source/$file" ]] ||
     fail "$source/$file is missing or not a regular file"
 done
+[[ -z "$(find "$source/$integration" -type l -print -quit)" ]] ||
+  fail "$source/$integration has a symlink in it, which would be copied as one"
 
 # Everything but its history goes, so a file removed here goes there too
 find "$publish" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +

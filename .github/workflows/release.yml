@@ -98,3 +98,131 @@ jobs:
           sha256sum upkeep-linux-x64 upkeep-linux-arm64 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" upkeep-linux-x64 upkeep-linux-arm64 SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+
+  # The Home Assistant integration's Python client, to PyPI through trusted
+  # publishing, so no token is kept here. This and the next job are apart from
+  # the binaries, only do anything when home-assistant/ changed since the last
+  # version published, and are skipped until the repository variable says the
+  # token and PyPI's side are ready. Both are safe to run again.
+  #
+  # To set up first:
+  # - PyPI: a trusted publisher for upkeep-connector, for this repository and
+  #   release.yml, with no environment. A pending one until its first version.
+  # - The secret HA_INTEGRATION_PUSH_TOKEN: Contents and Workflows write on
+  #   ha-integration-upkeep, as the copy has a workflow in it.
+  home-assistant-client:
+    name: Home Assistant client
+    if: ${{ !github.event.release.prerelease && vars.PUBLISH_HOME_ASSISTANT == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look for changes
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: home-assistant/changed.sh "$TAG" "$GITHUB_REPOSITORY_OWNER/ha-integration-upkeep"
+
+      - name: Set up Python and uv
+        if: steps.changed.outputs.publish == 'true'
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: python uv
+
+      - name: Build
+        if: steps.changed.outputs.publish == 'true'
+        working-directory: home-assistant
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          uv version --frozen --project connector "$TAG"
+          mise run ha:build
+
+      - name: Publish to PyPI
+        if: steps.changed.outputs.publish == 'true'
+        # release/v1
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33
+        with:
+          packages-dir: home-assistant/connector/dist/
+          skip-existing: true
+
+  # Copies the integration to timmo001/ha-integration-upkeep, which the
+  # Marketplace installs from, and makes the release there. It needs the client
+  # of its own version, which the job before put on PyPI.
+  home-assistant-integration:
+    name: Home Assistant integration
+    needs: home-assistant-client
+    runs-on: ubuntu-latest
+    env:
+      PUBLISH_REPOSITORY: ${{ github.repository_owner }}/ha-integration-upkeep
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Again, as a newer release may have been published in between
+      - name: Look for changes
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: home-assistant/changed.sh "$TAG" "$PUBLISH_REPOSITORY"
+
+      - name: Checkout the published repository
+        if: steps.changed.outputs.publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ env.PUBLISH_REPOSITORY }}
+          path: _publish
+          token: ${{ secrets.HA_INTEGRATION_PUSH_TOKEN }}
+
+      - name: Copy, commit and push
+        if: steps.changed.outputs.publish == 'true'
+        run: |
+          home-assistant/publish.sh "$TAG" _publish
+          git -C _publish config user.name 'github-actions[bot]'
+          git -C _publish config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C _publish add -A
+          if git -C _publish diff --cached --quiet; then
+            echo "The copy is already at $TAG."
+          else
+            git -C _publish commit -m "Publish $TAG"
+            git -C _publish push
+          fi
+
+      # After the push, so the release is on the commit whose manifest has its
+      # version
+      - name: Make the release
+        if: steps.changed.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HA_INTEGRATION_PUSH_TOKEN }}
+          PREVIOUS: ${{ steps.changed.outputs.previous }}
+        run: |
+          set -o pipefail
+          {
+            if [ -n "$PREVIOUS" ]; then
+              echo "What changed since $PREVIOUS:"
+              echo
+              # A bare (#12) would link to the published repository's own
+              git log --reverse --no-merges --format="- %s ($GITHUB_REPOSITORY@%H)" \
+                "$PREVIOUS..$TAG" -- home-assistant |
+                sed -E "s|\(#([0-9]+)\)|($GITHUB_REPOSITORY#\1)|g"
+            else
+              echo "The first version."
+            fi
+            echo
+            echo "Published from [Upkeep $TAG]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG)."
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$PUBLISH_REPOSITORY" \
+            --target "$(git -C _publish rev-parse HEAD)" \
+            --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
