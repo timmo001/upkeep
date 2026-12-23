@@ -14,6 +14,7 @@ import {
   bearer,
   movePackPath,
   sessionSnapshotPath,
+  snapshotLeftHeader,
 } from "@upkeep/api/protocol";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Fiber, Layer, Option, Redacted, Stream } from "effect";
@@ -389,12 +390,50 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
           JSON.stringify({ skipped: "too big" }),
         );
 
+        // With what it left in a header, the pack is kept as it arrives, undecoded
+        const streamed = (body: Uint8Array<ArrayBuffer>, left: string) =>
+          fetch(
+            new Request(`http://upkeep${sessionSnapshotPath(worker.id)}`, {
+              method: "PUT",
+              headers: {
+                authorization: bearer(onAlpha),
+                "content-encoding": "gzip",
+                [snapshotLeftHeader]: left,
+              },
+              body,
+            }),
+          ).pipe(Effect.map((response) => response.status));
+
+        const left = encodeURIComponent(JSON.stringify([".env"]));
+        const newer = copy.replace("/tmp", "/newer");
+        const gzipped = Bun.gzipSync(newer);
+
+        const headed = [
+          yield* streamed(gzipped, left),
+          yield* streamed(gzipped.slice(0, -20), left),
+          yield* streamed(Bun.gzipSync(""), left),
+          yield* streamed(new TextEncoder().encode("not gzipped"), left),
+          yield* streamed(gzipped, "not a list"),
+        ];
+
+        yield* snapshots.copyToMove(worker.id, alpha, MoveId.make("mv_newer"));
+
+        const whole = yield* (yield* Packs).read("mv_newer");
+
         return {
           statuses,
           same: stored === copy,
           skipped,
+          headed,
+          newer:
+            Option.isSome(whole) &&
+            (yield* Stream.mkString(Stream.decodeText(whole.value))) === newer,
+          left: (yield* sql<{
+            readonly left: string;
+          }>`SELECT "left" FROM session_snapshots WHERE session = ${worker.id}`)[0]
+            ?.left,
           session: (yield* sessions.get({ session: worker.id })).snapshot,
-          bytes: copy.length,
+          bytes: newer.length,
         };
       }),
     ),
@@ -403,8 +442,8 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
   expect(outcome.statuses).toEqual([401, 404, 404, 404, 404, 400, 200]);
   expect(outcome.same).toBe(true);
   expect(outcome.skipped).toBe(200);
-  expect(outcome.session).toMatchObject({
-    bytes: outcome.bytes,
-    skipped: "too big",
-  });
+  expect(outcome.headed).toEqual([200, 400, 400, 400, 400]);
+  expect(outcome.newer).toBe(true);
+  expect(outcome.left).toBe('[".env"]');
+  expect(outcome.session).toMatchObject({ bytes: outcome.bytes });
 });

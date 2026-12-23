@@ -16,8 +16,9 @@ import {
   bearer,
   movePackPath,
   sessionSnapshotPath,
+  snapshotLeftHeader,
 } from "@upkeep/api/protocol";
-import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { Context, Effect, Layer, Predicate, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 const packJson = Schema.fromJsonString(Pack);
@@ -28,6 +29,32 @@ const decodePack = Schema.decodeUnknownEffect(packJson);
 const encodeCopy = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Union([SnapshotSkipped, Pack])),
 );
+
+// Well inside what a server or a proxy takes in one header
+const mostLeftHeader = 4096;
+
+/** The secrets a pack left, as `snapshotLeftHeader` says them; the pack itself lists every one. */
+const leftHeader = (pack: Pack): string => {
+  const left = pack.folders.flatMap((folder) =>
+    Predicate.isTagged(folder, "Git") ? folder.left : [],
+  );
+
+  const header = (names: ReadonlyArray<string>) =>
+    encodeURIComponent(
+      JSON.stringify(
+        names.length === left.length
+          ? names
+          : [...names, `and ${left.length - names.length} more`],
+      ),
+    );
+
+  let count = left.length;
+
+  while (count > 0 && header(left.slice(0, count)).length > mostLeftHeader)
+    count = Math.floor(count / 2);
+
+  return header(left.slice(0, count));
+};
 
 export class Transfer extends Context.Service<
   Transfer,
@@ -140,6 +167,9 @@ export const layer = (options: Options) =>
               HttpClientRequest.setHeaders({
                 ...headers,
                 "content-encoding": "gzip",
+                ...(!Predicate.hasProperty(copy, "skipped") && {
+                  [snapshotLeftHeader]: leftHeader(copy),
+                }),
               }),
               HttpClientRequest.bodyUint8Array(
                 Bun.gzipSync(body),

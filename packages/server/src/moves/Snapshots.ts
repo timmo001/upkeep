@@ -41,17 +41,19 @@ export class Snapshots extends Context.Service<
   Snapshots,
   {
     /**
-     * Keeps `pack`, a pack's JSON, as the session's copy, replacing any. `still`
-     * is asked under the lock the writes share, and false keeps nothing.
+     * Keeps `pack`, a pack's JSON, as the session's copy, replacing any. It's
+     * written as it arrives; then `still` is asked, under the lock the writes
+     * share, and false keeps nothing. A pack that fails or is empty of bytes
+     * leaves the earlier copy as it was.
      */
-    readonly keep: (copy: {
+    readonly keep: <E>(copy: {
       readonly session: SessionId;
       readonly machine: MachineId;
-      readonly pack: Uint8Array;
+      readonly pack: Stream.Stream<Uint8Array, E>;
       /** The secrets the pack left on the machine. */
       readonly left: ReadonlyArray<string>;
       readonly still: Effect.Effect<boolean>;
-    }) => Effect.Effect<boolean, PlatformError>;
+    }) => Effect.Effect<boolean, E | PlatformError>;
     /** Says why no new copy could be taken, keeping an earlier one from the same machine; `still` as `keep`'s. */
     readonly skip: (
       session: SessionId,
@@ -86,7 +88,7 @@ const make = (files: PackFiles) =>
     const sql = yield* SqlClient.SqlClient;
     const packs = yield* Packs;
 
-    // One write at a time, so two never share a part file
+    // One change at a time to what's kept; an upload arrives outside it
     const writing = Semaphore.makeUnsafe(1);
 
     const rowOf = (session: string) =>
@@ -117,29 +119,35 @@ const make = (files: PackFiles) =>
     const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
     const keep = Effect.fn("Snapshots.keep")(
-      function* (copy: {
+      function* <E>(copy: {
         readonly session: SessionId;
         readonly machine: MachineId;
-        readonly pack: Uint8Array;
+        readonly pack: Stream.Stream<Uint8Array, E>;
         readonly left: ReadonlyArray<string>;
         readonly still: Effect.Effect<boolean>;
       }) {
-        if (!(yield* copy.still)) return false;
+        const staged = yield* files.stage(copy.session, copy.pack);
 
-        const bytes = yield* files.write(copy.session, Stream.make(copy.pack));
+        // The file and its row change together, even if the caller hangs up
+        const commit = Effect.gen(function* () {
+          if (!(yield* copy.still)) return false;
 
-        yield* upsert({
-          session: copy.session,
-          machine: copy.machine,
-          taken_at: yield* now,
-          bytes,
-          left: JSON.stringify(copy.left),
-          skipped: null,
-        });
+          yield* staged.commit;
+          yield* upsert({
+            session: copy.session,
+            machine: copy.machine,
+            taken_at: yield* now,
+            bytes: staged.bytes,
+            left: JSON.stringify(copy.left),
+            skipped: null,
+          });
 
-        return true;
+          return true;
+        }).pipe(Effect.uninterruptible);
+
+        return yield* writing.withPermits(1)(commit);
       },
-      (effect) => writing.withPermits(1)(effect),
+      Effect.scoped,
     );
 
     const skip = Effect.fn("Snapshots.skip")(

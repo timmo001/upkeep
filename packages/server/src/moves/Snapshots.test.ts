@@ -72,7 +72,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
         snapshots.keep({
           session,
           machine: alpha,
-          pack: text(`the copy of ${session}`),
+          pack: Stream.succeed(text(`the copy of ${session}`)),
           left: [".env"],
           still: Effect.succeed(true),
         });
@@ -92,6 +92,19 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
       ];
 
       yield* snapshots.skip(one, alpha, "too big", Effect.succeed(true));
+
+      // A pack that breaks off leaves the earlier copy and no part file
+      yield* Effect.exit(
+        snapshots.keep({
+          session: one,
+          machine: alpha,
+          pack: Stream.make(text("half")).pipe(
+            Stream.concat(Stream.fail("gone")),
+          ),
+          left: [],
+          still: Effect.succeed(true),
+        }),
+      );
 
       const moved = yield* snapshots.copyToMove(
         one,
@@ -116,6 +129,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
         );
 
       const skipped = yield* rows;
+      const whole = (yield* fs.readDirectory(folder)).sort();
 
       // The old machine's copy is no use once another machine can't take one
       yield* snapshots.skip(two, beta, "too big", Effect.succeed(true));
@@ -143,6 +157,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
         notThere,
         move,
         skipped,
+        whole,
         elsewhere,
         swept,
         old: {
@@ -161,6 +176,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
     { session: "ses_one", bytes: 19, skipped: "too big" },
     { session: "ses_two", bytes: 19, skipped: null },
   ]);
+  expect(outcome.whole).toEqual(["ses_one.pack", "ses_two.pack"]);
   expect(outcome.elsewhere).toEqual({
     rows: [
       { session: "ses_one", bytes: 19, skipped: "too big" },
@@ -214,7 +230,7 @@ test("a session says it has a copy until it ends or reaches the machine that hol
         yield* snapshots.keep({
           session: session.id,
           machine: alpha,
-          pack: text("{}"),
+          pack: Stream.succeed(text("{}")),
           left: [],
           still: Effect.succeed(true),
         });
@@ -282,7 +298,7 @@ test("a copy goes once its session is on another machine, and the new machine's 
         snapshots.keep({
           session: moving.id,
           machine,
-          pack: text("{}"),
+          pack: Stream.succeed(text("{}")),
           left: [],
           still: Effect.succeed(true),
         });

@@ -68,6 +68,13 @@ export const movePackPath = (move: string) => `/api/moves/${move}/pack`;
 export const sessionSnapshotPath = (session: string) =>
   `/api/sessions/${encodeURIComponent(session)}/snapshot`;
 
+/**
+ * The secrets a copy's pack left on its machine, sent beside the pack so the
+ * server can keep it without decoding it: `encodeURIComponent` of a JSON list.
+ * Its presence says the body is a pack rather than why there's none.
+ */
+export const snapshotLeftHeader = "x-upkeep-snapshot-left";
+
 /** Pairing, over plain HTTP: a new device has no token yet. */
 export const pairingPaths = {
   /** POST `StartPairing` with a dashboard token; answers `Pairing`. */
