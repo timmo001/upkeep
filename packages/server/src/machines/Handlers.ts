@@ -44,7 +44,18 @@ export const reportLoad = Effect.gen(function* () {
   const machines = yield* Service;
 
   return (payload: MachineLoad) =>
-    requireScope("worker").pipe(Effect.andThen(machines.reportLoad(payload)));
+    Effect.gen(function* () {
+      yield* requireScope("worker");
+
+      const connection = yield* Effect.serviceOption(CurrentConnection);
+
+      if (Option.isNone(connection))
+        return yield* new Unauthorized({
+          message: "A load report is only accepted on the worker channel",
+        });
+
+      yield* machines.reportLoad(payload);
+    });
 });
 
 export const layer = Layer.mergeAll(

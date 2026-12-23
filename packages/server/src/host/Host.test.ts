@@ -90,6 +90,7 @@ import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
 import {
   Cause,
+  DateTime,
   Deferred,
   Effect,
   Exit,
@@ -2534,6 +2535,18 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(MachinesService, (machines) => machines.hello(hello)),
           scoped.worker,
         ),
+        machinesReportLoadOverHttp: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) =>
+            machines.reportLoad({
+              at: DateTime.makeUnsafe(0),
+              memory: { used: 1, total: 2 },
+              swap: { used: 0, total: 0 },
+              loadAverage: 1,
+              threads: 8,
+            }),
+          ),
+          scoped.worker,
+        ),
         githubIngest: yield* outcome(
           Effect.flatMap(GitHubService, (github) =>
             github.ingest({ events: [] }),
@@ -2775,6 +2788,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     runsEmitAsCli: "ok",
     machinesHelloOverHttp:
       "Unauthorized: A hello is only accepted on the worker channel",
+    machinesReportLoadOverHttp:
+      "Unauthorized: A load report is only accepted on the worker channel",
     githubIngest: "Unauthorized: A dashboard token can't do this",
     githubIngestAsCli: "ok",
     githubToken: "Unauthorized: A plugin token can't do this",
