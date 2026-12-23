@@ -1,0 +1,78 @@
+# The integration's checks. None of this is copied to the published repository.
+[project]
+name = "ha-integration-upkeep"
+# Set from the Upkeep release tag when published
+version = "0.0.0"
+description = "Talk to Upkeep from Home Assistant, and see what it needs from you"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.14.2"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  # The version Home Assistant pins, which its test fixtures patch
+  "habluetooth==7.1.2",
+  "mypy==2.4.1",
+  "pytest-homeassistant-custom-component==0.13.375",
+  "ruff==0.17.5",
+  "upkeep-connector",
+  # What conversation, assist_pipeline and zeroconf need in that Home Assistant version
+  "gazetteer-matcher==1.1.0",
+  "hassil==3.12.1",
+  "home-assistant-intents==2026.10.6",
+  "pymicro-vad==1.0.1",
+  "pyspeex-noise==1.0.2",
+  "zeroconf==0.151.5",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+upkeep-connector = { path = "../connector", editable = true }
+
+# Home Assistant's own settings for an integration on its strict typing list
+[tool.mypy]
+# The connector is installed editable, through an import hook mypy can't follow
+mypy_path = "../connector"
+python_version = "3.14"
+platform = "linux"
+show_error_codes = true
+follow_imports = "normal"
+local_partial_types = true
+strict_equality = true
+strict_bytes = true
+no_implicit_optional = true
+warn_incomplete_stub = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+enable_error_code = [
+  "deprecated",
+  "explicit-override",
+  "ignore-without-code",
+  "redundant-self",
+  "truthy-bool",
+  "truthy-iterable",
+]
+disable_error_code = ["annotation-unchecked", "import-not-found", "import-untyped"]
+extra_checks = false
+check_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_subclassing_any = true
+disallow_untyped_calls = true
+disallow_untyped_decorators = true
+disallow_untyped_defs = true
+warn_return_any = true
+warn_unreachable = true
+disallow_any_generics = true
+
+[tool.pytest.ini_options]
+addopts = "--cov=custom_components.upkeep --cov-branch --cov-report=term-missing"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend = "../ruff.toml"

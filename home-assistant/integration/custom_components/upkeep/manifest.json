@@ -1,0 +1,16 @@
+{
+  "domain": "upkeep",
+  "name": "Upkeep",
+  "after_dependencies": ["assist_satellite"],
+  "codeowners": ["@timmo001"],
+  "config_flow": true,
+  "dependencies": ["conversation"],
+  "documentation": "https://github.com/timmo001/ha-integration-upkeep",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/timmo001/upkeep/issues",
+  "loggers": ["upkeepconnector"],
+  "requirements": ["upkeep-connector==0.0.0"],
+  "version": "0.0.0",
+  "zeroconf": ["_upkeep._tcp.local."]
+}

@@ -1,0 +1,104 @@
+{
+  "config": {
+    "abort": {
+      "address_updated": "Home Assistant now uses the new address.",
+      "already_configured": "This Upkeep is already set up.",
+      "already_in_progress": "This Upkeep is already being set up.",
+      "cannot_connect": "Upkeep didn't answer at the address it announced.",
+      "invalid_discovery": "Upkeep announced itself without an address Home Assistant can use.",
+      "reauth_successful": "Home Assistant is signed in to Upkeep again.",
+      "reconfigure_successful": "Upkeep's address and sign-in were updated.",
+      "unknown": "Something unexpected went wrong. The log says more.",
+      "update_upkeep": "This Upkeep is too old for Home Assistant. Update Upkeep, then try again.",
+      "wrong_server": "That's a different Upkeep from the one that's set up here."
+    },
+    "error": {
+      "cannot_connect": "Upkeep didn't answer at that address.",
+      "cannot_connect_https": "Upkeep didn't answer over HTTPS, which is tried when an address doesn't start with http or https. Add it if yours is different.",
+      "invalid_code": "That code isn't right, was already used, or is more than ten minutes old. Make a new one in Upkeep.",
+      "invalid_url": "That isn't an address. It looks like {example_url}.",
+      "unknown": "Something unexpected went wrong. The log says more.",
+      "update_upkeep": "This Upkeep is too old for Home Assistant. Update Upkeep, then try again.",
+      "wrong_kind": "That code is for something else. Make one for Home Assistant in Upkeep.",
+      "wrong_kind_token_left": "That code is for something else, and Upkeep made a token for it. Remove that token in Upkeep's Settings, then make a code for Home Assistant."
+    },
+    "flow_title": "{name}",
+    "step": {
+      "new_address": {
+        "description": "{name} announced a new address on your network.\n\nNow: `{old_url}`\n\nAnnounced: `{new_url}`\n\nAnyone on your network can announce an address. Only carry on if you know this one is yours, as Home Assistant will sign in to it.",
+        "title": "Use Upkeep's new address?"
+      },
+      "pair": {
+        "data": {
+          "code": "Pairing code"
+        },
+        "data_description": {
+          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes."
+        },
+        "description": "This pairs Home Assistant with the Upkeep at `{url}`. Check that it's yours before you type a code.",
+        "title": "Pair with Upkeep"
+      },
+      "reauth_confirm": {
+        "data": {
+          "code": "Pairing code"
+        },
+        "data_description": {
+          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes."
+        },
+        "description": "The Upkeep at `{url}` no longer takes Home Assistant's token. Pair again to carry on.",
+        "title": "Sign in to Upkeep again"
+      },
+      "reconfigure": {
+        "data": {
+          "code": "Pairing code",
+          "url": "Address"
+        },
+        "data_description": {
+          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes.",
+          "url": "The whole address you open Upkeep at, such as `{example_url}`."
+        },
+        "description": "Home Assistant pairs again, and its old token is revoked.",
+        "title": "Change Upkeep's address"
+      },
+      "user": {
+        "data": {
+          "url": "Address"
+        },
+        "data_description": {
+          "url": "The whole address you open Upkeep at, such as `{example_url}`."
+        },
+        "title": "Connect to Upkeep"
+      }
+    }
+  },
+  "exceptions": {
+    "cannot_connect": {
+      "message": "Sorry, I can't reach Upkeep right now."
+    },
+    "invalid_auth": {
+      "message": "Upkeep needs you to sign in again."
+    },
+    "not_delivered": {
+      "message": "Sorry, Upkeep can't take that right now. Try again in a moment."
+    },
+    "setup_failed": {
+      "message": "Upkeep didn't answer. Home Assistant will keep trying."
+    },
+    "timeout": {
+      "message": "Upkeep hasn't replied yet. The reply will be in Upkeep."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "timeout": "Wait for a reply"
+        },
+        "data_description": {
+          "timeout": "From {min} to {max} seconds. After that a speaker says it will tell you later, and typed chats stop waiting."
+        },
+        "title": "Upkeep options"
+      }
+    }
+  }
+}
