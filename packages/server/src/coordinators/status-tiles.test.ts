@@ -42,6 +42,10 @@ test("the session row says its state, how long and how full, and how long it has
   expect(
     said(sessionRow(session({ stateSince: ago(4), contextPct: 42 }), now)),
   ).toEqual(["running for 4m, 42% of context", "ok"]);
+  expect(said(sessionRow(session({ stateSince: ago(0) }), now))).toEqual([
+    "running",
+    "ok",
+  ]);
   expect(said(sessionRow(session({ state: "waiting" }), now))).toEqual([
     "waiting for 1h",
     "warn",

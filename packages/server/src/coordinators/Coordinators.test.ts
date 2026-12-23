@@ -40,6 +40,7 @@ import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { heldItems, recordSessions, testLayer } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
+import { SqlClient } from "effect/sql";
 import { guardSend } from "./messaging.ts";
 
 const id = (value: string) => CoordinatorId.make(value);
@@ -1526,13 +1527,21 @@ test("a note past its ttl is gone, and what's marked running reaches the server'
 
       expect(marked).toEqual(["Sweep"]);
 
+      const sql = yield* SqlClient.SqlClient;
+
+      const stored = sql<{
+        readonly tiles: string;
+      }>`SELECT tiles FROM coordinator_tiles WHERE coordinator = 'kestrel'`;
+
       yield* TestClock.adjust("2 minutes");
 
       expect(yield* labels).toEqual(["Sweep"]);
+      expect((yield* stored)[0]?.tiles).not.toContain("Deploy");
 
       yield* TestClock.adjust("4 hours");
 
       expect(yield* labels).toEqual([]);
+      expect(yield* stored).toEqual([]);
       expect(marked).toEqual([]);
     }).pipe(Effect.provide(TestClock.layer())),
   );

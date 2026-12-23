@@ -183,12 +183,16 @@ export class Needs extends Sheet {
       margin-block-start: calc(0.5lh - var(--gw-dot-size, 0.5rem) / 2);
     }
 
-    /* A note's link is pressable on touch */
+    /* A note's link is pressable on touch, its row no taller for it */
     @media (pointer: coarse) {
       gw-facts a {
-        display: inline-flex;
-        align-items: center;
-        min-block-size: var(--gw-target-min, 2.75rem);
+        position: relative;
+      }
+
+      gw-facts a::after {
+        position: absolute;
+        inset: min(0px, calc((100% - var(--gw-target-min, 2.75rem)) / 2));
+        content: "";
       }
     }
 

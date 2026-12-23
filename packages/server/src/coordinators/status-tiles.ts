@@ -13,7 +13,7 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import { reasonText } from "@upkeep/api/sessions/moved";
 import type { Profile, Session } from "@upkeep/api/sessions/Schema";
 import { revisionOf, sameBuild } from "@upkeep/api/swap";
-import type { DateTime } from "effect";
+import { DateTime } from "effect";
 import { modelOf, unknownProfile } from "../sessions/failover.ts";
 
 /** How long a server row lasts, in seconds: it is made again on every read. */
@@ -50,6 +50,15 @@ const sessionStates = {
   idle: "off",
 } as const;
 
+/** As the left column counts it: nothing under 45 seconds, then at least a minute. */
+const lasted = (at: DateTime.Utc, now: DateTime.Utc) => {
+  const millis = DateTime.toEpochMillis(now) - DateTime.toEpochMillis(at);
+
+  if (millis < 45_000) return undefined;
+
+  return millis < 60_000 ? "1m" : ageOf(at, now);
+};
+
 /** What the coordinator's session is doing and for how long; `undefined` when it has never had one. */
 export const sessionRow = (
   session: SessionFacts | undefined,
@@ -57,16 +66,17 @@ export const sessionRow = (
 ): Tile => {
   if (session === undefined || session.state === "ended") {
     const since = session?.endedAt ?? session?.stateSince;
+    const age = since === undefined ? undefined : lasted(since, now);
 
     return row(
       now,
       "Session",
-      since === undefined
-        ? "not running"
-        : `not running for ${ageOf(since, now)}`,
+      age === undefined ? "not running" : `not running for ${age}`,
       "off",
     );
   }
+
+  const age = lasted(session.stateSince ?? session.startedAt, now);
 
   const context =
     session.contextPct === undefined
@@ -76,7 +86,7 @@ export const sessionRow = (
   return row(
     now,
     "Session",
-    `${session.state} for ${ageOf(session.stateSince ?? session.startedAt, now)}${context}`,
+    `${age === undefined ? session.state : `${session.state} for ${age}`}${context}`,
     sessionStates[session.state],
   );
 };

@@ -386,10 +386,18 @@ export const layerSql = Layer.effect(
         readonly tiles: string;
       }>`SELECT tiles FROM coordinator_tiles WHERE coordinator = ${coordinator.id}`;
 
-      const own = liveOf(
-        rows[0] === undefined ? [] : decodeTiles(rows[0].tiles),
-        yield* DateTime.now,
-      );
+      const stored = rows[0]?.tiles;
+      const decoded = stored === undefined ? [] : decodeTiles(stored);
+      const own = liveOf(decoded, yield* DateTime.now);
+
+      // Matched on what was read, so a set made since then is left alone
+      if (stored !== undefined && own.length < decoded.length) {
+        yield* own.length === 0
+          ? sql`DELETE FROM coordinator_tiles
+              WHERE coordinator = ${coordinator.id} AND tiles = ${stored}`
+          : sql`UPDATE coordinator_tiles SET tiles = ${encodeTiles(own)}
+              WHERE coordinator = ${coordinator.id} AND tiles = ${stored}`;
+      }
 
       return gridOf(
         yield* hooks.serverTiles(
