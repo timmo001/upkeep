@@ -144,10 +144,19 @@ const workerCommand = Command.make(
 const selftestCommand = Command.make("selftest", {}, () =>
   selftest().pipe(
     Effect.andThen(Console.log("selftest passed")),
+    Effect.as(0),
     Effect.catchTag("SelftestFailed", (error) =>
       Console.error(
         `selftest failed at "${error.step}": ${error.message}`,
-      ).pipe(Effect.andThen(exitWith(1))),
+      ).pipe(Effect.as(1)),
+    ),
+    // What's left of its server and worker can keep the process alive for good
+    Effect.flatMap((code) =>
+      Effect.callback<never>(() => {
+        process.stdout.write("", () =>
+          process.stderr.write("", () => process.exit(code)),
+        );
+      }),
     ),
   ),
 ).pipe(
