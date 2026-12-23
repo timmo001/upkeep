@@ -696,6 +696,39 @@ export const hideSecrets = (
   return hidden ? { ...made, hidden } : made;
 };
 
+/** What a command keeps of the cap however long its scripts are. */
+const commandRoom = 2000;
+
+/**
+ * How many of a command's characters are read in neither its start nor a
+ * script, which is a part of it and not counted again.
+ */
+const leftOut = (
+  command: string,
+  start: number,
+  scripts: ReadonlyArray<{ readonly whole: string; readonly shown: number }>,
+) => {
+  let read = start;
+  let until = start;
+  let from = 0;
+
+  for (const script of scripts) {
+    const at = command.indexOf(script.whole, from);
+
+    // One the shell unquoted isn't found as written, so only its length counts
+    if (at === -1) {
+      read += script.shown;
+      continue;
+    }
+
+    read += Math.max(0, at + script.shown - Math.max(at, until));
+    until = Math.max(until, at + script.shown);
+    from = at + script.whole.length;
+  }
+
+  return Math.max(0, command.length - read);
+};
+
 export interface Read {
   readonly request: Prompt;
   /** Newest first, holding the message the prompt names. */
@@ -739,25 +772,31 @@ export const permissionContext = (read: Read): PermissionContext => {
     ...(Object.keys(refs).length > 0 && { refs }),
   });
 
-  // Cut after the secrets are hidden, so a cut never splits one
-  let room = codeCap;
-  let over = 0;
+  // Cut after the secrets are hidden, so a cut never splits one. The scripts
+  // are what gets read, so the command has what they leave, and never nothing
+  let room = codeCap - Math.min(whole.code.length, commandRoom);
 
-  const cut = (code: string) => {
-    const kept = code.slice(0, room);
+  const scripts = whole.scripts?.flatMap((script) => {
+    const kept = script.code.slice(0, room);
 
     room -= kept.length;
-    over += code.length - kept.length;
 
-    return kept;
-  };
+    return kept === "" ? [] : [{ ...script, code: kept }];
+  });
 
-  const code = cut(whole.code);
+  const code = whole.code.slice(
+    0,
+    codeCap - (scripts ?? []).reduce((sum, each) => sum + each.code.length, 0),
+  );
 
-  const scripts = whole.scripts?.map((script) => ({
-    ...script,
-    code: cut(script.code),
-  }));
+  const over = leftOut(
+    whole.code,
+    code.length,
+    (scripts ?? []).map((script, index) => ({
+      whole: whole.scripts?.[index]?.code ?? "",
+      shown: script.code.length,
+    })),
+  );
 
   return {
     ...whole,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Schema } from "effect";
 import {
+  codeCap,
   permissionCard,
   permissionContext,
   permissionNotification,
@@ -230,6 +231,30 @@ test("each shape of secret is hidden, and no more than the secret", () => {
   ];
 
   expect(kept.map(redactSecrets)).toEqual(kept);
+});
+
+test("a long inline script has the room first, and what's left out is counted once", () => {
+  const script = "x = 1\n".repeat(12_000).trimEnd();
+  const command = `python3 - <<'E'\n${script}\nE`;
+
+  const made = read("shell", { command });
+  const shown = made.scripts?.[0]?.code ?? "";
+
+  expect(shown.length).toBe(codeCap - 2000);
+  expect(made.code).toBe(command.slice(0, 2000));
+  // All that goes unread is past where the script is cut
+  expect(made.truncated).toBe(
+    `Cut at ${codeCap} characters: ${command.length - command.indexOf(script) - shown.length} more aren't shown here.`,
+  );
+
+  const two = read("shell", {
+    command: `${command}\npython3 - <<'F'\n${script}\nF`,
+  });
+
+  // One with no room left is left off rather than shown empty
+  expect(two.scripts?.map((each) => each.code.length)).toEqual([
+    codeCap - 2000,
+  ]);
 });
 
 test("a command keeps its line breaks, and an inline script is shown on its own", () => {
