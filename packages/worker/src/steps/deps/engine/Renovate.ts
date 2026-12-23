@@ -951,9 +951,15 @@ export const read = Effect.fnUntraced(function* (
   const [owner = ""] = repo.split("/");
   const resolved = yield* resolvePresets(config, readFile, owner);
 
-  return toPolicy(
-    mergeChildConfig(defaults, resolved.config),
-    file,
-    resolved.unknown,
-  );
+  const merged = mergeChildConfig(defaults, resolved.config);
+  const { enabled, ...rest } = merged;
+
+  // Off through a preset alone doesn't count while another preset, which
+  // might have turned Renovate back on, can't be resolved
+  const unsure =
+    enabled === false &&
+    config.enabled !== false &&
+    resolved.unknown.length > 0;
+
+  return toPolicy(unsure ? rest : merged, file, resolved.unknown);
 });

@@ -344,7 +344,6 @@ export const newRecording = (): Recording => ({
   parks: [],
   settings: {
     deps: {
-      apply: [repo],
       checks: { [repo]: [checkCommand] },
     },
   },

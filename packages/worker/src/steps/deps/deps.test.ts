@@ -3,13 +3,21 @@
  * Checks' real `layerSql`, W3's `CheckRunner` and an npm registry in memory:
  * what a check finds, what an act pushes, a release whose checks fail that is
  * kept for an agent and never pushed, a held push that changes nothing, and
- * that checks run at the commit that gets pushed, not at the base.
+ * that checks run at the commit that gets pushed, not at the base, and that
+ * only a repository with Renovate off is applied.
  */
 import { expect, test } from "bun:test";
 import type { Finding, StepOutcome } from "@upkeep/api/steps";
 import { messagesOn, originOf, sh, tipOn } from "../../checkouts/testing.ts";
 import { step } from "./index.ts";
-import { badPatch, context, input, openWorld, repo } from "./testing.ts";
+import {
+  addFile,
+  badPatch,
+  context,
+  input,
+  openWorld,
+  repo,
+} from "./testing.ts";
 
 const open = () => {
   const world = openWorld();
@@ -37,6 +45,16 @@ const keys = (findings: ReadonlyArray<Finding>) =>
   findings.map((finding) => finding.key).toSorted();
 
 const outcomeOf = (outcome: StepOutcome) => outcome.outcome;
+
+/** Deletes a file from `main` of the origin as someone outside Upkeep. */
+const removeFile = (root: string, file: string) => {
+  const clone = `${root}/remove`;
+
+  sh(root, ["clone", "--quiet", originOf(root, repo), clone]);
+  sh(clone, ["rm", "--quiet", file]);
+  sh(clone, ["commit", "--quiet", "-m", `Remove ${file}`]);
+  sh(clone, ["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+};
 
 test("a release is applied, pushed once, and a second check finds nothing", async () => {
   const world = open();
@@ -157,3 +175,51 @@ test("a push that finds the branch moved is built again on the new tip, once", a
     await world.close();
   }
 }, 60_000);
+
+// Each config changes after the check, so `act` has to read the branch's own
+const notOff = [
+  {
+    name: "Renovate on",
+    change: ["renovate.json", '{ "lockFileMaintenance": { "enabled": true } }'],
+    outcome: "done",
+    outputs: ["Report"],
+  },
+  {
+    name: "no config",
+    change: undefined,
+    outcome: "done",
+    outputs: ["Report"],
+  },
+  {
+    name: "a config that can't be read",
+    change: ["renovate.json", "{"],
+    outcome: "failed",
+    outputs: [],
+  },
+] as const;
+
+for (const each of notOff)
+  test(`a repository with ${each.name} is reported, never applied`, async () => {
+    const world = open();
+
+    try {
+      world.registry.get("alpha")?.push("1.1.0");
+
+      const found = await world.check();
+
+      if (each.change === undefined) removeFile(world.root, "renovate.json");
+      else addFile(world.root, repo, ...each.change);
+
+      const before = tipOn(world.root, repo, "main");
+      const outcome = await world.act(found, false);
+
+      expect(outcomeOf(outcome)).toBe(each.outcome);
+      expect(outcome.outputs.map((output) => output._tag)).toEqual([
+        ...each.outputs,
+      ]);
+      expect(tipOn(world.root, repo, "main")).toBe(before);
+      expect(world.pushes.asked).toBe(0);
+    } finally {
+      await world.close();
+    }
+  }, 60_000);

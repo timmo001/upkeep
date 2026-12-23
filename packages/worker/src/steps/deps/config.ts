@@ -1,11 +1,11 @@
 /**
- * The `deps` step's section of the worker's config (`settings.deps`): the
- * repositories it applies updates in (others only get a report of what it
- * would do), and for each repository the commands that check an update, that
- * regenerate committed files, and that make up its regression check. `bump`,
- * `sync` and `stalled-updates` read the same shapes from their own sections.
+ * The `deps` step's section of the worker's config (`settings.deps`): for
+ * each repository the commands that check an update, that regenerate
+ * committed files, and that make up its regression check. `bump`, `sync` and
+ * `stalled-updates` read the same shapes from their own sections. Which
+ * repositories it applies updates in isn't set here: a repository opts in by
+ * turning Renovate off in its own config.
  */
-import { RepoSlug } from "@upkeep/api/ids";
 import { Effect, Schema } from "effect";
 
 export const sectionKey = "deps";
@@ -38,12 +38,6 @@ export const RepoSettings = Schema.Struct(RepoCommands);
 
 export interface RepoSettings extends Schema.Schema.Type<typeof RepoSettings> {}
 
-export const DepsConfig = Schema.Struct({
-  /** The repositories it applies updates in; the rest get a report. */
-  apply: Schema.Array(RepoSlug).pipe(
-    Schema.withDecodingDefaultKey(Effect.succeed([])),
-  ),
-  ...RepoCommands,
-});
+export const DepsConfig = Schema.Struct(RepoCommands);
 
 export interface DepsConfig extends Schema.Schema.Type<typeof DepsConfig> {}

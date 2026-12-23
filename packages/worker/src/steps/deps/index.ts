@@ -4,10 +4,11 @@
  * a worktree of the default branch, finds the groups of updates and one
  * finding for each group Upkeep owns, and for lock file maintenance when it
  * is due; groups the updater automerges are only logged. `act`, in the
- * repositories set to apply, applies each group in order, refreshes the
- * lockfile, runs the regression check when the rules say so and the checks,
- * and commits it, or resets it and keeps it for the agent step; then pushes
- * once. Elsewhere it reports what it would do and edits nothing.
+ * repositories whose config on that branch turns Renovate off, applies each
+ * group in order, refreshes the lockfile, runs the regression check when the
+ * rules say so and the checks, and commits it, or resets it and keeps it for
+ * the agent step; then pushes once. Elsewhere it reports what it would do and
+ * edits nothing.
  */
 import { GitHub } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -205,25 +206,6 @@ const applyIn = Effect.fnUntraced(function* (
   const host = yield* Host;
   const checkouts = yield* Checkouts;
   const config = yield* host.section(sectionKey, DepsConfig);
-
-  if (!config.apply.some((name) => name.toLowerCase() === repo.toLowerCase())) {
-    yield* host.log.info(`${repo}: not set to apply, so reporting only`);
-
-    return {
-      repo,
-      outputs: [
-        Output.cases.Report.make({
-          id: `deps:${repo}`,
-          title: `Dependency updates for ${repo}`,
-          markdown: reportOf(repo, findings),
-        }),
-      ],
-      pushed: false,
-      held: false,
-      kept: [],
-    } satisfies Result;
-  }
-
   const wanted = new Map(findings.map((finding) => [finding.key, finding]));
 
   const attempt = Effect.scoped(
@@ -234,14 +216,16 @@ const applyIn = Effect.fnUntraced(function* (
         run: context.run,
       });
 
+      const plan = yield* planned(repo, worktree);
+
+      // Only the config on the branch being updated opts a repository in
+      if (Option.isNone(plan) || plan.value.policy.updaterRuns)
+        return undefined;
+
       // The tools and what is installed now, before the edits change the manifests
       yield* checkouts.install(worktree);
 
-      const plan = yield* planned(repo, worktree);
       const kept: Array<Finding> = [];
-
-      if (Option.isNone(plan)) return { kept };
-
       const mise = yield* Lock.usesMise(worktree.path);
       let committed = 0;
 
@@ -298,6 +282,24 @@ const applyIn = Effect.fnUntraced(function* (
   );
 
   const landed = yield* withEngine(repo, pushingOnce(attempt));
+
+  if (landed === undefined) {
+    yield* host.log.info(`${repo}: Renovate isn't off, so reporting only`);
+
+    return {
+      repo,
+      outputs: [
+        Output.cases.Report.make({
+          id: `deps:${repo}`,
+          title: `Dependency updates for ${repo}`,
+          markdown: reportOf(repo, findings),
+        }),
+      ],
+      pushed: false,
+      held: false,
+      kept: [],
+    } satisfies Result;
+  }
 
   if (landed.result === undefined)
     return {
