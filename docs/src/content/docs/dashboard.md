@@ -384,16 +384,16 @@ link or text shared from another app while the page of its own shows goes into
 its box, unless it was shared to a coordinator, which opens that chat.
 
 Photos and files go with a request, as [Attached files](#attached-files) says.
-General gets them with the request. The thread shows pictures (PNG, JPEG, WebP
+They go to the coordinator with the request. The thread shows pictures (PNG, JPEG, WebP
 and GIF) as thumbnails that open full size, and anything else as its name and
-size, which saves it. Only who sent a file, your own pages, General and the
+size, which saves it. Only who sent a file, your own pages, coordinators and the
 workers that fetch it for a session can read it.
 
 For a light user, a link or text shared to it goes into the box, unsent, with no
 picker, and the share sheet lists only the app itself.
 
 While the box is empty, **Ideas** stands where **Send** was. It opens one sheet:
-up to four next replies General offered with its latest answer, when nothing has
+up to four next replies offered with the latest answer, when nothing has
 been said since, then a few starters such as **Something isn't working**, each
 with choices of its own. A pick puts its words in the box to send or change, and
 never sends them. While those replies haven't been looked at, the button reads
@@ -402,31 +402,35 @@ the house; yours add notes and the server.
 
 **Start from scratch**, once confirmed, takes the earlier messages off every
 page of that thread. They stay stored. The next request starts a new
-conversation: General is told nothing asked before counts, still knows the
+conversation: the coordinator is told nothing asked before counts, still knows the
 system, and asks what's meant when a request is vague. It clears Just ask only,
 never a coordinator's chat.
 
-A request is kept in its thread and wakes General with it, along with the last
+A request is kept in its thread and wakes a coordinator with it, along with the last
 10 messages since the latest start from scratch, quoted. The answer comes back
 in the thread and as a push to the phones of whoever asked.
 
-A light user has a thread of their own. General looks, does everyday fixes,
-holds any change to code, config or a Home Assistant automation for you, and you
-get one short message per request in the Inbox thread "Requests from home". Their
+A light user has a thread of their own. Their requests, and the speakers', go to
+the coordinator **Settings** picks, General when none is, so they never wait
+behind General's other work. It looks, does everyday fixes,
+holds any change to code, config or a Home Assistant automation for you, and
+tells you only what needs you in the Inbox thread "Requests from home". Their
 answer is also announced on the speakers **Settings** names, when their Home
 Assistant person is home between 08:00 and 21:00. A light phone never gets your
 own notifications.
 
 Yours is one thread, shared by every device you sign in on with a full token.
-What you write there is from you: General treats it as it would in its chat,
-holds nothing on its account and posts nothing to "Requests from home". It
+What you write there is from you and always goes to General, which treats it as
+it would in its chat, holds nothing on its account and posts nothing to
+"Requests from home". It
 answers in normal technical detail, not simplified. Its reply is never
 announced, and its push opens Just ask.
 
-**Settings**, then **Times and rules**, holds **Requests from home**: your name,
-your Home Assistant person and the speakers. General knows your messages on Just
-ask by your name, and a light user is told that name will check a change first.
-With your person set, General can also tell whether you're home. To set a light
+**Settings**, then **Times and rules**, holds **Requests from home**: who
+answers them, your name, your Home Assistant person and the speakers. Your
+messages on Just ask are known by your name, and a light user is told that name
+will check a change first. With your person set, General can also tell whether
+you're home. To set a light
 user up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
 access** beside a light token in **Tokens and pairing** turns it into a
 `dashboard` token, and **Make light** turns it back; the page follows on its
@@ -437,7 +441,7 @@ next load.
 Home Assistant's speakers ask the same way, over
 [two plain HTTP routes](/running#what-it-serves) with one light token of their
 own, paired like a phone, with no person. Each request says which speaker it
-was spoken to, the room and the Assist conversation. General is told the room
+was spoken to, the room and the Assist conversation. The coordinator is told the room
 and who's home, is given only that conversation, and treats whoever spoke as a
 light user, since a speaker can't say who it was. The speaker that asked says
 the answer itself. An answer that comes more than 10 minutes after the request

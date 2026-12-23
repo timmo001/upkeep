@@ -9,8 +9,11 @@
 import { expect, test } from "bun:test";
 import { BunFileSystem } from "@effect/platform-bun";
 import { CurrentCaller } from "@upkeep/api/auth";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { maxAttachmentBytes } from "@upkeep/api/files";
+import { CoordinatorId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
+import * as Log from "@upkeep/api/log/Service";
 import { Service } from "@upkeep/api/requests/Service";
 import { Deferred, Effect, Fiber, Layer, Option, Ref, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -155,6 +158,7 @@ test("a spoken request's reply names it, keeps to its conversation and is announ
 
   expect(result.reply).toMatchObject({
     from: "general",
+    coordinator: "general",
     satellite: "assist_satellite.kitchen",
     area: "kitchen",
     conversation: "talk_1",
@@ -557,4 +561,127 @@ test("a slow send is answered either way, and the thread is told of one that may
     ["person", "Three"],
   ]);
   expect(result.thread[1]?.replyTo).toBe(result.thread[0]?.id);
+});
+
+test("light users and speakers go to the coordinator Settings picks and the user's own to General, neither waiting on the other", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const requests = yield* Service;
+      const coordinators = yield* Coordinators;
+      const hooks = yield* CoordinatorHooks;
+      const log = yield* Log.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const woken: Array<readonly [string, string]> = [];
+      // Holds General's handovers back while it's busy
+      let busy: Deferred.Deferred<void> | undefined;
+
+      yield* hooks.registerSessions({
+        cooled: Effect.succeed(new Set<string>()),
+        wake: (wake) =>
+          Effect.gen(function* () {
+            if (wake.coordinator === "general" && busy !== undefined)
+              yield* Deferred.await(busy);
+
+            woken.push([wake.coordinator, wake.message.split("\n")[0] ?? ""]);
+
+            return true;
+          }),
+        settleFresh: () => Effect.void,
+        startFresh: () => Effect.die("Nothing starts here"),
+      });
+
+      const issue = (
+        name: string,
+        scope: "dashboard" | "light" | "home-assistant",
+      ) =>
+        infra
+          .issueToken({ name, scope })
+          .pipe(Effect.map((issued) => ({ token: issued.token.id, scope })));
+
+      const laptop = yield* issue("Laptop", "dashboard");
+      const sam = yield* issue("Sam", "light");
+      const speakers = yield* issue("Home speakers", "home-assistant");
+
+      const send = (caller: typeof laptop, text: string, satellite?: string) =>
+        requests
+          .send({ text, ...(satellite !== undefined && { satellite }) })
+          .pipe(Effect.provideService(CurrentCaller, caller));
+
+      const everyone = Effect.gen(function* () {
+        woken.length = 0;
+        yield* send(laptop, "Mine");
+        yield* send(sam, "Sam's");
+        yield* send(speakers, "Spoken", "assist_satellite.hall");
+
+        return woken.map(([coordinator]) => coordinator);
+      });
+
+      const pick = (homeCoordinator: CoordinatorId) =>
+        Effect.flatMap(infra.settings(), (settings) =>
+          infra.setSettings(Object.assign({}, settings, { homeCoordinator })),
+        );
+
+      // A reply General wrote before rows named their coordinator
+      yield* sql`INSERT INTO requests (id, thread, author, text, at)
+        VALUES ('req_old', ${sam.token}, 'general', 'Done', '1970-01-01T00:00:00.000Z')`;
+
+      const unset = yield* everyone;
+
+      yield* pick(CoordinatorId.make("upkeep"));
+      const picked = yield* everyone;
+
+      busy = yield* Deferred.make<void>();
+      const mine = yield* send(laptop, "Slow").pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      woken.length = 0;
+      const asked = yield* send(sam, "Quick");
+      const meanwhile = woken.map(([coordinator]) => coordinator);
+      yield* Deferred.succeed(busy, undefined);
+      yield* Fiber.join(mine);
+
+      const { message } = yield* requests.reply({
+        request: asked.id,
+        text: "On it",
+      });
+
+      const thread = yield* requests
+        .list({})
+        .pipe(Effect.provideService(CurrentCaller, sam));
+
+      yield* coordinators.retire({
+        coordinator: CoordinatorId.make("upkeep"),
+        successor: CoordinatorId.make("general"),
+      });
+      const retired = yield* everyone;
+
+      return {
+        unset,
+        picked,
+        meanwhile,
+        reply: [message.from, message.coordinator],
+        old: thread.find((each) => each.id === "req_old"),
+        retired,
+        told: (yield* log.read({ limit: 100 })).entries.filter((row) =>
+          row.text.startsWith("Requests from home go to General"),
+        ).length,
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer),
+      Effect.provide(TestClock.layer()),
+    ),
+  );
+
+  expect(result.unset).toEqual(["general", "general", "general"]);
+  expect(result.picked).toEqual(["general", "upkeep", "upkeep"]);
+  expect(result.meanwhile).toEqual(["upkeep"]);
+  expect(result.reply).toEqual(["general", CoordinatorId.make("upkeep")]);
+  expect(result.old).toMatchObject({
+    from: "general",
+    coordinator: "general",
+    text: "Done",
+  });
+  expect(result.retired).toEqual(["general", "general", "general"]);
+  expect(result.told).toBe(1);
 });

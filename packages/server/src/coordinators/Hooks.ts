@@ -5,11 +5,12 @@
  * requests) reads Sessions, Wiki, Machines and GitHub, all above it, as do the
  * server's own status rows for a coordinator. A coordinator's list of
  * machines is checked and named against Machines, built above too. The Wiki
- * also gives back a coordinator's state page. None can be a dependency of the
+ * also gives back a coordinator's state page, and Requests says who answers
+ * people at home. None can be a dependency of the
  * Coordinators layer, so this is a registry the later parts fill in when
  * their layers build. Until then waking only logs, a brief has nothing but
- * what Coordinators holds, there is no state page and a fresh session fails
- * with `NoRunner`.
+ * what Coordinators holds, General answers people at home, there is no state
+ * page and a fresh session fails with `NoRunner`.
  */
 import type {
   Brief,
@@ -17,7 +18,7 @@ import type {
   FreshSession,
   Tile,
 } from "@upkeep/api/coordinators/Schema";
-import type { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, type SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import {
@@ -101,6 +102,9 @@ type Machines = Effect.Effect<ReadonlyArray<Machine>>;
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 
+/** The coordinator that answers light users and speakers now. */
+type Home = Effect.Effect<CoordinatorId>;
+
 export class CoordinatorHooks extends Context.Service<
   CoordinatorHooks,
   {
@@ -109,6 +113,8 @@ export class CoordinatorHooks extends Context.Service<
     readonly registerTiles: (tiles: ServerTiles) => Effect.Effect<void>;
     readonly registerMachines: (read: Machines) => Effect.Effect<void>;
     readonly machines: Machines;
+    readonly registerHome: (home: Home) => Effect.Effect<void>;
+    readonly home: Home;
     readonly registerSessions: (impl: SessionsImpl) => Effect.Effect<void>;
     readonly enrichBrief: EnrichBrief;
     readonly wikiState: (c: CoordinatorId) => Effect.Effect<string | undefined>;
@@ -134,6 +140,13 @@ export const layer = Layer.effect(
     const tiles = yield* Ref.make<ServerTiles | undefined>(undefined);
     const sessions = yield* Ref.make<SessionsImpl | undefined>(undefined);
     const known = yield* Ref.make<Machines | undefined>(undefined);
+    const answering = yield* Ref.make<Home | undefined>(undefined);
+
+    const home = Effect.gen(function* () {
+      const read = yield* Ref.get(answering);
+
+      return read ? yield* read : CoordinatorId.make("general");
+    });
 
     const machines = Effect.gen(function* () {
       const read = yield* Ref.get(known);
@@ -215,6 +228,8 @@ export const layer = Layer.effect(
       registerTiles: (read) => Ref.set(tiles, read),
       registerMachines: (read) => Ref.set(known, read),
       machines,
+      registerHome: (read) => Ref.set(answering, read),
+      home,
       registerSessions: (impl) => Ref.set(sessions, impl),
       enrichBrief,
       wikiState,

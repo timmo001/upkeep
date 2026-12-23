@@ -25,6 +25,7 @@ import {
   RestoreRefused,
   Settings,
   SettingsRefused,
+  SettingsSave,
   SetTokenScope,
   StartPairing,
   TokenNotFound,
@@ -38,7 +39,7 @@ import { Service } from "./Service.ts";
 export class Rpcs extends RpcGroup.make(
   Rpc.make("infra.settings", { success: Settings }),
   Rpc.make("infra.setSettings", {
-    payload: Settings,
+    payload: SettingsSave,
     success: Settings,
     error: SettingsRefused,
   }),

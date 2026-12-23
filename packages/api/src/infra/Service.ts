@@ -24,6 +24,7 @@ import type {
   RestoreRefused,
   Settings,
   SettingsRefused,
+  SettingsSave,
   SetTokenScope,
   StartPairing,
   TokenNotFound,
@@ -35,9 +36,12 @@ import type {
 
 export interface Interface {
   readonly settings: () => Effect.Effect<Settings>;
-  /** Refuses to empty a filled list of tracked repositories, which would stop every sweep. */
+  /**
+   * Refuses to empty a filled list of tracked repositories, which would stop
+   * every sweep. What `SettingsSave` says is kept when left out.
+   */
   readonly setSettings: (
-    input: Settings,
+    input: SettingsSave,
   ) => Effect.Effect<Settings, SettingsRefused>;
   readonly profiles: () => Effect.Effect<Profiles>;
   readonly setProfiles: (input: Profiles) => Effect.Effect<Profiles>;

@@ -52,6 +52,8 @@ export const Settings = Schema.Struct({
   }),
   /** Where every coordinator's session starts. Left out, a coordinator is placed like any session. */
   coordinatorMachine: Schema.optionalKey(MachineId),
+  /** The coordinator that answers light users and speakers. Left out, General. */
+  homeCoordinator: Schema.optionalKey(CoordinatorId),
   /** The Herdr connector's optional terminal opener. */
   terminalOpener: Schema.optionalKey(Schema.String),
   /** The Herdr workspace each coordinator's visible sessions open in. */
@@ -79,6 +81,19 @@ export const Settings = Schema.Struct({
 });
 
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
+
+/**
+ * What a save sends: the whole settings, except that `coordinatorMachine` and
+ * `homeCoordinator` keep what's stored when left out, so a client that doesn't
+ * know one can't clear it. `null` clears it.
+ */
+export const SettingsSave = Schema.Struct({
+  ...Settings.fields,
+  coordinatorMachine: Schema.optionalKey(Schema.NullOr(MachineId)),
+  homeCoordinator: Schema.optionalKey(Schema.NullOr(CoordinatorId)),
+});
+
+export interface SettingsSave extends Schema.Schema.Type<typeof SettingsSave> {}
 
 /**
  * A role's models in the order they're tried: the first that can take the job

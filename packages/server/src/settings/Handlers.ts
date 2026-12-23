@@ -4,6 +4,8 @@
  * profiles is for the dashboard, the CLI, the plugin and workers, and the
  * recommendations are written by a worker's model-check (or the CLI or plugin).
  */
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { SettingsRefused, type SettingsSave } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
@@ -22,13 +24,41 @@ export const layer = Layer.mergeAll(
   ),
   ServerRpcs.toLayerHandler(
     "infra.setSettings",
-    Effect.map(
-      Effect.service(Infra.Service),
-      (infra) => (settings) =>
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const coordinators = yield* Coordinators.Service;
+
+      /** A newly picked home coordinator must be one that can answer. */
+      const answers = Effect.fnUntraced(function* (input: SettingsSave) {
+        const chosen = input.homeCoordinator;
+
+        // Retired since it was picked, it mustn't block every other save
+        if (
+          chosen === undefined ||
+          chosen === null ||
+          chosen === (yield* infra.settings()).homeCoordinator
+        )
+          return;
+
+        const found = (yield* coordinators.list()).find(
+          (each) => each.id === chosen,
+        );
+
+        if (found?.state !== "active")
+          return yield* new SettingsRefused({
+            message:
+              found === undefined
+                ? `There's no coordinator called ${chosen}, so nothing was saved.`
+                : `${found.name} is retired, so nothing was saved. Choose another coordinator for requests from home.`,
+          });
+      });
+
+      return (settings) =>
         requireScope(...operatorsAndAgents).pipe(
+          Effect.andThen(answers(settings)),
           Effect.andThen(infra.setSettings(settings)),
-        ),
-    ),
+        );
+    }),
   ),
   ServerRpcs.toLayerHandler(
     "infra.profiles",

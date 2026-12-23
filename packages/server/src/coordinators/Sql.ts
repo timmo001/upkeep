@@ -1032,7 +1032,7 @@ export const layerSql = Layer.effect(
         ...(open.length > briefHeldCap && {
           heldMore: open.length - briefHeldCap,
         }),
-        prompt: promptFor(self.id),
+        prompt: promptFor(self.id, yield* hooks.home),
       };
 
       return {

@@ -11,6 +11,7 @@ import {
   SettingsRefused,
   type Profiles,
   type Settings,
+  type SettingsSave,
 } from "@upkeep/api/infra/Schema";
 import {
   emptyRecommendations,
@@ -85,7 +86,7 @@ export const make = Effect.gen(function* () {
   });
 
   const setSettings = Effect.fn("Settings.setSettings")(function* (
-    input: Settings,
+    input: SettingsSave,
   ) {
     const previous = yield* settings();
 
@@ -96,11 +97,24 @@ export const make = Effect.gen(function* () {
           "This would empty the list of repositories Upkeep follows, and every sweep would stop, so nothing was saved. Keep at least one repository.",
       });
 
-    yield* write("settings", Schema.encodeSync(settingsJson)(input));
+    // Left out keeps what's stored; `null` clears it
+    const {
+      coordinatorMachine = previous.coordinatorMachine ?? null,
+      homeCoordinator = previous.homeCoordinator ?? null,
+      ...rest
+    } = input;
+
+    const next: Settings = {
+      ...rest,
+      ...(coordinatorMachine !== null && { coordinatorMachine }),
+      ...(homeCoordinator !== null && { homeCoordinator }),
+    };
+
+    yield* write("settings", Schema.encodeSync(settingsJson)(next));
 
     yield* log.append({
       kind: "system",
-      text: `Settings changed: ${list(changedKeys(previous, input))}`,
+      text: `Settings changed: ${list(changedKeys(previous, next))}`,
       notable: true,
       level: "info",
     });

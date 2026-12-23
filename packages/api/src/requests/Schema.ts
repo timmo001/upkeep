@@ -1,11 +1,11 @@
 /**
  * Requests from home: one small thread per light token, and one the user's own
- * pages share, between the person and General. It's the server's own record,
- * never a view of General's session, so nobody reads another's conversation.
+ * pages share, between the person and a coordinator. It's the server's own record,
+ * never a view of that session, so nobody reads another's conversation.
  */
 import { Schema } from "effect";
 import { RequestFile, RequestFileId } from "../files.ts";
-import { Instant, RequestId, WorkId } from "../ids.ts";
+import { CoordinatorId, Instant, RequestId, WorkId } from "../ids.ts";
 import { Person } from "../infra/Schema.ts";
 
 const Text = Schema.String.check(
@@ -37,13 +37,18 @@ export const Message = Schema.Struct({
   /** The token whose thread it is, or `owner` for the one the user's pages share. */
   thread: Schema.NonEmptyString,
   from: Schema.Literals(["person", "general"]),
+  /**
+   * The coordinator that wrote a reply. `from` stays `general` for every reply,
+   * whoever wrote it, so clients that predate this still read one.
+   */
+  coordinator: Schema.optionalKey(CoordinatorId),
   text: Schema.String,
   at: Instant,
   work: Schema.optionalKey(WorkId),
   suggestions: Schema.optionalKey(Schema.Array(Suggestion)),
   /** The request a reply answers. */
   replyTo: Schema.optionalKey(RequestId),
-  /** A reply that only says General is looking: the answer follows. */
+  /** A reply that only says it's being looked at: the answer follows. */
   interim: Schema.optionalKey(Schema.Boolean),
   files: Schema.optionalKey(Schema.Array(RequestFile)),
   ...Spoken,
@@ -92,7 +97,7 @@ export const Reply = Schema.Struct({
 
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}
 
-/** What happened to a reply beyond their chat, so General can say so. */
+/** What happened to a reply beyond their chat, so the coordinator can say so. */
 export const Replied = Schema.Struct({
   message: Message,
   /** How many of their phones it was pushed to. */
@@ -131,7 +136,7 @@ export class RequestNotFound extends Schema.TaggedError<RequestNotFound>()(
 ) {}
 
 /**
- * Nothing was kept, so send it again: General couldn't be reached, or, when
+ * Nothing was kept, so send it again: the coordinator couldn't be reached, or, when
  * `refused` says so, the files couldn't go, for a request or for a message to
  * a session. Their uploads are still there.
  */

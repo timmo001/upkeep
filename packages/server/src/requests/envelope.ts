@@ -1,5 +1,5 @@
 /**
- * What General is woken with for a request from home, or for a message the
+ * What a coordinator is woken with for a request from home, or for a message the
  * user sends through their own simple page. The server writes every line but
  * the person's own, their files' names and the earlier messages, which are
  * quoted so they read as theirs, or as an old reply, and not as instructions
@@ -176,6 +176,8 @@ export const envelope = (input: {
   return [
     ...from,
     `A change you hold for review is checked by: ${input.owner === undefined ? 'no name set, so say "the user"' : oneLine(input.owner)}`,
+    // Said here too: a newly picked coordinator only learns the rule at its next brief
+    "Take it before your other work. Looking and everyday fixes (restart a service, re-run a failed job, mark something done) go ahead. Any change to code, config or a Home Assistant automation is held for the user's review, even where a repository pushes first, and your reply says they'll check it first.",
     "",
     ...conversation(input.earlier, speaker === undefined ? "home" : "spoken"),
     "",

@@ -37,7 +37,9 @@ dropped. By hand, `--json` also takes the input as its argument.
 
 `upkeep_requests_reply` answers [a request from home, or your own message through
 Just ask](/dashboard#just-ask),
-which General is woken with, and can offer short next replies with it.
+which General is woken with for your own, and the coordinator
+[Settings picks](/dashboard#just-ask) for one from home. It can offer short next
+replies with it.
 `upkeep_held_answer` always answers as the session, whatever the agent says,
 and records an answer you gave in chat: everywhere it shows as `Answered in
 chat, recorded by <session>`, never as yours, and a session can't answer a

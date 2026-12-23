@@ -1,5 +1,5 @@
 /**
- * The files attached to messages, to General from home or to a session from
+ * The files attached to messages, from home or to a session from
  * the chat: a row each in `request_files` and the bytes in a file of their
  * own under the state folder's `requests`, readable by the server's user
  * alone (0600 in a 0700 folder). An upload is written to a part file and

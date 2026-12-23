@@ -29,7 +29,7 @@ export const builtInCoordinators = [
   "system-bridge",
 ] as const;
 
-/** A message in a light user's thread; their own is what General replies to. */
+/** A message in a light user's thread; their own is what a coordinator replies to. */
 export const RequestId = Schema.NonEmptyString.pipe(Schema.brand("RequestId"));
 
 export type RequestId = typeof RequestId.Type;

@@ -1,15 +1,17 @@
 /**
  * The Requests service over SQL: a thread of messages for each light token and
- * one the user's own pages share (`thread.ts`), General woken with each new
- * request and the files attached to it (`Files.ts`), and each reply sent back
- * to the person's thread and phones. A light user's reply is also announced on
+ * one the user's own pages share (`thread.ts`), a coordinator woken with each
+ * new request and the files attached to it (`Files.ts`), and each reply sent
+ * back to the person's thread and phones. The user's own go to General; light
+ * users' and speakers' to the coordinator Settings picks, General when none. A
+ * light user's reply is also announced on
  * the speakers Settings names when the person is home between 08:00 and 21:00
  * in the server's zone; the user's never is. A request spoken to a speaker is
  * different: that speaker waits for the reply and says it, so it's announced
  * there, and only there, when it comes too late for that, in the same hours.
  * Starting from scratch marks what's in a thread as cleared: it's kept, but
- * neither the page nor General is given it again. A send waits `patience` for
- * General, so a caller always gets an answer (`handOver`).
+ * neither the page nor a coordinator is given it again. A send waits
+ * `patience`, so a caller always gets an answer (`handOver`).
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -17,6 +19,7 @@ import type { RequestFile } from "@upkeep/api/files";
 import { CoordinatorId, RequestId } from "@upkeep/api/ids";
 import type { AccessToken } from "@upkeep/api/infra/Schema";
 import { Service as Infra } from "@upkeep/api/infra/Service";
+import * as Log from "@upkeep/api/log/Service";
 import {
   Message,
   NotDelivered,
@@ -64,6 +67,7 @@ interface Row {
   readonly satellite: string | null;
   readonly area: string | null;
   readonly conversation: string | null;
+  readonly coordinator: string | null;
 }
 
 const decodeMessage = Schema.decodeUnknownEffect(Message);
@@ -85,6 +89,9 @@ const messageOf = Effect.fnUntraced(function* (
     id: row.id,
     thread: row.thread,
     from: row.author,
+    ...(row.author !== "person" && {
+      coordinator: row.coordinator ?? general,
+    }),
     text: row.text,
     at: row.at,
     ...(row.work !== null && { work: row.work }),
@@ -110,12 +117,13 @@ const pushLimit = 240;
 const clipped = (text: string) =>
   text.length <= pushLimit ? text : `${text.slice(0, pushLimit - 1)}…`;
 
+/** Who the user's own messages go to, and everyone's when Settings picks nobody. */
 const general = CoordinatorId.make("general");
 
-/** How much of the thread General is given with a new request. */
+/** How much of the thread a coordinator is given with a new request. */
 const earlierLimit = 10;
 
-/** How long a send waits for its turn and the handover to General together. */
+/** How long a send waits for its turn and the handover together. */
 const patience = Duration.seconds(20);
 
 /** What the thread says when a message that may have arrived didn't. */
@@ -139,9 +147,49 @@ export const layerSql = Layer.effect(
     const config = yield* ServerConfig;
     const home = yield* HomeAssistant;
     const files = yield* Files;
+    const log = yield* Log.Service;
 
-    // Two requests at once must not each start General a session
-    const waking = yield* Semaphore.make(1);
+    // Two requests at once must not each start a coordinator a session, and a
+    // coordinator's queue never holds up another's
+    const queues = new Map<CoordinatorId, Semaphore.Semaphore>();
+
+    const queueOf = (coordinator: CoordinatorId) => {
+      const found = queues.get(coordinator) ?? Semaphore.makeUnsafe(1);
+      queues.set(coordinator, found);
+
+      return found;
+    };
+
+    // Retired or unknown choices the Log has been told about
+    const told = new Set<CoordinatorId>();
+
+    /** Who answers light users and speakers now. */
+    const homeCoordinator = Effect.gen(function* () {
+      const { homeCoordinator: chosen } = yield* infra.settings();
+
+      if (chosen === undefined) return general;
+
+      const found = (yield* coordinators.list()).find(
+        (each) => each.id === chosen,
+      );
+
+      if (found?.state === "active") return chosen;
+
+      if (!told.has(chosen)) {
+        told.add(chosen);
+        yield* log.append({
+          kind: "system",
+          text: `Requests from home go to General: ${found === undefined ? `there's no coordinator called ${chosen}` : `${found.name} is retired`}. Choose another in Settings.`,
+          notable: true,
+          level: "warn",
+        });
+      }
+
+      return general;
+    });
+
+    yield* hooks.registerHome(homeCoordinator);
+
     // What outlives the call that started it
     const service = yield* Effect.scope;
 
@@ -190,6 +238,7 @@ export const layerSql = Layer.effect(
 
     const write = Effect.fnUntraced(function* (
       input: Omit<Message, "id" | "at">,
+      coordinator: CoordinatorId,
     ) {
       const id = RequestId.make(yield* newId("req"));
       const at = yield* DateTime.now;
@@ -198,8 +247,8 @@ export const layerSql = Layer.effect(
       const suggestions =
         given === undefined || given.length === 0 ? undefined : given;
 
-      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions, reply_to, interim, satellite, area, conversation)
-        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)}, ${input.replyTo ?? null}, ${input.interim === true ? 1 : 0}, ${input.satellite ?? null}, ${input.area ?? null}, ${input.conversation ?? null})`.pipe(
+      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions, reply_to, interim, satellite, area, conversation, coordinator)
+        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)}, ${input.replyTo ?? null}, ${input.interim === true ? 1 : 0}, ${input.satellite ?? null}, ${input.area ?? null}, ${input.conversation ?? null}, ${coordinator})`.pipe(
         orDieSql,
       );
 
@@ -211,32 +260,35 @@ export const layerSql = Layer.effect(
       } satisfies Message;
     });
 
-    /** General's session gets the message and its files, started for it when none can take it. */
-    const deliver = (message: string, sent: ReadonlyArray<RequestFile>) => {
+    /** The coordinator's session gets the message and its files, started for it when none can take it. */
+    const deliver = (
+      coordinator: CoordinatorId,
+      message: string,
+      sent: ReadonlyArray<RequestFile>,
+    ) => {
       const files =
         sent.length === 0 ? {} : { files: sent.map((file) => file.id) };
 
-      return hooks
-        .wake({ coordinator: general, reason: "ask", message, ...files })
-        .pipe(
-          Effect.flatMap((woken) =>
-            woken
-              ? Effect.succeed(true)
-              : coordinators
-                  .freshSession({
-                    coordinator: general,
-                    reason: "request",
-                    handover: message,
-                    ...files,
-                  })
-                  .pipe(Effect.as(true)),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("A request didn't reach General", cause).pipe(
-              Effect.as(false),
-            ),
-          ),
-        );
+      return hooks.wake({ coordinator, reason: "ask", message, ...files }).pipe(
+        Effect.flatMap((woken) =>
+          woken
+            ? Effect.succeed(true)
+            : coordinators
+                .freshSession({
+                  coordinator,
+                  reason: "request",
+                  handover: message,
+                  ...files,
+                })
+                .pipe(Effect.as(true)),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `A request didn't reach ${coordinator}`,
+            cause,
+          ).pipe(Effect.as(false)),
+        ),
+      );
     };
 
     /** Forgets a message that didn't go, leaving its files to go with another. */
@@ -245,36 +297,46 @@ export const layerSql = Layer.effect(
       yield* sql`DELETE FROM requests WHERE id = ${request}`.pipe(orDieSql);
     });
 
-    /** Says on the thread that a message it kept never reached General. */
-    const sayLost = Effect.fnUntraced(function* (asked: Message) {
+    /** Says on the thread that a message it kept never reached its coordinator. */
+    const sayLost = Effect.fnUntraced(function* (
+      asked: Message,
+      coordinator: CoordinatorId,
+    ) {
       yield* arrived(
-        yield* write({
-          thread: asked.thread,
-          from: "general",
-          text: lostText,
-          replyTo: asked.id,
-          ...(asked.satellite !== undefined && { satellite: asked.satellite }),
-          ...(asked.area !== undefined && { area: asked.area }),
-          ...(asked.conversation !== undefined && {
-            conversation: asked.conversation,
-          }),
-        }),
+        yield* write(
+          {
+            thread: asked.thread,
+            from: "general",
+            coordinator,
+            text: lostText,
+            replyTo: asked.id,
+            ...(asked.satellite !== undefined && {
+              satellite: asked.satellite,
+            }),
+            ...(asked.area !== undefined && { area: asked.area }),
+            ...(asked.conversation !== undefined && {
+              conversation: asked.conversation,
+            }),
+          },
+          coordinator,
+        ),
       );
     });
 
     /**
-     * Whether a kept message stands after its turn and the handover to
-     * General. Out of time before its turn, General never gets it. Out of time
-     * once it was being handed over, it may have arrived, so it stands, the
-     * handover carries on, and if that fails the thread is told.
+     * Whether a kept message stands after its turn and the handover. Out of
+     * time before its turn, the coordinator never gets it. Out of time once it
+     * was being handed over, it may have arrived, so it stands, the handover
+     * carries on, and if that fails the thread is told.
      */
     const handOver = Effect.fnUntraced(function* (
       asked: Message,
+      coordinator: CoordinatorId,
       handover: Effect.Effect<boolean>,
     ) {
       let turn: "waiting" | "begun" | "missed" = "waiting";
 
-      const handing = yield* waking
+      const handing = yield* queueOf(coordinator)
         .withPermits(1)(
           Effect.suspend(() => {
             if (turn === "missed") return Effect.succeed(false);
@@ -301,7 +363,7 @@ export const layerSql = Layer.effect(
 
       yield* Fiber.join(handing).pipe(
         Effect.flatMap((delivered) =>
-          delivered ? Effect.void : sayLost(asked),
+          delivered ? Effect.void : sayLost(asked, coordinator),
         ),
         Effect.forkIn(service),
       );
@@ -341,16 +403,21 @@ export const layerSql = Layer.effect(
       token: AccessToken,
       input: Send,
     ) {
-      const written = yield* write({
-        thread,
-        from: "person",
-        text: input.text,
-        ...(input.satellite !== undefined && { satellite: input.satellite }),
-        ...(input.area !== undefined && { area: input.area }),
-        ...(input.conversation !== undefined && {
-          conversation: input.conversation,
-        }),
-      });
+      const to = thread === userThread ? general : yield* homeCoordinator;
+
+      const written = yield* write(
+        {
+          thread,
+          from: "person",
+          text: input.text,
+          ...(input.satellite !== undefined && { satellite: input.satellite }),
+          ...(input.area !== undefined && { area: input.area }),
+          ...(input.conversation !== undefined && {
+            conversation: input.conversation,
+          }),
+        },
+        to,
+      );
 
       const attached = yield* files
         .bind({ thread, to: written.id, files: input.files ?? [] })
@@ -398,7 +465,9 @@ export const layerSql = Layer.effect(
 
       const delivered = yield* handOver(
         message,
+        to,
         deliver(
+          to,
           envelope({
             request: message.id,
             token,
@@ -423,7 +492,7 @@ export const layerSql = Layer.effect(
         });
       }
 
-      // Not onto a screen started from scratch while General was being woken
+      // Not onto a screen started from scratch while the handover ran
       if ((yield* read(thread)).some((each) => each.id === message.id))
         yield* arrived(message);
 
@@ -528,22 +597,28 @@ export const layerSql = Layer.effect(
       )
         return yield* new RequestNotFound({ request: input.request });
 
-      const message = yield* write({
-        thread: asked.thread,
-        from: "general",
-        text: input.text,
-        replyTo: asked.id,
-        ...(input.announce === false && { interim: true }),
-        ...(input.work !== undefined && { work: input.work }),
-        ...(input.suggestions !== undefined && {
-          suggestions: input.suggestions,
-        }),
-        ...(asked.satellite !== undefined && { satellite: asked.satellite }),
-        ...(asked.area !== undefined && { area: asked.area }),
-        ...(asked.conversation !== undefined && {
-          conversation: asked.conversation,
-        }),
-      });
+      const coordinator = CoordinatorId.make(rows[0]?.coordinator ?? general);
+
+      const message = yield* write(
+        {
+          thread: asked.thread,
+          from: "general",
+          coordinator,
+          text: input.text,
+          replyTo: asked.id,
+          ...(input.announce === false && { interim: true }),
+          ...(input.work !== undefined && { work: input.work }),
+          ...(input.suggestions !== undefined && {
+            suggestions: input.suggestions,
+          }),
+          ...(asked.satellite !== undefined && { satellite: asked.satellite }),
+          ...(asked.area !== undefined && { area: asked.area }),
+          ...(asked.conversation !== undefined && {
+            conversation: asked.conversation,
+          }),
+        },
+        coordinator,
+      );
 
       yield* arrived(message);
 

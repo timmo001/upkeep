@@ -6,9 +6,9 @@
  * threads only (`thread.ts`). The stream carries each message from the moment
  * it opens, or each after `?after=<message id>`, and ends once its token is
  * gone. A missing or unknown token is a 401, another scope's a 403, a malformed
- * body a 400, and a request General never got a 503.
+ * body a 400, and a request no coordinator got a 503.
  *
- * Files attached to a message, to General from home or to a session from the
+ * Files attached to a message, from home or to a session from the
  * chat, go over plain HTTP too, too big for the page's socket:
  * `POST requestFilesPath?name=` keeps the body in the thread the caller's
  * words go in, for `send`, `sessions.say` or `coordinators.freshSession` to

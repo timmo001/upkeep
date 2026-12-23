@@ -1,5 +1,5 @@
 /**
- * Files attached to a message, to General from home or to a session from the
+ * Files attached to a message, from home or to a session from the
  * chat. Too big for a message on a socket, each goes to the server over plain
  * HTTP first, and messages and workers name it by id.
  */

@@ -142,7 +142,7 @@ Pairing takes an optional `scopes` list of the kinds the caller can use. A code
 of another kind is refused with 409 and still works.
 
 `POST /api/requests` answers within about 20 seconds, with a 503 only when
-General never got the request. If General is still being handed it then, the
+the coordinator never got the request. If it is still being handed it then, the
 answer is a 200, and should that handover fail, the thread gets a short reply
 saying so.
 
@@ -368,8 +368,9 @@ They apply at once.
 | Herdr spaces               | The Herdr workspace each coordinator's visible sessions open in                                                                                                                                |
 | Terminal opener            | The command the Herdr connector opens a terminal with                                                                                                                                          |
 | Models                     | An ordered list of models for each role, and the lists a coordinator or a repository sets for itself                                                                                           |
-| Your name                  | The name General knows your messages on Just ask by, and a light user is told will check a change first                                                                                        |
-| Your Home Assistant person | Optional. Tells General whether you're home when you write on Just ask                                                                                                                         |
+| Your name                  | The name your messages on Just ask are known by, and a light user is told will check a change first                                                                                            |
+| Answered by                | The coordinator that answers light users and speakers, General when none is picked. Your own messages on Just ask always go to General                                                         |
+| Your Home Assistant person | Optional. Says whether you're home when you write on Just ask                                                                                                                                  |
 | Speakers for replies       | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
 
 Nothing picks a model for another: each role's models come from the models

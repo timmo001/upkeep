@@ -4,7 +4,7 @@
  * starts as the approved models table.
  */
 import { expect, test } from "bun:test";
-import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import { CoordinatorId, MachineId, RepoSlug } from "@upkeep/api/ids";
 import type { Recommendations } from "@upkeep/api/infra/Recommendations";
 import type { Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -97,6 +97,40 @@ test("settings read back as set, and a change writes one notable system row nami
       level: "info",
     },
   ]);
+});
+
+test("a save that leaves out who answers or where coordinators run keeps them, and null clears them", async () => {
+  const saved = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const before = yield* infra.settings();
+
+      yield* infra.setSettings(
+        Struct.assign(before, {
+          homeCoordinator: CoordinatorId.make("upkeep"),
+          coordinatorMachine: MachineId.make("desk"),
+        }),
+      );
+
+      // As a client that predates them saves
+      const kept = yield* infra.setSettings(before);
+
+      const cleared = yield* infra.setSettings(
+        Struct.assign(before, {
+          homeCoordinator: null,
+          coordinatorMachine: null,
+        }),
+      );
+
+      return { before, kept, cleared };
+    }),
+  );
+
+  expect(saved.kept).toMatchObject({
+    homeCoordinator: "upkeep",
+    coordinatorMachine: "desk",
+  });
+  expect(saved.cleared).toEqual(saved.before);
 });
 
 test("emptying a filled list of tracked repositories is refused", async () => {
