@@ -35,6 +35,8 @@ const upFront = async () => {
 
   const found = new Set<string>();
   const queue = [...named];
+  // A parser, as the minifier's `import{a}from"./b.js"` is easy to miss
+  const scanner = new Bun.Transpiler({ loader: "js" });
 
   while (queue.length > 0) {
     const name = queue.pop() ?? "";
@@ -48,15 +50,12 @@ const upFront = async () => {
     // Otherwise static imports only; an `import(...)` chunk loads on demand
     const script = await readFile(join(outDir, name), "utf8");
 
-    const imports = [
-      ...script.matchAll(
-        /(?:^|[;}\s])(?:import|export)\s*(?:[^"'()]*?\sfrom\s*)?["']\.\/([^"']+\.js)["']/g,
-      ),
-      ...script.matchAll(/\bimport\(\s*["']\.\/(light-[^"']+\.js)["']\s*\)/g),
-    ];
+    for (const { kind, path } of scanner.scanImports(script)) {
+      const onDemand = kind === "dynamic-import";
 
-    for (const match of imports) {
-      if (match[1] !== undefined) queue.push(match[1]);
+      if (path.startsWith(onDemand ? "./light-" : "./")) {
+        queue.push(path.slice(2));
+      }
     }
   }
 
