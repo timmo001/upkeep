@@ -1559,8 +1559,17 @@ export const layerSql = Layer.effect(
         staged: ReadonlyArray<string>,
         written: ReadonlyMap<string, Written>,
       ) {
-        if (commit !== undefined)
-          yield* git.attempt(["update-ref", "HEAD", `${commit}^`, commit]);
+        // Someone committed on top, so what's staged may now be theirs
+        if (commit !== undefined) {
+          const undone = yield* git.attempt([
+            "update-ref",
+            "HEAD",
+            `${commit}^`,
+            commit,
+          ]);
+
+          if (undone.exitCode !== 0) return;
+        }
 
         if (staged.length > 0)
           yield* git.attempt(["reset", "--quiet", "HEAD", "--", ...staged]);

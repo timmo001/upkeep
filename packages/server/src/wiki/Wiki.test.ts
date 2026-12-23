@@ -3070,6 +3070,43 @@ test("saves of one page land in the order they came, past one given up in the qu
   );
 });
 
+test("a save that fails with a commit on top of its own leaves what's staged", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { checkout } = yield* Repos;
+      const hooks = yield* AutomationHooks;
+      const hook = `${checkout}/.git/hooks/pre-push`;
+
+      // Someone commits and stages between the save's commit and its undo
+      yield* fs.writeFileString(
+        hook,
+        [
+          "#!/bin/sh",
+          "git commit --quiet --allow-empty --no-verify -m Theirs",
+          "echo Theirs >> repos/timmo001/kestrel.md",
+          "git add repos/timmo001/kestrel.md",
+          "exit 1",
+          "",
+        ].join("\n"),
+      );
+      yield* fs.chmod(hook, 0o755);
+
+      yield* Effect.flip(
+        hooks.write({
+          path: path("repos/timmo001/kestrel.md"),
+          text: "# Kestrel\n\nOurs.\n",
+        }),
+      );
+
+      expect(yield* inCheckout(["diff", "--cached", "--name-only"])).toBe(
+        "repos/timmo001/kestrel.md",
+      );
+      expect(yield* read("repos/timmo001/kestrel.md")).toContain("Theirs");
+    }),
+  );
+});
+
 test("an ignored file is never written over, by a pull or by a save", async () => {
   await run(
     Effect.gen(function* () {
