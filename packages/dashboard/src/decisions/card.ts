@@ -81,6 +81,7 @@ export class HeldCard extends LitElement {
     expanded: { type: Boolean, reflect: true },
     detail: { type: Boolean, reflect: true },
     busy: { type: Boolean },
+    failed: { attribute: false },
     draft: {},
     sending: { attribute: false },
     sent: { attribute: false },
@@ -321,6 +322,13 @@ export class HeldCard extends LitElement {
       margin-block-start: var(--gw-space-2, 0.5rem);
       color: var(--gw-color-text-strong);
     }
+
+    .refused {
+      margin: var(--gw-space-1, 0.25rem) 0 0;
+      font-size: var(--gw-font-size-s);
+      color: var(--gw-color-danger);
+      overflow-wrap: anywhere;
+    }
   `;
 
   declare entry: Entry | undefined;
@@ -333,6 +341,8 @@ export class HeldCard extends LitElement {
   /** Drawn as the page of the item picked in the Decisions sheet: always open, with nothing to fold. */
   declare detail: boolean;
   declare busy: boolean;
+  /** Why the last answer didn't go, while the card stays. */
+  declare failed: string | undefined;
   declare draft: string;
   declare sending: Sending | undefined;
   declare sent: Held["sent"] | undefined;
@@ -797,6 +807,11 @@ export class HeldCard extends LitElement {
           : open
             ? this.openActions(item)
             : this.glance(item)
+      }
+      ${
+        this.failed === undefined
+          ? nothing
+          : html`<p class="refused" role="alert">${this.failed}</p>`
       }
       ${item === undefined ? nothing : this.panel()}`;
   }

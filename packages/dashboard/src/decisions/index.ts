@@ -279,6 +279,14 @@ export class Decisions extends Sheet implements AnswerHost {
         white-space: nowrap;
       }
 
+      .refused {
+        grid-column: 1 / -1;
+        margin: 0;
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-danger);
+        overflow-wrap: anywhere;
+      }
+
       .quick {
         display: flex;
         flex-wrap: wrap;
@@ -478,6 +486,16 @@ export class Decisions extends Sheet implements AnswerHost {
     const remote = this.remote.value;
 
     if (remote !== undefined) this.calls.run(remote, effect);
+  }
+
+  showing(item: Held) {
+    return (
+      this.isConnected &&
+      this.sheet?.open !== false &&
+      (this.picked.selected === item.id ||
+        item.kind === "permission" ||
+        quickChoiceOf(item) !== undefined)
+    );
   }
 
   async depart(id: HeldId, remove: () => void | Promise<void>) {
@@ -771,6 +789,7 @@ export class Decisions extends Sheet implements AnswerHost {
           : nothing
       }
       ${item === undefined ? nothing : this.quick(item, entry)}
+      ${this.refused(entry)}
     </li>`;
   }
 
@@ -810,6 +829,20 @@ export class Decisions extends Sheet implements AnswerHost {
         </div>`;
   }
 
+  /** Why a row's answer didn't go; the picked item's card says it instead. */
+  private refused(entry: Entry) {
+    const item = heldOf(entry);
+
+    const why =
+      item === undefined || this.picked.selected === entry.id
+        ? undefined
+        : this.answers.failures.get(item.id);
+
+    return why === undefined
+      ? nothing
+      : html`<p class="refused" role="alert">${why}</p>`;
+  }
+
   /** The one picked, as its card: the same card the rail draws, always open. */
   private card(entry: Entry) {
     const item = heldOf(entry);
@@ -826,6 +859,7 @@ export class Decisions extends Sheet implements AnswerHost {
         .name=${name}
         .age=${ageText(Date.now(), createdOf(entry))}
         .busy=${item !== undefined && this.answers.busy.has(item.id)}
+        .failed=${item && this.answers.failures.get(item.id)}
         .draft=${(item && this.answers.drafts.get(item.id)) ?? ""}
         .sending=${item && this.answers.sending.get(item.id)}
         .sent=${item && this.answers.sent.get(item.id)}

@@ -213,6 +213,7 @@ export class Permissions extends Sheet implements AnswerHost {
               .age=${ageText(now, DateTime.toEpochMillis(item.createdAt))}
               .expanded=${true}
               .busy=${this.answers.busy.has(item.id)}
+              .failed=${this.answers.failures.get(item.id)}
               .sending=${this.answers.sending.get(item.id)}
               .sent=${this.answers.sent.get(item.id)}
               @answer=${(event: CustomEvent<CardAnswer>) =>

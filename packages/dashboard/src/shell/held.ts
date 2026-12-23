@@ -16,10 +16,10 @@ import {
   pulledBackLine,
   recordedLine,
 } from "@upkeep/api/held/Schema";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import * as HeldService from "@upkeep/api/held/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import { type Cause, Effect, Fiber, Option, Schedule, Stream } from "effect";
-import { announce } from "../decisions/toast.ts";
 import { applyHeld } from "../decisions/view.ts";
 import type { Remote } from "./remote.ts";
 
@@ -90,9 +90,13 @@ export class HeldFeed {
 
       // An agent's pull-back, or an answer a session recorded for him, is
       // said out loud, never a silent disappearance nor his own answer
-      if (pulled !== undefined) announce(`${item.title}: ${pulled}`, "warning");
+      if (pulled !== undefined)
+        toast(`${item.title}: ${pulled}`, {
+          tone: "warning",
+          key: "decision",
+        });
       else if (recorded !== undefined)
-        announce(`${item.title}: ${recorded}`, "neutral");
+        toast(`${item.title}: ${recorded}`, { key: "decision" });
 
       this.set({ ...this.state, items });
     };

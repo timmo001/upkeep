@@ -2,8 +2,9 @@
  * Answering a held item, once, for everything that draws one: the Needs-you
  * column, the Decisions sheet and the permission prompts pinned over the
  * chat. It makes the `held.answer` call as the dashboard, says what came of it
- * in a toast (never a row in the list, so nothing shifts), and has the item
- * leave its list with motion. The first answer stands wherever it came from:
+ * in a toast once the item leaves (never a row in the list, so nothing
+ * shifts) or keeps why it failed on the item, and has the item leave its list
+ * with motion. The first answer stands wherever it came from:
  * answering one that was already answered says so and takes it away too.
  *
  * It also holds the Send to Inbox panel of each item, the text a free-text
@@ -20,10 +21,10 @@ import {
 import * as HeldService from "@upkeep/api/held/Service";
 import type { HeldId } from "@upkeep/api/ids";
 import * as Inbox from "@upkeep/api/inbox/Service";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { Effect, Match, Predicate } from "effect";
 import type { ReactiveControllerHost } from "lit";
 import type { Services } from "../search/sheet.ts";
-import { announce } from "./toast.ts";
 
 /** The Send to Inbox panel of one item. */
 export type Sending =
@@ -52,7 +53,13 @@ export interface AnswerHost extends ReactiveControllerHost {
   run(effect: Effect.Effect<unknown, unknown, Services>): void;
   /** Fades the item's row out and closes the gap it leaves, running `remove` as it goes. */
   depart(id: HeldId, remove: () => void | Promise<void>): Promise<void>;
+  /** Whether the item's answers are on screen; taken to be when a host doesn't say. */
+  showing?(item: Held): boolean;
 }
+
+/** Says what came of answering, in the one toast answers share. */
+const said = (message: string, tone: "success" | "warning" | "danger") =>
+  toast(message, { tone, key: "decision" });
 
 const labelOf = (item: Held, choice: string | undefined) =>
   item.choices.find((found) => found.id === choice)?.label ?? choice;
@@ -64,12 +71,22 @@ export class HeldAnswers {
   sending: ReadonlyMap<HeldId, Sending> = new Map();
   drafts: ReadonlyMap<HeldId, string> = new Map();
   sent: ReadonlyMap<HeldId, NonNullable<Held["sent"]>> = new Map();
+  /** Why an item still in its list couldn't be answered, to show on it. */
+  failures: ReadonlyMap<HeldId, string> = new Map();
 
   constructor(private readonly host: AnswerHost) {}
 
   private change(next: Partial<HeldAnswers>) {
     Object.assign(this, next);
     this.host.requestUpdate();
+  }
+
+  /** Keeps why on the item, and says it too when the item's controls aren't on screen. */
+  private refuse(item: Held, why: string) {
+    this.change({ failures: new Map(this.failures).set(item.id, why) });
+
+    if (this.host.showing?.(item) === false)
+      said(`${item.title}: ${why}`, "danger");
   }
 
   private last: ReadonlyArray<Held> = [];
@@ -104,8 +121,13 @@ export class HeldAnswers {
   private flag(id: HeldId, on: boolean) {
     const next = new Set(this.busy);
 
-    if (on) next.add(id);
-    else next.delete(id);
+    // A new press takes the last one's failure away
+    if (on) {
+      next.add(id);
+      this.failures = new Map(
+        [...this.failures].filter(([failed]) => failed !== id),
+      );
+    } else next.delete(id);
 
     this.change({ busy: next });
   }
@@ -128,8 +150,7 @@ export class HeldAnswers {
 
     this.flag(item.id, true);
 
-    const said = (text: string, tone: "success" | "warning") =>
-      announce(`${item.title}: ${text}`, tone);
+    const settled = (text: string) => said(`${item.title}: ${text}`, "warning");
 
     this.host.run(
       Effect.flatMap(HeldService.Service, (held) =>
@@ -137,7 +158,7 @@ export class HeldAnswers {
       ).pipe(
         Effect.matchEffect({
           onSuccess: () => {
-            announce(
+            said(
               `${labelOf(item, given.choice) ?? given.text ?? "Answered"}: ${item.title}`,
               "success",
             );
@@ -155,36 +176,30 @@ export class HeldAnswers {
 
                   const recorded = recordedLine(standing.answer);
 
-                  said(
+                  settled(
                     `already ${recorded === undefined ? `answered from ${sources[standing.answer.from]}` : `${recorded.charAt(0).toLowerCase()}${recorded.slice(1)}`}: ${chosen}`,
-                    "warning",
                   );
 
                   return Effect.promise(() => this.close(item.id));
                 },
                 HeldClosed: (closed) => {
-                  said(`no longer open (${closed.state})`, "warning");
+                  settled(`no longer open (${closed.state})`);
 
                   return Effect.promise(() => this.close(item.id));
                 },
                 HeldNotFound: () => {
-                  said("the server no longer has this item", "warning");
+                  settled("the server no longer has this item");
 
                   return Effect.promise(() => this.close(item.id));
                 },
                 InvalidAnswer: (invalid) =>
-                  Effect.sync(() =>
-                    announce(`${item.title}: ${invalid.message}`, "danger"),
-                  ),
+                  Effect.sync(() => this.refuse(item, invalid.message)),
               }),
             ),
         }),
         Effect.catchCause(() =>
           Effect.sync(() =>
-            announce(
-              `${item.title}: the server didn't answer. Try again.`,
-              "danger",
-            ),
+            this.refuse(item, "The server didn't answer. Try again."),
           ),
         ),
         Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),
@@ -202,23 +217,18 @@ export class HeldAnswers {
       ).pipe(
         Effect.matchEffect({
           onSuccess: () => {
-            announce(`Dismissed: ${item.title}`, "success");
+            said(`Dismissed: ${item.title}`, "success");
 
             return Effect.promise(() => this.close(item.id));
           },
           onFailure: (error) =>
             Predicate.isTagged(error, "HeldNotFound")
               ? Effect.promise(() => this.close(item.id))
-              : Effect.sync(() =>
-                  announce(`${item.title}: couldn't be dismissed`, "danger"),
-                ),
+              : Effect.sync(() => this.refuse(item, "Couldn't be dismissed")),
         }),
         Effect.catchCause(() =>
           Effect.sync(() =>
-            announce(
-              `${item.title}: the server didn't answer. Try again.`,
-              "danger",
-            ),
+            this.refuse(item, "The server didn't answer. Try again."),
           ),
         ),
         Effect.ensuring(Effect.sync(() => this.flag(item.id, false))),
@@ -278,7 +288,6 @@ export class HeldAnswers {
           onSuccess: (sent) => {
             this.setSending(item.id, undefined);
             this.change({ sent: new Map(this.sent).set(item.id, sent) });
-            announce(`${item.title}: sent to the Inbox`, "success");
           },
           onFailure: (error) =>
             this.setSending(item.id, {
