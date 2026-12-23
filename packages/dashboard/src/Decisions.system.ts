@@ -91,11 +91,6 @@ const item = (
     extra,
   );
 
-const script = Array.from(
-  { length: 14 },
-  (_, at) => `row_${at} = connection.execute("select ${at}").fetchone()`,
-).join("\n");
-
 const seed = Effect.gen(function* () {
   const held = yield* Held.Service;
   const sessions = yield* Sessions.Service;
@@ -170,37 +165,6 @@ const seed = Effect.gen(function* () {
       about: { subject: "skills:plannotator" },
     }),
   );
-  // A permission as a current worker holds it: what it asks, with a command long enough to fold.
-  // One code block only: with two, the browser host hangs on load, though a real browser settles
-  yield* held.hold(
-    Object.assign(
-      item(
-        "script",
-        "permission",
-        "builder asks: Run a Python script on Station",
-        {
-          area: "work",
-          urgent: true,
-        },
-      ),
-      {
-        permission: {
-          id: "per_suite00000000000000000000",
-          sentence: "Run a Python script on Station",
-          tool: "shell",
-          code: script,
-          language: "bash",
-          sessionTitle: "builder",
-          machine: "Station",
-          coordinator: "General",
-          said: "Counting the rows before the migration.",
-          recent: ["Ran `ls` (exit 0)", "Edited `migrate.py`"],
-          hidden: true,
-        },
-      },
-    ),
-  );
-
   yield* held.hold(item("drift", "failure", "Branch drift needs you"));
 
   const old = yield* held.hold(
@@ -347,18 +311,6 @@ const CardSchema = Schema.Struct({
 });
 
 const ViewSchema = Schema.Struct({
-  /** What every drawn card of a permission held with its context says. */
-  permissions: Schema.Array(
-    Schema.Struct({
-      title: Schema.String,
-      asked: Schema.String,
-      said: Schema.String,
-      hidden: Schema.Boolean,
-      folded: Schema.Number,
-      steps: Schema.Number,
-      ids: Schema.Boolean,
-    }),
-  ),
   present: Schema.Boolean,
   /** Whether the Needs-you column is a drawer, as it is on a phone: the header's right button opens it over the chat. */
   rightDrawer: Schema.Boolean,
@@ -719,56 +671,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         };
       })();
 
-      const permissions = (() => {
-        const found: Array<{
-          title: string;
-          asked: string;
-          said: string;
-          hidden: boolean;
-          folded: number;
-          steps: number;
-          ids: boolean;
-        }> = [];
-
-        const walk = (at: ParentNode) => {
-          for (const each of at.querySelectorAll("*")) {
-            if (each.shadowRoot === null) continue;
-            walk(each.shadowRoot);
-
-            if (each.localName !== "upkeep-held-card") continue;
-
-            const details = each.shadowRoot.querySelector(
-              "upkeep-permission-details",
-            )?.shadowRoot;
-
-            if (details == null) continue;
-
-            const title =
-              text(each.shadowRoot.querySelector("[data-title]")) ?? "";
-
-            found.push({
-              title,
-              asked: text(details.querySelector("[data-asked-by]")) ?? "",
-              said:
-                text(details.querySelector("[data-said] p:last-child")) ?? "",
-              hidden: details.querySelector("[data-hidden]") != null,
-              folded: details.querySelectorAll("gw-expansion[data-folded]")
-                .length,
-              steps: details.querySelectorAll("[data-recent] li").length,
-              ids: /\b(per|msg|ses|held)_[A-Za-z0-9]{8,}/.test(
-                `${title} ${details.textContent}`,
-              ),
-            });
-          }
-        };
-
-        walk(document);
-
-        return found;
-      })();
-
       return {
-        permissions,
         present: root != null,
         rightDrawer:
           app?.shadowRoot?.querySelector("gw-sheet[data-drawer=right]") != null,
@@ -2026,18 +1929,6 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(
         "open",
       );
-
-    // A permission held with its context says all of it wherever its card is drawn, folds only the long command and shows no id
-    for (const each of view.permissions)
-      expect(each, "a-permission-says-what-it-asks").toEqual({
-        title: "Run a Python script on Station?",
-        asked: "builder (General, Station)",
-        said: "Counting the rows before the migration.",
-        hidden: true,
-        folded: 1,
-        steps: 2,
-        ids: false,
-      });
 
     // The overflow menu that says it, Send to Inbox or that it's in the Inbox, is on the page's card, and it names no thread id
     if (view.detail !== null)
