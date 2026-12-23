@@ -339,19 +339,15 @@ export const layer = Layer.effectDiscard(
     const identity = yield* Identity;
     const snapshotter = yield* make;
 
-    /** Looks for as long as the link lasts, unless this machine holds the copies. */
+    /** Looks for as long as the link lasts; on the machine that holds the copies a look does nothing. */
     const copying = Effect.gen(function* () {
-      let elsewhere = false;
       let failing = false;
 
       const look = Effect.gen(function* () {
-        if (!elsewhere) {
-          const { coordinatorMachine } = yield* infra.settings();
+        // Asked every time, so a changed setting is followed without a new link
+        const { coordinatorMachine } = yield* infra.settings();
 
-          if (coordinatorMachine === identity.machine) return false;
-
-          elsewhere = true;
-        }
+        if (coordinatorMachine === identity.machine) return true;
 
         if (yield* snapshotter.pass) {
           failing = false;
