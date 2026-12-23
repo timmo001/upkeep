@@ -14,18 +14,23 @@ const reading = (memory: number, swap: number, load = 1): MachineLoad => ({
 });
 
 /** The verdicts after each reading, taken at the given seconds. */
-const verdicts = (readings: ReadonlyArray<readonly [number, MachineLoad]>) => {
+const verdicts = (
+  readings: ReadonlyArray<readonly [number, MachineLoad]>,
+  limits = defaultLoadLimits,
+) => {
   let before: Verdict | undefined;
 
   return readings.map(([seconds, each]) => {
-    before = judge(before, each, seconds * 1000, defaultLoadLimits);
+    before = judge(before, each, seconds * 1000, limits);
 
     return before;
   });
 };
 
-const judged = (readings: ReadonlyArray<readonly [number, MachineLoad]>) =>
-  verdicts(readings).map(({ state, cause }) => [state, cause]);
+const judged = (
+  readings: ReadonlyArray<readonly [number, MachineLoad]>,
+  limits = defaultLoadLimits,
+) => verdicts(readings, limits).map(({ state, cause }) => [state, cause]);
 
 test("a machine is full as soon as memory, swap or the load passes its limit", () => {
   const first = (each: MachineLoad) => judged([[0, each]])[0];
@@ -73,6 +78,46 @@ test("each stressed limit holds for 60 seconds before it counts", () => {
       [60, reading(91, 75)],
     ]).at(-1),
   ).toEqual(["full", "memory"]);
+});
+
+test("a busy limit of 100 never makes a machine busy, and it still gets stressed", () => {
+  const never = { ...defaultLoadLimits, full: { memory: 100, swap: 100 } };
+
+  for (const [each, cause] of [
+    [reading(100, 0), "memory"],
+    [reading(10, 100), "swap"],
+  ] as const)
+    expect(
+      judged(
+        [
+          [0, each],
+          [45, each],
+          [60, each],
+        ],
+        never,
+      ),
+    ).toEqual([
+      ["calm", undefined],
+      ["calm", undefined],
+      ["stressed", cause],
+    ]);
+
+  // Busy by the processor clears while memory is still short of its minute
+  expect(
+    judged(
+      [
+        [0, reading(10, 0, 15)],
+        [15, reading(10, 0)],
+        [60, reading(93, 0)],
+        [75, reading(93, 0)],
+        [120, reading(93, 0)],
+      ],
+      never,
+    ).slice(-2),
+  ).toEqual([
+    ["calm", undefined],
+    ["stressed", "memory"],
+  ]);
 });
 
 test("a busy processor alone is never stressed", () => {

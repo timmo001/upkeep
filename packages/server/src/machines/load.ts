@@ -116,9 +116,10 @@ export const judge = (
 
   const full = fullBy(reading, limits);
 
+  // A busy limit of 100 is never passed, so a calm machine keeps count too
   if (before === undefined || state === "calm")
     return full === undefined
-      ? { state: "calm", since: before?.since ?? now }
+      ? { state: "calm", since: before?.since ?? now, ...held }
       : { state: "full", since: now, cause: full, ...held };
 
   const kept = keptBy(reading, limits);
@@ -133,7 +134,7 @@ export const judge = (
   }
 
   if (calmFrom !== undefined && now - calmFrom >= holdFor)
-    return { state: "calm", since: now };
+    return { state: "calm", since: now, ...held };
 
   const eased = state === "stressed";
   const cause = full ?? (eased ? kept : undefined) ?? before.cause;
