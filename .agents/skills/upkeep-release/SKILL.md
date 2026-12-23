@@ -117,7 +117,10 @@ same rollout. Releases are part of this repository's rollout and need no go-ahea
    architecture at that tag, checks `upkeep --version` prints `upkeep v<version>`,
    and attaches `upkeep-linux-x64`, `upkeep-linux-arm64` and `SHA256SUMS`. Check
    `gh.release_view` lists all three. The Home Assistant client and
-   integration jobs can fail without affecting the workers' binaries.
+   integration jobs can fail without affecting the workers' binaries. A release
+   which leaves the Android app alone has no APK: the Android workflow adds
+   `upkeep-<version>.apk` only when the app changed since the last one
+   published.
 5. Run `upkeep self-update` on each mise-installed worker, or let its service
    do it, and check the worker connects.
 

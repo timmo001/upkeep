@@ -1,9 +1,11 @@
 ---
 # Builds the Android app, so it and the synced Groundwork shell keep building
-# with the pinned SDK, JDK and Gradle. On a stable release the shared
-# publish-android-release workflow signs the APK with the shared Groundwork
-# key, attaches it to the release, and adds it to the shared F-Droid
-# repository on R2. Without the signing or R2 secrets, it says so and skips.
+# with the pinned SDK, JDK and Gradle. On a stable release that changes the
+# app since the last published APK, as the shared android-app-changes workflow
+# decides, the shared publish-android-release workflow signs the APK with the
+# shared Groundwork key, attaches it to the release, and adds it to the shared
+# F-Droid repository on R2. Without the signing or R2 secrets, it says so and
+# skips. A release tag given by hand always publishes.
 name: Android
 
 # yamllint disable-line rule:truthy
@@ -54,13 +56,32 @@ jobs:
       apk-directory: packages/android/android/app/build/outputs/apk/
       artifact-name: upkeep-android
 
-  # Stable releases only, or a release tag given by hand to publish one
-  # again, such as one whose release job failed
+  # Whether the app changed since the last published APK
+  changes:
+    name: App changes
+    if: github.event_name != 'workflow_dispatch'
+    uses: timmo001/workflows/.github/workflows/android-app-changes.yml@637dc264365ccb89a21275deb5c95f12d08e4ccf # master
+    with:
+      app-id: dev.timmo.upkeep
+      paths: |
+        packages/android
+        packages/dashboard/favicon.svg
+      # The shared default, plus the pipx lock files and .gitignore files,
+      # which never reach the app or its listing. mise.lock stays watched, as it
+      # pins the JDK, Gradle and SDK that build the APK
+      ignored-files: '\.test\.tsx?$|/(test|tests|androidTest)/|^packages/android/(oxlint\.config\.ts|tsconfig\.json|\.mise/locks/.*|(.*/)?\.gitignore)$'
+
+  # Stable releases that change the app, or a release tag given by hand to
+  # publish one again, such as one whose release job failed. !cancelled() lets
+  # the latter run with the changes job skipped
   release:
     name: Release
+    needs: changes
     if: >-
-      (github.event_name == 'release' && !github.event.release.prerelease) ||
-      (github.event_name == 'workflow_dispatch' && inputs.release-tag != '')
+      !cancelled() &&
+      ((github.event_name == 'release' && !github.event.release.prerelease &&
+      needs.changes.outputs.publish == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release-tag != ''))
     permissions:
       contents: write
     uses: timmo001/workflows/.github/workflows/publish-android-release.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0

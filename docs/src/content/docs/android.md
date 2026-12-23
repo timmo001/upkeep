@@ -11,6 +11,10 @@ dashboard the notification opens.
 Build and install it with `mise run android:build` and `mise run android:install`,
 which build the debug APK and put it on a running emulator or phone.
 
+A stable release has a signed APK, also added to the F-Droid repository, only
+when the app changed since the last one published there. A release that leaves
+the app alone has no APK.
+
 ## The address
 
 The first time it opens, the app shows an address page. Type Upkeep's address,
