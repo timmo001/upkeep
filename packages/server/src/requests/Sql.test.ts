@@ -1,7 +1,7 @@
 /**
  * Requests spoken to a home speaker, on the real `layerSql` over `:memory:`,
  * a test clock and a stand-in Home Assistant: the reply names the request and
- * says where it was spoken, General is given only that conversation, and a
+ * says where it was spoken, its coordinator is given only that conversation, and a
  * reply is announced only when the speaker has stopped waiting, on that
  * speaker alone and in the daytime. And the files a request takes, over
  * `Files` in memory.
@@ -563,7 +563,7 @@ test("a slow send is answered either way, and the thread is told of one that may
   expect(result.thread[1]?.replyTo).toBe(result.thread[0]?.id);
 });
 
-test("light users and speakers go to the coordinator Settings picks and the user's own to General, neither waiting on the other", async () => {
+test("the user's own, light users' and speakers' go to the coordinator Settings picks, General when none or it's retired", async () => {
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
@@ -583,7 +583,7 @@ test("light users and speakers go to the coordinator Settings picks and the user
             if (wake.coordinator === "general" && busy !== undefined)
               yield* Deferred.await(busy);
 
-            woken.push([wake.coordinator, wake.message.split("\n")[0] ?? ""]);
+            woken.push([wake.coordinator, wake.message]);
 
             return true;
           }),
@@ -610,11 +610,11 @@ test("light users and speakers go to the coordinator Settings picks and the user
 
       const everyone = Effect.gen(function* () {
         woken.length = 0;
-        yield* send(laptop, "Mine");
+        yield* send(laptop, "Only the user's words");
         yield* send(sam, "Sam's");
         yield* send(speakers, "Spoken", "assist_satellite.hall");
 
-        return woken.map(([coordinator]) => coordinator);
+        return [...woken];
       });
 
       const pick = (homeCoordinator: CoordinatorId) =>
@@ -628,17 +628,25 @@ test("light users and speakers go to the coordinator Settings picks and the user
 
       const unset = yield* everyone;
 
-      yield* pick(CoordinatorId.make("upkeep"));
-      const picked = yield* everyone;
-
+      // Sent to General before the pick, and still being handed over after it
       busy = yield* Deferred.make<void>();
-      const mine = yield* send(laptop, "Slow").pipe(Effect.forkChild);
+      const slow = yield* send(laptop, "Slow").pipe(Effect.forkChild);
       yield* TestClock.adjust("1 second");
+      yield* pick(CoordinatorId.make("upkeep"));
       woken.length = 0;
       const asked = yield* send(sam, "Quick");
       const meanwhile = woken.map(([coordinator]) => coordinator);
       yield* Deferred.succeed(busy, undefined);
-      yield* Fiber.join(mine);
+      const sent = yield* Fiber.join(slow);
+      busy = undefined;
+
+      // What General was sent stays General's to answer
+      const earlier = yield* requests.reply({
+        request: sent.id,
+        text: "Done",
+      });
+
+      const picked = yield* everyone;
 
       const { message } = yield* requests.reply({
         request: asked.id,
@@ -659,11 +667,14 @@ test("light users and speakers go to the coordinator Settings picks and the user
         unset,
         picked,
         meanwhile,
+        earlier: earlier.message.coordinator,
         reply: [message.from, message.coordinator],
         old: thread.find((each) => each.id === "req_old"),
         retired,
         told: (yield* log.read({ limit: 100 })).entries.filter((row) =>
-          row.text.startsWith("Requests from home go to General"),
+          row.text.startsWith(
+            "Requests from home and your messages on Just ask go to General",
+          ),
         ).length,
       };
     }).pipe(
@@ -673,15 +684,26 @@ test("light users and speakers go to the coordinator Settings picks and the user
     ),
   );
 
-  expect(result.unset).toEqual(["general", "general", "general"]);
-  expect(result.picked).toEqual(["general", "upkeep", "upkeep"]);
+  const to = (woken: typeof result.unset) =>
+    woken.map(([coordinator]) => coordinator);
+
+  expect(to(result.unset)).toEqual(["general", "general", "general"]);
+  expect(to(result.picked)).toEqual(["upkeep", "upkeep", "upkeep"]);
+  expect(result.picked[0]?.[1]).toStartWith(
+    "A message from the user, sent through the simple page.",
+  );
+  expect(result.picked[1]?.[1]).toStartWith("A request from home");
+  expect(result.picked[1]?.[1]).toContain("Sam's");
+  expect(result.picked[1]?.[1]).not.toContain("Only the user's words");
+  expect(result.picked[2]?.[1]).not.toContain("Only the user's words");
   expect(result.meanwhile).toEqual(["upkeep"]);
+  expect(result.earlier).toBe(CoordinatorId.make("general"));
   expect(result.reply).toEqual(["general", CoordinatorId.make("upkeep")]);
   expect(result.old).toMatchObject({
     from: "general",
     coordinator: "general",
     text: "Done",
   });
-  expect(result.retired).toEqual(["general", "general", "general"]);
+  expect(to(result.retired)).toEqual(["general", "general", "general"]);
   expect(result.told).toBe(1);
 });

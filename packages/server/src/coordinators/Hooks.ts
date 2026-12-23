@@ -6,10 +6,10 @@
  * server's own status rows for a coordinator. A coordinator's list of
  * machines is checked and named against Machines, built above too. The Wiki
  * also gives back a coordinator's state page, and Requests says who answers
- * people at home. None can be a dependency of the
+ * requests. None can be a dependency of the
  * Coordinators layer, so this is a registry the later parts fill in when
  * their layers build. Until then waking only logs, a brief has nothing but
- * what Coordinators holds, General answers people at home, there is no state
+ * what Coordinators holds, General answers requests, there is no state
  * page and a fresh session fails with `NoRunner`.
  */
 import type {
@@ -102,7 +102,7 @@ type Machines = Effect.Effect<ReadonlyArray<Machine>>;
 /** A coordinator's saved state page, as the wiki has it now. */
 type WikiState = (c: CoordinatorId) => Effect.Effect<string | undefined>;
 
-/** The coordinator that answers light users and speakers now. */
+/** The coordinator that answers requests now, the user's own included. */
 type Home = Effect.Effect<CoordinatorId>;
 
 export class CoordinatorHooks extends Context.Service<

@@ -82,14 +82,14 @@ const upkeep = CoordinatorId.make("upkeep");
 
 const general = CoordinatorId.make("general");
 
-/** `home` is the coordinator that answers light users and speakers now. */
+/** `home` is the coordinator that answers requests now, the user's own included. */
 export const promptFor = (coordinator: CoordinatorId, home: CoordinatorId) =>
   [
     prompt,
     coordinator === upkeep ? upkeepRule : "",
     coordinator === general ? generalRule : "",
     coordinator === home ? homeRule : "",
-    coordinator === general ? userRule : "",
+    coordinator === home ? userRule : "",
   ].join("");
 
 const checkpointWhy: Record<CheckpointReason, string> = {

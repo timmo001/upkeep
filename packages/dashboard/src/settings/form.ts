@@ -41,7 +41,7 @@ export interface SettingsForm {
   readonly opener: string;
   /** The machine coordinators run on, or blank. */
   readonly coordinatorMachine: string;
-  /** Who answers light users and speakers, or blank for General. */
+  /** Who answers the user, light users and speakers, or blank for General. */
   readonly homeCoordinator: string;
   /** Herdr workspace per coordinator id. */
   readonly spaces: Readonly<Record<string, string>>;

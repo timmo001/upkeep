@@ -439,27 +439,28 @@ A request is kept in its thread and wakes a coordinator with it, along with the 
 10 messages since the latest start from scratch, quoted. The answer comes back
 in the thread and as a push to the phones of whoever asked.
 
-A light user has a thread of their own. Their requests, and the speakers', go to
-the coordinator **Settings** picks, General when none is, so they never wait
-behind General's other work. It looks, does everyday fixes,
-holds any change to code, config or a Home Assistant automation for you, and
-tells you only what needs you in the Inbox thread "Requests from home". Their
-answer is also announced on the speakers **Settings** names, when their Home
-Assistant person is home between 08:00 and 21:00. A light phone never gets your
-own notifications.
+Every request, yours included, goes to the coordinator **Settings** picks,
+General when none is. With one other than General picked, nobody waits behind
+General's other work.
+
+A light user has a thread of their own. For their requests, and the speakers',
+the coordinator looks, does everyday fixes, holds any change to code, config or
+a Home Assistant automation for you, and tells you only what needs you in the
+Inbox thread "Requests from home". Their answer is also announced on the speakers
+**Settings** names, when their Home Assistant person is home between 08:00 and
+21:00. A light phone never gets your own notifications.
 
 Yours is one thread, shared by every device you sign in on with a full token.
-What you write there is from you and always goes to General, which treats it as
-it would in its chat, holds nothing on its account and posts nothing to
-"Requests from home". It
-answers in normal technical detail, not simplified. Its reply is never
+What you write there is from you, and the coordinator treats it as it would in
+its chat, holds nothing on its account and posts nothing to "Requests from
+home". It answers in normal technical detail, not simplified. Its reply is never
 announced, and its push opens Just ask.
 
 **Settings**, then **Times and rules**, holds **Requests from home**: who
 answers them, your name, your Home Assistant person and the speakers. Your
 messages on Just ask are known by your name, and a light user is told that name
-will check a change first. With your person set, General can also tell whether
-you're home. To set a light
+will check a change first. With your person set, the coordinator can also tell
+whether you're home. To set a light
 user up, see [Tokens and pairing](/running#tokens-and-pairing). **Give full
 access** beside a light token in **Tokens and pairing** turns it into a
 `dashboard` token, and **Make light** turns it back; the page follows on its

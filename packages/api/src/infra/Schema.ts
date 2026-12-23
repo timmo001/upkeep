@@ -99,7 +99,7 @@ export const Settings = Schema.Struct({
   }),
   /** Where every coordinator's session starts. Left out, a coordinator is placed like any session. */
   coordinatorMachine: Schema.optionalKey(MachineId),
-  /** The coordinator that answers light users and speakers. Left out, General. */
+  /** The coordinator that answers the user, light users and speakers. Left out, General. */
   homeCoordinator: Schema.optionalKey(CoordinatorId),
   /** When a machine counts as full or stressed. Left out, `defaultLoadLimits`. */
   loadLimits: Schema.optionalKey(LoadLimits),

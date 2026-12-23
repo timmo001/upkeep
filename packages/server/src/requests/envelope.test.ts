@@ -1,6 +1,6 @@
 /**
- * What General is woken with: the conversation since the person last started
- * from scratch, or that it's a fresh one, with every line that isn't the
+ * What a coordinator is woken with: the conversation since the person last
+ * started from scratch, or that it's a fresh one, with every line that isn't the
  * server's own quoted.
  */
 import { expect, test } from "bun:test";

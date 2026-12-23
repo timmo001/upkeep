@@ -428,7 +428,7 @@ They apply at once.
 | Terminal opener            | The command the Herdr connector opens a terminal with                                                                                                                                          |
 | Models                     | An ordered list of models for each role, and the lists a coordinator or a repository sets for itself                                                                                           |
 | Your name                  | The name your messages on Just ask are known by, and a light user is told will check a change first                                                                                            |
-| Answered by                | The coordinator that answers light users and speakers, General when none is picked. Your own messages on Just ask always go to General                                                         |
+| Answered by                | The coordinator that answers your messages on Just ask, light users and speakers. General when none is picked                                                                                  |
 | Your Home Assistant person | Optional. Says whether you're home when you write on Just ask                                                                                                                                  |
 | Speakers for replies       | The Home Assistant satellites a reply to a light user who is home is announced on, from 08:00 to 21:00. None                                                                                   |
 

@@ -2,11 +2,11 @@
  * The Requests service over SQL: a thread of messages for each light token and
  * one the user's own pages share (`thread.ts`), a coordinator woken with each
  * new request and the files attached to it (`Files.ts`), and each reply sent
- * back to the person's thread and phones. The user's own go to General; light
- * users' and speakers' to the coordinator Settings picks, General when none. A
- * light user's reply is also announced on
- * the speakers Settings names when the person is home between 08:00 and 21:00
- * in the server's zone; the user's never is. A request spoken to a speaker is
+ * back to the person's thread and phones. The user's own, light users' and
+ * speakers' all go to the coordinator Settings picks, General when none. A light
+ * user's reply is also announced on the speakers Settings names when the person
+ * is home between 08:00 and 21:00 in the server's zone; the user's never is. A
+ * request spoken to a speaker is
  * different: that speaker waits for the reply and says it, so it's announced
  * there, and only there, when it comes too late for that, in the same hours.
  * Starting from scratch marks what's in a thread as cleared: it's kept, but
@@ -117,7 +117,7 @@ const pushLimit = 240;
 const clipped = (text: string) =>
   text.length <= pushLimit ? text : `${text.slice(0, pushLimit - 1)}…`;
 
-/** Who the user's own messages go to, and everyone's when Settings picks nobody. */
+/** Who every request goes to when Settings picks nobody. */
 const general = CoordinatorId.make("general");
 
 /** How much of the thread a coordinator is given with a new request. */
@@ -163,7 +163,7 @@ export const layerSql = Layer.effect(
     // Retired or unknown choices the Log has been told about
     const told = new Set<CoordinatorId>();
 
-    /** Who answers light users and speakers now. */
+    /** Who answers requests now, the user's own included. */
     const homeCoordinator = Effect.gen(function* () {
       const { homeCoordinator: chosen } = yield* infra.settings();
 
@@ -179,7 +179,7 @@ export const layerSql = Layer.effect(
         told.add(chosen);
         yield* log.append({
           kind: "system",
-          text: `Requests from home go to General: ${found === undefined ? `there's no coordinator called ${chosen}` : `${found.name} is retired`}. Choose another in Settings.`,
+          text: `Requests from home and your messages on Just ask go to General: ${found === undefined ? `there's no coordinator called ${chosen}` : `${found.name} is retired`}. Choose another in Settings.`,
           notable: true,
           level: "warn",
         });
@@ -403,7 +403,7 @@ export const layerSql = Layer.effect(
       token: AccessToken,
       input: Send,
     ) {
-      const to = thread === userThread ? general : yield* homeCoordinator;
+      const to = yield* homeCoordinator;
 
       const written = yield* write(
         {

@@ -211,7 +211,7 @@ export const settingsOf = (
   entry(
     "home-coordinator",
     "Answered by",
-    "The coordinator that answers light users and speakers. Your own messages on Just ask always go to General.",
+    "The coordinator that answers your messages on Just ask, light users and speakers.",
   ),
   entry(
     "owner-person",
