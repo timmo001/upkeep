@@ -54,6 +54,7 @@ import type { KeyedInboxSend } from "@upkeep/api/channel";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import type { AnswerHeld, Held, InboxPayload } from "@upkeep/api/held/Schema";
 import { pulledBackLine, recordedLine } from "@upkeep/api/held/Schema";
+import { plainSentence } from "@upkeep/api/held/permission-format";
 import * as HeldService from "@upkeep/api/held/Service";
 import {
   type Door,
@@ -628,7 +629,7 @@ export const layerSql = Layer.effect(
         const subject =
           context === undefined
             ? payload.subject
-            : `Permission: ${context.sentence}`;
+            : `Permission: ${plainSentence(context.sentence)}`;
 
         const body =
           context === undefined

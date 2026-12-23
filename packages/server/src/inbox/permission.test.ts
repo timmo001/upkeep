@@ -248,7 +248,7 @@ test("a work thread the Inbox doesn't have gives the permission a thread of its 
   );
 
   expect(result.send).toMatchObject({
-    subject: "Permission: Run `dot run` on Station",
+    subject: "Permission: Run dot run on Station",
   });
   expect(result.send?.body).toContain(
     "The work's Inbox thread couldn't be found, so this has a thread of its own.",
