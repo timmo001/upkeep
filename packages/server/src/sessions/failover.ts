@@ -37,6 +37,10 @@ const contextWords =
 
 const providerTypes = /^provider\.(?:internal|timeout|transport)$/;
 
+// Statuses saying the request was cut off (timed out, or closed before an
+// answer), not that it was wrong, whatever type OpenCode gives them
+const cutOff: ReadonlySet<number> = new Set([408, 444, 460, 499]);
+
 const providerWords =
   /overloaded|service unavailable|bad gateway|gateway timeout|internal server error/i;
 
@@ -47,7 +51,7 @@ const blockedType = "provider.content-filter";
 const blockedWords =
   /blocked the response|content.?filter|safeguards flagged|content policy/i;
 
-/** What a failed turn was: blocked by the provider's safeguards, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped connection), or anything else, which moves nothing. */
+/** What a failed turn was: blocked by the provider's safeguards, a limit (429, usage, spend, the weekly limit), the context too big for the window, a provider error (5xx, overloaded, a dropped or cut-off request), or anything else, which moves nothing. */
 export const classify = (failure: Said): Kind => {
   const text = `${failure.message}\n${failure.body ?? ""}`;
   const { status } = failure;
@@ -70,7 +74,8 @@ export const classify = (failure: Said): Kind => {
 
   if (
     providerTypes.test(failure.type) ||
-    (status !== undefined && status >= 500 && status <= 599) ||
+    (status !== undefined &&
+      ((status >= 500 && status <= 599) || cutOff.has(status))) ||
     providerWords.test(text)
   )
     return "provider";

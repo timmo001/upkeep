@@ -71,6 +71,25 @@ test("each failure OpenCode has reported sorts into its class", () => {
     classify({ type: "provider.unknown", message: "Overloaded", status: 529 }),
   ).toBe("provider");
 
+  // Cut off rather than wrong, though OpenCode calls it an invalid request
+  for (const status of [408, 499])
+    expect(
+      classify({
+        type: "provider.invalid-request",
+        message: `Provider request failed with HTTP ${status}`,
+        status,
+      }),
+    ).toBe("provider");
+
+  for (const status of [400, 422])
+    expect(
+      classify({
+        type: "provider.invalid-request",
+        message: `Provider request failed with HTTP ${status}`,
+        status,
+      }),
+    ).toBe("other");
+
   expect(classify(blocked)).toBe("blocked");
 
   for (const other of [
