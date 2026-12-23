@@ -183,9 +183,10 @@ export const check = Effect.fn("heal.check")(function* (
     return [];
   }
 
-  const { repo } = context.bindings;
   const { automation, cleanAt, fired, run, summary, title } = failed.value;
   const cause = classify(summary);
+  // An empty tracked list is no repository's fault, so none is parked for it
+  const repo = cause === "no-repositories" ? undefined : context.bindings.repo;
   const subject = subjectOf({ automation, repo, cause });
   const firing = firingKey(automation, fired, run);
 

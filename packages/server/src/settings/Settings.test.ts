@@ -99,6 +99,30 @@ test("settings read back as set, and a change writes one notable system row nami
   ]);
 });
 
+test("emptying a filled list of tracked repositories is refused", async () => {
+  const refused = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const settings = yield* infra.settings();
+
+      yield* infra.setSettings(
+        Struct.assign(settings, {
+          repos: [RepoSlug.make("acme/widgets")],
+        }),
+      );
+
+      const error = yield* Effect.flip(infra.setSettings(settings));
+
+      return { error: error._tag, repos: (yield* infra.settings()).repos };
+    }),
+  );
+
+  expect(refused).toEqual({
+    error: "SettingsRefused",
+    repos: [RepoSlug.make("acme/widgets")],
+  });
+});
+
 // Every server upgraded from before has one
 test("stored settings that still name a summary time read without it", async () => {
   const read = await run(

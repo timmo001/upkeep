@@ -199,6 +199,10 @@ for what its check found.
 | `review` (agent)      | `repo` (_bound_), `target` (_bound_), `timeBox`            | A reviewer agent reads a change and says what's wrong. It edits nothing and posts nothing to GitHub                                                                                                     |
 | `agent` (agent)       | `role`, `prompt`, `prompts`, `output`, `repo`, `timeBox`   | An agent session for what the step before found. No findings, no session. See [Agents](/agents)                                                                                                         |
 
+A step that sweeps the repositories Upkeep follows fails while the list in
+Settings is empty, held as one failure for all of them. Saving Settings can't
+empty a filled list.
+
 `review`'s `target` is a pull request (`pr`), a `branch`, or a range (`from`
 and `to`). When the definition leaves it out, it comes from the firing's pull
 request, else a range the event carries, else its branch. The reviewer gets a

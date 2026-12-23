@@ -305,6 +305,12 @@ export class Unauthorized extends Schema.TaggedError<Unauthorized>()(
   { message: Schema.String },
 ) {}
 
+/** A settings change Upkeep won't save, with why in words to show the person. */
+export class SettingsRefused extends Schema.TaggedError<SettingsRefused>()(
+  "SettingsRefused",
+  { message: Schema.String },
+) {}
+
 export class PairingExpired extends Schema.TaggedError<PairingExpired>()(
   "PairingExpired",
   { code: Schema.NonEmptyString },

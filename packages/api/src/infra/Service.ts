@@ -23,6 +23,7 @@ import type {
   RestoreCheck,
   RestoreRefused,
   Settings,
+  SettingsRefused,
   SetTokenScope,
   StartPairing,
   TokenNotFound,
@@ -34,7 +35,10 @@ import type {
 
 export interface Interface {
   readonly settings: () => Effect.Effect<Settings>;
-  readonly setSettings: (input: Settings) => Effect.Effect<Settings>;
+  /** Refuses to empty a filled list of tracked repositories, which would stop every sweep. */
+  readonly setSettings: (
+    input: Settings,
+  ) => Effect.Effect<Settings, SettingsRefused>;
   readonly profiles: () => Effect.Effect<Profiles>;
   readonly setProfiles: (input: Profiles) => Effect.Effect<Profiles>;
   /** What model-check recommends; empty until it has run. */

@@ -8,6 +8,7 @@
 import {
   Profiles as ProfilesSchema,
   Settings as SettingsSchema,
+  SettingsRefused,
   type Profiles,
   type Settings,
 } from "@upkeep/api/infra/Schema";
@@ -87,6 +88,13 @@ export const make = Effect.gen(function* () {
     input: Settings,
   ) {
     const previous = yield* settings();
+
+    // Settings are saved whole, so one stale save could wipe the list
+    if (previous.repos.length > 0 && input.repos.length === 0)
+      return yield* new SettingsRefused({
+        message:
+          "This would empty the list of repositories Upkeep follows, and every sweep would stop, so nothing was saved. Keep at least one repository.",
+      });
 
     yield* write("settings", Schema.encodeSync(settingsJson)(input));
 

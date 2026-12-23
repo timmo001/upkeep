@@ -38,13 +38,19 @@ export const Cause = Schema.Literals([
   "missing-permission",
   "narrow-token",
   "missing-tool",
+  "no-repositories",
   "other",
 ]);
 
 export type Cause = typeof Cause.Type;
 
+/** What a sweep fails with when the list of tracked repositories is empty. */
+export const noTrackedRepositories =
+  "No repositories are tracked, so this sweep did nothing. Add them in Settings, Repositories Upkeep follows.";
+
 /** In order: a rate limit comes back as a 403 and a lost lease says nothing else, so they're read before permission and token. An App token's 403 and the App's own refusal are read before the general token and permission rules, since each says whose permission it is. */
 const patterns: ReadonlyArray<readonly [Cause, RegExp]> = [
+  ["no-repositories", /no repositories are tracked/i],
   ["lost-lease", /^lost:|stopped sending heartbeats/i],
   [
     "rate-limit",
@@ -78,6 +84,7 @@ export const missing: Readonly<Record<Cause, string>> = {
   "missing-permission": "a permission",
   "narrow-token": "a wider token from Upkeep, not a permission from you",
   "missing-tool": "a tool",
+  "no-repositories": "a tracked repository",
   other: "a cause",
 };
 
@@ -151,7 +158,8 @@ const parkable = (cause: Cause) =>
   cause === "missing-token" ||
   cause === "missing-permission" ||
   cause === "narrow-token" ||
-  cause === "missing-tool";
+  cause === "missing-tool" ||
+  cause === "no-repositories";
 
 /** Whether the run was fired by a failed run, so a heal itself. */
 export const isHeal = (fired: Fired) =>
@@ -288,13 +296,17 @@ export const signatureOf = (summary: string) => {
 /**
  * The same error from one coordinator's automations, whichever ran it and
  * whichever repository it was for: a failure held for it is attached to, not
- * held again (release-17: 3h).
+ * held again (release-17: 3h). An empty tracked list is one setting for
+ * every coordinator, so it's one failure for all of them.
  */
 export const signatureSubject = (input: {
   readonly coordinator: string;
   readonly cause: Cause;
   readonly signature: string;
-}) => `${input.coordinator}:${input.cause}:${input.signature}`;
+}) =>
+  input.cause === "no-repositories"
+    ? input.cause
+    : `${input.coordinator}:${input.cause}:${input.signature}`;
 
 /** What a park records as its reason: the cause and the failure's text, so the park can be matched to the decision about it. */
 export const parkReason = (cause: Cause, summary: string) =>

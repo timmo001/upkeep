@@ -34,8 +34,8 @@ export interface Interface {
     key: string,
     schema: Schema.Decoder<A>,
   ) => Effect.Effect<A, StepFailed>;
-  /** Every repository Upkeep follows. */
-  readonly tracked: Effect.Effect<ReadonlyArray<RepoSlug>>;
+  /** Every repository Upkeep follows; fails when there are none. */
+  readonly tracked: Effect.Effect<ReadonlyArray<RepoSlug>, StepFailed>;
   /** The parks the server holds now. */
   readonly parks: Effect.Effect<ReadonlyArray<Park>>;
 }

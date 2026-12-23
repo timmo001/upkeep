@@ -1344,7 +1344,9 @@ export class SettingsSheet extends Sheet implements Guard {
 
         return "Saved";
       },
-      () => "Not saved.",
+      // The form keeps the edit, and a refusal says why
+      (error) =>
+        error._tag === "SettingsRefused" ? error.message : "Not saved.",
     );
   }
 

@@ -9,6 +9,7 @@
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the definition is spelt as plain JSON and decoded through the real schema by definitionOf */
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { RepoSlug } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepCall, type StepContext, type StepInput } from "@upkeep/api/steps";
 import {
@@ -17,7 +18,7 @@ import {
   layer as runsLayer,
 } from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schema, Struct } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { layerOf } from "../../runtime/Config.ts";
@@ -155,9 +156,17 @@ const current = makeCurrent(
   "triage",
 );
 
-/** Triage's issues, the machines Machines holds, and the one definition that fires on `triage.found` by repo. No repository is followed, as on the live server: the remits name them. */
+/** Triage's issues, the machines Machines holds, and the one definition that fires on `triage.found` by repo. The one repository followed owns none of the issues: the remits name theirs. */
 const setup = Effect.gen(function* () {
   issues.splice(0, issues.length, ...initial());
+
+  const infra = yield* Infra.Service;
+
+  yield* infra.setSettings(
+    Struct.assign(yield* infra.settings(), {
+      repos: [RepoSlug.make("acme/unrelated")],
+    }),
+  );
 
   const fixture = yield* Fixture;
   const coordinators = yield* Coordinators;
