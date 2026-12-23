@@ -335,6 +335,14 @@ export const layer = Layer.effect(
     const naming = Effect.fnUntraced(function* (
       items: ReadonlyArray<LiveItem>,
     ) {
+      if (
+        !items.some(
+          (item) =>
+            LiveItem.guards.Session(item) && item.role === "coordinator",
+        )
+      )
+        return items;
+
       const listed = new Map(
         (yield* coordinators.list()).map((each) => [
           each.id,
@@ -380,9 +388,15 @@ export const layer = Layer.effect(
     const changes = (filter: LiveFilter): Stream.Stream<LiveChange> =>
       Stream.fromPubSub(feed).pipe(
         Stream.flatMap((moved): Stream.Stream<LiveChange> => {
-          if (moved.after !== undefined && matches(filter, moved.after))
-            return Stream.make(
-              LiveChange.cases.Upsert.make({ item: moved.after }),
+          const after = moved.after;
+
+          if (after !== undefined && matches(filter, after))
+            return Stream.fromEffect(
+              naming([after]).pipe(
+                Effect.map(([item = after]) =>
+                  LiveChange.cases.Upsert.make({ item }),
+                ),
+              ),
             );
 
           if (moved.before !== undefined && matches(filter, moved.before))

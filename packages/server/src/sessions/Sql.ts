@@ -2923,15 +2923,25 @@ export const layerSql = Layer.effectContext(
         if (current?.state !== "ended") row = current;
       }
 
-      const machine =
-        row?.machine ??
-        (yield* machines
-          .place({ kind: "session" })
+      let machine = row?.machine;
+
+      if (machine === undefined) {
+        // No session yet, so it's asked where the coordinator would start
+        const { coordinatorMachine } = yield* infra.settings();
+
+        machine = yield* machines
+          .place({
+            kind: "session",
+            ...(coordinatorMachine !== undefined && {
+              machine: coordinatorMachine,
+            }),
+          })
           .pipe(
             Effect.catchTag("NoMachine", () =>
-              Effect.fail(noRunnerFor(undefined, undefined)),
+              Effect.fail(noRunnerFor(undefined, coordinatorMachine)),
             ),
-          ));
+          );
+      }
 
       const done = yield* viaNewerWorker(machine, "list commands", (worker) =>
         worker["worker.catalog"](

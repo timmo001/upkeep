@@ -545,7 +545,6 @@ export class RemitClash extends Schema.TaggedError<RemitClash>()("RemitClash", {
   entry: Schema.NonEmptyString,
 }) {}
 
-/** General can't be retired, nor a coordinator into itself, a retired one or one already retired. */
 /** A coordinator's machines naming one Upkeep doesn't know, or one twice. */
 export class BadMachineList extends Schema.TaggedError<BadMachineList>()(
   "BadMachineList",
@@ -556,6 +555,7 @@ export class BadMachineList extends Schema.TaggedError<BadMachineList>()(
   },
 ) {}
 
+/** General can't be retired, nor a coordinator into itself, a retired one or one already retired. */
 export class CannotRetire extends Schema.TaggedError<CannotRetire>()(
   "CannotRetire",
   {
