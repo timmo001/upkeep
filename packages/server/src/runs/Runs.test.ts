@@ -2501,6 +2501,8 @@ test("a full or held machine keeps its leased run and claims nothing queued, is 
       const held: Array<ReadonlyArray<string>> = [];
 
       yield* queue("two");
+      // Runs queued in the same millisecond have no order between them
+      yield* TestClock.adjust(1);
       yield* queue("three");
 
       for (const state of [
