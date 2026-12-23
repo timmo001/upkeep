@@ -2,7 +2,7 @@
 import type { SessionId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import { save } from "./files.ts";
 
 const perPage = 100;
@@ -42,7 +42,11 @@ export const markdownOf = (
       message.text.trim() === ""
         ? []
         : [
-            `## ${who[message.role]} (${String(message.at)})\n\n${message.text.trim()}`,
+            `## ${who[message.role]} (${DateTime.formatLocal(message.at, {
+              dateStyle: "medium",
+              timeStyle: "short",
+              locale: "en-GB",
+            })})\n\n${message.text.trim()}`,
           ],
     ),
     "",

@@ -2002,6 +2002,7 @@ export class Chat extends LitElement {
     ) =>
       Effect.gen(function* () {
         const sessions = yield* SessionsService.Service;
+
         const carried = {
           key,
           session: to,
@@ -2022,8 +2023,8 @@ export class Chat extends LitElement {
       });
 
     // Whatever waits behind goes to this session, not another new one
-    const taken = (fresh: SessionId) => {
-      if (this.remote === remote) this.adopt(coordinator.id, fresh);
+    const taken = (now: Coordinator) => {
+      if (this.remote === remote) this.adopt(now);
     };
 
     // A message starts a session by being its first words; a command or a
@@ -2039,7 +2040,11 @@ export class Chat extends LitElement {
           ...(!needsSession && attached),
         });
 
-        taken(fresh.id);
+        const now = yield* Effect.option(
+          coordinators.get({ coordinator: coordinator.id }),
+        );
+
+        if (Option.isSome(now)) taken(now.value);
 
         if (!needsSession) return { how: "started" as const };
 
@@ -2081,14 +2086,14 @@ export class Chat extends LitElement {
           }
 
           // A started session shows the message as its first; nothing to wait for
-          const sent = delivered.value;
-
           this.setOutbox(
-            sent.how === "started"
-              ? remove(this.outbox, key)
-              : sent.how === "ran"
-                ? commanded(this.outbox, key, sent.message)
-                : mark(this.outbox, key, "sent"),
+            Match.value(delivered.value).pipe(
+              Match.discriminatorsExhaustive("how")({
+                started: () => remove(this.outbox, key),
+                ran: (ran) => commanded(this.outbox, key, ran.message),
+                said: () => mark(this.outbox, key, "sent"),
+              }),
+            ),
           );
           this.say(`Sent to ${coordinator.name}`);
 
@@ -2125,16 +2130,12 @@ export class Chat extends LitElement {
     void remote.runFork(sent);
   }
 
-  /** Takes a session just started as the coordinator's, ahead of the change that says so. */
-  private adopt(id: CoordinatorId, session: SessionId) {
-    const known = this.coordinators.get(id);
-
-    if (known === undefined) return;
-
-    this.coordinators = new Map(this.coordinators).set(id, {
-      ...known,
-      session,
-    });
+  /** Takes a coordinator as read just after starting its session, ahead of the change that says so. */
+  private adopt(coordinator: Coordinator) {
+    this.coordinators = new Map(this.coordinators).set(
+      coordinator.id,
+      coordinator,
+    );
     this.retarget();
   }
 
