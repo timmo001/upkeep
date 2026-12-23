@@ -246,8 +246,8 @@ export class Sessions extends LitElement {
         var(--gw-color-surface-default)
       );
       /* Show more open on a short window: the foot scrolls rather than
-         leaving the screen */
-      max-block-size: 70dvh;
+         leaving the screen, and the tree keeps some room above it */
+      max-block-size: calc(100dvh - 11rem);
       overflow-y: auto;
     }
 
