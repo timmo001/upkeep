@@ -21,6 +21,16 @@ export const waitingStuckAfter = Duration.minutes(10);
 
 export const checkStuckEvery = Duration.minutes(1);
 
+/**
+ * How long a background shell or subagent counts as out. One lost in an
+ * OpenCode restart never sends its result, so it can't count for ever; two
+ * hours outlasts a full suite queued behind others on a busy machine.
+ */
+export const backgroundFor = Duration.hours(2);
+
+/** How long after a background result its turn has to start. */
+export const turnDueWithin = Duration.minutes(5);
+
 export interface Stall {
   readonly kind: "starting" | "running" | "waiting";
   /** How long it has been so, in minutes. */
@@ -71,6 +81,8 @@ const Part = Schema.Struct({
     Schema.NullOr(
       Schema.Struct({
         status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        // Each tool's own shape, so it's decoded apart and can't drop the part
+        metadata: Schema.optionalKey(Schema.Unknown),
       }),
     ),
   ),
@@ -101,6 +113,82 @@ export const activityOf = (message: TranscriptMessage): number =>
     ),
   );
 
+/** A tool's metadata when what it started carries on in the background. */
+const Running = Schema.Struct({
+  status: Schema.Literal("running"),
+  shellID: Schema.optionalKey(Schema.String),
+  sessionID: Schema.optionalKey(Schema.String),
+});
+
+const decodeRunning = Schema.decodeUnknownOption(Running);
+
+/** The background shells and subagents a message's tool calls started, and when. */
+const startedIn = (message: TranscriptMessage) =>
+  partsOf(message).flatMap((part) => {
+    if (
+      part.type !== "tool" ||
+      (part.name !== "shell" && part.name !== "subagent")
+    )
+      return [];
+
+    const running = Option.getOrUndefined(decodeRunning(part.state?.metadata));
+    const id = running?.shellID ?? running?.sessionID;
+
+    return id === undefined
+      ? []
+      : [{ id, at: part.time?.created ?? DateTime.toEpochMillis(message.at) }];
+  });
+
+/** OpenCode's message that background work sent something back. */
+const isBackgroundResult = (message: TranscriptMessage) =>
+  message.role === "system" && message.text.startsWith("<background-result ");
+
+const resultOf =
+  /^<background-result kind="\w+" (?:id|sessionID)="([^"]+)" state="([^"]+)"/;
+
+/** The background work a message says is over. A `running` result is from a subagent that's still going. */
+const endedIn = (message: TranscriptMessage) => {
+  if (!isBackgroundResult(message)) return undefined;
+
+  const [, id, state] = resultOf.exec(message.text) ?? [];
+
+  return state === "running" ? undefined : id;
+};
+
+/**
+ * Looks through a page of a transcript, newest first, for background work
+ * still out: true once one is found, false once nothing older could count,
+ * undefined to read further back. `ended` gathers what newer messages said
+ * was over, across pages.
+ */
+export const backgroundIn = (
+  messages: ReadonlyArray<TranscriptMessage>,
+  ended: Set<string>,
+  now: number,
+): boolean | undefined => {
+  const long = Duration.toMillis(backgroundFor);
+
+  for (const message of messages) {
+    const over = endedIn(message);
+
+    if (over !== undefined) ended.add(over);
+
+    if (
+      startedIn(message).some(({ id, at }) => !ended.has(id) && now - at < long)
+    )
+      return true;
+
+    if (now - activityOf(message) >= long) return false;
+  }
+
+  return undefined;
+};
+
+/** Whether a background result has only just come in, so its turn is about to start. */
+export const turnDue = (message: TranscriptMessage, now: number) =>
+  isBackgroundResult(message) &&
+  now - DateTime.toEpochMillis(message.at) < Duration.toMillis(turnDueWithin);
+
 const clip = (text: string, limit: number) => {
   const flat = text.replace(/\s+/g, " ").trim();
 
@@ -110,6 +198,11 @@ const clip = (text: string, limit: number) => {
 /** What a message shows the session was doing, in a line. */
 export const lastDoing = (message: TranscriptMessage | undefined): string => {
   if (message === undefined) return "nothing yet, it has no messages";
+
+  if (message.role === "system")
+    return isBackgroundResult(message)
+      ? "reading a background result"
+      : "reading a system message";
 
   const tool = partsOf(message).findLast((part) => part.type === "tool");
 
@@ -256,13 +349,15 @@ export const idleText = (input: {
   readonly title: string;
   readonly session: string;
   readonly last: TranscriptMessage | undefined;
+  /** How the turn ended, where more than its last message says so. */
+  readonly ending?: Ending;
 }) => {
   const who = `${input.title} (${input.session}) is idle`;
 
   if (input.last === undefined)
     return `${who}. It has no messages. sessions.transcript reads its output.`;
 
-  const ended = Match.value(endingOf(input.last)).pipe(
+  const ended = Match.value(input.ending ?? endingOf(input.last)).pipe(
     Match.when("report", () => "Its turn ended with a report"),
     Match.when(
       "waiting",
@@ -275,8 +370,9 @@ export const idleText = (input: {
     Match.exhaustive,
   );
 
+  // A system message is OpenCode's, not the worker's words
   const said =
-    input.last.text.trim() === ""
+    input.last.role === "system" || input.last.text.trim() === ""
       ? ""
       : ` Its last message: ${clip(input.last.text, trimLast)}`;
 

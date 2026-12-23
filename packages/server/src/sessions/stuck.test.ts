@@ -16,11 +16,16 @@ import { DateTime, Duration } from "effect";
 import {
   activityOf,
   asksYou,
+  backgroundFor,
+  backgroundIn,
   endingOf,
+  idleText,
   lastDoing,
   runningStuckAfter,
   stallOf,
   startingStuckAfter,
+  turnDue,
+  turnDueWithin,
   waitingStuckAfter,
 } from "./stuck.ts";
 
@@ -320,3 +325,80 @@ for (const text of quiet)
   test(`"${text.slice(0, 50)}" stays a quiet wait`, () => {
     expect(endingOf(said(text))).toBe("waiting");
   });
+
+const startedBy = (tool: "shell" | "subagent", id: string, at: number) => ({
+  ...said("On it."),
+  parts: [
+    {
+      type: "tool",
+      name: tool,
+      state: {
+        status: "completed",
+        metadata: {
+          status: "running",
+          [tool === "shell" ? "shellID" : "sessionID"]: id,
+        },
+      },
+      time: { created: at },
+    },
+  ],
+  at: DateTime.makeUnsafe(at),
+});
+
+const resultFrom = (
+  tool: "shell" | "subagent",
+  id: string,
+  state: string,
+  at: number,
+) => ({
+  ...said(""),
+  role: "system" as const,
+  text: `<background-result kind="${tool}" ${tool === "shell" ? "id" : "sessionID"}="${id}" state="${state}" command="run > log 2>&1">\ndone\n</background-result>`,
+  at: DateTime.makeUnsafe(at),
+});
+
+propTest(
+  "background work is out from the call that started it until a final result, or until it's too old to still be running",
+  property(
+    gen.constantFrom("shell" as const, "subagent" as const),
+    gen.constantFrom("completed", "error"),
+    (tool, state) => {
+      const minute = 60_000;
+      const now = start + minute;
+      const call = startedBy(tool, "a", start);
+
+      const ask = (messages: Parameters<typeof backgroundIn>[0]) =>
+        backgroundIn(messages, new Set(), now);
+
+      expect(ask([call])).toBe(true);
+      expect(ask([resultFrom(tool, "a", state, now), call])).toBeUndefined();
+      expect(ask([resultFrom(tool, "a", "running", now), call])).toBe(true);
+      expect(ask([resultFrom(tool, "b", state, now), call])).toBe(true);
+      // Started again under the same id, as a follow-up to a subagent is
+      expect(ask([call, resultFrom(tool, "a", state, start), call])).toBe(true);
+      expect(
+        backgroundIn(
+          [call],
+          new Set(),
+          start + Duration.toMillis(backgroundFor),
+        ),
+      ).toBe(false);
+
+      // Across pages, newest first
+      const ended = new Set<string>();
+      backgroundIn([resultFrom(tool, "a", state, now)], ended, now);
+      expect(backgroundIn([call], ended, now)).toBeUndefined();
+
+      const result = resultFrom(tool, "a", state, start);
+
+      expect(turnDue(result, now)).toBe(true);
+      expect(turnDue(result, start + Duration.toMillis(turnDueWithin))).toBe(
+        false,
+      );
+      expect(lastDoing(result)).toBe("reading a background result");
+      expect(
+        idleText({ title: "R", session: "s", last: result }),
+      ).not.toContain("done");
+    },
+  ),
+);

@@ -4478,6 +4478,148 @@ test("a reviewer or researcher ends after the turn that reports, once its coordi
   ).toHaveLength(1);
 });
 
+const note = `Read the diff and the callers. ${"Nothing to raise so far. ".repeat(20)}The build is still going in the background.`;
+
+/** The transcript of a turn that ended with a background shell it started, newest first, with whatever came after. */
+const withShellOut = (
+  ...later: ReadonlyArray<readonly [role: "assistant" | "system", text: string]>
+): Effect.Effect<void, never, Fixture> =>
+  Effect.gen(function* () {
+    const fixture = yield* Fixture;
+    const at = yield* DateTime.now;
+    const earlier = yield* Ref.get(fixture.transcript);
+
+    yield* Ref.set(fixture.transcript, [
+      ...later.map(([role, text], index) => ({
+        id: `m${earlier.length + index}`,
+        role,
+        text,
+        at,
+      })),
+      ...(earlier.length > 0
+        ? earlier
+        : [
+            {
+              id: "call",
+              role: "assistant" as const,
+              text: note,
+              parts: [
+                {
+                  type: "tool",
+                  name: "shell",
+                  state: {
+                    status: "completed",
+                    metadata: { status: "running", shellID: "sh_1" },
+                  },
+                },
+              ],
+              at,
+            },
+          ]),
+    ]);
+  });
+
+const buildResult = `<background-result kind="shell" id="sh_1" state="completed" command="bun run build > build.log 2>&1">\nbuilt\n</background-result>`;
+
+test("a worker waiting on its own background shell, or whose turn is about to start on its result, isn't ended and wakes no one, until it reports or the wait is overdue", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const item = yield* newWork(upkeep);
+
+      const turn = (session: SessionId) =>
+        sessions
+          .observe({ session, state: "running" })
+          .pipe(Effect.andThen(sessions.observe({ session, state: "idle" })));
+
+      const pass = (time: "6 minutes" | "2 hours") =>
+        Effect.gen(function* () {
+          yield* TestClock.adjust(time);
+
+          for (let step = 0; step < 200; step++) yield* Effect.yieldNow;
+        });
+
+      const heard = (title: string) =>
+        Effect.map(fixture.delivered, (all) =>
+          toSession(all, own.id)
+            .map((delivery) => delivery.message)
+            .filter((text) => text.includes(`${title} (`)),
+        );
+
+      const on = (role: "reviewer" | "builder", title: string) =>
+        begin({ work: item.id, role, title });
+
+      const reviewer = yield* on("reviewer", "Reviewer");
+
+      yield* withShellOut();
+      yield* turn(reviewer.id);
+      yield* pass("6 minutes");
+      yield* pass("6 minutes");
+
+      yield* withShellOut(["system", buildResult]);
+      yield* turn(reviewer.id);
+
+      const waiting = {
+        state: yield* stateOf(reviewer.id),
+        heard: yield* heard("Reviewer"),
+        held: yield* held.list({ states: ["open"], area: "all" }),
+      };
+
+      yield* withShellOut(["assistant", "Reviewed: the change is sound."]);
+      yield* turn(reviewer.id);
+
+      const reported = {
+        state: yield* stateOf(reviewer.id),
+        heard: yield* heard("Reviewer"),
+      };
+
+      // Its shell was lost in an OpenCode restart, so no result ever comes
+      const lost = yield* on("reviewer", "Lost");
+
+      yield* Ref.set(fixture.transcript, []);
+      yield* withShellOut();
+      yield* turn(lost.id);
+      yield* pass("2 hours");
+
+      // A background result came in and no turn started on it
+      const unstarted = yield* on("builder", "Unstarted");
+
+      yield* Ref.set(fixture.transcript, []);
+      yield* withShellOut(["system", buildResult]);
+      yield* turn(unstarted.id);
+      const due = yield* heard("Unstarted");
+
+      yield* pass("6 minutes");
+
+      return {
+        waiting,
+        reported,
+        lost: {
+          state: yield* stateOf(lost.id),
+          heard: yield* heard("Lost"),
+        },
+        due,
+        unstarted: yield* heard("Unstarted"),
+      };
+    }),
+  );
+
+  expect(result.waiting).toEqual({ state: "idle", heard: [], held: [] });
+  expect(result.reported.state).toBe("ended");
+  expect(result.reported.heard[0]).toContain("Its turn ended with a report");
+  expect(result.lost.state).toBe("ended");
+  expect(result.lost.heard[0]).toContain("Its turn ended with a report");
+  expect(result.due).toEqual([]);
+  expect(result.unstarted).toHaveLength(1);
+  expect(result.unstarted[0]).toContain(
+    "stopped partway, last doing reading a background result",
+  );
+  expect(result.unstarted[0]).not.toContain("<background-result");
+});
+
 const restartedWorker = (transcript: string) =>
   Effect.gen(function* () {
     const sessions = yield* Service;
