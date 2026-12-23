@@ -366,6 +366,8 @@ export const TranscriptMessage = Schema.Struct({
       Schema.Struct({ id: Schema.NonEmptyString, name: Schema.String }),
     ),
   ),
+  /** The `<provider>/<id>` that wrote a reply; left out by an older worker. */
+  model: Schema.optionalKey(Schema.String),
   /** What the turn failed with, from OpenCode's record; left out by an older worker. */
   error: Schema.optionalKey(
     Schema.Struct({ type: Schema.String, message: Schema.String }),

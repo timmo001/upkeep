@@ -89,6 +89,10 @@ export const MessageInfo = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
   /** An assistant message's text, reasoning and tool parts. */
   content: Schema.optionalKey(Schema.Array(Schema.Json)),
+  /** The model that wrote an assistant message. */
+  model: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, providerID: Schema.String }),
+  ),
   /** What an assistant message's turn failed with; `aborted` for one someone stopped. */
   error: Schema.optionalKey(
     Schema.Struct({ type: Schema.String, message: Schema.String }),

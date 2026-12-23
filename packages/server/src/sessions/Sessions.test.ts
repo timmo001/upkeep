@@ -3870,7 +3870,6 @@ test("a blocked reply moves to the next model at once with no cooldown, and with
 
   expect<string>(result.moved.profile).toBe(copilot);
   expect(result.moved.moved).toMatchObject({ blocked: true });
-  expect(result.moved.moved?.backAt).toBeUndefined();
   expect(result.moved.stopped).toBeUndefined();
   expect(result.told).toHaveLength(1);
   expect(result.told[0]).toContain("was blocked by");
@@ -3939,6 +3938,90 @@ test("a coordinator's own failed turn is held for the user once and taken back w
   expect(result.stuck[0]?.summary).toContain(blocked.message);
   expect(result.cleared).toHaveLength(0);
   expect(result.after.stopped).toBeUndefined();
+});
+
+test("a session moved down its list goes back an hour on, or at the limit's reset, between turns and only where it fits, and a hand-picked model stays", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+
+      yield* listed([opus, copilot], {
+        "claude-agent/opus": 100_000,
+        "github-copilot/claude-opus-5.5": 400_000,
+      });
+
+      const worker = yield* begin();
+      const at = (state: "idle" | "running", contextPct = 10) =>
+        sessions.observe({ session: worker.id, state, contextPct });
+      const after = (time: Duration.Input, contextPct?: number) =>
+        TestClock.adjust(time).pipe(
+          Effect.andThen(at("idle", contextPct)),
+          Effect.map((session) => session.profile),
+        );
+
+      yield* failedWith(worker.id, blocked);
+
+      const early = yield* after("59 minutes");
+
+      yield* TestClock.adjust("2 minutes");
+
+      const busy = yield* at("running");
+      const back = yield* after("0 millis");
+
+      // It fails there again, so it waits another hour
+      yield* failedWith(worker.id, blocked);
+
+      const again = yield* after("30 minutes");
+      const hourOn = yield* after("31 minutes");
+
+      yield* failedWith(worker.id, {
+        type: "provider.quota",
+        message: "You've hit your weekly limit",
+        retryAfterMs: 5 * 3_600_000,
+      });
+
+      const limited = yield* after("4 hours");
+      // 40% of the larger window is more than the smaller one holds
+      const tooBig = yield* after("2 hours", 40);
+      const fits = yield* after("61 minutes", 10);
+
+      yield* failedWith(worker.id, blocked);
+      yield* sessions.setModel({
+        session: worker.id,
+        model: {
+          providerID: "github-copilot",
+          id: "claude-opus-5.5",
+          variant: "high",
+        },
+      });
+
+      return {
+        early,
+        busy: busy.profile,
+        back,
+        again,
+        hourOn,
+        limited,
+        tooBig,
+        fits,
+        picked: yield* after("3 hours"),
+        log: yield* logged,
+      };
+    }),
+  );
+
+  expect<string>(result.early).toBe(copilot);
+  expect<string>(result.busy).toBe(copilot);
+  expect<string>(result.back).toBe(opus);
+  expect<string>(result.again).toBe(copilot);
+  expect<string>(result.hourOn).toBe(opus);
+  expect<string>(result.limited).toBe(copilot);
+  expect<string>(result.tooBig).toBe(copilot);
+  expect<string>(result.fits).toBe(opus);
+  expect<string>(result.picked).toBe(copilot);
+  expect(result.log).toContain(`Back on ${opus}: Worker`);
 });
 
 test("a limit moves the session down its list now, cools the model down until it resets, and the next start skips it", async () => {
@@ -4049,7 +4132,6 @@ test("too much context is compacted first, and when it fails again soon the sess
   expect(result.compacts).toBe(1);
   expect<string>(result.after.profile).toBe(copilot);
   expect(result.after.moved).toMatchObject({ reason: "context" });
-  expect(result.after.moved?.backAt).toBeUndefined();
 });
 
 test("a provider error is tried once more on the same model and then moves down the list, and any other error changes nothing", async () => {

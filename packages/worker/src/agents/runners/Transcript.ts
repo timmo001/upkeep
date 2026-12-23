@@ -160,6 +160,10 @@ export const toTranscript = (
       ...(children.length > 0 && { children }),
       ...(role === "user" &&
         message.skills?.length && { skills: message.skills }),
+      ...(role === "assistant" &&
+        message.model !== undefined && {
+          model: `${message.model.providerID}/${message.model.id}`,
+        }),
       // A turn someone stopped isn't a failure
       ...(message.error !== undefined &&
         message.error.type !== "aborted" && { error: message.error }),
