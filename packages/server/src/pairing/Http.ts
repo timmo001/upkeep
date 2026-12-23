@@ -2,7 +2,8 @@
  * Pairing over plain HTTP, since a new device has no token yet. Starting
  * one needs a dashboard token; completing one needs none, and answers the
  * new token with its secret, once. A malformed body is a 400, a missing or
- * wrong token a 401, and a code that's unknown, used or out of time a 410.
+ * wrong token a 401, a code that's unknown, used or out of time a 410, and one
+ * for a scope the device didn't name in `scopes` a 409.
  */
 import {
   CompletePairing,
@@ -58,6 +59,10 @@ const complete = HttpRouter.add(
     Effect.catchTags({
       PairingExpired: () =>
         Effect.succeed(refused(410, "That pairing code has expired")),
+      PairingWrongKind: () =>
+        Effect.succeed(
+          refused(409, "That pairing code is for another kind of device"),
+        ),
       SchemaError: () => Effect.succeed(refused(400, "Invalid request body")),
       HttpServerError: () =>
         Effect.succeed(refused(400, "Invalid request body")),

@@ -18,6 +18,7 @@ import type {
   NewToken,
   Pairing,
   PairingExpired,
+  PairingWrongKind,
   Profiles,
   RestoreCheck,
   RestoreRefused,
@@ -55,7 +56,7 @@ export interface Interface {
   readonly startPairing: (input: StartPairing) => Effect.Effect<Pairing>;
   readonly completePairing: (
     input: CompletePairing,
-  ) => Effect.Effect<IssuedToken, PairingExpired>;
+  ) => Effect.Effect<IssuedToken, PairingExpired | PairingWrongKind>;
   readonly backups: () => Effect.Effect<ReadonlyArray<Backup>>;
   /** A consistent copy with its hash and integrity check. */
   readonly backup: () => Effect.Effect<Backup, BackupFailed>;

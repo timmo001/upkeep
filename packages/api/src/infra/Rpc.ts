@@ -19,6 +19,7 @@ import {
   NewToken,
   Pairing,
   PairingExpired,
+  PairingWrongKind,
   Profiles,
   RestoreCheck,
   RestoreRefused,
@@ -61,7 +62,7 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("infra.completePairing", {
     payload: CompletePairing,
     success: IssuedToken,
-    error: PairingExpired,
+    error: Schema.Union([PairingExpired, PairingWrongKind]),
   }),
   Rpc.make("infra.backups", { success: Schema.Array(Backup) }),
   Rpc.make("infra.backup", { success: Backup, error: BackupFailed }),

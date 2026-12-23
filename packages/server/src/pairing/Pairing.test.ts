@@ -156,3 +156,33 @@ test("a code expires after 10 minutes and the next start sweeps it away", async 
     outcome.late.code,
   );
 });
+
+test("a code for a scope the device didn't name is refused and not used up", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+
+      const pairing = yield* infra.startPairing({
+        scope: "home-assistant",
+        name: "Home Assistant",
+      });
+
+      const complete = (scopes: ReadonlyArray<"light" | "home-assistant">) =>
+        infra.completePairing({ code: pairing.code, name: "device", scopes });
+
+      return {
+        refused: yield* Effect.flip(complete(["light"])),
+        listed: yield* infra.tokens(),
+        issued: yield* complete(["home-assistant"]),
+      };
+    }),
+  );
+
+  expect(outcome.refused).toMatchObject({ scope: "home-assistant" });
+  expect(outcome.refused._tag).toBe("PairingWrongKind");
+  expect(outcome.listed).toEqual([]);
+  expect(outcome.issued.token).toMatchObject({
+    scope: "home-assistant",
+    name: "Home Assistant",
+  });
+});

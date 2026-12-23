@@ -260,6 +260,8 @@ export type StartPairing = typeof StartPairing.Type;
 export const CompletePairing = Schema.Struct({
   code: Schema.NonEmptyString,
   name: Schema.NonEmptyString,
+  /** The kinds of token the device takes; a code for another stays unused. */
+  scopes: Schema.optionalKey(Schema.Array(TokenScope)),
 });
 
 export interface CompletePairing extends Schema.Schema.Type<
@@ -302,6 +304,12 @@ export class Unauthorized extends Schema.TaggedError<Unauthorized>()(
 export class PairingExpired extends Schema.TaggedError<PairingExpired>()(
   "PairingExpired",
   { code: Schema.NonEmptyString },
+) {}
+
+/** The code is for a kind of token the device didn't ask for, and still works. */
+export class PairingWrongKind extends Schema.TaggedError<PairingWrongKind>()(
+  "PairingWrongKind",
+  { scope: TokenScope },
 ) {}
 
 export class BackupNotFound extends Schema.TaggedError<BackupNotFound>()(

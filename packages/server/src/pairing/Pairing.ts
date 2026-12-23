@@ -1,8 +1,10 @@
 /**
  * Pairing: a short code a new device trades for a token of the scope it was
- * started for, and for a light user, their name and person. A code lasts 10
- * minutes and works once; completing it issues the token and deletes the
- * pairing in one transaction.
+ * started for, with the name it was given there for a light user or Home
+ * Assistant, and a light user's person. A code lasts 10 minutes and works
+ * once; completing it issues the token and deletes the pairing in one
+ * transaction. A device may say which scopes it takes, and a code for another
+ * is left as it was.
  */
 import {
   type CompletePairing,
@@ -10,8 +12,10 @@ import {
   NewToken as NewTokenSchema,
   type NewToken,
   PairingExpired,
+  PairingWrongKind,
   type Pairing,
   type StartPairing,
+  TokenScope,
 } from "@upkeep/api/infra/Schema";
 import { normalizePairingCode } from "@timmo001/groundwork-pwa/pairing";
 import { DateTime, Duration, Effect, Schema } from "effect";
@@ -38,6 +42,7 @@ interface Row {
 }
 
 const decodeNewToken = Schema.decodeUnknownEffect(NewTokenSchema);
+const decodeScope = Schema.decodeUnknownEffect(TokenScope);
 
 export const make = (
   issueToken: (input: NewToken) => Effect.Effect<IssuedToken>,
@@ -102,6 +107,12 @@ export const make = (
 
             if (row === undefined || row.expires_at <= DateTime.formatIso(now))
               return yield* new PairingExpired({ code: input.code });
+
+            const scope = yield* decodeScope(row.scope).pipe(Effect.orDie);
+
+            // Refused before it's used up, so the right device can still take it
+            if (input.scopes !== undefined && !input.scopes.includes(scope))
+              return yield* new PairingWrongKind({ scope });
 
             yield* sql`DELETE FROM pairings WHERE code = ${code}`;
 
