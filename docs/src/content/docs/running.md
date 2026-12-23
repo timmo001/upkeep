@@ -84,7 +84,7 @@ Every caller has a token with a scope:
 
 A `light` token carries the person's name and, if you pick one, their Home
 Assistant person. It may only ask who it is, read and write its own requests,
-and manage its own push subscription: every other operation and HTTP route
+and manage its own push subscription or revoke itself: every other operation and HTTP route
 refuses it. People and speakers are read from Home Assistant with the
 `ha-bridge` command on the server's machine; without it there's nobody to pick
 and nothing is announced.
@@ -115,8 +115,8 @@ UPKEEP_STATE_DIR=/var/lib/upkeep upkeep token issue --scope dashboard --name fir
 It prints the secret once. Give it to the dashboard by setting `upkeep.token` in
 the browser's local storage for the server's address. After that,
 pair everything else from **Settings**, in **Tokens and pairing**: choose a
-scope (and a machine, for a worker, or a name and Home Assistant person, for a
-light user) and press **Start pairing**. A code
+scope (and a machine, for a worker, a name, for Home Assistant, or a name and
+Home Assistant person, for a light user) and press **Start pairing**. A code
 lasts 10 minutes and works once.
 
 ```bash
@@ -136,15 +136,20 @@ Upkeep's Home Assistant integration pairs for a `home-assistant` token. It can
 send requests and follow their answers, read the status document and revoke
 itself. Every other operation and route refuses it, so it can't read your work
 or answer for you. A request from it counts as a light user's, never as your own
-words.
+words, in a thread of its own.
 
 Pairing takes an optional `scopes` list of the kinds the caller can use. A code
 of another kind is refused with 409 and still works.
 
-`POST /api/requests` answers 503 only when the request never reached General.
-`DELETE /api/tokens/self` answers 204, or 401 once the token is gone, and a
-token's open streams end after it's revoked. On the new routes, a token of the
-wrong kind gets 403 and an unknown one 401, with the reason under `message`.
+`POST /api/requests` answers within about 20 seconds, with a 503 only when
+General never got the request. If General is still being handed it then, the
+answer is a 200, and should that handover fail, the thread gets a short reply
+saying so.
+
+`DELETE /api/tokens/self` answers 204, or 401 once the token is gone. However a
+token is revoked, its open streams end within 25 seconds. On the new routes, a
+token of the wrong kind gets 403 and an unknown one 401, with the reason under
+`message`.
 
 ### The status document
 
