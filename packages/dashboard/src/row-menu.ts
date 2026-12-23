@@ -64,6 +64,7 @@ export const moreStyles = css`
 /** One list's row menu: `open` fills it from the row, `select` runs the entry chosen. */
 export class RowMenu {
   private actions: ReadonlyArray<RowAction> = [];
+  private shown: GwContextMenu | undefined;
   private readonly of;
 
   constructor(
@@ -79,18 +80,34 @@ export class RowMenu {
 
   readonly open = (event: CustomEvent<{ target: Element }>) => {
     const menu = event.currentTarget;
-    const found = this.of(event.detail.target);
 
-    if (found === undefined || !(menu instanceof GwContextMenu)) {
+    if (
+      !(menu instanceof GwContextMenu) ||
+      !this.fill(menu, event.detail.target)
+    )
       event.preventDefault();
+  };
 
-      return;
-    }
+  /** Fills the open menu again, when what its entries were made from has changed under it. */
+  readonly refill = () => {
+    const menu = this.shown;
 
+    if (menu?.open === true && menu.target !== undefined)
+      this.fill(menu, menu.target);
+  };
+
+  private fill(menu: GwContextMenu, row: Element) {
+    const found = this.of(row);
+
+    if (found === undefined) return false;
+
+    this.shown = menu;
     this.actions = found.actions;
     menu.label = `Actions for ${found.name}`;
     menu.items = found.actions;
-  };
+
+    return true;
+  }
 
   readonly select = (event: Event) => {
     const value = chosen(event);

@@ -23,22 +23,13 @@ import "../sessions/focus.ts";
 import type { FocusDialog } from "../sessions/focus.ts";
 import "../sessions/move.ts";
 import type { MoveDialog } from "../sessions/move.ts";
-import {
-  menuItems,
-  pinItem,
-  resumeCommand,
-  rowActionOf,
-} from "../sessions/menu.ts";
+import { menuItems, pinItem, rowActionOf } from "../sessions/menu.ts";
 import { elsewhereOf, holding } from "../sessions/moves.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
 import { capitalised } from "../sessions/title.ts";
 import { memoised } from "../live/support.ts";
-import {
-  remoteContext,
-  selectedContext,
-  SelectLike,
-} from "../shell/contexts.ts";
+import { remoteContext, selectedContext } from "../shell/contexts.ts";
 import { type Moving, movingContext } from "../shell/moves.ts";
 
 /** What an item of the chat's own actions says on picking: its value (without the prefix that keeps it apart from the session's), and the menu button the popover it opens should hang from. */
@@ -160,8 +151,6 @@ export class SessionMenu extends LitElement {
     const action = rowActionOf(event.detail.value);
     const { session, coordinator } = this;
     const remote = this.remote.value;
-    const selected = this.selected.value;
-    const moving = this.moving.value;
 
     if (action === "pin") {
       if (coordinator !== undefined) void Actions.pin(coordinator);
@@ -178,83 +167,32 @@ export class SessionMenu extends LitElement {
       ? (coordinator?.name ?? session.title)
       : capitalised(session.title);
 
-    switch (action) {
-      case "open":
-        return;
-      case "rename":
-        void Actions.rename(this.renamer.value, remote, {
-          id: session.id,
-          title: session.title,
-        });
+    if (action === "archive" && own) {
+      void this.confirm.value
+        ?.ask({
+          heading: `Archive ${name}'s session?`,
+          note: "Its next message starts a new session. Its agents stay.",
+          titles: [name],
+          label: "Archive",
+        })
+        .then((yes) =>
+          yes
+            ? Actions.archiveSessions(remote, [{ id: session.id, title: name }])
+            : undefined,
+        );
 
-        return;
-      case "focus":
-        if (moving !== undefined)
-          void Actions.focus(this.focuser.value, remote, moving, session, name);
-
-        return;
-      case "move":
-        if (moving !== undefined)
-          void Actions.chooseMove(
-            this.mover.value,
-            remote,
-            moving,
-            { id: session.id, machine: session.machine },
-            name,
-            own,
-          );
-
-        return;
-      case "cancel-move": {
-        const open = holding(moving?.moves ?? [], session.id);
-
-        if (open !== undefined) void Actions.cancelMove(remote, open.id, name);
-
-        return;
-      }
-
-      case "stop":
-        void Actions.stop(remote, session.id, name);
-
-        return;
-      case "copy-id":
-        void Actions.copy(session.id, "the session ID");
-
-        return;
-      case "copy-resume":
-        void Actions.copy(resumeCommand(session.id), "the resume command");
-
-        return;
-      case "select-like":
-        this.dispatchEvent(new SelectLike(session.id));
-
-        return;
-      case "archive":
-        if (own) {
-          void this.confirm.value
-            ?.ask({
-              heading: `Archive ${name}'s session?`,
-              note: "Its next message starts a new session. Its agents stay.",
-              titles: [name],
-              label: "Archive",
-            })
-            .then((yes) =>
-              yes
-                ? Actions.archiveSessions(remote, [
-                    { id: session.id, title: name },
-                  ])
-                : undefined,
-            );
-
-          return;
-        }
-
-        // The agent's chat is over: back to its coordinator at once
-        if (selected?.session === session.id)
-          selected.select(selected.coordinator);
-
-        void Actions.archiveSessions(remote, [{ id: session.id, title: name }]);
+      return;
     }
+
+    Actions.runOnSession(action, session, name, {
+      remote,
+      selected: this.selected.value,
+      moving: this.moving.value,
+      renamer: this.renamer.value,
+      mover: this.mover.value,
+      focuser: this.focuser.value,
+      source: this,
+    });
   };
 
   override render() {

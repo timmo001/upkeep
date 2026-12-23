@@ -27,7 +27,9 @@ import { Schema } from "effect";
 import {
   type Action,
   checkEverywhere,
+  chooseInRowMenu,
   decodeSnap,
+  openRowMenu,
   page as base,
   type PageAction,
   type Snap,
@@ -49,6 +51,12 @@ export type ChatAction =
   | { kind: "divider" }
   | { kind: "successor" }
   | { kind: "agent"; id: string }
+  | {
+      kind: "agent-menu";
+      id: string;
+      via: "right" | "key" | "hold";
+      open: boolean;
+    }
   | { kind: "trip"; id: string }
   | { kind: "fold" }
   | { kind: "foot-answer"; held: string; answer: string }
@@ -374,6 +382,7 @@ const extraKinds: ReadonlyArray<string> = [
   "divider",
   "successor",
   "agent",
+  "agent-menu",
   "trip",
   "fold",
   "foot-answer",
@@ -1294,6 +1303,51 @@ const doChat = async (page: Page, action: ChatAction) => {
       },
       { before, opened, back, after },
     );
+  }
+
+  // A card's menu opens without opening the agent's chat; its Open does, as a press does
+  if (action.kind === "agent-menu") {
+    const link = page.locator(`upkeep-chat [data-open-agent="${action.id}"]`);
+
+    if ((await link.count()) === 0) return;
+
+    const worker = () =>
+      page.evaluate(
+        () =>
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-chat")
+            ?.getAttribute("data-worker") ?? "",
+      );
+
+    const before = await worker();
+
+    await openRowMenu(link, action.via);
+
+    if ((await worker()) !== before)
+      throw new Error("opening-a-cards-menu-leaves-the-chat");
+
+    if (!action.open)
+      return link.evaluate((element) => {
+        const menu = element.closest("gw-context-menu");
+
+        if (menu !== null && "close" in menu) menu.close();
+      });
+
+    if (!(await chooseInRowMenu(link, "open")))
+      throw new Error("a-cards-menu-has-open");
+
+    await page.waitForFunction(
+      (id) =>
+        document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat")
+          ?.getAttribute("data-worker") === id,
+      action.id,
+      { timeout: 3000 },
+    );
+
+    return;
   }
 
   if (action.kind === "agent")

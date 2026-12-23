@@ -19,7 +19,8 @@
  * permission from the inner subagent, the worker and an unrelated session,
  * and holds that the agents the open session started are cards in its
  * transcript, saying what the left column says of them and opening their
- * chats when pressed, and that the permissions of the session and everything
+ * chats when pressed or from their menu, which right-click, the menu key and a
+ * held press open without leaving the chat, and that the permissions of the session and everything
  * under it (or all of them while the Needs-you column is away) are at the
  * foot of the chat with their answers, answered there. A share from another
  * app (a `gw-share` event, as the shell dispatches it) lands unsent in the box
@@ -616,6 +617,18 @@ export default areaTest<Server>({
           choice<Action<ChatAction, Server>>({
             page: { kind: "agent", id: card.id },
           }),
+        ),
+      // Its menu opens by right-click, the menu key and a held press
+      ...chat.agents
+        .flatMap((row) => row.cards)
+        .flatMap((card) =>
+          (["right", "key", "hold"] as const).flatMap((via) =>
+            [false, true].map((open) =>
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "agent-menu", id: card.id, via, open },
+              }),
+            ),
+          ),
         ),
       ...(chat.worker === ""
         ? chat.agents

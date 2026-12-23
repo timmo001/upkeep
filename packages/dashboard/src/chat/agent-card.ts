@@ -4,7 +4,8 @@
  * link in the heading (pressing anywhere on the card opens that agent's
  * chat), its state chip in the words the left column uses, its role and how
  * long it ran, and what it's doing now. Three or more started in one place
- * fold into one `gw-expansion` row with a count, which opens to the cards.
+ * fold into one `gw-expansion` row with a count, which opens to the cards. A
+ * card's ⋮, a right-click, a hold and the menu key open its agent's menu.
  */
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -15,6 +16,7 @@ import type { SessionId } from "@upkeep/api/ids";
 import { css, html, nothing, render } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
+import { moreButton, type RowMenu } from "../row-menu.ts";
 import { type Card, foldFrom, summaryOf, waiting } from "./agents.ts";
 
 /** What the chat tells the cards it draws. */
@@ -26,6 +28,8 @@ export interface AgentsView {
   readonly href: (id: SessionId) => string;
   /** A press on an agent's link: opens its chat unless a key asks for a new tab. */
   readonly pick: (event: MouseEvent, id: SessionId) => void;
+  /** The menu of a card's agent, which the ⋮, a right-click, a hold and the menu key open. */
+  readonly menu: RowMenu;
   /** An agent's card has been drawn, for the chat to fade in the ones that are new. */
   readonly drawn: (id: SessionId, card: Element | undefined) => void;
 }
@@ -70,6 +74,7 @@ const cardView = (card: Card, view: AgentsView) =>
             >`
       }
       <gw-chip size="xs" tone=${card.tone} data-chip>${card.chip}</gw-chip>
+      ${moreButton}
     </span>
     ${
       card.doing === ""
@@ -89,32 +94,39 @@ const onToggle =
     view.toggled(key, row.open, fallback);
   };
 
+/**
+ * A list of agents' cards with the one menu their rows share. The menu wraps
+ * only the cards, so the chat's own text stays selectable by touch.
+ */
+const cardList = (
+  key: string | typeof nothing,
+  cards: ReadonlyArray<Card>,
+  view: AgentsView,
+) =>
+  html`<gw-context-menu
+    targets=".agent"
+    @open=${view.menu.open}
+    @select=${view.menu.select}
+  >
+    <div class="agents" data-agents=${key}>
+      ${repeat(
+        cards,
+        (card) => card.id,
+        (card) => cardView(card, view),
+      )}
+    </div>
+  </gw-context-menu>`;
+
 /** The agents started in one place: their cards, or one folded row when there are many. */
 export const agentsRow = (
   key: string,
   cards: ReadonlyArray<Card>,
   view: AgentsView,
 ) => {
-  const list = (target: HTMLElement) =>
-    render(
-      html`<div class="agents">
-        ${repeat(
-          cards,
-          (card) => card.id,
-          (card) => cardView(card, view),
-        )}
-      </div>`,
-      target,
-    );
+  if (cards.length < foldFrom) return cardList(key, cards, view);
 
-  if (cards.length < foldFrom)
-    return html`<div class="agents" data-agents=${key}>
-      ${repeat(
-        cards,
-        (card) => card.id,
-        (card) => cardView(card, view),
-      )}
-    </div>`;
+  const list = (target: HTMLElement) =>
+    render(cardList(nothing, cards, view), target);
 
   const summary = summaryOf(cards);
   const fold = `agents:${key}`;
@@ -166,6 +178,13 @@ export const agentStyles = css`
     display: inline-flex;
     align-items: center;
     gap: var(--gw-space-2, 0.5rem);
+  }
+
+  /* The ⋮ shows on hover and focus, and always where a finger may be used */
+  @media (hover: hover) and (not (any-pointer: coarse)) {
+    .agent:not(:hover, :focus-within, [data-menu-open]) [data-menu-trigger] {
+      opacity: 0;
+    }
   }
 
   .agent .badge {

@@ -114,9 +114,17 @@ import {
   sessionBarContext,
 } from "../shell/contexts.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
-import { movingContext } from "../shell/moves.ts";
+import { movingContext, type Moving } from "../shell/moves.ts";
 import * as Actions from "../sessions/actions.ts";
+import "../sessions/focus.ts";
+import type { FocusDialog } from "../sessions/focus.ts";
+import "../sessions/move.ts";
+import type { MoveDialog } from "../sessions/move.ts";
+import { menuItems, openItem, rowActionOf } from "../sessions/menu.ts";
+import { type RowAction, RowMenu } from "../row-menu.ts";
 import {
+  elsewhereOf,
+  holding,
   latest,
   machineLabel,
   namesOf,
@@ -135,12 +143,17 @@ import { fetchRepositories } from "../sessions/repositories.ts";
 import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
-import { setLauncherShortcuts } from "../android-app.ts";
+import {
+  androidApp,
+  openOutside,
+  setLauncherShortcuts,
+} from "../android-app.ts";
 import { followGithubLink } from "../shell/github-link.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import {
   phArrowClockwise,
   phArrowDown,
+  phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowsOutLineVertical,
   phCaretDown,
@@ -150,6 +163,7 @@ import {
   phCopy,
   phFile,
   phInfo,
+  phLink,
   phPencilSimple,
   phPuzzlePiece,
   phX,
@@ -937,11 +951,92 @@ export class Chat extends LitElement {
       event.preventDefault();
       this.selectedConsumer.value?.selectSession(id);
     },
+    menu: new RowMenu((row) =>
+      this.agentEntries(row.getAttribute("data-agent")),
+    ),
     drawn: (id, card) => {
       if (card instanceof HTMLElement && this.freshAgents.delete(id))
         fadeIn(card);
     },
   };
+
+  /** The machines the agents' menu was last filled from, to fill an open one again when they're read. */
+  private menuMoving: Moving | undefined;
+
+  private readonly mover = createRef<MoveDialog>();
+  private readonly focuser = createRef<FocusDialog>();
+
+  /** The menu of an agent's card: Open and its link, then what its row in the left column offers; an ended agent has only the first and its ID. */
+  private agentEntries(id: string | null) {
+    const session = [...(this.view.family?.values() ?? [])].find(
+      (each) => each.id === id,
+    );
+
+    if (session === undefined) return undefined;
+
+    const moving = this.movingConsumer.value;
+    const name = capitalised(session.title);
+    const address = this.agentHref(session.id);
+
+    const own = menuItems(session.id, {
+      title: session.title,
+      state: session.state,
+      coordinator: false,
+      machine: session.machine,
+      ...(moving !== undefined && {
+        move: holding(moving.moves, session.id),
+        where: elsewhereOf(moving.machines, moving.targets),
+      }),
+    }).filter((item) =>
+      session.state === "ended"
+        ? item.value === "copy-id"
+        : item.value !== "open",
+    );
+
+    const run = (value: string) => () => {
+      const action = rowActionOf(value);
+      const { remote } = this;
+
+      if (action === undefined || remote === undefined) return;
+
+      Actions.runOnSession(action, session, name, {
+        remote,
+        selected: this.selectedConsumer.value,
+        moving: this.movingConsumer.value,
+        renamer: this.renamer.value,
+        mover: this.mover.value,
+        focuser: this.focuser.value,
+        source: this,
+      });
+    };
+
+    const actions: ReadonlyArray<RowAction> = [
+      {
+        ...openItem,
+        run: () => this.selectedConsumer.value?.selectSession(session.id),
+      },
+      // The app has no tabs
+      ...(androidApp === undefined
+        ? [
+            {
+              value: "open-tab",
+              label: "Open in new tab",
+              icon: phArrowSquareOut,
+              run: () => openOutside(address),
+            },
+          ]
+        : []),
+      {
+        value: "copy-link",
+        label: "Copy link",
+        icon: phLink,
+        run: () => void Actions.copy(address, "the link"),
+      },
+      ...own.map((item) => ({ ...item, run: run(item.value) })),
+    ];
+
+    return { name, actions };
+  }
 
   private readonly selectedConsumer = new ContextConsumer(this, {
     context: selectedContext,
@@ -2374,6 +2469,11 @@ export class Chat extends LitElement {
   override updated(changed: PropertyValues) {
     this.drawBar();
 
+    if (this.movingConsumer.value !== this.menuMoving) {
+      this.menuMoving = this.movingConsumer.value;
+      this.agentsView.menu.refill();
+    }
+
     if (changed.has("coordinators") && this.coordinators.size > 0) {
       setLauncherShortcuts(false, this.coordinators.values());
       void this.deliverShare();
@@ -3556,6 +3656,8 @@ export class Chat extends LitElement {
       ></upkeep-permissions>
       ${this.form(coordinator)} ${this.confirmView()}
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
+      <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
       <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
       <upkeep-share-dialog ${ref(this.shareDialog)}></upkeep-share-dialog>`;
   }

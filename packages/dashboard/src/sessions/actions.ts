@@ -1,7 +1,7 @@
 /**
  * What a session menu does on the server and says back, shared by the left
- * column's rows and the chat header's menu so there is one way to move, stop,
- * archive and copy. Archiving is `sessions.end`, which also ends the
+ * column's rows, the chat header's menu and an agent's card in the chat so
+ * there is one way to move, stop, archive and copy. Archiving is `sessions.end`, which also ends the
  * session's subagents on the server; a session that is already gone counts as
  * archived. An outcome nothing on screen shows is one toast, never a row in a
  * list.
@@ -15,14 +15,17 @@ import type { MoveId } from "@upkeep/api/moves/Schema";
 import * as MovesService from "@upkeep/api/moves/Service";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import { pinCoordinator } from "../android-app.ts";
+import { type Selected, SelectLike } from "../shell/contexts.ts";
 import type { Moving } from "../shell/moves.ts";
 import type { Remote } from "../shell/remote.ts";
 import type { FocusDialog } from "./focus.ts";
-import { archiveSummary } from "./menu.ts";
+import { archiveSummary, resumeCommand, type RowAction } from "./menu.ts";
 import type { MoveDialog } from "./move.ts";
 import {
   elsewhereOf,
+  holding,
   isOnline,
   lastFirst,
   machineLabel,
@@ -339,5 +342,91 @@ export const copy = async (text: string, what: string) => {
     said(`Copied ${what}`, "success");
   } catch {
     said(`Couldn't copy ${what}`, "danger");
+  }
+};
+
+/** Where a menu's action runs from: the connection, what's open, the dialogs it may ask with, and the element its events leave from. */
+export interface ActionPage {
+  readonly remote: Remote;
+  readonly selected: Selected | undefined;
+  readonly moving: Moving | undefined;
+  readonly renamer: RenameDialog | undefined;
+  readonly mover: MoveDialog | undefined;
+  readonly focuser: FocusDialog | undefined;
+  readonly source: EventTarget;
+}
+
+/**
+ * Runs a session menu's entry on the session, the same from the chat header
+ * and an agent's card. Archive goes at once, moving the chat off a session
+ * that was open: asking first about a coordinator's own is the caller's, as
+ * are Open and Add to home screen.
+ */
+export const runOnSession = (
+  action: RowAction,
+  session: Session,
+  name: string,
+  page: ActionPage,
+) => {
+  const { remote, moving, selected } = page;
+
+  switch (action) {
+    case "open":
+    case "pin":
+      return;
+    case "rename":
+      void rename(page.renamer, remote, {
+        id: session.id,
+        title: session.title,
+      });
+
+      return;
+    case "focus":
+      if (moving !== undefined)
+        void focus(page.focuser, remote, moving, session, name);
+
+      return;
+    case "move":
+      if (moving !== undefined)
+        void chooseMove(
+          page.mover,
+          remote,
+          moving,
+          { id: session.id, machine: session.machine },
+          name,
+          session.role === "coordinator",
+        );
+
+      return;
+    case "cancel-move": {
+      const open = holding(moving?.moves ?? [], session.id);
+
+      if (open !== undefined) void cancelMove(remote, open.id, name);
+
+      return;
+    }
+
+    case "stop":
+      void stop(remote, session.id, name);
+
+      return;
+    case "copy-id":
+      void copy(session.id, "the session ID");
+
+      return;
+    case "copy-resume":
+      void copy(resumeCommand(session.id), "the resume command");
+
+      return;
+    case "select-like":
+      page.source.dispatchEvent(new SelectLike(session.id));
+
+      return;
+    case "archive":
+      // The agent's chat is over: back to its coordinator at once
+      if (selected?.session === session.id)
+        selected.select(selected.coordinator);
+
+      void archiveSessions(remote, [{ id: session.id, title: name }]);
   }
 };
