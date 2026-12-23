@@ -345,6 +345,14 @@ const ViewSchema = Schema.Struct({
       themes: Schema.Boolean,
     }),
   ),
+  /** A folded Sign out, worked from the menu that holds it: offered there, asking first, and the focus back on the menu's button after Escape. */
+  folded: Schema.NullOr(
+    Schema.Struct({
+      offered: Schema.Boolean,
+      asked: Schema.Boolean,
+      back: Schema.Boolean,
+    }),
+  ),
   /** The header as one row: across the window, its parts in order and on one line with the column buttons at its ends, no logo, no second header in the chat, and the theme as one button. */
   layout: Schema.Struct({
     fullWidth: Schema.Boolean,
@@ -385,6 +393,7 @@ type DriveAct =
   | { readonly kind: "hit"; readonly value: string }
   | { readonly kind: "count" }
   | { readonly kind: "theme" }
+  | { readonly kind: "folded" }
   | { readonly kind: "just-ask" }
   | { readonly kind: "drawer"; readonly side: "left" | "right" }
   | { readonly kind: "fold" };
@@ -609,6 +618,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           return shown === undefined ? null : JSON.parse(shown);
         })(),
+        folded: (() => {
+          const shown = document.documentElement.dataset["tearFolded"];
+
+          return shown === undefined ? null : JSON.parse(shown);
+        })(),
         layout: (() => {
           const picker = header?.querySelector("gw-theme-picker");
           const session = app?.querySelector("[data-session-bar]");
@@ -619,10 +633,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           const right = header?.querySelector("gw-button[data-drawer=right]");
           const ask = header?.querySelector("gw-button[data-just-ask]");
 
-          // Left to right: the left column's button, the jump button, the chat's controls, the app's group, the right column's button
+          // Left to right: the left column's button, the jump button, the chat's controls, the app's group, the right column's button. What's folded into a menu isn't in the row
           const row = [left, jump, session, ask, picker, out, right].flatMap(
             (element) => {
-              const box = element?.getBoundingClientRect();
+              const box = element?.hasAttribute("data-gw-folded")
+                ? undefined
+                : element?.getBoundingClientRect();
 
               return box === undefined || box.width === 0 ? [] : [box];
             },
@@ -866,6 +882,81 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             .then(() => page.keyboard.press("Escape"))
         );
 
+      case "folded":
+        // Text this large folds everything at any width; fit() by hand, as Tear holds frames while an action runs
+        return page
+          .evaluate(async () => {
+            const header = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-header")?.shadowRoot;
+            const bar = header?.querySelector("gw-app-bar");
+
+            if (bar == null || !("fit" in bar) || typeof bar.fit !== "function")
+              return;
+
+            document.documentElement.style.fontSize = "400%";
+            bar.fit();
+
+            const menu =
+              ("overflowMenu" in bar && bar.overflowMenu) ||
+              bar.shadowRoot?.querySelector(".more");
+
+            if (!(menu instanceof HTMLElement)) return;
+
+            const trigger = menu.shadowRoot?.querySelector(".trigger");
+
+            if (!(trigger instanceof HTMLElement)) return;
+
+            trigger.focus();
+            trigger.click();
+            await Promise.resolve();
+
+            const item = [
+              ...(menu.shadowRoot?.querySelectorAll("button.item") ?? []),
+            ].find((button) => button.textContent?.includes("Sign out"));
+
+            if (item instanceof HTMLElement) item.click();
+
+            await Promise.resolve();
+
+            const popover = header?.querySelector("gw-popover");
+
+            document.documentElement.dataset["tearFolded"] = JSON.stringify({
+              offered: item !== undefined,
+              asked:
+                popover != null && "open" in popover && popover.open === true,
+              back: false,
+            });
+          })
+          .then(() => page.keyboard.press("Escape"))
+          .then(() =>
+            page.evaluate(() => {
+              const root = document.documentElement;
+              const bar = document
+                .querySelector("upkeep-app")
+                ?.shadowRoot?.querySelector("upkeep-header")
+                ?.shadowRoot?.querySelector("gw-app-bar");
+
+              let focused = document.activeElement;
+
+              while (focused?.shadowRoot?.activeElement)
+                focused = focused.shadowRoot.activeElement;
+
+              const found = root.dataset["tearFolded"];
+
+              if (found !== undefined)
+                root.dataset["tearFolded"] = JSON.stringify({
+                  ...JSON.parse(found),
+                  back: focused?.matches(".trigger") === true,
+                });
+
+              root.style.fontSize = "";
+
+              if (bar != null && "fit" in bar && typeof bar.fit === "function")
+                bar.fit();
+            }),
+          );
+
       case "fold":
         return page.evaluate(() => {
           const fold = document
@@ -980,6 +1071,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       step(drive<DriveAct, Act>({ kind: "reload" })),
       step(drive<DriveAct, Act>({ kind: "count" })),
       step(drive<DriveAct, Act>({ kind: "theme" })),
+      // An open sheet covers the header
+      ...(view.sheet === null
+        ? [step(drive<DriveAct, Act>({ kind: "folded" }))]
+        : []),
       ...queries.map((text) =>
         step(drive<DriveAct, Act>({ kind: "query", text })),
       ),
@@ -1181,6 +1276,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         view.theme,
         "the-theme-button-opens-the-modes-and-the-themes",
       ).toEqual({ opened: true, mode: true, themes: true });
+
+    if (view.folded !== null)
+      expect(
+        view.folded,
+        "a-folded-sign-out-asks-first-and-gives-the-focus-back-to-the-menu",
+      ).toEqual({ offered: true, asked: true, back: true });
 
     // The lists load as one when the menu opens, so the wiki page being there means the rest are
     const loaded = view.options.includes(`wiki:${wikiPath}`);

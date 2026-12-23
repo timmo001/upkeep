@@ -213,7 +213,7 @@ export class App extends LitElement {
     [data-session-bar] {
       display: flex;
       align-items: center;
-      gap: var(--gw-space-1, 0.25rem);
+      gap: var(--upkeep-session-gap, var(--gw-space-1, 0.25rem));
       min-width: 0;
     }
 
@@ -245,7 +245,8 @@ export class App extends LitElement {
 
     [data-session-bar] .title {
       flex: 0 1 auto;
-      min-width: 0;
+      /* Kept before the header folds anything, or it shrinks to about a letter */
+      min-inline-size: 3rem;
       max-inline-size: 16rem;
       margin: 0;
       overflow: hidden;
@@ -254,13 +255,14 @@ export class App extends LitElement {
       white-space: nowrap;
     }
 
-    /* Below this width the title would get under 3rem and show a bare
-       ellipsis: it stays for assistive technology, and the session's menu names
-       the session */
-    @media (max-width: 26.5rem) {
+    /* Where the title can't keep its least width even with everything folded,
+       it stays for assistive technology only, and the session's menu names the
+       session */
+    @container (max-width: 21rem) {
       [data-session-bar] .title {
         position: absolute;
         inline-size: 1px;
+        min-inline-size: 0;
         block-size: 1px;
         clip-path: inset(50%);
       }

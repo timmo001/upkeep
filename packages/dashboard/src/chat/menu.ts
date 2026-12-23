@@ -29,7 +29,11 @@ import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
 import { capitalised } from "../sessions/title.ts";
 import { memoised } from "../live/support.ts";
-import { remoteContext, selectedContext } from "../shell/contexts.ts";
+import {
+  headerMenuContext,
+  remoteContext,
+  selectedContext,
+} from "../shell/contexts.ts";
 import { type Moving, movingContext } from "../shell/moves.ts";
 
 /** What an item of the chat's own actions says on picking: its value (without the prefix that keeps it apart from the session's), and the menu button the popover it opens should hang from. */
@@ -72,6 +76,10 @@ export class SessionMenu extends LitElement {
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
     subscribe: true,
+  });
+
+  private readonly header = new ContextConsumer(this, {
+    context: headerMenuContext,
   });
 
   private readonly confirm = createRef<ArchiveDialog>();
@@ -126,6 +134,17 @@ export class SessionMenu extends LitElement {
     this.session = undefined;
     this.coordinator = undefined;
     this.more = [];
+  }
+
+  override updated() {
+    this.header.value?.(
+      this.renderRoot.querySelector("gw-menu-button") ?? undefined,
+    );
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.header.value?.(undefined);
   }
 
   /** Who is online isn't streamed: the machines are read again as the menu opens. */

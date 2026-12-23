@@ -14,6 +14,7 @@
  *   refetches or redraws the whole list.
  */
 import { createContext } from "@lit/context";
+import type { GwMenuButton } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import type {
   AutomationId,
   CoordinatorId,
@@ -71,6 +72,14 @@ export const selectedContext = createContext<Selected>(
 export const sessionBarContext = createContext<HTMLElement | undefined>(
   Symbol("upkeep.session-bar"),
 );
+
+/**
+ * Hands the header the open chat's ⋮ button, which takes the header's actions
+ * that don't fit, and undefined once it goes.
+ */
+export const headerMenuContext = createContext<
+  ((menu: GwMenuButton | undefined) => void) | undefined
+>(Symbol("upkeep.header-menu"));
 
 /**
  * The sheet header's place for the open sheet's own controls, which the sheet
