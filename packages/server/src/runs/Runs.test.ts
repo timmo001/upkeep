@@ -29,6 +29,7 @@ import {
   signatureOf,
   signatureSubject,
 } from "@upkeep/api/runs/heal";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import { Fired, type Finished, RunChange } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
 import {
@@ -2450,4 +2451,106 @@ test("changes announces every queue, lease, progress and end, once each, from wh
   ).toEqual(["queued", "leased", "running"]);
 
   expect(start).toBeGreaterThan(0);
+});
+
+const loaded = (
+  state: "calm" | "full",
+  inUse = false,
+): NonNullable<Machine["load"]> => ({
+  state,
+  since: DateTime.makeUnsafe(0),
+  reading: {
+    at: DateTime.makeUnsafe(0),
+    memory: { used: 10, total: 100 },
+    swap: { used: 0, total: 0 },
+    loadAverage: 0,
+    threads: 4,
+    inUse,
+  },
+});
+
+test("a full or held machine keeps its leased run and claims nothing queued, is nudged once it clears, and runs one at a time while in use", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      for (const id of ["one", "two", "three"])
+        yield* fixture.put(definitionOf({ id }));
+
+      const queue = (id: string) =>
+        runs.queue({ automation: AutomationId.make(id), fired: byHand });
+
+      const claim = runs
+        .claim({ machine: alpha, lanes: 3 })
+        .pipe(
+          Effect.map((claimed) =>
+            claimed.map((each): string => each.automation),
+          ),
+        );
+
+      yield* fixture.connect("alpha", { lanes: 3 });
+      yield* queue("one");
+
+      const [first] = yield* runs.claim({ machine: alpha, lanes: 3 });
+
+      yield* fixture.report("alpha", { load: loaded("full") });
+      yield* Effect.yieldNow;
+
+      const before = (yield* fixture.nudges).length;
+      const held: Array<ReadonlyArray<string>> = [];
+
+      yield* queue("two");
+      yield* queue("three");
+
+      for (const state of [
+        { load: loaded("full") },
+        { load: loaded("calm"), hold: "battery" },
+        { load: loaded("calm"), hold: "fullscreen" },
+        { hold: "stale" },
+      ] as const) {
+        yield* fixture.report("alpha", state);
+        held.push(yield* claim);
+      }
+
+      const whileHeld = (yield* fixture.nudges).length - before;
+
+      yield* fixture.report("alpha", { load: loaded("calm", true) });
+
+      const nudged = yield* Effect.yieldNow.pipe(
+        Effect.andThen(fixture.nudges),
+        Effect.repeat({
+          until: (all) => all.length > before,
+          times: 1000,
+        }),
+      );
+
+      const inUse = yield* claim;
+
+      if (first !== undefined)
+        yield* runs.finish(finished("done", first.id, alpha));
+
+      const next = yield* claim;
+
+      yield* fixture.report("alpha", { load: loaded("calm") });
+
+      return {
+        held,
+        whileHeld,
+        nudged: nudged.slice(before),
+        inUse,
+        next,
+        after: yield* claim,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    held: [["one"], ["one"], ["one"], ["one"]],
+    whileHeld: 0,
+    nudged: ["alpha"],
+    inUse: ["one"],
+    next: ["two"],
+    after: ["two", "three"],
+  });
 });

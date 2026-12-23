@@ -6,7 +6,9 @@
  * fibers run the lease sweep and the deferral release every 30 seconds and
  * the scheduler every 60. It registers `tryIt`, `times` and `reevaluate` with
  * `AutomationHooks`, which is how Automations reaches it. It also queues
- * `review-settle` when a review that carries a change is answered.
+ * `review-settle` when a review that carries a change is answered. A machine
+ * that can't take work keeps its leases but claims nothing new, one in use
+ * runs one at a time, and a machine is nudged once it clears.
  */
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
@@ -70,6 +72,7 @@ import {
 import { SqlClient } from "effect/sql";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { Channel } from "../machines/Channel.ts";
+import { canTakeWork } from "../machines/load.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import {
@@ -292,7 +295,7 @@ export const layerSql = Layer.effect(
         yield* Effect.forEach(
           all.filter(
             (machine) =>
-              machine.connected &&
+              canTakeWork(machine) &&
               machine.placement.takesRuns &&
               (only === undefined || machine.id === only),
           ),
@@ -995,14 +998,26 @@ export const layerSql = Layer.effect(
               ids.push(row.id);
             }
 
-            if (ids.length >= input.lanes) return { ids, fresh, missed };
+            // A full or held machine keeps what it has and takes no more
+            if (ids.length >= input.lanes || !canTakeWork(machine))
+              return { ids, fresh, missed };
+
+            let limit = input.lanes;
+
+            // While someone is at it, it runs one at a time
+            if (machine.load?.reading.inUse === true) {
+              const active = yield* sql`SELECT id FROM runs
+                WHERE state IN ('leased', 'running') AND lease_machine = ${input.machine}`;
+
+              limit = Math.min(limit, ids.length + (active.length > 0 ? 0 : 1));
+            }
 
             const queued = yield* sql<Row>`SELECT * FROM runs
               WHERE state = 'queued' AND (machine IS NULL OR machine = ${input.machine})
               ORDER BY queued_at, id`;
 
             for (const row of queued) {
-              if (ids.length >= input.lanes) break;
+              if (ids.length >= limit) break;
 
               const candidate = toRun(row);
 
@@ -1824,6 +1839,38 @@ export const layerSql = Layer.effect(
         fired: Fired.cases.ByHand.make({ by: "dashboard" }),
       });
     });
+
+    // Whether each machine could take work when last seen
+    const couldTake = new Map<MachineId, boolean>();
+
+    // Queued runs wait while a machine is full or held back, so it's nudged once it clears
+    yield* machines.changes().pipe(
+      Stream.runForEach((all) =>
+        Effect.forEach(
+          all.filter((machine) => machine.placement.takesRuns),
+          (machine) =>
+            Effect.gen(function* () {
+              const before = couldTake.get(machine.id);
+              const takes = canTakeWork(machine);
+
+              couldTake.set(machine.id, takes);
+
+              if (before !== false || !takes) return;
+
+              const waiting =
+                yield* sql`SELECT id FROM runs WHERE state = 'queued' LIMIT 1`;
+
+              if (waiting.length > 0) yield* nudge(machine.id);
+            }),
+          { discard: true },
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("Couldn't nudge a machine that cleared", cause),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
 
     yield* held.changes().pipe(
       Stream.runForEach((item) =>

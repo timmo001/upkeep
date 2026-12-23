@@ -28,6 +28,7 @@ import {
   Scope,
   Sink,
   Stream,
+  SubscriptionRef,
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { RpcTest } from "effect/rpc";
@@ -106,6 +107,11 @@ export class Fixture extends Context.Service<
       options?: ConnectOptions,
     ) => Effect.Effect<void>;
     readonly disconnect: (machine: string) => Effect.Effect<void>;
+    /** Sets a connected machine's load and hold, and says the list changed. */
+    readonly report: (
+      machine: string,
+      state: Pick<Machine, "load" | "hold">,
+    ) => Effect.Effect<void>;
     /** The machines nudged, in order. */
     readonly nudges: Effect.Effect<ReadonlyArray<string>>;
     /** The machines asked to cancel a run, in order. */
@@ -176,6 +182,7 @@ export const standIns = Layer.effectContext(
 
     const nudges = yield* Ref.make<ReadonlyArray<string>>([]);
     const cancels = yield* Ref.make<ReadonlyArray<string>>([]);
+    const seen = yield* SubscriptionRef.make<ReadonlyArray<Machine>>([]);
 
     const cancelAnswer = yield* Ref.make<"cancelled" | "not-running">(
       "cancelled",
@@ -264,6 +271,29 @@ export const standIns = Layer.effectContext(
           });
         }),
       nudges: Ref.get(nudges),
+      report: (machine, state) =>
+        Ref.updateAndGet(connections, (all) => {
+          const next = new Map(all);
+          const known = next.get(machine);
+
+          if (known !== undefined) {
+            const { load: _load, hold: _hold, ...rest } = known.machine;
+
+            next.set(machine, {
+              machine: Object.assign(rest, state),
+              client: known.client,
+            });
+          }
+
+          return next;
+        }).pipe(
+          Effect.flatMap((all) =>
+            SubscriptionRef.set(
+              seen,
+              [...all.values()].map((entry) => entry.machine),
+            ),
+          ),
+        ),
       cancels: Ref.get(cancels),
       cancelAnswer,
       leave,
@@ -294,7 +324,7 @@ export const standIns = Layer.effectContext(
       place: unused,
       forget: unused,
       reportLoad: unused,
-      changes: () => Stream.empty,
+      changes: () => SubscriptionRef.changes(seen),
     });
 
     const channelService = Channel.of({
