@@ -2171,10 +2171,12 @@ export const layerSql = Layer.effectContext(
       const own = limits.get(modelOf(profile));
       const capacity = own === undefined ? undefined : capacityOf(own);
 
+      const cooled = yield* cooledNow();
+
       const next = choose({
         models,
         from: 0,
-        cooled: yield* cooledNow(),
+        cooled,
         limits,
         need:
           row.context_pct === null || capacity === undefined
@@ -2205,14 +2207,16 @@ export const layerSql = Layer.effectContext(
       if (Result.isFailure(switched)) return;
 
       yield* recordModel(row, next.profile);
+      // Part of the way up, it's below the top for what holds the top back now,
+      // not for the failure that moved it down
       yield* saveMoved(
         id,
         next.index === 0
           ? undefined
           : {
-              ...moved,
-              from: profile,
+              from: models[0],
               to: next.profile,
+              reason: cooled.has(modelOf(models[0])) ? "limit" : "context",
               at: now,
               backAt: yield* returnAt(models.slice(0, next.index)),
             },
