@@ -1158,14 +1158,29 @@ const doChat = async (page: Page, action: ChatAction) => {
       };
 
       if (via === "hold") {
+        const composer = root?.host;
         const box = root?.querySelector("textarea");
         const draft = box?.value;
         const touch = { ...point, pointerType: "touch", isPrimary: true };
 
+        // Tear holds timers while an action runs, so the long press's is fired by hand
+        const wait = window.setTimeout;
+        let held = () => {};
+
+        Reflect.set(window, "setTimeout", (fire: () => void) => {
+          held = fire;
+
+          return 0;
+        });
         send.dispatchEvent(new PointerEvent("pointerdown", touch));
-        await new Promise((done) => setTimeout(done, 700));
+        Reflect.set(window, "setTimeout", wait);
+        held();
         send.dispatchEvent(new PointerEvent("pointerup", touch));
         send.click();
+
+        for (const element of [menu, composer])
+          if (element != null && "updateComplete" in element)
+            await element.updateComplete;
 
         if (
           menu.shadowRoot?.querySelector(":popover-open") == null ||
