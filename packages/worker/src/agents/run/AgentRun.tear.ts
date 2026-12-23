@@ -1595,9 +1595,10 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
 
     if (a.asks === "fails") {
       // Three minutes it said yes to and one that carries the last of them
-      expect(reply.looks, "a-look-that-only-fails-still-runs-out-of-time").toEqual(
-        4 + defaultMinutes.researcher + graceMinutes,
-      );
+      expect(
+        reply.looks,
+        "a-look-that-only-fails-still-runs-out-of-time",
+      ).toEqual(4 + defaultMinutes.researcher + graceMinutes);
       assert(
         reply.failure?.message.startsWith("Timed out after") === true,
         "and-says-so",

@@ -135,10 +135,7 @@ export const layer = Layer.effect(
           const archived = new Set<string>();
 
           for (const id of tree) {
-            if (
-              !archived.has(id) &&
-              (yield* oc.permissions(id)).length > 0
-            )
+            if (!archived.has(id) && (yield* oc.permissions(id)).length > 0)
               return true;
 
             for (const child of yield* oc.children(id)) {
