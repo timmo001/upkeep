@@ -42,7 +42,7 @@ export const passOn = (share: ShellShare) => {
   held.push(share);
 };
 
-/** The coordinators a share can go to: the active ones, General first then by name. */
+/** The coordinators a share or an ask can go to: the active ones, General first then by name. */
 export const shareCoordinators = (coordinators: Iterable<Coordinator>) =>
   [...coordinators]
     .filter((coordinator) => coordinator.state === "active")

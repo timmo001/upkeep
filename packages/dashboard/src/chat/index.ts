@@ -177,6 +177,7 @@ import {
   readDraft,
   writeDraft,
 } from "./composer.ts";
+import { sayOrStart } from "./deliver.ts";
 import { type Display, readDisplay, watchDisplay } from "./display.ts";
 import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
@@ -2068,16 +2069,8 @@ export class Chat extends LitElement {
         return yield* put(fresh.id, attached);
       });
 
-    // With no session to say it to, or one that is over, the message starts one
     const deliver = (attached: { readonly files?: ReadonlyArray<string> }) =>
-      session === undefined
-        ? start(attached)
-        : put(session, attached).pipe(
-            Effect.catchTags({
-              SessionEnded: () => start(attached),
-              SessionNotFound: () => start(attached),
-            }),
-          );
+      sayOrStart(session, (to) => put(to, attached), start(attached));
 
     const sent = uploading.pipe(
       // The files have their own limit on standing still; this one is for the answer

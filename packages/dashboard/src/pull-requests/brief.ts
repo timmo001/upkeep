@@ -1,132 +1,74 @@
 /**
- * The brief "Start agent" hands a session: what to look at, then where the
- * item stands, built from what the sheet already has of it (the row and its
- * detail), so starting an agent reads nothing more from GitHub.
+ * The message "Ask coordinator" sends: what the person asks, then the item and
+ * a few facts of where it stands, from the row and its detail. It goes in with
+ * the person's authority, so nothing other people wrote is in it but the title
+ * and label names: the coordinator reads the rest on GitHub.
  */
 import type {
   PullRequestDetail,
   PullRequestItem,
 } from "@upkeep/api/pull-requests";
-import { groupHeading } from "./model.ts";
 import { signalLabel } from "@upkeep/api/pull-requests";
-
-/** How much of a description or comment goes in the brief. */
-const maxText = 3000;
-
-/** How many failing checks have their log tail in. */
-const maxLogs = 2;
-
-const clip = (text: string) =>
-  text.length > maxText ? `${text.slice(0, maxText)}…` : text;
-
-const tidy = (text: string) =>
-  clip(text.replaceAll(/<!--[\s\S]*?-->/g, "").trim());
+import { groupHeading } from "./model.ts";
 
 /** What to ask when the person says nothing. */
 export const defaultAsk =
   "Look at where this stands and what it needs from me next, then tell me what you'd do before changing anything.";
 
-/** The brief for an agent started in `repo`, which may not be the repository the item is on. */
-export const briefOf = (
-  item: PullRequestItem,
-  detail: PullRequestDetail | null,
-  prompt: string | null,
-  repo: string,
+export const messageOf = (
+  item: Pick<
+    PullRequestItem,
+    | "kind"
+    | "url"
+    | "title"
+    | "repo"
+    | "author"
+    | "section"
+    | "signals"
+    | "labels"
+  >,
+  // Only what goes in: the shape keeps the threads' and checks' words out of reach
+  detail:
+    | (Pick<PullRequestDetail, "head" | "base" | "mergeable"> & {
+        readonly threads: ReadonlyArray<unknown>;
+        readonly checks: ReadonlyArray<
+          Pick<PullRequestDetail["checks"][number], "name" | "state">
+        >;
+      })
+    | null,
+  words: string,
 ) => {
-  const elsewhere = item.repo.toLowerCase() !== repo.toLowerCase();
-
   const pull = item.kind === "pull";
-
-  const threads = detail?.threads ?? [];
 
   const failing = (detail?.checks ?? []).filter(
     (check) => check.state === "failed",
   );
 
-  const logs = failing.flatMap((check) =>
-    check.log === null ? [] : [{ name: check.name, log: check.log }],
+  const signals = item.signals.map(
+    (signal) =>
+      `${signalLabel[signal.kind]}${signal.detail === null ? "" : ` (${signal.detail})`}`,
   );
 
-  const said = (detail?.comments ?? [])
-    .filter((comment) => !comment.bot && comment.body.trim() !== "")
-    .slice(-5);
-
   return [
-    `# ${item.title}`,
+    words === "" ? defaultAsk : words,
     "",
-    prompt ?? defaultAsk,
+    item.url,
+    item.title,
     "",
-    elsewhere
-      ? `This brief comes from Upkeep's Pull requests sheet. You're started in ${repo}, not the repository of what it's about, so work on it through \`gh\` with \`--repo\` rather than checking it out here, unless I ask.`
-      : `This brief comes from Upkeep's Pull requests sheet.${pull ? " For a pull request, check out its branch with `gh pr checkout` first." : ""}`,
-    "",
-    `## ${item.title}`,
-    "",
-    `${item.url}: ${pull ? "pull request" : "issue"} on ${item.repo}${item.author === null ? "" : ` by ${item.author}`}, in "${groupHeading[item.section]}" on the sheet.`,
-    `Signals: ${item.signals.map((signal) => `${signalLabel[signal.kind]}${signal.detail === null ? "" : ` (${signal.detail})`}`).join(", ") || "none"}. Labels: ${item.labels.join(", ") || "none"}.`,
-    ...(detail?.head === null || detail?.head === undefined
+    `- ${pull ? "Pull request" : "Issue"} on ${item.repo}${item.author === null ? "" : ` by ${item.author}`}`,
+    `- Section: ${groupHeading[item.section]}`,
+    `- Signals: ${signals.join(", ") || "none"}`,
+    `- Labels: ${item.labels.join(", ") || "none"}`,
+    ...(!pull || detail === null || detail.head === null
       ? []
       : [
-          `Branch ${detail.head} into ${detail.base ?? "the default branch"}${detail.mergeable === "CONFLICTING" ? `, with conflicts: merge origin/${detail.base ?? "the base"} to see which files` : ""}.`,
-        ]),
-    "",
-    "### Description",
-    "",
-    detail === null || detail.body.trim() === "" ? "(none)" : tidy(detail.body),
-    ...(threads.length === 0
-      ? []
-      : [
-          "",
-          "### Unresolved review threads",
-          "",
-          ...threads.map((thread) => {
-            const last = thread.comments.at(-1);
-
-            return `- ${thread.path}${thread.line === null ? "" : `:${thread.line}`}${last === undefined ? "" : `, ${last.author ?? "someone"}: ${tidy(last.body)}`}`;
-          }),
+          `- Branch: ${detail.head} into ${detail.base ?? "the default branch"}${detail.mergeable === "CONFLICTING" ? ", with conflicts" : ""}`,
         ]),
     ...(failing.length === 0
       ? []
-      : [
-          "",
-          "### Failing checks",
-          "",
-          ...failing.map(
-            (check) =>
-              `- ${check.name}${check.url === null ? "" : `: ${check.url}`}`,
-          ),
-          ...logs
-            .slice(0, maxLogs)
-            .flatMap(({ name, log }) => [
-              "",
-              `The end of ${name}'s failed steps:`,
-              "",
-              "```",
-              log,
-              "```",
-            ]),
-        ]),
-    ...((detail?.closes ?? []).length === 0
+      : [`- Failing checks: ${failing.map((check) => check.name).join(", ")}`]),
+    ...(!pull || detail === null
       ? []
-      : [
-          "",
-          "### Issues it closes",
-          "",
-          ...(detail?.closes ?? []).map(
-            (issue) =>
-              `- ${issue.url} (${issue.state.toLowerCase()}): ${issue.title}`,
-          ),
-        ]),
-    ...(said.length === 0
-      ? []
-      : [
-          "",
-          "### Latest comments",
-          "",
-          ...said.map(
-            (comment) =>
-              `- ${comment.author ?? "someone"}: ${tidy(comment.body)}`,
-          ),
-        ]),
+      : [`- Open review threads: ${detail.threads.length}`]),
   ].join("\n");
 };

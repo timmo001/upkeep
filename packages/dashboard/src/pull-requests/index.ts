@@ -51,7 +51,7 @@ import type {
   ShepherdSetting,
 } from "@upkeep/api/github/Schema";
 import type { Held } from "@upkeep/api/held/Schema";
-import type { Repository } from "@upkeep/api/repositories";
+import type { CoordinatorId } from "@upkeep/api/ids";
 import {
   type DetailHeader,
   type MergeMethod,
@@ -100,11 +100,11 @@ import {
   phArrowClockwise,
 } from "../icons.ts";
 import { Clock, since } from "../live/support.ts";
-import { fetchRepositories } from "../sessions/repositories.ts";
 import { valueOf } from "../search/sheet.ts";
 import {
   openContext,
   remoteContext,
+  selectedContext,
   serverContext,
   type Target,
 } from "../shell/contexts.ts";
@@ -113,14 +113,15 @@ import { followGithubLink, itemUrlOf } from "../shell/github-link.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { Refused, type Server, serverOf } from "../shell/plain-http.ts";
+import { uuid } from "../shell/uuid.ts";
 import {
   followRepoInAddress,
   keepRepoInAddress,
   repoInAddress,
 } from "../shell/repo-param.ts";
 import "../diff/index.ts";
-import { startAgent } from "./agent.ts";
-import { briefOf, defaultAsk } from "./brief.ts";
+import { type Choices, choicesFor, send } from "./ask.ts";
+import { defaultAsk, messageOf } from "./brief.ts";
 import {
   commentOn,
   fetchDetail,
@@ -210,6 +211,16 @@ type DetailEntry =
 interface Outcome {
   readonly kind: "working" | "done" | "failed";
   readonly text: string;
+  /** The coordinator it was sent to, whose chat it can open. */
+  readonly chat?: CoordinatorId;
+}
+
+interface Unsent {
+  readonly words: string;
+  readonly to: CoordinatorId;
+  /** The message and its key, so sending the same again can't say it twice. */
+  readonly text: string;
+  readonly key: string;
 }
 
 /** An approval waiting out its Undo. */
@@ -379,7 +390,8 @@ export class UpkeepPullRequests extends LitElement {
   private readonly outcomes = new Map<string, Outcome>();
   private readonly approving = new Map<string, Approving>();
   private readonly expanded = new Set<string>();
-  private repositories: ReadonlyArray<Repository> = [];
+  /** What didn't reach a coordinator, by item, to have again in the popover. */
+  private readonly unsent = new Map<string, Unsent>();
   private ticker: ReturnType<typeof setInterval> | undefined;
   private connection: AbortController | undefined;
   private reading: AbortController | undefined;
@@ -428,6 +440,11 @@ export class UpkeepPullRequests extends LitElement {
 
   private readonly held = new ContextConsumer(this, {
     context: heldContext,
+    subscribe: true,
+  });
+
+  private readonly selected = new ContextConsumer(this, {
+    context: selectedContext,
     subscribe: true,
   });
 
@@ -1209,121 +1226,149 @@ export class UpkeepPullRequests extends LitElement {
     this.mergeFor = undefined;
   }
 
-  private agentPrompt: GwPopover | undefined;
-  private agentInput: GwInput | undefined;
-  private agentWhere: GwSelect | undefined;
-  private agentFor:
-    { readonly item: PullRequestItem; readonly from: From } | undefined;
+  private askPrompt: GwPopover | undefined;
+  private askInput: GwInput | undefined;
+  private askWhom: GwSelect | undefined;
+  private asking:
+    | { readonly item: PullRequestItem; readonly from: From; choices?: Choices }
+    | undefined;
 
-  private askAgent(event: Event, item: PullRequestItem, from: From) {
-    const prompt = this.agentPrompt;
+  private askCoordinator(event: Event, item: PullRequestItem, from: From) {
+    const prompt = this.askPrompt;
+    const remote = this.remote.value;
 
-    if (prompt === undefined) return;
+    if (prompt === undefined || remote === undefined) return;
 
-    this.agentFor = { item, from };
-    prompt.heading = `Start an agent on ${refOf(item)}`;
+    const asked: NonNullable<typeof this.asking> = { item, from };
+    const unsent = this.unsent.get(item.url);
 
-    if (this.agentInput !== undefined) this.agentInput.value = "";
+    this.asking = asked;
+    prompt.heading = `Ask a coordinator about ${refOf(item)}`;
 
-    if (this.repositories.length === 0) {
-      const server = serverOf(this.server.value);
+    if (this.askInput !== undefined) this.askInput.value = unsent?.words ?? "";
 
-      if (server !== undefined)
-        void fetchRepositories(server.base, server.token).then((listed) => {
-          if (listed !== undefined) this.repositories = listed;
+    if (this.askWhom !== undefined) this.askWhom.value = "";
 
-          this.requestUpdate();
-        });
-    }
-
+    // For the branch, checks and threads, when it's asked from a row
+    this.ensureDetail(item, false, false);
     this.requestUpdate();
     prompt.show(
       event.currentTarget instanceof Element ? event.currentTarget : undefined,
     );
+    void remote.runFork(
+      Effect.flatMap(Coordinators.Service, (coordinators) =>
+        choicesFor(coordinators, item.repo),
+      ).pipe(
+        Effect.flatMap((choices) =>
+          Effect.promise(async () => {
+            if (this.asking !== asked) return;
+
+            asked.choices = choices;
+            this.requestUpdate();
+            await this.updateComplete;
+
+            if (this.askWhom !== undefined)
+              this.askWhom.value =
+                choices.coordinators.find((each) => each.id === unsent?.to)
+                  ?.id ?? choices.suggested;
+          }),
+        ),
+      ),
+    );
   }
 
-  private agentAnswered() {
-    const asked = this.agentFor;
+  private askAnswered() {
+    const asked = this.asking;
+
+    const coordinator = asked?.choices?.coordinators.find(
+      (each) => each.id === this.askWhom?.value,
+    );
 
     if (
-      this.agentPrompt?.returnValue === "start" &&
+      this.askPrompt?.returnValue === "send" &&
       asked !== undefined &&
-      this.agentWhere !== undefined
+      coordinator !== undefined
     )
-      this.startAgent(
+      this.sendAsk(
         asked.item,
-        this.agentWhere.value === "" ? asked.item.repo : this.agentWhere.value,
-        this.agentInput?.value.trim() ?? "",
+        coordinator,
+        this.askInput?.value.trim() ?? "",
         asked.from,
       );
 
-    this.agentFor = undefined;
+    this.asking = undefined;
   }
 
-  private startAgent(
+  private sendAsk(
     item: PullRequestItem,
-    repo: string,
-    ask: string,
+    coordinator: Choices["coordinators"][number],
+    words: string,
     from: From,
   ) {
     const remote = this.remote.value;
 
     if (remote === undefined) return;
 
-    const checkout = this.repositories.find(
-      (each) => each.slug?.toLowerCase() === repo.toLowerCase(),
-    );
-
     const entry = this.details.get(item.url);
+    const to = coordinator.id;
 
-    const brief = briefOf(
+    const text = messageOf(
       item,
       entry?.kind === "ready" ? entry.state.detail : null,
-      ask === "" ? null : ask,
-      repo,
+      words,
     );
 
-    const started = {
-      title: item.title,
-      prompt: brief,
-      ...(checkout !== undefined && { directory: checkout.path }),
-    };
+    const last = this.unsent.get(item.url);
+    const key = last?.to === to && last.text === text ? last.key : uuid();
 
+    this.unsent.delete(item.url);
     this.note(item);
-    this.say(item.url, { kind: "working", text: "Starting an agent…" });
-    remote.runFork(
+    this.say(item.url, {
+      kind: "working",
+      text: `Sending to ${coordinator.name}…`,
+    });
+    void remote.runFork(
       Effect.all([Coordinators.Service, SessionsService.Service]).pipe(
         Effect.flatMap(([coordinators, sessions]) =>
-          startAgent(
-            { route: coordinators.route, start: sessions.start },
-            item,
-            started,
+          send(
+            {
+              get: coordinators.get,
+              freshSession: coordinators.freshSession,
+              say: sessions.say,
+            },
+            { to, text, key },
           ),
         ),
         Effect.tap(() =>
           Effect.sync(() => {
-            this.note(item, "Started an agent on");
+            this.note(item, `Asked ${coordinator.name} about`);
             this.say(item.url, {
               kind: "done",
-              text: `Started an agent in ${repo}.`,
+              text: `Sent to ${coordinator.name}.`,
+              chat: to,
             });
 
-            if (this.gone(item, from)) toasted("Started an agent", "success");
+            if (this.gone(item, from))
+              toasted(`Sent to ${coordinator.name}`, "success");
           }),
         ),
         Effect.catchCause(() =>
           Effect.sync(() => {
-            this.say(item.url, {
-              kind: "failed",
-              text: "Couldn't start an agent.",
-            });
+            const failed = `Couldn't send it to ${coordinator.name}.`;
 
-            if (this.gone(item, from))
-              toasted("Couldn't start an agent.", "danger");
+            this.unsent.set(item.url, { words, to, text, key });
+            this.say(item.url, { kind: "failed", text: failed });
+
+            if (this.gone(item, from)) toasted(failed, "danger");
           }),
         ),
       ),
     );
+  }
+
+  private openChat(coordinator: CoordinatorId) {
+    this.selected.value?.select(coordinator);
+    this.open.value?.open("chat");
   }
 
   // Shepherd
@@ -1631,9 +1676,9 @@ export class UpkeepPullRequests extends LitElement {
         ? []
         : [
             {
-              value: "agent",
-              label: "Start agent",
-              description: "Open a coding agent on it with where it stands",
+              value: "coordinator",
+              label: "Ask coordinator",
+              description: "Hand it to a coordinator, with where it stands",
               icon: phRobot,
             },
           ]),
@@ -1689,8 +1734,8 @@ export class UpkeepPullRequests extends LitElement {
             case "hide-forever":
               this.fromMenu(this.hide(item, "forever"));
               break;
-            case "agent":
-              this.askAgent(event, item, "menu");
+            case "coordinator":
+              this.askCoordinator(event, item, "menu");
               break;
             case "shepherd":
               this.fromMenu(
@@ -2444,7 +2489,22 @@ export class UpkeepPullRequests extends LitElement {
         ></path>
       </svg>
       <span>${lead}${outcome.text}</span>
+      ${this.chatButton(outcome.chat)}
     </p>`;
+  }
+
+  private chatButton(coordinator: CoordinatorId | undefined) {
+    return coordinator === undefined
+      ? nothing
+      : html`<gw-button
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phChatCircle}
+          data-action="open-chat"
+          @click=${() => this.openChat(coordinator)}
+          >Open chat</gw-button
+        >`;
   }
 
   /** What was done on the other items this visit, with Show for the hidden ones. */
@@ -2966,10 +3026,11 @@ export class UpkeepPullRequests extends LitElement {
                 appearance="outlined"
                 variant="neutral"
                 icon=${phRobot}
-                data-action="agent"
-                title="Open a coding agent on it with where it stands, in the repository you pick"
-                @click=${(event: Event) => this.askAgent(event, item, "button")}
-                >Start agent</gw-button
+                data-action="coordinator"
+                title="Hand it to a coordinator, with where it stands"
+                @click=${(event: Event) =>
+                  this.askCoordinator(event, item, "button")}
+                >Ask coordinator</gw-button
               >`
       }
       ${repeat(
@@ -3434,7 +3495,6 @@ export class UpkeepPullRequests extends LitElement {
 
   private popovers() {
     const approval = this.approvalFor;
-    const places = this.agentPlaces();
 
     return html`<gw-popover
         ${ref((element) => {
@@ -3552,30 +3612,33 @@ export class UpkeepPullRequests extends LitElement {
       </gw-popover>
       <gw-popover
         ${ref((element) => {
-          this.agentPrompt = element instanceof GwPopover ? element : undefined;
+          this.askPrompt = element instanceof GwPopover ? element : undefined;
         })}
-        @close=${() => this.agentAnswered()}
+        @close=${() => this.askAnswered()}
       >
         <div class="fields">
           <gw-select
-            label="In"
-            search="always"
-            search-label="Search repositories"
-            .value=${this.agentFor?.item.repo ?? ""}
-            .options=${places}
+            label="Coordinator"
+            .options=${(this.asking?.choices?.coordinators ?? []).map(
+              (each) => ({
+                value: each.id,
+                label: each.name,
+                ...(each.id === this.asking?.choices?.suggested && {
+                  description: "Suggested",
+                }),
+              }),
+            )}
             ${ref((element) => {
-              this.agentWhere =
-                element instanceof GwSelect ? element : undefined;
+              this.askWhom = element instanceof GwSelect ? element : undefined;
             })}
           ></gw-select>
           <gw-input
             multiline
             rows="3"
-            label="What to ask it, or leave empty for where it stands"
+            label="What to ask, or leave empty for where it stands"
             placeholder=${defaultAsk}
             ${ref((element) => {
-              this.agentInput =
-                element instanceof GwInput ? element : undefined;
+              this.askInput = element instanceof GwInput ? element : undefined;
             })}
           ></gw-input>
         </div>
@@ -3587,41 +3650,15 @@ export class UpkeepPullRequests extends LitElement {
           value="cancel"
           >Cancel</gw-button
         >
-        <gw-button slot="actions" size="small" value="start" icon=${phRobot}
-          >Start</gw-button
+        <gw-button
+          slot="actions"
+          size="small"
+          value="send"
+          icon=${phRobot}
+          ?disabled=${this.asking?.choices === undefined}
+          >Send</gw-button
         >
       </gw-popover>`;
-  }
-
-  /** Where an agent can start on an item: its own repository first, then the repositories the server knows. */
-  private agentPlaces() {
-    const own = this.agentFor?.item.repo;
-
-    const known = this.repositories.flatMap((each) =>
-      each.slug === null ? [] : [{ slug: each.slug, name: each.name }],
-    );
-
-    return [
-      ...(own === undefined
-        ? []
-        : [
-            {
-              value: own,
-              label: own,
-              description: "Suggested",
-              group: "Suggested",
-            },
-          ]),
-      ...known
-        .filter((each) => each.slug.toLowerCase() !== own?.toLowerCase())
-        .toSorted((a, b) => a.name.localeCompare(b.name))
-        .map((each) => ({
-          value: each.slug,
-          label: each.name,
-          description: each.slug,
-          group: "Repositories",
-        })),
-    ];
   }
 
   protected override willUpdate(changed: PropertyValues) {
