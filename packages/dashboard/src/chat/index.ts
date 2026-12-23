@@ -2556,6 +2556,8 @@ export class Chat extends LitElement {
   private copy(key: string, text: string) {
     void this.copying.copy(text).then((worked) => {
       if (worked) this.copied = key;
+      else
+        toast("Couldn't copy the message", { tone: "danger", key: "session" });
     });
   }
 
