@@ -81,7 +81,11 @@ test("each stressed limit holds for 60 seconds before it counts", () => {
 });
 
 test("a busy limit of 100 never makes a machine busy, and it still gets stressed", () => {
-  const never = { ...defaultLoadLimits, full: { memory: 100, swap: 100 } };
+  const never = {
+    full: { memory: 100, swap: 100 },
+    stressed: defaultLoadLimits.stressed,
+    loadMultiple: defaultLoadLimits.loadMultiple,
+  };
 
   for (const [each, cause] of [
     [reading(100, 0), "memory"],
