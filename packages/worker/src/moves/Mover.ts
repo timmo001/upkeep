@@ -251,6 +251,11 @@ export const layer = Layer.effect(
 
       const pack = yield* transfer.download(move);
 
+      if (!pack.sessions.some((each) => each.id === input.session))
+        return yield* new MoveStepFailed({
+          message: `The copy sent doesn't hold ${input.session}, the session being moved`,
+        });
+
       // A refusal leaves no copy of the move here, including one an earlier
       // run of it made whose answer was lost with the link
       const undo = Effect.gen(function* () {

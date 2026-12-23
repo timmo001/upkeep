@@ -17,7 +17,13 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { BunServices } from "@effect/platform-bun";
 import { MachineId, SessionId } from "@upkeep/api/ids";
@@ -280,6 +286,24 @@ test("a pack lands as plain sessions in a fresh worktree with its changes, and t
   expect(beta.handoffs[0]?.text).toContain("Worker");
   expect(beta.handoffs[0]?.text).toContain("1 unpushed commit");
   expect(alpha.sessions.get(top.id)?.archived).toBe(false);
+});
+
+test("a pack that doesn't hold the session being moved is refused before anything lands", async () => {
+  const clone = checkout();
+  const { top, worker } = seed(clone);
+
+  await mover("alpha", alpha).pack(request(top.id, [worker.id]));
+
+  const packed = uploaded();
+
+  const refused = await mover("beta", beta).unpackFails({
+    ...landed(packed),
+    session: session("ses_another"),
+  });
+
+  expect(refused.message).toContain("doesn't hold ses_another");
+  expect(beta.sessions.size).toBe(0);
+  expect(existsSync(`${root}/beta/worktrees`)).toBe(false);
 });
 
 test("landing a pack twice makes nothing again and gives the same folders", async () => {

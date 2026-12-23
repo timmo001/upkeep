@@ -351,6 +351,9 @@ export const layerSql = Layer.effect(
       const to = decodeMachine(row.to_machine);
       const session = decodeSession(row.session);
       let progress = decodeProgress(row.progress);
+      // What the move may carry: once packed, what the old machine said it
+      // packed (the session, its workers and their subagents)
+      let carried = decodeIds(row.sessions);
 
       if (!progress.packed) {
         yield* update(id, {
@@ -374,12 +377,13 @@ export const layerSql = Layer.effect(
           packed: true,
           left: packed.success.leftBehind,
         };
+        carried = packed.success.sessions.map((each) => each.id);
 
         yield* update(id, {
           title:
             packed.success.sessions.find((each) => each.id === session)
               ?.title ?? row.title,
-          sessions: packed.success.sessions.map((each) => each.id),
+          sessions: carried,
           progress,
         });
       }
@@ -430,6 +434,19 @@ export const layerSql = Layer.effect(
             `Couldn't land on ${yield* label(to)}: ${landed.failure.message}`,
           );
         }
+
+        // An older worker lands whatever pack it's handed, so what it landed
+        // is checked here before any session is pointed at it
+        const arrived = landed.success.sessions.map((each) => each.id);
+
+        if (
+          !arrived.includes(session) ||
+          !arrived.every((each) => carried.includes(each))
+        )
+          return yield* fail(
+            row,
+            `Couldn't land on ${yield* label(to)}: what landed there isn't the copy of this move`,
+          );
 
         progress = { ...progress, landed: landed.success.sessions };
 

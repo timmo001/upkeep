@@ -13,8 +13,11 @@ import { MachineId, SessionId } from "@upkeep/api/ids";
 import { moveEnded, type Move } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, type Layer, Ref } from "effect";
+import { Effect, Layer, Option, Ref } from "effect";
 import { TestClock } from "effect/testing";
+import { Channel } from "../machines/Channel.ts";
+import { layer as sessionsLayer } from "../sessions/testing.ts";
+import { layerSql } from "./Sql.ts";
 import { Fixture, layer } from "./testing.ts";
 import { Packs } from "./Packs.ts";
 
@@ -521,4 +524,77 @@ test("a move can't be cancelled once the new machine was asked to land, and a re
   expect(result.keptRefused._tag).toBe("None");
   expect(result.ended?.state).toBe("done");
   expect(result.keptDone._tag).toBe("None");
+});
+
+/**
+ * Moves over workers that say they landed `sessions` whatever they were asked
+ * to, as an older one does when it's handed another session's pack.
+ */
+const landing = (sessions: Array<SessionId>) =>
+  layerSql.pipe(
+    Layer.provide(
+      Layer.effect(
+        Channel,
+        Effect.gen(function* () {
+          const channel = yield* Channel;
+
+          return Channel.of({
+            ...channel,
+            worker: (id) =>
+              channel.worker(id).pipe(
+                Effect.map(
+                  Option.map((client) =>
+                    Object.assign({}, client, {
+                      "worker.unpackSession": () =>
+                        Effect.succeed({
+                          sessions: sessions.map((session) => ({
+                            id: session,
+                            directory: "/landed",
+                          })),
+                        }),
+                    }),
+                  ),
+                ),
+              ),
+          });
+        }),
+      ),
+    ),
+    Layer.provideMerge(sessionsLayer()),
+  );
+
+test("a landing without the move's session, or with one the move isn't for, fails the move and relocates nothing", async () => {
+  for (const extra of [false, true]) {
+    const arrived: Array<SessionId> = [];
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* connected;
+        const moves = yield* Service;
+        const sessions = yield* Sessions.Service;
+        const root = yield* worker();
+        const other = yield* worker();
+
+        // The other session alone, then the move's own with it
+        arrived.push(other.id, ...(extra ? [root.id] : []));
+
+        const started = yield* moves.start({ session: root.id, to: beta });
+
+        yield* settle;
+
+        return {
+          move: yield* moveOf(started.id),
+          root: yield* sessions.get({ session: root.id }),
+          other: yield* sessions.get({ session: other.id }),
+        };
+      }).pipe(Effect.provide(landing(arrived))),
+    );
+
+    expect(result.move?.state).toBe("failed");
+    expect(result.move?.message).toBe(
+      "Couldn't land on Beta: what landed there isn't the copy of this move",
+    );
+    expect(result.root.machine).toBe(alpha);
+    expect(result.other.machine).toBe(alpha);
+  }
 });
