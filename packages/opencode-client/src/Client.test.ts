@@ -13,6 +13,7 @@ import { eventOf, sessionPath, textOfParts } from "./Client.ts";
 import * as Wire from "./Schema.ts";
 
 test("wait outlasts Bun's idle timeout with one request", async () => {
+  // oxlint-disable-next-line timmo-effect/prefer-platform-services -- the timeout is read as a process starts, so the test needs one of its own, outside any Effect
   const child = Bun.spawn(
     [process.execPath, `${import.meta.dir}/waitFixture.ts`],
     {

@@ -1086,6 +1086,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       app.stalled = false;
       app.starting = (directory) => {
         app.starting = () => {};
+
         retried = {
           failedTransiently,
           samePath: directory === left,
@@ -1096,6 +1097,7 @@ const agentHost = host<App, Act, Reply, Snap>({
           told: app.prompted.includes("An earlier session worked here"),
         };
       };
+
       exit = await drive(app, execution);
     }
 
