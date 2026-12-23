@@ -191,6 +191,35 @@ test("each shape of secret is hidden, and no more than the secret", () => {
       "aws_secret_access_key = abcdefgh\nAws_Session_Token=abcdefgh",
       "aws_secret_access_key = [redacted]\nAws_Session_Token=[redacted]",
     ],
+    [
+      "STRIPE_SECRET_KEY_LIVE=abc12345 x",
+      "STRIPE_SECRET_KEY_LIVE=[redacted] x",
+    ],
+    ["GITHUB_TOKEN_READ_ONLY=abc12345", "GITHUB_TOKEN_READ_ONLY=[redacted]"],
+    ["API_KEY_V1_PROD=abc12345 ./run", "API_KEY_V1_PROD=[redacted] ./run"],
+    ["DB_PASS=abc12345 psql", "DB_PASS=[redacted] psql"],
+    ["PASS=abc12345 ./run", "PASS=[redacted] ./run"],
+    ["curl --oauth2-bearer=abc12345 x", "curl --oauth2-bearer=[redacted] x"],
+    [
+      "wget --http-password abc12345 --proxy-password=abc12345 x",
+      "wget --http-password [redacted] --proxy-password=[redacted] x",
+    ],
+    [
+      "wget --ftp-password abc12345 --http-password=abc12345 x",
+      "wget --ftp-password [redacted] --http-password=[redacted] x",
+    ],
+    [
+      "redis-cli -h localhost -a abc12345 PING",
+      "redis-cli -h localhost -a [redacted] PING",
+    ],
+    [
+      "curl https://admin:p@ssword123@example.com/api",
+      "curl https://admin:[redacted]@example.com/api",
+    ],
+    [
+      "curl https://admin:@ssword123@example.com?to=a@example.com",
+      "curl https://admin:[redacted]@example.com?to=a@example.com",
+    ],
   ] as const;
 
   const made = hidden.map(([text]) => redactSecrets(text));
@@ -228,6 +257,11 @@ test("each shape of secret is hidden, and no more than the secret", () => {
     'mysql -p"$PASS" app',
     "unset AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN",
     "echo npm_config_registry",
+    "API_TOKEN_FILE=/run/secrets/token STRIPE_SECRET_KEY_PATH=keys/live x",
+    "PASS: 12\nPASS src/a.test.ts",
+    "curl 'https://me:$PASS@example.com?to=a@example.com'",
+    "curl https://example.com:443/npm/@scope/package?to=a@example.com",
+    "redis-cli -a $REDIS_PASSWORD PING",
   ];
 
   expect(kept.map(redactSecrets)).toEqual(kept);

@@ -107,7 +107,9 @@ const bearer = new RegExp(
   "g",
 );
 
-const userinfo = /(\b[a-z][a-z0-9+.-]{0,40}:\/\/[^\s/:@'"]*:)([^\s/@'"$]+)@/gi;
+/** A password may hold a raw `@`, so it runs to the last one before the host. */
+const userinfo =
+  /(\b[a-z][a-z0-9+.-]{0,40}:\/\/[^\s/:@'"]*:)((?:[^\s/@'"$]+|(?=@[^\s/@'"$?#]*@))(?:@[^\s/@'"$?#]*)*)@/gi;
 
 /** Each run of a program, up to where the shell would end it. */
 const run = (program: string) =>
@@ -138,6 +140,10 @@ const sshpassPassword = new RegExp(
   String.raw`^(sshpass(?:${gap}+-(?:[ve]|[fdP]${gap}*\S+))*${gap}+-p${gap}*)${value}`,
 );
 
+const redis = run("redis-cli");
+
+const redisPassword = new RegExp(String.raw`((?<=\s)-a${gap}+)${value}`, "g");
+
 const login = run(
   String.raw`(?:docker|podman|nerdctl|buildah|skopeo|helm\s+registry)\s+login`,
 );
@@ -155,11 +161,17 @@ const aws = new RegExp(
   "gi",
 );
 
-/** A variable in capitals, as the environment names them: any value typed out is hidden. */
+/**
+ * A variable in capitals, as the environment names them: any value typed out is
+ * hidden. `PASS` alone only with `=`, since a test run prints `PASS: 12`.
+ */
 const variable = new RegExp(
-  String.raw`\b((?:[A-Z][A-Z0-9_]*_)?(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY)(?:_[A-Z0-9]+)??|[A-Z][A-Z0-9_]*_KEY|PGPASSWORD|SSHPASS|MYSQL_PWD)(["']?[ \t]*[=:]${gap}*)${value}`,
+  String.raw`\b((?=[A-Z0-9_]*?(?<![A-Z0-9])(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|API_?KEY)(?![A-Z0-9]))[A-Z][A-Z0-9_]*|[A-Z][A-Z0-9_]*_(?:KEY|PASS)|PGPASSWORD|SSHPASS|MYSQL_PWD|PASS(?=["']?[ \t]*=))(["']?[ \t]*[=:]${gap}*)${value}`,
   "g",
 );
+
+/** A file's path or name, which is all a `_FILE` or `_PATH` variable holds. */
+const path = /^\\?["']?(?:[^"'\n]*\/|[\w.-]+\.[A-Za-z]{1,5}\\?["']?$)/;
 
 /** A key or query parameter named for a secret, in any case. */
 const keyed = new RegExp(
@@ -168,7 +180,7 @@ const keyed = new RegExp(
 );
 
 const flagged = new RegExp(
-  String.raw`(--(?:(?:client|access|auth|refresh|api|app|db|admin|root|user|bot)-)?(?:token|secret|password|passphrase|api-key|secret-key)${gap}+|--oauth2-bearer${gap}+)${value}`,
+  String.raw`(--(?:(?:client|access|auth|refresh|api|app|db|admin|root|user|bot|http|ftp|proxy)-)?(?:token|secret|password|passphrase|api-key|secret-key)${gap}+|--oauth2-bearer(?:=|${gap}+))${value}`,
   "gi",
 );
 
@@ -316,6 +328,7 @@ const programs = (text: string) =>
     )
     .replace(mysql, (command) => command.replace(attachedPassword, keep))
     .replace(sshpass, (command) => command.replace(sshpassPassword, keep))
+    .replace(redis, (command) => command.replace(redisPassword, keep))
     .replace(login, (command) => command.replace(loginPassword, keep));
 
 export const redactSecrets = (text: string): string =>
@@ -352,6 +365,7 @@ export const redactSecrets = (text: string): string =>
         reference.test(held) ||
         held === '""' ||
         held === "''" ||
+        (/_(?:FILE|PATH)$/.test(name) && path.test(held)) ||
         (/[\s:]/.test(join) &&
           (keyword.test(held) ||
             member.test(held) ||
