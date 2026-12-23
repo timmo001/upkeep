@@ -12,10 +12,10 @@
   },
   "dependencies": {
     "@fontsource-variable/mona-sans": "5.3.1",
-    "@timmo001/groundwork-mobile": "0.97.0",
-    "@timmo001/groundwork-pwa": "0.97.0",
-    "@timmo001/groundwork-tokens": "0.97.0",
-    "@timmo001/groundwork-ui": "0.97.0",
+    "@timmo001/groundwork-mobile": "0.98.0",
+    "@timmo001/groundwork-pwa": "0.98.0",
+    "@timmo001/groundwork-tokens": "0.98.0",
+    "@timmo001/groundwork-ui": "0.98.0",
     "effect": "4.2.1"
   },
   "devDependencies": {
