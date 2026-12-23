@@ -158,25 +158,6 @@ export class ModelPicker extends LitElement {
       --gw-popover-width: min(29rem, 92vw);
     }
 
-    /*
-     * The close button sits over the heading's end rather than in a column
-     * of its own beside the body, so the list has the popover's full width
-     */
-    gw-popover::part(header) {
-      position: relative;
-      margin-inline-end: 0;
-    }
-
-    gw-popover::part(heading) {
-      padding-inline-end: var(--gw-space-10, 2.5rem);
-    }
-
-    gw-popover::part(close) {
-      position: absolute;
-      inset-block-start: 0;
-      inset-inline-end: 0;
-    }
-
     .body {
       display: flex;
       flex-direction: column;
