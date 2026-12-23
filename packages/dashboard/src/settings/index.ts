@@ -460,7 +460,8 @@ export class SettingsSheet extends Sheet implements Guard {
         overscroll-behavior: contain;
       }
 
-      .row {
+      /* The sidebar's rows and the coordinators beside theirs, not a section's row of buttons */
+      :is(.rows, .picker) > .row {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) auto;
         grid-template-areas:
@@ -480,15 +481,15 @@ export class SettingsSheet extends Sheet implements Guard {
         border-radius: var(--gw-radius-control);
       }
 
-      .row:hover {
+      :is(.rows, .picker) > .row:hover {
         background: var(--gw-color-fill-neutral-hovered);
       }
 
-      .row[aria-current="true"] {
+      :is(.rows, .picker) > .row[aria-current="true"] {
         background: var(--gw-color-fill-accent-quiet);
       }
 
-      .row:focus-visible {
+      :is(.rows, .picker) > .row:focus-visible {
         outline: var(--gw-focus-width) solid var(--gw-color-focus);
         outline-offset: calc(-1 * var(--gw-focus-width));
       }
