@@ -1,0 +1,177 @@
+---
+# Home Assistant's integration quality scale, with where to see each rule is met.
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: It has no actions.
+  appropriate-polling:
+    status: exempt
+    comment: Everything is pushed over two streams, and nothing is polled.
+  brands:
+    status: done
+    comment: brand/icon.png and brand/icon@2x.png, from Upkeep's own logo.
+  common-modules:
+    status: done
+    comment: coordinator.py holds the coordinator and entity.py the base entity.
+  config-flow-test-coverage:
+    status: done
+    comment: tests/test_config_flow.py covers every line and branch of the flow.
+  config-flow:
+    status: done
+    comment: config_flow.py, with a description for every field. The address and token are in data, and the wait in options.
+  dependency-transparency:
+    status: todo
+    comment: |
+      upkeep-connector is Apache-2.0, and release.yml builds and publishes it
+      from the tagged source. Done once its first version is on PyPI.
+  docs-actions:
+    status: exempt
+    comment: It has no actions.
+  docs-conditions:
+    status: exempt
+    comment: It has no conditions.
+  docs-high-level-description:
+    status: done
+    comment: The start of README.md.
+  docs-installation-instructions:
+    status: done
+    comment: README.md, "Installing" and "Setting up".
+  docs-removal-instructions:
+    status: done
+    comment: README.md, "Removing".
+  docs-triggers:
+    status: exempt
+    comment: It has no triggers.
+  entity-event-setup:
+    status: done
+    comment: Entities subscribe in async_added_to_hass, through CoordinatorEntity or async_on_remove.
+  entity-unique-id:
+    status: done
+    comment: The server's id, what the entity is about, and its key (entity.py).
+  has-entity-name:
+    status: done
+    comment: Set on UpkeepEntity and on the conversation agent.
+  runtime-data:
+    status: done
+    comment: UpkeepData in a typed config entry (__init__.py).
+  test-before-configure:
+    status: done
+    comment: The flow reads the server's health and pairs before it makes an entry.
+  test-before-setup:
+    status: done
+    comment: async_setup_entry opens the stream and reads the status, or raises not ready or auth failed.
+  unique-config-entry:
+    status: done
+    comment: The unique id is the server's lasting id.
+
+  # Silver
+  action-exceptions:
+    status: exempt
+    comment: It has no actions.
+  config-entry-unloading:
+    status: done
+    comment: async_unload_entry, with test_unload_and_remove.
+  docs-configuration-parameters:
+    status: done
+    comment: README.md, "Options".
+  docs-installation-parameters:
+    status: done
+    comment: README.md, the table in "Setting up".
+  entity-unavailable:
+    status: done
+    comment: test_link_down shows everything but Connectivity unavailable, which says the link is down.
+  integration-owner:
+    status: done
+    comment: The manifest names a code owner.
+  log-when-unavailable:
+    status: done
+    comment: Logged once each way in coordinator.py, counted in test_link_down.
+  parallel-updates:
+    status: done
+    comment: PARALLEL_UPDATES is 0 on every platform.
+  reauthentication-flow:
+    status: done
+    comment: A 401 or 403 starts it, and it pairs again and revokes the old token.
+  test-coverage:
+    status: done
+    comment: Every module is over 95%, checked one by one by the test task in CI.
+
+  # Gold
+  devices:
+    status: done
+    comment: The server, each machine and each coordinator (devices.py).
+  diagnostics:
+    status: done
+    comment: diagnostics.py, counts and versions only.
+  discovery-update-info:
+    status: done
+    comment: |
+      Never by itself. The id is public, so anyone on the network could announce
+      another address for it and be sent the token. A known server's new address
+      opens a step that shows both, and only the user's confirmation saves it.
+  discovery:
+    status: done
+    comment: Over zeroconf, by the address Upkeep announces.
+  docs-data-update:
+    status: done
+    comment: README.md, "How it's updated".
+  docs-examples:
+    status: done
+    comment: README.md, "Examples".
+  docs-known-limitations:
+    status: done
+    comment: README.md, "Limits".
+  docs-supported-devices:
+    status: done
+    comment: README.md, "Devices and entities".
+  docs-supported-functions:
+    status: done
+    comment: README.md, "Talking to Upkeep" and "Devices and entities".
+  docs-troubleshooting:
+    status: done
+    comment: README.md, "Troubleshooting".
+  docs-use-cases:
+    status: done
+    comment: The start of README.md, and "Examples".
+  dynamic-devices:
+    status: done
+    comment: async_add_each adds entities for new machines and coordinators, with a test.
+  entity-category:
+    status: done
+    comment: Connectivity and Last backup are diagnostic.
+  entity-device-class:
+    status: done
+    comment: connectivity, running and timestamp. No device class fits the counts.
+  entity-disabled-by-default:
+    status: done
+    comment: The finer counts are off, listed in test_off_by_default.
+  entity-translations:
+    status: done
+    comment: Names, units, event types and attributes in translations/en.json.
+  exception-translations:
+    status: done
+    comment: Every exception raised has a translation key.
+  icon-translations:
+    status: done
+    comment: icons.json, for each entity without a device class's own icon.
+  reconfiguration-flow:
+    status: done
+    comment: Changes the address and pairs again.
+  repair-issues:
+    status: done
+    comment: An Upkeep without the status route asks for an update, and clears by itself.
+  stale-devices:
+    status: done
+    comment: async_update_devices removes what Upkeep no longer lists, also after a restart.
+
+  # Platinum
+  async-dependency:
+    status: done
+    comment: upkeep-connector is async throughout.
+  inject-websession:
+    status: done
+    comment: UpkeepClient takes Home Assistant's session.
+  strict-typing:
+    status: done
+    comment: mypy at Core's strict settings, and the client ships py.typed.

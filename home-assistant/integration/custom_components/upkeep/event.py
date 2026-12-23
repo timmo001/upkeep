@@ -62,6 +62,8 @@ class UpkeepNewDecision(UpkeepEntity[Status], EventEntity):
     @override
     def _handle_coordinator_update(self) -> None:
         """Fire once for each new decision."""
+        # First, so coming back from unavailable isn't part of the event itself
+        super()._handle_coordinator_update()
         items = self.coordinator.data.open
         for item in items:
             if item.id in self._seen:
@@ -78,4 +80,3 @@ class UpkeepNewDecision(UpkeepEntity[Status], EventEntity):
             )
             self.async_write_ha_state()
         self._seen = {each.id for each in items}
-        super()._handle_coordinator_update()

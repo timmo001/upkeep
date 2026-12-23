@@ -190,8 +190,11 @@ async def test_new_decision(hass: HomeAssistant, upkeep: FakeUpkeep) -> None:
     @callback
     def note(event: Event[EventStateChangedData]) -> None:
         old, new = event.data["old_state"], event.data["new_state"]
-        if new and new.attributes.get("event_type"):
-            if not old or old.attributes.get("id") != new.attributes["id"]:
+        if new and old and new.attributes.get("event_type"):
+            if old.state == STATE_UNAVAILABLE:
+                # Coming back shows the last event again, not a new one
+                return
+            if old.attributes.get("id") != new.attributes["id"]:
                 fired.append(dict(new.attributes))
 
     async_track_state_change_event(hass, "event.upkeep_new_decision", note)
