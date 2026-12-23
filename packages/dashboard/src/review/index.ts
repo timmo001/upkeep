@@ -452,6 +452,11 @@ export class Review extends Sheet implements AnswerHost {
         color: var(--gw-color-danger);
       }
 
+      /* A long error wraps under its button instead of widening it */
+      .actions gw-action-button::part(error) {
+        max-width: 14rem;
+      }
+
       .clash {
         display: grid;
         gap: var(--gw-space-2);
