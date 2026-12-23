@@ -111,12 +111,11 @@ export class SessionMenu extends LitElement {
       }).filter((item) => item.value !== "open"),
   );
 
-  /** The chat's own actions, under the session's name, then the session's, divided off by the end of that group. */
+  /** The chat's own actions, then the session's, divided off. */
   private readonly listed = memoised(
     (
       more: ReadonlyArray<MenuItem>,
       items: ReadonlyArray<MenuItem>,
-      name: string,
     ): ReadonlyArray<MenuItem> =>
       more.length === 0
         ? items
@@ -124,9 +123,10 @@ export class SessionMenu extends LitElement {
             ...more.map((item) => ({
               ...item,
               value: `${moreValue}${item.value}`,
-              group: name,
             })),
-            ...items,
+            ...items.map((item, index) =>
+              index === 0 ? { ...item, separator: true } : item,
+            ),
           ],
   );
 
@@ -299,7 +299,7 @@ export class SessionMenu extends LitElement {
         icon=${phDotsThreeVertical}
         heading=${heading}
         label=${live ? "Session actions" : "More"}
-        .items=${this.listed(more, own, heading)}
+        .items=${this.listed(more, own)}
         @click=${this.onOpen}
         @select=${this.onSelect}
       ></gw-menu-button>
