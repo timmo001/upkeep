@@ -239,20 +239,28 @@ export class Sessions extends LitElement {
       position: sticky;
       inset-block-end: 0;
       z-index: 1;
+      display: flex;
+      flex-direction: column;
       margin-block-start: auto;
-      padding-block-end: var(--gw-space-2, 0.5rem);
       background: var(
         --gw-color-surface-lower,
         var(--gw-color-surface-default)
       );
-      /* Show more open on a short window: the foot scrolls rather than
-         leaving the screen, and the tree keeps some room above it */
+      /* Show more open on a short window: the sheets scroll under the divider
+         rather than leaving the screen, and the tree keeps some room above.
+         Any lower and a phone on its side hides Show more itself */
       max-block-size: calc(100dvh - 11rem);
-      overflow-y: auto;
     }
 
     .foot gw-divider {
+      flex: none;
       margin-block: var(--gw-space-2, 0.5rem);
+    }
+
+    .foot-scroll {
+      min-block-size: 0;
+      overflow-y: auto;
+      padding-block-end: var(--gw-space-2, 0.5rem);
     }
 
     /* Show more sits flat in the list, with no box: its label and rows start
@@ -1531,26 +1539,28 @@ export class Sessions extends LitElement {
       </gw-context-menu>
       <div class="foot" ${ref(this.foot)}>
         <gw-divider></gw-divider>
-        <gw-nav-list
-          class="sheets"
-          label="Sheets"
-          current=${open}
-          .items=${sheets.shown}
-          @pick=${this.onSheet}
-        ></gw-nav-list>
-        <gw-expansion
-          class="show-more"
-          heading="Show more"
-          storage-key="upkeep.nav.more-sheets"
-        >
+        <div class="foot-scroll">
           <gw-nav-list
-            class="more-sheets"
-            label="More sheets"
+            class="sheets"
+            label="Sheets"
             current=${open}
-            .items=${sheets.folded}
+            .items=${sheets.shown}
             @pick=${this.onSheet}
           ></gw-nav-list>
-        </gw-expansion>
+          <gw-expansion
+            class="show-more"
+            heading="Show more"
+            storage-key="upkeep.nav.more-sheets"
+          >
+            <gw-nav-list
+              class="more-sheets"
+              label="More sheets"
+              current=${open}
+              .items=${sheets.folded}
+              @pick=${this.onSheet}
+            ></gw-nav-list>
+          </gw-expansion>
+        </div>
       </div>
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
