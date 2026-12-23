@@ -12,7 +12,7 @@ speakers and chat, and shows what it's waiting on and what it's running.
 - **See what it's doing:** the agents working and the automations running, on
   each machine and for each coordinator.
 
-It needs Home Assistant 2026.9 or newer, and an Upkeep server Home Assistant can
+It needs Home Assistant 2026.10 or newer, and an Upkeep server Home Assistant can
 reach. If the server is too old, setting up says to update it.
 
 <!-- ha-marketplace:exclude-start -->
@@ -43,7 +43,11 @@ address. Then type a pairing code.
 | Field        | What to type                                                                                            |
 | ------------ | ------------------------------------------------------------------------------------------------------- |
 | Address      | The whole address you open Upkeep at, such as `https://upkeep.example.com`. HTTPS is tried without one. |
-| Pairing code | Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes.                       |
+| Pairing code | The code Upkeep makes, see below. It works once, for ten minutes.                                       |
+
+To make a code, open **Settings > Tokens and pairing > Pair a phone, machine,
+light user or Home Assistant** in Upkeep, choose **Home Assistant**, then
+**Start pairing**.
 
 The code gives Home Assistant a token of its own kind. It can send requests and
 read the counts below. It can't answer a decision, or read what one says.
@@ -138,17 +142,19 @@ triggers:
     entity_id: event.upkeep_new_decision
     not_from: unavailable
 conditions:
-  - condition: state
-    entity_id: event.upkeep_new_decision
-    attribute: event_type
-    state: failure
+  - condition: template
+    value_template: "{{ trigger.to_state.attributes.event_type == 'failure' }}"
 actions:
   - action: notify.send_message
     target:
       entity_id: notify.phone
     data:
       message: Something failed in Upkeep.
+mode: queued
 ```
+
+The template and `mode: queued` are there as several decisions can come at once,
+and each one has to be looked at by itself.
 
 Ask Upkeep something every morning:
 

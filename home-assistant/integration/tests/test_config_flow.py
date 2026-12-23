@@ -162,7 +162,7 @@ async def test_unexpected_errors(
 async def test_same_server_again(
     hass: HomeAssistant, upkeep: FakeUpkeep, setup_entry: AsyncMock
 ) -> None:
-    """Typing another address for a server that's set up updates it."""
+    """Typing another address for a server that's set up leaves the saved one alone."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=SERVER_ID,
@@ -171,7 +171,7 @@ async def test_same_server_again(
     entry.add_to_hass(hass)
     result = await fill_in(hass, await start(hass, SOURCE_USER), url=upkeep.url)
     assert result["reason"] == "already_configured"
-    assert entry.data == {CONF_URL: upkeep.url, CONF_TOKEN: "first-token"}
+    assert entry.data[CONF_URL] == "https://old.example.com"
 
 
 async def test_reauth(

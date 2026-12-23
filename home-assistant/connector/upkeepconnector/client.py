@@ -73,7 +73,13 @@ def parse_address(address: str) -> str:
     """
     typed = address.strip()
     url = URL(typed if "://" in typed else f"https://{typed}")
-    if url.scheme not in ("http", "https") or not url.host:
+    if (
+        url.scheme not in ("http", "https")
+        or not url.host
+        or any(character.isspace() for character in typed)
+        # A lone word is more likely a mistake than a server's name
+        or not ("." in typed or ":" in typed)
+    ):
         raise ValueError("Not an HTTP address")
     if url.user or url.password:
         raise ValueError("An address can't hold a name or password")

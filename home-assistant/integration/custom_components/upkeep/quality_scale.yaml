@@ -107,9 +107,10 @@ rules:
   discovery-update-info:
     status: done
     comment: |
-      Never by itself. The id is public, so anyone on the network could announce
-      another address for it and be sent the token. A known server's new address
-      opens a step that shows both, and only the user's confirmation saves it.
+      The rule asks to update only when it's sure to be the same device. The id
+      is public, so it can't prove that: anyone on the network could announce it
+      and be sent the token. A known server's new address opens a step that shows
+      both, and the user's confirmation saves it.
   discovery:
     status: done
     comment: Over zeroconf, by the address Upkeep announces.

@@ -2,7 +2,7 @@
   "config": {
     "abort": {
       "address_updated": "Home Assistant now uses the new address.",
-      "already_configured": "This Upkeep is already set up.",
+      "already_configured": "This Upkeep is already set up. To change its address, choose Reconfigure on it.",
       "already_in_progress": "This Upkeep is already being set up.",
       "cannot_connect": "Upkeep didn't answer at the address it announced.",
       "invalid_discovery": "Upkeep announced itself without an address Home Assistant can use.",
@@ -14,13 +14,13 @@
     },
     "error": {
       "cannot_connect": "Upkeep didn't answer at that address.",
-      "cannot_connect_https": "Upkeep didn't answer over HTTPS, which is tried when an address doesn't start with http or https. Add it if yours is different.",
+      "cannot_connect_https": "Upkeep didn't answer over HTTPS. Start the address with http:// if yours doesn't use HTTPS.",
       "invalid_code": "That code isn't right, was already used, or is more than ten minutes old. Make a new one in Upkeep.",
       "invalid_url": "That isn't an address. It looks like {example_url}.",
       "unknown": "Something unexpected went wrong. The log says more.",
       "update_upkeep": "This Upkeep is too old for Home Assistant. Update Upkeep, then try again.",
       "wrong_kind": "That code is for something else. Make one for Home Assistant in Upkeep.",
-      "wrong_kind_token_left": "That code is for something else, and Upkeep made a token for it. Remove that token in Upkeep's Settings, then make a code for Home Assistant."
+      "wrong_kind_token_left": "That code is for something else, and Upkeep made a token for it. In Upkeep, open Settings > Tokens and pairing and remove that token, then make a code for Home Assistant."
     },
     "flow_title": "{name}",
     "step": {
@@ -33,7 +33,7 @@
           "code": "Pairing code"
         },
         "data_description": {
-          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes."
+          "code": "In Upkeep, open Settings > Tokens and pairing > Pair a phone, machine, light user or Home Assistant. Choose Home Assistant, then Start pairing. The code works once, for ten minutes."
         },
         "description": "This pairs Home Assistant with the Upkeep at `{url}`. Check that it's yours before you type a code.",
         "title": "Pair with Upkeep"
@@ -43,7 +43,7 @@
           "code": "Pairing code"
         },
         "data_description": {
-          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes."
+          "code": "In Upkeep, open Settings > Tokens and pairing > Pair a phone, machine, light user or Home Assistant. Choose Home Assistant, then Start pairing. The code works once, for ten minutes."
         },
         "description": "The Upkeep at `{url}` no longer takes Home Assistant's token. Pair again to carry on.",
         "title": "Sign in to Upkeep again"
@@ -54,7 +54,7 @@
           "url": "Address"
         },
         "data_description": {
-          "code": "Make one for Home Assistant in Upkeep's Settings. It works once, for ten minutes.",
+          "code": "In Upkeep, open Settings > Tokens and pairing > Pair a phone, machine, light user or Home Assistant. Choose Home Assistant, then Start pairing. The code works once, for ten minutes.",
           "url": "The whole address you open Upkeep at, such as `{example_url}`."
         },
         "description": "Home Assistant pairs again, and its old token is revoked.",

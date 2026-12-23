@@ -110,6 +110,8 @@ def event(event_type: str, data: Any) -> bytes:
     [
         (" upkeep.example.com ", "https://upkeep.example.com"),
         ("http://upkeep.example.com/", "http://upkeep.example.com"),
+        ("http://upkeep", "http://upkeep"),
+        ("upkeep:8080", "https://upkeep:8080"),
         ("https://example.com/upkeep/?a=1#b", "https://example.com/upkeep"),
     ],
 )
@@ -119,7 +121,15 @@ def test_address(typed: str, address: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "typed", ["", "ftp://example.com", "https://", "https://me:pass@example.com"]
+    "typed",
+    [
+        "",
+        "ftp://example.com",
+        "https://",
+        "https://me:pass@example.com",
+        "not an address",
+        "upkeep",
+    ],
 )
 def test_not_an_address(typed: str) -> None:
     """Anything else is refused."""

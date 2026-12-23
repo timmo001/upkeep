@@ -79,7 +79,7 @@ class UpkeepConfigFlow(ConfigFlow, domain=DOMAIN):
             errors = await self._async_find(user_input[CONF_URL])
             if not errors:
                 await self.async_set_unique_id(self._server_id)
-                self._abort_if_unique_id_configured(updates={CONF_URL: self._url})
+                self._abort_if_unique_id_configured()
                 return await self.async_step_pair()
 
         return self.async_show_form(
