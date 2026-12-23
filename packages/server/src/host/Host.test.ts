@@ -68,6 +68,8 @@ import {
   bearerProtocol,
   channelPath,
   clientVersionHeader,
+  movePackPath,
+  pairingPaths,
   protocol,
   rpcPath,
   rpcSocketPath,
@@ -109,11 +111,15 @@ import {
 import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { SqlClient } from "effect/sql";
+import { pullRequestsPath } from "@upkeep/api/pull-requests";
+import { repositoriesPath } from "@upkeep/api/repositories";
+import { catchUpPath, commitsPath } from "@upkeep/api/sidebar";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
 import { requestEventsPath, requestsPath } from "../requests/Http.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
+import { ownTokenPath } from "../tokens/Http.ts";
 import * as Secrets from "../tokens/Secrets.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Guard from "./guard.ts";
@@ -790,6 +796,76 @@ test("the speakers' HTTP routes take a light token, refuse every other scope and
     ["Dry all day", result.sent.message?.id],
   ]);
   expect(result.after).toEqual(["What's the weather?", "Dry all day"]);
+});
+
+test("a home-assistant token takes only the plain routes that name it, and can revoke itself", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const infra = yield* InfraService;
+      const http = yield* HttpClient.HttpClient;
+
+      const issue = (name: string, scope: "home-assistant" | "light") =>
+        infra
+          .issueToken({ name, scope })
+          .pipe(Effect.map((issued) => Redacted.value(issued.secret)));
+
+      const home = yield* issue("Home Assistant", "home-assistant");
+      const sam = yield* issue("Sam", "light");
+
+      const status = (
+        request: HttpClientRequest.HttpClientRequest,
+        token: string,
+      ) =>
+        http
+          .execute(request.pipe(HttpClientRequest.bearerToken(token)))
+          .pipe(Effect.map((response) => response.status));
+
+      const { get, post, put } = HttpClientRequest;
+      const revoke = HttpClientRequest.delete(ownTokenPath);
+
+      const unlisted = yield* Effect.forEach(
+        [
+          post(pairingPaths.start),
+          get(`${backupsPath}/bak_1`),
+          get(repositoriesPath),
+          get(pullRequestsPath),
+          get(commitsPath),
+          get(catchUpPath),
+          get(movePackPath("mov_1")),
+          put(movePackPath("mov_1")),
+          get(channelPath),
+          post(requestFilesPath),
+          get(`${requestFilesPath}/file_1`),
+        ],
+        (request) =>
+          status(request, home).pipe(
+            Effect.map((code) => [request.method, request.url, code] as const),
+          ),
+      );
+
+      return {
+        unlisted,
+        dashboard: yield* status(revoke, dashboard),
+        light: yield* status(revoke, sam),
+        own: yield* status(revoke, home),
+        again: yield* status(revoke, home),
+        after: yield* status(get(requestEventsPath), home),
+        left: (yield* infra.tokens()).map((token) => token.name),
+      };
+    }),
+  );
+
+  expect(
+    result.unlisted.filter(([, , code]) => code !== 401 && code !== 403),
+  ).toEqual([]);
+  expect(result.dashboard).toBe(403);
+  expect(result.light).toBe(204);
+  expect(result.own).toBe(204);
+  expect(result.again).toBe(401);
+  expect(result.after).toBe(401);
+  expect(result.left).not.toContain("Home Assistant");
+  expect(result.left).not.toContain("Sam");
 });
 
 test("attached files are read back only by their sender and the server's own callers, go with a request, and are gone with their token", async () => {

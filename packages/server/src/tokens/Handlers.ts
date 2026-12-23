@@ -9,6 +9,7 @@ import * as Infra from "@upkeep/api/infra/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer } from "effect";
 import { Files } from "../requests/Files.ts";
+import { revoke } from "./revoke.ts";
 import { requireScope } from "./scope.ts";
 
 export const layer = Layer.mergeAll(
@@ -39,9 +40,9 @@ export const layer = Layer.mergeAll(
       ([infra, files]) =>
         (ref) =>
           requireScope("dashboard", "cli", "worker").pipe(
-            Effect.andThen(infra.revokeToken(ref)),
-            // What it attached to requests from home goes with it
-            Effect.andThen(files.remove(ref.id)),
+            Effect.andThen(revoke(ref)),
+            Effect.provideService(Infra.Service, infra),
+            Effect.provideService(Files, files),
           ),
     ),
   ),
