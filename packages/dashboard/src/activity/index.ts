@@ -10,7 +10,7 @@
  * time.
  */
 import { ContextConsumer } from "@lit/context";
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { css, html, LitElement, nothing } from "lit";

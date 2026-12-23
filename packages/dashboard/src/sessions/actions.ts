@@ -7,7 +7,7 @@
  * list.
  */
 import { Cause, Effect, Option, Schema } from "effect";
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { unauthorized } from "@upkeep/api/remote";
 import { MachineId, type SessionId } from "@upkeep/api/ids";

@@ -8,7 +8,7 @@
  * entry it adds belong to the sheet; the frame only lays them out, so every
  * wide sheet shares one layout and one handle.
  */
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
 import { Option, Schema } from "effect";

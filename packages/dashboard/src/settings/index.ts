@@ -84,7 +84,8 @@ import {
 } from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
 import { ContextConsumer } from "@lit/context";
-import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import { pairingLink } from "./pairing.ts";
 import { restartText } from "./restart.ts";
 import { css, html, nothing, type TemplateResult } from "lit";

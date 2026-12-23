@@ -5,7 +5,7 @@
  * sheet writes it and the chat reads it, through Groundwork's storage, which
  * tells each reader when it changes, here or in another tab.
  */
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 
 const key = "upkeep.chat.stream";
 

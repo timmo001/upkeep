@@ -10,4 +10,18 @@ export default defineConfig({
     maxWarnings: 0,
   },
   ignorePatterns: [".agents/**", ".opencode/**", "dist/**"],
+  // Groundwork's root defines every component, which a page would then download
+  rules: {
+    "no-restricted-imports": [
+      "error",
+      {
+        paths: [
+          {
+            name: "@timmo001/groundwork-ui",
+            message: "Import from its subpath, such as motion.ts.",
+          },
+        ],
+      },
+    ],
+  },
 });

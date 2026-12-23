@@ -21,7 +21,7 @@
  * patch. There is no find of its own: the browser's finds in every file
  * drawn, and a file opens (and draws) when it is revealed or opened.
  */
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";

@@ -40,7 +40,7 @@ import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-control-group.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
-import { sheetQuery } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { Effect, Fiber, Option, Predicate, Schema } from "effect";
 import { css, html, unsafeCSS } from "lit";

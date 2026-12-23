@@ -24,7 +24,7 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
-import { animateHeight } from "@timmo001/groundwork-ui";
+import { animateHeight } from "@timmo001/groundwork-ui/motion.ts";
 import type {
   Held,
   InboxPayload,

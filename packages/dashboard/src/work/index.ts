@@ -52,7 +52,7 @@ import type {
   WorkPatch,
 } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import {
   DateTime,
   Effect,

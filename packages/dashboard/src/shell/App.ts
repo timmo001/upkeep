@@ -34,7 +34,9 @@
  */
 import { ContextProvider } from "@lit/context";
 import { CoordinatorId, SessionId } from "@upkeep/api/ids";
-import { getStorage, shortcutKey, sheetQuery } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { shortcutKey } from "@timmo001/groundwork-ui/keys.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";

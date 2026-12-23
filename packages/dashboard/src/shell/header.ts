@@ -19,7 +19,7 @@
  * again), `unreachable`, or `unpaired` when the page has no token.
  */
 import { ContextConsumer } from "@lit/context";
-import { sheetQuery } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";

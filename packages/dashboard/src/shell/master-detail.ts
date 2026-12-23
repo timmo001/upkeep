@@ -16,11 +16,9 @@
  * chevron and Escape return to the list with the focus on its row; on a wide
  * one it writes over the entry, so the arrow keys never add one.
  */
-import {
-  getStorage,
-  sheetQuery,
-  withViewTransition,
-} from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";

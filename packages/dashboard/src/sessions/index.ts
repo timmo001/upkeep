@@ -33,8 +33,8 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import {
   defaultSheetBelow,
   defaultSheetBelowHeight,
-  shortcutKey,
-} from "@timmo001/groundwork-ui";
+} from "@timmo001/groundwork-ui/adaptive.ts";
+import { shortcutKey } from "@timmo001/groundwork-ui/keys.ts";
 import type { GwContextMenu } from "@timmo001/groundwork-ui/gw-context-menu.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";

@@ -59,7 +59,8 @@ import {
 import * as Runs from "@upkeep/api/runs/Service";
 import { bindable } from "@upkeep/api/steps";
 import * as Wiki from "@upkeep/api/wiki/Service";
-import { getStorage, sheetQuery } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
@@ -85,7 +86,7 @@ import {
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { measureLayout } from "@timmo001/groundwork-ui";
+import { measureLayout } from "@timmo001/groundwork-ui/motion.ts";
 import { phCaretDown, phCaretLeft, phCaretRight } from "../icons.ts";
 import {
   Clock,

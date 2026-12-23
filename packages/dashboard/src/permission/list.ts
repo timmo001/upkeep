@@ -15,7 +15,7 @@
  * column collapses, opens nothing.
  */
 import { ContextConsumer } from "@lit/context";
-import { fadeIn, measureLayout } from "@timmo001/groundwork-ui";
+import { fadeIn, measureLayout } from "@timmo001/groundwork-ui/motion.ts";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import type { CoordinatorId, HeldId, SessionId } from "@upkeep/api/ids";
 import { DateTime, type Effect } from "effect";

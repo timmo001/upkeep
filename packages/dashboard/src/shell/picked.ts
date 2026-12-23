@@ -9,7 +9,8 @@
  * side, so picking writes over the entry and the arrow keys never add one. The
  * address names the one picked only while its sheet is open.
  */
-import { sheetQuery, withViewTransition } from "@timmo001/groundwork-ui";
+import { sheetQuery } from "@timmo001/groundwork-ui/adaptive.ts";
+import { withViewTransition } from "@timmo001/groundwork-ui/motion.ts";
 import type { ReactiveController, ReactiveControllerHost } from "lit";
 import { splitNarrowQuery } from "./split.ts";
 

@@ -9,7 +9,7 @@ import {
   fadeEasing,
   motionDuration,
   reducedMotion,
-} from "@timmo001/groundwork-ui";
+} from "@timmo001/groundwork-ui/motion.ts";
 
 /** The id a list's item is followed by while it slides. */
 const keyOf = (item: Element) => item.getAttribute("data-key");

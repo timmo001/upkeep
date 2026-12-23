@@ -5,7 +5,7 @@
  * the chat reads it; both go through Groundwork's storage, which tells each
  * reader when it changes, here or in another tab.
  */
-import { getStorage } from "@timmo001/groundwork-ui";
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Option, Schema } from "effect";
 
 export const displays = ["hidden", "collapsed", "expanded"] as const;
