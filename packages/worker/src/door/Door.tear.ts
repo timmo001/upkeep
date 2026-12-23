@@ -65,7 +65,7 @@ import { FakeInbox, Server, machine, sessionOf } from "./testing.ts";
 import type { FakeMessage } from "./testing.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
-const keys = ["s0", "s1", "s2", "s3"] as const;
+const keys = ["ibx_s0", "ibx_s1", "ibx_s2", "ibx_s3"] as const;
 
 /** The machine's sessions that post with the Inbox's own tool: two live, one that ended an hour ago. */
 const sessions: ReadonlyArray<{
