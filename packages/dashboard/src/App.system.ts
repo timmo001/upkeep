@@ -406,7 +406,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
               "general";
 
             sessionStorage.setItem("tear.pin", answer);
-            document.querySelector("gw-toaster[data-held-toaster]")?.remove();
+            document.querySelector("body > gw-toaster")?.remove();
 
             const asked = () =>
               JSON.parse(sessionStorage.getItem("tear.bridge") ?? "{}").pinned;
@@ -444,9 +444,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
             await drawn(menu);
 
-            const toaster = document.querySelector(
-              "gw-toaster[data-held-toaster]",
-            );
+            const toaster = document.querySelector("body > gw-toaster");
 
             await drawn(toaster);
 
