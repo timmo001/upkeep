@@ -57,6 +57,8 @@ export interface Recording {
   readonly woken: Array<Wake>;
   /** Every failed turn reported, in order. */
   readonly failed: Array<Failed>;
+  /** What `sessions.list` has, before its filter. */
+  readonly listed: Array<Session>;
 }
 
 export const newRecording = (): Recording => ({
@@ -66,6 +68,7 @@ export const newRecording = (): Recording => ({
   coordinators: new Set(),
   woken: [],
   failed: [],
+  listed: [],
 });
 
 const decodeSession = Schema.decodeUnknownSync(Session);
@@ -141,7 +144,16 @@ export const sessionsLayer = (recording: Recording) =>
               }),
             )
           : Effect.fail(new SessionNotFound({ session })),
-      list: unused,
+      list: (filter) =>
+        Effect.sync(() =>
+          recording.listed.filter(
+            (session) =>
+              (filter.machine === undefined ||
+                session.machine === filter.machine) &&
+              (filter.states === undefined ||
+                filter.states.includes(session.state)),
+          ),
+        ),
       ownerOf: ({ session }) => {
         recording.asked.push(session);
 

@@ -74,7 +74,11 @@ When OpenCode creates a session, the plugin links it to Upkeep with
 by the worker, so the plugin leaves it. It also leaves Home Assistant's Assist
 conversations and AI tasks, a session without a parent titled
 `Home Assistant: …`, which answer a person or an automation rather than doing
-work. For any other session the link says:
+work. It links only from the machine's own OpenCode, the background service
+`service.json` names: a session another server on the machine starts, such as
+`opencode serve --port` for a test, isn't linked, as the worker can't watch it.
+A linked session whose server has gone is ended by the worker.
+For any other session the link says:
 
 - its **parent**: OpenCode's own when the session has one, else the one Upkeep
   named;

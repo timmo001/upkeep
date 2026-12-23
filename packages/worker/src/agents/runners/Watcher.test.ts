@@ -11,7 +11,8 @@
  * nothing: many old ones are left alone, restart or not, until one is updated
  * or runs again. A child keeps its own title. A turn OpenCode's restart cut off
  * is nudged once (and the server isn't told it went idle), and a nudge that
- * fails wakes the owning coordinator.
+ * fails wakes the owning coordinator. A linked session OpenCode doesn't list
+ * ends on its 404, never while OpenCode can't be reached.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -19,13 +20,21 @@ import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { SessionId } from "@upkeep/api/ids";
+import { Session } from "@upkeep/api/sessions/Schema";
 import {
   FakeOpenCode,
   type FakeSession,
 } from "@upkeep/opencode-client/testing";
-import { Duration, Effect, ManagedRuntime } from "effect";
+import { Duration, Effect, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { coordinatorSession, layer, newRecording, start } from "./testing.ts";
+import {
+  coordinatorSession,
+  layer,
+  machine,
+  newRecording,
+  type Recording,
+  start,
+} from "./testing.ts";
 import {
   gather,
   learnWithin,
@@ -781,6 +790,94 @@ test("a window the service doesn't know is left out, and a service without the u
   expect(recording.observed).toHaveLength(1);
   expect(recording.observed[0]?.contextPct).toBeUndefined();
   expect(recording.observed[0]?.activity).toBeUndefined();
+
+  await base.dispose();
+});
+
+/** A session the server has running on this machine that OpenCode here doesn't have. */
+const unlisted = (id: string, profile: string, startedAt: number) =>
+  Schema.decodeUnknownSync(Session)({
+    id,
+    title: "t",
+    role: "builder",
+    owner: { coordinator: "general" },
+    why: "Linked from OpenCode",
+    profile,
+    machine,
+    runner: "headless",
+    directory: "/d",
+    state: "running",
+    startedAt: new Date(startedAt).toISOString(),
+  });
+
+const gone = start - Duration.toMillis(learnWithin) - 1000;
+
+const serverHas = (...sessions: ReadonlyArray<Session>) => {
+  const recording = newRecording();
+
+  for (const session of sessions) {
+    recording.listed.push(session);
+    recording.known.add(session.id);
+  }
+
+  return recording;
+};
+
+const ends = (recording: Recording) =>
+  recording.observed.map((each) => [`${each.session}`, each.state]);
+
+test("a linked session OpenCode answers 404 for is ended, a new one at the next check", async () => {
+  const recording = serverHas(
+    unlisted("ses_gone", "unknown/unknown", gone),
+    unlisted("ses_new", "unknown/unknown", start),
+  );
+
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  await base.runPromise(pass);
+
+  expect(ends(recording)).toEqual([["ses_gone", "ended"]]);
+
+  recording.listed.shift();
+  await base.runPromise(TestClock.adjust(lookAgainEvery));
+  await base.runPromise(pass);
+
+  expect(ends(recording)).toEqual([
+    ["ses_gone", "ended"],
+    ["ses_new", "ended"],
+  ]);
+
+  await base.dispose();
+});
+
+test("a linked session isn't ended while OpenCode refuses connections", async () => {
+  const recording = serverHas(unlisted("ses_gone", "unknown/unknown", gone));
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  fake.down();
+  await base.runPromise(pass);
+
+  expect(ends(recording)).toEqual([]);
+
+  fake.back();
+  await base.runPromise(pass);
+
+  expect(ends(recording)).toEqual([["ses_gone", "ended"]]);
+
+  await base.dispose();
+});
+
+test("one of Upkeep's own sessions OpenCode doesn't list is never asked about by the linked check", async () => {
+  const recording = serverHas(unlisted("ses_worker", "p/m", gone));
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  await base.runPromise(pass);
+
+  expect(recording.asked).toEqual([]);
+  expect(ends(recording)).toEqual([]);
 
   await base.dispose();
 });

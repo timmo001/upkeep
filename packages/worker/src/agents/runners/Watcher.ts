@@ -16,7 +16,9 @@
  * to OpenCode) and is looked at again every pass while it was updated in the
  * last two minutes, every five while it's still live (running, or updated in
  * the last half hour), and not at all once it's idle and old, until it's
- * updated or runs again. When OpenCode restarts (its registration changes) or
+ * updated or runs again. A session linked on this machine that OpenCode doesn't
+ * list, on the first pass and every five minutes after, is asked about too, so
+ * one whose server has gone ends. When OpenCode restarts (its registration changes) or
  * is lost and found again, a session that was running and isn't now was cut
  * off mid-turn: it's told once to carry on, and when that fails its owner's
  * coordinator (General's, for a coordinator's own session) is woken with
@@ -37,6 +39,7 @@ import * as Registration from "@upkeep/opencode-client/Registration";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import {
   Clock,
+  DateTime,
   Duration,
   Effect,
   FileSystem,
@@ -48,6 +51,7 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import { Identity } from "../../runtime/Hello.ts";
 import { markingOfSession } from "./meta.ts";
 import { failureOf } from "./failure.ts";
 import {
@@ -143,6 +147,7 @@ export const make = Effect.gen(function* () {
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
   const coordinators = yield* CoordinatorsService;
+  const identity = yield* Identity;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const memories = new Map<string, Memory>();
@@ -549,6 +554,38 @@ export const make = Effect.gen(function* () {
 
   const passing = yield* Semaphore.make(1);
 
+  // When the server was last asked for this machine's linked sessions
+  let linksCheckedAt = Number.NEGATIVE_INFINITY;
+
+  /**
+   * Sessions linked on this machine that OpenCode doesn't list, such as one
+   * whose own server has gone, so it's asked about each and they can end. Only
+   * a link leaves the model unknown, so Upkeep's own sessions aren't among
+   * them.
+   */
+  const unlistedLinks = Effect.fnUntraced(function* (
+    listed: ReadonlyMap<string, Wire.SessionInfo>,
+    now: number,
+  ) {
+    if (now - linksCheckedAt < Duration.toMillis(lookAgainEvery)) return [];
+
+    const live = yield* sessions.list({
+      machine: identity.machine,
+      states: ["running", "waiting", "idle", "compacting"],
+    });
+
+    linksCheckedAt = now;
+
+    return live.flatMap((session) =>
+      session.profile === "unknown/unknown" &&
+      now - DateTime.toEpochMillis(session.startedAt) >
+        Duration.toMillis(learnWithin) &&
+      !listed.has(session.id)
+        ? [session.id]
+        : [],
+    );
+  });
+
   /** One look at every session, and at the answers waiting to be applied; one at a time. */
   const pass = passing.withPermits(1)(
     Effect.gen(function* () {
@@ -581,6 +618,7 @@ export const make = Effect.gen(function* () {
         ...byId.keys(),
         ...memories.keys(),
         ...[...holds.values()].map((hold) => hold.session),
+        ...(yield* unlistedLinks(byId, now)),
       ]);
 
       yield* Effect.forEach(
