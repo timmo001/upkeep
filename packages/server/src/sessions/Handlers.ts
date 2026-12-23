@@ -19,6 +19,7 @@ import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { DateTime, Effect, Layer } from "effect";
 import { claiming, Files } from "../requests/Files.ts";
+import { threadFor } from "../requests/thread.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
 
 const editors = ["dashboard", "cli", "plugin", "worker"] as const;
@@ -162,7 +163,7 @@ export const layer = Layer.unwrap(
             sessions
               .say(input)
               .pipe(
-                claiming(caller.token, input.files, input.key),
+                claiming(threadFor(caller), input.files, input.key),
                 provideFiles,
               ),
           ),
@@ -177,7 +178,7 @@ export const layer = Layer.unwrap(
             sessions
               .command(input)
               .pipe(
-                claiming(caller.token, input.files, input.key),
+                claiming(threadFor(caller), input.files, input.key),
                 provideFiles,
               ),
           ),

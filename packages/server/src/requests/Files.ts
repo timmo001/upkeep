@@ -3,11 +3,12 @@
  * the chat: a row each in `request_files` and the bytes in a file of their
  * own under the state folder's `requests`, readable by the server's user
  * alone (0600 in a 0700 folder). An upload is written to a part file and
- * renamed once it's whole, and belongs to its token's thread until a message
- * binds it, so one token can't send another's. It's a service of its own,
- * since Sessions reads a message's files as it delivers it and a revoked
- * token's files go with it, both below Requests. Uploads nothing bound within
- * an hour are swept away, and every file 30 days after it arrived.
+ * renamed once it's whole, and belongs to its uploader's thread (`thread.ts`)
+ * until a message binds it, so one light token can't send another's. It's a
+ * service of its own, since Sessions reads a message's files as it delivers it
+ * and a revoked light token's files go with it, both below Requests. Uploads
+ * nothing bound within an hour are swept away, and every file 30 days after it
+ * arrived.
  */
 import {
   maxAttachmentBytes,
@@ -97,8 +98,8 @@ export class Files extends Context.Service<
 >()("@upkeep/server/requests/Files") {}
 
 /**
- * Runs `use` with the files it names bound to a claim, so nobody sends another
- * token's; a failure sets them free to send again. A message with a key of its
+ * Runs `use` with the files it names bound to a claim, so nobody sends a file
+ * of another thread; a failure sets them free to send again. A message with a key of its
  * own claims under it, so sending it again with the same files still works.
  */
 export const claiming =

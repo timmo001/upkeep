@@ -921,6 +921,42 @@ test("attached files are read back only by their sender and the server's own cal
         ],
       };
 
+      // The user's files are shared by their devices and closed to a light one
+      const phone = Redacted.value(
+        (yield* infra.issueToken({ name: "Phone", scope: "dashboard" })).secret,
+      );
+      const mine = yield* fileOf(
+        yield* upload(dashboard, "mine.png", "image/png"),
+      );
+      const note = yield* fileOf(
+        yield* upload(dashboard, "note.png", "image/png"),
+      );
+
+      const shared = {
+        readers: [
+          (yield* read(mine.id, phone)).status,
+          (yield* read(mine.id, theirs)).status,
+          (yield* read(mine.id, another)).status,
+        ],
+        lightSend: (yield* send(theirs, "Mine now", [mine.id])).status,
+        otherDeviceSend: (yield* send(phone, "", [mine.id])).status,
+        // The chat's box claims them too, from whichever device sends
+        said: yield* HttpServer.addressFormattedWith((address) =>
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.say({
+              key: "shared-file",
+              session,
+              text: "Look",
+              files: [note.id],
+            }),
+          ).pipe(
+            Effect.provide(remote(address, phone)),
+            Effect.as("said"),
+            Effect.catch((error) => Effect.succeed(error._tag)),
+          ),
+        ),
+      };
+
       const folder = `${stateDir}/requests`;
       const onDisk = (yield* fs.readDirectory(folder)).length;
       const mode = Number((yield* fs.stat(`${folder}/${picture.id}`)).mode);
@@ -938,6 +974,8 @@ test("attached files are read back only by their sender and the server's own cal
         message: Option.getOrUndefined(decodeMessage(sent.body)),
         woken: wakes.map((wake) => wake.files),
         ids: [picture.id, drawing.id],
+        kept: [mine.id, note.id],
+        shared,
         ...before,
         mode: mode & 0o777,
         onDisk,
@@ -971,9 +1009,17 @@ test("attached files are read back only by their sender and the server's own cal
   });
   expect(result.readers).toEqual([404, 200, 200, 200, 401, 404]);
   expect(result.uploads).toEqual([403, 413, 200]);
+  expect(result.shared).toEqual({
+    readers: [200, 404, 404],
+    lightSend: 404,
+    otherDeviceSend: 200,
+    // Past the claim, with only the away machine to stop it
+    said: "NoRunner",
+  });
   expect(result.mode).toBe(0o600);
-  expect(result.onDisk).toBe(3);
-  expect(result.left).toEqual([]);
+  expect(result.onDisk).toBe(5);
+  // Revoking a light token takes its files and leaves the user's
+  expect(result.left.toSorted()).toEqual(result.kept.toSorted());
   expect(result.gone).toBe(404);
 });
 
