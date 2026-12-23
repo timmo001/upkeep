@@ -82,6 +82,7 @@ export class ModelPicker extends LitElement {
       color: var(--gw-color-text-secondary, GrayText);
       font: inherit;
       font-size: var(--gw-font-size-xs, 0.75rem);
+      overflow: hidden;
       cursor: pointer;
       transition: background var(--gw-motion-instant, 100ms)
         var(--gw-motion-easing, ease);
@@ -124,6 +125,7 @@ export class ModelPicker extends LitElement {
     .text {
       display: flex;
       min-inline-size: 0;
+      overflow: hidden;
     }
 
     .text .name {

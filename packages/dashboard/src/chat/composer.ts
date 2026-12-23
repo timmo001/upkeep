@@ -449,7 +449,7 @@ export class Composer extends LitElement {
 
     /* The queued count never shrinks: the model button gives way to it */
     .queue {
-      flex: 1 0 auto;
+      flex: none;
       white-space: nowrap;
     }
 
@@ -476,32 +476,43 @@ export class Composer extends LitElement {
       }
     }
 
-    /* Mid-turn with a queue and voice, 320px has no room for the model too */
-    @media (max-width: 21rem) {
-      .toolbar:has(.queue):has([data-stop]):has([data-swap])
-        slot[name="model"] {
+    /* Mid-turn with Clear and voice, a small phone has no room for the count too */
+    @media (max-width: 21.5rem) {
+      .toolbar:has([data-clear]):has([data-stop]):has([data-swap]) .queue {
         display: none;
       }
     }
 
-    /* Clear mid-turn on a phone: the buttons close up, so none is squeezed out */
-    @media (max-width: 26rem) {
+    /* Clear mid-turn on a phone: what can't be pressed closes up, so none is squeezed out */
+    @media (max-width: 30rem) {
       .toolbar:has([data-clear]):has([data-stop]) {
         padding-inline-start: var(--gw-space-2, 0.5rem);
+        gap: 0.125rem;
       }
 
-      .toolbar:has([data-clear]):has([data-stop]),
-      .toolbar:has([data-clear]):has([data-stop]) .act {
-        gap: 0.125rem;
+      .toolbar:has([data-clear]):has([data-stop]) [data-clear] {
+        margin-inline-start: 0.4375rem;
       }
     }
 
-    /* The model button takes what room it needs, and is first to give way when the bar is short of it */
+    /* The model button has the room the others leave, at the far end of it */
     slot[name="model"] {
-      display: block;
-      flex: 0 1 auto;
+      display: flex;
+      justify-content: flex-end;
+      flex: 1 1 0;
       min-inline-size: 0;
-      margin-inline-start: auto;
+      container-type: inline-size;
+    }
+
+    ::slotted([slot="model"]) {
+      min-inline-size: 0;
+    }
+
+    /* It goes first: too narrow to say which model, it isn't shown at all */
+    @container (width < 4.75rem) {
+      ::slotted([slot="model"]) {
+        display: none;
+      }
     }
 
     /* Stop and Send, at the toolbar's end */
@@ -510,6 +521,13 @@ export class Composer extends LitElement {
       display: flex;
       align-items: center;
       gap: var(--gw-space-2, 0.5rem);
+    }
+
+    /* Each button's press area reaches past its edges to 44px, so no two sit closer than that */
+    @media (any-pointer: coarse) {
+      .act {
+        gap: 0.5625rem;
+      }
     }
 
     .attach,
