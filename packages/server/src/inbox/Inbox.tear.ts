@@ -19,7 +19,7 @@
  * answer per item and exactly the ones the Inbox routed to it; and that an
  * Inbox question whose item was answered elsewhere, superseded or withdrawn
  * is withdrawn once, never for an item still open or answered in the Inbox;
- * and that a permissions thread is asked to be archived once, only when
+ * and that a permission's own thread is asked to be archived once, only when
  * nothing in it is open, and when its last permission is closed.
  */
 import {
@@ -833,7 +833,7 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
         ).toEqual(1);
     }
 
-    // A permissions thread is asked to be archived once, and only when
+    // A permission's own thread is asked to be archived once, and only when
     // nothing in it is left open; when the doors stayed up, once its
     // permissions have all been closed, it is
     for (const [thread, count] of Object.entries(snap.archived)) {

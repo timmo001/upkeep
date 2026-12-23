@@ -1420,7 +1420,7 @@ test("a permission thread of its own is archived with its card, and a question t
   expect(result.all).toContainEqual([two, true]);
 });
 
-test("one reply in a permissions thread answers each permission it has an answer for, with a scope for Allow for", async () => {
+test("one reply answers each permission it has an answer for, with a scope for Allow for", async () => {
   const result = await run(
     Effect.gen(function* () {
       const inbox = yield* Inbox;
@@ -1939,7 +1939,7 @@ test("a later reply fills in the work a thread's session gained after the first,
   expect(result.last).toEqual([[WorkId.make("work_one"), homeAssistant]]);
 });
 
-test("a permissions thread is reused only while one of its items is open", async () => {
+test("a permission with no work thread never goes into an earlier one's, withdrawn or not", async () => {
   const result = await run(
     Effect.gen(function* () {
       const held = yield* Held.Service;

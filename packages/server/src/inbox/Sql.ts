@@ -91,6 +91,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  Struct,
 } from "effect";
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
@@ -1324,11 +1325,10 @@ export const layerSql = Layer.effect(
           const other = cards.find((card) => card.held === undefined);
 
           yield* onward(
-            {
-              ...reply,
+            Struct.assign(reply, {
               text: typedWords(reply.text),
               answers: Object.fromEntries(rest),
-            },
+            }),
             [],
             plan({ thread: state.thread, answered: other, open: [] }),
           );

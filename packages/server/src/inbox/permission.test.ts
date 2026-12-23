@@ -15,7 +15,7 @@ import {
   SessionId,
 } from "@upkeep/api/ids";
 import * as Work from "@upkeep/api/work/Service";
-import { Effect, type Layer, type Scope } from "effect";
+import { DateTime, Effect, type Layer, type Scope } from "effect";
 import { serverHooks } from "../machines/testing.ts";
 import {
   attachDoor,
@@ -92,6 +92,7 @@ const reply = (
   message: InboxMessageId.make(`reply-${++replies}`),
   text: body.text ?? "",
   answers: body.answers ?? {},
+  at: DateTime.makeUnsafe("2026-12-19T12:00:00.000Z"),
   ...(body.inReplyTo !== undefined && {
     inReplyTo: InboxMessageId.make(body.inReplyTo),
   }),
