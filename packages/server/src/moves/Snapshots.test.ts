@@ -92,7 +92,17 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
 
       yield* snapshots.skip(one, alpha, "too big");
 
-      const moved = yield* snapshots.copyToMove(one, MoveId.make("mv_one"));
+      const moved = yield* snapshots.copyToMove(
+        one,
+        alpha,
+        MoveId.make("mv_one"),
+      );
+
+      const notThere = yield* snapshots.copyToMove(
+        one,
+        beta,
+        MoveId.make("mv_beta"),
+      );
 
       const move = yield* packs
         .read("mv_one")
@@ -112,10 +122,11 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
       const elsewhere = {
         rows: yield* rows,
         files: yield* fs.readDirectory(folder),
+        moved: yield* snapshots.copyToMove(two, beta, MoveId.make("mv_two")),
       };
 
       yield* fs.writeFileString(`${folder}/ses_gone.pack.part`, "half");
-      yield* snapshots.sweep(new Set(["ses_one"]));
+      yield* snapshots.sweep(new Map([["ses_one", alpha]]));
 
       const swept = {
         rows: yield* rows,
@@ -123,11 +134,12 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
       };
 
       yield* TestClock.adjust("8 days");
-      yield* snapshots.sweep(new Set(["ses_one"]));
+      yield* snapshots.sweep(new Map([["ses_one", alpha]]));
 
       return {
         modes,
         moved,
+        notThere,
         move,
         skipped,
         elsewhere,
@@ -142,6 +154,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
 
   expect(outcome.modes).toEqual([0o700, 0o600]);
   expect(outcome.moved).toBe(true);
+  expect(outcome.notThere).toBe(false);
   expect(outcome.move).toBe("the copy of ses_one");
   expect(outcome.skipped).toEqual([
     { session: "ses_one", bytes: 19, skipped: "too big" },
@@ -153,6 +166,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
       { session: "ses_two", bytes: 0, skipped: "too big" },
     ],
     files: ["ses_one.pack"],
+    moved: false,
   });
   expect(outcome.swept).toEqual({
     rows: [{ session: "ses_one", bytes: 19, skipped: "too big" }],
@@ -223,8 +237,8 @@ test("a session says it has a copy until it ends or reaches the machine that hol
         before,
         after: [yield* held(ending.id), yield* held(moving.id)],
         copies: [
-          yield* snapshots.copyToMove(ending.id, MoveId.make("mv_a")),
-          yield* snapshots.copyToMove(moving.id, MoveId.make("mv_b")),
+          yield* snapshots.copyToMove(ending.id, alpha, MoveId.make("mv_a")),
+          yield* snapshots.copyToMove(moving.id, alpha, MoveId.make("mv_b")),
         ],
       };
     }).pipe(Effect.provide(kept)),
@@ -235,4 +249,66 @@ test("a session says it has a copy until it ends or reaches the machine that hol
     after: [undefined, undefined],
     copies: [false, false],
   });
+});
+
+test("a copy goes once its session is on another machine, and the new machine's own stays", async () => {
+  const kept = keeper.pipe(Layer.provideMerge(layer));
+
+  const outcome = await Effect.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const sessions = yield* Sessions.Service;
+      const snapshots = yield* Snapshots;
+      const relocation = yield* Relocation;
+
+      yield* fixture.connect("alpha", { tools: ["opencode"] });
+      yield* fixture.connect("beta", { tools: ["opencode"] });
+
+      const settle = Effect.gen(function* () {
+        for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+      });
+
+      const moving = yield* sessions.start({
+        title: "Worker",
+        role: "builder",
+        why: "To be copied",
+        prompt: "go",
+        machine: alpha,
+      });
+
+      const keep = (machine: MachineId) =>
+        snapshots.keep({
+          session: moving.id,
+          machine,
+          pack: text("{}"),
+          left: [],
+        });
+
+      yield* keep(alpha);
+      yield* relocation.relocate({
+        session: moving.id,
+        machine: beta,
+        runner: moving.runner,
+        directory: moving.directory,
+      });
+      yield* settle;
+
+      const moved = yield* snapshots.copyToMove(
+        moving.id,
+        alpha,
+        MoveId.make("mv_a"),
+      );
+
+      yield* keep(beta);
+      yield* sessions.observe({ session: moving.id, state: "idle" });
+      yield* settle;
+
+      return [
+        moved,
+        yield* snapshots.copyToMove(moving.id, beta, MoveId.make("mv_b")),
+      ];
+    }).pipe(Effect.provide(kept)),
+  );
+
+  expect(outcome).toEqual([false, true]);
 });

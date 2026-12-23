@@ -3,9 +3,9 @@
  * would carry it, in `snapshots` under the state folder (0600 in a 0700
  * folder, as `Packs.ts`), with what the dashboard says about it in
  * `session_snapshots`. A copy is as private as the session, so no route gives
- * it back and nothing logs it. `keeper` drops a copy when its session ends or
- * reaches the machine that holds the copies, and sweeps the dead and the old
- * at start.
+ * it back and nothing logs it. `keeper` drops a copy when its session ends,
+ * leaves the machine it was taken on or reaches the machine that holds the
+ * copies, and sweeps those and the old at start.
  */
 import { MachineId, SessionId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -58,14 +58,21 @@ export class Snapshots extends Context.Service<
     readonly attach: (
       sessions: ReadonlyArray<Session>,
     ) => Effect.Effect<ReadonlyArray<Session>>;
-    /** Makes the session's copy the move's pack; false when there's none. */
+    /** Makes the session's copy the move's pack; false when there's none from `machine`, the one it's on. */
     readonly copyToMove: (
       session: SessionId,
+      machine: MachineId,
       move: MoveId,
     ) => Effect.Effect<boolean, PlatformError>;
-    readonly remove: (session: SessionId) => Effect.Effect<void>;
-    /** Deletes every copy but the ones of `live` sessions taken within the last week. */
-    readonly sweep: (live: ReadonlySet<string>) => Effect.Effect<void>;
+    /** Drops the session's copy, unless it's from `on`, the machine that still has a use for it. */
+    readonly remove: (
+      session: SessionId,
+      on?: MachineId,
+    ) => Effect.Effect<void>;
+    /** Deletes every copy but those taken within the last week from the machine their session is on, of the `live` ones. */
+    readonly sweep: (
+      live: ReadonlyMap<string, MachineId>,
+    ) => Effect.Effect<void>;
   }
 >()("@upkeep/server/moves/Snapshots") {}
 
@@ -178,28 +185,35 @@ const make = (files: PackFiles) =>
       });
     });
 
-    const copyToMove = Effect.fn("Snapshots.copyToMove")(function* (
-      session: SessionId,
-      move: MoveId,
-    ) {
-      const kept = yield* files.read(session);
+    const copyToMove = Effect.fn("Snapshots.copyToMove")(
+      function* (session: SessionId, machine: MachineId, move: MoveId) {
+        const row = yield* rowOf(session);
 
-      if (Option.isNone(kept)) return false;
+        if (row === undefined || row.machine !== machine || row.bytes === 0)
+          return false;
 
-      yield* packs.write(move, kept.value);
+        const kept = yield* files.read(session);
 
-      return true;
-    });
+        if (Option.isNone(kept)) return false;
+
+        yield* packs.write(move, kept.value);
+
+        return true;
+      },
+      (effect) => writing.withPermits(1)(effect),
+    );
 
     const remove = Effect.fn("Snapshots.remove")(
-      function* (session: SessionId) {
-        if ((yield* rowOf(session)) !== undefined) yield* drop(session);
+      function* (session: SessionId, on?: MachineId) {
+        const row = yield* rowOf(session);
+
+        if (row !== undefined && row.machine !== on) yield* drop(session);
       },
       (effect) => writing.withPermits(1)(effect),
     );
 
     const sweep = Effect.fn("Snapshots.sweep")(
-      function* (live: ReadonlySet<string>) {
+      function* (live: ReadonlyMap<string, MachineId>) {
         const oldest = DateTime.formatIso(
           DateTime.subtract(yield* DateTime.now, keptFor),
         );
@@ -211,7 +225,7 @@ const make = (files: PackFiles) =>
         const kept = new Set<string>();
 
         for (const row of rows)
-          if (live.has(row.session) && row.taken_at >= oldest) {
+          if (live.get(row.session) === row.machine && row.taken_at >= oldest) {
             if (row.bytes > 0) kept.add(row.session);
           } else yield* drop(row.session);
 
@@ -251,10 +265,10 @@ export const keeper = Layer.effectDiscard(
     });
 
     yield* snapshots.sweep(
-      new Set(
+      new Map(
         live
           .filter((session) => wanted(session, coordinatorMachine))
-          .map((session) => session.id),
+          .map((session) => [session.id, session.machine]),
       ),
     );
 
@@ -262,9 +276,12 @@ export const keeper = Layer.effectDiscard(
       Stream.runForEach((session) =>
         infra.settings().pipe(
           Effect.flatMap((settings) =>
-            wanted(session, settings.coordinatorMachine)
-              ? Effect.void
-              : snapshots.remove(session.id),
+            snapshots.remove(
+              session.id,
+              wanted(session, settings.coordinatorMachine)
+                ? session.machine
+                : undefined,
+            ),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning(`Couldn't drop ${session.id}'s copy`, cause),

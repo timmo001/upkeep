@@ -240,7 +240,7 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
           yield* put(worker.id, onAlpha, copy),
         ];
 
-        yield* snapshots.copyToMove(worker.id, MoveId.make("mv_copy"));
+        yield* snapshots.copyToMove(worker.id, alpha, MoveId.make("mv_copy"));
 
         const kept = yield* (yield* Packs).read("mv_copy");
 
