@@ -1566,6 +1566,43 @@ test("in a session's thread with a card, a reply nobody read before it is passed
   await runtime.dispose();
 });
 
+test("a reply under a card that the Inbox delivered itself isn't passed on again, and an answer or a verdict on it still is", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const under = await cardInto(runtime, thread);
+
+  const delivered = (message: ReturnType<typeof inbox.person>) => {
+    if (message !== undefined)
+      message.delivery = { state: "delivered", session: "ses_coord" };
+
+    return message?.id ?? "";
+  };
+
+  delivered(inbox.person(thread, "why?", {}, { replyTo: under }));
+
+  const waiting =
+    inbox.person(thread, "and this?", {}, { replyTo: under })?.id ?? "";
+
+  const answer = delivered(
+    inbox.person(thread, "", { q1: "Allow" }, { replyTo: under }),
+  );
+
+  const verdict = delivered(inbox.review(thread, under, "approved", ""));
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([
+    waiting,
+    answer,
+    verdict,
+  ]);
+
+  await runtime.dispose();
+});
+
 test("a later look at a thread passes on nothing the first one left as answered", async () => {
   server.sessions = [coordinator()];
 

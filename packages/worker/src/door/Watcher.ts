@@ -540,11 +540,22 @@ export const make = Effect.gen(function* () {
               !(yield* passedOn(message)))
           : index < answered;
 
+      // A reply under a card that the Inbox already handed to the thread's
+      // agent isn't passed on to wake it again. An answer or a verdict on it
+      // still is: the server takes those
+      const woken =
+        joined &&
+        session === undefined &&
+        message.delivery?.state === "delivered" &&
+        mine.length === 0 &&
+        message.review_verdict == null;
+
       if (
         // The session answered it itself, or another agent that isn't it
         // took it first (never ingested, when it's the session's own read,
         // or the agent that read it, or one that replied to it, was its
         // coordinator's own)
+        woken ||
         index <= replied ||
         index <= passedMark ||
         (elsewhere && !forwarded) ||
