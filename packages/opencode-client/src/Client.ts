@@ -183,6 +183,10 @@ export class OpenCode extends Context.Service<
     readonly config: (
       directory: string,
     ) => Effect.Effect<Wire.Config, CallError>;
+    /** The folders the service has loaded, each of which it rebuilds on a reload. */
+    readonly loaded: () => Effect.Effect<ReadonlyArray<string>, CallError>;
+    /** Lets go of a loaded folder; it loads again when next used. */
+    readonly unload: (directory: string) => Effect.Effect<void, CallError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
     readonly messages: (
@@ -638,6 +642,13 @@ export class OpenCode extends Context.Service<
           ).pipe(Effect.map((found) => found.data)),
         config: (directory) =>
           plain(decoded(Wire.Config, "GET", `/api/config?${at(directory)}`)),
+        loaded: () =>
+          plain(decoded(Wire.Locations, "GET", "/api/debug/location")).pipe(
+            Effect.map((all) => all.map((each) => each.directory)),
+          ),
+        // The folder goes in the query: in a body it answers 204 and unloads nothing
+        unload: (directory) =>
+          plain(done(send("DELETE", `/api/debug/location?${at(directory)}`))),
         wait: (session) =>
           done(
             send(
@@ -817,6 +828,9 @@ export class OpenCode extends Context.Service<
       agents: () => none,
       references: () => none,
       config: () => none,
+      // Nothing is loaded where there's no OpenCode
+      loaded: () => Effect.succeed([]),
+      unload: () => none,
       wait: () => none,
       messages: () => none,
       lastAssistantText: () => none,

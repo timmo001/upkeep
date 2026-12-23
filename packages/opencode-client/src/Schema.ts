@@ -72,6 +72,11 @@ export const Active = Schema.Struct({
   data: Schema.Record(Schema.String, Schema.Json),
 });
 
+/** The folders OpenCode has loaded, from a debug endpoint an update may change. */
+export const Locations = Schema.Array(
+  Schema.Struct({ directory: Schema.String }),
+);
+
 /** One message of a session's transcript, of any type OpenCode keeps. */
 export const MessageInfo = Schema.Struct({
   id: Schema.String,

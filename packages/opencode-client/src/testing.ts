@@ -209,6 +209,10 @@ export class FakeOpenCode {
     files: ReadonlyArray<{ uri: string; name: string }>;
     skills: ReadonlyArray<string>;
   }> = [];
+  /** The folders it has loaded, which the debug endpoints list and unload. */
+  readonly loaded = new Set<string>();
+  /** While set, the location endpoints never answer. */
+  hung = false;
   /** Every command run, in order. */
   readonly commands: Array<{
     session: string;
@@ -732,6 +736,21 @@ export class FakeOpenCode {
         root === "reference")
     )
       return this.listed(request, root);
+
+    if (root === "debug" && id === "location") {
+      if (this.hung) return Effect.never;
+
+      if (request.method === "GET")
+        return this.json(
+          request,
+          200,
+          [...this.loaded].map((directory) => ({ directory })),
+        );
+
+      this.loaded.delete(url.searchParams.get("location[directory]") ?? "");
+
+      return this.json(request, 204);
+    }
 
     if (root === "config" && request.method === "GET")
       return this.json(request, 200, this.lists.config ?? []);
