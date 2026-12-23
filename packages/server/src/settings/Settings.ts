@@ -9,6 +9,7 @@ import {
   Profiles as ProfilesSchema,
   Settings as SettingsSchema,
   SettingsRefused,
+  type LoadLimits,
   type Profiles,
   type Settings,
   type SettingsSave,
@@ -57,6 +58,22 @@ const changedKeys = <T extends object>(previous: T, next: T, prefix = "") =>
 const list = (keys: ReadonlyArray<string>) =>
   keys.length === 0 ? "none" : keys.join(", ");
 
+/** Why load limits can't work, if they can't. The floors keep the lower limits a machine calms down under above zero. */
+const senseless = ({ full, stressed, loadMultiple }: LoadLimits) => {
+  if ([full.memory, full.swap, stressed.memory, stressed.swap].some(over100))
+    return "A memory or swap limit can't be over 100%";
+
+  if (full.memory < 10 || full.swap < 15 || loadMultiple < 0.5)
+    return "Full can't be under 10% memory, 15% swap or half the threads";
+
+  if (stressed.memory < full.memory || stressed.swap < full.swap)
+    return "Stressed can't be under full";
+
+  return undefined;
+};
+
+const over100 = (percent: number) => percent > 100;
+
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const log = yield* Log.Service;
@@ -101,13 +118,22 @@ export const make = Effect.gen(function* () {
     const {
       coordinatorMachine = previous.coordinatorMachine ?? null,
       homeCoordinator = previous.homeCoordinator ?? null,
+      loadLimits = previous.loadLimits ?? null,
       ...rest
     } = input;
+
+    const refused = loadLimits === null ? undefined : senseless(loadLimits);
+
+    if (refused !== undefined)
+      return yield* new SettingsRefused({
+        message: `${refused}, so nothing was saved.`,
+      });
 
     const next: Settings = {
       ...rest,
       ...(coordinatorMachine !== null && { coordinatorMachine }),
       ...(homeCoordinator !== null && { homeCoordinator }),
+      ...(loadLimits !== null && { loadLimits }),
     };
 
     yield* write("settings", Schema.encodeSync(settingsJson)(next));

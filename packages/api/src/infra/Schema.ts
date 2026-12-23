@@ -28,6 +28,30 @@ export const Person = Schema.String.check(
   Schema.isPattern(/^person\.[a-z0-9_]+$/),
 );
 
+/** A machine's memory and swap, in percent used. */
+const MemoryLimit = Schema.Struct({
+  memory: Schema.Finite,
+  swap: Schema.Finite,
+});
+
+/**
+ * When a machine counts as full or stressed. `loadMultiple` is how many times
+ * its threads the 5 minute load average reaches before it's full.
+ */
+export const LoadLimits = Schema.Struct({
+  full: MemoryLimit,
+  stressed: MemoryLimit,
+  loadMultiple: Schema.Finite,
+});
+
+export interface LoadLimits extends Schema.Schema.Type<typeof LoadLimits> {}
+
+export const defaultLoadLimits: LoadLimits = {
+  full: { memory: 75, swap: 55 },
+  stressed: { memory: 85, swap: 75 },
+  loadMultiple: 1.5,
+};
+
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
   /** When it runs is its automation's own schedule. */
@@ -54,6 +78,8 @@ export const Settings = Schema.Struct({
   coordinatorMachine: Schema.optionalKey(MachineId),
   /** The coordinator that answers light users and speakers. Left out, General. */
   homeCoordinator: Schema.optionalKey(CoordinatorId),
+  /** When a machine counts as full or stressed. Left out, `defaultLoadLimits`. */
+  loadLimits: Schema.optionalKey(LoadLimits),
   /** The Herdr connector's optional terminal opener. */
   terminalOpener: Schema.optionalKey(Schema.String),
   /** The Herdr workspace each coordinator's visible sessions open in. */
@@ -83,14 +109,15 @@ export const Settings = Schema.Struct({
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
 /**
- * What a save sends: the whole settings, except that `coordinatorMachine` and
- * `homeCoordinator` keep what's stored when left out, so a client that doesn't
- * know one can't clear it. `null` clears it.
+ * What a save sends: the whole settings, except that `coordinatorMachine`,
+ * `homeCoordinator` and `loadLimits` keep what's stored when left out, so a
+ * client that doesn't know one can't clear it. `null` clears it.
  */
 export const SettingsSave = Schema.Struct({
   ...Settings.fields,
   coordinatorMachine: Schema.optionalKey(Schema.NullOr(MachineId)),
   homeCoordinator: Schema.optionalKey(Schema.NullOr(CoordinatorId)),
+  loadLimits: Schema.optionalKey(Schema.NullOr(LoadLimits)),
 });
 
 export interface SettingsSave extends Schema.Schema.Type<typeof SettingsSave> {}

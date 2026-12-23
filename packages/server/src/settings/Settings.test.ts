@@ -99,7 +99,13 @@ test("settings read back as set, and a change writes one notable system row nami
   ]);
 });
 
-test("a save that leaves out who answers or where coordinators run keeps them, and null clears them", async () => {
+test("a save that leaves out who answers, where coordinators run or the load limits keeps them, and null clears them", async () => {
+  const loadLimits = {
+    full: { memory: 60, swap: 40 },
+    stressed: { memory: 80, swap: 70 },
+    loadMultiple: 2,
+  };
+
   const saved = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
@@ -109,6 +115,7 @@ test("a save that leaves out who answers or where coordinators run keeps them, a
         Struct.assign(before, {
           homeCoordinator: CoordinatorId.make("upkeep"),
           coordinatorMachine: MachineId.make("desk"),
+          loadLimits,
         }),
       );
 
@@ -119,6 +126,7 @@ test("a save that leaves out who answers or where coordinators run keeps them, a
         Struct.assign(before, {
           homeCoordinator: null,
           coordinatorMachine: null,
+          loadLimits: null,
         }),
       );
 
@@ -129,6 +137,7 @@ test("a save that leaves out who answers or where coordinators run keeps them, a
   expect(saved.kept).toMatchObject({
     homeCoordinator: "upkeep",
     coordinatorMachine: "desk",
+    loadLimits,
   });
   expect(saved.cleared).toEqual(saved.before);
 });
