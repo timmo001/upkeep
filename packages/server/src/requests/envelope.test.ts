@@ -140,7 +140,7 @@ test("the user's own message is theirs: full access, nothing held, and not a req
   expect(sent.split("\n")).toEqual(
     expect.arrayContaining([
       "A message from the user, sent through the simple page.",
-      "From: the user (Laptop), with full access: not a light user",
+      "From: Alex, the user (Laptop), with full access: not a light user",
       "Their words, quoted:",
       "> Remind me to water the plants",
     ]),
