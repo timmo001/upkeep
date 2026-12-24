@@ -53,6 +53,11 @@ export interface Connection {
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
 }
 
+/** Bun's fetch drops a request that's been silent for minutes, and a start on a busy machine is: the caller would start it again. */
+const noIdleTimeout: globalThis.RequestInit & { readonly timeout: false } = {
+  timeout: false,
+};
+
 /** Callers in the group's client, by tag: typed per tag there, looked up by name here. */
 type Caller<Out> = (payload: unknown) => Out;
 
@@ -95,9 +100,17 @@ const build = (connection: Connection, url: string) =>
       RpcClient.layerProtocolHttp({
         url,
         transformClient: (http) =>
-          HttpClient.mapRequest(
-            http,
-            HttpClientRequest.bearerToken(Redacted.value(connection.token)),
+          http.pipe(
+            HttpClient.mapRequest(
+              HttpClientRequest.bearerToken(Redacted.value(connection.token)),
+            ),
+            HttpClient.transform((response) =>
+              Effect.provideService(
+                response,
+                FetchHttpClient.RequestInit,
+                noIdleTimeout,
+              ),
+            ),
           ),
       }),
     ),

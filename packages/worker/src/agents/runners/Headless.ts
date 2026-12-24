@@ -58,7 +58,11 @@ export const scratchDirectory = (key: string) =>
     return directory;
   });
 
-/** The session OpenCode has here for a key, when there is one, archived or not. */
+/**
+ * The session OpenCode has here for a key, when there is one, archived or not.
+ * A key is only asked for again soon after its first start, so an archived one
+ * is among the newest.
+ */
 export const findByKey = (
   oc: OpenCode["Service"],
   key: string,
@@ -75,7 +79,7 @@ export const findByKey = (
     Effect.flatMap((live) =>
       Option.isSome(live)
         ? Effect.succeed(live)
-        : Effect.map(oc.list({ archived: true }), named),
+        : Effect.map(oc.list({ archived: true, newest: true }), named),
     ),
   );
 };

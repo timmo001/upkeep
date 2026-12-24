@@ -139,6 +139,38 @@ test("a start interrupted before its prompt lands gives the session up", async (
   await runtime.dispose();
 });
 
+test("a slow start holds up a retry of itself, which finds its session, and no other start", async () => {
+  const runtime = open();
+  let release = () => {};
+
+  const start = (key: string) =>
+    runtime.runPromise(
+      Effect.flatMap(SessionRunner, (runner) => runner.start(run(key))),
+    );
+
+  fake.promptGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  const slow = start("k");
+
+  await until(() => fake.count(promptRoute) > 0);
+  fake.promptGate = undefined;
+
+  const retried = start("k");
+  const other = await start("other");
+
+  expect(other.title).toBe("Session other");
+  expect(keyed("k")).toHaveLength(1);
+
+  release();
+
+  expect((await retried).id).toBe((await slow).id);
+  expect(fake.sessions.size).toBe(2);
+
+  await runtime.dispose();
+});
+
 test("a start that finished is found again after the runners restart, not remade", async () => {
   const first = open();
 

@@ -56,6 +56,8 @@ export interface UpdateInput {
 export interface ListInput {
   /** Archived sessions instead of the live ones; live ones by default. */
   readonly archived?: boolean | undefined;
+  /** Only the newest 100: there can be thousands archived, at a second or so a page. */
+  readonly newest?: boolean | undefined;
 }
 
 /** A file that goes with a prompt: where OpenCode reads it, and the name it shows. */
@@ -466,11 +468,12 @@ export class OpenCode extends Context.Service<
 
       const pages = Effect.fnUntraced(function* (
         first: URLSearchParams,
+        most = 100,
       ): Effect.fn.Return<ReadonlyArray<Wire.SessionInfo>, SessionError> {
         const found: Array<Wire.SessionInfo> = [];
         let cursor: string | undefined;
 
-        for (let count = 0; count < 100; count++) {
+        for (let count = 0; count < most; count++) {
           // The cursor carries the filters and the order of the first page.
           const query =
             cursor === undefined
@@ -500,6 +503,7 @@ export class OpenCode extends Context.Service<
             order: "desc",
             limit: "100",
           }),
+          options.newest === true ? 1 : undefined,
         );
 
       const messages = (session: string, input: MessagesInput = {}) => {

@@ -55,6 +55,9 @@ import * as Transcript from "./Transcript.ts";
 /** The most message keys remembered. */
 export const sentKeys = 1_000;
 
+/** How many sessions start at once: each may boot a folder in OpenCode, which takes seconds. */
+const startsAtOnce = 4;
+
 const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
 
 /** For a command OpenCode may have run without saying so. */
@@ -73,7 +76,8 @@ export const layer = Layer.effect(
     const config = yield* WorkerConfig;
     const runners = yield* config.section("runners", Herdr.RunnersConfig);
     const terminals = yield* Herdr.make(runners.herdr?.attach);
-    const lock = yield* Semaphore.make(1);
+    const starts = yield* Semaphore.make(startsAtOnce);
+    const startLocks = new Map<string, Semaphore.Semaphore>();
     const messageLock = yield* Semaphore.make(1);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -267,7 +271,15 @@ export const layer = Layer.effect(
           ),
           Effect.orElseSucceed((): ReadonlyArray<SessionId> => []),
         ),
-      start: (input) => lock.withPermits(1)(begin(input)),
+      // One at a time for a key, so a retry finds what the first try made
+      start: (input) =>
+        Effect.suspend(() => {
+          const lock = startLocks.get(input.key) ?? Semaphore.makeUnsafe(1);
+
+          keep(startLocks, input.key, lock);
+
+          return lock.withPermits(1)(starts.withPermits(1)(begin(input)));
+        }),
       message: ({ key, session, message, files, skills, steer }) =>
         // Under the lock, so a steer's interrupt and its prompt are one step:
         // no other message lands between them. Not until the sessions here
