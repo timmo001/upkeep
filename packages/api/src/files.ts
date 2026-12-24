@@ -117,9 +117,11 @@ export interface RequestFile extends Schema.Schema.Type<typeof RequestFile> {}
 /**
  * A short-lived address for one file, from `POST <requestFilesPath>/<id>/link`:
  * `url` is a path on the server that needs no token, for `<video>` to play.
+ * `download` is one that saves the file instead; an older server sends none.
  */
 export const RequestFileLink = Schema.Struct({
   url: Schema.NonEmptyString,
+  download: Schema.optionalKey(Schema.NonEmptyString),
   expiresAt: Instant,
 });
 

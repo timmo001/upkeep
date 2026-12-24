@@ -444,8 +444,9 @@ byte ranges, so a video plays and skips without being fetched whole.
 
 `<video>` sends no token, so a page asks for a signed address first:
 `POST /api/requests/files/<id>/link`, with its token, answers
-`{ "url", "expiresAt" }`. `url` is a path on the server that opens that one
-file without a token until `expiresAt`, 15 minutes on. Each use checks again
+`{ "url", "download", "expiresAt" }`. `url` is a path on the server that opens that one
+file without a token until `expiresAt`, 15 minutes on, and `download` is one
+that saves it instead of showing it. Each use checks again
 that the token still exists and may still open the file. An address that has run
 out, or that a restart of the server ended, is refused with a 401: ask for a new
 one, and to carry on mid-play set it as the `src`, restore `currentTime` once

@@ -268,7 +268,10 @@ const disposition = (name: string) => {
 /** Who may read files back: the server's own callers any, a light token its own. */
 const readers: ReadonlyArray<TokenScope> = [...askers, "plugin", "worker"];
 
-type Reader = Pick<Caller, "scope" | "token">;
+type Reader = Pick<Caller, "scope" | "token"> & {
+  /** Asked through an address that saves the file, whatever it is. */
+  readonly saves?: boolean;
+};
 
 /** The file, when this token may open it: another's reads as none at all, so its id says nothing. */
 const openedBy = Effect.fnUntraced(function* (id: string, reader: Reader) {
@@ -300,7 +303,7 @@ const readerOf = Effect.fnUntraced(function* (id: string) {
   const signedBy = signedFor(id, query, yield* Clock.currentTimeMillis);
 
   const token = (yield* (yield* Infra.Service).tokens()).find((each) =>
-    Option.contains(signedBy, each.id),
+    Option.exists(signedBy, (address) => address.token === each.id),
   );
 
   if (token === undefined)
@@ -308,7 +311,11 @@ const readerOf = Effect.fnUntraced(function* (id: string) {
       message: "This address no longer works: make another",
     });
 
-  return { token: token.id, scope: token.scope } satisfies Reader;
+  return {
+    token: token.id,
+    scope: token.scope,
+    saves: Option.exists(signedBy, (address) => address.saves),
+  } satisfies Reader;
 });
 
 const linked = HttpRouter.add(
@@ -325,8 +332,12 @@ const linked = HttpRouter.add(
 
     const expiresAt = DateTime.addDuration(yield* DateTime.now, linkLasts);
 
+    const address = (saves: boolean) =>
+      `${requestFilesPath}/${id}?${signed(id, caller.value.token, DateTime.toEpochMillis(expiresAt), saves)}`;
+
     return yield* HttpServerResponse.schemaJson(RequestFileLink)({
-      url: `${requestFilesPath}/${id}?${signed(id, caller.value.token, DateTime.toEpochMillis(expiresAt))}`,
+      url: address(false),
+      download: address(true),
       expiresAt,
     });
   }).pipe(
@@ -343,7 +354,7 @@ const downloaded = HttpRouter.add(
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const { id = "" } = yield* HttpRouter.params;
-    const reader = yield* readerOf(id);
+    const reader: Reader = yield* readerOf(id);
 
     if (!readers.includes(reader.scope)) return wrongScope;
 
@@ -359,7 +370,9 @@ const downloaded = HttpRouter.add(
       "x-content-type-options": "nosniff",
       "cache-control": "private, no-store",
       "accept-ranges": "bytes",
-      ...(!shown && { "content-disposition": disposition(file.name) }),
+      ...((!shown || reader.saves === true) && {
+        "content-disposition": disposition(file.name),
+      }),
     };
 
     const range = rangeOf(

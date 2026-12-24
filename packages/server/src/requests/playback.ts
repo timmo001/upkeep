@@ -12,18 +12,31 @@ export const linkLasts = Duration.minutes(15);
 
 const key = randomBytes(32);
 
-const signature = (id: string, token: string, expires: string) =>
-  createHmac("sha256", key).update(`${id}\n${token}\n${expires}`).digest();
+const signature = (
+  id: string,
+  token: string,
+  expires: string,
+  saves: boolean,
+) =>
+  createHmac("sha256", key)
+    .update(`${id}\n${token}\n${expires}\n${saves ? "save" : "show"}`)
+    .digest();
 
-/** The query of the file's address for `token`, open until `expires` in epoch milliseconds. `sig` is a name the server's errors redact; its log drops the query. */
-export const signed = (id: string, token: string, expires: number) =>
+/** The query of the file's address for `token`, open until `expires` in epoch milliseconds, which saves the file when `saves` and shows it otherwise. `sig` is a name the server's errors redact; its log drops the query. */
+export const signed = (
+  id: string,
+  token: string,
+  expires: number,
+  saves = false,
+) =>
   new URLSearchParams({
     token,
     expires: `${expires}`,
-    sig: signature(id, token, `${expires}`).toString("hex"),
+    ...(saves && { download: "1" }),
+    sig: signature(id, token, `${expires}`, saves).toString("hex"),
   }).toString();
 
-/** The token an address was made for, when it's this file's, as it was made and not yet expired. */
+/** The token an address was made for and whether it saves, when it's this file's, as it was made and not yet expired. */
 export const signedFor = (id: string, query: URLSearchParams, now: number) => {
   const once = (name: string) => {
     const [value = "", ...more] = query.getAll(name);
@@ -34,13 +47,18 @@ export const signedFor = (id: string, query: URLSearchParams, now: number) => {
   const token = once("token");
   const expires = once("expires");
   const sig = once("sig");
+  const saves = query.has("download");
 
-  return /^\d+$/.test(expires) &&
+  return (!saves || once("download") === "1") &&
+    /^\d+$/.test(expires) &&
     /^[0-9a-f]{64}$/.test(sig) &&
-    timingSafeEqual(Buffer.from(sig, "hex"), signature(id, token, expires)) &&
+    timingSafeEqual(
+      Buffer.from(sig, "hex"),
+      signature(id, token, expires, saves),
+    ) &&
     Number(expires) > now
-    ? Option.some(token)
-    : Option.none<string>();
+    ? Option.some({ token, saves })
+    : Option.none<{ readonly token: string; readonly saves: boolean }>();
 };
 
 /** A part of a file, both ends counted. */
