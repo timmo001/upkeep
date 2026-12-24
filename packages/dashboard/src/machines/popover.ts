@@ -15,16 +15,18 @@ import { repeat } from "lit/directives/repeat.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { Clock } from "../live/support.ts";
 import { webLink } from "../needs/view.ts";
-import { openContext } from "../shell/contexts.ts";
+import { openContext, waitingContext } from "../shell/contexts.ts";
 import { movingContext } from "../shell/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
+  inUseNow,
   nameOf,
   ordered,
   reason,
   stateWord,
   toneOf,
   usageWords,
+  waitingWords,
   workWords,
 } from "./view.ts";
 
@@ -79,6 +81,11 @@ export class MachinesPopover extends LitElement {
         color: var(--gw-color-danger);
       }
 
+      .waiting {
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
+
       .foot {
         justify-content: space-between;
         color: var(--gw-color-text-secondary);
@@ -89,6 +96,11 @@ export class MachinesPopover extends LitElement {
 
   private readonly moving = new ContextConsumer(this, {
     context: movingContext,
+    subscribe: true,
+  });
+
+  private readonly waiting = new ContextConsumer(this, {
+    context: waitingContext,
     subscribe: true,
   });
 
@@ -124,6 +136,13 @@ export class MachinesPopover extends LitElement {
           >${stateWord(machine)}</gw-chip
         >
         ${
+          inUseNow(machine)
+            ? html`<gw-chip size="small" tone="neutral" data-in-use
+                >In use</gw-chip
+              >`
+            : nothing
+        }
+        ${
           machine.connected
             ? html`<span class="work" data-work>${workWords(machine)}</span>`
             : nothing
@@ -157,6 +176,8 @@ export class MachinesPopover extends LitElement {
   }
 
   override render() {
+    const waiting = waitingWords(this.waiting.value ?? 0);
+
     return html`<gw-popover
       heading="Machines"
       live
@@ -170,6 +191,11 @@ export class MachinesPopover extends LitElement {
           (machine) => this.machine(machine),
         )}
       </ul>
+      ${
+        waiting === undefined
+          ? nothing
+          : html`<p class="waiting" data-waiting>${waiting}</p>`
+      }
       <gw-button
         slot="actions"
         size="small"

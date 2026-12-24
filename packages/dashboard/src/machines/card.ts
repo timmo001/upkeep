@@ -1,7 +1,9 @@
 /**
  * `<upkeep-machines-card>`: the right column's Machines card, on every
  * coordinator. A line for each machine, the one short of memory first, and the
- * lines together are one button that opens the popover with the numbers.
+ * lines together are one button that opens the popover with the numbers. A
+ * line says what holds its machine back, and under them it says how many
+ * agents are waiting for one.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -10,6 +12,7 @@ import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
+import { waitingContext } from "../shell/contexts.ts";
 import { movingContext } from "../shell/moves.ts";
 import "./popover.ts";
 import type { MachinesPopover } from "./popover.ts";
@@ -20,6 +23,7 @@ import {
   standingOf,
   stateWord,
   toneOf,
+  waitingWords,
 } from "./view.ts";
 
 export class MachinesCard extends LitElement {
@@ -115,6 +119,12 @@ export class MachinesCard extends LitElement {
       color: var(--gw-color-text-secondary);
     }
 
+    .waiting {
+      margin: 0;
+      color: var(--gw-color-text-secondary);
+      font-size: var(--gw-font-size-s, 0.875rem);
+    }
+
     .hidden {
       position: absolute;
       inline-size: 1px;
@@ -129,6 +139,11 @@ export class MachinesCard extends LitElement {
     subscribe: true,
   });
 
+  private readonly waiting = new ContextConsumer(this, {
+    context: waitingContext,
+    subscribe: true,
+  });
+
   private readonly panel = createRef<MachinesPopover>();
 
   override willUpdate() {
@@ -139,6 +154,8 @@ export class MachinesCard extends LitElement {
     const machines = ordered(this.moving.value?.machines ?? []);
 
     if (machines.length === 0) return nothing;
+
+    const waiting = waitingWords(this.waiting.value ?? 0);
 
     return html`<gw-card
         level="3"
@@ -180,6 +197,11 @@ export class MachinesCard extends LitElement {
               </span>`,
           )}
         </gw-button>
+        ${
+          waiting === undefined
+            ? nothing
+            : html`<p class="waiting" data-waiting>${waiting}</p>`
+        }
       </gw-card>
       <upkeep-machines-popover ${ref(this.panel)}></upkeep-machines-popover>`;
   }

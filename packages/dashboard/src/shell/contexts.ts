@@ -105,6 +105,20 @@ export class Running extends Event {
   }
 }
 
+/**
+ * How many agent starts are waiting for a machine with room, for the Machines
+ * card and popover: counted and said by the left column the same way, as
+ * `upkeep-waiting`.
+ */
+export const waitingContext = createContext<number>(Symbol("upkeep.waiting"));
+
+/** The event the left column raises when its waiting count changes. */
+export class Waiting extends Event {
+  constructor(readonly count: number) {
+    super("upkeep-waiting", { bubbles: true, composed: true });
+  }
+}
+
 /** The chat header asks the left column to select every session titled like this one: it enters selection with them ticked. */
 export class SelectLike extends Event {
   constructor(readonly session: SessionId) {

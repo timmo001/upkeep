@@ -3,15 +3,37 @@
  */
 import { expect, test } from "bun:test";
 import { MachineId } from "@upkeep/api/ids";
-import type { LoadState, Machine } from "@upkeep/api/machines/Schema";
+import type {
+  LoadState,
+  Machine,
+  MachineHold,
+} from "@upkeep/api/machines/Schema";
 import { DateTime } from "effect";
-import { ordered, reason, rowWords } from "./view.ts";
+import {
+  inUseNow,
+  ordered,
+  reason,
+  rowWords,
+  standingOf,
+  stateWord,
+  toneOf,
+} from "./view.ts";
 
 const at = DateTime.makeUnsafe(0);
 
 const machine = (
   id: string,
-  { connected = true, state }: { connected?: boolean; state?: LoadState } = {},
+  {
+    connected = true,
+    state,
+    hold,
+    inUse,
+  }: {
+    connected?: boolean;
+    state?: LoadState;
+    hold?: MachineHold;
+    inUse?: boolean;
+  } = {},
 ): Machine => ({
   id: MachineId.make(id),
   version: "1.0.0",
@@ -44,9 +66,11 @@ const machine = (
         processor: 35.4,
         loadAverage: 1,
         threads: 8,
+        ...(inUse !== undefined && { inUse }),
       },
     },
   }),
+  ...(hold !== undefined && { hold }),
 });
 
 test("stressed, busy, calm then off, by name within each", () => {
@@ -84,4 +108,75 @@ test("the reason is one sentence with how long", () => {
     "Memory and swap are nearly full, for 2 minutes.",
   );
   expect(reason(machine("a", { state: "calm" }), 120_000)).toBeUndefined();
+});
+
+test("a held machine is busy, never stressed, and says what holds it", () => {
+  const said = (hold: MachineHold) => {
+    // A stale machine has no reading left
+    const held = machine("a", {
+      hold,
+      ...(hold !== "stale" && { state: "calm" }),
+    });
+
+    return [
+      standingOf(held),
+      rowWords(held),
+      stateWord(held),
+      toneOf(held),
+      reason(held, 0),
+    ];
+  };
+
+  const busy = (row: string, state: string, why: string) => [
+    "busy",
+    row,
+    state,
+    "warning",
+    why,
+  ];
+
+  expect(said("fullscreen")).toEqual(
+    busy(
+      "Full screen",
+      "Full screen",
+      "A game or full-screen app is open, so nothing new goes here.",
+    ),
+  );
+  expect(said("battery")).toEqual(
+    busy(
+      "On battery",
+      "On battery",
+      "Running on battery, so nothing new goes here.",
+    ),
+  );
+  expect(said("disk")).toEqual(
+    busy(
+      "Low disk",
+      "Low disk",
+      "Free disk space is below the limit, so nothing new goes here.",
+    ),
+  );
+  expect(said("stale")).toEqual(
+    busy(
+      "No reading",
+      "Stale",
+      "Load readings stopped, so nothing new goes here.",
+    ),
+  );
+
+  const stressed = machine("a", { state: "stressed", hold: "battery" });
+
+  expect(standingOf(stressed)).toBe("stressed");
+  expect(rowWords(stressed)).toBe("Memory 91%, swap 88%");
+});
+
+test("a machine in use says so: a chip while calm, its lower limit while full", () => {
+  expect(reason(machine("a", { state: "full", inUse: true }), 120_000)).toBe(
+    "Memory is filling up (lower limit while in use), for 2 minutes.",
+  );
+  expect(inUseNow(machine("a", { state: "calm", inUse: true }))).toBe(true);
+  expect(inUseNow(machine("a", { state: "full", inUse: true }))).toBe(false);
+  expect(
+    inUseNow(machine("a", { state: "calm", inUse: true, hold: "disk" })),
+  ).toBe(false);
 });

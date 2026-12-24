@@ -22,6 +22,7 @@ import { movingContext } from "../shell/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
   gigabytes,
+  inUseNow,
   nameOf,
   ordered,
   reason,
@@ -201,6 +202,13 @@ export class MachineCards extends LitElement {
             <gw-chip size="small" tone=${toneOf(machine)} data-state
               >${stateWord(machine)}</gw-chip
             >
+            ${
+              inUseNow(machine)
+                ? html`<gw-chip size="small" tone="neutral" data-in-use
+                    >In use</gw-chip
+                  >`
+                : nothing
+            }
             ${
               machine.name === undefined
                 ? nothing

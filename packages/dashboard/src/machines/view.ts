@@ -1,12 +1,18 @@
 /**
  * Pure: how a machine is said, for the Machines card, its popover, the strip
- * and Settings. The server decides whether it's calm, full or stressed; this
- * only orders them and puts words and tones to it.
+ * and Settings. The server decides whether it's calm, full or stressed, and
+ * whether it holds a machine back; this only orders them and puts words and
+ * tones to it.
  */
-import type { Load, Machine, Usage } from "@upkeep/api/machines/Schema";
+import type {
+  Load,
+  Machine,
+  MachineHold,
+  Usage,
+} from "@upkeep/api/machines/Schema";
 import { DateTime } from "effect";
 
-/** Where a machine sorts. One with no reading counts as calm. */
+/** Where a machine sorts. One with no reading counts as calm, and a held one as busy. */
 export type Standing = "stressed" | "busy" | "calm" | "off";
 
 const ranks: Record<Standing, number> = {
@@ -16,13 +22,54 @@ const ranks: Record<Standing, number> = {
   off: 3,
 };
 
+const holds: Record<
+  MachineHold,
+  { readonly row: string; readonly state: string; readonly reason: string }
+> = {
+  fullscreen: {
+    row: "Full screen",
+    state: "Full screen",
+    reason: "A game or full-screen app is open, so nothing new goes here.",
+  },
+  battery: {
+    row: "On battery",
+    state: "On battery",
+    reason: "Running on battery, so nothing new goes here.",
+  },
+  disk: {
+    row: "Low disk",
+    state: "Low disk",
+    reason: "Free disk space is below the limit, so nothing new goes here.",
+  },
+  stale: {
+    row: "No reading",
+    state: "Stale",
+    reason: "Load readings stopped, so nothing new goes here.",
+  },
+};
+
+/** Why it's held back, unless there's worse to say: it's off or stressed. */
+const holdOf = ({ connected, load, hold }: Machine) =>
+  connected && load?.state !== "stressed" && hold !== undefined
+    ? holds[hold]
+    : undefined;
+
 export const standingOf = (machine: Machine): Standing => {
   if (!machine.connected) return "off";
 
   if (machine.load?.state === "stressed") return "stressed";
 
-  return machine.load?.state === "full" ? "busy" : "calm";
+  return machine.hold !== undefined || machine.load?.state === "full"
+    ? "busy"
+    : "calm";
 };
+
+/** Someone is at it and nothing else is wrong: its limits are tighter, which only a chip says. */
+export const inUseNow = ({ connected, load, hold }: Machine) =>
+  connected &&
+  hold === undefined &&
+  load?.state === "calm" &&
+  load.reading.inUse === true;
 
 export const nameOf = (machine: Machine) => machine.name ?? machine.id;
 
@@ -38,6 +85,10 @@ export const stateWord = (machine: Machine) => {
   const standing = standingOf(machine);
 
   if (standing === "off") return "Off";
+
+  const held = holdOf(machine);
+
+  if (held !== undefined) return held.state;
 
   if (machine.load === undefined) return "Connected";
 
@@ -57,11 +108,15 @@ export const toneOf = (machine: Machine) =>
 export const percent = ({ used, total }: Usage) =>
   total === 0 ? 0 : Math.round((used * 100) / total);
 
-/** A machine's one line: what's short when stressed, and otherwise how it is. */
+/** A machine's one line: what's short when stressed, what holds it back, and otherwise how it is. */
 export const rowWords = (machine: Machine) => {
   const { load } = machine;
 
   if (!machine.connected) return "Off";
+
+  const held = holdOf(machine);
+
+  if (held !== undefined) return held.row;
 
   if (load === undefined) return "Connected";
 
@@ -120,15 +175,28 @@ const lead = ({ state, cause, reading }: Load) => {
     : "Memory is nearly full";
 };
 
-/** Why it's stressed or busy and for how long, in one sentence; nothing while calm or off. */
+// Only the memory and processor limits are lower while someone is at the machine
+const lowered = ({ state, cause, reading }: Load) =>
+  state === "full" && cause !== "swap" && reading.inUse === true
+    ? " (lower limit while in use)"
+    : "";
+
+/** Why it's stressed, busy or held back, and for how long when it's its load, in one sentence; nothing while calm or off. */
 export const reason = (machine: Machine, now: number) => {
   const { load } = machine;
+  const held = holdOf(machine);
+
+  if (held !== undefined) return held.reason;
 
   if (!machine.connected || load === undefined || load.state === "calm")
     return undefined;
 
-  return `${lead(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
+  return `${lead(load)}${lowered(load)}, ${forHowLong(DateTime.toEpochMillis(load.since), now)}.`;
 };
+
+/** `3 agents waiting for a machine`, or nothing while none are. */
+export const waitingWords = (count: number) =>
+  count === 0 ? undefined : `${counted(count, "agent")} waiting for a machine`;
 
 /** Bytes as `27.3` or `32`, in GB. */
 export const gigabytes = (bytes: number) =>
