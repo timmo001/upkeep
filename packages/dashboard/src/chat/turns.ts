@@ -1,17 +1,24 @@
 /**
- * How the transcript's messages read as a page: a person's message or a
- * system note stands alone, and a run of assistant messages, each of which
- * is one model step, is one turn. A turn's blocks follow what happened in
- * order: what the assistant said, and the work between (its thinking and
- * tool calls), with the work of consecutive steps joined into one group, so a
- * step that only used tools never shows as a bubble of its own. Pure, so it
- * can be property-tested.
+ * How the transcript's messages read as a page: a person's message stands
+ * alone, and a run of assistant messages, each of which is one model step, is
+ * one turn. A turn's blocks follow what happened in order: what the assistant
+ * said, and the work between (its thinking, tool calls and the system's own
+ * notes), with the work of consecutive steps joined into one group, so a step
+ * that only used tools never shows as a bubble of its own. Pure, so it can be
+ * property-tested.
  */
 import { HeldId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import type { DateTime } from "effect";
 import { Option, Schema } from "effect";
-import { editedBy, type Tool, type Work, took, workOf } from "./parts.ts";
+import {
+  editedBy,
+  noteOf,
+  type Tool,
+  type Work,
+  took,
+  workOf,
+} from "./parts.ts";
 
 const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ held: HeldId }));
 
@@ -100,7 +107,7 @@ export const groupOf = (items: ReadonlyArray<Work>): Group => {
   const unfinished = items.some((each) =>
     each.kind === "tool"
       ? each.state === "running" || each.state === "pending"
-      : each.endedAt === undefined,
+      : each.kind === "thought" && each.endedAt === undefined,
   );
 
   const ends = items.flatMap((each) =>
@@ -133,7 +140,7 @@ export const busyOf = (group: Group) =>
 const said = (message: TranscriptMessage) =>
   message.text.trim() !== "" || askedHeld(message.parts) !== undefined;
 
-/** The blocks of a run of assistant messages: in each, its thinking, then what it said, then its tool calls. */
+/** The blocks of a run of messages: in each of the assistant's, its thinking, then what it said, then its tool calls; a system message is a note among the work. */
 export const blocksOf = (
   messages: ReadonlyArray<TranscriptMessage>,
 ): ReadonlyArray<Block> => {
@@ -147,6 +154,12 @@ export const blocksOf = (
   };
 
   for (const message of messages) {
+    if (message.role === "system") {
+      open.push(...noteOf(message.id, message.text));
+
+      continue;
+    }
+
     const found = workOf(message.id, message.parts);
     const work = message.error === undefined ? found : found.map(cutOff);
 
@@ -170,7 +183,7 @@ export const blocksOf = (
   return blocks;
 };
 
-/** The transcript as it is drawn: people's messages alone, each run of assistant messages a turn. */
+/** The transcript as it is drawn: people's messages alone, each run of the others a turn. */
 export const entriesOf = (
   messages: ReadonlyArray<TranscriptMessage>,
 ): ReadonlyArray<Entry> => {
@@ -197,7 +210,7 @@ export const entriesOf = (
   };
 
   for (const message of messages) {
-    if (message.role === "assistant") {
+    if (message.role !== "user") {
       run.push(message);
 
       continue;
@@ -225,6 +238,14 @@ export const indexHolding = (
       item.key === id ||
       item.turn?.messages.some((message) => message.id === id) === true,
   );
+
+/** Whether a group is the system's notes and nothing else: no work of the agent's, so it starts shut. */
+export const notesOnly = (group: Group) =>
+  group.items.every((each) => each.kind === "note");
+
+/** Whether a turn is notes alone, with nothing of the assistant's to head. */
+export const onlyNotes = (turn: Turn) =>
+  turn.blocks.every((block) => block.kind === "work" && notesOnly(block));
 
 /** What copying a turn takes: what the assistant said, in order, and none of the work. */
 export const spoken = (turn: Turn) =>

@@ -141,7 +141,20 @@ export interface Tool {
   readonly error: string | undefined;
 }
 
-export type Work = Thought | Tool;
+/** A message OpenCode put into the session itself, such as rules it loaded or a background result. */
+export interface Note {
+  readonly kind: "note";
+  /** The message's id. */
+  readonly key: string;
+  /** One line saying what it is. */
+  readonly summary: string;
+  readonly text: string;
+  /** A note takes no time, so it never stretches or holds open the work around it. */
+  readonly startedAt: undefined;
+  readonly endedAt: undefined;
+}
+
+export type Work = Thought | Tool | Note;
 
 /** What a row shows when it's opened, in order. */
 export interface Section {
@@ -502,6 +515,57 @@ export const toolOf = (part: Json): Option.Option<Tool> =>
     };
   });
 
+/** What a note is, told from how OpenCode and Upkeep word it, or its first line. */
+const noteSummary = (text: string) => {
+  if (text.startsWith("Instructions from: ")) {
+    const [first = "", ...more] = [
+      ...text.matchAll(/^Instructions from: (\/.+)$/gm),
+    ].map((found) => (found[1] ?? "").trim().split("/").slice(-2).join("/"));
+
+    if (first !== "")
+      return `Loaded rules from ${first}${more.length === 0 ? "" : ` and ${more.length} more`}`;
+  }
+
+  const result = /^<background-result kind="(shell|subagent)"([^\n]*)/.exec(
+    text,
+  );
+
+  if (result?.[1] === "subagent") return "Agent reported back";
+
+  if (result !== null) {
+    const state = / state="([^"]+)"/.exec(result[2] ?? "")?.[1];
+
+    return `Background command ${state === undefined || state === "completed" ? "finished" : state}`;
+  }
+
+  if (/^# .+ \([a-z0-9][a-z0-9-]*\)\n/.test(text)) return "Loaded its brief";
+
+  if (text.startsWith("The following skills have changed"))
+    return "Skills changed";
+
+  if (text.startsWith("Today's date is now")) return "New date";
+
+  return clip(lineOf(text), 100);
+};
+
+/** A system message as an item of work, unless it says nothing. */
+export const noteOf = (message: string, text: string): ReadonlyArray<Note> => {
+  const said = text.trim();
+
+  return said === ""
+    ? []
+    : [
+        {
+          kind: "note",
+          key: message,
+          summary: noteSummary(said),
+          text: said,
+          startedAt: undefined,
+          endedAt: undefined,
+        },
+      ];
+};
+
 /**
  * The work in a message's parts, in order: its reasoning and tool calls. Parts
  * of any other kind, such as the question a message asked, are left to the
@@ -652,6 +716,6 @@ export const editedBy = (work: Work): ReadonlyArray<string> => {
 
 /** Whether a row has anything to open to. */
 export const hasDetail = (work: Work) =>
-  work.kind === "thought"
-    ? work.text.trim() !== ""
-    : sectionsOf(work).length > 0 || work.output.images.length > 0;
+  work.kind === "tool"
+    ? sectionsOf(work).length > 0 || work.output.images.length > 0
+    : work.text.trim() !== "";

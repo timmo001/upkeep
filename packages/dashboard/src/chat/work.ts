@@ -12,6 +12,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import { Match } from "effect";
 import { css, html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -20,6 +21,7 @@ import {
   phCheck,
   phChecks,
   phFileText,
+  phInfo,
   phLightbulb,
   phMagnifyingGlass,
   phNotePencil,
@@ -32,8 +34,10 @@ import "./block.ts";
 import type { Display } from "./display.ts";
 import { renderMarkdown } from "./markdown.ts";
 import {
+  capped,
   duration,
   hasDetail,
+  type Note,
   type Section,
   sectionsOf,
   splitPath,
@@ -42,7 +46,7 @@ import {
   type ToolKind,
   took,
 } from "./parts.ts";
-import { busyOf, type Group, spanOf } from "./turns.ts";
+import { busyOf, type Group, notesOnly, spanOf } from "./turns.ts";
 
 /** What the chat tells the work it draws. */
 export interface WorkView {
@@ -63,16 +67,23 @@ export interface WorkView {
 const startsOpen = (view: WorkView, group: boolean) =>
   view.display === "expanded" || (group && view.live);
 
-/** The rows of a group, each by the key the chat keeps it open or shut under, with the one thought or call it shows. A group that is one thought is that thought's own row. */
-const rowsOf = (group: Group) => {
-  const key = `work:${group.key}`;
+/** The one thought or note a group is, when that is all it is: it shows as its own row, with none around it. */
+const aloneIn = (group: Group) => {
   const [only] = group.items;
 
-  if (group.items.length === 1 && only?.kind === "thought")
-    return [{ key, outer: true, work: only }];
+  return group.items.length === 1 && only?.kind !== "tool" ? only : undefined;
+};
+
+/** The rows of a group, each by the key the chat keeps it open or shut under, with the one item it shows. */
+const rowsOf = (group: Group) => {
+  const key = `work:${group.key}`;
+  const alone = aloneIn(group);
+  const outer = !notesOnly(group);
+
+  if (alone !== undefined) return [{ key, outer, work: alone }];
 
   return [
-    { key, outer: true, work: undefined },
+    { key, outer, work: undefined },
     ...group.items.map((work) => ({
       key: `${work.kind}:${work.key}`,
       outer: false,
@@ -108,11 +119,24 @@ const icons: Record<ToolKind, string> = {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+const iconOf = (group: Group) => {
+  if (notesOnly(group)) return phInfo;
+
+  return group.tools === 0 ? phBrain : phWrench;
+};
+
 /** What a group's row says: how long the work took and how many tools it used, or that it's under way. */
 export const labelOf = (group: Group, running: boolean) => {
   const tools = group.tools === 0 ? "" : ` · ${count(group.tools, "tool")}`;
 
   if (running) return group.tools === 0 ? "Thinking…" : `Working${tools}`;
+
+  const [first] = group.items;
+
+  if (first?.kind === "note" && notesOnly(group))
+    return group.items.length === 1
+      ? first.summary
+      : count(group.items.length, "note");
 
   const span = spanOf(group) ?? (busyOf(group) > 0 ? busyOf(group) : undefined);
 
@@ -294,6 +318,31 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
   </gw-expansion>`;
 };
 
+/** A note's row: its one line, opening to the whole of it. */
+const noteRow = (note: Note, view: WorkView, alone?: Group) => {
+  const key = alone === undefined ? `note:${note.key}` : `work:${alone.key}`;
+  const fallback = startsOpen(view, false);
+
+  return html`<gw-expansion
+    class=${alone === undefined ? "step" : "work"}
+    data-system=${note.key}
+    data-work=${alone === undefined ? nothing : alone.key}
+    heading=${note.summary}
+    ?open=${view.open(key, fallback)}
+    .draw=${(target: HTMLElement) =>
+      render(
+        html`<upkeep-code-block
+          label="Text"
+          .content=${capped(note.text)}
+        ></upkeep-code-block>`,
+        target,
+      )}
+    @toggle=${onToggle(view, key, fallback)}
+  >
+    ${glyph(phInfo)}
+  </gw-expansion>`;
+};
+
 /** The files a group edited, each as its name with the folder after it, when there are several. */
 const editedList = (group: Group) =>
   group.edited.length < 2
@@ -320,9 +369,13 @@ const steps = (group: Group, view: WorkView) => (target: HTMLElement) =>
         group.items,
         (item) => item.key,
         (item) =>
-          item.kind === "thought"
-            ? thoughtRow(item, view)
-            : toolRow(item, view),
+          Match.value(item).pipe(
+            Match.discriminatorsExhaustive("kind")({
+              tool: (tool) => toolRow(tool, view),
+              thought: (thought) => thoughtRow(thought, view),
+              note: (note) => noteRow(note, view),
+            }),
+          ),
       )}
     </div>`,
     target,
@@ -347,7 +400,7 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
 
   const lead = running
     ? html`<gw-spinner slot="icon" label="Working"></gw-spinner>`
-    : glyph(group.tools === 0 ? phBrain : phWrench);
+    : glyph(iconOf(group));
 
   const failed =
     group.failed === 0
@@ -363,7 +416,7 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
       data-work=${group.key}
       data-display="hidden"
     >
-      ${running ? html`<gw-spinner label="Working"></gw-spinner>` : glyph(group.tools === 0 ? phBrain : phWrench, false)}
+      ${running ? html`<gw-spinner label="Working"></gw-spinner>` : glyph(iconOf(group), false)}
       <span class="heading">${label}</span>
       ${
         group.failed === 0
@@ -374,13 +427,14 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
       }
     </div>`;
 
-  const [only] = group.items;
+  const alone = aloneIn(group);
 
-  // A group that is one thought is that thought's own row, not a row around it
-  if (group.items.length === 1 && only?.kind === "thought")
-    return thoughtRow(only, view, group);
+  // A group that is one thought or note is its own row, not a row around it
+  if (alone?.kind === "thought") return thoughtRow(alone, view, group);
 
-  const fallback = startsOpen(view, true);
+  if (alone?.kind === "note") return noteRow(alone, view, group);
+
+  const fallback = startsOpen(view, !notesOnly(group));
 
   return html`<gw-expansion
     class="work"

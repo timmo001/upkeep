@@ -8,7 +8,7 @@ import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
-import { DateTime, Option } from "effect";
+import { DateTime, Match, Option } from "effect";
 import {
   codeSummary,
   diffCounts,
@@ -17,7 +17,7 @@ import {
   splitPath,
   toolOf,
 } from "./parts.ts";
-import { entriesOf, indexHolding, spoken } from "./turns.ts";
+import { entriesOf, indexHolding, notesOnly, spoken } from "./turns.ts";
 
 const tool = (id: string, status: string) => ({
   type: "tool",
@@ -34,7 +34,13 @@ const tool = (id: string, status: string) => ({
 const thought = { type: "reasoning", text: "hmm", time: { created: 0 } };
 
 const messageGen = gen.record({
-  role: gen.constantFrom("user", "assistant", "assistant", "assistant"),
+  role: gen.constantFrom(
+    "user",
+    "assistant",
+    "assistant",
+    "assistant",
+    "system",
+  ),
   text: gen.constantFrom("", "said"),
   tools: gen.int(0, 3),
   thinks: gen.bool(),
@@ -51,17 +57,20 @@ const build = (
   }>,
 ): ReadonlyArray<TranscriptMessage> =>
   all.map((each, index): TranscriptMessage => {
-    const role =
-      each.role === "user" ? ("user" as const) : ("assistant" as const);
+    const role = Match.value(each.role).pipe(
+      Match.when("user", () => "user" as const),
+      Match.when("system", () => "system" as const),
+      Match.orElse(() => "assistant" as const),
+    );
 
     const base = {
       id: `m${index}`,
       role,
-      text: role === "user" && each.text === "" ? "hi" : each.text,
+      text: role !== "assistant" && each.text === "" ? "hi" : each.text,
       at: DateTime.makeUnsafe(index),
     };
 
-    if (role === "user") return base;
+    if (role !== "assistant") return base;
 
     return {
       ...base,
@@ -146,7 +155,51 @@ propTest(
     for (const entry of entriesOf(build(all)))
       if (entry.kind === "turn")
         for (const each of entry.turn.messages)
-          expect(each.role).toBe("assistant");
+          expect(each.role).not.toBe("user");
+  }),
+);
+
+propTest(
+  "a system note joins the turn around it, in order, and only a person's message splits turns",
+  property(messagesGen, (all) => {
+    const messages = build(all);
+    const entries = entriesOf(messages);
+
+    entries.forEach((entry, index) => {
+      if (entry.kind !== "turn") return;
+
+      expect(entries[index + 1]?.kind).not.toBe("turn");
+
+      const sources = entry.turn.blocks.flatMap((block) =>
+        block.kind === "work"
+          ? // Keys are `m3`, `m3:0` and `t3-1`: each starts with its message's number
+            block.items.map((item) => Number(/\d+/.exec(item.key)?.[0]))
+          : [Number(block.message.id.slice(1))],
+      );
+
+      expect(sources).toEqual(sources.toSorted((a, b) => a - b));
+
+      const notes = entry.turn.blocks.flatMap((block) =>
+        block.kind === "work"
+          ? block.items.flatMap((item) =>
+              item.kind === "note" ? [item.key] : [],
+            )
+          : [],
+      );
+
+      expect(notes).toEqual(
+        entry.turn.messages.flatMap((each) =>
+          each.role === "system" ? [each.id] : [],
+        ),
+      );
+
+      for (const block of entry.turn.blocks)
+        if (block.kind === "work" && notesOnly(block)) {
+          expect(block.tools).toBe(0);
+          expect(block.failed).toBe(0);
+          expect(block.unfinished).toBe(false);
+        }
+    });
   }),
 );
 
@@ -172,7 +225,10 @@ propTest(
           .filter((_, index) =>
             entry.turn.messages.some((m) => m.id === `m${index}`),
           )
-          .reduce((sum, each) => sum + each.tools, 0);
+          .reduce(
+            (sum, each) => sum + (each.role === "assistant" ? each.tools : 0),
+            0,
+          );
 
         const counted = entry.turn.blocks.reduce(
           (sum, block) => sum + (block.kind === "work" ? block.tools : 0),

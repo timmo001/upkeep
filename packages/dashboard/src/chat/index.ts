@@ -236,6 +236,7 @@ import {
   askedHeld,
   entriesOf,
   indexHolding,
+  onlyNotes,
   spoken,
   type Turn,
 } from "./turns.ts";
@@ -349,14 +350,6 @@ const emptyNote = (status: Status) =>
       () => "This session couldn't be read before its machine went away.",
     ),
     Match.orElse(() => "No messages yet."),
-  );
-
-const roleName = (role: TranscriptMessage["role"]) =>
-  Match.value(role).pipe(
-    Match.when("user", () => "You"),
-    Match.when("assistant", () => "Assistant"),
-    Match.when("system", () => "System"),
-    Match.exhaustive,
   );
 
 type SendError =
@@ -595,12 +588,6 @@ export class Chat extends LitElement {
       margin-inline-start: auto;
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.15));
-    }
-
-    .message[data-role="system"] {
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      background: var(--gw-color-surface-lower, rgb(128 128 128 / 0.08));
-      color: var(--gw-color-text-secondary, GrayText);
     }
 
     .message > header,
@@ -2820,7 +2807,7 @@ export class Chat extends LitElement {
     </div>`;
   }
 
-  /** A person's message, or a note from the system. */
+  /** A person's message. */
   private message(message: TranscriptMessage) {
     return html`<article
       class="message"
@@ -2828,7 +2815,7 @@ export class Chat extends LitElement {
       data-role=${message.role}
     >
       <header>
-        <span>${roleName(message.role)}</span>
+        <span>You</span>
         <span class="time">${time.format(DateTime.toDateUtc(message.at))}</span>
         ${this.copyButton(message.id, textWithSkills(message))}
       </header>
@@ -3014,11 +3001,18 @@ export class Chat extends LitElement {
       data-role="assistant"
       data-turn
     >
-      <header>
-        <span>Assistant</span>
-        <span class="time">${time.format(DateTime.toDateUtc(turn.at))}</span>
-        ${text === "" ? nothing : this.copyButton(turn.key, text)}
-      </header>
+      ${
+        // Notes alone, such as one that came in while idle, are just their row
+        onlyNotes(turn)
+          ? nothing
+          : html`<header>
+              <span>Assistant</span>
+              <span class="time"
+                >${time.format(DateTime.toDateUtc(turn.at))}</span
+              >
+              ${text === "" ? nothing : this.copyButton(turn.key, text)}
+            </header>`
+      }
       ${repeat(
         turn.blocks,
         (block) =>
