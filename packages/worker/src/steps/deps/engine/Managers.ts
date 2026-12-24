@@ -22,6 +22,7 @@ import {
 import { Yaml } from "effect/encoding";
 import * as Lockfiles from "./Lockfiles.ts";
 import type { CustomManager, Dependency, Policy } from "./Policy.ts";
+import { decodePyProject, requirementTables } from "./PyProject.ts";
 import { matchesPattern } from "./Rules.ts";
 
 /** Files each manager reads, as Renovate's default managerFilePatterns. */
@@ -65,7 +66,7 @@ export const ignored = (policy: Policy, file: string) =>
     (pattern) => file.includes(pattern) || matchesPattern(file, pattern),
   );
 
-const enabled = (policy: Policy, manager: string) =>
+export const enabled = (policy: Policy, manager: string) =>
   policy.enabledManagers.length === 0 ||
   policy.enabledManagers.includes(manager) ||
   (manager === "bun" && policy.enabledManagers.includes("npm"));
@@ -285,46 +286,6 @@ const extractPackage = (
   return { dependencies, notes };
 };
 
-// A dependency group also holds `{ include-group }` tables
-const List = Schema.Array(Schema.Unknown);
-const Requirements = Schema.optional(List);
-
-const PyProject = Schema.Struct({
-  project: Schema.optional(
-    Schema.Struct({
-      "requires-python": Schema.optional(Schema.String),
-      dependencies: Requirements,
-      "optional-dependencies": Schema.optional(
-        Schema.Record(Schema.String, List),
-      ),
-    }),
-  ),
-  "dependency-groups": Schema.optional(Schema.Record(Schema.String, List)),
-  "build-system": Schema.optional(Schema.Struct({ requires: Requirements })),
-  tool: Schema.optional(
-    Schema.Struct({
-      uv: Schema.optional(
-        Schema.Struct({
-          "dev-dependencies": Requirements,
-          sources: Schema.optional(
-            Schema.Record(Schema.String, Schema.Unknown),
-          ),
-          index: Schema.optional(
-            Schema.Array(
-              Schema.Struct({
-                name: Schema.optional(Schema.String),
-                url: Schema.optional(Schema.String),
-              }),
-            ),
-          ),
-        }),
-      ),
-    }),
-  ),
-});
-
-const decodePyProject = Schema.decodeUnknownOption(PyProject);
-
 /** Where `[tool.uv.sources]` has a package come from instead of PyPI. */
 const UvSource = Schema.Struct({
   git: Schema.optional(Schema.String),
@@ -352,7 +313,7 @@ const extractPep621 = (
   if (Option.isNone(decoded))
     return { dependencies: [], notes: [`${file} couldn't be read`] };
 
-  const { project, tool, ...manifest } = decoded.value;
+  const { project, tool } = decoded.value;
   const lock = Lockfiles.nearest(file, files, ["uv.lock"]);
   const locked = lock === undefined ? undefined : read(lock);
   const lockFiles = lock === undefined ? undefined : [lock];
@@ -479,25 +440,8 @@ const extractPep621 = (
       lockFiles,
     });
 
-  const tables: ReadonlyArray<
-    readonly [string, ReadonlyArray<typeof Requirements.Type>]
-  > = [
-    ["project.dependencies", [project?.dependencies]],
-    [
-      "project.optional-dependencies",
-      Object.values(project?.["optional-dependencies"] ?? {}),
-    ],
-    ["dependency-groups", Object.values(manifest["dependency-groups"] ?? {})],
-    ["build-system.requires", [manifest["build-system"]?.requires]],
-    ["tool.uv.dev-dependencies", [tool?.uv?.["dev-dependencies"]]],
-  ];
-
-  // A dependency group's `{ include-group }` entry names no package
-  for (const [depType, lists] of tables)
-    for (const value of lists
-      .flatMap((list) => list ?? [])
-      .filter(Predicate.isString))
-      requirement(depType, value);
+  for (const [depType, values] of requirementTables(decoded.value))
+    for (const value of values) requirement(depType, value);
 
   return { dependencies, notes };
 };

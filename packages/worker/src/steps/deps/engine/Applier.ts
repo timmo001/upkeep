@@ -5,6 +5,7 @@
  */
 import { Data } from "effect";
 import type { Update } from "./Planner.ts";
+import { pythonRequirements } from "./PyProject.ts";
 
 export type Edit = Data.TaggedEnum<{
   Edited: { readonly text: string };
@@ -529,6 +530,60 @@ const editGradle = (update: Update, text: string): Edit => {
 };
 
 /**
+ * A pyproject.toml requirement pinned to one version, rewritten between its
+ * quotes in the tables its `depType` names. Each rewrite is read back as TOML,
+ * so a comment or another table's same pin stays as it is.
+ */
+const editPep621 = (update: Update, text: string): Edit => {
+  const { dependency } = update;
+
+  const current = /^===?\s*(?<version>[^\s,*]+)$/.exec(dependency.currentValue)
+    ?.groups?.version;
+
+  if (dependency.datasource !== "pypi" || current === undefined)
+    return unsupported(
+      `${dependency.currentValue} isn't an exact == pin, so it isn't rewritten`,
+    );
+
+  const pin = (version: string) =>
+    new RegExp(
+      `((["'])\\s*${escape(dependency.depName)}\\s*(?:\\[[^\\]]*\\]\\s*)?\\(?\\s*===?\\s*)${escape(version)}(?=\\s*\\)?\\s*(?:;|\\2))`,
+      "g",
+    );
+
+  const holds = (file: string, version: string) =>
+    pythonRequirements(file).filter(
+      ({ depType, value }) =>
+        // A package from its own index is read under this, whichever table has it
+        (dependency.depType === "tool.uv.sources" ||
+          depType === dependency.depType) &&
+        pin(version).test(`"${value}"`),
+    ).length;
+
+  let written = text;
+
+  // Last first, so the places still to look at don't move
+  for (const match of [...text.matchAll(pin(current))].reverse()) {
+    const start = match.index + (match[1]?.length ?? 0);
+    const candidate = `${written.slice(0, start)}${update.to}${written.slice(start + current.length)}`;
+
+    if (holds(candidate, update.to) > holds(written, update.to))
+      written = candidate;
+  }
+
+  // Another update for the same pin may have written it already
+  if (holds(written, current) === 0 && holds(written, update.to) > 0)
+    return edited(written);
+
+  const why =
+    holds(text, current) === 0
+      ? "isn't in the file any more"
+      : "isn't written in a way that can be rewritten";
+
+  return unsupported(`${dependency.depName} ${dependency.currentValue} ${why}`);
+};
+
+/**
  * Write an update into its dependency's file. A lockfile-only update leaves
  * the file as it is, for its package manager to move the lockfile.
  */
@@ -572,6 +627,8 @@ export const apply = (update: Update, text: string): Edit => {
       return editRegex(update, text);
     case "custom.jsonata":
       return editJsonata(update, text);
+    case "pep621":
+      return editPep621(update, text);
     case "gomod":
     case "gradle":
     case "pip_requirements":
