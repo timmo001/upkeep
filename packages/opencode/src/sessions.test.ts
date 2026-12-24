@@ -20,6 +20,7 @@ import { make, type Call } from "./sessions";
 
 const where = { machine: "station", runner: "headless" } as const;
 const mine = Effect.succeed(true);
+const here = () => Effect.succeed(true);
 
 const coordinator = {
   role: "coordinator",
@@ -55,12 +56,29 @@ test("a coordinator session this process never saw created still gets its brief 
     binary({ "sessions.get": coordinator, "coordinators.brief": brief }, calls),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(sessions.onCompacted("ses_old"));
 
   expect(calls).toEqual(["sessions.get", "coordinators.brief"]);
   expect(sessions.drain("ses_old")[0]).toContain("Upkeep brief");
+});
+
+test("a copy of the plugin for another folder leaves the brief to the session's own", async () => {
+  const calls: Array<string> = [];
+
+  const sessions = make(
+    binary({ "sessions.get": coordinator, "coordinators.brief": brief }, calls),
+    where,
+    mine,
+    () => Effect.succeed(false),
+  );
+
+  await Effect.runPromise(sessions.onCompacted("ses_elsewhere"));
+
+  expect(calls).toEqual([]);
+  expect(sessions.drain("ses_elsewhere")).toEqual([]);
 });
 
 test("a session the server says isn't a coordinator's gets no brief", async () => {
@@ -76,6 +94,7 @@ test("a session the server says isn't a coordinator's gets no brief", async () =
     ),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(sessions.onCompacted("ses_worker"));
@@ -98,6 +117,7 @@ test("the server's role beats the metadata's when it can be read", async () => {
     ),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(
@@ -123,6 +143,7 @@ test("the metadata stands in only for an answer that can't be read", async () =>
     ),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(
@@ -146,7 +167,7 @@ test.each([
   "a session the worker started with %s isn't linked again",
   async (_name, marking) => {
     const calls: Array<string> = [];
-    const sessions = make(binary({}, calls), where, mine);
+    const sessions = make(binary({}, calls), where, mine, here);
 
     await Effect.runPromise(
       sessions.onCreated({
@@ -171,6 +192,7 @@ test("a session Upkeep didn't start is linked", async () => {
     ),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(
@@ -190,6 +212,7 @@ test("a link nothing else places carries its folder's repository; one with a par
       }),
     where,
     mine,
+    here,
     (directory) =>
       Effect.succeed(
         directory === "/work/printbed" ? "timmo001/printbed" : undefined,
@@ -235,6 +258,7 @@ test("a binary that doesn't know `repo` still links the session, without it", as
       }),
     where,
     mine,
+    here,
     () => Effect.succeed("timmo001/printbed"),
   );
 
@@ -249,7 +273,7 @@ test("a binary that doesn't know `repo` still links the session, without it", as
 
 test("a Home Assistant conversation or AI task isn't linked", async () => {
   const calls: Array<string> = [];
-  const sessions = make(binary({}, calls), where, mine);
+  const sessions = make(binary({}, calls), where, mine, here);
 
   await Effect.runPromise(
     sessions.onCreated({
@@ -270,6 +294,7 @@ test("a started coordinator session keeps its brief without a link", async () =>
     binary({ "coordinators.brief": brief }, calls),
     where,
     mine,
+    here,
   );
 
   await Effect.runPromise(
@@ -313,7 +338,7 @@ test.each([
 
     await service.write(text);
     await Effect.runPromise(
-      make(binary({}, calls), where, service.own).onCreated(created),
+      make(binary({}, calls), where, service.own, here).onCreated(created),
     );
     await service.remove();
 
@@ -335,6 +360,7 @@ test("a step waits for the link still under way for its session, then has its no
             ),
           where,
           mine,
+          here,
         );
 
         yield* Effect.forkScoped(
@@ -368,7 +394,7 @@ test("a step waits for the link still under way for its session, then has its no
 });
 
 test("a session with nothing under way doesn't wait", async () => {
-  const sessions = make(binary({}), where, mine);
+  const sessions = make(binary({}), where, mine, here);
 
   await Effect.runPromise(sessions.settled("ses_idle"));
 });

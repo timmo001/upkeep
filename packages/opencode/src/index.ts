@@ -22,6 +22,8 @@ import { Plugin } from "@opencode/plugin/effect";
 import type { Session } from "@opencode/schema/session";
 import type { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema, Stream } from "effect";
+// oxlint-disable-next-line timmo-effect/prefer-platform-services -- the plugin carries no platform layer, so it reads with plain Node
+import { realpath } from "node:fs/promises";
 import { hostname } from "node:os";
 import * as Cutoff from "./cutoff";
 import * as Inbox from "./inbox";
@@ -107,13 +109,29 @@ export default Plugin.define({
         });
       }
 
-      const sessions = make(
+      // A folder however it's spelled: through a link, or with a trailing slash
+      const folder = (path: string) => Effect.tryPromise(() => realpath(path));
+
+      const sessions = make<Session.ID>(
         call,
         {
           machine: process.env.UPKEEP_MACHINE ?? hostname(),
           runner: process.env.HERDR_ENV === "1" ? "herdr" : "headless",
         },
         Effect.promise(() => isOwnService()),
+        // Whether the session is in this copy's folder now
+        (sessionID) =>
+          context.session.get({ sessionID }).pipe(
+            Effect.flatMap((session) =>
+              Effect.all([
+                folder(session.location.directory),
+                folder(context.location.directory),
+              ]),
+            ),
+            Effect.map(([theirs, ours]) => theirs === ours),
+            // Two briefs are better than none
+            Effect.catchCause(() => Effect.succeed(true)),
+          ),
       );
 
       // Without a binary that speaks this protocol, a session event has nothing to call

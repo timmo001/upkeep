@@ -35,10 +35,11 @@ const Linked = Schema.Struct({
 
 const decodeLinked = Schema.decodeUnknownOption(Linked);
 
-export const make = (
+export const make = <ID extends string = string>(
   call: Call,
   where: Where,
   own: Effect.Effect<boolean>,
+  here: (sessionID: ID) => Effect.Effect<boolean>,
   repoOf = originRepo,
 ) => {
   // The coordinator's sessions, by the coordinator they belong to
@@ -167,8 +168,12 @@ export const make = (
       return linked.value.owner.coordinator;
     });
 
-  const rebuild = (sessionID: string) =>
+  const rebuild = (sessionID: ID) =>
     Effect.gen(function* () {
+      // Every open folder has its own copy of this plugin, and each hears every
+      // session's events. Only the session's own copy runs its next step.
+      if (!(yield* here(sessionID))) return;
+
       const coordinator =
         coordinators.get(sessionID) ?? (yield* lookUp(sessionID));
 
@@ -189,7 +194,7 @@ export const make = (
 
   return {
     onCreated: (created: Created) => track(created.sessionID, link(created)),
-    onCompacted: (sessionID: string) => track(sessionID, rebuild(sessionID)),
+    onCompacted: (sessionID: ID) => track(sessionID, rebuild(sessionID)),
     /** Waits for the work still under way for a session, so its notices are all in. */
     settled: (sessionID: string) =>
       Effect.forEach(
