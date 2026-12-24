@@ -7,7 +7,7 @@
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
 import type { CoordinatorId } from "@upkeep/api/ids";
 
-/** The `homeCoordinator` setting: `null` when none is picked, `undefined` until the server has said. */
+/** The `homeCoordinator` setting: `null` when none is picked, or the server is slow to say on a first visit, `undefined` until then. */
 export type Home = CoordinatorId | null | undefined;
 
 interface Listed {

@@ -26,7 +26,49 @@ export const lastHome = (): Home => {
   return stored === "" ? null : CoordinatorId.make(stored);
 };
 
-/** Follows the setting on `remote` and hands each value to `emit`. */
+/**
+ * Follows the `homeCoordinator` setting, keeping each value for the next visit
+ * and handing it to `emit`. With nothing kept yet, a failure or 3 seconds
+ * without the setting hands over `null` without keeping it, so no list of
+ * coordinators waits blank on the server.
+ */
+export const followHome = (emit: (home: Home) => void) => {
+  const take = (settings: Settings) => {
+    const home = settings.homeCoordinator ?? null;
+
+    localStorage.setItem(storageKey, home ?? "");
+    emit(home);
+  };
+
+  const fallBack = Effect.sync(() => {
+    if (lastHome() === undefined) emit(null);
+  });
+
+  const follow = Effect.gen(function* () {
+    const infra = yield* Infra.Service;
+
+    yield* infra
+      .changes()
+      .pipe(Stream.runForEach((settings) => Effect.sync(() => take(settings))));
+  }).pipe(
+    Effect.tapCause(() => fallBack),
+    Effect.sandbox,
+    // A refused token stays refused until the page pairs again
+    Effect.retry({
+      schedule: Schedule.spaced("5 seconds"),
+      while: (cause) => Option.isNone(unauthorized(cause)),
+    }),
+    Effect.repeat(Schedule.spaced("1 second")),
+    Effect.ignore,
+  );
+
+  return Effect.all([follow, Effect.delay(fallBack, "3 seconds")], {
+    concurrency: "unbounded",
+    discard: true,
+  });
+};
+
+/** Runs `followHome` on `remote`. */
 export class HomeFeed {
   private watching: Fiber.Fiber<void> | undefined;
 
@@ -44,32 +86,6 @@ export class HomeFeed {
 
     if (remote === undefined) return;
 
-    const take = (settings: Settings) => {
-      const home = settings.homeCoordinator ?? null;
-
-      localStorage.setItem(storageKey, home ?? "");
-      this.emit(home);
-    };
-
-    const follow = Effect.gen(function* () {
-      const infra = yield* Infra.Service;
-
-      yield* infra
-        .changes()
-        .pipe(
-          Stream.runForEach((settings) => Effect.sync(() => take(settings))),
-        );
-    }).pipe(
-      Effect.sandbox,
-      // A refused token stays refused until the page pairs again
-      Effect.retry({
-        schedule: Schedule.spaced("5 seconds"),
-        while: (cause) => Option.isNone(unauthorized(cause)),
-      }),
-      Effect.repeat(Schedule.spaced("1 second")),
-      Effect.ignore,
-    );
-
-    this.watching = remote.runFork(follow);
+    this.watching = remote.runFork(followHome(this.emit));
   }
 }
