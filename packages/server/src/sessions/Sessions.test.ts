@@ -5956,6 +5956,39 @@ test("a retired coordinator's waiting starts go to whoever takes over its work, 
   expect(result.delivered.map((each) => each.message)).toEqual(["one"]);
 });
 
+test("a waiting start handed on through a coordinator with no session answers to the next heir's session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const heir = yield* coordinatorOf(general);
+      const own = yield* coordinatorOf(kestrel);
+      const work = yield* newWork(kestrel);
+
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin({
+        coordinator: kestrel,
+        work: work.id,
+        parent: own.id,
+      });
+
+      yield* coordinators.retire({ coordinator: kestrel, successor: upkeep });
+      yield* drained;
+      yield* coordinators.retire({ coordinator: upkeep, successor: general });
+      yield* drained;
+
+      return { heir, moved: yield* sessions.get({ session: waiting.id }) };
+    }),
+  );
+
+  expect(result.moved.owner).toMatchObject({
+    coordinator: general,
+    parent: result.heir.id,
+  });
+});
+
 test("a waiting start limited to a list never runs outside it, and ends when the last machine on it is forgotten", async () => {
   const result = await run(
     Effect.gen(function* () {

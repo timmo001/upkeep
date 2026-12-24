@@ -1955,7 +1955,8 @@ export const layerSql = Layer.effectContext(
       // A start the retired coordinator asked for now answers to the heir's session
 
       const under =
-        above?.role === "coordinator" && above.owner_coordinator === from
+        parent === undefined ||
+        (above?.role === "coordinator" && above.owner_coordinator === from)
           ? heir.session
           : parent;
 
