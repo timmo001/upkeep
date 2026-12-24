@@ -65,7 +65,9 @@ object UpkeepPush {
 
   /** A saved distributor is used as it is, since looking for one again can open a picker. */
   private fun register(activity: Activity, address: String, key: String, asked: Boolean) {
-    val send = { UnifiedPush.register(activity, address, Build.MODEL, key) }
+    val started = turn
+    // The picker can answer after pushes were turned off
+    val send = { if (turn == started) UnifiedPush.register(activity, address, Build.MODEL, key) }
 
     if (UnifiedPush.getSavedDistributor(activity) != null) return send()
 
@@ -148,6 +150,8 @@ object UpkeepPush {
     unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
+    // Nothing still on its way will answer, so what waits is answered now
+    finish("default")
   }
 
   internal fun onEndpoint(context: Context, instance: String, endpoint: PushEndpoint) {
