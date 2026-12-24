@@ -1150,6 +1150,7 @@ export const layerSql = Layer.effectContext(
         Effect.orDie,
       );
 
+    /** Keeps a wake, and says whether that's news to an open page: an idle session with a copy has its first thing kept. */
     const storeWake = Effect.fnUntraced(function* (
       id: string,
       session: string,
@@ -1166,11 +1167,24 @@ export const layerSql = Layer.effectContext(
         input.files === undefined ? null : encodeFileIds(input.files);
 
       const sent = extra === undefined ? null : encodeStored(extra);
+      const row = yield* rowOf(session);
+      const first = (yield* wakesOf(session)).length === 0;
 
       yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, files, sent)
         VALUES (${id}, ${session}, ${input.reason}, ${input.message}, ${at}, ${files}, ${sent}) ON CONFLICT (id) DO NOTHING`.pipe(
         Effect.orDie,
       );
+
+      if (row?.state !== "idle" || !first) return false;
+
+      return (yield* attach([row])).some((each) => each.kept === true);
+    });
+
+    /** `storeWake`, telling open pages of it; not for inside a transaction, which publishes once it's through. */
+    const keepWake = Effect.fnUntraced(function* (
+      ...wake: Parameters<typeof storeWake>
+    ) {
+      if (yield* storeWake(...wake)) yield* publish(wake[1]);
     });
 
     /** The `files` a wake's message goes with, named as it's sent; the worker fetches them. */
@@ -1377,7 +1391,7 @@ export const layerSql = Layer.effectContext(
           if (current === undefined || current.state === "ended")
             return "ended" as const;
 
-          const store = storeWake(key, row.id, input);
+          const store = keepWake(key, row.id, input);
 
           if (
             current.state === "compacting" ||
@@ -4366,7 +4380,7 @@ export const layerSql = Layer.effectContext(
 
       if (yield* keptBack(row)) {
         yield* delivery.withPermits(1)(
-          storeWake(
+          keepWake(
             input.key,
             row.id,
             { reason: "said", message: input.text, files: input.files },
@@ -4544,7 +4558,7 @@ export const layerSql = Layer.effectContext(
 
       if (yield* keptBack(row)) {
         yield* delivery.withPermits(1)(
-          storeWake(
+          keepWake(
             key,
             row.id,
             { reason: "said", message: "", files: input.files },
@@ -4730,16 +4744,21 @@ export const layerSql = Layer.effectContext(
             item.kind !== "permission" &&
             item.answer?.recordedBy?.session === row.id;
 
-          yield* sql
+          const told = yield* sql
             .withTransaction(
               Effect.gen(function* () {
-                if (!known)
-                  yield* storeWake(key, row.id, { reason: "reply", message });
+                const news =
+                  !known &&
+                  (yield* storeWake(key, row.id, { reason: "reply", message }));
 
                 yield* sql`UPDATE session_says SET message = NULL WHERE key = ${key}`;
+
+                return news;
               }),
             )
             .pipe(Effect.orDie);
+
+          if (told) yield* publish(row.id);
 
           return known ? ("done" as const) : row;
         }),

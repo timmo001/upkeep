@@ -829,8 +829,24 @@ test("what's sent to an idle session on an away machine arrives once, where it l
         text: "Carry on",
       };
 
+      const told: Array<boolean | undefined> = [];
+
+      yield* sessions.changes().pipe(
+        Stream.runForEach((each) =>
+          Effect.sync(() => {
+            if (each.id === session.id) told.push(each.kept);
+          }),
+        ),
+        Effect.forkChild({ startImmediately: true }),
+      );
+
       yield* sessions.say(said);
       yield* sessions.say(said);
+      yield* settle;
+
+      // An open page hears that something now waits for it, once
+      expect(told).toEqual([true]);
+
       yield* passed("15 seconds");
       yield* sessions.say(said);
 
