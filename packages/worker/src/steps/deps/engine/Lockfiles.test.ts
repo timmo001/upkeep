@@ -22,6 +22,52 @@ test("the nearest lockfile pins a package.json, and its workspace path is relati
   expect(relative("package.json", "package-lock.json")).toBe("");
 });
 
+test("uv.lock locks each package at its lowest version, apart from package.json's lockfiles", () => {
+  const files = new Map([
+    ["bun.lock", ""],
+    ["uv.lock", ""],
+    ["tools/uv.lock", ""],
+    ["tools/pyproject.toml", ""],
+    ["app/pyproject.toml", ""],
+  ]);
+
+  expect(nearest("tools/package.json", files)).toBe("bun.lock");
+  expect(nearest("tools/pyproject.toml", files, ["uv.lock"])).toBe(
+    "tools/uv.lock",
+  );
+  expect(nearest("app/pyproject.toml", files, ["uv.lock"])).toBe("uv.lock");
+
+  const locked = read(
+    "uv.lock",
+    `version = 1
+requires-python = ">=3.14.2"
+
+[[package]]
+name = "numpy"
+version = "2.10.0"
+resolution-markers = ["python_full_version >= '3.15'"]
+
+[[package]]
+name = "numpy"
+version = "2.9.1"
+resolution-markers = ["python_full_version < '3.15'"]
+
+[[package]]
+name = "typing-extensions"
+version = "4.15.0.post1"
+
+[[package]]
+name = "project"
+source = { virtual = "." }
+`,
+  );
+
+  expect(locked?.("", "project.dependencies", "NumPy", "")).toBe("2.9.1");
+  expect(locked?.("", "project.dependencies", "typing_extensions", "")).toBe(
+    "4.15.0.post1",
+  );
+});
+
 const bunLock = `{
   "lockfileVersion": 1,
   "workspaces": {

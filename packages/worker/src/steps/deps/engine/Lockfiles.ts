@@ -3,11 +3,13 @@
  * read from bun.lock, pnpm-lock.yaml, package-lock.json or yarn.lock the way
  * Renovate's npm manager reads its lockfiles, so a range can move within
  * itself. Renovate's bun manager reads no versions, so bun.lock goes further.
- * bun.lock can also be deduped, as Bun has no dedupe of its own.
+ * bun.lock can also be deduped, as Bun has no dedupe of its own. uv.lock
+ * gives a pyproject.toml's locked versions the same way.
  */
 import semver from "semver";
 import { Option, Predicate, Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
+import { compareVersions, parseVersion } from "./Planner.ts";
 
 /** The lockfiles read, in the order the job installs with them. */
 export const names = [
@@ -39,10 +41,17 @@ export type Locked = (
 const dirname = (file: string) =>
   file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
 
-/** The nearest lockfile at or above a package.json. */
-export const nearest = (file: string, files: ReadonlyMap<string, string>) => {
+/**
+ * The nearest lockfile at or above a manifest: a package.json's, unless
+ * `candidates` names another kind.
+ */
+export const nearest = (
+  file: string,
+  files: ReadonlyMap<string, string>,
+  candidates: ReadonlyArray<string> = names,
+) => {
   for (let directory = dirname(file); ; directory = dirname(directory)) {
-    const found = names
+    const found = candidates
       .map((name) => (directory === "" ? name : `${directory}/${name}`))
       .find((lock) => files.has(lock));
 
@@ -316,6 +325,57 @@ const yarnLock = (text: string): Locked => {
     valid(versions.get(`${depName}@${value.replace(/^npm:/, "")}`));
 };
 
+const UvLock = Schema.Struct({
+  package: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        version: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+});
+
+/** A Python package's name as PEP 503 normalizes it. */
+export const pythonName = (name: string) =>
+  name.toLowerCase().replace(/[-_.]+/g, "-");
+
+/**
+ * uv.lock's versions of each package by its normalized name, lowest first.
+ * There's more than one where resolution markers lock different versions.
+ */
+export const uvPackages = (text: string) => {
+  const versions = new Map<string, Array<string>>();
+
+  for (const entry of Schema.decodeUnknownSync(UvLock)(Bun.TOML.parse(text))
+    .package ?? []) {
+    if (entry.version === undefined) continue;
+
+    const name = pythonName(entry.name);
+
+    versions.set(name, [...(versions.get(name) ?? []), entry.version]);
+  }
+
+  for (const found of versions.values())
+    found.sort((a, b) => {
+      const left = parseVersion(a, "pep440");
+      const right = parseVersion(b, "pep440");
+
+      return left === undefined || right === undefined
+        ? 0
+        : compareVersions(left, right);
+    });
+
+  return versions;
+};
+
+const uvLock = (text: string): Locked => {
+  const packages = uvPackages(text);
+
+  return (_directory, _depType, depName) =>
+    packages.get(pythonName(depName))?.[0];
+};
+
 /**
  * Read a lockfile by its name, none for one it doesn't read. Throws when it
  * can't be parsed.
@@ -330,6 +390,8 @@ export const read = (lockfile: string, text: string): Locked | undefined => {
       return packageLock(text);
     case "yarn.lock":
       return yarnLock(text);
+    case "uv.lock":
+      return uvLock(text);
     default:
       return undefined;
   }
