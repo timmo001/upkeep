@@ -186,7 +186,11 @@ export const read = Effect.fn("Transcript.read")(function* (
   for (let pages = 0; pages < maxPages && found.length <= limit; pages++) {
     const page = yield* oc.messages(input.session, {
       order: "desc",
-      limit: pageSize,
+      // Little more than what's asked for, with room for the kinds not shown
+      limit:
+        pages === 0 && input.before === undefined
+          ? Math.min(2 * limit + 2, pageSize)
+          : pageSize,
       cursor,
     });
 
