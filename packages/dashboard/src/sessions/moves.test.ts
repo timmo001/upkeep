@@ -520,4 +520,14 @@ test("an unreachable agent's line says whether it carries on elsewhere, when and
         .at(-1),
     ),
   ).toEqual(cases.map((each) => each.line));
+
+  // Once it has landed elsewhere, the move says nothing while Box is away
+  expect(
+    latest(
+      [moveOf(2, "landed", { from: MachineId.make("box") })],
+      SessionId.make("ses_1"),
+      since,
+      [gone()],
+    ),
+  ).toBeUndefined();
 });

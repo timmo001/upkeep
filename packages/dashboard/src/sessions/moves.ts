@@ -71,16 +71,23 @@ export const heldBy = (
 
 /**
  * What a session's chat says of its moves: the open one that holds it, or the
- * latest one if it failed within the hour and nothing has moved it since.
+ * latest one if it failed within the hour and nothing has moved it since. A
+ * landed one says nothing while the machine it left is away: its originals
+ * wait for that machine, and nobody can do anything about it.
  */
 export const latest = (
   moves: ReadonlyArray<Move>,
   session: SessionId,
   now: number,
+  machines: ReadonlyArray<Machine> = [],
 ): Move | undefined => {
   const open = holding(moves, session);
 
-  if (open !== undefined) return open;
+  if (open !== undefined)
+    return open.state === "landed" &&
+      machines.some((each) => each.id === open.from && !each.connected)
+      ? undefined
+      : open;
 
   const last = moves
     .filter((move) => carries(move, session))

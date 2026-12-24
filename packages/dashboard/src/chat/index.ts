@@ -3567,7 +3567,7 @@ export class Chat extends LitElement {
 
     if (id === undefined || moving === undefined) return nothing;
 
-    const move = latest(moving.moves, id, Date.now());
+    const move = latest(moving.moves, id, Date.now(), moving.machines);
 
     if (move === undefined) return nothing;
 
@@ -3736,16 +3736,17 @@ export class Chat extends LitElement {
     return nothing;
   }
 
-  /** Whether an open move holds the session followed. */
+  /** Whether the move banner is saying where an open move has the session followed. */
   private inMove() {
     const id = this.following;
     const moving = this.movingConsumer.value;
 
-    return (
-      id !== undefined &&
-      moving !== undefined &&
-      holding(moving.moves, id) !== undefined
-    );
+    if (id === undefined || moving === undefined) return false;
+
+    const move = latest(moving.moves, id, Date.now(), moving.machines);
+
+    // The only ended one it gives is a failed one
+    return move !== undefined && move.state !== "failed";
   }
 
   private unreachableLine() {
