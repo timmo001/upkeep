@@ -105,6 +105,8 @@ class MainActivity : ShellActivity() {
     }
 
     bridge.handle("clearToken") { _, reply ->
+      // Signing out: the pushes stop first, while the token still works
+      UpkeepPush.unsubscribe(this)
       Address.clearToken(this)
       reply.ok(true)
     }
@@ -131,10 +133,10 @@ class MainActivity : ShellActivity() {
 
       // A token, and the pushes it signed, belong to the server they came from
       if (token != null) {
-        UpkeepPush.forget(this, url)
+        UpkeepPush.unsubscribe(this, url)
         Address.setToken(this, token, params.optString("tokenName").ifEmpty { null })
       } else if (Address.get(this)?.let(Address::originOf) != Address.originOf(url)) {
-        UpkeepPush.forget(this, url)
+        UpkeepPush.unsubscribe(this, url)
         Address.clearToken(this)
       }
 

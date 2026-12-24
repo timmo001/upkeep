@@ -32,8 +32,8 @@ object UpkeepPush {
   var unsent = false
     private set
 
-  /** Counts each time pushes are turned off, so a registration already on its way stops. Main thread only. */
-  private var turn = 0
+  /** Counts each time pushes are turned off, so a registration already on its way stops. Changed on the main thread only. */
+  @Volatile private var turn = 0
 
   /**
    * Subscribes this phone to the server's pushes, and calls `done` with the push
@@ -118,16 +118,23 @@ object UpkeepPush {
     }
   }
 
-  /** Stops this phone's pushes, here and at the server. */
-  fun unsubscribe(context: Context, done: () -> Unit) {
+  /**
+   * Stops this phone's pushes, here and at the server: turned off, signed out,
+   * or moved to the address `next`. The phone's own registration goes at once,
+   * so nothing arrives even when the server can't be reached. The server is
+   * asked in the background with the token of now, and `done` comes after,
+   * whatever it said.
+   */
+  fun unsubscribe(context: Context, next: String? = null, done: () -> Unit = {}) {
     val address = Address.get(context)
     val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
     val token = Address.token(context)
 
-    forget(context)
+    forget(context, next)
 
     io.execute {
-      if (address != null) ids.forEach { drop(address, token, it) }
+      // Pairing with the same server again keeps its subscription
+      if (address != null && address != next) ids.forEach { drop(address, token, it) }
 
       main.post(done)
     }
@@ -137,23 +144,23 @@ object UpkeepPush {
   fun state(context: Context): String = if (Address.subscription(context) != null) "subscribed" else "default"
 
   /**
-   * Drops what the phone keeps for the address, leaving the server's list
-   * alone. The distributor's registration goes too, unless `next` is the same
-   * address: registering it again refreshes it, and a late `onUnregistered`
-   * for it would drop the new subscription.
+   * Drops what the phone keeps for the address. The distributor's registration
+   * goes too, unless `next` is the same address: registering it again
+   * refreshes it, and a late `onUnregistered` for it would drop the new
+   * subscription. While the address stays, so do the server's ids, which the
+   * next subscription drops in case the server can't be reached now.
    */
-  fun forget(context: Context, next: String? = null) {
+  private fun forget(context: Context, next: String?) {
     val saved = Address.get(context)
+    val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
 
-    if (saved != null && saved != next) {
-      UnifiedPush.unregister(context, saved)
-      Address.setReplaced(context, emptyList())
-    }
+    if (saved != null && saved != next) UnifiedPush.unregister(context, saved)
 
     turn++
     unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
+    Address.setReplaced(context, if (next == null || next == saved) ids.distinct() else emptyList())
     // Nothing still on its way will answer, so what waits is answered now
     finish("default")
   }
@@ -170,6 +177,7 @@ object UpkeepPush {
         .put("label", Build.MODEL)
 
     val token = Address.token(context)
+    val started = turn
 
     unsent = true
 
@@ -179,8 +187,8 @@ object UpkeepPush {
 
       if (id == null) return@execute finish("default")
 
-      // Turned off while this was on its way
-      if (!Address.pushWanted(context)) {
+      // Turned off, signed out or moved while this was on its way
+      if (turn != started || !Address.pushWanted(context)) {
         drop(instance, token, id)
         return@execute finish("default")
       }
@@ -190,7 +198,11 @@ object UpkeepPush {
 
       Address.setSubscription(context, id)
       unsent = false
-      Address.setReplaced(context, old.filterNot { drop(instance, token, it) })
+
+      val left = old.filterNot { drop(instance, token, it) }
+
+      // Turning off meanwhile has its own list of what's left to drop
+      if (turn == started) Address.setReplaced(context, left)
       finish("subscribed")
     }
   }
