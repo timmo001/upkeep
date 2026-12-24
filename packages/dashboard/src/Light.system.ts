@@ -625,12 +625,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             light.querySelector("li[data-pending]") !== null ||
             composer?.querySelector("[data-speak][loading]") != null ||
             sessionStorage.getItem("tear.freshing") !== null ||
-            asked > saves ||
-            // A resize hardly moves the clock, so a run that waits for this
-            // checks no more. Only an attach still waits: going on after one,
-            // saving its file says something went wrong, not yet looked into
-            (justSent &&
-              Number(sessionStorage.getItem("tear.attached") ?? "0") > 0)),
+            // Not for a send to settle: a resize hardly moves the clock, so a
+            // run that waited for that would check no more
+            asked > saves),
         problem,
         shown,
         reloadedAs,

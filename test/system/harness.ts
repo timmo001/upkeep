@@ -18,7 +18,7 @@
  * here, seeds the server's store through `serverHost({ seed })`, and drives
  * the system through the hosts' actions and the stand-ins' replies.
  */
-import { BunServices } from "@effect/platform-bun";
+import { BunHttpServer, BunServices } from "@effect/platform-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
 import { MachineId } from "@upkeep/api/ids";
@@ -279,7 +279,9 @@ const streamingServer = (tearServer: Layer.Layer<HttpServer.HttpServer>) =>
         }),
       ),
     ).pipe(Layer.provide(tearServer)),
-    HttpServer.layerServices,
+    // Not `HttpServer.layerServices`, whose file system finds nothing, so no
+    // stored file could be sent back
+    BunHttpServer.layerHttpServices,
   );
 
 export interface WorkerSnapshot {
