@@ -215,15 +215,17 @@ coordinator: its memory and processor use, **Busy** when it takes nothing new,
 what's short when it's stressed, **Off** when its worker isn't connected, and
 **Connected** before it has a reading. One held back says why instead: **Full
 screen**, **On battery**, **Low disk**, or **No reading** when its load stopped
-arriving. Stressed machines come first, then busy and held ones, calm and off,
-each by name. While agents wait for a machine, a line under the card says how
+arriving, which the popover and Settings say too, without the old meters.
+Stressed machines come first, then busy and held ones, calm and off, each by
+name. While agents wait for a machine, a line at the foot of the card says how
 many. Press the card for each machine's reason, meters, load, agents and runs,
 and its System Bridge; a calm machine someone is at is marked **In use**, as
 its limits are lower.
 
-A waiting agent shows in the left column as **waiting for a machine**. Its menu
-has **Cancel start**, and so does its chat, which moves to the agent by itself
-once it starts.
+A waiting agent shows in the left column as **waiting for a machine**. It isn't
+counted as a worker, and names no machine until it starts. Its menu has
+**Cancel start**, and so does its chat, which moves to the agent by itself once
+it starts, under the coordinator that took it over when its own has retired.
 
 While a machine is stressed and the right column isn't showing (on a phone, or
 with the column closed), a red strip under the header names it, with a button
