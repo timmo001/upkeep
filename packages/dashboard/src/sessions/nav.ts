@@ -67,6 +67,12 @@ const toneOf = (state: string): Tone => {
   return "neutral";
 };
 
+/** A session's state in words; a waiting start has no machine yet, and says so. */
+export const stateWords = (session: {
+  readonly state: string;
+  readonly queued?: boolean | undefined;
+}) => (session.queued === true ? "waiting for a machine" : session.state);
+
 /** How long a row has been in its state, whatever it is: a row that is idle or waiting shows it too. A session in a move that's going on says where it's moving to, under a permission it asks. */
 export const chipOf = (
   row: Row,
@@ -91,7 +97,7 @@ export const chipOf = (
     return { chip: "stopped with an error", tone: "danger" as const };
 
   const elapsed = since(row.stateSince, now);
-  const words = row.queued === true ? "waiting for a machine" : row.state;
+  const words = stateWords(row);
   const state = elapsed === "now" ? words : `${words} ${elapsed}`;
 
   return {

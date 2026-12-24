@@ -96,6 +96,7 @@ import {
 } from "../row-menu.ts";
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { copy } from "../sessions/actions.ts";
+import { stateWords } from "../sessions/nav.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
@@ -1538,7 +1539,7 @@ export class WorkSheet extends Sheet {
                           <strong
                             >${found.title === "" ? found.role : found.title}</strong
                           >
-                          <span class="quiet">${found.state}</span>`,
+                          <span class="quiet">${stateWords(found)}</span>`,
                       Run: (found) =>
                         html`<gw-chip size="xs" tone="info">Run</gw-chip>
                           <span class="quiet"

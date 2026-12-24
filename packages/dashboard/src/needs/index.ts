@@ -834,12 +834,17 @@ export class Needs extends Sheet {
 
   private workSection() {
     const open = [...this.work.values()];
-    const workers = this.sessions.length;
+
+    const waiting = this.sessions.filter(
+      (item) => LiveItem.guards.Session(item) && item.queued === true,
+    ).length;
+
+    const workers = this.sessions.length - waiting;
 
     return html`<gw-expansion
       data-work
       heading="Work"
-      description=${`${open.length} open · ${workers} ${workers === 1 ? "worker" : "workers"}`}
+      description=${`${open.length} open · ${workers} ${workers === 1 ? "worker" : "workers"}${waiting === 0 ? "" : `, ${waiting} waiting for a machine`}`}
       storage-key="upkeep.needs-work"
     >
       ${

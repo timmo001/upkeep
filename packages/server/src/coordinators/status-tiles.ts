@@ -297,13 +297,14 @@ export const runningRow = ({
   marked,
   now,
 }: {
-  readonly workers: ReadonlyArray<Pick<Session, "state">>;
+  readonly workers: ReadonlyArray<Pick<Session, "state" | "queued">>;
   readonly runs: number;
   readonly marked: ReadonlyArray<Tile>;
   readonly now: DateTime.Utc;
 }): Tile => {
   const idle = workers.filter((worker) => worker.state === "idle").length;
-  const working = workers.length - idle;
+  const queued = workers.filter((worker) => worker.queued === true).length;
+  const working = workers.length - idle - queued;
 
   const active = [
     ...(working === 0 ? [] : [counted(working, "worker")]),
@@ -314,6 +315,7 @@ export const runningRow = ({
   const value = [
     ...(active.length === 0 ? ["nothing"] : active),
     ...(idle === 0 ? [] : [counted(idle, "idle worker")]),
+    ...(queued === 0 ? [] : [`${queued} waiting for a machine`]),
   ].join(", ");
 
   return row(

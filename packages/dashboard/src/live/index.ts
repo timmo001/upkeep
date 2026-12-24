@@ -53,6 +53,7 @@ import {
   remoteContext,
   selectedContext,
 } from "../shell/contexts.ts";
+import { stateWords } from "../sessions/nav.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import { movingContext } from "../shell/moves.ts";
 import { type Names, namesOf } from "../sessions/moves.ts";
@@ -109,13 +110,19 @@ const toneOf = (kind: string) => {
   }
 };
 
+/** The machine a row is on; a waiting start's names one only to hold its place. */
+const machineOf = (item: LiveItem) =>
+  LiveItem.guards.Session(item) && item.queued === true
+    ? undefined
+    : item.machine;
+
 /** What a row is called on the page. */
 const describe = (item: LiveItem) =>
   LiveItem.match(item, {
     Session: (found) => ({
       kind: "Session",
       label: found.title === "" ? found.role : found.title,
-      detail: `${found.role}, ${found.state}`,
+      detail: `${found.role}, ${stateWords(found)}`,
     }),
     Run: (found) => ({
       kind: "Run",
@@ -596,6 +603,7 @@ export class LivePanel extends LitElement {
     const { item } = each;
     const fresh = freshness(this.checks, item, now);
     const picked = this.md.selected === each.key;
+    const machine = machineOf(item);
 
     return html`<li
       class="item"
@@ -630,9 +638,7 @@ export class LivePanel extends LitElement {
           item.why,
           each.detail,
           item.work,
-          item.machine === undefined
-            ? undefined
-            : this.machineName(item.machine),
+          machine === undefined ? undefined : this.machineName(machine),
         ]
           .filter((part) => part !== undefined && part !== "")
           .join(" · ")}</span
@@ -786,6 +792,7 @@ export class LivePanel extends LitElement {
       (detail?.kind === "shown" ? detail.explained.item : undefined);
 
     const named = item === undefined ? undefined : describe(item);
+    const machine = item === undefined ? undefined : machineOf(item);
 
     const fresh =
       item === undefined ? undefined : freshness(this.checks, item, now);
@@ -838,10 +845,10 @@ export class LivePanel extends LitElement {
                       <dd>${item.work}</dd>`
               }
               ${
-                item.machine === undefined
+                machine === undefined
                   ? nothing
                   : html`<dt>Machine</dt>
-                      <dd>${this.machineName(item.machine)}</dd>`
+                      <dd>${this.machineName(machine)}</dd>`
               }
               ${
                 fresh === undefined

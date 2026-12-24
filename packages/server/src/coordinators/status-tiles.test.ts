@@ -187,13 +187,15 @@ test("the running row counts workers at work and runs, adds what's marked runnin
   };
 
   const row = (
-    states: ReadonlyArray<"running" | "waiting" | "idle">,
+    states: ReadonlyArray<"running" | "waiting" | "idle" | "queued">,
     runs = 0,
     marked: ReadonlyArray<Tile> = [],
   ) =>
     said(
       runningRow({
-        workers: states.map((state) => ({ state })),
+        workers: states.map((state) =>
+          state === "queued" ? { state: "waiting", queued: true } : { state },
+        ),
         runs,
         marked,
         now,
@@ -207,4 +209,10 @@ test("the running row counts workers at work and runs, adds what's marked runnin
   ]);
   expect(row(["idle", "idle"])).toEqual(["nothing, 2 idle workers", "off"]);
   expect(row([], 0, [sweep])).toEqual(["Sweep: pushes held", "warn"]);
+  // A waiting start is on no machine yet, so it isn't a worker at work
+  expect(row(["queued"])).toEqual(["nothing, 1 waiting for a machine", "off"]);
+  expect(row(["running", "waiting", "idle", "queued"])).toEqual([
+    "2 workers, 1 idle worker, 1 waiting for a machine",
+    "ok",
+  ]);
 });
