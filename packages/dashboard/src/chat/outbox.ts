@@ -15,8 +15,10 @@
  * to a message stay with the entry. What is still here when the page closes
  * comes back as unsent, since the server has no way to say whether it went.
  */
+import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Option, Schema } from "effect";
 import type { Json } from "@upkeep/api/ids";
+import { uuid } from "../shell/uuid.ts";
 
 const Status = Schema.Literals(["queued", "sending", "sent", "failed"]);
 
@@ -305,18 +307,157 @@ export const encode = (entries: ReadonlyArray<Entry>) =>
         ],
   );
 
+/** An entry read back: whether it went is unknown, so it counts as failed. */
+const unconfirmed = (each: Entry): Entry => ({
+  key: each.key,
+  scope: each.scope,
+  text: each.text,
+  at: each.at,
+  seen: each.seen,
+  status: "failed",
+  error: "Not confirmed sent before the page closed.",
+  ...(each.skills !== undefined && { skills: each.skills }),
+  ...(each.command !== undefined && { command: each.command }),
+  ...(each.items !== undefined && { items: each.items }),
+});
+
 export const decode = (stored: Json | undefined): ReadonlyArray<Entry> =>
   Option.getOrElse(Schema.decodeUnknownOption(Entries)(stored), () => []).map(
-    (each) => ({
-      key: each.key,
-      scope: each.scope,
-      text: each.text,
-      at: each.at,
-      seen: each.seen,
-      status: "failed" as const,
-      error: "Not confirmed sent before the page closed.",
-      ...(each.skills !== undefined && { skills: each.skills }),
-      ...(each.command !== undefined && { command: each.command }),
-      ...(each.items !== undefined && { items: each.items }),
-    }),
+    unconfirmed,
   );
+
+/** A stored entry, with the tab that has it. One no tab has was let go as its page went. */
+const Kept = Schema.toCodecJson(
+  Schema.Array(
+    Schema.Struct({ ...Entry.fields, tab: Schema.optional(Schema.String) }),
+  ),
+);
+
+/** This page, on the entries it keeps. */
+const tab = uuid();
+
+/** How long the other open tabs have to say they're here, in milliseconds. */
+const answerWithin = 500;
+
+/**
+ * This tab's part of a stored list that every tab writes, so none shows or
+ * sends another's. What a tab that has closed left behind comes to the next one
+ * loaded, as failed. A page on plain http has no Web Locks to say which tabs
+ * are open, so they're asked.
+ */
+export const shareOutbox = (
+  key: string,
+  on: {
+    /** Entries of a tab that went without letting them go, now this one's. */
+    readonly left: (entries: ReadonlyArray<Entry>) => void;
+    /** Entries no longer this tab's: signed out, or taken by another. */
+    readonly lost: (keys: ReadonlySet<string>) => void;
+  },
+) => {
+  const storage = getStorage();
+  const channel = new BroadcastChannel(key);
+  const open = new Set<string>();
+  /** The keys of this tab's entries that are in the stored list. */
+  let mine = new Set<string>();
+
+  const kept = () =>
+    Option.getOrElse(
+      Schema.decodeUnknownOption(Kept)(storage.get(key)),
+      () => [],
+    );
+
+  const keep = (entries: ReturnType<typeof kept>) =>
+    storage.set(
+      key,
+      entries.length === 0 ? undefined : Schema.encodeSync(Kept)(entries),
+    );
+
+  const write = (entries: ReadonlyArray<Entry>) => {
+    const own = encode(entries).map((each) => ({ ...each, tab }));
+
+    mine = new Set(own.map((each) => each.key));
+
+    keep([
+      ...kept().filter((each) => each.tab !== tab && !mine.has(each.key)),
+      ...own,
+    ]);
+  };
+
+  /** Says whose this tab's entries are: its own, or nobody's as the page goes. */
+  const name = (owner: string | undefined) => {
+    if (mine.size === 0) return;
+
+    keep(
+      kept().map((each) => {
+        if (!mine.has(each.key)) return each;
+
+        const { tab: _, ...entry } = each;
+
+        return owner === undefined ? entry : { ...entry, tab: owner };
+      }),
+    );
+  };
+
+  storage.subscribe(key, () => {
+    const now = kept();
+
+    // Only signing out empties a list this tab has something in
+    const lost = new Set(
+      [...mine].filter(
+        (own) =>
+          now.length === 0 ||
+          now.some(
+            (each) =>
+              each.key === own && each.tab !== undefined && each.tab !== tab,
+          ),
+      ),
+    );
+
+    if (lost.size === 0) return;
+
+    for (const each of lost) mine.delete(each);
+
+    on.lost(lost);
+  });
+
+  window.addEventListener("pagehide", () => name(undefined));
+  // Back from the back/forward cache
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) name(tab);
+  });
+
+  // "" asks who is open; anything else is a tab saying it is
+  channel.addEventListener("message", ({ data }) => {
+    if (data === "") channel.postMessage(tab);
+    else open.add(String(data));
+  });
+
+  const stored = kept();
+
+  const free = stored.filter(
+    (each) => each.tab === undefined || each.tab === tab,
+  );
+
+  const entries = free.map(unconfirmed);
+
+  if (free.length > 0) write(entries);
+
+  if (free.length < stored.length) {
+    const held = new Set(
+      stored.filter((each) => !free.includes(each)).map((each) => each.key),
+    );
+
+    channel.postMessage("");
+
+    setTimeout(() => {
+      const left = kept().filter(
+        (each) =>
+          held.has(each.key) && (each.tab === undefined || !open.has(each.tab)),
+      );
+
+      if (left.length > 0) on.left(left.map(unconfirmed));
+    }, answerWithin);
+  }
+
+  return { entries, write };
+};

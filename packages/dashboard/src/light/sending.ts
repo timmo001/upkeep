@@ -4,12 +4,9 @@
  * the dashboard's sheet makes a new element each time it opens, and what an
  * earlier one was sending has to show in it as on its way, not as failed.
  */
-import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import type { Message } from "@upkeep/api/requests/Schema";
 import type { Attached } from "../chat/attachments.ts";
 import {
-  decode,
-  encode,
   enqueue,
   type Entry,
   mark,
@@ -17,6 +14,7 @@ import {
   next,
   remove,
   retried,
+  shareOutbox,
 } from "../chat/outbox.ts";
 import { uuid } from "../shell/uuid.ts";
 
@@ -47,15 +45,21 @@ export type Deliver = (
  */
 type Hidden = "files" | "likely" | "cleared";
 
-const storage = getStorage();
-
 const revoke = (files: ReadonlyArray<Attached>) => {
   for (const file of files)
     if (file.preview !== undefined) URL.revokeObjectURL(file.preview);
 };
 
 export class Sending {
-  private entries = decode(storage.get(storageKey));
+  private readonly kept = shareOutbox(storageKey, {
+    left: (entries) => this.set([...entries, ...this.entries]),
+    lost: (keys) => {
+      for (const key of keys) this.release(key);
+
+      this.set(this.entries.filter((each) => !keys.has(each.key)));
+    },
+  });
+  private entries: ReadonlyArray<Entry> = this.kept.entries;
   /** Each entry's files, kept in memory only. */
   private readonly attached = new Map<string, ReadonlyArray<Attached>>();
   private readonly sent = new Map<string, number>();
@@ -273,10 +277,7 @@ export class Sending {
 
   private set(entries: ReadonlyArray<Entry>, arrived?: Message) {
     this.entries = entries;
-
-    const kept = encode(entries);
-
-    storage.set(storageKey, kept.length === 0 ? undefined : [...kept]);
+    this.kept.write(entries);
     this.changed(arrived);
   }
 

@@ -41,7 +41,6 @@ import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
 import { formattedText } from "@timmo001/groundwork-ui/styles.ts";
-import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
 import { jumpPill, jumpStyles } from "./jump.ts";
 import { pendingMessage, pendingStyles } from "./pending.ts";
@@ -216,8 +215,6 @@ import {
 import {
   abandoned,
   commanded,
-  decode,
-  encode,
   enqueue,
   type Entry,
   mark,
@@ -229,6 +226,7 @@ import {
   sendTimeout,
   sentGrace,
   settle,
+  shareOutbox,
 } from "./outbox.ts";
 import { Catalogs, type Source } from "./catalogs.ts";
 import { FromUpkeep } from "./from-upkeep.ts";
@@ -418,8 +416,6 @@ type SendError =
   | CommandFailed;
 
 const outboxKey = "upkeep.chat.outbox";
-
-const storage = getStorage();
 
 /** Why a message didn't go; a dropped link is a defect, so it has no error. */
 const refusal = (name: string, error: SendError | undefined) =>
@@ -955,11 +951,18 @@ export class Chat extends LitElement {
     overscan: 8,
   });
 
+  /** The outbox as it's kept, this tab's part of it. */
+  private readonly unsent = shareOutbox(outboxKey, {
+    left: (entries) => this.setOutbox([...entries, ...this.outbox]),
+    lost: (keys) =>
+      this.setOutbox(this.outbox.filter((each) => !keys.has(each.key))),
+  });
+
   constructor() {
     super();
     this.coordinators = new Map();
     this.view = none;
-    this.outbox = decode(storage.get(outboxKey));
+    this.outbox = this.unsent.entries;
     this.announce = "";
     this.connection = "unpaired";
     this.display = readDisplay();
@@ -1803,9 +1806,7 @@ export class Chat extends LitElement {
   private setOutbox(entries: ReadonlyArray<Entry>) {
     this.outbox = entries;
     this.prune();
-    const kept = encode(entries);
-
-    storage.set(outboxKey, kept.length === 0 ? undefined : [...kept]);
+    this.unsent.write(entries);
   }
 
   private say(text: string) {

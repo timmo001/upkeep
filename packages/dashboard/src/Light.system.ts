@@ -11,9 +11,12 @@
  * between typing and voice or its Tap to speak, with words heard or none, and
  * reload in an app built before speech or since, store a reply with
  * suggestions, and open Ideas to pick a suggestion, pick from a starter or
- * close it; with a full token, follow the Just ask shortcut and press its way
- * back to the dashboard.
- * Invariants: a reload draws the page the token now gets, and until one the
+ * close it; open a second tab while one message is sending and one waiting,
+ * then close a tab mid-send; with a full token, follow the Just ask shortcut
+ * and press its way back to the dashboard.
+ * Invariants: a second tab never shows or resends what the first is sending,
+ * and a closed tab's message comes back as failed in the next one;
+ * a reload draws the page the token now gets, and until one the
  * light page is the one drawn; a light page never has the full shell defined
  * around it, never names Upkeep, General or Assistant (its title, its thread,
  * its box, its speech prompt and its reload prompt), labels a reply `Reply`,
@@ -167,6 +170,9 @@ const ViewSchema = Schema.Struct({
   signOut: Schema.Boolean,
   /** How many places hold the words of the last send that failed. */
   unsent: Schema.NullOr(Schema.Int),
+  /** The next step of the tabs' turn, while one is being taken. */
+  tabs: Schema.NullOr(Schema.Int),
+  tabsWrong: Schema.NullOr(Schema.String),
   /** The box's hint, while it's typed in. */
   prompt: Schema.NullOr(Schema.String),
 });
@@ -194,6 +200,8 @@ type Action =
   | { readonly kind: "just-ask" }
   | { readonly kind: "press-link" }
   | { readonly kind: "to-dashboard" }
+  /** A second tab opened mid-send (from 0) or one closed mid-send (from 10), a step at a time. */
+  | { readonly kind: "tabs"; readonly at: number }
   | {
       readonly kind: "ideas";
       readonly pick: "reply" | "starter" | "none";
@@ -450,11 +458,21 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   const uploaded = new Set();
   window.fetch = function (...args) {
     const body = args[1]?.body;
-    if (
-      sessionStorage.getItem("tear.drop") !== null &&
-      (typeof body === "string" ? body : new TextDecoder().decode(body)).includes('"requests.send"')
-    )
+    const sending = () => {
+      const text = typeof body === "string" ? body : new TextDecoder().decode(body);
+      return text.includes('"requests.send"') ? text : null;
+    };
+    if (sessionStorage.getItem("tear.drop") !== null && sending() !== null)
       return Promise.reject(new TypeError("Failed to fetch"));
+    const sent = body === undefined ? null : sending();
+    for (const words of ["Is the gate shut, both tabs?", "And the shed, both tabs?"])
+      if (sent?.includes(words))
+        sessionStorage.setItem("tear.went", (sessionStorage.getItem("tear.went") ?? "") + words);
+    // Held on its way until a turn of the two tabs lets it go, or for good
+    if (sent !== null && sessionStorage.getItem("tear.hold") !== null)
+      return new Promise((resolve) =>
+        window.addEventListener("tear-release", () => resolve(monitored.apply(this, args)), { once: true }),
+      );
     const before = counted();
     const reply = monitored.apply(this, args);
     const address = String(args[0]);
@@ -710,6 +728,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                 : 0),
         saves,
         asked,
+        tabs: JSON.parse(sessionStorage.getItem("tear.tabs") ?? "null"),
+        tabsWrong: sessionStorage.getItem("tear.tabsWrong"),
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
         box:
           textarea?.value ??
@@ -1150,6 +1170,161 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       return;
     }
 
+    if (action.kind === "tabs") {
+      // tear delivers replies only once an act returns, so each step looks at
+      // how far the other tab got and does one thing more
+      await page.evaluate(async (at) => {
+        const held = document.querySelector("#tear-tab");
+
+        const other =
+          held instanceof HTMLIFrameElement ? held.contentDocument : null;
+
+        const lightOf = (at: Document | null) =>
+          at?.querySelector("upkeep-light")?.shadowRoot;
+
+        const boxOf = (at: Document | null) =>
+          lightOf(at)?.querySelector("upkeep-composer")?.shadowRoot;
+
+        // A second tab: the page again, in a frame, with the same store
+        const open = () => {
+          held?.remove();
+
+          const frame = document.createElement("iframe");
+
+          frame.id = "tear-tab";
+          frame.style.cssText =
+            "position:fixed;left:-500px;top:0;width:390px;height:800px";
+          frame.src = location.href;
+          document.body.append(frame);
+        };
+
+        const until = (root: ShadowRoot, met: () => boolean) =>
+          new Promise<void>((resolve) => {
+            if (met()) return resolve();
+
+            new MutationObserver((_changes, observer) => {
+              if (!met()) return;
+
+              observer.disconnect();
+              resolve();
+            }).observe(root, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+            });
+          });
+
+        const send = async (at: Document | null, words: string) => {
+          const box = boxOf(at);
+          const input = box?.querySelector("textarea");
+
+          if (box == null || input == null) return;
+
+          input.value = words;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          await until(
+            box,
+            () => box.querySelector("[data-send]:not([disabled])") !== null,
+          );
+          box.querySelector("form")?.requestSubmit();
+        };
+
+        const rows = (at: Document | null, which: string) =>
+          [...(lightOf(at)?.querySelectorAll(which) ?? [])].map(
+            (row) => row.querySelector("p.text")?.textContent ?? "",
+          );
+
+        const gate = "Is the gate shut, both tabs?";
+        const shed = "And the shed, both tabs?";
+        const pane = "Is the window shut, closed tab?";
+        const ready = boxOf(other)?.querySelector("textarea") != null;
+
+        const go = (to: number | null) => {
+          if (to === null) {
+            held?.remove();
+            sessionStorage.removeItem("tear.tabs");
+          } else sessionStorage.setItem("tear.tabs", String(to));
+        };
+
+        const wrong = (what: string) =>
+          sessionStorage.setItem("tear.tabsWrong", what);
+
+        // A second tab opened with one message sending and one waiting
+        if (at === 0) {
+          sessionStorage.setItem("tear.hold", "1");
+          sessionStorage.removeItem("tear.went");
+          sessionStorage.removeItem("tear.fresh");
+          await send(document, gate);
+          await send(document, shed);
+          open();
+          go(1);
+        } else if (at === 1) {
+          if (ready) go(2);
+        } else if (at < 4) {
+          // Long enough for it to have asked who is open
+          go(at + 1);
+        } else if (at === 4) {
+          const theirs = rows(other, "li[data-pending]");
+
+          if (theirs.includes(gate) || theirs.includes(shed))
+            wrong("the second tab drew the first's messages");
+
+          sessionStorage.removeItem("tear.hold");
+          window.dispatchEvent(new Event("tear-release"));
+          go(5);
+        } else if (at === 5) {
+          const sent = rows(document, "li.message:not([data-pending])");
+
+          if (!sent.includes(gate) || !sent.includes(shed)) return;
+
+          if (sessionStorage.getItem("tear.went") !== gate + shed)
+            wrong(`sent as ${sessionStorage.getItem("tear.went")}`);
+
+          go(null);
+        }
+
+        // A tab closed with a message on its way
+        if (at === 10) {
+          sessionStorage.setItem("tear.hold", "1");
+          open();
+          go(11);
+        } else if (at === 11 && ready) {
+          const light = lightOf(other);
+
+          await send(other, pane);
+
+          if (light != null)
+            await until(light, () =>
+              rows(other, "li[data-pending]").includes(pane),
+            );
+
+          sessionStorage.removeItem("tear.hold");
+          open();
+          go(12);
+        } else if (at === 12 && ready) {
+          const left = [
+            ...(lightOf(other)?.querySelectorAll('li[data-status="failed"]') ??
+              []),
+          ].find((row) => row.querySelector("p.text")?.textContent === pane);
+
+          if (left === undefined)
+            wrong("the closed tab's message never came back");
+
+          // Sent, so it isn't left behind for a later step
+          left
+            ?.querySelector("[data-retry]")
+            ?.dispatchEvent(
+              new MouseEvent("click", { bubbles: true, composed: true }),
+            );
+          go(left === undefined ? null : 13);
+        } else if (at === 13) {
+          if (!rows(other, "li[data-pending]").includes(pane)) go(null);
+        }
+      }, action.at);
+
+      return;
+    }
+
     if (action.kind === "unsent") {
       await page.evaluate(async (press) => {
         const light = document.querySelector("upkeep-light")?.shadowRoot;
@@ -1357,6 +1532,10 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     ];
 
     // Something to do while the server's answer, or the page, is on its way
+    if (view.tabs !== null)
+      return [step(drive<Action, Act>({ kind: "tabs", at: view.tabs }))];
+
+    // Something to do while the server's answer, or the page, is on its way
     if (view.asking || view.busy || view.drawing) return resize;
 
     if (view.shown !== scope) return [reload];
@@ -1468,9 +1647,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                     }),
                   ),
                   step(drive<Action, Act>({ kind: "share", byAddress: true })),
-                  // Weighted, so there's often a message open to watch
                   ...(view.box === "" && view.chips === 0 && !view.voice
                     ? [
+                        // Weighted, as each is a turn of several steps once begun
+                        choice(drive<Action, Act>({ kind: "tabs", at: 0 }), 4),
+                        choice(drive<Action, Act>({ kind: "tabs", at: 10 }), 4),
                         choice(drive<Action, Act>({ kind: "ask" }), 4),
                         choice(
                           drive<Action, Act>({
@@ -1582,6 +1763,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);
 
       expect(view.problem, "nothing-goes-wrong").toEqual(false);
+      expect(view.tabsWrong, "two-tabs-keep-to-their-own-messages").toEqual(
+        null,
+      );
 
       if (view.connected && view.unsent !== null)
         expect(view.unsent, "a-failed-send-is-never-lost-or-doubled").toEqual(
