@@ -43,8 +43,8 @@ const code = /`([^`]*)`/g;
 const emphasis = [
   // A mark that can only open ends the search for an earlier one's closer
   /(\*\*|__)(?=\S)((?:(?!(?<=\s)\1(?=\S)).)+?)(?<=\S)\1/g,
-  /()(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g,
-  /()(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g,
+  /()(?<![\w*])\*(?=\S)((?:(?!(?<=\s)\*(?=\S)|(?<![\w*])\*(?=\w)).)+?)(?<=\S)\*(?![\w*])/g,
+  /()(?<!\w)_(?=\S)((?:(?!(?<=\s)_(?=\S)|(?<!\w)_(?=\w)).)+?)(?<=\S)_(?!\w)/g,
   /(~~)(.+?)~~/g,
 ];
 
@@ -92,12 +92,22 @@ export const cleaned = (markdown: string) => {
 
     if (inCode) continue;
 
-    const line = unfolded(full);
-    const opened = details;
-    details += (line.match(/<details\b/gi) ?? []).length;
-    details -= (line.match(/<\/details>/gi) ?? []).length;
+    const whole = unfolded(full);
+    const ends = whole.split(/<\/details>/i);
 
-    if (opened > 0 || /<details\b/i.test(line)) continue;
+    // Unfolded, what's left is the ends of earlier folds, then the starts of
+    // ones that go on: the words between them are outside
+    const [line = ""] = (
+      details === 0 ? whole : ends.slice(details).join(" ")
+    ).split(/<details\b/i);
+
+    const cut = details > 0 || /<details\b/i.test(whole);
+
+    details =
+      Math.max(0, details - (ends.length - 1)) +
+      (whole.split(/<details\b/i).length - 1);
+
+    if (cut && line.trim() === "") continue;
 
     const boxed = container.exec(line);
 

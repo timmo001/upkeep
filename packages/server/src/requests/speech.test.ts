@@ -24,6 +24,7 @@ test("a reply's plain words drop what can't be said", () => {
     "Fixed [item[0]](https://x.io) and [the [old] one][ref].",
     "See ![Item [1]](a.png) and ![Door](door.png) now.",
     "**a **bold** word and __another__",
+    "Done. <details>a</details> <details>\nhidden\n</details> After.",
   ].map((text) => plainWords({ text }));
 
   expect(said).toEqual([
@@ -46,6 +47,7 @@ test("a reply's plain words drop what can't be said", () => {
     "Fixed item[0] and the [old] one.",
     "See Item [1] and Door now.",
     "**a bold word and another",
+    "Done.\nAfter.",
   ]);
 
   expect([
