@@ -75,7 +75,9 @@ export type ChatAction =
   | { kind: "sheet-pick"; id: string }
   | { kind: "more-press" }
   | { kind: "share"; to: string; link: string; byShortcut: boolean }
-  | { kind: "bulk-archive"; ids: ReadonlyArray<string> };
+  | { kind: "bulk-archive"; ids: ReadonlyArray<string> }
+  /** Selects a message's first paragraph, to be looked at again as it updates. */
+  | { kind: "select-words"; message: string };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -239,6 +241,14 @@ const ChatView = Schema.Struct({
   ),
   /** The agent cards drawn, one entry per place they were started. */
   agents: Schema.Array(AgentsRow),
+  /** What `select-words` selected and what's selected now; null after any other page action. */
+  kept: Schema.NullOr(
+    Schema.Struct({
+      message: Schema.String,
+      words: Schema.String,
+      selected: Schema.String,
+    }),
+  ),
   /** The permission band at the foot: whether it shows every prompt (`pinned`) rather than this chat's, and the prompts in it. */
   foot: Schema.Struct({
     pinned: Schema.Boolean,
@@ -402,6 +412,7 @@ const extraKinds: ReadonlyArray<string> = [
   "more-press",
   "bulk-archive",
   "share",
+  "select-words",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -414,6 +425,7 @@ const noting = (page: Page, kind: string) =>
     document.documentElement.dataset["tearLast"] = last;
     delete document.documentElement.dataset["tearTrip"];
     delete document.documentElement.dataset["tearLinkTrip"];
+    delete document.documentElement.dataset["tearKept"];
 
     // Typing stops the page's streams, so what a chat's opening reads may never show after it
     if (last === "say" || last === "type")
@@ -559,6 +571,24 @@ const doChat = async (page: Page, action: ChatAction) => {
   }
 
   await noting(page, action.kind);
+
+  if (action.kind === "select-words")
+    return page.evaluate((message) => {
+      const first = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector(`.body[data-message="${message}"] > p`);
+
+      const selection = getSelection();
+
+      if (first == null || selection === null) return;
+
+      selection.selectAllChildren(first);
+      document.documentElement.dataset["tearKept"] = JSON.stringify({
+        message,
+        words: selection.toString(),
+      });
+    }, action.message);
 
   if (action.kind === "say" && action.to !== null) {
     await select(page, `coordinator:${action.to}`);
@@ -1544,6 +1574,7 @@ const extra = (page: Page) =>
     const selected = document.documentElement.dataset["tearSelected"] === "1";
     const tripJson = document.documentElement.dataset["tearTrip"];
     const linkTripJson = document.documentElement.dataset["tearLinkTrip"];
+    const keptJson = document.documentElement.dataset["tearKept"];
     const [leftTop, leftPinned] = (left ?? "").split(",");
 
     const navLists = [
@@ -1860,6 +1891,13 @@ const extra = (page: Page) =>
         share: JSON.parse(
           document.documentElement.dataset["tearShare"] ?? "null",
         ),
+        kept:
+          keptJson === undefined
+            ? null
+            : {
+                ...JSON.parse(keptJson),
+                selected: getSelection()?.toString() ?? "",
+              },
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",

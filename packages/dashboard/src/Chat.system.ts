@@ -222,8 +222,15 @@ export const seed = Effect.gen(function* () {
     ),
   );
 
+  // Two paragraphs, so a rewrite of the second leaves the first as it was
+  const general = lines("g", 3).map((line) =>
+    line.id === "g2"
+      ? { ...line, text: "g message 2 stays\n\ng message 2 v0" }
+      : line,
+  );
+
   yield* connect([
-    [session("ses_gen"), lines("g", 3)],
+    [session("ses_gen"), general],
     [
       session("ses_up"),
       // One message says it started the Read-the-chat agent, whatever the clock says
@@ -503,7 +510,8 @@ const plain = (text: string) =>
   text
     .replaceAll("*", "")
     .replaceAll("`", "")
-    .replace(/\[(Image \d+)\]/g, "$1");
+    .replace(/\[(Image \d+)\]/g, "$1")
+    .replace(/\s+/g, " ");
 
 /** How far the scroll position may differ from where it was left: rows measured after the move shift it a little. */
 const slack = 160;
@@ -566,6 +574,14 @@ export default areaTest<Server>({
         : []),
       ...(quiet && !chat.noSession && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
+        : []),
+      // Words selected in a reply
+      ...(quiet && chat.messages.some((message) => message.id === "g2")
+        ? Array.from({ length: 4 }, () =>
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "select-words", message: "g2" },
+            }),
+          )
         : []),
       // Whichever it reads: Clear empties the box, Undo brings it back
       ...(quiet && chat.clear !== null
@@ -773,16 +789,33 @@ export default areaTest<Server>({
       // harness), so the runner writes only before one
       ...(quiet && here
         ? [
-            ...chat.messages.slice(-3).map((message) =>
-              choice<Action<ChatAction, Server>>({
-                server: {
-                  kind: "rewrite",
-                  session: chat.session,
-                  id: message.id,
-                  text: `${message.text.replace(/ v\d+$/, "")} v${w.step}`,
-                },
-              }),
-            ),
+            // g2's two paragraphs would run together here; it has its own below
+            ...chat.messages
+              .slice(-3)
+              .filter((message) => message.id !== "g2")
+              .map((message) =>
+                choice<Action<ChatAction, Server>>({
+                  server: {
+                    kind: "rewrite",
+                    session: chat.session,
+                    id: message.id,
+                    text: `${message.text.replace(/ v\d+$/, "")} v${w.step}`,
+                  },
+                }),
+              ),
+            // Often while its first paragraph is selected
+            ...(chat.session === "ses_gen"
+              ? Array.from({ length: chat.kept === null ? 1 : 12 }, () =>
+                  choice<Action<ChatAction, Server>>({
+                    server: {
+                      kind: "rewrite",
+                      session: "ses_gen",
+                      id: "g2",
+                      text: `g message 2 stays\n\ng message 2 v${w.step}`,
+                    },
+                  }),
+                )
+              : []),
             choice<Action<ChatAction, Server>>({
               server: {
                 kind: "append",
@@ -1171,6 +1204,12 @@ export default areaTest<Server>({
 
       expect(chat.details, "the-transcript-has-no-bare-details").toEqual(0);
     }
+
+    if (chat.messages.some((message) => message.id === chat.kept?.message))
+      expect(
+        chat.kept?.selected,
+        "selected-words-stay-selected-as-the-reply-updates",
+      ).toEqual(chat.kept?.words);
 
     // A fresh session continues an ended one, and the ended one reads as ended
     // (the divider is the transcript's first row, so it's drawn only at the top of it)

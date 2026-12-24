@@ -1,20 +1,118 @@
 /**
  * A message's HTML on the page. Its folds are made open or shut as they were
  * left, so one stays open while a reply streams and after its row scrolls away
- * and back, and its pictures are buttons that open them.
+ * and back, and its pictures are buttons that open them. A change redraws only
+ * from the first part that's different, so what was selected before it stays.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import { css, noChange } from "lit";
-import { Directive, directive } from "lit/directive.js";
+import { type ChildPart, Directive, directive } from "lit/directive.js";
 
 const foldKey = (scope: string, fold: Element) =>
   `fold:${scope}:${fold.getAttribute("data-fold")}`;
 
+/**
+ * A copy of what was made, as it goes on the page. The original is left as it
+ * was made, to compare the next with.
+ */
+const dressed = (
+  made: ReadonlyArray<ChildNode>,
+  scope: string,
+  open: (key: string, fallback: boolean) => boolean,
+) => {
+  const copy = document.createDocumentFragment();
+
+  copy.append(...made.map((node) => node.cloneNode(true)));
+
+  for (const fold of copy.querySelectorAll("gw-expansion[data-fold]")) {
+    const written = fold.hasAttribute("open");
+
+    fold.toggleAttribute("data-written-open", written);
+    fold.toggleAttribute("open", open(foldKey(scope, fold), written));
+  }
+
+  for (const image of copy.querySelectorAll("img")) {
+    if (image.closest("a") !== null) continue;
+
+    const button = document.createElement("button");
+
+    button.type = "button";
+    button.className = "picture";
+    button.ariaLabel = `Open ${image.alt || "picture"} full size`;
+    image.replaceWith(button);
+    button.append(image);
+  }
+
+  return copy;
+};
+
+/**
+ * Redraws what was made as `before` as `after`. `first` is the node drawn for
+ * the first of them, and `end` the one past the last. The leading nodes that
+ * are the same stay, and so does a box or fold that's the first to differ, its
+ * inside redrawn the same way; the rest is drawn anew.
+ */
+const redraw = (
+  parent: Node,
+  first: ChildNode | null,
+  end: Node | null,
+  before: NodeListOf<ChildNode>,
+  after: NodeListOf<ChildNode>,
+  dress: (made: ReadonlyArray<ChildNode>) => DocumentFragment,
+) => {
+  let shown = first;
+  let at = 0;
+
+  while (shown !== end && before[at]?.isEqualNode(after[at] ?? null)) {
+    shown = shown?.nextSibling ?? null;
+    at++;
+  }
+
+  const was = before[at];
+  const next = after[at];
+
+  if (
+    shown !== end &&
+    shown instanceof Element &&
+    was instanceof Element &&
+    next instanceof Element &&
+    next.matches("gw-alert, gw-expansion") &&
+    next.cloneNode(false).isEqualNode(was.cloneNode(false))
+  ) {
+    redraw(
+      shown,
+      shown.firstChild,
+      null,
+      was.childNodes,
+      next.childNodes,
+      dress,
+    );
+    shown = shown.nextSibling;
+    at++;
+  }
+
+  while (shown !== null && shown !== end) {
+    const following: ChildNode | null = shown.nextSibling;
+
+    shown.remove();
+    shown = following;
+  }
+
+  parent.insertBefore(dress([...after].slice(at)), end);
+};
+
 class MessageHtml extends Directive {
-  private drawn: string | undefined;
+  private drawn:
+    | {
+        readonly scope: string;
+        readonly html: string;
+        /** As the HTML read, before the page or a diagram changed it. */
+        readonly made: DocumentFragment;
+      }
+    | undefined;
 
   render(
     html: string,
@@ -22,36 +120,37 @@ class MessageHtml extends Directive {
     scope: string,
     open: (key: string, fallback: boolean) => boolean,
   ) {
-    const drawn = `${scope}\n${html}`;
+    return dressed([...this.make(html, scope).childNodes], scope, open);
+  }
 
-    if (drawn === this.drawn) return noChange;
+  override update(
+    part: ChildPart,
+    [html, scope, open]: Parameters<MessageHtml["render"]>,
+  ) {
+    const last = this.drawn;
 
-    this.drawn = drawn;
+    if (last?.scope === scope && last.html === html) return noChange;
 
+    if (last?.scope !== scope || part.startNode === null)
+      return this.render(html, scope, open);
+
+    redraw(
+      part.parentNode,
+      part.startNode.nextSibling,
+      part.endNode,
+      last.made.childNodes,
+      this.make(html, scope).childNodes,
+      (made) => dressed(made, scope, open),
+    );
+
+    return noChange;
+  }
+
+  private make(html: string, scope: string) {
     const template = document.createElement("template");
 
     template.innerHTML = html;
-
-    for (const fold of template.content.querySelectorAll(
-      "gw-expansion[data-fold]",
-    )) {
-      const written = fold.hasAttribute("open");
-
-      fold.toggleAttribute("data-written-open", written);
-      fold.toggleAttribute("open", open(foldKey(scope, fold), written));
-    }
-
-    for (const image of template.content.querySelectorAll("img")) {
-      if (image.closest("a") !== null) continue;
-
-      const button = document.createElement("button");
-
-      button.type = "button";
-      button.className = "picture";
-      button.ariaLabel = `Open ${image.alt || "picture"} full size`;
-      image.replaceWith(button);
-      button.append(image);
-    }
+    this.drawn = { scope, html, made: template.content };
 
     return template.content;
   }
