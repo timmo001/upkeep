@@ -60,7 +60,13 @@ const tool = (
 const session = (
   state: NonNullable<Look["session"]>["state"],
   since = start,
-): NonNullable<Look["session"]> => ({ state, since, stoppedAt: undefined });
+  startedAt = start,
+): NonNullable<Look["session"]> => ({
+  state,
+  startedAt,
+  since,
+  stoppedAt: undefined,
+});
 
 /** A running turn given `names`, newest first as a transcript reads. */
 const look = (names: ReadonlyArray<string>, over: Partial<Look> = {}): Look => {
@@ -230,6 +236,21 @@ test("a request waiting on a machine or a fresh session says so", () => {
     "Waiting for the server",
     "Something went wrong",
   ]);
+
+  // A fresh session that isn't given it gives up after the grace, not before
+  const fresh = (now: number) =>
+    look([], {
+      now,
+      session: session("running", start + minute, start + minute),
+    });
+
+  const missing = statusOf(asked("a"), fresh(start + 2 * minute), undefined);
+
+  expect(
+    [start + 2 * minute, start + 3 * minute].map((now) =>
+      text(statusOf(asked("a"), fresh(now), missing)),
+    ),
+  ).toEqual(["Thinking", "Something went wrong"]);
 
   const starting = (now: number) =>
     look([], { now, session: session("starting"), turn: undefined });

@@ -259,6 +259,7 @@ export interface Look {
   readonly session:
     | {
         readonly state: SessionState;
+        readonly startedAt: number;
         /** When it entered that state. */
         readonly since: number;
         readonly stoppedAt: number | undefined;
@@ -352,6 +353,19 @@ export const statusOf = (
     return is(away >= awayFor ? words.wrong : (kept?.status ?? words.turn));
 
   if (kept?.gone === true && !inTurn && !awaiting) return kept;
+
+  // Older than the session and not in its transcript: an earlier one had it,
+  // or it's about to be given, which the grace allows for
+  if (
+    (session.state === "running" || session.state === "waiting") &&
+    turn !== undefined &&
+    !delivered &&
+    request.at < session.startedAt
+  ) {
+    if (awaiting) return is(words.looking, now);
+
+    return interim && now - life < interimFor ? is(words.looking) : lost(now);
+  }
 
   switch (session.state) {
     case "starting":

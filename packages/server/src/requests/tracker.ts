@@ -69,7 +69,7 @@ const readPatience = "20 seconds";
 interface Watched {
   session: string | undefined;
   inTurn: Set<RequestId>;
-  readonly seen: Set<RequestId>;
+  seen: Set<RequestId>;
   turn: Turn | undefined;
   readAt: number;
   /** The read under way. */
@@ -266,6 +266,8 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       watch.session = session?.id;
       watch.turn = undefined;
       watch.inTurn = new Set();
+      // What the one before was given says nothing of this one
+      watch.seen = new Set();
       watch.reading = undefined;
     }
 
@@ -327,6 +329,7 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
                 ? undefined
                 : {
                     state: session.state,
+                    startedAt: at(session.startedAt),
                     since: DateTime.toEpochMillis(
                       session.stateSince ?? session.startedAt,
                     ),
