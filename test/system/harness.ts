@@ -75,6 +75,9 @@ export const dashboardSecret = "upk_dashboard-secret";
  */
 export { Connections } from "@upkeep/server/machines/Connections";
 
+/** The files of a chat, for a suite that seeds a reply's. */
+export { Files } from "@upkeep/server/requests/Files";
+
 export type { WorkerClient } from "@upkeep/server/machines/Channel";
 
 /** Who may call whom: the server reaches GitHub and the events queue; workers reach everything else. */

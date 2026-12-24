@@ -54,7 +54,13 @@ import {
   fileStrip,
   fileStripStyles,
   type StripFile,
+  undrawable,
 } from "../chat/file-strip.ts";
+import {
+  replyPictures,
+  replyPictureStyles,
+  type ReplyPicture,
+} from "../chat/reply-pictures.ts";
 import {
   type Composer,
   type ComposerSend,
@@ -74,8 +80,9 @@ import {
   messageRowStyles,
 } from "../chat/message-row.ts";
 import { emptyView, loadingView, stateStyles } from "../chat/states.ts";
-import { type ImageViewer } from "../chat/viewer.ts";
-import "../chat/viewer.ts";
+import "@timmo001/groundwork-ui/define/gw-image-viewer.ts";
+import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
+import { androidApp } from "../android-app.ts";
 import { phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
 import { type Ideas } from "./ideas.ts";
 import "./ideas.ts";
@@ -121,6 +128,12 @@ interface Pending {
   readonly files: ReadonlyArray<Attached>;
   /** How many of its files' bytes have gone. */
   readonly sent?: number;
+}
+
+/** A picture as the viewer takes it. */
+interface Viewed {
+  readonly src: string;
+  readonly name: string;
 }
 
 const offline = "Couldn't send that. Check you're on the home network.";
@@ -228,6 +241,13 @@ export class Light extends LitElement {
 
     ${fileStripStyles}
 
+    ${replyPictureStyles}
+
+    /* The app's WebView can't open a picture's address in a tab */
+    gw-image-viewer[data-app]::part(open-original) {
+      display: none;
+    }
+
     ${stateStyles}
 
     .problem {
@@ -293,7 +313,9 @@ export class Light extends LitElement {
 
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
-  private readonly viewer = createRef<ImageViewer>();
+  private readonly viewer = createRef<GwImageViewer>();
+  /** The pictures the viewer was last opened on, in its order. */
+  private viewed: ReadonlyArray<Viewed> = [];
   private readonly ideas = createRef<Ideas>();
 
   constructor() {
@@ -720,9 +742,97 @@ export class Light extends LitElement {
       label: "Files",
       openLabel: (name) => `Open ${name} full size`,
       saveLabel: (name) => `Save ${name}`,
-      open: (src, name) => void this.viewer.value?.show({ src, name }),
+      open: (src) =>
+        this.view(
+          files.flatMap(({ name, picture }) =>
+            picture ? [{ name, src: picture }] : [],
+          ),
+          src,
+        ),
       redraw: () => this.requestUpdate("pictures"),
     });
+  }
+
+  /** Opens one of a message's pictures, to step between those that have come. */
+  private view(pictures: ReadonlyArray<Viewed>, src: string) {
+    this.viewed = pictures.filter((each) => !undrawable.has(each.src));
+    this.viewer.value?.show(
+      this.viewed,
+      this.viewed.findIndex((each) => each.src === src),
+    );
+  }
+
+  /** The app's WebView ignores the viewer's download link, so the app saves it. */
+  private readonly onViewerPress = {
+    capture: true,
+    handleEvent: (event: Event) => {
+      const viewed = this.viewed[this.viewer.value?.index ?? 0];
+
+      const download = event
+        .composedPath()
+        .some(
+          (each) => each instanceof Element && each.part.contains("download"),
+        );
+
+      if (androidApp === undefined || viewed === undefined || !download) return;
+
+      event.stopPropagation();
+      void fetch(viewed.src)
+        .then((reply) => reply.blob())
+        .then((contents) =>
+          save({ name: viewed.name, mime: contents.type }, contents),
+        )
+        .catch(() => {
+          this.problem = `Couldn't save ${viewed.name}.`;
+        });
+    },
+  };
+
+  /**
+   * A reply's pictures large, and the rest of any message's files in its strip.
+   * Video is in the strip too until Groundwork has a player, which goes here.
+   */
+  private filesView(message: Message) {
+    const large: Array<ReplyPicture> = [];
+    const rest: Array<StripFile> = [];
+
+    for (const file of message.files ?? []) {
+      const sent = this.sentFile(file);
+
+      // One the browser couldn't draw is its name, to save
+      if (
+        message.from !== "person" &&
+        pictureTypes.has(file.mime) &&
+        !undrawable.has(sent.picture ?? "")
+      )
+        large.push({ ...file, address: sent.picture });
+      else rest.push(sent);
+    }
+
+    return [
+      large.length === 0
+        ? nothing
+        : replyPictures({
+            pictures: large,
+            open: (picture) =>
+              this.view(
+                large.flatMap(({ name, address }) =>
+                  address ? [{ name, src: address }] : [],
+                ),
+                picture.address ?? "",
+              ),
+            retry: async (picture) => {
+              const server = this.server;
+
+              if (server !== undefined)
+                await this.pictures.retry(picture.id, () =>
+                  stored(server, picture),
+                );
+            },
+            redraw: () => this.requestUpdate("pictures"),
+          }),
+      rest.length === 0 ? nothing : this.stripView(rest),
+    ];
   }
 
   private sentFile(file: RequestFile): StripFile {
@@ -750,7 +860,6 @@ export class Light extends LitElement {
 
   private messageView(message: Message) {
     const mine = message.from === "person";
-    const files = message.files ?? [];
 
     return html`<li
       class="message"
@@ -763,24 +872,23 @@ export class Light extends LitElement {
         author: mine ? "You" : "Reply",
         at: DateTime.formatIso(message.at),
         time: when.format(DateTime.toEpochMillis(message.at)),
-        copy: this.copies.button(message.id, message.text),
+        // A reply that's only files has no words to copy
+        copy:
+          !mine && message.text === ""
+            ? nothing
+            : this.copies.button(message.id, message.text),
       })}
       ${
-        mine
-          ? message.text === ""
-            ? nothing
-            : html`<p class="text">${message.text}</p>`
-          : html`<gw-markdown
-              .content=${message.text}
-              @click=${this.followReply}
-            ></gw-markdown>`
-      }
-      ${
-        files.length === 0
+        message.text === ""
           ? nothing
-          : this.stripView(files.map((file) => this.sentFile(file)))
+          : mine
+            ? html`<p class="text">${message.text}</p>`
+            : html`<gw-markdown
+                .content=${message.text}
+                @click=${this.followReply}
+              ></gw-markdown>`
       }
-      ${messageStatus(message.status)}
+      ${this.filesView(message)} ${messageStatus(message.status)}
     </li>`;
   }
 
@@ -1063,7 +1171,12 @@ export class Light extends LitElement {
               message="There's a new version. Reload to get it."
             ></upkeep-reload>`
       }
-      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
+      <gw-image-viewer
+        ${ref(this.viewer)}
+        ?data-app=${androidApp !== undefined}
+        @click=${this.onViewerPress}
+        @close=${(event: Event) => event.stopPropagation()}
+      ></gw-image-viewer>
       <gw-popover
         heading="Start from scratch?"
         confirm

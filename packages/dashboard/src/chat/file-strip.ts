@@ -87,7 +87,7 @@ export const fileStripStyles = css`
 `;
 
 /** The addresses of pictures the browser couldn't draw. */
-const undrawable = new Set<string>();
+export const undrawable = new Set<string>();
 
 export const fileStrip = ({
   files,

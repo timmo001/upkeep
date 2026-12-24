@@ -30,9 +30,17 @@ export class StoredPictures {
 
     if (url !== undefined) return url;
 
-    if (fetch !== undefined && !this.held.has(id)) this.ask(id, fetch);
+    if (fetch !== undefined && !this.held.has(id)) void this.ask(id, fetch);
 
     return this.missed.has(id) ? undefined : "";
+  }
+
+  /** Asks again for one that didn't come, at once, and settles when answered. */
+  retry(id: string, fetch: () => Promise<Blob>) {
+    clearTimeout(this.waits.get(id));
+    this.waits.delete(id);
+
+    return this.ask(id, fetch);
   }
 
   /** Holds a picture's object URL; a second one for the same file is let go. */
@@ -84,7 +92,8 @@ export class StoredPictures {
     const cleared = this.cleared;
 
     this.held.add(id);
-    void fetch().then(
+
+    return fetch().then(
       (contents) => {
         if (cleared === this.cleared)
           this.keep(id, URL.createObjectURL(contents));

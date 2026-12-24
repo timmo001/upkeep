@@ -425,8 +425,8 @@ its box, unless it was shared to a coordinator, which opens that chat.
 
 Photos and files go with a request, as [Attached files](#attached-files) says.
 They go to the coordinator with the request. The thread shows pictures (PNG, JPEG, WebP
-and GIF) as thumbnails that open full size, and anything else as its name and
-size, which saves it.
+and GIF) you send as thumbnails, and anything else as its name and size, which
+saves it.
 
 A reply can carry files too. `upkeep_requests_reply`, and `upkeep requests
 reply`, take `files`: paths on the machine the coordinator runs on, each a
@@ -435,7 +435,9 @@ secrets: a `.env`, key or certificate, a file that starts with a private key, a
 password file such as `.netrc` or `auth.json`, or anything in `.ssh`, `.gnupg`,
 `.aws`, `.kube`, `.password-store` or Upkeep's own config and state folders.
 They're uploaded and sent with the reply or not at all, and `text` may then be
-empty.
+empty. Pictures in a reply show large under its words, whole and never cropped.
+Pressing a picture, yours or a reply's, opens it full size, where you can zoom,
+step through that message's pictures and save one.
 
 A file's type comes from its first bytes, never from what an upload claimed.
 Pictures and videos (MP4, WebM and QuickTime) are served as what they are, and

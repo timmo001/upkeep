@@ -49,8 +49,9 @@ import * as Requests from "@upkeep/api/requests/Service";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import { State as WorkState } from "@upkeep/api/work/Schema";
 import * as Work from "@upkeep/api/work/Service";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { Files } from "@upkeep/system-test/harness";
 import { drive, sheetTest, type Step, step } from "./search/suite.ts";
 import {
   appInitScript,
@@ -127,6 +128,9 @@ const ViewSchema = Schema.Struct({
   /** How many of the pictures it sent this page load has asked the server for. */
   refetched: Schema.Int,
   files: Schema.Array(Schema.String),
+  replyPictures: Schema.Array(Schema.String),
+  replyFiles: Schema.Array(Schema.String),
+  opened: Schema.NullOr(Schema.String),
   saves: Schema.Int,
   /** How many files were asked to be saved. */
   asked: Schema.Int,
@@ -180,6 +184,7 @@ type Action =
   | { readonly kind: "attach" }
   | { readonly kind: "ask" }
   | { readonly kind: "save" }
+  | { readonly kind: "open-picture" }
   | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" }
   | { readonly kind: "just-ask" }
@@ -198,7 +203,12 @@ type Action =
 
 type Act =
   | { readonly kind: "scope"; readonly scope: typeof Scope.Type }
-  | { readonly kind: "thread"; readonly suggests?: boolean }
+  | {
+      readonly kind: "thread";
+      readonly suggests?: boolean;
+      /** Adds a reply of two pictures and another file. */
+      readonly pictured?: boolean;
+    }
   /** Answers the newest message with no reply yet, starting work or not. */
   | { readonly kind: "answer"; readonly work: boolean }
   /** Moves on the work one of those replies started. */
@@ -363,6 +373,44 @@ const act = (action: Act) =>
     if (action.suggests === true)
       yield* sql`INSERT OR IGNORE INTO requests (id, thread, author, text, at, suggestions)
         VALUES (${"req_4"}, ${token.id}, ${"general"}, ${"Shall I widen it?"}, ${"2026-01-01T12:04:00.000Z"}, ${JSON.stringify(["Yes, widen it", "Show me the clip"])})`;
+
+    if (action.pictured === true) yield* picturedReply(token.id);
+  });
+
+/** A PNG of one pixel. */
+const pixel = Uint8Array.fromBase64(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+);
+
+/** A reply of two pictures and another file, and no words. */
+const picturedReply = (thread: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const files = yield* Files;
+
+    const known = yield* sql`SELECT id FROM requests WHERE id = ${"req_35"}`;
+
+    if (known.length > 0) return;
+
+    yield* sql`INSERT INTO requests (id, thread, author, text, at)
+      VALUES (${"req_35"}, ${thread}, ${"general"}, ${""}, ${"2026-01-01T12:03:30.000Z"})`;
+
+    const ids: Array<string> = [];
+
+    for (const [name, mime, body] of [
+      ["porch.png", "image/png", pixel],
+      ["drive.png", "image/png", pixel],
+      ["notes.txt", "text/plain", new TextEncoder().encode("Note")],
+    ] as const) {
+      const file = yield* files.write(
+        { thread, name, mime },
+        Stream.succeed(body),
+      );
+
+      ids.push(file.id);
+    }
+
+    yield* files.bind({ thread, to: "req_35", files: ids });
   });
 
 const fullShortcuts = [
@@ -614,16 +662,24 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         // is offered by name to save instead
         pictures:
           light?.querySelectorAll(
-            'li.message [data-picture] img, li.message [title="Save bin day.png"]',
+            'li[data-row="mine"] [data-picture] img, li[data-row="mine"] [title="Save bin day.png"]',
           ).length ?? 0,
         refetched: Number(
           document.documentElement.dataset["tearRefetched"] ?? "0",
         ),
         files: [
           ...(light?.querySelectorAll(
-            'li.message [data-download]:not([title="Save bin day.png"])',
+            'li[data-row="mine"] [data-download]:not([title="Save bin day.png"])',
           ) ?? []),
         ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
+        replyPictures: [
+          ...(light?.querySelectorAll(".pictures [data-picture]") ?? []),
+        ].map((each) => each.getAttribute("aria-label") ?? ""),
+        replyFiles: [
+          ...(light?.querySelectorAll('li[data-row="reply"] [data-download]') ??
+            []),
+        ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
+        opened: sessionStorage.getItem("tear.opened"),
         saves,
         asked,
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
@@ -1067,6 +1123,35 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       return;
     }
 
+    if (action.kind === "open-picture") {
+      await page.evaluate(async () => {
+        const light = document.querySelector("upkeep-light")?.shadowRoot;
+
+        const picture = [
+          ...(light?.querySelectorAll(".pictures [data-picture]") ?? []),
+        ].at(-1);
+
+        const viewer = light?.querySelector("gw-image-viewer");
+
+        if (!(picture instanceof HTMLElement) || !viewer) return;
+
+        picture.click();
+        await viewer.updateComplete;
+
+        sessionStorage.setItem(
+          "tear.opened",
+          [
+            viewer.open,
+            viewer.shadowRoot?.querySelector('[part~="heading"]')?.textContent,
+            viewer.images.length,
+          ].join(" "),
+        );
+        viewer.close();
+      });
+
+      return;
+    }
+
     if (action.kind === "start-fresh") {
       await page.evaluate(async () => {
         const light = document.querySelector("upkeep-light")?.shadowRoot;
@@ -1136,6 +1221,10 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
               view.replyLinks > 0 ? 1 : 4,
             ),
             choice({ server: { kind: "thread" as const, suggests: true } }, 2),
+            choice({ server: { kind: "thread" as const, pictured: true } }, 3),
+            ...(view.replyPictures.at(-1)?.startsWith("Open ")
+              ? [choice(drive<Action, Act>({ kind: "open-picture" }), 6)]
+              : []),
           ]),
       ...resize,
       ...(view.replyLinks > 0
@@ -1364,6 +1453,21 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         expect(view.saves, "a-file-is-saved-through-the-app").toEqual(
           view.asked,
         );
+
+        if (view.replyPictures.length > 0) {
+          expect(
+            view.replyPictures.map((each) => /\S+\.png/.exec(each)?.[0]),
+            "a-replys-pictures-are-drawn-large",
+          ).toEqual(["porch.png", "drive.png"]);
+          expect(view.replyFiles, "a-replys-other-file-is-to-save").toEqual([
+            "notes.txt (4 B)",
+          ]);
+        }
+
+        if (view.opened !== null)
+          expect(view.opened, "a-picture-opens-the-viewer-on-itself").toEqual(
+            "true drive.png 2",
+          );
       }
 
       return;
