@@ -18,9 +18,11 @@ import type { Worktree } from "../../checkouts/Checkouts.ts";
 import type { DepsConfig, RepoSettings } from "./config.ts";
 import { Datasources } from "./engine/Datasources.ts";
 import * as Applier from "./engine/Applier.ts";
+import * as Lockfiles from "./engine/Lockfiles.ts";
 import * as Managers from "./engine/Managers.ts";
 import type * as Planner from "./engine/Planner.ts";
 import type { Policy } from "./engine/Policy.ts";
+import { settingsFor } from "./engine/Rules.ts";
 import { Host } from "./Host.ts";
 import * as Lock from "./lock.ts";
 import { maintenanceSubject, describe } from "./plan.ts";
@@ -319,6 +321,48 @@ export const land = Effect.fnUntraced(function* (input: {
 });
 
 /**
+ * A refused Python file, and the files that could break from moving without it:
+ * those moving one of its packages, and those locked with it.
+ */
+const heldBack = Effect.fnUntraced(function* (
+  directory: string,
+  updates: ReadonlyArray<Planner.Update>,
+  refused: ReadonlyArray<string>,
+) {
+  const held = new Set(refused);
+
+  if (held.size === 0) return held;
+
+  const locks = yield* Lock.uvLocks(directory);
+
+  const locked = (file: string) =>
+    /(^|\/)pyproject\.toml$/.test(file) ? locks(file) : [];
+
+  const name = ({ dependency }: Planner.Update) =>
+    Lockfiles.pythonName(dependency.depName);
+
+  for (let size = 0; size < held.size;) {
+    size = held.size;
+
+    const taken = updates.filter((update) => held.has(update.dependency.file));
+    const names = new Set(taken.map(name));
+
+    const shared = new Set(
+      taken.flatMap((update) => locked(update.dependency.file)),
+    );
+
+    for (const update of updates)
+      if (
+        names.has(name(update)) ||
+        locked(update.dependency.file).some((lock) => shared.has(lock))
+      )
+        held.add(update.dependency.file);
+  }
+
+  return held;
+});
+
+/**
  * Apply one group in a worktree: its edits, the lockfiles, the checks, and a
  * commit `Update <group name>`. A group that can't land is reset, so the next
  * starts from the tip, and returned as kept with why.
@@ -375,6 +419,8 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
     const files = new Set(direct.map((update) => update.dependency.file));
 
     const edits = new Map<string, string>();
+    // Python files an update can't be written into, with why
+    const refused = new Map<string, string>();
 
     for (const file of files) {
       let text = yield* fs.readFileString(paths.join(path, file));
@@ -384,10 +430,16 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
 
         const edit = Applier.apply(update, text);
 
-        if (Applier.Edit.$is("Unsupported")(edit))
-          return yield* keep(
-            `${update.dependency.depName} in ${file}: ${edit.reason}`,
-          );
+        if (Applier.Edit.$is("Unsupported")(edit)) {
+          const reason = `${update.dependency.depName} in ${file}: ${edit.reason}`;
+
+          if (paths.basename(file) !== "pyproject.toml")
+            return yield* keep(reason);
+
+          refused.set(file, reason);
+
+          break;
+        }
 
         text = edit.text;
       }
@@ -395,11 +447,35 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       edits.set(file, text);
     }
 
+    const held = yield* heldBack(path, direct, [...refused.keys()]);
+
+    const applied = direct.filter(
+      (update) => !held.has(update.dependency.file),
+    );
+
+    const reasons = [...refused.values()].join("; ");
+
+    if (refused.size > 0) {
+      if (applied.length === 0 && moves.size === 0) return yield* keep(reasons);
+
+      yield* host.log.warn(
+        `${repo}: renovate/${group.branch} leaves out ${[...held].join(", ")}: ${reasons}`,
+      );
+    }
+
+    const moving: Planner.Group = {
+      ...group,
+      updates: group.updates.filter(
+        (update) => !held.has(update.dependency.file),
+      ),
+    };
+
     for (const [file, text] of edits)
-      yield* fs.writeFileString(paths.join(path, file), text);
+      if (!held.has(file))
+        yield* fs.writeFileString(paths.join(path, file), text);
 
     // An update within its range moves the lockfile alone
-    for (const update of direct) {
+    for (const update of applied) {
       const lockfile = update.dependency.lockFiles?.[0];
 
       if (!update.lockfile || lockfile === undefined) continue;
@@ -422,12 +498,16 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       .filter((file) => file !== "");
 
     if (edited.length === 0 && moves.size === 0) {
+      if (refused.size > 0) return yield* keep(reasons);
+
       yield* host.log.info(
         `${repo}: renovate/${group.branch} is already applied`,
       );
 
       return { kind: "Unchanged" } satisfies Applied;
     }
+
+    yield* Lock.relock(path, edited, mise);
 
     yield* Lock.install(
       path,
@@ -456,7 +536,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
 
     const decided = changed.every((file) => file.startsWith(".github/"))
       ? undefined
-      : yield* regressionFor(repo, group);
+      : yield* regressionFor(repo, moving);
 
     const landed = yield* land({
       repo,
@@ -477,7 +557,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
     if (landed.kind === "Unchanged") return landed;
 
     yield* host.log.info(
-      `${repo}: committed "Update ${group.name}": ${[...new Set(group.updates.map(describe))].join(", ")}`,
+      `${repo}: committed "Update ${group.name}": ${[...new Set(moving.updates.map(describe))].join(", ")}`,
     );
 
     return landed;
@@ -491,6 +571,44 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
     }),
   );
 });
+
+/**
+ * Whether the config turns a lockfile off: a rule that names it or the manifest
+ * beside it, or, for uv.lock, its manager left out.
+ */
+const turnedOff = (policy: Policy, lockfile: string) => {
+  const uv = /(^|\/)uv\.lock$/.test(lockfile);
+  const manager = uv ? "pep621" : "npm";
+
+  // Rules about packages say nothing of a whole lockfile
+  const rules = policy.rules.flatMap((rule) => {
+    const { fileNames, managers, updateTypes, ...others } = rule.match;
+
+    return fileNames !== undefined &&
+      Object.values(others).every((value) => value === undefined) &&
+      (updateTypes?.includes("lockFileMaintenance") ?? true)
+      ? [{ ...rule, match: { fileNames, managers } }]
+      : [];
+  });
+
+  const settings = settingsFor(
+    { ...policy, rules, ignoreDeps: [] },
+    {
+      manager,
+      file: lockfile.replace(/[^/]*$/, uv ? "pyproject.toml" : "package.json"),
+      lockFiles: [lockfile],
+      depName: "",
+      packageName: "",
+      datasource: "",
+      currentValue: "",
+      depType: "",
+    },
+  );
+
+  return (
+    settings.enabled === false || (uv && !Managers.enabled(policy, manager))
+  );
+};
 
 /**
  * Lock file maintenance: write each lockfile afresh, check, and commit. The
@@ -519,14 +637,18 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
     );
 
   const body = Effect.gen(function* () {
-    const lockfiles = (yield* git(path, ["ls-files", "-z"]))
-      .split("\0")
-      .filter(
-        (file) =>
-          file !== "" &&
-          Lock.regenerates(file) &&
-          !Managers.ignored(input.policy, file),
-      );
+    const tracked = new Set((yield* git(path, ["ls-files", "-z"])).split("\0"));
+
+    const lockfiles = [...tracked].filter(
+      (file) =>
+        file !== "" &&
+        Lock.regenerates(file) &&
+        // A uv.lock with no project beside it isn't uv's to upgrade here
+        (!/(^|\/)uv\.lock$/.test(file) ||
+          tracked.has(file.replace(/uv\.lock$/, "pyproject.toml"))) &&
+        !Managers.ignored(input.policy, file) &&
+        !turnedOff(input.policy, file),
+    );
 
     if (lockfiles.length === 0) {
       yield* host.log.info(`${repo}: has no lockfile to refresh`);

@@ -186,6 +186,23 @@ export const newHttp = (
 
     if (answer !== undefined) return json(request, 200, answer);
 
+    if (url.hostname === "pypi.org") {
+      const versions = registry.get(url.pathname.split("/")[2] ?? "");
+
+      if (versions === undefined)
+        return json(request, 404, { error: "Not found" });
+
+      return json(request, 200, {
+        info: { version: sorted(versions).at(-1) ?? null },
+        releases: Object.fromEntries(
+          versions.map((each) => [
+            each,
+            [{ upload_time_iso_8601: "2026-01-01T00:00:00.000Z" }],
+          ]),
+        ),
+      });
+    }
+
     if (url.hostname === "registry.npmjs.org") {
       if (url.pathname.includes("/-/"))
         return Effect.succeed(
@@ -332,6 +349,17 @@ mkdirSync(bin, { recursive: true });
 writeFileSync(`${bin}/pnpm`, stub);
 
 chmodSync(`${bin}/pnpm`, 0o755);
+
+/** A `uv` that notes its call and writes a lockfile from the projects beside it. */
+writeFileSync(
+  `${bin}/uv`,
+  `#!/bin/sh
+printf '%s uv %s\\n' "$PWD" "$*" >> '${calls}'
+printf '# %s %s\\n' "$(cat pyproject.toml ../*/pyproject.toml | sha1sum | cut -c1-12)" "$*" > uv.lock
+`,
+);
+
+chmodSync(`${bin}/uv`, 0o755);
 
 process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
 
