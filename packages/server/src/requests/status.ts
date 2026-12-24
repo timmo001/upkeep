@@ -415,8 +415,8 @@ export const statusOf = (
 };
 
 /**
- * Where the work a reply started has got to. One he turned down is never said to
- * be ready.
+ * Where the work a reply started has got to. One the user turned down is never
+ * said to be ready.
  */
 export const workStatus = (
   work: Pick<Work, "state" | "updatedAt">,
