@@ -23,15 +23,21 @@ export const signed = (id: string, token: string, expires: number) =>
     sig: signature(id, token, `${expires}`).toString("hex"),
   }).toString();
 
-/** The token an address was made for, when it's this file's, unaltered and not yet expired. */
+/** The token an address was made for, when it's this file's, as it was made and not yet expired. */
 export const signedFor = (id: string, query: URLSearchParams, now: number) => {
-  const token = query.get("token") ?? "";
-  const expires = query.get("expires") ?? "";
-  const given = Buffer.from(query.get("sig") ?? "", "hex");
-  const made = signature(id, token, expires);
+  const once = (name: string) => {
+    const [value = "", ...more] = query.getAll(name);
 
-  return given.length === made.length &&
-    timingSafeEqual(given, made) &&
+    return more.length === 0 ? value : "";
+  };
+
+  const token = once("token");
+  const expires = once("expires");
+  const sig = once("sig");
+
+  return /^\d+$/.test(expires) &&
+    /^[0-9a-f]{64}$/.test(sig) &&
+    timingSafeEqual(Buffer.from(sig, "hex"), signature(id, token, expires)) &&
     Number(expires) > now
     ? Option.some(token)
     : Option.none<string>();

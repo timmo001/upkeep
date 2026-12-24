@@ -32,30 +32,36 @@ test("a Range header asks for one part, the whole file, or nothing there is", ()
   ]);
 });
 
-test("a signed address opens its own file until it expires, and only unaltered", () => {
+test("a signed address opens its own file until it expires, and only as it was made", () => {
   const address = signed("file_a", "tok_sam", 1000);
+  const sig = new URLSearchParams(address).get("sig") ?? "";
 
-  const opens = (id: string, change: Record<string, string>, now = 999) => {
+  const opens = (id: string, query: string, now = 999) =>
+    Option.getOrUndefined(signedFor(id, new URLSearchParams(query), now));
+
+  const changed = (name: string, value: string) => {
     const query = new URLSearchParams(address);
 
-    for (const [name, value] of Object.entries(change)) query.set(name, value);
+    query.set(name, value);
 
-    return Option.getOrUndefined(signedFor(id, query, now));
+    return `${query}`;
   };
 
-  expect([
-    opens("file_a", {}),
-    opens("file_a", {}, 1000),
-    opens("file_b", {}),
-    opens("file_a", { token: "tok_alex" }),
-    opens("file_a", { expires: "2000" }),
-    opens("file_a", { sig: "00" }),
-  ]).toEqual([
-    "tok_sam",
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-  ]);
+  expect(opens("file_a", address)).toBe("tok_sam");
+
+  expect(
+    [
+      opens("file_a", address, 1000),
+      opens("file_b", address),
+      opens("file_a", changed("token", "tok_alex")),
+      opens("file_a", changed("expires", "2000")),
+      opens("file_a", changed("expires", "1000.0")),
+      opens("file_a", changed("sig", "00")),
+      opens("file_a", changed("sig", sig.toUpperCase())),
+      opens("file_a", changed("sig", `${sig}zz`)),
+      opens("file_a", `${address}&token=tok_alex`),
+      opens("file_a", `${address}&expires=2000`),
+      opens("file_a", `${address}&sig=${sig}`),
+    ].filter((opened) => opened !== undefined),
+  ).toEqual([]);
 });
