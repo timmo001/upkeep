@@ -171,8 +171,9 @@ export const make = Effect.gen(function* () {
   // Sessions the server doesn't know: the session's time when last missed,
   // and when to look again (never, until its time moves or it runs)
   const unknown = new Map<string, { stamp: number; next: number }>();
-  // The session time at each session's last context read, so an idle one is read again only once its time moves
-  const contextAt = new Map<string, number>();
+  // What each session's last context read was made at: its newest finished
+  // step while it works, else its time, so it's read again only once that moves
+  const contextAt = new Map<string, number | string>();
   const holds = new Map<HeldId, Hold>();
   // Which OpenCode service the last pass saw, and whether a call since lost it
   let service: string | undefined;
@@ -316,26 +317,36 @@ export const make = Effect.gen(function* () {
       active && !archived && permissions.length === 0 && forms.length === 0;
 
     // The tool it's in, read only while it's running one, and the share of
-    // its window used: read while it runs, when first seen, once when a turn
-    // has ended, and again whenever OpenCode's updated time has moved since the
-    // last read, so an idle session costs no call between turns
+    // its window used: read as each step finishes, when first seen, once when a
+    // turn has ended, and again whenever OpenCode's updated time has moved since
+    // the last read, so an idle session costs no call between turns
     const stamp = found.time.updated ?? found.time.created;
 
-    const activity = working
-      ? activityOf(
-          (yield* quiet(oc.messages(session, { order: "desc", limit: 3 })))
-            ?.messages ?? [],
-        )
-      : undefined;
+    const messages = working
+      ? ((yield* quiet(oc.messages(session, { order: "desc", limit: 3 })))
+          ?.messages ?? [])
+      : [];
+
+    const activity = working ? activityOf(messages) : undefined;
+
+    // OpenCode works the share out from the last finished step, so while it
+    // works there's nothing new to read until another one finishes
+    const step = messages.find(
+      (message) =>
+        message.type === "assistant" && message.time.completed !== undefined,
+    )?.id;
 
     const reading =
-      !archived && (active || readContext || contextAt.get(session) !== stamp);
+      !archived &&
+      (step === undefined
+        ? active || readContext || contextAt.get(session) !== stamp
+        : contextAt.get(session) !== step);
 
     const contextPct = reading
       ? yield* quiet(oc.contextPct(session))
       : undefined;
 
-    if (reading) contextAt.set(session, stamp);
+    if (reading) contextAt.set(session, step ?? stamp);
 
     return {
       title: found.title ?? "",
