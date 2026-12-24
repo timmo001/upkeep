@@ -14,15 +14,18 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -74,6 +77,7 @@ open class ShellActivity : ComponentActivity() {
   val downloads by lazy { Downloads(this) }
 
   private lateinit var assetLoader: WebViewAssetLoader
+  private lateinit var fullScreen: FullScreen
   private val sharedFiles by lazy { SharedFiles(this) }
   private val shareQueue by lazy {
     val main = Handler(Looper.getMainLooper())
@@ -187,6 +191,14 @@ open class ShellActivity : ComponentActivity() {
     bridge.attach(webView)
 
     if (config.back) onBackPressedDispatcher.addCallback(this, backCallback)
+
+    // Added last, so it's asked first while something is full screen, and it
+    // leaves full screen with `config.back` off too
+    fullScreen =
+      FullScreen(window, frame, webView, onBackPressedDispatcher) { leave ->
+        if (config.back) unlessOverlayCloses(leave) else leave()
+      }
+    onBackPressedDispatcher.addCallback(this, fullScreen)
 
     if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
       webView.loadUrl(deepLinkUrl(intent) ?: startUrl)
@@ -593,6 +605,7 @@ open class ShellActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
+    fullScreen.leave()
     shareQueue.close()
     sharedFiles.clear()
     webView.destroy()
@@ -656,19 +669,11 @@ open class ShellActivity : ComponentActivity() {
    * a browser, since the gesture never reaches the page's close watchers:
    * the page takes `gw-close-request` by canceling it. Only when nothing
    * took it does Back step through the page's history, then leave the app.
+   * [FullScreen] comes before the history too.
    */
   private val backCallback =
     object : OnBackPressedCallback(true) {
-      override fun handleOnBackPressed() {
-        val page = webView.url?.let(Uri::parse)
-
-        if (page == null || !isAllowed(page)) return goBack()
-
-        webView.evaluateJavascript(closeRequest) { closed -> if (closed != "true") goBack() }
-      }
-
-      // True when an overlay canceled it
-      private val closeRequest = "!dispatchEvent(new Event('gw-close-request', { cancelable: true }))"
+      override fun handleOnBackPressed() = unlessOverlayCloses(::goBack)
 
       private fun goBack() {
         if (webView.canGoBack()) {
@@ -681,6 +686,18 @@ open class ShellActivity : ComponentActivity() {
         isEnabled = true
       }
     }
+
+  /** Runs [otherwise] unless an overlay open on an allowed page takes Back. */
+  private fun unlessOverlayCloses(otherwise: () -> Unit) {
+    val page = webView.url?.let(Uri::parse)
+
+    if (page == null || !isAllowed(page)) return otherwise()
+
+    // True when an overlay canceled it
+    webView.evaluateJavascript("!dispatchEvent(new Event('gw-close-request', { cancelable: true }))") { closed ->
+      if (closed != "true") otherwise()
+    }
+  }
 
   /** Serves the bundled build, keeps allowed pages in the app and opens the rest outside. */
   protected open inner class ShellWebViewClient : WebViewClientCompat() {
@@ -703,6 +720,7 @@ open class ShellActivity : ComponentActivity() {
     }
 
     override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+      fullScreen.leave()
       bridge.detach()
       captures.clear()
     }
@@ -711,10 +729,29 @@ open class ShellActivity : ComponentActivity() {
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceErrorCompat) {
       if (request.isForMainFrame) bridge.detach()
     }
+
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+      fullScreen.leave()
+
+      return super.onRenderProcessGone(view, detail)
+    }
   }
 
-  /** The camera and microphone, and the file chooser or a capture, when the config allows them. */
+  /**
+   * Full screen, such as a video's, and, when the config allows them, the
+   * camera and microphone and the file chooser or a capture.
+   */
   protected open inner class ShellChromeClient : WebChromeClient() {
+    override fun onShowCustomView(view: View, callback: CustomViewCallback) = fullScreen.show(view, callback)
+
+    override fun onHideCustomView() = fullScreen.hide()
+
+    private val noPoster by lazy { Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888) }
+
+    // The WebView's own is a gray play picture, stretched over a video with no
+    // poster or no frame to show
+    override fun getDefaultVideoPoster(): Bitmap? = noPoster
+
     override fun onPermissionRequest(request: PermissionRequest) {
       val wanted = request.resources.mapNotNull(::permissionFor)
 
@@ -861,7 +898,7 @@ open class ShellActivity : ComponentActivity() {
     const val APP_ORIGIN = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}"
 
     /** The shell's version, reported to the view by `info`. */
-    const val VERSION = "0.13.0"
+    const val VERSION = "0.14.0"
 
     /** Android 17's local network permission, by name so older SDKs compile. */
     const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"

@@ -30,6 +30,11 @@
       "sha": "123e98950418b59c6fc19ae587fc7c0a382f5f1e",
       "hash": "a1894a4edc93cdfb98532e79511f64938ccf99e42cafdd996a4fd486dcc71014"
     },
+    "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/FullScreen.kt": {
+      "item": "android-shell",
+      "sha": "43c30f779c2bcfe258f71feca30438ff33b6e68d",
+      "hash": "32f05cf357f96cff0f8d607f0d23287a0f984b9cb9086d1792cb41aa83b15d93"
+    },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/Notifications.kt": {
       "item": "android-shell",
       "sha": "a99042eb41851e849ff9857508a3b3d6f88c745b",
@@ -67,8 +72,8 @@
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellActivity.kt": {
       "item": "android-shell",
-      "sha": "0effc9d52f6e543604e850cdea06bd840f2afe21",
-      "hash": "17aae89134fee6ed4d1251df0f40d140b508efa4c6cf4e8cefd0d629ea8fc9cb"
+      "sha": "43c30f779c2bcfe258f71feca30438ff33b6e68d",
+      "hash": "e472efee3f5f0d28825caedb28f11c5319c0c4cff4f180dda6357e3483f4da45"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellConfig.kt": {
       "item": "android-shell",
