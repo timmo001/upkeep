@@ -66,11 +66,11 @@ export class Hello extends Context.Service<
     readonly steps: ReadonlyArray<StepId>;
     /** The placement the server last gave, refreshed on a nudge. */
     readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
-    /** Says the worker is draining to restart or stopping, what's installed to restart onto, and why it's stopping when it could tell (left out, a restart), now and in each hello after: the server shows it. */
+    /** Says the worker is draining to restart or stopping, what's installed to restart onto, and why it's stopping when it could tell (left out, a restart), now and in each hello after: the server shows it. True when the server took it now. */
     readonly restarting: (
       installed: string | undefined,
       reason?: Stopping,
-    ) => Effect.Effect<void>;
+    ) => Effect.Effect<boolean>;
   }
 >()("@upkeep/worker/runtime/Hello/Hello") {}
 
@@ -307,20 +307,20 @@ export const layer = Layer.effect(
     );
 
     // On the link that's up, so a failed or refused hello changes nothing
-    // there; the next link says it again
+    // there; the next link says it again. True once the server has taken it.
     const sayAgain = (what: string) =>
       SubscriptionRef.get(state).pipe(
         Effect.flatMap((now) =>
           State.$is("Connected")(now)
             ? say().pipe(
-                Effect.asVoid,
+                Effect.as(true),
                 Effect.catch((error) =>
                   Effect.logWarning(
                     `Couldn't tell the server ${what}: ${error._tag}`,
-                  ),
+                  ).pipe(Effect.as(false)),
                 ),
               )
-            : Effect.void,
+            : Effect.succeed(false),
         ),
       );
 

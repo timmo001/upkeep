@@ -10,6 +10,7 @@ import { handOverAfter, stopCutOffAfter } from "@upkeep/api/moves/handover";
 import { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { OpenCode } from "@upkeep/opencode-client/Client";
+import { OpenCodeUnavailable } from "@upkeep/opencode-client/Errors";
 import * as Wire from "@upkeep/opencode-client/Schema";
 import {
   ConfigProvider,
@@ -78,6 +79,8 @@ interface World {
     readonly directory: string;
     readonly session?: string;
   }>;
+  /** Folders that can't be listed. */
+  readonly unlisted: Set<string>;
   /** Whether the state folder can't be written. */
   full: boolean;
 }
@@ -98,6 +101,7 @@ const worldOf = (given: Record<string, Given>): World => {
     archived: [],
     files: new Map(),
     commands: [],
+    unlisted: new Set(),
     full: false,
   };
 };
@@ -178,22 +182,28 @@ const servicesOf = (
           ...new Set(world.commands.map((each) => each.directory)),
         ]),
       shells: (directory) =>
-        Effect.sync(() =>
-          world.commands.flatMap((each) =>
-            each.directory === directory
-              ? [
-                  {
-                    id: each.id,
-                    status: "running",
-                    metadata: {
-                      ...(each.session !== undefined && {
-                        sessionID: each.session,
-                      }),
-                    },
-                  },
-                ]
-              : [],
-          ),
+        Effect.suspend(() =>
+          world.unlisted.has(directory)
+            ? Effect.fail(
+                new OpenCodeUnavailable({ message: "Can't list that folder" }),
+              )
+            : Effect.succeed(
+                world.commands.flatMap((each) =>
+                  each.directory === directory
+                    ? [
+                        {
+                          id: each.id,
+                          status: "running",
+                          metadata: {
+                            ...(each.session !== undefined && {
+                              sessionID: each.session,
+                            }),
+                          },
+                        },
+                      ]
+                    : [],
+                ),
+              ),
         ),
       removeShell: (directory, shell) =>
         Effect.sync(() => {
@@ -470,6 +480,8 @@ test("a shutdown stops them at once and holds the time back; a stop by hand does
               )?.[1] ?? "{}",
             ).heard === kept.heard && kept.heard === 0,
           ]);
+
+          return true;
         }),
     };
   };
@@ -494,6 +506,8 @@ test("a shutdown stops them at once and holds the time back; a stop by hand does
       yield* cutoff.goingDown("shutting-down", (reason) =>
         Effect.sync(() => {
           reasons.push(reason);
+
+          return true;
         }),
       );
       // Not told it's shutting down, which would have it handed over in a minute
@@ -506,11 +520,26 @@ test("a shutdown stops them at once and holds the time back; a stop by hand does
 
   await running(byHand, ({ guard, cutoff, lose }) =>
     Effect.gen(function* () {
-      yield* cutoff.goingDown("stopped", () => Effect.void);
+      yield* cutoff.goingDown("stopped", () => Effect.succeed(true));
       yield* lose;
       yield* pass(360);
       expect(byHand.interrupted).toEqual([]);
       expect((yield* guard.read).byHand).toBe(true);
+    }),
+  );
+});
+
+test("a stop by hand the server never took leaves the guards to stop them", async () => {
+  const world = worldOf({ ses_a: {} });
+
+  await running(world, ({ guard, cutoff, lose }) =>
+    Effect.gen(function* () {
+      yield* cutoff.goingDown("stopped", () => Effect.succeed(false));
+      expect((yield* guard.read).byHand).toBe(false);
+
+      yield* lose;
+      yield* pass(minutes * 60 + 5);
+      expect(world.interrupted).toEqual(["ses_a"]);
     }),
   );
 });
@@ -563,6 +592,29 @@ test("only the covered sessions' commands are ended, idle ones' too", async () =
       yield* find;
       yield* pass(15);
       expect(world.nudged.toSorted()).toEqual(["ses_busy", "ses_idle"]);
+    }),
+  );
+});
+
+test("a folder that can't be listed doesn't save the commands in the others", async () => {
+  const world = worldOf({ ses_a: {}, ses_b: {} });
+
+  world.commands.push(
+    { id: "sh_a", directory: "/broken", session: "ses_a" },
+    { id: "sh_b", directory: "/work", session: "ses_b" },
+  );
+  world.unlisted.add("/broken");
+
+  await running(world, ({ lose }) =>
+    Effect.gen(function* () {
+      yield* lose;
+      yield* pass(minutes * 60 + 1);
+      expect(world.commands.map((each) => each.id)).toEqual(["sh_a"]);
+
+      // And the next pass tries that folder again
+      world.unlisted.clear();
+      yield* pass(15);
+      expect(world.commands).toEqual([]);
     }),
   );
 });

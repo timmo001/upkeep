@@ -70,6 +70,7 @@ const helloRecording = (
         restarting: (installed) =>
           Effect.sleep(pause).pipe(
             Effect.andThen(Ref.update(told, (all) => [...all, installed])),
+            Effect.as(true),
           ),
       });
     }),

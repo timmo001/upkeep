@@ -137,7 +137,17 @@ export const layer = WorkerRpcs.toLayer(
         FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
       >,
     ) =>
-      Effect.all([installed, why], { concurrency: "unbounded" }).pipe(
+      Effect.all(
+        [
+          // Its own limit, so a slow one leaves time for the reason to go out
+          installed.pipe(
+            Effect.timeoutOption("1 second"),
+            Effect.map(Option.flatten),
+          ),
+          why,
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, files),
         Effect.flatMap(([version, reason]) =>

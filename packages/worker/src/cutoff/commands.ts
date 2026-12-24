@@ -15,27 +15,30 @@ export interface Command {
   readonly session: string;
 }
 
-/** Those running now, in every folder OpenCode has loaded: each lists only its own. */
+/**
+ * Those running now, in every folder OpenCode has loaded: each lists only its
+ * own. A folder that can't be listed is in `failed`, and the rest still count.
+ */
 export const running = (oc: OpenCode["Service"]) =>
   oc.loaded().pipe(
     Effect.flatMap((directories) =>
-      Effect.forEach(
+      Effect.partition(
         directories,
         (directory) =>
-          oc
-            .shells(directory)
-            .pipe(
-              Effect.map((shells) =>
-                shells.flatMap(
-                  ({ id, status, metadata }): ReadonlyArray<Command> =>
-                    status === "running" && metadata.sessionID !== undefined
-                      ? [{ directory, shell: id, session: metadata.sessionID }]
-                      : [],
-                ),
+          oc.shells(directory).pipe(
+            // One that never answers would hold up the others
+            Effect.timeout("5 seconds"),
+            Effect.map((shells) =>
+              shells.flatMap(
+                ({ id, status, metadata }): ReadonlyArray<Command> =>
+                  status === "running" && metadata.sessionID !== undefined
+                    ? [{ directory, shell: id, session: metadata.sessionID }]
+                    : [],
               ),
             ),
+          ),
         { concurrency: 4 },
       ),
     ),
-    Effect.map((found) => found.flat()),
+    Effect.map(([found, failed]) => ({ commands: found.flat(), failed })),
   );

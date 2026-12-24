@@ -83,11 +83,12 @@ export class Cutoff extends Context.Service<
   {
     /**
      * The worker is being stopped, for this reason when systemd says. `tell`
-     * gives the server the reason, once it's safe for it to act on.
+     * gives the server the reason, once it's safe for it to act on, and says
+     * whether the server took it.
      */
     readonly goingDown: <E, R>(
       reason: Stopping | undefined,
-      tell: (reason: Stopping | undefined) => Effect.Effect<void, E, R>,
+      tell: (reason: Stopping | undefined) => Effect.Effect<boolean, E, R>,
     ) => Effect.Effect<void, E, R>;
   }
 >()("@upkeep/worker/cutoff/Cutoff") {}
@@ -160,7 +161,14 @@ export const make = Effect.gen(function* () {
 
     // After the interrupts, which end the commands the turns were waiting on.
     // An idle session's are ended too.
-    const commands = yield* Commands.running(oc);
+    const { commands, failed } = yield* Commands.running(oc);
+
+    // The next pass tries those folders again
+    if (failed.length > 0)
+      yield* Effect.logWarning(
+        "Couldn't list the commands of every folder",
+        ...failed,
+      );
 
     if (commands.length === 0) return;
 
@@ -197,7 +205,13 @@ export const make = Effect.gen(function* () {
 
     const tree = treeOf(yield* oc.list(), root);
 
-    const commands = (yield* Commands.running(oc)).filter((command) =>
+    const found = yield* Commands.running(oc);
+
+    // Not done while a folder might hold one of its commands
+    if (found.failed[0] !== undefined)
+      return yield* Effect.fail(found.failed[0]);
+
+    const commands = found.commands.filter((command) =>
       tree.includes(command.session),
     );
 
@@ -486,20 +500,26 @@ export const make = Effect.gen(function* () {
 
   const goingDown = <E, R>(
     reason: Stopping | undefined,
-    tell: (reason: Stopping | undefined) => Effect.Effect<void, E, R>,
+    tell: (reason: Stopping | undefined) => Effect.Effect<boolean, E, R>,
   ) =>
     Effect.gen(function* () {
       if (reason === "stopped") {
-        yield* guard.update((old) => ({ ...old, byHand: true }));
+        // Only once the server has it: one that didn't hear hands them over,
+        // so the guards still have to stop them
+        if (yield* tell(reason))
+          yield* guard.update((old) => ({ ...old, byHand: true }));
 
-        return yield* tell(reason);
+        return;
       }
 
       if (
         (reason !== "shutting-down" && reason !== "rebooting") ||
         !(yield* guard.read).armed
-      )
-        return yield* tell(reason);
+      ) {
+        yield* tell(reason);
+
+        return;
+      }
 
       going = true;
 
@@ -549,5 +569,5 @@ export const layer = Layer.effect(Cutoff, make);
 
 export const layerNone = Layer.succeed(
   Cutoff,
-  Cutoff.of({ goingDown: (reason, tell) => tell(reason) }),
+  Cutoff.of({ goingDown: (reason, tell) => Effect.asVoid(tell(reason)) }),
 );
