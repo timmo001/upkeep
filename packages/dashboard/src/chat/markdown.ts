@@ -75,9 +75,12 @@ const marked = new Marked(
           : `<a href="${escape(href)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
       },
       image({ href, title, text, tokens }) {
-        const alt = tokens
-          ? this.parser.parseInline(tokens, this.parser.textRenderer)
-          : escapeText(text);
+        // The text renderer gives raw HTML back as it was written
+        const alt = escapeText(
+          tokens
+            ? this.parser.parseInline(tokens, this.parser.textRenderer)
+            : text,
+        );
 
         return picture({ href, title, alt, linked: linked > 0 });
       },

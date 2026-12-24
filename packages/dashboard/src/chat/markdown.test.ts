@@ -32,6 +32,24 @@ test("raw HTML shows as its source, never as an element", () => {
       /<(script|img|pre> <|video|svg|iframe)|<gw-expansion storage/i,
     );
   }
+
+  // A picture's words go in an attribute, a link or a line, by where it is
+  for (const href of [
+    "data:image/png;base64,AA==",
+    "https://x.com/p",
+    "data:image/svg+xml;base64,AA==",
+    "/tmp/p.png",
+  ])
+    for (const words of [
+      '<gw-alert tone="danger">x</gw-alert>',
+      '<img src="/api/x">',
+      '**<pre data-rich="mermaid">x</pre>**',
+    ])
+      expect(
+        renderMarkdown(`![${words}](${href}) [![${words}](${href})](/a)`)
+          .replaceAll(/="[^"]*"/g, "")
+          .replaceAll("<img src alt loading>", ""),
+      ).not.toMatch(/<(gw-|img|pre)/);
 });
 
 test("nothing a message names elsewhere loads by itself", () => {
