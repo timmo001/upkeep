@@ -134,6 +134,10 @@ import {
 import "./rename.ts";
 import type { RenameDialog } from "./rename.ts";
 import {
+  addCoordinator,
+  type AddCoordinatorDialog,
+} from "./add-coordinator.ts";
+import {
   machinesOf,
   menuItems,
   olderThan,
@@ -154,6 +158,7 @@ import {
   phChecks,
   phClock,
   phDotsThreeVertical,
+  phPlus,
   phX,
 } from "../icons.ts";
 
@@ -471,6 +476,7 @@ export class Sessions extends LitElement {
   private readonly confirm = createRef<ArchiveDialog>();
   private readonly mover = createRef<MoveDialog>();
   private readonly renamer = createRef<RenameDialog>();
+  private readonly adder = createRef<AddCoordinatorDialog>();
   private readonly focuser = createRef<FocusDialog>();
   /** The row key the last pointer, key or press was on, for the menu that opens for it. */
   private aimed: string | undefined;
@@ -672,7 +678,10 @@ export class Sessions extends LitElement {
       return;
     }
 
-    const { coordinator } = change;
+    this.withCoordinator(change.coordinator);
+  };
+
+  private withCoordinator(coordinator: Coordinator) {
     const known = this.tree.coordinators;
 
     this.tree = withCoordinators(
@@ -681,7 +690,7 @@ export class Sessions extends LitElement {
         ? known.map((each) => (each.id === coordinator.id ? coordinator : each))
         : [...known, coordinator],
     );
-  };
+  }
 
   private readonly onWork = (item: Work) => {
     this.tree = withWork(this.tree, [
@@ -1253,6 +1262,12 @@ export class Sessions extends LitElement {
   private readonly onMore = (event: CustomEvent<{ value: string }>) => {
     const { value } = event.detail;
 
+    if (value === "add") {
+      void this.addCoordinator();
+
+      return;
+    }
+
     if (value === "select") {
       this.selection = new Set();
 
@@ -1270,6 +1285,29 @@ export class Sessions extends LitElement {
     if (preset === "clear") this.selection = new Set();
     else if (preset !== undefined) this.tickPreset(preset);
   };
+
+  /** Adds a coordinator from the dialog, then opens its chat. */
+  private async addCoordinator() {
+    const remote = this.remote;
+
+    if (remote === undefined) return;
+
+    const added = await this.adder.value?.ask(this.tree.coordinators, (input) =>
+      remote.runPromise(
+        addCoordinator(
+          input,
+          (id) =>
+            this.tree.coordinators.find((each) => each.id === id)?.name ?? id,
+        ),
+      ),
+    );
+
+    if (added === undefined) return;
+
+    // Listed at once, ahead of the change the server sends
+    this.withCoordinator(added);
+    this.selectedConsumer.value?.select(added.id);
+  }
 
   private tickPreset(preset: Preset) {
     this.selection = new Set([
@@ -1352,7 +1390,13 @@ export class Sessions extends LitElement {
             },
           ]
         : [
-            { value: "select", label: "Select sessions", icon: phChecks },
+            { value: "add", label: "Add coordinator", icon: phPlus },
+            {
+              value: "select",
+              label: "Select sessions",
+              icon: phChecks,
+              separator: true,
+            },
             {
               value: "collapse",
               label: "Collapse all",
@@ -1631,6 +1675,9 @@ export class Sessions extends LitElement {
       <upkeep-archive-dialog ${ref(this.confirm)}></upkeep-archive-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
+      <upkeep-add-coordinator-dialog
+        ${ref(this.adder)}
+      ></upkeep-add-coordinator-dialog>
       <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
       <gw-popover
         heading=${capitalised(this.peek?.row.title ?? "")}

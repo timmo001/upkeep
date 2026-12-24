@@ -182,6 +182,7 @@ const View = Schema.Struct({
   coordinators: Schema.Array(
     Schema.Struct({
       id: Schema.String,
+      name: Schema.String,
       state: Schema.String,
       successor: Schema.NullOr(Schema.String),
     }),
@@ -209,6 +210,7 @@ const observe = Effect.gen(function* () {
     })),
     coordinators: coordinators.map((each) => ({
       id: each.id,
+      name: each.name,
       state: each.state,
       successor: each.successor ?? null,
     })),
@@ -266,6 +268,15 @@ export default areaTest<Server>({
         ? []
         : [
             choice<Action<ChatAction, Server>>({ page: { kind: "skew" } }),
+            // A new coordinator, and one whose repository is already Kestrel's
+            ...[
+              { name: "Pond life", repo: "timmo001/pond" },
+              { name: "Koi", repo: "timmo001/kestrel" },
+            ].map((typed) =>
+              choice<Action<ChatAction, Server>>({
+                page: { kind: "add-coordinator", ...typed },
+              }),
+            ),
             ...drawnRows.flatMap((id) => [
               ...(["context", "key", "more"] as const).map((via) =>
                 choice<Action<ChatAction, Server>>({
@@ -312,6 +323,41 @@ export default areaTest<Server>({
   check: (w, snap) => {
     const view = serverView(w, View);
     const sections = snap.column.coordinators;
+
+    expect(
+      view.coordinators.filter((each) => each.name === "Pond life").length <= 1,
+      "pressing-add-twice-adds-one-coordinator",
+    ).toEqual(true);
+    expect(
+      view.coordinators.filter((each) => each.name === "Koi"),
+      "a-clashing-repository-adds-nothing",
+    ).toEqual([]);
+
+    const adding = snap.column.adding;
+
+    if (adding !== null && !adding.busy) {
+      if (adding.name === "Koi" && adding.open) {
+        expect(adding.errors, "a-clash-says-whose-the-repository-is").toEqual([
+          "timmo001/kestrel already belongs to Kestrel",
+        ]);
+        expect(adding.values, "a-clash-keeps-what-was-typed").toEqual([
+          "Koi",
+          "Looks after things",
+          "timmo001/kestrel",
+          "",
+        ]);
+      }
+
+      if (
+        adding.name === "Pond life" &&
+        !adding.open &&
+        snap.chat.last === "add-coordinator" &&
+        view.coordinators.some((each) => each.name === "Pond life")
+      )
+        expect(adding.selected, "an-added-coordinator-is-the-open-one").toEqual(
+          "pond-life",
+        );
+    }
 
     // Active coordinators only, General first then by name
     const active = view.coordinators.filter((each) => each.state === "active");

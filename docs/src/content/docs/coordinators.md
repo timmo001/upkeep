@@ -14,6 +14,10 @@ workers.
 Each has a description, shown in the dashboard and in its brief. Edit it in
 **Settings**, under **Coordinators**.
 
+To add another, open the **Agents** list's menu in the dashboard and press **Add
+coordinator**. Give it a name, which its id comes from, and what it looks after,
+with repositories and topics if it has any. The rest of its remit starts empty.
+
 | Coordinator    | Owns                                                                                                                                         |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | General        | Anything. Owns what no remit claims, can reach every coordinator and suggests a new one when a topic keeps coming                            |

@@ -152,6 +152,8 @@ export class SearchMenu extends Sheet {
       inOrder(coordinators, home),
   );
 
+  private sought: string | undefined;
+
   constructor() {
     super();
     this.held = 0;
@@ -450,7 +452,40 @@ export class SearchMenu extends Sheet {
     }
   }
 
+  /** Reads the coordinators again, once, for a selected one added since they were read, so the button can name it. */
+  private seek() {
+    const remote = this.remote.value;
+    const selected = this.selected.value?.coordinator;
+    const { coordinators } = this.loaded;
+
+    if (selected === undefined || selected === this.sought) return;
+
+    if (
+      remote === undefined ||
+      coordinators.length === 0 ||
+      coordinators.some((found) => found.id === selected)
+    )
+      return;
+
+    this.sought = selected;
+
+    this.calls.run(
+      remote,
+      quietly(
+        Effect.flatMap(Coordinators.Service, (service) => service.list()),
+      ).pipe(
+        Effect.tap((found) =>
+          Effect.sync(() => {
+            this.loaded = { ...this.loaded, coordinators: found };
+          }),
+        ),
+      ),
+    );
+  }
+
   protected override updated() {
+    this.seek();
+
     if (this.watching !== undefined) return;
 
     const menu = this.renderRoot.querySelector("gw-command-menu");

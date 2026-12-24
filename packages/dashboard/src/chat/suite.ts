@@ -74,6 +74,8 @@ export type ChatAction =
   | { kind: "fold-key"; id: string }
   | { kind: "sheet-pick"; id: string }
   | { kind: "more-press" }
+  /** Adds a coordinator from the column's ⋮, pressing Add twice. */
+  | { kind: "add-coordinator"; name: string; repo: string }
   | { kind: "share"; to: string; link: string; byShortcut: boolean }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> }
   /** Selects a message's first paragraph, to be looked at again as it updates. */
@@ -359,6 +361,18 @@ const Extra = Schema.Struct({
         ticked: Schema.Number,
       }),
     ),
+    /** The last coordinator added from the column: what was typed, then what the dialog says and keeps, and the coordinator the page has open. */
+    adding: Schema.NullOr(
+      Schema.Struct({
+        name: Schema.String,
+        repo: Schema.String,
+        open: Schema.Boolean,
+        busy: Schema.Boolean,
+        errors: Schema.Array(Schema.String),
+        values: Schema.Array(Schema.String),
+        selected: Schema.NullOr(Schema.String),
+      }),
+    ),
     /** The sheets pinned at the column's foot: the keys of the rows always shown and of those under Show more, Decisions' chip, the one each list marks current, whether Show more is open and whether the last press on it left it so, and the foot's edges while it is drawn (null when the column is shut), with the last press on a row and the sheet open straight after it. */
     sheets: Schema.Struct({
       keys: Schema.Array(Schema.String),
@@ -421,6 +435,7 @@ const extraKinds: ReadonlyArray<string> = [
   "fold-key",
   "sheet-pick",
   "more-press",
+  "add-coordinator",
   "bulk-archive",
   "share",
   "select-words",
@@ -1070,6 +1085,72 @@ const doChat = async (page: Page, action: ChatAction) => {
         after: find().open,
       });
     }, action.id);
+
+  if (action.kind === "add-coordinator")
+    return page.evaluate(
+      async ({ name, repo }) => {
+        const column = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-sessions")?.shadowRoot;
+
+        const menu = column?.querySelector(
+          'gw-menu-button[label="Session actions"]',
+        );
+
+        // Microtasks only: tear holds frames until the action returns
+        const settle = async () => {
+          for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+        };
+
+        menu?.shadowRoot?.querySelector("button")?.click();
+        await settle();
+
+        const item = [
+          ...(menu?.shadowRoot?.querySelectorAll("[role=menuitem]") ?? []),
+        ].find((each) => each.getAttribute("value") === "add");
+
+        if (item instanceof HTMLElement) item.click();
+
+        await settle();
+
+        const form = column?.querySelector(
+          "upkeep-add-coordinator-dialog",
+        )?.shadowRoot;
+
+        if (form?.querySelector("gw-dialog")?.hasAttribute("open") !== true)
+          return;
+
+        for (const [field, value] of [
+          ["name", name],
+          ["what", "Looks after things"],
+          ["repos", repo],
+        ]) {
+          // Its native box is in the light DOM
+          const native = form.querySelector(
+            `gw-input[data-field="${field}"] :is(input, textarea)`,
+          ) as HTMLInputElement | null;
+
+          if (native === null || value === undefined) return;
+
+          native.value = value;
+          native.dispatchEvent(
+            new Event("input", { bubbles: true, composed: true }),
+          );
+        }
+
+        await settle();
+
+        const add = form.querySelector("[data-add-coordinator]");
+
+        if (!(add instanceof HTMLElement)) return;
+
+        document.documentElement.dataset["tearAddName"] = name;
+        document.documentElement.dataset["tearAddRepo"] = repo;
+        add.click();
+        add.click();
+      },
+      { name: action.name, repo: action.repo },
+    );
 
   // A folded sheet's row is pressed as a person would: Show more first
   if (action.kind === "sheet-pick" || action.kind === "more-press")
@@ -1970,6 +2051,38 @@ const extra = (page: Page) =>
         bulk: JSON.parse(
           document.documentElement.dataset["tearBulk"] ?? "null",
         ),
+        adding: (() => {
+          const name = document.documentElement.dataset["tearAddName"];
+          const repo = document.documentElement.dataset["tearAddRepo"];
+
+          if (name === undefined || repo === undefined) return null;
+
+          const form = columnRoot?.querySelector(
+            "upkeep-add-coordinator-dialog",
+          )?.shadowRoot;
+
+          const inputs = [...(form?.querySelectorAll("gw-input") ?? [])];
+
+          return {
+            name,
+            repo,
+            open:
+              form?.querySelector("gw-dialog")?.hasAttribute("open") ?? false,
+            busy:
+              form
+                ?.querySelector("[data-add-coordinator]")
+                ?.hasAttribute("loading") ?? false,
+            errors: inputs.flatMap(
+              (input) => input.getAttribute("error") || [],
+            ),
+            values: inputs.map(
+              (input) =>
+                input.querySelector<HTMLInputElement>("input, textarea")
+                  ?.value ?? "",
+            ),
+            selected: new URL(location.href).searchParams.get("coordinator"),
+          };
+        })(),
         sheets: (() => {
           const list = columnRoot?.querySelector("gw-nav-list.sheets");
           const moreList = columnRoot?.querySelector("gw-nav-list.more-sheets");
