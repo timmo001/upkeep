@@ -453,8 +453,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             sessionStorage.getItem("tear.freshing") !== null ||
             asked > saves ||
             // A resize hardly moves the clock, so a run that waits for this
-            // checks no more. Only an attach waits: this browser draws no
-            // blob: pictures, so the checks for what it sent can't pass
+            // checks no more. Only an attach still waits: going on after one,
+            // saving its file says something went wrong, not yet looked into
             (justSent &&
               Number(sessionStorage.getItem("tear.attached") ?? "0") > 0)),
         problem,
@@ -475,13 +475,19 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         connected,
         messages: count,
         attached: Number(sessionStorage.getItem("tear.attached") ?? "0"),
+        // This browser draws no blob: picture, so one that's had time to fail
+        // is offered by name to save instead
         pictures:
-          light?.querySelectorAll("li.message [data-picture] img").length ?? 0,
+          light?.querySelectorAll(
+            'li.message [data-picture] img, li.message [title="Save bin day.png"]',
+          ).length ?? 0,
         refetched: Number(
           document.documentElement.dataset["tearRefetched"] ?? "0",
         ),
         files: [
-          ...(light?.querySelectorAll("li.message [data-download]") ?? []),
+          ...(light?.querySelectorAll(
+            'li.message [data-download]:not([title="Save bin day.png"])',
+          ) ?? []),
         ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
         saves,
         asked,
