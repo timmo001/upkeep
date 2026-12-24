@@ -18,12 +18,12 @@ token gets only [Just ask](#just-ask) instead of this page.
 
 ## The page
 
-| Place        | Area         | Shows                                                                                                                                                                                                |
-| ------------ | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Left column  | Coordinators | One list: the seven coordinators, General first, each with the state of its session and its unread messages. The agents each started nest under it on dotted tree lines, with a chip for their state |
-| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                                       |
-| Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                                                   |
-| Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                                         |
+| Place        | Area         | Shows                                                                                                                                                                                                                                                           |
+| ------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left column  | Coordinators | General and the coordinator Settings picks for Just ask and the speakers, a divider, then the rest by name, each with the state of its session and its unread messages. The agents each started nest under it on dotted tree lines, with a chip for their state |
+| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                                                                                                  |
+| Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                                                                                                              |
+| Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                                                                                                    |
 
 Both columns stay docked beside the chat down to 55rem (about 880px), narrower
 at the low end (the left about 15rem, the right about 20rem) with names and rows
@@ -384,7 +384,7 @@ box, after anything already written there, and opens its chat, closing whatever
 sheet was open. Add a note and send it when you're ready. Cancel drops it.
 
 The Android app also lists each coordinator in the share sheet's own row,
-General first, once the dashboard has been opened. Picking one there skips the
+in the same order, once the dashboard has been opened. Picking one there skips the
 picker. Photos and files can't be shared to Upkeep, only text and links.
 
 ## Just ask

@@ -125,6 +125,7 @@ import {
 } from "../shell/repo-param.ts";
 import "../diff/index.ts";
 import { type Choices, choicesFor, generalOnly, send } from "./ask.ts";
+import { homeContext } from "../shell/home.ts";
 import { defaultAsk, messageOf } from "./brief.ts";
 import {
   commentOn,
@@ -443,6 +444,12 @@ export class UpkeepPullRequests extends LitElement {
       return row === null || row.closest("gw-section[collapsed]") === null;
     },
     decode: (raw) => (raw === null || raw === "" ? undefined : raw),
+  });
+
+  /** Read as Ask coordinator opens, for the order it offers them in. */
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
   });
 
   private readonly server = new ContextConsumer(this, {
@@ -1314,7 +1321,7 @@ export class UpkeepPullRequests extends LitElement {
 
     void remote.runFork(
       Effect.flatMap(Coordinators.Service, (coordinators) =>
-        choicesFor(coordinators, item.repo),
+        choicesFor(coordinators, item.repo, this.homeCoordinator.value),
       ).pipe(Effect.flatMap((choices) => Effect.promise(() => offer(choices)))),
     );
   }

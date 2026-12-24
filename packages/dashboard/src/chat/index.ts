@@ -137,6 +137,7 @@ import {
   shareShortcutId,
   takePendingShares,
 } from "../shell/share.ts";
+import { homeContext } from "../shell/home.ts";
 import { uuid } from "../shell/uuid.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
@@ -1044,6 +1045,16 @@ export class Chat extends LitElement {
     callback: () => this.retarget(),
   });
 
+  /** The share sheet and the launcher's shortcuts list the coordinators in the page's order. */
+  private readonly homeConsumer = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+    callback: (home) => {
+      if (this.coordinators.size > 0)
+        setLauncherShortcuts(false, this.coordinators.values(), home);
+    },
+  });
+
   private readonly openConsumer = new ContextConsumer(this, {
     context: openContext,
     subscribe: true,
@@ -1175,7 +1186,10 @@ export class Chat extends LitElement {
 
     await this.updateComplete;
 
-    const coordinators = shareCoordinators(this.coordinators.values());
+    const coordinators = shareCoordinators(
+      this.coordinators.values(),
+      this.homeConsumer.value,
+    );
 
     const picked =
       coordinators.find((each) => shareShortcutId(each) === share.shortcutId) ??
@@ -2475,7 +2489,11 @@ export class Chat extends LitElement {
     }
 
     if (changed.has("coordinators") && this.coordinators.size > 0) {
-      setLauncherShortcuts(false, this.coordinators.values());
+      setLauncherShortcuts(
+        false,
+        this.coordinators.values(),
+        this.homeConsumer.value,
+      );
       void this.deliverShare();
     }
 

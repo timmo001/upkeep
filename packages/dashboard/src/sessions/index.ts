@@ -29,6 +29,9 @@ import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
+import type { NavItem } from "@timmo001/groundwork-ui/gw-nav-list.ts";
+import { placeOf } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import {
   defaultSheetBelow,
@@ -107,6 +110,7 @@ import {
   type Tree,
   without,
   withCoordinators,
+  withHome,
   withWork,
 } from "./tree.ts";
 import { type Connection, noteFor, reconnecting } from "./watch.ts";
@@ -255,7 +259,8 @@ export class Sessions extends LitElement {
       max-block-size: calc(100dvh - 11rem);
     }
 
-    .foot gw-divider {
+    .foot gw-divider,
+    .coordinators gw-divider {
       flex: none;
       margin-block: var(--gw-space-2, 0.5rem);
     }
@@ -531,6 +536,14 @@ export class Sessions extends LitElement {
     });
 
     new ContextConsumer(this, {
+      context: homeContext,
+      subscribe: true,
+      callback: (home) => {
+        this.tree = withHome(this.tree, home);
+      },
+    });
+
+    new ContextConsumer(this, {
       context: remoteContext,
       subscribe: true,
       callback: (remote) => this.watch(remote),
@@ -756,7 +769,7 @@ export class Sessions extends LitElement {
 
     const read = () => this.markRead();
 
-    const follow = Effect.gen(function* () {
+    const follow = Effect.gen({ self: this }, function* () {
       const coordinators = yield* Coordinators.Service;
       const work = yield* WorkService.Service;
       const sessions = yield* SessionsService.Service;
@@ -815,7 +828,7 @@ export class Sessions extends LitElement {
         { concurrency: "unbounded" },
       );
 
-      loaded(buildTree(list, open, running), new Map(unread));
+      loaded(buildTree(list, open, running, this.tree.home), new Map(unread));
 
       // What arrived first goes over the snapshot, oldest first, with no wait
       // between, so a change delivered now can't overtake one held back
@@ -868,9 +881,7 @@ export class Sessions extends LitElement {
     }
 
     // An agent shows its facts first, beside its row; Open transcript is what opens its chat
-    const anchor = this.list.value?.shadowRoot?.querySelector(
-      `[data-key="${sessionKey(row.id)}"]`,
-    );
+    const [anchor] = this.listed(`[data-key="${sessionKey(row.id)}"]`);
 
     this.peek = { row, session: undefined };
     this.panel.value?.show(anchor ?? undefined);
@@ -904,6 +915,15 @@ export class Sessions extends LitElement {
       selected.select(branch.coordinator.id);
 
     selected.selectSession(row.id);
+  }
+
+  /** What matches in the two coordinator lists, in the order they're drawn. */
+  private listed(selector: string): Array<Element> {
+    return [
+      ...(this.list.value?.querySelectorAll("gw-nav-list") ?? []),
+    ].flatMap((list) => [
+      ...(list.shadowRoot?.querySelectorAll(selector) ?? []),
+    ]);
   }
 
   /** The row link under an event, found by the nav list's documented `link` part. */
@@ -1057,9 +1077,7 @@ export class Sessions extends LitElement {
 
     if (!refocus || subject === undefined) return;
 
-    const link = this.list.value?.shadowRoot?.querySelector(
-      `[part~="link"][data-key="${subject.key}"]`,
-    );
+    const [link] = this.listed(`[part~="link"][data-key="${subject.key}"]`);
 
     if (link instanceof HTMLElement) link.focus({ preventScroll: true });
   };
@@ -1349,13 +1367,10 @@ export class Sessions extends LitElement {
    * since a row's children only draw once it's open.
    */
   private async foldAll(open: boolean) {
-    const list = this.list.value;
-
-    const toggles = () =>
-      list?.shadowRoot?.querySelectorAll("[part~=toggle]") ?? [];
+    const toggles = () => this.listed("[part~=toggle]");
 
     for (let pass = 0; pass < 4; pass++) {
-      const wrong = [...toggles()].filter(
+      const wrong = toggles().filter(
         (toggle) =>
           toggle instanceof HTMLElement &&
           toggle.getAttribute("aria-expanded") === String(!open),
@@ -1439,6 +1454,43 @@ export class Sessions extends LitElement {
   /** The tree as drawn: without the sessions being archived. */
   private readonly drawn = memoised(without);
 
+  /** The rows of the pinned coordinators, then the rest; neither until the picked one is known. */
+  private readonly split = memoised(
+    (
+      items: ReadonlyArray<NavItem>,
+      tree: Tree,
+    ): readonly [ReadonlyArray<NavItem>, ReadonlyArray<NavItem>] => {
+      if (tree.home === undefined) return [[], []];
+
+      const pinned = tree.branches.filter(
+        (branch) => placeOf(branch.coordinator, tree.home) < 2,
+      ).length;
+
+      return [items.slice(0, pinned), items.slice(pinned)];
+    },
+  );
+
+  private coordinatorList(
+    items: ReadonlyArray<NavItem>,
+    current: string,
+    label: string,
+    storageKey: string,
+  ) {
+    return html`<gw-nav-list
+      class="agents"
+      tree
+      label=${label}
+      storage-key=${storageKey}
+      current=${current}
+      .items=${items}
+      @pick=${this.onPick}
+      @contextmenu=${this.aim}
+      @keydown=${this.aim}
+      @pointerdown=${this.aim}
+      @click=${{ handleEvent: this.onPress, capture: true }}
+    ></gw-nav-list>`;
+  }
+
   /** The sheets' rows, drawn again only when the count on Decisions changes. */
   private readonly sheets = memoised(sheetsNav);
 
@@ -1459,6 +1511,23 @@ export class Sessions extends LitElement {
     );
 
     const open = this.openConsumer.value?.sheet ?? "";
+
+    // Rows wait for the picked coordinator, so none moves once it's known
+    const [pinned, others] = this.split(
+      this.nav(
+        tree.branches,
+        tree.work,
+        this.unread,
+        this.askingOf(this.held),
+        this.movingOf(this.movingConsumer.value?.moves ?? noMoves),
+        this.namesFor(this.movingConsumer.value?.machines ?? noMachines),
+        this.repositories,
+        Math.floor(Date.now() / 60_000),
+        this.selection,
+        selected?.session,
+      ),
+      tree,
+    );
 
     return html`${
         note === undefined
@@ -1523,31 +1592,25 @@ export class Sessions extends LitElement {
         @close=${this.onMenuClose}
         @keydown=${this.onKey}
       >
-        <gw-nav-list
-          class="agents"
-          tree
-          label="Coordinators"
-          storage-key="upkeep.nav.coordinators"
-          current=${current}
-          .items=${this.nav(
-            tree.branches,
-            tree.work,
-            this.unread,
-            this.askingOf(this.held),
-            this.movingOf(this.movingConsumer.value?.moves ?? noMoves),
-            this.namesFor(this.movingConsumer.value?.machines ?? noMachines),
-            this.repositories,
-            Math.floor(Date.now() / 60_000),
-            this.selection,
-            selected?.session,
+        <div class="coordinators" ${ref(this.list)}>
+          ${this.coordinatorList(
+            pinned,
+            current,
+            "Pinned coordinators",
+            "upkeep.nav.coordinators.pinned",
           )}
-          @pick=${this.onPick}
-          @contextmenu=${this.aim}
-          @keydown=${this.aim}
-          @pointerdown=${this.aim}
-          @click=${{ handleEvent: this.onPress, capture: true }}
-          ${ref(this.list)}
-        ></gw-nav-list>
+          ${
+            pinned.length === 0 || others.length === 0
+              ? nothing
+              : html`<gw-divider></gw-divider>`
+          }
+          ${this.coordinatorList(
+            others,
+            current,
+            "Coordinators",
+            "upkeep.nav.coordinators",
+          )}
+        </div>
       </gw-context-menu>
       <div class="foot" ${ref(this.foot)}>
         <gw-divider></gw-divider>

@@ -287,10 +287,13 @@ export const groupsOf = <T extends Row>(
   shown: ReadonlyArray<T>,
   all: ReadonlyArray<T>,
   labelOf: (owner: string) => string,
+  /** Where an owner goes before names are compared, lowest first. */
+  placeOf: (owner: string) => number = () => 0,
 ): ReadonlyArray<Group<T>> => {
   const owners = [...new Set(shown.map((row) => row.owner))].toSorted(
     (a, b) =>
       Number(a === "by-repo") - Number(b === "by-repo") ||
+      placeOf(a) - placeOf(b) ||
       byText(labelOf(a), labelOf(b)),
   );
 

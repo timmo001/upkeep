@@ -76,6 +76,7 @@ import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import { reconnectingStyles } from "./reconnecting.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
+import { lastHome, HomeFeed, homeContext } from "./home.ts";
 import {
   entryChanged,
   entryHere,
@@ -478,6 +479,7 @@ export class App extends LitElement {
   private readonly heldFeed: HeldFeed;
   private readonly movingProvider: ContextProvider<typeof movingContext>;
   private readonly movesFeed: MovesFeed;
+  private readonly homeFeed: HomeFeed;
   private readonly handoverProvider: ContextProvider<typeof handoverContext>;
   private readonly sessionBarProvider: ContextProvider<
     typeof sessionBarContext
@@ -559,6 +561,14 @@ export class App extends LitElement {
     this.movesFeed = new MovesFeed((state) =>
       this.movingProvider.setValue(state),
     );
+
+    const homeProvider = new ContextProvider(this, {
+      context: homeContext,
+      initialValue: lastHome(),
+    });
+
+    this.homeFeed = new HomeFeed((home) => homeProvider.setValue(home));
+
     this.handoverProvider = new ContextProvider(this, {
       context: handoverContext,
       initialValue: 0,
@@ -652,6 +662,7 @@ export class App extends LitElement {
 
     this.heldFeed.start(this.remote);
     this.movesFeed.start(this.remote);
+    this.homeFeed.start(this.remote);
 
     if (this.remote !== undefined) this.roster.start(this.remote);
 
@@ -683,6 +694,7 @@ export class App extends LitElement {
     clearTimeout(this.settling);
     this.heldFeed.stop();
     this.movesFeed.stop();
+    this.homeFeed.stop();
 
     // The runtime holds the socket and its reconnecting fibers
     void this.remote?.dispose();

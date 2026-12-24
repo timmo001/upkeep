@@ -46,6 +46,10 @@ import { Effect, Fiber, Option, Predicate, Schema } from "effect";
 import { css, html, unsafeCSS } from "lit";
 import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
+import { inOrder, type Home } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
+import { memoised } from "../live/support.ts";
+import { ContextConsumer } from "@lit/context";
 import { isSheet, launchers, sheet as sheetOf } from "../shell/registry.ts";
 import { isMode, page, themeList } from "../shell/theme.ts";
 import {
@@ -136,6 +140,17 @@ export class SearchMenu extends Sheet {
 
   private logging: Fiber.Fiber<unknown> | undefined;
   private watching: MutationObserver | undefined;
+
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+  });
+
+  /** The coordinators in the page's order, sorted again only when either changes. */
+  private readonly ordered = memoised(
+    (coordinators: Loaded["coordinators"], home: Home) =>
+      inOrder(coordinators, home),
+  );
 
   constructor() {
     super();
@@ -495,6 +510,10 @@ export class SearchMenu extends Sheet {
       here: { sheet: open?.sheet, coordinator: selected },
       needs: this.held,
       ...this.loaded,
+      coordinators: this.ordered(
+        this.loaded.coordinators,
+        this.homeCoordinator.value,
+      ),
       log: this.log,
       themes: themeList(),
     };

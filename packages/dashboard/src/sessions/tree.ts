@@ -14,6 +14,7 @@ import type { LiveChange } from "@upkeep/api/live/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
 import { DateTime, Predicate } from "effect";
+import { inOrder, type Home } from "../shell/order.ts";
 
 /** The states of work the left column lists, and the agent cards read a repository from. */
 export const openWork: ReadonlyArray<WorkState> = [
@@ -76,8 +77,9 @@ export interface Tree {
   readonly coordinators: ReadonlyArray<Coordinator>;
   readonly work: ReadonlyArray<Work>;
   readonly rows: ReadonlyMap<SessionId, Row>;
-  /** The seven active coordinators, General first then by name. */
+  /** A branch for each active coordinator: General, then the home one, then by name. */
   readonly branches: ReadonlyArray<Branch>;
+  readonly home: Home;
 }
 
 const general = "general";
@@ -121,15 +123,11 @@ const sameRow = (a: Row, b: Row) =>
   a.contextPct === b.contextPct &&
   a.stopped === b.stopped;
 
-const order = (coordinators: ReadonlyArray<Coordinator>) =>
-  coordinators
-    .filter((coordinator) => coordinator.state === "active")
-    .toSorted(
-      (a, b) =>
-        Number(b.id === general) - Number(a.id === general) ||
-        a.name.localeCompare(b.name) ||
-        a.id.localeCompare(b.id),
-    );
+const order = (coordinators: ReadonlyArray<Coordinator>, home: Home) =>
+  inOrder(
+    coordinators.filter((coordinator) => coordinator.state === "active"),
+    home,
+  );
 
 /** The active coordinator that stands for `id`: itself, or its successor along a retired chain. */
 const resolver = (coordinators: ReadonlyArray<Coordinator>) => {
@@ -160,9 +158,10 @@ const make = (
   coordinators: ReadonlyArray<Coordinator>,
   work: ReadonlyArray<Work>,
   rows: ReadonlyMap<SessionId, Row>,
+  home: Home,
 ): Tree => {
   const resolve = resolver(coordinators);
-  const active = order(coordinators);
+  const active = order(coordinators, home);
 
   const open = work
     .filter((item) => item.state !== "done")
@@ -250,7 +249,7 @@ const make = (
     };
   });
 
-  return { coordinators, work, rows, branches };
+  return { coordinators, work, rows, branches, home };
 };
 
 /** The column's tree from the coordinators, the open work and the sessions that haven't ended. */
@@ -258,6 +257,7 @@ export const buildTree = (
   coordinators: ReadonlyArray<Coordinator>,
   work: ReadonlyArray<Work>,
   sessions: ReadonlyArray<Session>,
+  home: Home = null,
 ): Tree =>
   make(
     coordinators,
@@ -267,6 +267,7 @@ export const buildTree = (
         session.state === "ended" ? [] : [[session.id, rowOf(session)]],
       ),
     ),
+    home,
   );
 
 const sessionKey = "session:";
@@ -292,7 +293,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
 
     rows.delete(found);
 
-    return make(tree.coordinators, tree.work, rows);
+    return make(tree.coordinators, tree.work, rows, tree.home);
   }
 
   const { item } = change;
@@ -308,7 +309,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
 
     rows.delete(item.session);
 
-    return make(tree.coordinators, tree.work, rows);
+    return make(tree.coordinators, tree.work, rows, tree.home);
   }
 
   const machine = item.machine ?? known?.machine;
@@ -341,6 +342,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     tree.coordinators,
     tree.work,
     new Map(tree.rows).set(item.session, next),
+    tree.home,
   );
 };
 
@@ -353,7 +355,7 @@ export const applySession = (tree: Tree, session: Session): Tree => {
 
     rows.delete(session.id);
 
-    return make(tree.coordinators, tree.work, rows);
+    return make(tree.coordinators, tree.work, rows, tree.home);
   }
 
   const next = rowOf(session);
@@ -365,6 +367,7 @@ export const applySession = (tree: Tree, session: Session): Tree => {
     tree.coordinators,
     tree.work,
     new Map(tree.rows).set(session.id, next),
+    tree.home,
   );
 };
 
@@ -372,10 +375,16 @@ export const applySession = (tree: Tree, session: Session): Tree => {
 export const withCoordinators = (
   tree: Tree,
   coordinators: ReadonlyArray<Coordinator>,
-): Tree => make(coordinators, tree.work, tree.rows);
+): Tree => make(coordinators, tree.work, tree.rows, tree.home);
+
+/** The same tree in the order another home coordinator gives. */
+export const withHome = (tree: Tree, home: Home): Tree =>
+  home === tree.home
+    ? tree
+    : make(tree.coordinators, tree.work, tree.rows, home);
 
 export const withWork = (tree: Tree, work: ReadonlyArray<Work>): Tree =>
-  make(tree.coordinators, work, tree.rows);
+  make(tree.coordinators, work, tree.rows, tree.home);
 
 /** The tree without some sessions, such as the ones being archived, as if they had ended already. */
 export const without = (tree: Tree, hidden: ReadonlySet<SessionId>): Tree =>
@@ -385,6 +394,7 @@ export const without = (tree: Tree, hidden: ReadonlySet<SessionId>): Tree =>
         tree.coordinators,
         tree.work,
         new Map([...tree.rows].filter(([id]) => !hidden.has(id))),
+        tree.home,
       );
 
 /** The branch that draws the session, which is its owner's or the one that took its owner's place. */
@@ -419,4 +429,4 @@ export const placed = (tree: Tree): ReadonlyArray<SessionId> => {
   return ids;
 };
 
-export const emptyTree: Tree = make([], [], new Map());
+export const emptyTree: Tree = make([], [], new Map(), undefined);

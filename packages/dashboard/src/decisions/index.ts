@@ -46,7 +46,7 @@ import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as HeldService from "@upkeep/api/held/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
-import { HeldId } from "@upkeep/api/ids";
+import { type CoordinatorId, HeldId } from "@upkeep/api/ids";
 import { defaultScope, type Scope } from "@upkeep/api/pull-requests";
 import * as Runs from "@upkeep/api/runs/Service";
 import { Clock, DateTime, Duration, Effect } from "effect";
@@ -75,6 +75,8 @@ import { openMenu, owns, presses } from "./cards.ts";
 import { leave } from "./leave.ts";
 import { followLink } from "./links.ts";
 import { Roster } from "./roster.ts";
+import { placeOf } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import {
   ageText,
   categories,
@@ -472,6 +474,10 @@ export class Decisions extends Sheet implements AnswerHost {
     { readonly id: string; readonly item: Held | undefined } | undefined;
 
   private readonly roster = new Roster(this);
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+  });
   private readonly answers = new HeldAnswers(this);
   private handled: unknown;
   private sheet: GwSheet | null = null;
@@ -1234,9 +1240,18 @@ export class Decisions extends Sheet implements AnswerHost {
           ? []
           : [this.filter.coordinator]),
       ]),
-    ].toSorted((a, b) =>
-      this.roster.nameOf(a).localeCompare(this.roster.nameOf(b)),
-    );
+    ].toSorted((a, b) => {
+      const place = (id: CoordinatorId) =>
+        placeOf(
+          { id, state: this.roster.stateOf(id) },
+          this.homeCoordinator.value,
+        );
+
+      return (
+        place(a) - place(b) ||
+        this.roster.nameOf(a).localeCompare(this.roster.nameOf(b))
+      );
+    });
 
     return {
       area: [

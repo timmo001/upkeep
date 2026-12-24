@@ -35,6 +35,7 @@ import {
   phChatTeardropDots,
   phTray,
 } from "./icons.ts";
+import type { Home } from "./shell/order.ts";
 import { followAddress } from "./shell/route.ts";
 import {
   offerShare,
@@ -168,9 +169,10 @@ let published = "";
 export const setLauncherShortcuts = (
   light: boolean,
   coordinators?: Iterable<Coordinator>,
+  home?: Home,
 ) => {
   if (coordinators !== undefined) {
-    sharing = shareCoordinators(coordinators).map(({ id, name }) => ({
+    sharing = shareCoordinators(coordinators, home).map(({ id, name }) => ({
       id,
       name,
     }));

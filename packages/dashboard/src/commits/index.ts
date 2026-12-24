@@ -23,6 +23,8 @@ import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { Commit, CommitRange } from "@upkeep/api/sidebar";
 import { ContextConsumer } from "@lit/context";
+import { inOrder } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -170,6 +172,11 @@ export class CommitsSheet extends Sheet {
   /** Older commits are being read. */
   declare private paging: boolean;
   declare private error: string | undefined;
+
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+  });
 
   private readonly server = new ContextConsumer(this, {
     context: serverContext,
@@ -453,10 +460,12 @@ export class CommitsSheet extends Sheet {
         .value=${this.scope ?? everything}
         .options=${options([
           { value: everything, label: "Every coordinator" },
-          ...this.coordinators.map((found) => ({
-            value: found.id,
-            label: found.name,
-          })),
+          ...inOrder(this.coordinators, this.homeCoordinator.value).map(
+            (found) => ({
+              value: found.id,
+              label: found.name,
+            }),
+          ),
         ])}
         @change=${(event: Event) => this.chooseScope(event)}
       ></gw-select>

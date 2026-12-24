@@ -5,6 +5,7 @@
  */
 import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
+import { inOrder, type Home } from "./order.ts";
 
 type Take = (share: ShellShare) => void;
 
@@ -42,15 +43,18 @@ export const passOn = (share: ShellShare) => {
   held.push(share);
 };
 
-/** The coordinators a share or an ask can go to: the active ones, General first then by name. */
-export const shareCoordinators = (coordinators: Iterable<Coordinator>) =>
-  [...coordinators]
-    .filter((coordinator) => coordinator.state === "active")
-    .toSorted(
-      (a, b) =>
-        Number(b.id === "general") - Number(a.id === "general") ||
-        a.name.localeCompare(b.name),
-    );
+/**
+ * The coordinators a share or an ask can go to: the active ones, in the order
+ * they're listed everywhere.
+ */
+export const shareCoordinators = (
+  coordinators: Iterable<Coordinator>,
+  home: Home,
+) =>
+  inOrder(
+    [...coordinators].filter((coordinator) => coordinator.state === "active"),
+    home,
+  );
 
 /** The id of the launcher's sharing shortcut for a coordinator, which a share sent to it carries back. */
 export const shareShortcutId = (coordinator: Pick<Coordinator, "id">) =>

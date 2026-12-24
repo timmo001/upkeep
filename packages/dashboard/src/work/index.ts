@@ -99,6 +99,9 @@ import { copy } from "../sessions/actions.ts";
 import { itemLink } from "../shell/item-link.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
+import { ContextConsumer } from "@lit/context";
+import { inOrder } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import { boardStep, isBoardKey } from "./board.ts";
 import {
   linkItem,
@@ -508,6 +511,10 @@ export class WorkSheet extends Sheet {
   declare private folded: ReadonlyArray<string>;
   declare private layout: View;
   declare private coordinators: ReadonlyArray<Coordinator>;
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+  });
   declare private claims: ReadonlyArray<BranchClaim>;
   /** What is running for the picked work: its sessions, runs and checks, and why. */
   declare private workers: ReadonlyArray<LiveItem>;
@@ -1296,10 +1303,12 @@ export class WorkSheet extends Sheet {
         .value=${filters.coordinator ?? everything}
         .options=${options([
           { value: everything, label: "Every coordinator" },
-          ...this.coordinators.map((found) => ({
-            value: found.id,
-            label: `${found.name} (${counts.coordinators[found.id] ?? 0})`,
-          })),
+          ...inOrder(this.coordinators, this.homeCoordinator.value).map(
+            (found) => ({
+              value: found.id,
+              label: `${found.name} (${counts.coordinators[found.id] ?? 0})`,
+            }),
+          ),
         ])}
         @change=${(event: Event) =>
           this.filter({

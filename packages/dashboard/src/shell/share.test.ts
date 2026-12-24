@@ -45,12 +45,15 @@ test("a share offered twice before anything takes it is delivered once", () => {
 
 test("a share goes to an active coordinator, General listed first", () => {
   expect(
-    shareCoordinators([
-      coordinator("upkeep", "Upkeep"),
-      coordinator("old", "Alpha", "retired"),
-      coordinator("general", "General"),
-      coordinator("kestrel", "Kestrel"),
-    ]).map((each) => each.id),
+    shareCoordinators(
+      [
+        coordinator("upkeep", "Upkeep"),
+        coordinator("old", "Alpha", "retired"),
+        coordinator("general", "General"),
+        coordinator("kestrel", "Kestrel"),
+      ],
+      null,
+    ).map((each) => each.id),
   ).toEqual(
     ["general", "kestrel", "upkeep"].map((id) => CoordinatorId.make(id)),
   );

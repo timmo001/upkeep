@@ -4,10 +4,11 @@
  * than once, so never under two parents. Sessions point at parents among all
  * of them, cycles included, which the tree must survive.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Coordinator } from "@upkeep/api/coordinators/Schema";
+import { CoordinatorId } from "@upkeep/api/ids";
 import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Work } from "@upkeep/api/work/Schema";
@@ -18,6 +19,7 @@ import {
   buildTree,
   placed,
   type Tree,
+  withHome,
 } from "./tree.ts";
 
 const remit = {
@@ -298,6 +300,22 @@ propTest(
     ).toEqual(["general", "ha", "upkeep"]);
   }),
 );
+
+test("the home coordinator follows General, unless none is picked or it's retired", () => {
+  const listed = (tree: Tree) =>
+    tree.branches.map((branch) => String(branch.coordinator.id));
+
+  const built = buildTree(coordinators, works, []);
+  const picked = withHome(built, CoordinatorId.make("upkeep"));
+
+  expect(listed(picked)).toEqual(["general", "upkeep", "ha"]);
+  expect(listed(withHome(picked, null))).toEqual(["general", "ha", "upkeep"]);
+  expect(listed(withHome(picked, CoordinatorId.make("old")))).toEqual([
+    "general",
+    "ha",
+    "upkeep",
+  ]);
+});
 
 propTest(
   "every session that hasn't ended and has an owner is drawn, once, through changes too",

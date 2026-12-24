@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import { sayOrStart } from "../chat/deliver.ts";
 import { sendTimeout } from "../chat/outbox.ts";
 import { shareCoordinators } from "../shell/share.ts";
+import type { Home } from "../shell/order.ts";
 
 const general = CoordinatorId.make("general");
 
@@ -33,11 +34,12 @@ export const generalOnly: Choices = {
 export const choicesFor = (
   coordinators: Pick<Coordinators.Interface, "list" | "route">,
   repo: RepoSlug,
+  home: Home,
 ): Effect.Effect<Choices> =>
   Effect.all(
     [
       coordinators.list().pipe(
-        Effect.map(shareCoordinators),
+        Effect.map((list) => shareCoordinators(list, home)),
         Effect.timeout(answerBy),
         Effect.catchCause(() => Effect.succeed([])),
       ),

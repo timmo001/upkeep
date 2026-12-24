@@ -131,6 +131,8 @@ import {
   type State,
   stopsOf,
 } from "./list.ts";
+import { inOrder, type Home } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import {
   coalesceWords,
   shortTriggerWords,
@@ -145,6 +147,15 @@ import {
   endedOf,
   outputWords,
 } from "./trial.ts";
+
+/** The coordinators' names by id, keyed in the page's order. */
+const namesOfCoordinators = (
+  coordinators: ReadonlyArray<Coordinator>,
+  home: Home,
+) =>
+  Object.fromEntries(
+    inOrder(coordinators, home).map((found) => [found.id, found.name]),
+  );
 
 type Load = "loading" | "ready" | "unreachable";
 
@@ -721,6 +732,15 @@ export class AutomationsSheet extends LitElement {
   declare private runsOf: Readonly<Record<string, ReadonlyArray<Run>>>;
   declare private parks: ReadonlyArray<Park>;
   declare private names: Readonly<Record<string, string>>;
+  private listed: ReadonlyArray<Coordinator> = [];
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+    callback: (home) => {
+      if (this.listed.length > 0)
+        this.names = namesOfCoordinators(this.listed, home);
+    },
+  });
   declare private load: Load;
   /** What each automation's latest run came to, from the Log and from runs that end while it's open. */
   declare private last: Readonly<Record<string, Last>>;
@@ -801,12 +821,27 @@ export class AutomationsSheet extends LitElement {
       const labelOf = (owner: string) =>
         owner === "by-repo" ? "By repository" : (names[owner] ?? owner);
 
-      const groups = groupsOf(filtered(items, filters), items, labelOf);
+      // `names` is keyed in the page's order; an owner that's no coordinator goes last
+      const order = Object.keys(names);
+
+      const placeOf = (owner: string) => {
+        const at = order.indexOf(owner);
+
+        return at === -1 ? order.length : at;
+      };
+
+      const groups = groupsOf(
+        filtered(items, filters),
+        items,
+        labelOf,
+        placeOf,
+      );
 
       return {
         items,
         groups,
         labelOf,
+        placeOf,
         stops: stopsOf(groups, folded),
         counts: countsOf(items, filters),
         shown: groups.reduce((sum, group) => sum + group.count, 0),
@@ -947,8 +982,10 @@ export class AutomationsSheet extends LitElement {
 
       this.automations = automations;
       this.parks = parks;
-      this.names = Object.fromEntries(
-        coordinators.map((found) => [found.id, found.name]),
+      this.listed = coordinators;
+      this.names = namesOfCoordinators(
+        coordinators,
+        this.homeCoordinator.value,
       );
       this.last = { ...lastOf(page.entries), ...this.last };
       this.load = "ready";
@@ -2187,7 +2224,9 @@ export class AutomationsSheet extends LitElement {
     const { counts, items } = view;
 
     const owners = [...new Set(items.map((item) => item.owner))].toSorted(
-      (a, b) => view.labelOf(a).localeCompare(view.labelOf(b)),
+      (a, b) =>
+        view.placeOf(a) - view.placeOf(b) ||
+        view.labelOf(a).localeCompare(view.labelOf(b)),
     );
 
     const repoParks = this.parks.filter(

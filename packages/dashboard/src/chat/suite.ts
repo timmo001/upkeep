@@ -462,9 +462,11 @@ const select = async (page: Page, key: string) => {
 
     const column = app?.querySelector("upkeep-sessions")?.shadowRoot;
 
-    const element = column
-      ?.querySelector("gw-nav-list")
-      ?.shadowRoot?.querySelector(`button.link[data-key="${target}"]`);
+    const element = [...(column?.querySelectorAll("gw-nav-list.agents") ?? [])]
+      .map((list) =>
+        list.shadowRoot?.querySelector(`button.link[data-key="${target}"]`),
+      )
+      .find((found) => found != null);
 
     if (element instanceof HTMLElement) element.click();
 
@@ -799,7 +801,7 @@ const doChat = async (page: Page, action: ChatAction) => {
           .querySelector("upkeep-app")
           ?.shadowRoot?.querySelector("upkeep-sessions")?.shadowRoot;
 
-        const list = root?.querySelector("gw-nav-list");
+        const lists = [...(root?.querySelectorAll("gw-nav-list.agents") ?? [])];
 
         const menu = root?.querySelector("gw-context-menu");
 
@@ -811,7 +813,7 @@ const doChat = async (page: Page, action: ChatAction) => {
               ?.shadowRoot?.querySelector("upkeep-sessions"),
             menu,
             ...(menu?.shadowRoot?.querySelectorAll("*") ?? []),
-            list,
+            ...lists,
           ])
             if (element != null && "updateComplete" in element)
               await element.updateComplete;
@@ -820,9 +822,13 @@ const doChat = async (page: Page, action: ChatAction) => {
         // What the page has drawn is what the menu is read against
         await frame();
 
-        const link = list?.shadowRoot?.querySelector(
-          `button.link[data-key="session:${id}"]`,
-        );
+        const link = lists
+          .map((list) =>
+            list.shadowRoot?.querySelector(
+              `button.link[data-key="session:${id}"]`,
+            ),
+          )
+          .find((found) => found != null);
 
         if (!(link instanceof HTMLElement) || menu == null) return;
 
@@ -943,15 +949,21 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   if (action.kind === "fold-key")
     return page.evaluate((id) => {
-      const list = document
-        .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-sessions")
-        ?.shadowRoot?.querySelector("gw-nav-list");
+      const lists = [
+        ...(document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-sessions")
+          ?.shadowRoot?.querySelectorAll("gw-nav-list.agents") ?? []),
+      ];
 
       const find = () => {
-        const link = list?.shadowRoot?.querySelector(
-          `button.link[data-key="idle:${id}"]`,
-        );
+        const link = lists
+          .map((list) =>
+            list.shadowRoot?.querySelector(
+              `button.link[data-key="idle:${id}"]`,
+            ),
+          )
+          .find((found) => found != null);
 
         return {
           link,
@@ -1041,7 +1053,7 @@ const doChat = async (page: Page, action: ChatAction) => {
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-sessions"),
           root?.querySelector("gw-menu-button"),
-          root?.querySelector("gw-nav-list"),
+          ...(root?.querySelectorAll("gw-nav-list.agents") ?? []),
           root?.querySelector("upkeep-archive-dialog"),
         ])
           if (element != null && "updateComplete" in element)
@@ -1069,12 +1081,16 @@ const doChat = async (page: Page, action: ChatAction) => {
       await frame();
       await frame();
 
-      const list = root?.querySelector("gw-nav-list");
+      const lists = [...(root?.querySelectorAll("gw-nav-list.agents") ?? [])];
 
       for (const id of ids) {
-        const link = list?.shadowRoot?.querySelector(
-          `button.link[data-key="session:${id}"]`,
-        );
+        const link = lists
+          .map((list) =>
+            list.shadowRoot?.querySelector(
+              `button.link[data-key="session:${id}"]`,
+            ),
+          )
+          .find((found) => found != null);
 
         if (link instanceof HTMLElement) link.click();
 
@@ -1530,66 +1546,72 @@ const extra = (page: Page) =>
     const linkTripJson = document.documentElement.dataset["tearLinkTrip"];
     const [leftTop, leftPinned] = (left ?? "").split(",");
 
-    const navList = columnRoot?.querySelector("gw-nav-list");
-    const navRoot = navList?.shadowRoot;
+    const navLists = [
+      ...(columnRoot?.querySelectorAll("gw-nav-list.agents") ?? []),
+    ];
+
+    const navRoots = navLists.flatMap((list) => list.shadowRoot ?? []);
+
+    const inNav = (selector: string) =>
+      navRoots.flatMap((root) => [...root.querySelectorAll(selector)]);
 
     const keyOf = (item: Element) =>
       item
         .querySelector(":scope > .row > button.link")
         ?.getAttribute("data-key") ?? "";
 
-    const sections = [
-      ...(navRoot?.querySelector("ul")?.children ?? []),
-    ].flatMap((item) => {
-      const key = keyOf(item);
+    const sections = navRoots
+      .flatMap((root) => [...(root.querySelector("ul")?.children ?? [])])
+      .flatMap((item) => {
+        const key = keyOf(item);
 
-      if (!key.startsWith("coordinator:")) return [];
+        if (!key.startsWith("coordinator:")) return [];
 
-      const link = item.querySelector(":scope > .row > button.link");
-      const count = text(link?.querySelector(".count"));
-      // The count is the unread messages, the coordinator's own context use (ending in %), or "3 · 53%" for both
-      const unread = count.split(" · ").find((part) => !part.endsWith("%"));
+        const link = item.querySelector(":scope > .row > button.link");
+        const count = text(link?.querySelector(".count"));
+        // The count is the unread messages, the coordinator's own context use (ending in %), or "3 · 53%" for both
+        const unread = count.split(" · ").find((part) => !part.endsWith("%"));
 
-      return [
-        {
-          id: key.slice("coordinator:".length),
-          name: text(link?.querySelector(".label")),
-          unread: Number(unread ?? "0"),
-          count,
-          chip: text(link?.querySelector("gw-chip")),
-          current: item.querySelector(":scope > .row.current") !== null,
-          sessions: [...item.querySelectorAll("li")].flatMap((row) => {
-            const rowKey = keyOf(row);
+        return [
+          {
+            id: key.slice("coordinator:".length),
+            name: text(link?.querySelector(".label")),
+            unread: Number(unread ?? "0"),
+            count,
+            chip: text(link?.querySelector("gw-chip")),
+            current: item.querySelector(":scope > .row.current") !== null,
+            sessions: [...item.querySelectorAll("li")].flatMap((row) => {
+              const rowKey = keyOf(row);
 
-            if (!rowKey.startsWith("session:")) return [];
+              if (!rowKey.startsWith("session:")) return [];
 
-            const label = text(row.querySelector(":scope > .row .label"));
-            const parent = row.parentElement?.closest("li");
+              const label = text(row.querySelector(":scope > .row .label"));
+              const parent = row.parentElement?.closest("li");
 
-            const parentKey =
-              parent === null || parent === undefined ? "" : keyOf(parent);
+              const parentKey =
+                parent === null || parent === undefined ? "" : keyOf(parent);
 
-            return [
-              {
-                id: rowKey.slice("session:".length),
-                state:
-                  text(row.querySelector(":scope > .row gw-chip")).split(
-                    " ",
-                  )[0] ?? "",
-                chip: text(row.querySelector(":scope > .row gw-chip")),
-                count: text(row.querySelector(":scope > .row .count")),
-                nestedUnder: parentKey.startsWith("session:")
-                  ? parentKey.slice("session:".length)
-                  : null,
-                label,
-                unowned: label.endsWith("(unowned)"),
-                mark: label.endsWith("(unowned)"),
-              },
-            ];
-          }),
-        },
-      ];
-    });
+              return [
+                {
+                  id: rowKey.slice("session:".length),
+                  state:
+                    text(row.querySelector(":scope > .row gw-chip")).split(
+                      " ",
+                    )[0] ?? "",
+                  chip: text(row.querySelector(":scope > .row gw-chip")),
+                  count: text(row.querySelector(":scope > .row .count")),
+                  nestedUnder: parentKey.startsWith("session:")
+                    ? parentKey.slice("session:".length)
+                    : null,
+                  label,
+                  unowned: label.endsWith("(unowned)"),
+                  mark: label.endsWith("(unowned)"),
+                },
+              ];
+            }),
+          },
+        ];
+      });
 
     return {
       chat: {
@@ -1841,18 +1863,15 @@ const extra = (page: Page) =>
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",
-        navList: navList != null,
-        tree: navList?.hasAttribute("tree") ?? false,
-        treeLines: navRoot?.querySelectorAll("[part~=tree]").length ?? 0,
+        navList: navLists.length > 0,
+        tree: navLists.every((list) => list.hasAttribute("tree")),
+        treeLines: inNav("[part~=tree]").length,
         coordinators: sections,
         menu: JSON.parse(
           document.documentElement.dataset["tearMenu"] ?? "null",
         ),
         skewed: document.documentElement.dataset["tearSkew"] === "1",
-        folds: [
-          ...(navRoot?.querySelectorAll('button.link[data-key^="idle:"]') ??
-            []),
-        ].map((fold) => ({
+        folds: inNav('button.link[data-key^="idle:"]').map((fold) => ({
           id: (fold.getAttribute("data-key") ?? "").slice("idle:".length),
           count: Number(
             /\((\d+)\)/.exec(text(fold.querySelector(".label")))?.[1] ?? "0",

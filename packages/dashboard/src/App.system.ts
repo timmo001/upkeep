@@ -388,9 +388,15 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
 
             const opened = new URL(location.href).searchParams;
 
-            const link = column
-              ?.querySelector("gw-nav-list")
-              ?.shadowRoot?.querySelector(`button.link[data-key="${row}"]`);
+            const link = [
+              ...(column?.querySelectorAll("gw-nav-list.agents") ?? []),
+            ]
+              .map((list) =>
+                list.shadowRoot?.querySelector(
+                  `button.link[data-key="${row}"]`,
+                ),
+              )
+              .find((found) => found != null);
 
             const menu =
               row === null

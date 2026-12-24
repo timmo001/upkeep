@@ -31,7 +31,7 @@ const suggestedOf = (
   list = listed,
 ) =>
   Effect.runPromise(
-    choicesFor({ list: () => list, route }, RepoSlug.make("owner/repo")),
+    choicesFor({ list: () => list, route }, RepoSlug.make("owner/repo"), null),
   );
 
 const routedTo = (id: string) => () =>

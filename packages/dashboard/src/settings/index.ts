@@ -139,6 +139,9 @@ import { serverUrl } from "../shell/contexts.ts";
 import type { Guard } from "../shell/guard.ts";
 import "../machines/cards.ts";
 import type { Remote } from "../shell/remote.ts";
+import { ContextConsumer } from "@lit/context";
+import { inOrder } from "../shell/order.ts";
+import { homeContext } from "../shell/home.ts";
 import { splitNarrowQuery } from "../shell/split.ts";
 import { serverVersion } from "../shell/version.ts";
 import "../sessions/rename.ts";
@@ -960,6 +963,15 @@ export class SettingsSheet extends Sheet implements Guard {
   private markUntil = 0;
   private marking: ReturnType<typeof setTimeout> | undefined;
 
+  /** `coordinators` is kept in the page's order, which everything here lists them in. */
+  private readonly homeCoordinator = new ContextConsumer(this, {
+    context: homeContext,
+    subscribe: true,
+    callback: (home) => {
+      this.coordinators = inOrder(this.coordinators ?? [], home);
+    },
+  });
+
   private readonly screen = window.matchMedia(splitNarrowQuery);
   private readonly bottom = window.matchMedia(sheetQuery());
 
@@ -1133,8 +1145,9 @@ export class SettingsSheet extends Sheet implements Guard {
           part(
             Effect.flatMap(Coordinators.Service, (service) => service.list()),
             (list) => {
-              this.coordinators = list.filter(
-                (found) => found.state === "active",
+              this.coordinators = inOrder(
+                list.filter((found) => found.state === "active"),
+                this.homeCoordinator.value,
               );
             },
           ),

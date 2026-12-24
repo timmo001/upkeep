@@ -21,6 +21,7 @@ export const isHandover = (message: Message) =>
 
 export class Roster implements ReactiveController {
   names: ReadonlyMap<CoordinatorId, string> = new Map();
+  retired: ReadonlySet<CoordinatorId> = new Set();
   handovers: ReadonlyArray<Message> = [];
 
   private following: Following | undefined;
@@ -39,6 +40,8 @@ export class Roster implements ReactiveController {
   }
 
   nameOf = (id: CoordinatorId) => this.names.get(id) ?? id;
+  stateOf = (id: CoordinatorId) =>
+    this.retired.has(id) ? "retired" : "active";
 
   /** The names and unread handovers, then each change to them; a dropped stream is followed again. */
   start(remote: Remote) {
@@ -46,7 +49,9 @@ export class Roster implements ReactiveController {
     this.following = follow(remote, this.watch(), () => undefined);
   }
 
-  private set(change: Partial<Pick<Roster, "names" | "handovers">>) {
+  private set(
+    change: Partial<Pick<Roster, "names" | "retired" | "handovers">>,
+  ) {
     Object.assign(this, change);
     this.host.requestUpdate();
   }
@@ -54,10 +59,17 @@ export class Roster implements ReactiveController {
   private watch() {
     const changed = (change: CoordinatorChange) =>
       CoordinatorChange.match(change, {
-        Coordinator: ({ coordinator }) =>
+        Coordinator: ({ coordinator }) => {
+          const retired = new Set(this.retired);
+
+          if (coordinator.state === "retired") retired.add(coordinator.id);
+          else retired.delete(coordinator.id);
+
           this.set({
             names: new Map(this.names).set(coordinator.id, coordinator.name),
-          }),
+            retired,
+          });
+        },
         Message: ({ message }) => {
           const at = this.handovers.findIndex((each) => each.id === message.id);
 
@@ -104,6 +116,9 @@ export class Roster implements ReactiveController {
 
       this.set({
         names: new Map(list.map((each) => [each.id, each.name])),
+        retired: new Set(
+          list.flatMap((each) => (each.state === "retired" ? [each.id] : [])),
+        ),
         handovers: unread.flat().filter(isHandover),
       });
 
