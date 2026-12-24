@@ -530,16 +530,22 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       : Effect.raceFirst(Effect.sleep(next), Queue.take(poked));
   }).pipe(Effect.repeat(Schedule.forever), Effect.forkIn(scope));
 
+  // Followed work can take days and sessions change all the time, so what
+  // sessions and coordinators do counts only while a message is unanswered
   yield* Stream.mergeAll(
     [
-      sessions.changes().pipe(Stream.as(undefined)),
-      work.changes().pipe(Stream.as(undefined)),
-      held.changes().pipe(Stream.as(undefined)),
-      coordinators.changes().pipe(Stream.as(undefined)),
+      Stream.merge(
+        sessions.changes().pipe(Stream.as(undefined)),
+        coordinators.changes().pipe(Stream.as(undefined)),
+      ).pipe(Stream.filter(() => next === "2 seconds")),
+      Stream.merge(
+        work.changes().pipe(Stream.as(undefined)),
+        held.changes().pipe(Stream.as(undefined)),
+      ).pipe(Stream.filter(() => next !== undefined)),
     ],
     { concurrency: "unbounded" },
   ).pipe(
-    Stream.runForEach(() => (next === undefined ? Effect.void : poke)),
+    Stream.runForEach(() => poke),
     Effect.forkIn(scope),
   );
 
