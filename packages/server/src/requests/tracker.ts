@@ -467,6 +467,9 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       }
     }
 
+    /** Whether a new status waits out `dwell`, so another pass has to send it. */
+    let dwelling = false;
+
     for (const row of people) {
       const id = RequestId.make(row.id);
       const status = statuses.get(row.id);
@@ -478,8 +481,10 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
         before?.status?.kind === "working" &&
         status?.kind === "working" &&
         now - before.at < dwell
-      )
+      ) {
+        dwelling = true;
         continue;
+      }
 
       published.set(id, { status, at: now });
       yield* options.publish(row.thread, id, status);
@@ -505,7 +510,7 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
     );
 
     next =
-      options.sending.size > 0 || live
+      options.sending.size > 0 || live || dwelling
         ? "2 seconds"
         : failed || following
           ? "60 seconds"
