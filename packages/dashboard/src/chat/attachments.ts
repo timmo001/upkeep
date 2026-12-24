@@ -1,12 +1,16 @@
 /**
  * What the composer holds to send beside its text, kept apart from the
  * element so it can be property-tested: which files fit under the caps the
- * contract sets (100 MiB each, 250 MiB together), what a file with no type is
- * called, and how a size reads. A file is held as the browser gave it, never
- * read into memory or stored: the outbox keeps it for as long as the page is
- * open, through a failed send and a retry, and not after it closes.
+ * contract sets (20 files, 100 MiB each, 250 MiB together), what a file with
+ * no type is called, and how a size reads. A file is held as the browser gave
+ * it, never read into memory or stored: the outbox keeps it for as long as the
+ * page is open, through a failed send and a retry, and not after it closes.
  */
-import { maxAttachmentBytes, maxAttachmentsBytes } from "@upkeep/api/files";
+import {
+  maxAttachmentBytes,
+  maxAttachmentCount,
+  maxAttachmentsBytes,
+} from "@upkeep/api/files";
 
 /** A file chosen, pasted or dropped, ready to send. */
 export interface Attached {
@@ -28,15 +32,31 @@ export interface Incoming {
   readonly bytes: number;
 }
 
+/** A file that wasn't attached, with what to tell him. */
+export interface Refusal {
+  readonly name: string;
+  readonly why: string;
+  /** Refused only because the message holds as many files as it can. */
+  readonly crowded?: true;
+}
+
 export interface Admitted {
   /** Which of the incoming files fit, by position, in the order they came. */
   readonly fits: ReadonlyArray<number>;
-  /** Those that didn't, with what to tell him. */
-  readonly refused: ReadonlyArray<{
-    readonly name: string;
-    readonly why: string;
-  }>;
+  readonly refused: ReadonlyArray<Refusal>;
 }
+
+/** What's said of the files refused, those over the count told together. */
+export const refusalLines = (refused: ReadonlyArray<Refusal>) => {
+  const crowded = refused.filter((each) => each.crowded);
+
+  if (crowded.length < 2) return refused.map((each) => each.why);
+
+  return [
+    ...refused.flatMap((each) => (each.crowded ? [] : [each.why])),
+    `A message holds at most ${maxAttachmentCount} files, so ${crowded.length} weren't attached`,
+  ];
+};
 
 /** How many bytes read as `10 MiB`, `1.5 MiB`, `900 KiB` or `12 B`. */
 export const sizeLabel = (bytes: number) => {
@@ -51,9 +71,9 @@ export const sizeLabel = (bytes: number) => {
 
 /**
  * Which of the incoming files fit beside the ones already held: each at most
- * the per-file cap, and all of them together at most the total cap. They're
- * taken in order, so a file that would tip the total over is refused and a
- * smaller one after it can still fit.
+ * the per-file cap, all of them together at most the total cap, and no more of
+ * them than the count cap. They're taken in order, so a file that would tip
+ * the total over is refused and a smaller one after it can still fit.
  */
 export const admit = (
   held: ReadonlyArray<{ readonly bytes: number }>,
@@ -62,7 +82,7 @@ export const admit = (
   let total = held.reduce((sum, each) => sum + each.bytes, 0);
 
   const fits: Array<number> = [];
-  const refused: Array<{ name: string; why: string }> = [];
+  const refused: Array<Refusal> = [];
 
   incoming.forEach((file, index) => {
     if (file.bytes > maxAttachmentBytes) {
@@ -78,6 +98,16 @@ export const admit = (
       refused.push({
         name: file.name,
         why: `${file.name} would take the attachments over ${sizeLabel(maxAttachmentsBytes)} together, so it wasn't attached`,
+      });
+
+      return;
+    }
+
+    if (held.length + fits.length >= maxAttachmentCount) {
+      refused.push({
+        name: file.name,
+        why: `${file.name} wasn't attached: a message holds at most ${maxAttachmentCount} files`,
+        crowded: true,
       });
 
       return;

@@ -12,6 +12,7 @@
  */
 import {
   maxAttachmentBytes,
+  maxAttachmentCount,
   maxAttachmentsBytes,
   pictureTypes,
   RequestFile,
@@ -378,6 +379,12 @@ const make = (disk: Disk) =>
       readonly moveTo?: string;
     }) {
       if (input.files.length === 0) return [];
+
+      if (input.files.length > maxAttachmentCount)
+        return yield* new NotDelivered({
+          refused: "too-big",
+          message: `A message holds at most ${maxAttachmentCount} files`,
+        });
 
       const rows = yield* sql<Row>`UPDATE request_files
         SET request_id = ${input.to}, thread = ${input.moveTo ?? input.thread}

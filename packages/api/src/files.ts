@@ -100,6 +100,9 @@ export const maxAttachmentBytes = 100 * 1024 * 1024;
 /** The most one message's files hold together: 250 MiB. */
 export const maxAttachmentsBytes = 250 * 1024 * 1024;
 
+/** The most files one message holds. */
+export const maxAttachmentCount = 20;
+
 /** A file's id, as the store makes them; anything else never names a file. */
 export const RequestFileId = Schema.String.check(
   Schema.isPattern(/^file_[0-9A-Z]{26}$/),

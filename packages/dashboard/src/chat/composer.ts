@@ -73,6 +73,7 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
 import type { Catalog, UpkeepAction } from "@upkeep/api/sessions/Schema";
+import { pictureTypes } from "@upkeep/api/files";
 import { appSpeech, cameraAvailable } from "../android-app.ts";
 import {
   phArrowCircleUp,
@@ -100,6 +101,7 @@ import {
   type Attached,
   mimeOf,
   nameOf,
+  refusalLines,
   sizeLabel,
 } from "./attachments.ts";
 import { keyboardInset } from "./lane.ts";
@@ -1654,22 +1656,46 @@ export class Composer extends LitElement {
     if (opensSlash(this.text)) this.wantCatalog();
   }
 
-  /** Holds the files that fit under the caps; says why for the rest. */
-  private attach(files: ReadonlyArray<File>) {
-    if (files.length === 0 || this.blocked !== undefined) return;
+  /** The files a box holds, for a caller to check the caps before it reads more. */
+  heldFiles(
+    scope: string = this.scope,
+  ): ReadonlyArray<{ readonly bytes: number }> {
+    return (
+      (scope === this.loaded ? this.attached : this.kept.get(scope)) ?? []
+    ).map((each) => ({ bytes: each.bytes }));
+  }
+
+  /**
+   * Holds the files that fit under the caps beside those already there, and
+   * says why for the rest, after any problems the caller has of its own. A
+   * caller that waited for the files says whose box they're for, so they're
+   * kept there if another is showing by then.
+   */
+  addFiles(
+    files: ReadonlyArray<File>,
+    problems: ReadonlyArray<string> = [],
+    scope: string = this.scope,
+  ) {
+    if (
+      (files.length === 0 && problems.length === 0) ||
+      this.blocked !== undefined
+    )
+      return;
+
+    const held =
+      (scope === this.loaded ? this.attached : this.kept.get(scope)) ?? [];
 
     const verdict = admit(
-      this.attached,
+      held,
       files.map((file) => ({ name: file.name, bytes: file.size })),
     );
 
-    this.problem =
-      verdict.refused.length === 0
-        ? undefined
-        : verdict.refused.map((each) => each.why).join(". ");
+    const said = [...problems, ...refusalLines(verdict.refused)];
 
-    this.attached = [
-      ...this.attached,
+    this.problem = said.length === 0 ? undefined : said.join(". ");
+
+    const next = [
+      ...held,
       ...verdict.fits.flatMap((index): ReadonlyArray<Attached> => {
         const file = files[index];
 
@@ -1686,13 +1712,16 @@ export class Composer extends LitElement {
             mime,
             bytes: file.size,
             file,
-            preview: mime.startsWith("image/")
+            preview: pictureTypes.has(mime)
               ? URL.createObjectURL(file)
               : undefined,
           },
         ];
       }),
     ];
+
+    if (scope === this.loaded) this.attached = next;
+    else this.kept.set(scope, next);
   }
 
   private drop(id: string) {
@@ -1717,7 +1746,7 @@ export class Composer extends LitElement {
 
     if (files.length === 0) return;
 
-    this.attach(files);
+    this.addFiles(files);
     this.focusInput();
   };
 
@@ -1737,7 +1766,7 @@ export class Composer extends LitElement {
 
       if (scope !== this.loaded) return;
 
-      this.attach([frame]);
+      this.addFiles([frame]);
       this.focusInput();
     } catch (error) {
       // Canceling the browser's prompt is an answer, not a failure
@@ -1878,7 +1907,7 @@ export class Composer extends LitElement {
     if (files.length === 0) return;
 
     event.preventDefault();
-    this.attach(files);
+    this.addFiles(files);
   };
 
   private readonly carriesFiles = (event: DragEvent) =>
@@ -1907,7 +1936,7 @@ export class Composer extends LitElement {
 
     event.preventDefault();
     this.dragging = false;
-    this.attach([...(event.dataTransfer?.files ?? [])]);
+    this.addFiles([...(event.dataTransfer?.files ?? [])]);
   };
 
   /** The Send menu's pick: Queue is today's send, Steer interrupts first. */

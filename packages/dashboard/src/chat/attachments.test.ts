@@ -7,8 +7,18 @@
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { maxAttachmentBytes, maxAttachmentsBytes } from "@upkeep/api/files";
-import { admit, mimeOf, nameOf, sizeLabel } from "./attachments.ts";
+import {
+  maxAttachmentBytes,
+  maxAttachmentCount,
+  maxAttachmentsBytes,
+} from "@upkeep/api/files";
+import {
+  admit,
+  mimeOf,
+  nameOf,
+  refusalLines,
+  sizeLabel,
+} from "./attachments.ts";
 import { enqueue, type Entry, mark, next } from "./outbox.ts";
 
 const sizes = gen.array(gen.int(0, maxAttachmentBytes + 1024 * 1024), {
@@ -60,6 +70,28 @@ propTest(
       admit([{ bytes: maxAttachmentsBytes }], [{ name: "a", bytes: 1 }]).fits,
     ).toEqual([]);
   }),
+);
+
+propTest(
+  "no more files are ever held than the count cap, and those over it are told together",
+  property(
+    gen.tuple(gen.int(0, maxAttachmentCount), gen.int(0, 30)),
+    ([held, arriving]) => {
+      const verdict = admit(
+        Array.from({ length: held }, () => ({ bytes: 1 })),
+        incoming(Array.from({ length: arriving }, () => 1)),
+      );
+
+      const over = Math.max(0, held + arriving - maxAttachmentCount);
+
+      expect(verdict.fits.length).toEqual(arriving - over);
+      expect(refusalLines(verdict.refused)).toEqual(
+        over > 1
+          ? [`A message holds at most 20 files, so ${over} weren't attached`]
+          : verdict.refused.map((each) => each.why),
+      );
+    },
+  ),
 );
 
 propTest(
