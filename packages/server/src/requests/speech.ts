@@ -22,11 +22,14 @@ const definition = /^\s*\[[^\]]+\]:\s*\S/;
 
 /** `(address)`, which may hold a pair of brackets of its own. */
 const target = String.raw`\((?:[^()]|\([^()]*\))*\)`;
-const image = new RegExp(String.raw`!\[([^\]]*)\]${target}`, "g");
 
-// A label may hold a pair of square brackets
+// A label may hold a pair of square brackets. Stopping at any other keeps one
+// from searching the same words as the next
+const label = String.raw`(?:[^\[\]]|\[[^\[\]]*\])`;
+const image = new RegExp(String.raw`!\[(${label}*)\]${target}`, "g");
+
 const link = new RegExp(
-  String.raw`\[((?:[^\[\]]|\[[^\[\]]*\])+)\](?:${target}|\[[^\]]*\])`,
+  String.raw`\[(${label}+)\](?:${target}|\[[^\]]*\])`,
   "g",
 );
 
@@ -38,7 +41,8 @@ const tag = /<!--.*?-->|<\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?>/gi;
 const code = /`([^`]*)`/g;
 
 const emphasis = [
-  /(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g,
+  // A mark that can only open ends the search for an earlier one's closer
+  /(\*\*|__)(?=\S)((?:(?!(?<=\s)\1(?=\S)).)+?)(?<=\S)\1/g,
   /()(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])/g,
   /()(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)/g,
   /(~~)(.+?)~~/g,
