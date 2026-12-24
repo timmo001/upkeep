@@ -10,6 +10,7 @@ import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import { css, noChange } from "lit";
 import { type ChildPart, Directive, directive } from "lit/directive.js";
+import type { Shown } from "./picture-viewer.ts";
 
 const foldKey = (scope: string, fold: Element) =>
   `fold:${scope}:${fold.getAttribute("data-fold")}`;
@@ -177,7 +178,10 @@ export const foldToggled = (
   );
 };
 
-/** The picture a press in a message's HTML was on, if it was on one. */
+/**
+ * The picture a press in a message's HTML was on, if it was on one: all the
+ * pictures of that text, and which of them it was.
+ */
 export const pressedPicture = (event: Event) => {
   const button = event
     .composedPath()
@@ -187,12 +191,23 @@ export const pressedPicture = (event: Event) => {
         target.classList.contains("picture"),
     );
 
-  const image =
-    button instanceof HTMLButtonElement
-      ? button.querySelector("img")
-      : undefined;
+  if (button === undefined || !(event.currentTarget instanceof Element))
+    return undefined;
 
-  return image ? { src: image.src, name: image.alt || "Picture" } : undefined;
+  const images = [...event.currentTarget.querySelectorAll("img")].filter(
+    (image) => image.parentElement?.matches("button.picture"),
+  );
+
+  const at = images.findIndex((image) => image.parentElement === button);
+
+  if (at < 0) return undefined;
+
+  const pictures: ReadonlyArray<Shown> = images.map((image) => ({
+    src: image.src,
+    name: image.alt || "Picture",
+  }));
+
+  return { pictures, at };
 };
 
 /** The pieces a message can hold beside plain text, wherever it's drawn. */

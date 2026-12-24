@@ -204,7 +204,11 @@ import {
   messageStyles,
   pressedPicture,
 } from "./message-html.ts";
-import { pictureViewer, pictureViewerStyles } from "./picture-viewer.ts";
+import {
+  pictureViewer,
+  pictureViewerStyles,
+  type Shown,
+} from "./picture-viewer.ts";
 import {
   abandoned,
   commanded,
@@ -2746,7 +2750,7 @@ export class Chat extends LitElement {
     const picture = pressedPicture(event);
 
     if (picture !== undefined) {
-      this.showPicture(picture.src, picture.name);
+      this.showPictures(picture.pictures, picture.at);
 
       return;
     }
@@ -2770,14 +2774,20 @@ export class Chat extends LitElement {
     this.openImage(images, index);
   }
 
-  private readonly showPicture = (src: string, name: string) => {
-    this.viewer.value?.show([{ src, name }]);
+  private readonly showPictures = (
+    pictures: ReadonlyArray<Shown>,
+    at: number,
+  ) => {
+    this.viewer.value?.show(pictures, at);
   };
 
   private openImage(images: ReadonlyArray<ImagePart>, index: number) {
-    const image = images[index];
+    if (images[index] === undefined) return;
 
-    if (image !== undefined) this.showPicture(sourceOf(image), image.name);
+    this.showPictures(
+      images.map((image) => ({ src: sourceOf(image), name: image.name })),
+      index,
+    );
   }
 
   /** A listed picture's address, fetched the first time it's drawn. */
@@ -2827,7 +2837,7 @@ export class Chat extends LitElement {
       label,
       openLabel: (name) => `Open ${name} full size`,
       saveLabel: (name) => `Save ${name}`,
-      open: this.showPicture,
+      open: (_src, _name, pictures, at) => this.showPictures(pictures, at),
       redraw: () => this.requestUpdate(),
       chips: skills.map(
         (skill) =>
@@ -3030,7 +3040,7 @@ export class Chat extends LitElement {
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
       toggled: (key, open, fallback) => this.remember(key, open, fallback),
-      openPicture: this.showPicture,
+      openPicture: this.showPictures,
     };
   }
 

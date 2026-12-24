@@ -46,6 +46,7 @@ import {
   type ToolKind,
   took,
 } from "./parts.ts";
+import type { Shown } from "./picture-viewer.ts";
 import { aloneIn, busyOf, type Group, notesOnly, spanOf } from "./turns.ts";
 
 /** What the chat tells the work it draws. */
@@ -58,7 +59,8 @@ export interface WorkView {
   /** He opened or shut a row, which is open by default when `fallback`. */
   readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
   /** Shows a picture from a row at its full size. */
-  readonly openPicture: (src: string, name: string) => void;
+  /** Opens one of the pictures shown together, to step through them. */
+  readonly openPicture: (pictures: ReadonlyArray<Shown>, at: number) => void;
 }
 
 /**
@@ -175,24 +177,30 @@ const sectionBlock = (section: Section) =>
     ?diff=${section.diff}
   ></upkeep-code-block>`;
 
-const shot = (image: Tool["output"]["images"][number], view: WorkView) => {
-  const name = image.name === "" ? "Image the tool returned" : image.name;
+/** One tool call's pictures. */
+const shots = (images: Tool["output"]["images"], view: WorkView) => {
+  const pictures = images.map((image) => ({
+    src: image.uri,
+    name: image.name === "" ? "Image the tool returned" : image.name,
+  }));
 
-  return html`<button
-    type="button"
-    class="picture shot"
-    aria-label=${`Open ${name} full size`}
-    @click=${() => view.openPicture(image.uri, name)}
-  >
-    <img src=${image.uri} alt=${name} loading="lazy" />
-  </button>`;
+  return pictures.map(
+    ({ src, name }, at) =>
+      html`<button
+        type="button"
+        class="picture shot"
+        aria-label=${`Open ${name} full size`}
+        @click=${() => view.openPicture(pictures, at)}
+      >
+        <img src=${src} alt=${name} loading="lazy" />
+      </button>`,
+  );
 };
 
 const toolDetail = (tool: Tool, view: WorkView) => (target: HTMLElement) =>
   render(
     html`<div class="sections">
-      ${sectionsOf(tool).map(sectionBlock)}
-      ${tool.output.images.map((image) => shot(image, view))}
+      ${sectionsOf(tool).map(sectionBlock)} ${shots(tool.output.images, view)}
     </div>`,
     target,
   );
@@ -318,7 +326,7 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
             const picture = pressedPicture(event);
 
             if (picture !== undefined)
-              view.openPicture(picture.src, picture.name);
+              view.openPicture(picture.pictures, picture.at);
           }}
         >
           ${messageHtml(renderMarkdown(thought.text), thought.key, view.open)}

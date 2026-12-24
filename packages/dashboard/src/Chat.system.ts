@@ -222,12 +222,23 @@ export const seed = Effect.gen(function* () {
     ),
   );
 
-  // Two paragraphs, so a rewrite of the second leaves the first as it was
-  const general = lines("g", 3).map((line) =>
-    line.id === "g2"
-      ? { ...line, text: "g message 2 stays\n\ng message 2 v0" }
-      : line,
-  );
+  // Two paragraphs, so a rewrite of the second leaves the first as it was, and two attached pictures to step through
+  const general = lines("g", 3).map((line) => {
+    if (line.id === "g2")
+      return { ...line, text: "g message 2 stays\n\ng message 2 v0" };
+
+    if (line.id !== "g3") return line;
+
+    return {
+      ...line,
+      parts: ["first.png", "second.png"].map((name) => ({
+        type: "image",
+        mime: "image/png",
+        name,
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4//8/w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggg==",
+      })),
+    };
+  });
 
   yield* connect([
     [session("ses_gen"), general],
@@ -575,13 +586,20 @@ export default areaTest<Server>({
       ...(quiet && !chat.noSession && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
         : []),
-      // Words selected in a reply
+      // Words selected in a reply, and a press on one of a message's pictures
       ...(quiet && chat.messages.some((message) => message.id === "g2")
         ? Array.from({ length: 4 }, () =>
             choice<Action<ChatAction, Server>>({
               page: { kind: "select-words", message: "g2" },
             }),
           )
+        : []),
+      ...(chat.pictures.some((each) => each.thumbs > 1)
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "open-picture", at: w.step % 2 },
+            }),
+          ]
         : []),
       // Whichever it reads: Clear empties the box, Undo brings it back
       ...(quiet && chat.clear !== null
@@ -1210,6 +1228,15 @@ export default areaTest<Server>({
         chat.kept?.selected,
         "selected-words-stay-selected-as-the-reply-updates",
       ).toEqual(chat.kept?.words);
+
+    if (chat.opened !== null) {
+      expect(chat.opened.names, "the-viewer-has-the-messages-pictures").toEqual(
+        chat.opened.thumbs,
+      );
+      expect(chat.opened.at, "the-viewer-opens-on-the-pressed-one").toEqual(
+        chat.opened.pressed,
+      );
+    }
 
     // A fresh session continues an ended one, and the ended one reads as ended
     // (the divider is the transcript's first row, so it's drawn only at the top of it)

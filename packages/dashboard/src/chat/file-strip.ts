@@ -7,6 +7,7 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, nothing } from "lit";
 import { phFile } from "../icons.ts";
+import type { Shown } from "./picture-viewer.ts";
 
 export interface StripFile {
   readonly name: string;
@@ -102,12 +103,33 @@ export const fileStrip = ({
   readonly label: string;
   readonly openLabel: (name: string) => string;
   readonly saveLabel: (name: string) => string;
-  readonly open: (src: string, name: string) => void;
+  /** Opens a picture, among all those of this strip that can be drawn. */
+  readonly open: (
+    src: string,
+    name: string,
+    pictures: ReadonlyArray<Shown>,
+    at: number,
+  ) => void;
   /** Draws the page again, once a picture turns out not to draw. */
   readonly redraw: () => void;
   /** Items of the list's own, ahead of the files. */
   readonly chips?: unknown;
 }) => {
+  const press = (pressed: StripFile, src: string) => {
+    const drawn = files.flatMap((file) =>
+      file.picture && !undrawable.has(file.picture)
+        ? [{ file, src: file.picture, name: file.name }]
+        : [],
+    );
+
+    open(
+      src,
+      pressed.name,
+      drawn,
+      drawn.findIndex(({ file }) => file === pressed),
+    );
+  };
+
   const item = (file: StripFile) => {
     if (file.picture === "")
       return html`<span
@@ -125,7 +147,7 @@ export const fileStrip = ({
         data-picture
         data-image=${file.image ?? nothing}
         aria-label=${openLabel(file.name)}
-        @click=${() => open(picture, file.name)}
+        @click=${() => press(file, picture)}
       >
         <img
           src=${picture}

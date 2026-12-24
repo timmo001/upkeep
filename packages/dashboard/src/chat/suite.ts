@@ -77,7 +77,9 @@ export type ChatAction =
   | { kind: "share"; to: string; link: string; byShortcut: boolean }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> }
   /** Selects a message's first paragraph, to be looked at again as it updates. */
-  | { kind: "select-words"; message: string };
+  | { kind: "select-words"; message: string }
+  /** Presses one of a message's attached pictures and reads what the viewer can step through. */
+  | { kind: "open-picture"; at: number };
 
 const MessageRow = Schema.Struct({
   id: Schema.String,
@@ -249,6 +251,15 @@ const ChatView = Schema.Struct({
       selected: Schema.String,
     }),
   ),
+  /** What the last `open-picture` found: the message's picture names and the one pressed, and the viewer's; null after any other page action. */
+  opened: Schema.NullOr(
+    Schema.Struct({
+      thumbs: Schema.Array(Schema.String),
+      pressed: Schema.Number,
+      names: Schema.Array(Schema.String),
+      at: Schema.Number,
+    }),
+  ),
   /** The permission band at the foot: whether it shows every prompt (`pinned`) rather than this chat's, and the prompts in it. */
   foot: Schema.Struct({
     pinned: Schema.Boolean,
@@ -413,6 +424,7 @@ const extraKinds: ReadonlyArray<string> = [
   "bulk-archive",
   "share",
   "select-words",
+  "open-picture",
 ];
 
 const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
@@ -426,6 +438,7 @@ const noting = (page: Page, kind: string) =>
     delete document.documentElement.dataset["tearTrip"];
     delete document.documentElement.dataset["tearLinkTrip"];
     delete document.documentElement.dataset["tearKept"];
+    delete document.documentElement.dataset["tearOpened"];
 
     // Typing stops the page's streams, so what a chat's opening reads may never show after it
     if (last === "say" || last === "type")
@@ -589,6 +602,38 @@ const doChat = async (page: Page, action: ChatAction) => {
         words: selection.toString(),
       });
     }, action.message);
+
+  if (action.kind === "open-picture")
+    return page.evaluate((pressed) => {
+      const chat = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat")?.shadowRoot;
+
+      const thumbs = [...(chat?.querySelectorAll(".said") ?? [])]
+        .map((said) =>
+          [...said.querySelectorAll(".files [data-picture]")].filter(
+            (thumb) => thumb instanceof HTMLElement,
+          ),
+        )
+        .find((each) => each.length > 1);
+
+      const viewer = chat?.querySelector("gw-image-viewer");
+
+      if (thumbs === undefined || viewer == null) return;
+
+      thumbs[pressed]?.click();
+      document.documentElement.dataset["tearOpened"] = JSON.stringify({
+        thumbs: thumbs.map(
+          (thumb) => thumb.querySelector("img")?.getAttribute("alt") ?? "",
+        ),
+        pressed,
+        names: viewer.images.map((image) =>
+          image instanceof Object ? (image.name ?? "") : image,
+        ),
+        at: viewer.index,
+      });
+      viewer.close();
+    }, action.at);
 
   if (action.kind === "say" && action.to !== null) {
     await select(page, `coordinator:${action.to}`);
@@ -1898,6 +1943,9 @@ const extra = (page: Page) =>
                 ...JSON.parse(keptJson),
                 selected: getSelection()?.toString() ?? "",
               },
+        opened: JSON.parse(
+          document.documentElement.dataset["tearOpened"] ?? "null",
+        ),
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",
