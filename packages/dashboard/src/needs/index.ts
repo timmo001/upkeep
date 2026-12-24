@@ -914,7 +914,8 @@ const moved = (states: Map<string, string>, change: LiveChange) =>
       const key = keyOf(item);
 
       const state = LiveItem.match(item, {
-        Session: (found) => found.state,
+        // A start waiting for a machine reads as `waiting` too, and is counted apart
+        Session: (found) => (found.queued === true ? "queued" : found.state),
         Run: (found) => found.until ?? "",
         Check: () => "",
       });
@@ -926,7 +927,12 @@ const moved = (states: Map<string, string>, change: LiveChange) =>
 
       return true;
     },
-    Remove: ({ key }) => states.delete(key),
+    // One that was only in the first snapshot isn't in `states`, and still counts
+    Remove: ({ key }) => {
+      states.delete(key);
+
+      return true;
+    },
   });
 
 /** A session that works for the coordinator, not the coordinator's own. */
