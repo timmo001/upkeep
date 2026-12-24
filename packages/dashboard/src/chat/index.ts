@@ -802,8 +802,9 @@ export class Chat extends LitElement {
   private readonly fromUpkeep = new FromUpkeep(() => this.requestUpdate());
 
   private stopShares: (() => void) | undefined;
-  /** A share waiting for the coordinators to load. */
-  private shared: ShellShare | undefined;
+  /** Shares waiting for the coordinators to load, or for the one before. */
+  private readonly shared: Array<ShellShare> = [];
+  private delivering = false;
 
   /** The agents the session has had, so one that turns up later is told apart and fades in. */
   private knownAgents: Set<SessionId> | undefined;
@@ -1061,7 +1062,7 @@ export class Chat extends LitElement {
     this.buttons.addEventListener("change", this.onButtons);
     this.narrow = this.buttons.matches;
     this.stopShares = takePendingShares((share) => {
-      this.shared = share;
+      this.shared.push(share);
       void this.deliverShare();
     });
     this.display = readDisplay();
@@ -1092,16 +1093,24 @@ export class Chat extends LitElement {
 
   /**
    * A share from another app lands unsent in the box of the coordinator it
-   * was sent to, or, when it names none, of the one picked for it.
+   * was sent to, or, when it names none, of the one picked for it. They're
+   * taken one at a time, so one arriving behind the picker waits its turn.
    */
   private async deliverShare() {
-    const share = this.shared;
-
     // Held until there are coordinators to choose from
-    if (share === undefined || this.coordinators.size === 0) return;
+    if (this.delivering || this.coordinators.size === 0) return;
 
-    this.shared = undefined;
+    this.delivering = true;
 
+    try {
+      for (let share; (share = this.shared.shift()) !== undefined;)
+        await this.landShare(share);
+    } finally {
+      this.delivering = false;
+    }
+  }
+
+  private async landShare(share: ShellShare) {
     const text = shareText(share);
 
     if (text === "") return;
