@@ -21,6 +21,7 @@ import { restartText } from "../settings/restart.ts";
 import { movingContext } from "../shell/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
+  drawnLoad,
   gigabytes,
   inUseNow,
   nameOf,
@@ -56,7 +57,7 @@ const lastSeen = (machine: Machine, now: number) => {
 };
 
 const facts = (machine: Machine) => {
-  const reading = machine.connected ? machine.load?.reading : undefined;
+  const reading = drawnLoad(machine)?.reading;
   const { lanes } = machine.placement;
 
   return [
@@ -169,7 +170,7 @@ export class MachineCards extends LitElement {
 
   private card(machine: Machine) {
     const now = Date.now();
-    const load = machine.connected ? machine.load : undefined;
+    const load = drawnLoad(machine);
     const why = reason(machine, now);
 
     const bridge = machine.connected

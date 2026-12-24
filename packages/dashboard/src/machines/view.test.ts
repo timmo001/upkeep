@@ -10,6 +10,7 @@ import type {
 } from "@upkeep/api/machines/Schema";
 import { DateTime } from "effect";
 import {
+  drawnLoad,
   inUseNow,
   ordered,
   reason,
@@ -159,10 +160,17 @@ test("a held machine is busy, never stressed, and says what holds it", () => {
   expect(said("stale")).toEqual(
     busy(
       "No reading",
-      "Stale",
+      "No reading",
       "Load readings stopped, so nothing new goes here.",
     ),
   );
+  // The last reading is still there for a while, and isn't drawn
+  expect(
+    drawnLoad(machine("a", { state: "calm", hold: "stale" })),
+  ).toBeUndefined();
+  expect(
+    drawnLoad(machine("a", { state: "calm", hold: "battery" })),
+  ).toBeDefined();
 
   const stressed = machine("a", { state: "stressed", hold: "battery" });
 

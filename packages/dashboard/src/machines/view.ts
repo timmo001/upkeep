@@ -43,7 +43,7 @@ const holds: Record<
   },
   stale: {
     row: "No reading",
-    state: "Stale",
+    state: "No reading",
     reason: "Load readings stopped, so nothing new goes here.",
   },
 };
@@ -52,6 +52,12 @@ const holds: Record<
 const holdOf = ({ connected, load, hold }: Machine) =>
   connected && load?.state !== "stressed" && hold !== undefined
     ? holds[hold]
+    : undefined;
+
+/** The reading to draw: none while it's off, or held because the readings stopped and what's left is old. */
+export const drawnLoad = (machine: Machine) =>
+  machine.connected && holdOf(machine) !== holds.stale
+    ? machine.load
     : undefined;
 
 export const standingOf = (machine: Machine): Standing => {

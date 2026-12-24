@@ -19,6 +19,7 @@ import { openContext, waitingContext } from "../shell/contexts.ts";
 import { movingContext } from "../shell/moves.ts";
 import { meters, meterStyles } from "./meters.ts";
 import {
+  drawnLoad,
   inUseNow,
   nameOf,
   ordered,
@@ -121,7 +122,7 @@ export class MachinesPopover extends LitElement {
   }
 
   private machine(machine: Machine) {
-    const { load } = machine;
+    const load = drawnLoad(machine);
     const why = reason(machine, Date.now());
 
     const bridge = machine.connected
@@ -149,7 +150,7 @@ export class MachinesPopover extends LitElement {
         }
       </div>
       ${why === undefined ? nothing : html`<p data-reason>${why}</p>`}
-      ${machine.connected && load !== undefined ? meters(load) : nothing}
+      ${load === undefined ? nothing : meters(load)}
       ${
         machine.connected && (load !== undefined || bridge !== undefined)
           ? html`<div class="foot">
