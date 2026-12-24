@@ -13,9 +13,9 @@
  * less than a minute ago isn't deleted on a 404 or 410. The notification or
  * take-back it refused is tried again in the background 5, 15, 30 and 60
  * seconds after it was turned on, and it's deleted if the last is refused too.
- * A notification isn't tried again once it has been taken back, has expired or
- * its item is settled. Live Updates aren't tried again. A restart loses the
- * pending tries, never the subscription.
+ * A notification isn't tried again once it has been taken back, has expired,
+ * its item is settled or the device's token is revoked. Live Updates aren't
+ * tried again. A restart loses the pending tries, never the subscription.
  *
  * An urgent item Held opens notifies by itself, with an expiry and, for a
  * permission, Allow once and Deny buttons the service worker answers in
@@ -582,14 +582,19 @@ export const layerSql = Layer.effectContext(
       );
     });
 
-    /** Whether a notification is no longer worth showing: taken back, expired, or about an item that's settled. */
-    const isStale = Effect.fnUntraced(function* (entry: Owed) {
+    /** Whether a notification is no longer worth showing this device: taken back, its token revoked, expired, or about an item that's settled. */
+    const isStale = Effect.fnUntraced(function* (
+      row: SubscriptionRow,
+      entry: Owed,
+    ) {
       const { show } = entry;
 
       // A take-back is owed until it lands
       if (show === undefined) return false;
 
       if (entry.takenBack) return true;
+
+      if (Predicate.isTagged((yield* deviceKinds)(row), "Revoked")) return true;
 
       if (
         show.expires !== undefined &&
@@ -632,7 +637,7 @@ export const layerSql = Layer.effectContext(
           return;
         }
 
-        if (yield* isStale(entry)) {
+        if (yield* isStale(current, entry)) {
           owed.delete(slot);
 
           return;
