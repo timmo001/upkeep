@@ -100,6 +100,8 @@ export class Connections extends Context.Service<
     readonly loads: Effect.Effect<ReadonlyMap<MachineId, Reported>>;
     /** Each connection's latest report however old, so one that stopped reporting is told from one that never did. */
     readonly reported: Effect.Effect<ReadonlyMap<MachineId, Reported>>;
+    /** When each connected machine's link opened. */
+    readonly since: Effect.Effect<ReadonlyMap<MachineId, number>>;
     /** How many sessions each machine was given in the last `reservationTtl`. */
     readonly reserved: Effect.Effect<ReadonlyMap<MachineId, number>>;
     /** Counts a session about to start there; forgotten when its connection goes. */
@@ -126,6 +128,8 @@ export const layer = Layer.effect(
     const counter = yield* Ref.make(0);
     const live = yield* Ref.make<ReadonlyMap<MachineId, Connection>>(new Map());
     const permit = yield* Semaphore.make(1);
+
+    const opened = yield* Ref.make<ReadonlyMap<MachineId, number>>(new Map());
 
     const reports = yield* Ref.make<ReadonlyMap<MachineId, Reported>>(
       new Map(),
@@ -265,6 +269,11 @@ export const layer = Layer.effect(
             yield* announce(connection.machine, false);
           }
 
+          const now = yield* Clock.currentTimeMillis;
+
+          yield* Ref.update(opened, (map) =>
+            new Map(map).set(connection.machine, now),
+          );
           yield* Ref.update(live, (map) =>
             new Map(map).set(connection.machine, connection),
           );
@@ -339,6 +348,7 @@ export const layer = Layer.effect(
       report,
       loads,
       reported: Ref.get(reports),
+      since: Ref.get(opened),
       reserved,
       release,
       reserve,

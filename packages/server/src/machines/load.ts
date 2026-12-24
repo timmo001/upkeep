@@ -121,13 +121,21 @@ export const headroom = (reading: MachineLoad, limits: LoadLimits) => {
   );
 };
 
-/** Why a machine takes nothing new, from its connection's latest report however old; one that never reported isn't held. */
+/**
+ * Why a machine takes nothing new, from its connection's latest report
+ * however old. One that reports and hasn't yet on this connection, open since
+ * `awaitedSince`, counts as silent until it has had as long as a silent one.
+ */
 export const holdOf = (
   reported: { readonly reading: MachineLoad; readonly at: number } | undefined,
   now: number,
   limits: LoadLimits,
+  awaitedSince?: number,
 ): MachineHold | undefined => {
-  if (reported === undefined) return undefined;
+  if (reported === undefined)
+    return awaitedSince !== undefined && now - awaitedSince <= silentAfter
+      ? "stale"
+      : undefined;
 
   const { reading, at } = reported;
   const floor = resolveLoadLimits(limits).minFreeDiskGb * 1024 ** 3;

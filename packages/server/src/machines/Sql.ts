@@ -88,6 +88,7 @@ interface Row {
   readonly restart: string | null;
   readonly away_since: string | null;
   readonly system_bridge: string | null;
+  readonly reports_load: number | null;
 }
 
 /** What Upkeep has live on each machine now. */
@@ -164,6 +165,7 @@ export const layerService = Layer.effect(
     const withLive = Effect.gen(function* () {
       const loads = yield* connections.loads;
       const reported = yield* connections.reported;
+      const since = yield* connections.since;
       const now = yield* Clock.currentTimeMillis;
       const { loadLimits = defaultLoadLimits } = yield* settings();
 
@@ -181,11 +183,16 @@ export const layerService = Layer.effect(
         ),
       );
 
-      return (machine: Machine): Machine => {
+      return (machine: Machine, reportsLoad: boolean): Machine => {
         const load = loads.get(machine.id);
 
         const hold = machine.connected
-          ? holdOf(reported.get(machine.id), now, loadLimits)
+          ? holdOf(
+              reported.get(machine.id),
+              now,
+              loadLimits,
+              reportsLoad ? since.get(machine.id) : undefined,
+            )
           : undefined;
 
         return Object.assign({}, machine, {
@@ -205,7 +212,9 @@ export const layerService = Layer.effect(
       const connected = new Set<string>(yield* connections.connected);
       const live = yield* withLive;
 
-      return rows.map((row) => live(toMachine(row, connected.has(row.id))));
+      return rows.map((row) =>
+        live(toMachine(row, connected.has(row.id)), row.reports_load === 1),
+      );
     });
 
     const list = Effect.fn("Machines.list")(() => all);
@@ -220,6 +229,7 @@ export const layerService = Layer.effect(
 
       return live(
         toMachine(row, Option.isSome(yield* connections.get(input.machine))),
+        row.reports_load === 1,
       );
     });
 
@@ -241,6 +251,10 @@ export const layerService = Layer.effect(
       const { loadLimits = defaultLoadLimits } = yield* settings();
 
       yield* connections.report(connection.value, reading, loadLimits);
+      yield* sql`UPDATE machines SET reports_load = 1
+        WHERE id = ${connection.value.machine} AND reports_load IS NULL`.pipe(
+        Effect.orDie,
+      );
     });
 
     /** Without a caller or a connection (a call made in process) there's nothing to check or mark. */

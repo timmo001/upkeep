@@ -774,6 +774,48 @@ test("a machine that never reported, or not for 60 seconds, has no load", async 
   ]);
 });
 
+test("a machine that reports its load is held on a new connection until its first report, and one that never has isn't", async () => {
+  const holds = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const box = yield* attach(machineId("box"));
+      const old = yield* attach(machineId("old"));
+      const hold = (id: string) =>
+        machines
+          .get({ machine: machineId(id) })
+          .pipe(Effect.map((each) => each.hold));
+
+      yield* sayHello(box);
+      yield* sayHello(old);
+      yield* box.server["machines.reportLoad"](reading);
+
+      // A new link has no reading, as after a server restart
+      const again = yield* attach(machineId("box"));
+
+      yield* sayHello(again);
+
+      const waiting = [yield* hold("box"), yield* hold("old")];
+
+      yield* again.server["machines.reportLoad"](reading);
+
+      const reported = yield* hold("box");
+      const last = yield* attach(machineId("box"));
+
+      yield* sayHello(last);
+      yield* TestClock.adjust("36 seconds");
+
+      // One that stops reporting, such as an older version, still gets work
+      return { waiting, reported, never: yield* hold("box") };
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  expect(holds).toEqual({
+    waiting: ["stale", undefined],
+    reported: undefined,
+    never: undefined,
+  });
+});
+
 test("forgetting a machine takes it out of coordinators' lists and the settings", async () => {
   const left = await run(
     Effect.gen(function* () {

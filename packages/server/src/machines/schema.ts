@@ -26,4 +26,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "machines", name: "away_since", type: "TEXT" },
   // Where the worker's config says its System Bridge is
   { table: "machines", name: "system_bridge", type: "TEXT" },
+  // Set once it has reported its load, so its next connection waits for that
+  { table: "machines", name: "reports_load", type: "INTEGER" },
 ];
