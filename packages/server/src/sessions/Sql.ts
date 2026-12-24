@@ -585,16 +585,30 @@ export const layerSql = Layer.effectContext(
     /**
      * A followed session's messages with what the server adds. A command's id
      * and a reply's media can come after the message has, so it goes out again
-     * once they're known.
+     * once they're known. One this follow never carried is read from the
+     * session's newest page.
      */
     const followAdded = <E>(
       session: string,
+      worker: WorkerClient,
       messages: Stream.Stream<TranscriptMessage, E>,
     ) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const later = yield* PubSub.subscribe(added);
           const said = new Map<string, TranscriptMessage>();
+
+          const read = (id: string) =>
+            worker["worker.transcript"]({
+              session: decodeSessionId(session),
+              limit: 40,
+            }).pipe(
+              Effect.map((page) =>
+                page.messages.find((each) => each.id === id),
+              ),
+              // A worker that's away or stopping can't end the follow from here
+              Effect.catchCause(() => Effect.succeed(undefined)),
+            );
 
           return Stream.merge(
             messages,
@@ -605,16 +619,20 @@ export const layerSql = Layer.effectContext(
             { haltStrategy: "left" },
           ).pipe(
             // One at a time, so a message sent again never overtakes itself
-            Stream.mapEffect((next) => {
-              const message = Predicate.isString(next) ? said.get(next) : next;
+            Stream.mapEffect(
+              Effect.fnUntraced(function* (next) {
+                const message = Predicate.isString(next)
+                  ? (said.get(next) ?? (yield* read(next)))
+                  : next;
 
-              if (message === undefined) return Effect.succeed([]);
+                if (message === undefined) return [];
 
-              if (message.role === "user" || mayPoint(message))
-                said.set(message.id, message);
+                if (message.role === "user" || mayPoint(message))
+                  said.set(message.id, message);
 
-              return withAdded(session, [message]);
-            }),
+                return yield* withAdded(session, [message]);
+              }),
+            ),
             Stream.flattenIterable,
           );
         }),
@@ -4429,6 +4447,7 @@ export const layerSql = Layer.effectContext(
                       onSome: (worker) =>
                         followAdded(
                           row.id,
+                          worker,
                           worker["worker.followSession"](
                             Object.assign({}, input, {
                               session: decodeSessionId(row.id),

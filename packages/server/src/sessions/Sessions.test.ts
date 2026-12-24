@@ -1252,14 +1252,16 @@ test("a reply's kept media shows in the transcript and to a follower, the first 
       const files = yield* Files;
       const worker = yield* begin({ title: "A worker" });
 
-      yield* Ref.set(fixture.transcript, [
+      const written = [
         {
           id: "msg_1",
           role: "assistant" as const,
           text: "![a](/tmp/a.png)",
           at: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
         },
-      ]);
+      ];
+
+      yield* Ref.set(fixture.transcript, written);
 
       const upload = (name: string) =>
         files.write(
@@ -1283,6 +1285,16 @@ test("a reply's kept media shows in the transcript and to a follower, the first 
 
       yield* settle;
 
+      // One that connects after the reply was written, so is never sent it
+      yield* Ref.set(fixture.transcript, []);
+
+      const late = yield* sessions
+        .follow({ session: worker.id })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+
+      yield* settle;
+      yield* Ref.set(fixture.transcript, written);
+
       const first = yield* upload("a.png");
 
       yield* record("/tmp/a.png", first.id);
@@ -1294,10 +1306,11 @@ test("a reply's kept media shows in the transcript and to a follower, the first 
 
       const kept = yield* read;
       const again = Array.from(yield* Fiber.join(followed));
+      const caughtUp = Array.from(yield* Fiber.join(late));
 
       yield* files.remove("owner");
 
-      return { first, kept, again, swept: yield* read };
+      return { first, kept, again, caughtUp, swept: yield* read };
     }),
   );
 
@@ -1307,6 +1320,7 @@ test("a reply's kept media shows in the transcript and to a follower, the first 
 
   expect(result.kept).toEqual(kept);
   expect(result.again.map((each) => each.media)).toEqual([undefined, kept]);
+  expect(result.caughtUp.map((each) => each.media)).toEqual([kept]);
   expect(result.swept).toEqual([{ path: "/tmp/a.png", status: "gone" }]);
 });
 
