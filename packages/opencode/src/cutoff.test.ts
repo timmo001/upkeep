@@ -175,6 +175,41 @@ test("a long tool call is interrupted without waiting for it to end", async () =
   }
 });
 
+test("the session events are listened for again once they stop", async () => {
+  const state = await mkdtemp(join(tmpdir(), "upkeep-guard-"));
+  let listened = 0;
+
+  try {
+    await mkdir(join(state, "opencode"));
+    await writeFile(
+      join(state, "opencode", "service.json"),
+      JSON.stringify({ pid: process.pid }),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* make(
+          {
+            ...hostOf([]),
+            ended: Stream.suspend(() => {
+              listened++;
+
+              return Stream.fail("gone");
+            }),
+          },
+          { XDG_STATE_HOME: state },
+        );
+
+        yield* TestClock.adjust("5 seconds");
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    );
+
+    expect(listened).toBe(2);
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
+});
+
 test("a held session is stopped however fresh the file", async () => {
   expect((await tried(kept({ held: ["ses_root"] }))).held).toBe(true);
 });

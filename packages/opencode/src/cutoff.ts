@@ -11,7 +11,7 @@
  * before it tells the server sessions can be handed over from here.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the plugin imports nothing from Upkeep, so it reads the worker's file with plain Bun and Node */
-import { Clock, Effect, Option, Schema, Stream } from "effect";
+import { Clock, Effect, Option, Schedule, Schema, Stream } from "effect";
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isOwnService } from "./service";
@@ -213,6 +213,9 @@ export const make = <Id extends string>(
         Effect.catchCause((cause) =>
           Effect.logWarning("upkeep: the session events stopped", cause),
         ),
+        // Subscribed again when they end, or every session seen after that
+        // would count as running for good
+        Effect.repeat(Schedule.spaced("5 seconds")),
         Effect.forkScoped,
       );
 
