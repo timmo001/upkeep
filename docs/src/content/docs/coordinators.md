@@ -147,6 +147,12 @@ broke, the cause and the fix, and does the fix when it's obvious and the
 repository pushes first; otherwise it holds the fix as a decision with a
 recommendation.
 
+Your answer to a held item, with anything you wrote, wakes the session the item
+is about. When it names no session, it wakes the current session of the
+coordinator that held it, or General when that has none. Answers Upkeep acts on
+by itself, such as a wiki change or **Retry now** on a parked automation, wake
+no one.
+
 ## The prompt
 
 The stable instructions every coordinator gets say this, in short:

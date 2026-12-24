@@ -239,7 +239,7 @@ const InTimes = Context.Reference<boolean>("@upkeep/server/runs/InTimes", {
 const iso = DateTime.formatIso;
 
 /** What a deferred first-party update's held failure is about, so it's withdrawn by its run and never by a step's own failure for it. */
-const deferredFixSubject = (run: string) => `deferred-fix:${run}`;
+export const deferredFixSubject = (run: string) => `deferred-fix:${run}`;
 
 /** The repository a definition's GitHub triggers name, which a by-hand run of it stands in for. */
 const triggerRepo = (definition: Definition) =>

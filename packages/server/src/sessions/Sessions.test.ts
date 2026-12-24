@@ -31,6 +31,7 @@ import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
+import { pushNowSubject } from "@upkeep/api/runs/heal";
 import type { StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Service";
@@ -3496,6 +3497,89 @@ test("a reply of his wakes the session it's about, and an unowned session answer
   );
   expect(result.moved.owner).toEqual({ coordinator: kestrel });
   expect(result.listed).toEqual([]);
+});
+
+test("an answer to an item with no session wakes its coordinator's current session once, and one that settles itself wakes no one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const coordinators = yield* Coordinators.Service;
+      const old = yield* coordinatorOf(upkeep);
+      const work = (yield* newWork(upkeep)).id;
+
+      const choices = [
+        { id: "yes", label: "Yes, reword it" },
+        { id: "no", label: "No, leave it" },
+      ];
+
+      const question = yield* held.hold(
+        holdOf("decision", "Reword it?", { choices, about: { work } }),
+      );
+
+      const changes = yield* held.hold(
+        holdOf("wiki-change", "3 wiki changes", {
+          choices: [{ id: "reject", label: "Reject all" }],
+        }),
+      );
+
+      const parked = yield* held.hold(
+        holdOf("output", "A trial's copies", {
+          choices: [{ id: "drop", label: "Drop" }],
+          about: { subject: pushNowSubject("skills-sync") },
+        }),
+      );
+
+      const fresh = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        reason: "by-hand",
+      });
+
+      yield* settle;
+
+      const before = (yield* fixture.delivered).length;
+
+      yield* held.answer({
+        held: question.id,
+        choice: "yes",
+        text: "but keep it short",
+        from: "dashboard",
+      });
+      yield* held.answer({
+        held: changes.id,
+        choice: "reject",
+        from: "dashboard",
+      });
+      yield* held.answer({
+        held: parked.id,
+        choice: "drop",
+        from: "dashboard",
+      });
+
+      // A later write to an answered item must not send it again
+      yield* held.markSent({
+        held: question.id,
+        thread: InboxThreadId.make("thread_1"),
+        message: InboxMessageId.make("message_1"),
+      });
+      yield* settle;
+
+      return {
+        old,
+        fresh,
+        question,
+        work,
+        woken: (yield* fixture.delivered).slice(before),
+      };
+    }),
+  );
+
+  expect(result.fresh.id).not.toBe(result.old.id);
+  expect(result.woken).toHaveLength(1);
+  expect(result.woken[0]).toMatchObject({
+    session: result.fresh.id,
+    message: `Answered "Reword it?" (${result.question.id}, ${result.work}): Yes, reword it: but keep it short`,
+  });
 });
 
 const answerBuilderReview = (choice: string) =>

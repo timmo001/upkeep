@@ -66,6 +66,7 @@ import * as Machines from "@upkeep/api/machines/Service";
 import type { PlaceRequest } from "@upkeep/api/machines/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import { RunChange } from "@upkeep/api/runs/Schema";
+import { parkSubjectCause, pushNowAutomation } from "@upkeep/api/runs/heal";
 import {
   type Catalog,
   type CatalogSource,
@@ -138,6 +139,7 @@ import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { canTakeWork } from "../machines/load.ts";
 import { place } from "../machines/place.ts";
 import { Files } from "../requests/Files.ts";
+import { deferredFixSubject } from "../runs/Sql.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import {
@@ -378,6 +380,22 @@ const carryOnText =
 
 /** What a held failure for a session that keeps stopping partway is about, so its answer knows which session. */
 const partwaySubject = (session: string) => `partway:${session}`;
+
+/** Whether an answer is acted on without its coordinator: wiki changes by the wiki, and a choice on a deferred fix, a park or a held trial by the runs. */
+const settledItself = (item: HeldItem) => {
+  if (item.kind === "wiki-change") return true;
+
+  if (item.answer?.choice === undefined) return false;
+
+  const { run, subject } = item.about;
+
+  return (
+    (run !== undefined && subject === deferredFixSubject(run)) ||
+    parkSubjectCause(subject) !== undefined ||
+    pushNowAutomation(subject) !== undefined
+  );
+};
+
 const midConversation = Duration.hours(1);
 
 /** What a failed turn's second sign of the same trouble is measured over: a second provider error within this, on the same model, moves the session instead of retrying it. */
@@ -4619,6 +4637,30 @@ export const layerSql = Layer.effectContext(
       );
     });
 
+    /**
+     * An answer to an item that names no session goes to the current session
+     * of the coordinator it was held for, or to General when that has none
+     * live. A session that recorded the answer itself already has it.
+     */
+    const tellHolder = Effect.fnUntraced(function* (item: HeldItem) {
+      const to = (yield* hasLiveSession(item.coordinator))
+        ? item.coordinator
+        : general;
+
+      const recorder = item.answer?.recordedBy?.session;
+
+      if (recorder !== undefined && recorder === (yield* currentSessionOf(to)))
+        return;
+
+      const about = [item.id, item.about.work].filter((id) => id !== undefined);
+
+      yield* wakeCoordinator(
+        to,
+        "reply",
+        `Answered "${item.title}" (${about.join(", ")}): ${answerText(item)}`,
+      );
+    });
+
     const answered = Effect.fnUntraced(function* (item: HeldItem) {
       if (item.state !== "answered" || item.answer === undefined) return;
 
@@ -4687,9 +4729,16 @@ export const layerSql = Layer.effectContext(
 
           return;
         }
+
+        // Shepherd's own loop settles the fix it held
+        if (detail !== null && session === undefined) return;
       }
 
-      if (session === undefined) return;
+      if (session === undefined) {
+        if (!settledItself(item)) yield* tellHolder(item);
+
+        return;
+      }
 
       // A session that keeps stopping partway: Nudge it, End it or Leave it
       if (
