@@ -484,228 +484,228 @@ export class Chat extends LitElement {
   static override readonly styles = [
     formattedText(".body"),
     css`
-    :host {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      min-height: 0;
-      color: var(--gw-color-text-primary, CanvasText);
-      font-size: var(--gw-font-size-m, 1rem);
-    }
+      :host {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        color: var(--gw-color-text-primary, CanvasText);
+        font-size: var(--gw-font-size-m, 1rem);
+      }
 
-    /* The worker's chat says whose it is under the header, one quiet line */
-    .subtitle {
-      flex: none;
-      margin: 0;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
+      /* The worker's chat says whose it is under the header, one quiet line */
+      .subtitle {
+        flex: none;
+        margin: 0;
+        padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+        border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
+      }
 
-    .subtitle {
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+      .subtitle {
+        color: var(--gw-color-text-secondary, GrayText);
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
 
-    .banner {
-      flex: none;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      margin: 0;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      background: var(--gw-color-surface-raised, rgb(128 128 128 / 0.12));
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+      .banner {
+        flex: none;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-2, 0.5rem);
+        margin: 0;
+        padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+        background: var(--gw-color-surface-raised, rgb(128 128 128 / 0.12));
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
 
-    gw-alert.move {
-      flex: none;
-      margin: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
-    }
+      gw-alert.move {
+        flex: none;
+        margin: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
+      }
 
-    .link {
-      all: unset;
-      cursor: pointer;
-      color: var(--gw-color-link, LinkText);
-      text-decoration: underline;
-      min-height: var(--gw-target-min, 2.75rem);
-      display: inline-flex;
-      align-items: center;
-    }
+      .link {
+        all: unset;
+        cursor: pointer;
+        color: var(--gw-color-link, LinkText);
+        text-decoration: underline;
+        min-height: var(--gw-target-min, 2.75rem);
+        display: inline-flex;
+        align-items: center;
+      }
 
-    .link:focus-visible {
-      outline: 2px solid var(--gw-color-focus, Highlight);
-    }
+      .link:focus-visible {
+        outline: 2px solid var(--gw-color-focus, Highlight);
+      }
 
-    .frame {
-      position: relative;
-      flex: 1 1 auto;
-      min-height: 0;
-      display: flex;
-      flex-direction: column;
-      container-type: inline-size;
-    }
+      .frame {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        container-type: inline-size;
+      }
 
-    .scroll {
-      flex: 1 1 auto;
-      min-height: 0;
-      overflow-y: auto;
-      /* A scrollbar that takes room is matched on the other side, and the rows
+      .scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        /* A scrollbar that takes room is matched on the other side, and the rows
          give up that much of their padding, so messages stay over the box */
-      scrollbar-gutter: stable both-edges;
-      overscroll-behavior: contain;
-      position: relative;
-    }
+        scrollbar-gutter: stable both-edges;
+        overscroll-behavior: contain;
+        position: relative;
+      }
 
-    .sizer {
-      position: relative;
-      width: 100%;
-    }
+      .sizer {
+        position: relative;
+        width: 100%;
+      }
 
-    .row {
-      position: absolute;
-      inset: 0 0 auto 0;
-      padding: var(--gw-space-2, 0.5rem)
-        max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2);
-      box-sizing: border-box;
-    }
+      .row {
+        position: absolute;
+        inset: 0 0 auto 0;
+        padding: var(--gw-space-2, 0.5rem)
+          max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2);
+        box-sizing: border-box;
+      }
 
-    ${stateStyles}
+      ${stateStyles}
 
-    /* The rows keep this far off the sides, so the placeholder does too */
+      /* The rows keep this far off the sides, so the placeholder does too */
     .skeleton {
-      width: calc(
-        100% - 2 * max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2)
-      );
-    }
+        width: calc(
+          100% - 2 * max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2)
+        );
+      }
 
-    .jump {
-      position: absolute;
-      inset-inline: 0;
-      inset-block-end: var(--gw-space-3, 0.75rem);
-      width: max-content;
-      margin-inline: auto;
-      background: color-mix(
-        in oklch,
-        var(--gw-color-surface-raised, Canvas) 84%,
-        var(--gw-color-text-strong, CanvasText)
-      );
-      border: 1px solid var(--gw-color-border-normal, GrayText);
-      border-radius: var(--gw-radius-pill, 999px);
-      box-shadow: var(--gw-shadow-l, none);
-    }
+      .jump {
+        position: absolute;
+        inset-inline: 0;
+        inset-block-end: var(--gw-space-3, 0.75rem);
+        width: max-content;
+        margin-inline: auto;
+        background: color-mix(
+          in oklch,
+          var(--gw-color-surface-raised, Canvas) 84%,
+          var(--gw-color-text-strong, CanvasText)
+        );
+        border: 1px solid var(--gw-color-border-normal, GrayText);
+        border-radius: var(--gw-radius-pill, 999px);
+        box-shadow: var(--gw-shadow-l, none);
+      }
 
-    ${messageRowStyles}
+      ${messageRowStyles}
 
-    .said {
-      position: relative;
-    }
+      .said {
+        position: relative;
+      }
 
-    .said[data-clamped] .body {
-      max-height: 18rem;
-      overflow: hidden;
-      mask-image: linear-gradient(black 70%, transparent);
-    }
+      .said[data-clamped] .body {
+        max-height: 18rem;
+        overflow: hidden;
+        mask-image: linear-gradient(black 70%, transparent);
+      }
 
-    .said gw-button.more {
-      margin-block-start: var(--gw-space-1, 0.25rem);
-    }
+      .said gw-button.more {
+        margin-block-start: var(--gw-space-1, 0.25rem);
+      }
 
-    ${fileStripStyles}
+      ${fileStripStyles}
 
-    /* A loose task list's box is inside its item's paragraph */
+      /* A loose task list's box is inside its item's paragraph */
     .body li:has(> p:first-child > input[type="checkbox"]) {
-      list-style: none;
-    }
+        list-style: none;
+      }
 
-    /* Code here is flat and as tall as it is long */
-    .body pre {
-      max-height: none;
-      padding: var(--gw-space-2, 0.5rem);
-      font-family: var(--gw-font-mono, monospace);
-      font-size: var(--gw-font-size-s, 0.875rem);
-      background: var(--gw-color-surface-default, rgb(128 128 128 / 0.12));
-      border: 0;
-    }
+      /* Code here is flat and as tall as it is long */
+      .body pre {
+        max-height: none;
+        padding: var(--gw-space-2, 0.5rem);
+        font-family: var(--gw-font-mono, monospace);
+        font-size: var(--gw-font-size-s, 0.875rem);
+        background: var(--gw-color-surface-default, rgb(128 128 128 / 0.12));
+        border: 0;
+      }
 
-    .body pre code {
-      font-size: inherit;
-    }
+      .body pre code {
+        font-size: inherit;
+      }
 
-    /* A very long word, marked by markdown.ts, wraps in a column of its own width */
-    .body [data-long] {
-      display: inline-block;
-      inline-size: min(20rem, 70vw);
-      overflow-wrap: anywhere;
-      vertical-align: top;
-    }
+      /* A very long word, marked by markdown.ts, wraps in a column of its own width */
+      .body [data-long] {
+        display: inline-block;
+        inline-size: min(20rem, 70vw);
+        overflow-wrap: anywhere;
+        vertical-align: top;
+      }
 
-    ${messageStyles}
+      ${messageStyles}
 
-    ${pictureViewerStyles}
+      ${pictureViewerStyles}
 
     ${workStyles}
 
     ${agentStyles}
     .divider {
-      display: flex;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-2, 0.5rem);
+        color: var(--gw-color-text-secondary, GrayText);
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
 
-    .divider::before,
-    .divider::after {
-      content: "";
-      flex: 1;
-      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
+      .divider::before,
+      .divider::after {
+        content: "";
+        flex: 1;
+        border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
+      }
 
-    .pending {
-      border: 1px dashed var(--gw-color-border-quiet, GrayText);
-    }
+      .pending {
+        border: 1px dashed var(--gw-color-border-quiet, GrayText);
+      }
 
-    .pending[data-status="failed"] {
-      border-color: var(--gw-color-border-danger, GrayText);
-    }
+      .pending[data-status="failed"] {
+        border-color: var(--gw-color-border-danger, GrayText);
+      }
 
-    .pending .status {
-      margin-inline-start: auto;
-      color: var(--gw-color-text-secondary, GrayText);
-    }
+      .pending .status {
+        margin-inline-start: auto;
+        color: var(--gw-color-text-secondary, GrayText);
+      }
 
-    .pending .text {
-      margin: 0;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
-    }
+      .pending .text {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
 
-    .pending .failure {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      margin-block-start: var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-danger, GrayText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+      .pending .failure {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--gw-space-2, 0.5rem);
+        margin-block-start: var(--gw-space-2, 0.5rem);
+        color: var(--gw-color-danger, GrayText);
+        font-size: var(--gw-font-size-s, 0.875rem);
+      }
 
-    .pending .failure p {
-      flex: 1 1 auto;
-      margin: 0;
-    }
+      .pending .failure p {
+        flex: 1 1 auto;
+        margin: 0;
+      }
 
-    /* Retry and Edit, or Edit and Cancel, wrap as one group */
-    .pending .actions {
-      display: flex;
-      flex: none;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-    }
-  `,
+      /* Retry and Edit, or Edit and Cancel, wrap as one group */
+      .pending .actions {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: var(--gw-space-2, 0.5rem);
+      }
+    `,
   ];
 
   declare private coordinators: ReadonlyMap<CoordinatorId, Coordinator>;
