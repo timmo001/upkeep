@@ -144,6 +144,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   let kept: Kept = { ...found, byHand: false, stopAfter: stopCutOffAfter };
   const writing = yield* Semaphore.make(1);
   const latch = yield* Latch.make(!waiting(kept));
+  // A hello that says no while sessions are still unchecked disarms only once
+  // they are, so the plugin goes on holding them until then
+  let disarm = false;
   const starting = new Map<string, number>();
   const uploads = new Map<string, number | undefined>();
 
@@ -218,13 +221,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     capable,
     telling: (value) =>
       value
-        ? Effect.flatMap(Clock.currentTimeMillis, (now) =>
-            update((old) =>
+        ? Effect.flatMap(Clock.currentTimeMillis, (now) => {
+            disarm = false;
+
+            return update((old) =>
               old.armed ? old : { ...old, armed: true, heard: now },
-            ),
-          )
+            );
+          })
         : Effect.void,
-    told: (value) => update((old) => ({ ...old, armed: value && old.armed })),
+    told: (value) =>
+      Effect.suspend(() => {
+        if (value) return Effect.void;
+
+        if (!Latch.isOpen(latch)) {
+          disarm = true;
+
+          return Effect.void;
+        }
+
+        return update((old) => ({ ...old, armed: false }));
+      }),
     byPlugin,
     forgetPlugin: (sessions) =>
       Effect.forEach(
@@ -238,7 +254,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     settled: latch.await,
     isSettled: Effect.sync(() => Latch.isOpen(latch)),
     close: Effect.asVoid(latch.close),
-    open: Effect.asVoid(latch.open),
+    open: Effect.suspend(() => {
+      const late = disarm;
+      disarm = false;
+
+      return Effect.andThen(
+        late ? update((old) => ({ ...old, armed: false })) : Effect.void,
+        Effect.asVoid(latch.open),
+      );
+    }),
     hold: (session) =>
       update((old) => ({
         ...old,

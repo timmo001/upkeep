@@ -255,6 +255,9 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (link !== links || going || !(yield* connected)) return;
 
+        // Slept past the deadline since the last full check: that one first
+        if (!all && (yield* cutOff)) return yield* recheck;
+
         const now = yield* guard.read;
 
         // Stopped while the others were asked about: the next check asks
@@ -305,7 +308,7 @@ export const make = Effect.gen(function* () {
       yield* turn
         .withPermit(
           Effect.gen(function* () {
-            if (unchecked) return;
+            if (unchecked || (yield* cutOff)) return;
 
             const before = (yield* guard.read).stopped;
 
