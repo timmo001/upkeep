@@ -4,7 +4,7 @@
  * guard over a file system held in memory.
  */
 import { expect, test } from "bun:test";
-import { MachineId, SessionId } from "@upkeep/api/ids";
+import { MachineId } from "@upkeep/api/ids";
 import { handOverAfter, stopCutOffAfter } from "@upkeep/api/moves/handover";
 import { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";

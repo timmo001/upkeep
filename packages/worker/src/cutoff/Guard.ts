@@ -38,7 +38,7 @@ export const Kept = Schema.Struct({
   held: Schema.Array(Schema.String),
 });
 
-export interface Kept extends Schema.Schema.Type<typeof Kept> {}
+export type Kept = typeof Kept.Type;
 
 /** How long a session just carried on may look idle before it's believed. */
 const startingFor = 30_000;

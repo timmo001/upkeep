@@ -326,7 +326,9 @@ const call = async (app: App, a: Act) => {
 
       if (Result.isSuccess(exit.value)) {
         const { id, from } = exit.value.success;
+
         moveNumber(app, id);
+
         if (!app.down.has(from)) app.asked.add(id);
       }
 
@@ -584,7 +586,8 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
       w.snapshots.moves;
 
     // Its worker stops by the deadline, so nothing may carry a session on sooner
-    for (const move of early) assert(false, "a-session-never-works-on-two", move);
+    for (const move of early)
+      assert(false, "a-session-never-works-on-two", move);
 
     for (const change of changedAfterEnd)
       assert(false, "an-ended-move-never-changes", change);
