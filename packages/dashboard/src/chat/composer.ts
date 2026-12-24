@@ -780,6 +780,9 @@ export class Composer extends LitElement {
 
   /** Where the trigger is that Escape closed the list on. */
   private dismissed: number | undefined;
+
+  /** Whether the arrows have moved through the open list's rows. */
+  private moved = false;
   private readonly heardRef = createRef<HTMLElement>();
   private readonly speakRef = createRef<HTMLElement>();
   private readonly clearRef = createRef<HTMLElement>();
@@ -1082,6 +1085,8 @@ export class Composer extends LitElement {
     query: string,
   ) {
     this.showing = { at, rows, query };
+    // It starts on its first row again, so no row has been moved to
+    this.moved = false;
     list.options = rows;
     list.query = query;
     list.show();
@@ -1128,8 +1133,8 @@ export class Composer extends LitElement {
 
   /**
    * Closes the list ahead of a key that isn't its to take: Enter after a
-   * command's whole name sends, and neither Enter nor Tab stops on a row that
-   * can't be picked.
+   * command's whole name sends, unless the arrows have moved to a row, and
+   * neither Enter nor Tab stops on a row that can't be picked.
    */
   private readonly beforeKey = {
     capture: true,
@@ -1140,13 +1145,28 @@ export class Composer extends LitElement {
       if (
         list?.open !== true ||
         event.isComposing ||
-        !(box instanceof HTMLTextAreaElement) ||
-        (event.key !== "Enter" && event.key !== "Tab")
+        !(box instanceof HTMLTextAreaElement)
       )
         return;
 
+      // The keys the list moves by, which it leaves alone with a modifier
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        if (
+          !event.shiftKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey
+        )
+          this.moved = true;
+
+        return;
+      }
+
+      if (event.key !== "Enter" && event.key !== "Tab") return;
+
       const whole =
         event.key === "Enter" &&
+        !this.moved &&
         this.showing?.at === 0 &&
         box.value.startsWith("/") &&
         readSlash(box.value.split(/\s/, 1).join(), this.catalog).kind !==
