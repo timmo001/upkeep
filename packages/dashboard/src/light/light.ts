@@ -51,6 +51,11 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { type Attached, sendingLabel, sizeLabel } from "../chat/attachments.ts";
 import {
+  fileStrip,
+  fileStripStyles,
+  type StripFile,
+} from "../chat/file-strip.ts";
+import {
   type Composer,
   type ComposerSend,
   readDraft,
@@ -64,7 +69,7 @@ import {
 } from "../chat/message-row.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
-import { phFile, phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
+import { phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
 import { type Ideas } from "./ideas.ts";
 import "./ideas.ts";
 import {
@@ -199,54 +204,7 @@ export class Light extends LitElement {
       white-space: pre-wrap;
     }
 
-    .files {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      margin: var(--gw-space-2, 0.5rem) 0 0;
-      padding: 0;
-      list-style: none;
-    }
-
-    .files li {
-      min-width: 0;
-      max-width: 100%;
-    }
-
-    .thumb {
-      display: block;
-      padding: 0;
-      border: var(--gw-border-width, 1px) solid
-        var(--gw-color-border-quiet, GrayText);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: none;
-      cursor: zoom-in;
-      overflow: hidden;
-    }
-
-    .thumb img {
-      display: block;
-      min-width: 3rem;
-      min-height: 3rem;
-      max-width: min(12rem, 60vw);
-      max-height: 8rem;
-      object-fit: cover;
-    }
-
-    .files gw-button {
-      max-width: 100%;
-    }
-
-    /* A long name gives way, so the size after it still shows */
-    .files .name {
-      display: inline-block;
-      max-width: min(14rem, 40vw);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      vertical-align: bottom;
-      white-space: nowrap;
-    }
+    ${fileStripStyles}
 
     h2 {
       margin: 0;
@@ -290,6 +248,8 @@ export class Light extends LitElement {
   /** Messages on their way, which finish even if the page is put away. */
   private readonly sending = new Set<Promise<void>>();
   private readonly fetching = new Set<string>();
+  /** Pictures asked for that didn't come. */
+  private readonly unshown = new Set<string>();
   private readonly copies = new Copies(
     this,
     { copy: "Copy message", copied: "Copied" },
@@ -531,6 +491,7 @@ export class Light extends LitElement {
 
     this.pictures = new Map();
     this.fetching.clear();
+    this.unshown.clear();
     this.cleared += 1;
   }
 
@@ -569,7 +530,12 @@ export class Light extends LitElement {
             this.keep(file.id, URL.createObjectURL(blob));
         })
         // It shows as its name until the thread next changes
-        .catch(() => undefined)
+        .catch(() => {
+          if (cleared !== this.cleared) return;
+
+          this.unshown.add(file.id);
+          this.requestUpdate();
+        })
         .finally(() => this.fetching.delete(file.id));
     }
   }
@@ -702,50 +668,36 @@ export class Light extends LitElement {
       });
   }
 
-  private nameView(name: string, bytes: number) {
-    return html`<span class="name">${name}</span> (${sizeLabel(bytes)})`;
+  private stripView(files: ReadonlyArray<StripFile>) {
+    return fileStrip({
+      files,
+      label: "Files",
+      openLabel: (name) => `Open ${name} full size`,
+      saveLabel: (name) => `Save ${name}`,
+      open: (src, name) => void this.viewer.value?.show({ src, name }),
+    });
   }
 
-  private thumbView(src: string, name: string) {
-    return html`<button
-      type="button"
-      class="thumb"
-      data-picture
-      aria-label=${`Open ${name} full size`}
-      @click=${() => void this.viewer.value?.show({ src, name })}
-    >
-      <img src=${src} alt=${name} />
-    </button>`;
+  private sentFile(file: RequestFile): StripFile {
+    return {
+      name: file.name,
+      size: sizeLabel(file.bytes),
+      // One that didn't come is its name, to save
+      picture: pictureTypes.has(file.mime)
+        ? (this.pictures.get(file.id) ??
+          (this.unshown.has(file.id) ? undefined : ""))
+        : undefined,
+      save: () => void this.download(file),
+    };
   }
 
-  private fileView(file: RequestFile) {
-    const picture = this.pictures.get(file.id);
-
-    return picture === undefined
-      ? html`<gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          icon=${phFile}
-          data-download
-          title=${`Save ${file.name}`}
-          @click=${() => void this.download(file)}
-          >${this.nameView(file.name, file.bytes)}</gw-button
-        >`
-      : this.thumbView(picture, file.name);
-  }
-
-  private pendingFileView(file: Attached) {
-    return file.preview !== undefined && pictureTypes.has(file.mime)
-      ? this.thumbView(file.preview, file.name)
-      : html`<gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          icon=${phFile}
-          disabled
-          >${this.nameView(file.name, file.bytes)}</gw-button
-        >`;
+  private waitingFile(file: Attached): StripFile {
+    return {
+      name: file.name,
+      size: sizeLabel(file.bytes),
+      picture: pictureTypes.has(file.mime) ? file.preview : undefined,
+      waiting: file.name,
+    };
   }
 
   private messageView(message: Message) {
@@ -776,9 +728,7 @@ export class Light extends LitElement {
       ${
         files.length === 0
           ? nothing
-          : html`<ul class="files" aria-label="Files">
-              ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
-            </ul>`
+          : this.stripView(files.map((file) => this.sentFile(file)))
       }
     </li>`;
   }
@@ -1010,12 +960,9 @@ export class Light extends LitElement {
                   ${
                     each.files.length === 0
                       ? nothing
-                      : html`<ul class="files" aria-label="Files">
-                          ${each.files.map(
-                            (file) =>
-                              html`<li>${this.pendingFileView(file)}</li>`,
-                          )}
-                        </ul>`
+                      : this.stripView(
+                          each.files.map((file) => this.waitingFile(file)),
+                        )
                   }
                 </li>`,
             )}

@@ -162,7 +162,6 @@ import {
   phCaretDown,
   phCaretLeft,
   phCaretUp,
-  phFile,
   phInfo,
   phLink,
   phPencilSimple,
@@ -174,6 +173,7 @@ import type { MoreSelected } from "./menu.ts";
 import type { ShareDialog } from "./share.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import { type Attached, sendingLabel, sizeLabel } from "./attachments.ts";
+import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
 import { save, stored, upload } from "./files.ts";
 import {
   askingUnder,
@@ -608,33 +608,7 @@ export class Chat extends LitElement {
       margin-block-start: var(--gw-space-1, 0.25rem);
     }
 
-    .images {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--gw-space-2, 0.5rem);
-      padding: 0;
-      margin: var(--gw-space-2, 0.5rem) 0 0;
-      list-style: none;
-    }
-
-    .images .thumb {
-      display: block;
-      padding: 0;
-      border: 1px solid var(--gw-color-border-quiet, GrayText);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: none;
-      cursor: zoom-in;
-      overflow: hidden;
-    }
-
-    .images .thumb img {
-      display: block;
-      min-width: 3rem;
-      min-height: 3rem;
-      max-width: min(12rem, 40vw);
-      max-height: 8rem;
-      object-fit: cover;
-    }
+    ${fileStripStyles}
 
     /* Text reads as gw-markdown draws it on the simple page */
     .body {
@@ -772,31 +746,6 @@ export class Chat extends LitElement {
       overflow-wrap: anywhere;
     }
 
-    .pending .files {
-      display: flex;
-      flex-wrap: wrap;
-      gap: var(--gw-space-2, 0.5rem);
-      margin: var(--gw-space-2, 0.5rem) 0 0;
-      padding: 0;
-      list-style: none;
-      color: var(--gw-color-text-secondary, GrayText);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    .pending .files li {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--gw-space-2, 0.5rem);
-      min-inline-size: 0;
-    }
-
-    .pending .files img {
-      inline-size: 2.5rem;
-      block-size: 2.5rem;
-      border-radius: var(--gw-radius-s, 0.25rem);
-      object-fit: cover;
-    }
-
     .pending .failure {
       display: flex;
       flex-wrap: wrap;
@@ -906,6 +855,8 @@ export class Chat extends LitElement {
   private readonly pictures = new Map<string, string | undefined>();
   /** The listed files that couldn't be fetched when asked for. */
   private readonly unfetched = new Set<string>();
+  /** Pictures asked for that didn't come, which show as their name. */
+  private readonly unshown = new Set<string>();
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
@@ -2787,14 +2738,14 @@ export class Chat extends LitElement {
     this.openImage(images, index);
   }
 
+  private readonly showPicture = (src: string, name: string) => {
+    void this.viewer.value?.show({ src, name });
+  };
+
   private openImage(images: ReadonlyArray<ImagePart>, index: number) {
     const image = images[index];
 
-    if (image !== undefined)
-      void this.viewer.value?.show({
-        src: sourceOf(image),
-        name: image.name,
-      });
+    if (image !== undefined) this.showPicture(sourceOf(image), image.name);
   }
 
   /** A listed picture's address, fetched the first time it's drawn. */
@@ -2816,6 +2767,12 @@ export class Chat extends LitElement {
         // asked for again at the next draw
         if (!(error instanceof Refused && error.status !== 0))
           this.pictures.delete(file.id);
+
+        // Once, or a redraw would ask again and again while it can't be had
+        if (this.unshown.has(file.id)) return;
+
+        this.unshown.add(file.id);
+        this.requestUpdate();
       },
     );
 
@@ -2838,33 +2795,39 @@ export class Chat extends LitElement {
     this.requestUpdate();
   }
 
-  /** A file a message carried: a picture as a thumbnail, anything else to save. */
-  private fileView(file: FilePart) {
+  /** A file a message carried, as the strip draws it. */
+  private sentFile(file: FilePart): StripFile {
     const picture = pictureTypes.has(file.mime)
-      ? this.picture(file)
+      ? // One that can't be had is its name, to save
+        (this.picture(file) ?? (this.unshown.has(file.id) ? undefined : ""))
       : undefined;
 
-    return picture === undefined
-      ? html`<gw-button
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          icon=${phFile}
-          data-download
-          title=${`Save ${file.name}`}
-          @click=${() => void this.download(file)}
-          >${file.name} ·
-          ${this.unfetched.has(file.id) ? "couldn't get it" : file.size}</gw-button
-        >`
-      : html`<button
-          type="button"
-          class="thumb"
-          aria-label=${`Open ${file.name} full size`}
-          @click=${() =>
-            void this.viewer.value?.show({ src: picture, name: file.name })}
-        >
-          <img src=${picture} alt=${file.name} />
-        </button>`;
+    return {
+      name: file.name,
+      size: this.unfetched.has(file.id) ? "couldn't get it" : file.size,
+      picture,
+      save: () => void this.download(file),
+    };
+  }
+
+  private strip(
+    files: ReadonlyArray<StripFile>,
+    label: string,
+    skills: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  ) {
+    return fileStrip({
+      files,
+      label,
+      openLabel: (name) => `Open ${name} full size`,
+      saveLabel: (name) => `Save ${name}`,
+      open: this.showPicture,
+      chips: skills.map(
+        (skill) =>
+          html`<li data-skill=${skill.id}>
+            <gw-chip icon=${phPuzzlePiece}>${skill.name} · skill</gw-chip>
+          </li>`,
+      ),
+    });
   }
 
   /** What was said in one message: its Markdown, folded when it's long, and a link to Decisions when it asked him something. */
@@ -2896,39 +2859,20 @@ export class Chat extends LitElement {
             </div>`
       }
       ${
-        images.length === 0
+        images.length === 0 && files.length === 0 && skills.length === 0
           ? nothing
-          : html`<ul class="images" data-images>
-              ${images.map(
-                (image, index) =>
-                  html`<li>
-                    <button
-                      type="button"
-                      class="thumb"
-                      data-image=${index}
-                      aria-label=${`Open ${image.name} full size`}
-                      @click=${() => this.openImage(images, index)}
-                    >
-                      <img src=${sourceOf(image)} alt=${image.name} />
-                    </button>
-                  </li>`,
-              )}
-            </ul>`
-      }
-      ${
-        files.length === 0 && skills.length === 0
-          ? nothing
-          : html`<ul class="images" data-attached>
-              ${skills.map(
-                (skill) =>
-                  html`<li data-skill=${skill.id}>
-                    <gw-chip icon=${phPuzzlePiece}
-                      >${skill.name} · skill</gw-chip
-                    >
-                  </li>`,
-              )}
-              ${files.map((file) => html`<li>${this.fileView(file)}</li>`)}
-            </ul>`
+          : this.strip(
+              [
+                ...images.map((image, index) => ({
+                  name: image.name,
+                  picture: sourceOf(image),
+                  image: index,
+                })),
+                ...files.map((file) => this.sentFile(file)),
+              ],
+              "Attached",
+              skills,
+            )
       }
       ${
         long
@@ -3329,27 +3273,16 @@ export class Chat extends LitElement {
       ${
         entry.files === undefined && entry.skills === undefined
           ? nothing
-          : html`<ul class="files" data-files>
-              ${entry.skills?.map(
-                (skill) =>
-                  html`<li data-skill=${skill.id}>
-                    <gw-chip icon=${phPuzzlePiece}
-                      >${skill.name} · skill</gw-chip
-                    >
-                  </li>`,
-              )}
-              ${entry.files?.map(
-                (file) =>
-                  html`<li data-file=${file.name}>
-                    ${
-                      file.preview === undefined
-                        ? nothing
-                        : html`<img src=${file.preview} alt="" data-thumb />`
-                    }
-                    <span>${file.name} · ${sizeLabel(file.bytes)}</span>
-                  </li>`,
-              )}
-            </ul>`
+          : this.strip(
+              (entry.files ?? []).map((file) => ({
+                name: file.name,
+                size: sizeLabel(file.bytes),
+                picture: file.preview,
+                waiting: file.name,
+              })),
+              "Attached",
+              entry.skills ?? [],
+            )
       }
       ${
         entry.command !== undefined &&
