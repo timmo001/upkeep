@@ -251,12 +251,13 @@ const namedCommands = (commands: ReadonlyArray<string>) => {
     }),
   );
 
-  return commands
-    .filter(
-      (command) => !lookups.has(commandsOf(command)[0]?.words.join(" ") ?? ""),
-    )
-    .map((command) => ({ name: nameOf(command) }))
-    .filter(({ name }) => name !== "");
+  return commands.flatMap((command) => {
+    if (lookups.has(commandsOf(command)[0]?.words.join(" ") ?? "")) return [];
+
+    const name = nameOf(command);
+
+    return name === "" ? [] : [{ name }];
+  });
 };
 
 const languages: Readonly<Record<Script["language"], string>> = {
