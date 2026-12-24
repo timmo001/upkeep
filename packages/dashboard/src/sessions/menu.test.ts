@@ -189,6 +189,41 @@ propTest(
 );
 
 propTest(
+  "a waiting start offers only Open, Copy session ID and Cancel start, whatever its state and machines, and no preset or machine takes it",
+  property(state, gen.bool(), (each, own) => {
+    const items = menuOf(
+      {
+        machine: "station",
+        coordinator: own,
+        queued: true,
+        where: whereOf(["station", "desktop"], ["desktop"], ["desktop"]),
+      },
+      each,
+    );
+
+    expect(items.map((item) => [item.value, item.label])).toEqual([
+      ["open", "Open"],
+      ["copy-id", "Copy session ID"],
+      ["archive", "Cancel start"],
+    ]);
+
+    const rows = [
+      rowOf(1, "idle", 0, { queued: true, title: "t", machine: "station" }),
+    ];
+
+    for (const preset of [
+      { kind: "idle" },
+      { kind: "older", days: 1 },
+      { kind: "title", title: "t" },
+      { kind: "machine", machine: "station" },
+    ] as const)
+      expect(presetIds(preset, rows, new Set(), 10 * 86_400_000)).toEqual([]);
+
+    expect(machinesOf(rows)).toEqual([]);
+  }),
+);
+
+propTest(
   "Move is offered to any machine but its own, and is greyed out with a reason while it's moving or its machine is offline",
   property(
     state,

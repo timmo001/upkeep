@@ -94,6 +94,8 @@ export interface MenuTarget {
   readonly machine?: string | undefined;
   readonly move?: Move | undefined;
   readonly where?: Elsewhere;
+  /** A start waiting for a machine: nothing runs, so it can only be opened, copied or cancelled. */
+  readonly queued?: boolean | undefined;
 }
 
 /** Open, the first item of every menu: a coordinator with no session of its own has only this. */
@@ -236,8 +238,34 @@ const focusItem = (target: MenuTarget): MenuItem => {
   return item;
 };
 
-/** The items of a session's menu, in the order they show: Open, Rename, a coordinator's Add to home screen in the app, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. */
+const copyIdItem: MenuItem = {
+  value: "copy-id",
+  label: "Copy session ID",
+  icon: phCopy,
+};
+
+/** A waiting start's menu: ending it is what drops it before it runs. */
+const queuedItems: ReadonlyArray<MenuItem> = [
+  openItem,
+  copyIdItem,
+  {
+    value: "archive",
+    label: "Cancel start",
+    description: "Drops this waiting start before it runs",
+    icon: phX,
+    separator: true,
+    danger: true,
+  },
+];
+
+/** The items of a session's menu, in the order they show: Open, Rename, a coordinator's Add to home screen in the app, Bring to front, Move, Stop while it's in a turn, the copies, Select, and Archive last under a separator. A waiting start has only `queuedItems`. */
 export const menuItems = (
+  session: SessionId,
+  target: MenuTarget,
+): ReadonlyArray<MenuItem> =>
+  target.queued === true ? queuedItems : liveItems(session, target);
+
+const liveItems = (
   session: SessionId,
   target: MenuTarget,
 ): ReadonlyArray<MenuItem> => [
@@ -256,7 +284,7 @@ export const menuItems = (
         },
       ]
     : []),
-  { value: "copy-id", label: "Copy session ID", icon: phCopy },
+  copyIdItem,
   {
     value: "copy-resume",
     label: "Copy resume command",
@@ -319,14 +347,15 @@ export const presetOf = (value: string): Preset | "clear" | undefined => {
   return undefined;
 };
 
-/** Whether a preset takes the row: not a coordinator's own session, not mid-work, and what the preset asks. */
+/** Whether a preset takes the row: not a coordinator's own session, not a waiting start or mid-work, and what the preset asks. */
 const takes = (
   preset: Preset,
   row: Row,
   open: ReadonlySet<WorkId>,
   now: number,
 ) => {
-  if (row.role === "coordinator" || busy(row.state)) return false;
+  if (row.role === "coordinator" || row.queued === true || busy(row.state))
+    return false;
 
   switch (preset.kind) {
     case "older":
@@ -358,7 +387,9 @@ export const machinesOf = (rows: Iterable<Row>): ReadonlyArray<string> =>
   [
     ...new Set(
       [...rows].flatMap((row) =>
-        row.role !== "coordinator" && row.machine !== undefined
+        row.role !== "coordinator" &&
+        row.queued !== true &&
+        row.machine !== undefined
           ? [row.machine]
           : [],
       ),

@@ -213,9 +213,17 @@ handovers between coordinators. The count shows on the header's jump button.
 The right column's **Machines** card has a line for each machine on every
 coordinator: its memory and processor use, **Busy** when it takes nothing new,
 what's short when it's stressed, **Off** when its worker isn't connected, and
-**Connected** before it has a reading. Stressed machines come first, then busy,
-calm and off, each by name. Press the card for each machine's reason, meters,
-load, agents and runs, and its System Bridge.
+**Connected** before it has a reading. One held back says why instead: **Full
+screen**, **On battery**, **Low disk**, or **No reading** when its load stopped
+arriving. Stressed machines come first, then busy and held ones, calm and off,
+each by name. While agents wait for a machine, a line under the card says how
+many. Press the card for each machine's reason, meters, load, agents and runs,
+and its System Bridge; a calm machine someone is at is marked **In use**, as
+its limits are lower.
+
+A waiting agent shows in the left column as **waiting for a machine**. Its menu
+has **Cancel start**, and so does its chat, which moves to the agent by itself
+once it starts.
 
 While a machine is stressed and the right column isn't showing (on a phone, or
 with the column closed), a red strip under the header names it, with a button
@@ -362,7 +370,8 @@ in a toast.
 - **Machines**, a card for each machine: its load, the agents and runs on it,
   free disk, power, what it takes, its version, a pending restart, its System
   Bridge and **Rename**. An off machine says when it was last seen. Below the
-  cards are the limits for busy and stressed, with **Use defaults**.
+  cards are the limits for busy and stressed, the lower ones while a machine is
+  in use and the least free disk, with **Use defaults**.
 - **Backups**, and **Notifications**, the push subscriptions.
 - **Coordinators**: each one's description, remit and the machines its workers
   use, in order. A remit change shows where a sample routes now and after, and

@@ -55,6 +55,8 @@ import {
   remoteContext,
   runningContext,
   Running,
+  Waiting,
+  waitingContext,
   type Selected,
   selectedContext,
   SelectLike,
@@ -589,6 +591,15 @@ export class App extends LitElement {
 
     this.addEventListener("upkeep-running", (event) => {
       if (event instanceof Running) running.setValue(event.count);
+    });
+
+    const waiting = new ContextProvider(this, {
+      context: waitingContext,
+      initialValue: 0,
+    });
+
+    this.addEventListener("upkeep-waiting", (event) => {
+      if (event instanceof Waiting) waiting.setValue(event.count);
     });
     this.addEventListener("upkeep-select-like", (event) => {
       if (!(event instanceof SelectLike)) return;

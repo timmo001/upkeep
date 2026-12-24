@@ -53,6 +53,8 @@ export interface Row {
   readonly contextPct?: number;
   /** Idle because a turn failed and nothing carried it on. */
   readonly stopped?: boolean;
+  /** A start waiting for a machine with room: nothing runs yet, and `machine` is only where it's likely to go. */
+  readonly queued?: boolean;
 }
 
 export interface Node {
@@ -102,6 +104,7 @@ export const rowOf = (session: Session): Row => ({
   ...(session.contextPct !== undefined && { contextPct: session.contextPct }),
   ...(session.state === "idle" &&
     session.stopped !== undefined && { stopped: true }),
+  ...(session.queued === true && { queued: true }),
 });
 
 const byAge = (a: Row, b: Row) => a.since - b.since || a.id.localeCompare(b.id);
@@ -121,7 +124,8 @@ const sameRow = (a: Row, b: Row) =>
   a.stateSince === b.stateSince &&
   a.activity === b.activity &&
   a.contextPct === b.contextPct &&
-  a.stopped === b.stopped;
+  a.stopped === b.stopped &&
+  a.queued === b.queued;
 
 const order = (coordinators: ReadonlyArray<Coordinator>, home: Home) =>
   inOrder(
@@ -334,6 +338,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     ...(item.activity !== undefined && { activity: item.activity }),
     ...(item.contextPct !== undefined && { contextPct: item.contextPct }),
     ...(item.state === "idle" && item.stopped === true && { stopped: true }),
+    ...(item.queued === true && { queued: true }),
   };
 
   if (known !== undefined && sameRow(known, next)) return tree;

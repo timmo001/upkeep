@@ -100,6 +100,7 @@ export class SessionMenu extends LitElement {
       pin: boolean,
       machine: string,
       moving: Moving | undefined,
+      queued: boolean | undefined,
     ) =>
       menuItems(session, {
         title,
@@ -107,6 +108,7 @@ export class SessionMenu extends LitElement {
         coordinator: own,
         pin,
         machine,
+        queued,
         ...(moving !== undefined && {
           move: holding(moving.moves, session),
           where: elsewhereOf(moving.machines, moving.targets),
@@ -237,6 +239,7 @@ export class SessionMenu extends LitElement {
           pin,
           session.machine,
           this.moving.value,
+          session.queued,
         )
       : pin
         ? unstarted

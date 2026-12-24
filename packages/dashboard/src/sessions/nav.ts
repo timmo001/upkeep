@@ -91,7 +91,8 @@ export const chipOf = (
     return { chip: "stopped with an error", tone: "danger" as const };
 
   const elapsed = since(row.stateSince, now);
-  const state = elapsed === "now" ? row.state : `${row.state} ${elapsed}`;
+  const words = row.queued === true ? "waiting for a machine" : row.state;
+  const state = elapsed === "now" ? words : `${words} ${elapsed}`;
 
   return {
     chip:

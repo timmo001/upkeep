@@ -984,6 +984,7 @@ export class Chat extends LitElement {
       state: session.state,
       coordinator: false,
       machine: session.machine,
+      queued: session.queued,
       ...(moving !== undefined && {
         move: holding(moving.moves, session.id),
         where: elsewhereOf(moving.machines, moving.targets),
@@ -1542,6 +1543,12 @@ export class Chat extends LitElement {
     const successor = (found: SessionId | undefined) =>
       this.revise(id, (view) => ({ ...view, successor: found }));
 
+    /** A waiting start launched as `found`: the chat goes over to it, so it's watched as it starts. */
+    const launched = (found: SessionId) => {
+      if (this.following === id)
+        this.selectedConsumer.value?.selectSession(found);
+    };
+
     /** The session landed on another machine: what was followed there is gone, so follow it again where it is. */
     const relocated = () => {
       if (this.following === id) this.restream();
@@ -1626,14 +1633,20 @@ export class Chat extends LitElement {
       let kinListed = false;
       let machine = session.machine;
 
+      const waiting = session.queued === true;
+
       yield* sessions.changes().pipe(
         Stream.filter(
           (each) =>
             each.id === id ||
+            // A waiting start can launch under another coordinator, when its own retired
+            (waiting && each.replaces === id) ||
             each.owner.coordinator === session.owner.coordinator,
         ),
         Stream.runForEach((each) =>
           Effect.sync(() => {
+            if (waiting && each.replaces === id) launched(each.id);
+
             if (each.id === id && session.state !== "ended") changed(each);
 
             if (each.id === id && each.machine !== machine) {
@@ -1680,6 +1693,13 @@ export class Chat extends LitElement {
       });
 
       family(all);
+
+      // It may have launched before the changes were followed
+      const already = waiting
+        ? all.find((each) => each.replaces === id)
+        : undefined;
+
+      if (already !== undefined) launched(already.id);
 
       for (const each of earlyKin) kin(each);
 
@@ -3455,6 +3475,35 @@ export class Chat extends LitElement {
     throw new Error(failed);
   }
 
+  private queuedBanner(session: Session) {
+    return html`<gw-alert class="move" tone="info" data-banner="queued"
+      >Waiting for a machine with room. It starts automatically once one is
+      free.<gw-button
+        slot="actions"
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        data-cancel-start
+        @click=${() => this.cancelStart(session)}
+        >Cancel start</gw-button
+      ></gw-alert
+    >`;
+  }
+
+  /** Drops a waiting start and goes back to the coordinator, as its menu's Cancel start does. */
+  private cancelStart(session: Session) {
+    const { remote } = this;
+    const selected = this.selectedConsumer.value;
+
+    if (remote === undefined) return;
+
+    if (selected?.session === session.id) selected.select(selected.coordinator);
+
+    void Actions.archiveSessions(remote, [
+      { id: session.id, title: capitalised(session.title) },
+    ]);
+  }
+
   private banner(coordinator: Coordinator | undefined) {
     return html`${this.moveBanner()}${this.statusBanner(coordinator)}`;
   }
@@ -3487,6 +3536,9 @@ export class Chat extends LitElement {
               >`
         }
       </p>`;
+
+    if (this.view.session?.queued === true && status === "live")
+      return this.queuedBanner(this.view.session);
 
     if (status === "unreachable")
       return html`<p class="banner" role="status" data-banner="unreachable">

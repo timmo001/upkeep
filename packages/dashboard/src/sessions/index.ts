@@ -79,6 +79,7 @@ import {
   openContext,
   remoteContext,
   Running,
+  Waiting,
   selectedContext,
   SelectLike,
   serverContext,
@@ -482,6 +483,8 @@ export class Sessions extends LitElement {
   private loaded = false;
   /** The running count the page was last told, so it hears of a change only. */
   private told = -1;
+  /** The same for the starts waiting for a machine. */
+  private toldWaiting = -1;
   private remote: Remote | undefined;
   private watching: Fiber.Fiber<void> | undefined;
   private refreshing: ReturnType<typeof setInterval> | undefined;
@@ -1052,6 +1055,7 @@ export class Sessions extends LitElement {
           coordinator: own,
           pin,
           machine: row.machine,
+          queued: row.queued,
           ...(moving !== undefined && {
             move: holding(moving.moves, row.id),
             where: elsewhereOf(moving.machines, moving.targets),
@@ -1678,13 +1682,22 @@ export class Sessions extends LitElement {
     }
 
     let running = 0;
+    let waiting = 0;
 
-    for (const row of this.tree.rows.values())
+    for (const row of this.tree.rows.values()) {
       if (row.state === "running" || row.state === "starting") running += 1;
+
+      if (row.queued === true) waiting += 1;
+    }
 
     if (running !== this.told) {
       this.told = running;
       this.dispatchEvent(new Running(running));
+    }
+
+    if (waiting !== this.toldWaiting) {
+      this.toldWaiting = waiting;
+      this.dispatchEvent(new Waiting(waiting));
     }
   }
 }

@@ -163,13 +163,17 @@ export class About extends Sheet {
       },
       { label: "Doing", value: session.why },
       { label: "Role", value: session.role },
-      {
-        label: "Machine",
-        value:
-          this.moving.value?.machines.find(
-            (machine) => machine.id === session.machine,
-          )?.name ?? session.machine,
-      },
+      ...(session.queued === true
+        ? []
+        : [
+            {
+              label: "Machine",
+              value:
+                this.moving.value?.machines.find(
+                  (machine) => machine.id === session.machine,
+                )?.name ?? session.machine,
+            },
+          ]),
       { label: "Model", value: session.profile },
       ...(session.moved === undefined
         ? []
