@@ -254,7 +254,8 @@ machine can take it, though one already leased keeps going. A machine also takes
 no more new sessions within 30 seconds than it has lanes (one while someone is at
 it), and runs one run at a time while someone is at it. A machine whose worker
 reports no load is never held back. One that does report is `stale` on a new
-connection, such as after a server restart, until its first report is in.
+connection, such as after a server restart, until its first report is in, and
+for 35 seconds at most.
 
 A run for one machine still goes to it when it's full, stressed, low on disk or
 stale, as its own update and clean-up are what clear that. On battery or with
