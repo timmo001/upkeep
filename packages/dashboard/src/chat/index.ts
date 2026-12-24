@@ -293,8 +293,8 @@ const rowsOf = (scroller: HTMLElement) =>
 interface Hold extends Place {
   readonly until: number;
   readonly foot?: boolean;
-  /** Selects what is held, inside the row. */
-  readonly within?: string;
+  /** What is held inside the row, and where the row's foot sat, which holds it until that's drawn. */
+  readonly within?: { readonly selector: string; readonly end: number };
 }
 
 /** How long a place is held while older messages' rows are drawn, which can take a moment. */
@@ -1450,10 +1450,18 @@ export class Chat extends LitElement {
 
     const virtualizer = this.virtualizer.getVirtualizer();
 
-    if ("foot" in place && place.foot === true) {
+    // What's held inside a row can't be placed from the row's top, only its foot
+    const foot =
+      "within" in place && place.within !== undefined
+        ? place.within.end
+        : "foot" in place && place.foot === true
+          ? place.top
+          : undefined;
+
+    if (foot !== undefined) {
       const end = virtualizer.measurementsCache[index]?.end;
 
-      return end === undefined ? undefined : end - place.top;
+      return end === undefined ? undefined : end - foot;
     }
 
     const start = virtualizer.getOffsetForIndex(index, "start");
@@ -1480,16 +1488,20 @@ export class Chat extends LitElement {
     );
 
     const held =
-      hold.within === undefined ? row : scroller.querySelector(hold.within);
+      hold.within === undefined
+        ? row
+        : scroller.querySelector(hold.within.selector);
 
-    // Nothing to measure in a row that's there means it isn't drawn yet
+    if (hold.within !== undefined && row !== undefined) this.watchRow(row);
+
+    // What isn't drawn yet is in a row still growing, so its foot says where it goes
     const delta = held
       ? held.getBoundingClientRect()[hold.foot === true ? "bottom" : "top"] -
         edge -
         hold.top
-      : row === undefined
+      : row === undefined || hold.within === undefined
         ? (this.scrollFor(hold) ?? scroller.scrollTop) - scroller.scrollTop
-        : 0;
+        : row.getBoundingClientRect().bottom - edge - hold.within.end;
 
     if (Math.abs(delta) <= 0.5) return;
 
@@ -1500,6 +1512,23 @@ export class Chat extends LitElement {
       ...hold,
       until: Math.max(hold.until, performance.now() + holdFor),
     };
+  }
+
+  /** Holds the place again as soon as the watched row draws more, rather than at the page's next update. */
+  private readonly drawing = new ResizeObserver(() => {
+    const scroller = this.scroller.value;
+
+    if (scroller !== undefined && !this.pinned) this.holdPlace(scroller);
+  });
+
+  private watched: Element | undefined;
+
+  private watchRow(row: Element) {
+    if (row === this.watched) return;
+
+    this.drawing.disconnect();
+    this.drawing.observe(row);
+    this.watched = row;
   }
 
   /** What of the first row in view to hold where it is while older messages load above it, and the message its row is then found by. */
@@ -1552,7 +1581,10 @@ export class Chat extends LitElement {
             : {
                 key: item.key,
                 top: inView(leaf).top - edge,
-                within: `[data-${name}="${CSS.escape(leaf.getAttribute(`data-${name}`) ?? "")}"]`,
+                within: {
+                  selector: `[data-${name}="${CSS.escape(leaf.getAttribute(`data-${name}`) ?? "")}"]`,
+                  end: inView(row).bottom - edge,
+                },
               },
       };
     }
