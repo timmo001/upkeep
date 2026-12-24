@@ -920,16 +920,21 @@ test("attached files are read back only by their sender and the server's own cal
           return { status: response.status, body: yield* response.json };
         });
 
-      const upload = (as: string, name: string, mime: string, size?: number) =>
+      // A PNG's first bytes, so what says it's one is kept as one
+      const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+
+      const svg = new TextEncoder().encode("<svg/>");
+
+      const upload = (
+        as: string,
+        name: string,
+        mime: string,
+        body: Uint8Array = mime === "image/png" ? png : svg,
+      ) =>
         post(
           `${requestFilesPath}?name=${encodeURIComponent(name)}`,
           as,
-          HttpClientRequest.bodyUint8Array(
-            size === undefined
-              ? new TextEncoder().encode("<svg/>")
-              : new Uint8Array(size),
-            mime,
-          ),
+          HttpClientRequest.bodyUint8Array(body, mime),
         );
 
       const fileOf = (uploaded: { readonly body: unknown }) =>
@@ -992,9 +997,19 @@ test("attached files are read back only by their sender and the server's own cal
           (yield* read("file_..%2F..%2Fupkeep.db", dashboard)).status,
         ],
         uploads: [
-          (yield* upload(plugin, "no.png", "image/png")).status,
-          (yield* upload(theirs, "big.bin", "", maxAttachmentBytes + 1)).status,
-          (yield* upload(theirs, "full.bin", "", maxAttachmentBytes)).status,
+          (yield* upload(worker, "no.png", "image/png")).status,
+          (yield* upload(
+            theirs,
+            "big.bin",
+            "",
+            new Uint8Array(maxAttachmentBytes + 1),
+          )).status,
+          (yield* upload(
+            theirs,
+            "full.bin",
+            "",
+            new Uint8Array(maxAttachmentBytes),
+          )).status,
         ],
       };
 
@@ -1036,6 +1051,59 @@ test("attached files are read back only by their sender and the server's own cal
         ),
       };
 
+      // A reply's file is the plugin's own until the reply takes it
+      const clip = yield* fileOf(
+        yield* upload(plugin, "door.png", "image/png"),
+      );
+
+      const mislabelled = yield* fileOf(
+        yield* upload(theirs, "page.png", "image/png", svg),
+      );
+
+      const asked = Option.getOrThrow(decodeMessage(sent.body)).id;
+
+      const openers = Effect.forEach([theirs, another, dashboard], (as) =>
+        Effect.map(read(clip.id, as), ({ status }) => status),
+      );
+
+      const requesting = <A, E>(
+        token: string,
+        call: (requests: RequestsService["Service"]) => Effect.Effect<A, E>,
+      ) =>
+        HttpServer.addressFormattedWith((address) =>
+          Effect.flatMap(RequestsService, call).pipe(
+            Effect.provide(remote(address, token)),
+          ),
+        );
+
+      const reply = (files: ReadonlyArray<string>) =>
+        requesting(plugin, (requests) =>
+          requests.reply({ request: asked, text: "", files }),
+        ).pipe(
+          Effect.as("sent"),
+          Effect.catch((error) => Effect.succeed(error._tag)),
+        );
+
+      const listed = requesting(theirs, (requests) => requests.list({}));
+
+      const replied = {
+        unbound: yield* openers,
+        lightClaims: (yield* send(theirs, "Mine now", [clip.id])).status,
+        refused: yield* reply([clip.id, "file_00000000000000000000000000"]),
+        nothing: [(yield* listed).length, yield* openers],
+        sent: yield* reply([clip.id]),
+        bound: yield* openers,
+        shown: (yield* listed)
+          .at(-1)
+          ?.files?.map((file) => file.id === clip.id),
+        again: yield* reply([clip.id]),
+      };
+
+      yield* requesting(theirs, (requests) => requests.fresh());
+
+      const cleared = yield* openers;
+      const served = (yield* read(mislabelled.id, dashboard)).type;
+
       const folder = `${stateDir}/requests`;
       const onDisk = (yield* fs.readDirectory(folder)).length;
       const mode = Number((yield* fs.stat(`${folder}/${picture.id}`)).mode);
@@ -1055,6 +1123,9 @@ test("attached files are read back only by their sender and the server's own cal
         ids: [picture.id, drawing.id],
         kept: [mine.id, note.id],
         shared,
+        replied,
+        cleared,
+        served,
         ...before,
         mode: mode & 0o777,
         onDisk,
@@ -1076,7 +1147,6 @@ test("attached files are read back only by their sender and the server's own cal
     status: 200,
     type: "image/png",
     sniff: "nosniff",
-    text: "<svg/>",
   });
   expect(result.picture.disposition).toBeUndefined();
   expect(result.drawing).toMatchObject({
@@ -1095,8 +1165,21 @@ test("attached files are read back only by their sender and the server's own cal
     // Past the claim, with only the away machine to stop it
     said: "NoRunner",
   });
+  expect(result.replied).toEqual({
+    unbound: [404, 404, 200],
+    lightClaims: 404,
+    refused: "NotDelivered",
+    nothing: [1, [404, 404, 200]],
+    sent: "sent",
+    bound: [200, 404, 200],
+    shown: [true],
+    again: "NotDelivered",
+  });
+  expect(result.cleared).toEqual([404, 404, 200]);
+  // Claimed as a picture, its bytes say otherwise
+  expect(result.served).toBe("application/octet-stream");
   expect(result.mode).toBe(0o600);
-  expect(result.onDisk).toBe(5);
+  expect(result.onDisk).toBe(7);
   // Revoking a light token takes its files and leaves the user's
   expect(result.left.toSorted()).toEqual(result.kept.toSorted());
   expect(result.gone).toBe(404);

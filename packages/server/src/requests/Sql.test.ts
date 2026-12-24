@@ -437,7 +437,9 @@ test("a request takes only the sender's unbound files, starts or wakes General w
           files: spec.files?.map((id) => id === mine.id),
           words:
             spec.handover.includes("(no words; files attached)") &&
-            spec.handover.includes("> mine.png (image/png, 3 B)"),
+            spec.handover.includes(
+              "> mine.png (application/octet-stream, 3 B)",
+            ),
         })),
         woken: (yield* Ref.get(wakes)).length,
         read: before.map((message) =>

@@ -13,8 +13,11 @@
 import {
   maxAttachmentBytes,
   maxAttachmentsBytes,
+  pictureTypes,
   RequestFile,
   RequestFileId,
+  sniffBytes,
+  sniffedType,
 } from "@upkeep/api/files";
 import { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
@@ -58,6 +61,8 @@ export interface Upload {
 export interface Kept {
   readonly file: RequestFile;
   readonly thread: string;
+  /** The message it went with was there at a start from scratch. */
+  readonly cleared: boolean;
   readonly body: Stream.Stream<Uint8Array>;
 }
 
@@ -73,12 +78,15 @@ export class Files extends Context.Service<
     /**
      * Binds these files to what they go with (a request, or a message to a
      * session), or none of them: each must be an unbound one of the thread's,
-     * and together they hold at most a message's cap.
+     * and together they hold at most a message's cap. `moveTo` puts them in
+     * that thread as they're bound, as a reply's files go to whoever asked; it
+     * needs a transaction around it, so a refusal moves nothing.
      */
     readonly bind: (input: {
       readonly thread: string;
       readonly to: string;
       readonly files: ReadonlyArray<string>;
+      readonly moveTo?: string;
     }) => Effect.Effect<ReadonlyArray<RequestFile>, NotDelivered>;
     /** Sets the files bound to `to` free for another to bind. */
     readonly unbind: (to: string) => Effect.Effect<void>;
@@ -227,11 +235,13 @@ const cleanName = (name: string) => {
 
 const mimePattern = /^[a-z0-9!#$&^_.+-]{1,127}\/[a-z0-9!#$&^_.+-]{1,127}$/;
 
+const plainBytes = "application/octet-stream";
+
 /** The bare type, without parameters; plain bytes when it isn't one. */
 const cleanMime = (mime: string) => {
   const essence = (mime.split(";")[0] ?? "").trim().toLowerCase();
 
-  return mimePattern.test(essence) ? essence : "application/octet-stream";
+  return mimePattern.test(essence) ? essence : plainBytes;
 };
 
 interface Row {
@@ -270,16 +280,17 @@ const make = (disk: Disk) =>
       Effect.gen(function* () {
         const id = yield* newId("file");
         const name = cleanName(upload.name);
-        const mime = cleanMime(upload.mime);
+        const claimed = cleanMime(upload.mime);
         const at = DateTime.formatIso(yield* DateTime.now);
 
         // The row goes first, so whatever a stopped upload leaves is swept
         yield* sql`INSERT INTO request_files (id, thread, name, mime, bytes, at)
-          VALUES (${id}, ${upload.thread}, ${name}, ${mime}, 0, ${at})`.pipe(
+          VALUES (${id}, ${upload.thread}, ${name}, ${claimed}, 0, ${at})`.pipe(
           orDieSql,
         );
 
         let size = 0;
+        let head = new Uint8Array(0);
 
         const bytes = yield* disk
           .write(
@@ -287,6 +298,12 @@ const make = (disk: Disk) =>
             body.pipe(
               Stream.mapEffect((chunk) => {
                 size += chunk.length;
+
+                if (head.length < sniffBytes)
+                  head = joined([
+                    head,
+                    chunk.subarray(0, sniffBytes - head.length),
+                  ]);
 
                 return size > maxAttachmentBytes
                   ? Effect.fail(
@@ -304,9 +321,15 @@ const make = (disk: Disk) =>
             ),
           );
 
+        // What the bytes say it is, never what the client said for a type that's shown
+        const found = sniffedType(head);
+
+        const mime =
+          found ?? (pictureTypes.has(claimed) ? plainBytes : claimed);
+
         const kept = yield* sql<{
           readonly id: string;
-        }>`UPDATE request_files SET bytes = ${bytes} WHERE id = ${id} RETURNING id`.pipe(
+        }>`UPDATE request_files SET bytes = ${bytes}, mime = ${mime} WHERE id = ${id} RETURNING id`.pipe(
           orDieSql,
         );
 
@@ -317,7 +340,12 @@ const make = (disk: Disk) =>
       });
 
     const read = Effect.fn("Files.read")(function* (id: string) {
-      const row = yield* rowOf(id);
+      const row = Option.fromUndefinedOr(
+        (yield* sql<Row & { readonly cleared: number | null }>`
+          SELECT request_files.*, requests.cleared FROM request_files
+          LEFT JOIN requests ON requests.id = request_files.request_id
+          WHERE request_files.id = ${id}`.pipe(orDieSql))[0],
+      );
 
       if (Option.isNone(row)) return Option.none<Kept>();
 
@@ -328,6 +356,7 @@ const make = (disk: Disk) =>
       return Option.some<Kept>({
         file: yield* fileOfRow(row.value),
         thread: row.value.thread,
+        cleared: row.value.cleared === 1,
         body: body.value,
       });
     });
@@ -341,11 +370,12 @@ const make = (disk: Disk) =>
       readonly thread: string;
       readonly to: string;
       readonly files: ReadonlyArray<string>;
+      readonly moveTo?: string;
     }) {
       if (input.files.length === 0) return [];
 
       const rows = yield* sql<Row>`UPDATE request_files
-        SET request_id = ${input.to}
+        SET request_id = ${input.to}, thread = ${input.moveTo ?? input.thread}
         WHERE thread = ${input.thread}
           AND (request_id IS NULL OR request_id = ${input.to})
           AND ${sql.in("id", input.files)}
@@ -354,9 +384,16 @@ const make = (disk: Disk) =>
       if (rows.length !== input.files.length) {
         yield* unbind(input.to);
 
+        const missing = input.files.filter(
+          (id) => !rows.some((row) => row.id === id),
+        );
+
         return yield* new NotDelivered({
           refused: "no-file",
-          message: "A file isn't here any more. Attach it again.",
+          message:
+            input.moveTo === undefined
+              ? "A file isn't here any more. Attach it again."
+              : `${missing.join(", ")} isn't an upload of yours that's still free (unsent uploads go after an hour), so nothing was sent`,
         });
       }
 

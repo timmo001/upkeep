@@ -36,7 +36,7 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("requests.reply", {
     payload: Reply,
     success: Replied,
-    error: RequestNotFound,
+    error: Schema.Union([RequestNotFound, NotDelivered]),
   }),
   Rpc.make("requests.fresh"),
   Rpc.make("requests.home", { success: Home }),

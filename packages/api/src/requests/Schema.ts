@@ -8,11 +8,6 @@ import { RequestFile, RequestFileId } from "../files.ts";
 import { CoordinatorId, Instant, RequestId, WorkId } from "../ids.ts";
 import { Person } from "../infra/Schema.ts";
 
-const Text = Schema.String.check(
-  Schema.isPattern(/\S/),
-  Schema.isMaxLength(4000),
-);
-
 /** A short next reply their chat offers as a button: one line. */
 const Suggestion = Schema.String.check(
   Schema.isPattern(/^.*\S.*$/),
@@ -82,7 +77,13 @@ export interface Send extends Schema.Schema.Type<typeof Send> {}
 export const Reply = Schema.Struct({
   /** The id of the message being answered, from its envelope. */
   request: RequestId,
-  text: Text,
+  /** Empty only when files come with it. */
+  text: Schema.String.check(Schema.isMaxLength(4000)),
+  /**
+   * Files to show with the reply: upload ids. The command line and the tool
+   * also take paths on their own machine, upload them and send the ids.
+   */
+  files: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   work: Schema.optionalKey(WorkId),
   /** `false` marks a note that you're looking: it isn't announced, though a speaker still waiting says it. */
   announce: Schema.optionalKey(Schema.Boolean),
@@ -90,10 +91,18 @@ export const Reply = Schema.Struct({
   suggestions: Schema.optionalKey(
     Schema.Array(Suggestion).check(Schema.isMaxLength(4)),
   ),
-}).annotate({
-  description:
-    "Answers a request from home or the user's message from the simple page, in plain words. It shows in their chat and is pushed to their phones. A light user's is also announced on the speakers when they're home in the daytime, and for a request spoken to a speaker, that speaker says the answer instead. suggestions are up to 4 short next replies, in their words, offered as buttons in their chat",
-});
+})
+  .check(
+    Schema.makeFilter((reply) =>
+      /\S/.test(reply.text) || (reply.files ?? []).length > 0
+        ? undefined
+        : "Say something, or attach a file",
+    ),
+  )
+  .annotate({
+    description:
+      "Answers a request from home or the user's message from the simple page, in plain words. It shows in their chat and is pushed to their phones. A light user's is also announced on the speakers when they're home in the daytime, and for a request spoken to a speaker, that speaker says the answer instead. suggestions are up to 4 short next replies, in their words, offered as buttons in their chat. files are full paths on this machine (or upload ids) of what goes with the reply: pictures show in their chat, other files download, and text may then be empty",
+  });
 
 export interface Reply extends Schema.Schema.Type<typeof Reply> {}
 

@@ -21,7 +21,9 @@ export interface Interface {
   readonly changes: (input: Thread) => Stream.Stream<Message>;
   /** Keeps the caller's words and wakes a coordinator with them: General for the user's own, the one Settings picks otherwise. */
   readonly send: (input: Send) => Effect.Effect<Message, NotDelivered>;
-  readonly reply: (input: Reply) => Effect.Effect<Replied, RequestNotFound>;
+  readonly reply: (
+    input: Reply,
+  ) => Effect.Effect<Replied, RequestNotFound | NotDelivered>;
   /** Starts the caller's thread from scratch: what's in it is kept, but no longer read. */
   readonly fresh: () => Effect.Effect<void>;
   readonly home: () => Effect.Effect<Home>;

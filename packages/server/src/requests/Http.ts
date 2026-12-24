@@ -185,7 +185,7 @@ const uploaded = HttpRouter.add(
   "POST",
   requestFilesPath,
   Effect.gen(function* () {
-    const caller = yield* callerAmong(askers);
+    const caller = yield* callerAmong([...askers, "plugin"]);
 
     if (Option.isNone(caller)) return wrongScope;
 
@@ -208,10 +208,14 @@ const uploaded = HttpRouter.add(
         `A file holds at most ${maxAttachmentBytes / 1024 / 1024} MiB`,
       );
 
+    // A plugin's upload is its own until a reply takes it, never the user's
     return yield* HttpServerResponse.schemaJson(RequestFile)(
       yield* files.write(
         {
-          thread: threadFor(caller.value),
+          thread:
+            caller.value.scope === "plugin"
+              ? caller.value.token
+              : threadFor(caller.value),
           name,
           mime: Option.getOrElse(
             Headers.get(request.headers, "content-type"),
@@ -266,7 +270,8 @@ const downloaded = HttpRouter.add(
     // Another's file reads as none at all, so its id says nothing
     if (
       Option.isNone(kept) ||
-      (caller.scope === "light" && kept.value.thread !== caller.token)
+      (caller.scope === "light" &&
+        (kept.value.thread !== caller.token || kept.value.cleared))
     )
       return refused(404, "No such file");
 

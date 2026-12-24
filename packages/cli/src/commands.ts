@@ -26,6 +26,7 @@ import { load, loadFile } from "./connection.ts";
 import { exitCodeFor } from "./drain.ts";
 import { movesCommand, movesService } from "./moves.ts";
 import { jsonText, parseJson } from "./ops/codec.ts";
+import { withReplyFiles } from "./ops/reply-files.ts";
 import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
 import { pair } from "./pair.ts";
@@ -387,8 +388,10 @@ const opCommand = (op: Operation) =>
     },
     (options) =>
       Effect.gen(function* () {
-        const input = yield* parseJson(op, yield* jsonText(op, options.json));
-        const api = apiLayer(yield* load);
+        const parsed = yield* parseJson(op, yield* jsonText(op, options.json));
+        const connection = yield* load;
+        const input = yield* withReplyFiles(op, connection, parsed);
+        const api = apiLayer(connection);
 
         yield* (
           op.stream

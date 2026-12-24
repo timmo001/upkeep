@@ -13,6 +13,7 @@ import {
   pictureTypes,
   type RequestFile,
   RequestFileId,
+  secretExtensions,
   requestFilesPath,
 } from "@upkeep/api/files";
 import { authHeader, bearer } from "@upkeep/api/protocol";
@@ -46,9 +47,6 @@ const keptFor = Duration.days(30);
 
 const fetchWithin = Duration.minutes(5);
 
-/** Extensions OpenCode's read rules refuse, whatever the folder. */
-const refused = new Set(["env", "envrc", "key", "pem", "p12", "pfx"]);
-
 const byMime = new Map([
   ["image/png", "png"],
   ["image/jpeg", "jpg"],
@@ -62,7 +60,8 @@ const byMime = new Map([
 const extensionOf = (file: RequestFile) => {
   const named = /\.([A-Za-z0-9]{1,8})$/.exec(file.name)?.[1]?.toLowerCase();
 
-  return named !== undefined && !refused.has(named)
+  // OpenCode's read rules refuse a secret's extension, whatever the folder
+  return named !== undefined && !secretExtensions.has(named)
     ? named
     : (byMime.get(file.mime) ?? "bin");
 };

@@ -43,21 +43,23 @@ covered in [GitHub events](/events).
 
 ### What it serves
 
-| Route                        | Is                                                                                       |
-| ---------------------------- | ---------------------------------------------------------------------------------------- |
-| `GET /api/health`            | Health and the server's lasting `id`, with no token                                      |
-| `POST /api/rpc`              | Every operation, for the CLI, plugin and workers                                         |
-| `GET /api/rpc/socket`        | Every operation for the dashboard, on one WebSocket                                      |
-| `GET /api/channel`           | The worker channel                                                                       |
-| `POST /api/pairing/start`    | Starts a pairing, with a dashboard token                                                 |
-| `POST /api/pairing/complete` | Completes one, with no token, since the caller has none                                  |
-| `DELETE /api/tokens/self`    | Revokes the token it's called with, for a `home-assistant` or `light` token              |
-| `GET /api/backups/<id>`      | Downloads a backup, with a dashboard, CLI or worker token                                |
-| `POST /api/requests`         | Sends a Just ask message, with a light, `home-assistant`, dashboard or CLI token         |
-| `GET /api/requests/events`   | Streams the token's new messages, or those after `?after=<id>`, as SSE                   |
-| `GET /api/home/status`       | The [status document](#home-assistant), with a `home-assistant` token                    |
-| `GET /api/home/events`       | The status document as SSE, on connect and on each change, with a `home-assistant` token |
-| `GET /*`                     | The dashboard's files, else 404                                                          |
+| Route                          | Is                                                                                       |
+| ------------------------------ | ---------------------------------------------------------------------------------------- |
+| `GET /api/health`              | Health and the server's lasting `id`, with no token                                      |
+| `POST /api/rpc`                | Every operation, for the CLI, plugin and workers                                         |
+| `GET /api/rpc/socket`          | Every operation for the dashboard, on one WebSocket                                      |
+| `GET /api/channel`             | The worker channel                                                                       |
+| `POST /api/pairing/start`      | Starts a pairing, with a dashboard token                                                 |
+| `POST /api/pairing/complete`   | Completes one, with no token, since the caller has none                                  |
+| `DELETE /api/tokens/self`      | Revokes the token it's called with, for a `home-assistant` or `light` token              |
+| `GET /api/backups/<id>`        | Downloads a backup, with a dashboard, CLI or worker token                                |
+| `POST /api/requests`           | Sends a Just ask message, with a light, `home-assistant`, dashboard or CLI token         |
+| `POST /api/requests/files`     | Takes a file as the body, `?name=`, with a light, dashboard, CLI or plugin token         |
+| `GET /api/requests/files/<id>` | Sends a file back, to whoever may see it                                                 |
+| `GET /api/requests/events`     | Streams the token's new messages, or those after `?after=<id>`, as SSE                   |
+| `GET /api/home/status`         | The [status document](#home-assistant), with a `home-assistant` token                    |
+| `GET /api/home/events`         | The status document as SSE, on connect and on each change, with a `home-assistant` token |
+| `GET /*`                       | The dashboard's files, else 404                                                          |
 
 Old dashboard paths are not redirected: the dashboard is [one page](/dashboard).
 

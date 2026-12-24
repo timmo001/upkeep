@@ -426,8 +426,18 @@ its box, unless it was shared to a coordinator, which opens that chat.
 Photos and files go with a request, as [Attached files](#attached-files) says.
 They go to the coordinator with the request. The thread shows pictures (PNG, JPEG, WebP
 and GIF) as thumbnails that open full size, and anything else as its name and
-size, which saves it. Only who sent a file, your own pages, coordinators and the
-workers that fetch it for a session can read it.
+size, which saves it.
+
+A reply can carry files too. `upkeep_requests_reply`, and `upkeep requests
+reply`, take `files`: paths on the machine the coordinator runs on, each a
+regular file and no `.env`, key or certificate, within the same sizes. They're
+uploaded and sent with the reply or not at all, and `text` may then be empty. A
+file's type comes from its first bytes, never from what an upload claimed.
+
+A file on a message opens for whoever asked and for your own full tokens (your
+pages, coordinators and the workers that fetch it for a session). Anyone else
+gets the same "not found" as for a file that doesn't exist, and so does a light
+token for the files of messages it cleared with **Start from scratch**.
 
 For a light user, a link or text shared to it goes into the box, unsent, with no
 picker, and the share sheet lists only the app itself.

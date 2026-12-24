@@ -598,27 +598,60 @@ export const layerSql = Layer.effect(
         return yield* new RequestNotFound({ request: input.request });
 
       const coordinator = CoordinatorId.make(rows[0]?.coordinator ?? general);
+      const ids = [...new Set(input.files ?? [])];
 
-      const message = yield* write(
-        {
-          thread: asked.thread,
-          from: "general",
+      // Sent again after a lost answer: say it went, rather than that it's gone
+      const already =
+        ids.length === 0
+          ? undefined
+          : (yield* read(asked.thread)).find(
+              (each) =>
+                each.replyTo === asked.id &&
+                each.files?.some((file) => ids.includes(file.id)),
+            );
+
+      if (already !== undefined)
+        return yield* new NotDelivered({
+          refused: "no-file",
+          message: `These files already went with your reply ${already.id} to this request, so nothing more was sent`,
+        });
+
+      // The reply and its files together, or neither
+      const message = yield* Effect.gen(function* () {
+        const written = yield* write(
+          {
+            thread: asked.thread,
+            from: "general",
+            coordinator,
+            text: input.text,
+            replyTo: asked.id,
+            ...(input.announce === false && { interim: true }),
+            ...(input.work !== undefined && { work: input.work }),
+            ...(input.suggestions !== undefined && {
+              suggestions: input.suggestions,
+            }),
+            ...(asked.satellite !== undefined && {
+              satellite: asked.satellite,
+            }),
+            ...(asked.area !== undefined && { area: asked.area }),
+            ...(asked.conversation !== undefined && {
+              conversation: asked.conversation,
+            }),
+          },
           coordinator,
-          text: input.text,
-          replyTo: asked.id,
-          ...(input.announce === false && { interim: true }),
-          ...(input.work !== undefined && { work: input.work }),
-          ...(input.suggestions !== undefined && {
-            suggestions: input.suggestions,
-          }),
-          ...(asked.satellite !== undefined && { satellite: asked.satellite }),
-          ...(asked.area !== undefined && { area: asked.area }),
-          ...(asked.conversation !== undefined && {
-            conversation: asked.conversation,
-          }),
-        },
-        coordinator,
-      );
+        );
+
+        if (ids.length === 0) return written;
+
+        const bound = yield* files.bind({
+          thread: (yield* caller).token,
+          to: written.id,
+          files: ids,
+          moveTo: asked.thread,
+        });
+
+        return { ...written, files: bound };
+      }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die));
 
       yield* arrived(message);
 
