@@ -381,7 +381,7 @@ const opCommand = (op: Operation) =>
       ),
       retry: Flag.Int("retry").pipe(
         Flag.withDescription(
-          "Retry this many times when the server can't be reached; the call's key makes that safe",
+          "Retry this many times when the server can't be reached; the call's key makes that safe. A start takes no key, so it's never sent again",
         ),
         Flag.withDefault(0),
       ),

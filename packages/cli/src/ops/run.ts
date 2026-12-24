@@ -15,6 +15,7 @@ import {
   newKey,
   retrying,
   type Retrying,
+  sentOnce,
 } from "../client.ts";
 import {
   decodeInput,
@@ -83,7 +84,9 @@ export const run = Effect.fn("ops.run")(
     const api = yield* Api;
     const payload = yield* prepare(op, json);
 
-    const value = yield* retrying(options)(api.call(op, payload));
+    const value = yield* retrying(
+      sentOnce.has(op.tag) ? { retries: 0 } : options,
+    )(api.call(op, payload));
 
     return yield* encodeOutput(op, value);
   },

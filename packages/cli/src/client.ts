@@ -22,7 +22,12 @@ import {
   Stream,
 } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import {
+  RpcClient,
+  RpcClientError,
+  type RpcGroup,
+  RpcSerialization,
+} from "effect/rpc";
 import type { Operation } from "./ops/table.ts";
 
 /** Anything a call fails with: a typed failure of the operation, `Unauthorized` or `RpcClientError`. */
@@ -53,10 +58,65 @@ export interface Connection {
   readonly http?: Layer.Layer<HttpClient.HttpClient>;
 }
 
-/** Bun's fetch drops a request that's been silent for minutes, and a start on a busy machine is: the caller would start it again. */
+/** Bun's fetch drops a request that's been silent for minutes, and a start on a busy machine is: the caller would start it again. How long a call may take is `limitOf`'s instead. */
 const noIdleTimeout: globalThis.RequestInit & { readonly timeout: false } = {
   timeout: false,
 };
+
+type Tag = RpcGroup.Rpcs<typeof ServerRpcs>["_tag"];
+
+/** The operations the server answers only once a worker, GitHub or a backup has, which can take minutes. */
+const slow: ReadonlySet<string> = new Set<Tag>([
+  "coordinators.checkpoint",
+  "coordinators.decline",
+  "coordinators.freshSession",
+  "coordinators.reply",
+  "coordinators.send",
+  "github.refreshAttention",
+  "github.shepherdAdd",
+  "infra.backup",
+  "infra.checkRestore",
+  "moves.cancel",
+  "moves.start",
+  "notifier.notify",
+  "runs.cancel",
+  "sessions.catalog",
+  "sessions.command",
+  "sessions.compact",
+  "sessions.end",
+  "sessions.focus",
+  "sessions.fresh",
+  "sessions.interrupt",
+  "sessions.models",
+  "sessions.rename",
+  "sessions.say",
+  "sessions.setModel",
+  "sessions.start",
+  "sessions.transcript",
+  "sessions.wake",
+  "wiki.approve",
+  "wiki.land",
+  "wiki.reject",
+]);
+
+/** How long a call waits for its answer, so a link that's gone silent fails it. A stream stays open. */
+const limitOf = (tag: string) => Duration.minutes(slow.has(tag) ? 15 : 1);
+
+/** The starts that take no key, so one that may have arrived is never sent again by itself. */
+export const sentOnce: ReadonlySet<string> = new Set<Tag>([
+  "coordinators.freshSession",
+  "moves.start",
+  "sessions.fresh",
+  "sessions.start",
+]);
+
+const unanswered = (tag: string) =>
+  new RpcClientError.RpcClientError({
+    reason: new RpcClientError.RpcClientDefect({
+      message: `No answer from the server to ${tag} within ${Duration.format(limitOf(tag))}`,
+      cause: undefined,
+    }),
+  });
 
 /** Callers in the group's client, by tag: typed per tag there, looked up by name here. */
 type Caller<Out> = (payload: unknown) => Out;
@@ -90,7 +150,12 @@ const build = (connection: Connection, url: string) =>
 
       return Api.of({
         call: (op, payload) =>
-          raw<Effect.Effect<unknown, CallError>>(op)(payload),
+          raw<Effect.Effect<unknown, CallError>>(op)(payload).pipe(
+            Effect.timeoutOrElse({
+              duration: limitOf(op.tag),
+              orElse: () => Effect.fail(unanswered(op.tag)),
+            }),
+          ),
         follow: (op, payload) =>
           raw<Stream.Stream<unknown, CallError>>(op)(payload),
       });
@@ -147,7 +212,7 @@ export interface Retrying {
   readonly delay?: Duration.Input;
 }
 
-/** Retries only a call that never got an answer: its key makes that safe. */
+/** Retries only a call that never got an answer: its key makes that safe. A start in `sentOnce` has none, so its caller retries it no times. */
 export const retrying =
   (options: Retrying) =>
   <A, R>(call: Effect.Effect<A, CallError, R>) =>
