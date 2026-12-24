@@ -1,10 +1,10 @@
 /**
  * Refreshing lockfiles after a manifest changes, which W4's `install` doesn't
  * do (it installs frozen, so an edited manifest would fail it): install where
- * a changed manifest has a lockfile, move one dependency within its range,
- * and write a lockfile afresh for lock file maintenance. Commands go through
- * mise when the repository pins its tools. Lifted from `pre-rebuild`'s bump
- * job.
+ * a changed manifest has a lockfile, lock a Python project again with uv, move
+ * one dependency within its range, and write a lockfile afresh for lock file
+ * maintenance. Commands go through mise when the repository pins its tools.
+ * Lifted from `pre-rebuild`'s bump job.
  */
 import {
   Effect,
@@ -16,7 +16,11 @@ import {
   Schedule,
 } from "effect";
 import * as Lockfiles from "./engine/Lockfiles.ts";
-import { run } from "./shared.ts";
+import { pythonPathSources } from "./engine/PyProject.ts";
+import { git, run } from "./shared.ts";
+
+/** mise's own locks of the tools it installs, which only mise writes. */
+const miseLocks = /(^|\/)\.mise\/locks\//;
 
 /**
  * Each lockfile, the package manager that writes it and its install. CI is
@@ -171,6 +175,32 @@ export const updateLocked = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+
+  if (path.basename(lockfile) === "uv.lock") {
+    const locked = Lockfiles.uvPackages(
+      yield* fs.readFileString(path.join(directory, lockfile)),
+    ).get(Lockfiles.pythonName(dependency.name));
+
+    // What only builds the package isn't locked, so there's nothing to move
+    if (locked === undefined) return;
+
+    yield* tool(
+      mise,
+      "uv",
+      [
+        "lock",
+        "--upgrade-package",
+        // Where markers lock several versions, one can't be asked of them all
+        locked.length > 1
+          ? dependency.name
+          : `${dependency.name}==${dependency.version}`,
+      ],
+      path.join(directory, path.dirname(lockfile)),
+    );
+
+    return;
+  }
+
   const entry = lockfiles.find(([name]) => name === path.basename(lockfile));
 
   if (entry === undefined) return;
@@ -211,17 +241,105 @@ export const updateLocked = Effect.fnUntraced(function* (
 });
 
 /**
- * Whether `regenerate` can write a lockfile afresh. bun.lockb isn't one, as
- * Bun now writes a text bun.lock in its place.
+ * Which uv.lock files take in each pyproject.toml: the nearest at or above it,
+ * and those of every project that depends on it by path, which lock its
+ * dependencies too.
  */
-export const regenerates = (lockfile: string) =>
-  lockfiles.some(
-    ([name]) => name !== "bun.lockb" && lockfile.split("/").at(-1) === name,
+export const uvLocks = Effect.fnUntraced(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const tracked = new Map(
+    (yield* git(directory, ["ls-files", "-z"]))
+      .split("\0")
+      .filter((file) => file !== "" && !miseLocks.test(file))
+      .map((file) => [file, ""]),
   );
+
+  const dependants = new Map<string, Array<string>>();
+
+  for (const manifest of tracked.keys()) {
+    if (path.basename(manifest) !== "pyproject.toml") continue;
+
+    const text = yield* fs.readFileString(path.join(directory, manifest));
+
+    // One that isn't TOML, such as a template's, depends on nothing
+    const sources = yield* Effect.try({
+      try: () => pythonPathSources(text),
+      catch: (cause) => cause,
+    }).pipe(Effect.orElseSucceed(() => []));
+
+    for (const source of sources) {
+      const target = path.join(
+        path.dirname(manifest),
+        source,
+        "pyproject.toml",
+      );
+
+      dependants.set(target, [...(dependants.get(target) ?? []), manifest]);
+    }
+  }
+
+  return (manifest: string) => {
+    const projects = new Set([manifest]);
+
+    // A set also visits what's added to it on the way
+    for (const project of projects)
+      for (const dependant of dependants.get(project) ?? [])
+        projects.add(dependant);
+
+    return [
+      ...new Set(
+        [...projects].flatMap(
+          (project) => Lockfiles.nearest(project, tracked, ["uv.lock"]) ?? [],
+        ),
+      ),
+    ];
+  };
+});
+
+/** Lock again every uv.lock that takes in an edited pyproject.toml. */
+export const relock = Effect.fnUntraced(function* (
+  directory: string,
+  edited: ReadonlyArray<string>,
+  mise: boolean,
+) {
+  const path = yield* Path.Path;
+
+  const manifests = edited.filter(
+    (file) => path.basename(file) === "pyproject.toml",
+  );
+
+  if (manifests.length === 0) return;
+
+  for (const lockfile of new Set(manifests.flatMap(yield* uvLocks(directory))))
+    yield* tool(
+      mise,
+      "uv",
+      ["lock"],
+      path.join(directory, path.dirname(lockfile)),
+    );
+});
+
+/**
+ * Whether `regenerate` can write a lockfile afresh. bun.lockb isn't one, as
+ * Bun now writes a text bun.lock in its place, and mise's own locks of its
+ * tools are only mise's to write.
+ */
+export const regenerates = (lockfile: string) => {
+  const name = lockfile.split("/").at(-1);
+
+  return (
+    !miseLocks.test(lockfile) &&
+    (name === "uv.lock" ||
+      lockfiles.some(([known]) => known !== "bun.lockb" && known === name))
+  );
+};
 
 /**
  * Delete a lockfile and install again, as Renovate's lock file maintenance
- * does, so everything the manifests allow moves to its latest.
+ * does, so everything the manifests allow moves to its latest. uv upgrades
+ * its own where it is.
  */
 export const regenerate = Effect.fnUntraced(function* (
   directory: string,
@@ -230,16 +348,20 @@ export const regenerate = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const folder = path.join(directory, path.dirname(lockfile));
+
+  if (!regenerates(lockfile)) return;
+
+  if (path.basename(lockfile) === "uv.lock") {
+    yield* tool(mise, "uv", ["lock", "--upgrade"], folder);
+
+    return;
+  }
+
   const entry = lockfiles.find(([name]) => name === path.basename(lockfile));
 
-  if (entry === undefined || !regenerates(lockfile)) return;
+  if (entry === undefined) return;
 
   yield* fs.remove(path.join(directory, lockfile));
-
-  yield* tool(
-    mise,
-    entry[1],
-    entry[2],
-    path.join(directory, path.dirname(lockfile)),
-  );
+  yield* tool(mise, entry[1], entry[2], folder);
 });
