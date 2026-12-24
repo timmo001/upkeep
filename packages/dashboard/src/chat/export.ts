@@ -4,6 +4,7 @@ import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import { DateTime, Effect } from "effect";
 import { save } from "./files.ts";
+import { noteOf } from "./parts.ts";
 
 const perPage = 100;
 
@@ -48,7 +49,11 @@ export const markdownOf = (
   return [
     `# ${title}`,
     ...messages.flatMap((message) => {
-      const text = textWithSkills(message).trim();
+      // A note is its one line, not all it brought with it
+      const text =
+        message.role === "system"
+          ? (noteOf(message.id, message.text)[0]?.summary ?? "")
+          : textWithSkills(message).trim();
 
       return text === ""
         ? []
