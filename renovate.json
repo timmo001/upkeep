@@ -2,6 +2,15 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "enabled": false,
   "extends": ["github>timmo001/renovate-config"],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/tests/**",
+    "**/__fixtures__/**"
+  ],
   "packageRules": [
     {
       "description": "@astrojs/cloudflare 15 no longer writes dist/server/wrangler.json, which Blume 2.3.0 (peer ^14) and docs-kit's blumeWorker need, so the docs deploy fails. Hold until Blume supports 15.",
