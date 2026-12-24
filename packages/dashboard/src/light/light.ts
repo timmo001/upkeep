@@ -919,6 +919,7 @@ export class Light extends LitElement {
           }
         </div>
       </div>
+      ${this.copies.status()}
       <div class="problem">
         ${
           this.problem === undefined

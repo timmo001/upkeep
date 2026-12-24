@@ -7,6 +7,7 @@
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
 import { css, html, nothing } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { phCheck, phCopy } from "../icons.ts";
 
 export const messageRowStyles = css`
@@ -57,6 +58,23 @@ export const messageRowStyles = css`
     margin-inline-start: auto;
     opacity: 0;
     transition: opacity var(--gw-motion-fast, 120ms);
+  }
+
+  /* Read out, never seen */
+  .copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* Forced colours drop the fill that marks what the person said */
+  @media (forced-colors: active) {
+    [data-row="mine"] {
+      border: 1px solid;
+    }
   }
 
   [data-row]:hover > header .copy,
@@ -133,6 +151,7 @@ export class Copies {
 
     const done = this.copied === key;
 
+    // Its name stays put, or a log around it reads the change out as well
     return html`<gw-button
       class="copy"
       size="xs"
@@ -143,7 +162,19 @@ export class Copies {
       ?data-copied=${done}
       data-copy
       @click=${() => this.copy(key, text)}
-      >${done ? this.words.copied : this.words.copy}</gw-button
+      >${this.words.copy}</gw-button
+    >`;
+  }
+
+  /** Says a copy worked, to a screen reader. Drawn once, outside any log. */
+  status() {
+    return html`<span class="copy-status" role="status"
+      >${
+        this.copied === undefined
+          ? nothing
+          : // A new node for each message, so a second copy is said too
+            keyed(this.copied, html`<span>${this.words.copied}</span>`)
+      }</span
     >`;
   }
 

@@ -3779,6 +3779,7 @@ export class Chat extends LitElement {
             >`
           : nothing
       }
+      ${this.copies.status()}
     </div>`;
   }
 
