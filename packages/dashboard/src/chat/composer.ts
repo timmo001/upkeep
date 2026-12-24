@@ -637,6 +637,7 @@ export class Composer extends LitElement {
       padding: 0 var(--gw-space-3, 0.75rem) var(--gw-space-2, 0.5rem);
       color: var(--gw-color-danger, CanvasText);
       font-size: var(--gw-font-size-s, 0.875rem);
+      overflow-wrap: anywhere;
     }
 
     /* Disabled, Send stays an outline of its own at the disabled text's contrast, rather than grey on grey */
@@ -754,6 +755,8 @@ export class Composer extends LitElement {
   private sentTimer: number | undefined;
   // Each coordinator's files, while another's chat is open
   private readonly kept = new Map<string, ReadonlyArray<Attached>>();
+  // What went wrong with files that came for a box while another was open
+  private readonly keptProblems = new Map<string, string | undefined>();
 
   private readonly box = createRef<HTMLTextAreaElement>();
   private readonly noteRef = createRef<HTMLElement>();
@@ -932,7 +935,8 @@ export class Composer extends LitElement {
     this.items = this.plain ? [] : readItems(this.scope);
     this.text = readDraft(this.scope);
     this.attached = this.kept.get(this.scope) ?? [];
-    this.problem = undefined;
+    this.problem = this.keptProblems.get(this.scope);
+    this.keptProblems.delete(this.scope);
     this.history = readHistory(this.scope);
     this.recall = idle;
 
@@ -1699,7 +1703,7 @@ export class Composer extends LitElement {
 
     const said = [...problems, ...refusalLines(verdict.refused)];
 
-    this.problem = said.length === 0 ? undefined : said.join(". ");
+    const problem = said.length === 0 ? undefined : said.join(". ");
 
     const next = [
       ...held,
@@ -1727,8 +1731,13 @@ export class Composer extends LitElement {
       }),
     ];
 
-    if (scope === this.loaded) this.attached = next;
-    else this.kept.set(scope, next);
+    if (scope === this.loaded) {
+      this.attached = next;
+      this.problem = problem;
+    } else {
+      this.kept.set(scope, next);
+      this.keptProblems.set(scope, problem);
+    }
   }
 
   private drop(id: string) {

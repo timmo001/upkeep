@@ -1102,7 +1102,8 @@ export class Chat extends LitElement {
       this.composer.value?.addFiles(read.files, read.problems, picked.id);
     }
 
-    this.composer.value?.focus();
+    // Another chat may have been opened while the files were read
+    if (this.composer.value?.scope === picked.id) this.composer.value.focus();
   }
 
   private stop() {
