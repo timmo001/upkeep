@@ -276,7 +276,12 @@ propTest(
         sessions = step.sessions;
       }
 
-      const built = buildTree(coordinators, works, [...sessions.values()], null);
+      const built = buildTree(
+        coordinators,
+        works,
+        [...sessions.values()],
+        null,
+      );
 
       expect(tree.branches).toEqual(built.branches);
       expect(rows(tree)).toEqual(rows(built));
