@@ -14,11 +14,11 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.1",
-    "@effect/sql-sqlite-bun": "4.2.1",
+    "@effect/platform-bun": "4.2.2",
+    "@effect/sql-sqlite-bun": "4.2.2",
     "@upkeep/api": "workspace:*",
     "@upkeep/server": "workspace:*",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "yaml": "2.9.1"
   },
   "devDependencies": {

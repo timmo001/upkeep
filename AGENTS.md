@@ -12,7 +12,7 @@ Decision, and work that depends on one waits for it.
 ## Stack
 
 - Runtime, package manager and compiler: Bun.
-- TypeScript with Effect v4 (4.2.1 in every package but the OpenCode plugin,
+- TypeScript with Effect v4 (4.2.2 in every package but the OpenCode plugin,
   which stays on the version `@opencode/plugin` pins). Read the installed
   `effect` source before writing Effect code, and prefer the Effect platform
   services from `@effect/platform-bun` over hand-written Node or Bun wrappers.

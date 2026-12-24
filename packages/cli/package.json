@@ -16,13 +16,13 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-bun": "4.2.2",
     "@timmo001/effect-gh": "1.0.2",
     "@upkeep/api": "workspace:*",
     "@upkeep/migrate": "workspace:*",
     "@upkeep/server": "workspace:*",
     "@upkeep/worker": "workspace:*",
-    "effect": "4.2.1"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",

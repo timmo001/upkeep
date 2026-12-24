@@ -14,14 +14,14 @@
   },
   "dependencies": {
     "@anomaly/tear": "0.4.0",
-    "@effect/platform-bun": "4.2.1",
-    "@effect/sql-sqlite-bun": "4.2.1",
+    "@effect/platform-bun": "4.2.2",
+    "@effect/sql-sqlite-bun": "4.2.2",
     "@upkeep/api": "workspace:*",
     "@upkeep/events": "workspace:*",
     "@upkeep/opencode-client": "workspace:*",
     "@upkeep/server": "workspace:*",
     "@upkeep/worker": "workspace:*",
-    "effect": "4.2.1"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@effect/tsgo": "0.78.0",

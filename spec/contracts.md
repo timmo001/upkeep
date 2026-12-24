@@ -36,7 +36,7 @@ service's table statements go in `server/src/<domain>/schema.ts`. Tests run
 Clock, ids and randomness come from Effect's `Clock` and `Random`, so Tear
 can replay a whole system.
 
-One `effect` version, 4.2.1, across the packages, with one exception: the
+One `effect` version, 4.2.2, across the packages, with one exception: the
 OpenCode plugin (`packages/opencode`) stays on 4.1.0, the version
 `@opencode/plugin` 2.6.4 pins. It moves when the plugin package does.
 

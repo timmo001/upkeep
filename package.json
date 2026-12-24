@@ -15,15 +15,6 @@
   "devDependencies": {
     "prettier": "3.10.3"
   },
-  "overrides": {
-    "@timmo001/groundwork-pwa": {
-      "effect": "4.2.1"
-    },
-    "@timmo001/groundwork-tokens": {
-      "effect": "4.2.1",
-      "@effect/platform-node": "4.2.1"
-    }
-  },
   "trustedDependencies": [
     "rs-module-lexer",
     "sharp",

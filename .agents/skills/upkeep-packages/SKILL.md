@@ -57,7 +57,7 @@ package of its own, with its own lint and typecheck.
 
 ## Effect
 
-Every package is on `effect` 4.2.1, bar the OpenCode plugin. `@upkeep/opencode`
+Every package is on `effect` 4.2.2, bar the OpenCode plugin. `@upkeep/opencode`
 stays on the `effect` its OpenCode plugin package (`@opencode/plugin`) pins,
 and imports nothing from Upkeep's packages: it calls the `upkeep` binary and
 reads the tools from `upkeep ops --json`. Don't bump its `effect` to match the

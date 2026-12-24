@@ -19,18 +19,18 @@
     "@astrojs/cloudflare": "14.4.11",
     "@fontsource-variable/geist-mono": "5.3.1",
     "@fontsource-variable/mona-sans": "5.3.1",
-    "@timmo001/docs-kit": "0.104.0",
-    "@timmo001/groundwork-tokens": "0.104.0",
+    "@timmo001/docs-kit": "0.105.0",
+    "@timmo001/groundwork-tokens": "0.105.0",
     "blume": "2.3.0",
     "sharp": "0.35.6"
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.88",
     "@alchemy.run/github": "2.0.0-beta.88",
-    "@effect/platform-bun": "4.2.1",
+    "@effect/platform-bun": "4.2.2",
     "alchemy": "2.0.0-beta.88",
     "astro": "7.5.2",
-    "effect": "4.2.1",
+    "effect": "4.2.2",
     "wrangler": "4.175.0"
   },
   "trustedDependencies": [
