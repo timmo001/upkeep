@@ -49,11 +49,11 @@ object Address {
   fun setSubscription(context: Context, id: String?) =
     prefs(context).edit().apply { if (id == null) remove(SUBSCRIPTION) else putString(SUBSCRIPTION, id) }.apply()
 
-  /** The server's id for a subscription a new one takes the place of, until the server has dropped it. */
-  fun replaced(context: Context): String? = prefs(context).getString(REPLACED, null)
+  /** The server's ids for the subscriptions a new one takes the place of, until the server has dropped them. */
+  fun replaced(context: Context): List<String> = prefs(context).getString(REPLACED, null)?.split(" ").orEmpty()
 
-  fun setReplaced(context: Context, id: String?) =
-    prefs(context).edit().apply { if (id == null) remove(REPLACED) else putString(REPLACED, id) }.apply()
+  fun setReplaced(context: Context, ids: List<String>) =
+    prefs(context).edit().apply { if (ids.isEmpty()) remove(REPLACED) else putString(REPLACED, ids.joinToString(" ")) }.apply()
 
   /** The server's VAPID key this phone last registered with, or null before it kept one. */
   fun pushKey(context: Context): String? = prefs(context).getString(PUSH_KEY, null)

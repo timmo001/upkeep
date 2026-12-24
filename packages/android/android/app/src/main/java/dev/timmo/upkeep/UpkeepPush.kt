@@ -104,7 +104,7 @@ object UpkeepPush {
     distributor?.let { UnifiedPush.saveDistributor(context, it) }
 
     if (id != null) {
-      Address.setReplaced(context, id)
+      Address.setReplaced(context, (Address.replaced(context) + id).distinct())
       Address.setSubscription(context, null)
     }
   }
@@ -112,7 +112,7 @@ object UpkeepPush {
   /** Stops this phone's pushes, here and at the server. */
   fun unsubscribe(context: Context, done: () -> Unit) {
     val address = Address.get(context)
-    val ids = listOfNotNull(Address.subscription(context), Address.replaced(context))
+    val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
     val token = Address.token(context)
 
     forget(context)
@@ -138,7 +138,7 @@ object UpkeepPush {
 
     if (saved != null && saved != next) {
       UnifiedPush.unregister(context, saved)
-      Address.setReplaced(context, null)
+      Address.setReplaced(context, emptyList())
     }
 
     turn++
@@ -174,12 +174,12 @@ object UpkeepPush {
         return@execute finish("default")
       }
 
-      // The one this takes the place of goes only now, and one that can't be dropped is tried again next time
-      val old = listOfNotNull(Address.replaced(context), Address.subscription(context)).firstOrNull { it != id }
+      // The ones this takes the place of go only now, and any that can't be dropped are tried again next time
+      val old = (Address.replaced(context) + listOfNotNull(Address.subscription(context))).distinct().filter { it != id }
 
       Address.setSubscription(context, id)
       unsent = false
-      Address.setReplaced(context, old?.takeUnless { drop(instance, token, it) })
+      Address.setReplaced(context, old.filterNot { drop(instance, token, it) })
       finish("subscribed")
     }
   }
@@ -193,21 +193,22 @@ object UpkeepPush {
   internal fun onUnregistered(context: Context, instance: String) {
     if (instance != Address.get(context)) return
 
-    val ids = listOfNotNull(Address.subscription(context), Address.replaced(context))
+    val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
     val token = Address.token(context)
 
     turn++
     unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
-    Address.setReplaced(context, null)
+    Address.setReplaced(context, emptyList())
 
     io.execute { ids.forEach { drop(instance, token, it) } }
   }
 
-  /** Takes a subscription off the server's list, and says whether the server did. */
+  /** Takes a subscription off the server's list, and says whether it's off it, which one already gone is. */
   private fun drop(address: String, token: String?, id: String): Boolean =
-    runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }.isSuccess
+    runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }
+      .fold({ true }, { it is Rpc.Failed && it.message == "SubscriptionNotFound" })
 
   private fun finish(state: String) {
     main.post {
