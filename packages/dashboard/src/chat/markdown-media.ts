@@ -76,7 +76,8 @@ export const picture = ({
   const site = siteOf(href);
   const label = `${alt === "" ? "Picture" : alt}${site === "" ? "" : ` (${escapeText(site)})`}`;
 
-  return linked
+  // One inside a link can't hold another, and `//site` isn't followed
+  return linked || href.startsWith("//")
     ? label
     : `<a href="${escapeText(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
 };

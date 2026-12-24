@@ -31,8 +31,13 @@ const longWord = /(<[^>]*>)|[^\s<>]{40,}/g;
 // A task list's own box, which can't be pressed: the only input let through
 const taskBox = /^<input (?:checked="" )?disabled="" type="checkbox">$/;
 
-/** Where a link may go; anything else is only its words. */
-const linkable = /^(?:https?:\/\/|mailto:|tel:|#|\/|\.{1,2}\/)/;
+/** Where a link may go; anything else is only its words. `//site` isn't one. */
+// A browser reads `\` as `/`, so `/\site` is `//site`
+const linkable = /^(?:https?:\/\/|mailto:|tel:|#|\/(?![/\\])|\.{1,2}\/)/;
+
+// A scheme reads the same in any case, but `xss` knows only small letters
+const lowerScheme = (href: string) =>
+  href.replace(/^[a-z][a-z\d+.-]*:/i, (scheme) => scheme.toLowerCase());
 
 let linked = 0;
 
@@ -66,13 +71,15 @@ const marked = new Marked(
 
         if (/^file:/i.test(href)) return fileRef(href, written, text);
 
-        if (!linkable.test(href)) return text;
+        const to = lowerScheme(href);
+
+        if (!linkable.test(to)) return text;
 
         const titled = title ? ` title="${escapeText(title)}"` : "";
 
-        return href.startsWith("#")
-          ? `<a href="${escape(href)}"${titled}>${text}</a>`
-          : `<a href="${escape(href)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
+        return to.startsWith("#")
+          ? `<a href="${escape(to)}"${titled}>${text}</a>`
+          : `<a href="${escape(to)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
       },
       image({ href, title, text, tokens }) {
         // The text renderer gives raw HTML back as it was written
@@ -82,7 +89,12 @@ const marked = new Marked(
             : text,
         );
 
-        return picture({ href, title, alt, linked: linked > 0 });
+        return picture({
+          href: lowerScheme(href),
+          title,
+          alt,
+          linked: linked > 0,
+        });
       },
       code({ text, lang }) {
         const kind = richKinds.get((lang ?? "").split(/\s+/)[0] ?? "");

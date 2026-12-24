@@ -73,6 +73,22 @@ test("a link that can't be followed is its words", () => {
   );
 });
 
+test("`//site` isn't followed, in a link or a picture's", () => {
+  expect(renderMarkdown("[p](//x.com/p) [r](/\\\\x.com) ![q](//x.com/q)")).toBe(
+    "<p>p r q (x.com)</p>\n",
+  );
+});
+
+test("a scheme written large still links", () => {
+  expect(
+    renderMarkdown(
+      "[u](HTTPS://x.com) [m](MAILTO:a@x.com) ![p](HTTPS://x.com)",
+    ),
+  ).toBe(
+    '<p><a href="https://x.com" target="_blank" rel="noopener noreferrer">u</a> <a href="mailto:a@x.com" target="_blank" rel="noopener noreferrer">m</a> <a href="https://x.com" target="_blank" rel="noopener noreferrer">p (x.com)</a></p>\n',
+  );
+});
+
 test("boxes and folds hold Markdown, and one still streaming holds the rest", () => {
   expect(renderMarkdown(":::warning Careful\n**now**\n:::\nafter")).toBe(
     '<gw-alert tone="warning" heading="Careful">\n<p><strong>now</strong></p>\n</gw-alert>\n<p>after</p>\n',
