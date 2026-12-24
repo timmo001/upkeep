@@ -8,12 +8,38 @@ import { uuid } from "../shell/uuid.ts";
 
 const unique = () => `mermaid-${uuid().replaceAll("-", "")}`;
 
+/**
+ * A diagram that could name a picture or a style from elsewhere, which Mermaid
+ * would load as it draws: a node's `img`, a sequence actor's `properties` icon
+ * and CSS in a style line, written plainly or spelt out. It stays as source.
+ */
+export const couldLoad = (source: string) =>
+  /url\s*\(|@import|image-set|\bproperties\s|@\{[\s\S]*(?:img|\\)|(?:classDef|style|linkStyle)\b[^\n]*(?:\\|#(?:117|85|114|82|108|76|40|92|64|lpar|bsol|commat);)/i.test(
+    source,
+  );
+
 const drawMermaid = async (block: HTMLElement, source: string) => {
+  if (couldLoad(source)) throw new Error("It could load from elsewhere");
+
   const { default: mermaid } = await import("mermaid");
 
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: "strict",
+    // A diagram's own settings can't bring CSS of their own
+    secure: [
+      "secure",
+      "securityLevel",
+      "startOnLoad",
+      "maxTextSize",
+      "maxEdges",
+      "suppressErrorRendering",
+      "dompurifyConfig",
+      "themeCSS",
+      "themeVariables",
+      "fontFamily",
+      "altFontFamily",
+    ],
     theme: matchMedia("(prefers-color-scheme: dark)").matches
       ? "dark"
       : "default",
