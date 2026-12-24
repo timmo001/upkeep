@@ -5,7 +5,8 @@
  * after a compaction, and for the Inbox: where a session is at the end of each
  * thread it starts (`inbox.ts`), and a review link's public twin beside it
  * (`reviews.ts`). An Inbox reply to a coordinator's replaced session is passed
- * on to its current one (`replies.ts`).
+ * on to its current one (`replies.ts`). On a machine cut off from the server
+ * it holds back the sessions that could be handed over (`cutoff.ts`).
  * It calls the `upkeep` binary for everything, so it imports nothing of
  * Upkeep's and stays on the `effect` OpenCode pins.
  *
@@ -22,6 +23,7 @@ import type { Session } from "@opencode/schema/session";
 import type { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema, Stream } from "effect";
 import { hostname } from "node:os";
+import * as Cutoff from "./cutoff";
 import * as Inbox from "./inbox";
 import * as Replies from "./replies";
 import * as Reviews from "./reviews";
@@ -47,6 +49,22 @@ export default Plugin.define({
   id: "upkeep",
   effect: (context) =>
     Effect.gen(function* () {
+      // First, so it holds back a cut-off machine's session before anything else
+      const hold = yield* Cutoff.make<Session.ID>({
+        parentOf: (sessionID) =>
+          context.session
+            .get({ sessionID })
+            .pipe(Effect.map((session) => session.parentID)),
+        interrupt: (sessionID) => context.session.interrupt({ sessionID }),
+      });
+
+      yield* context.session.hook("experimental.step", (step) =>
+        hold(step.sessionID),
+      );
+      yield* context.tool.hook("execute.before", (event) =>
+        hold(event.sessionID),
+      );
+
       const loaded = yield* loadManifest.pipe(Effect.result);
       const ready = usable(loaded);
 

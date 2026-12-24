@@ -1,0 +1,200 @@
+/**
+ * The second guard on a machine cut off from the server, for when the worker
+ * is dead, crash-looping or frozen while OpenCode works on. The worker keeps
+ * what it goes by in a file in its state folder; this reads it before each
+ * step and tool call, and a session it covers that has gone unheard past the
+ * deadline is interrupted and held back. It also leaves a mark that it's
+ * loaded in this service, which the worker looks for before it tells the
+ * server sessions can be handed over from here.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the plugin imports nothing from Upkeep, so it reads the worker's file with plain Bun and Node */
+import { Clock, Effect, Option, Schema } from "effect";
+import { mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { isOwnService } from "./service";
+
+const decodeKept = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      heard: Schema.Finite,
+      stopAfter: Schema.Finite,
+      byHand: Schema.Boolean,
+      armed: Schema.Boolean,
+      covered: Schema.Array(Schema.String),
+      held: Schema.Array(Schema.String),
+    }),
+  ),
+);
+
+type Kept = Option.Option.Value<ReturnType<typeof decodeKept>>;
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** `upkeep` under `XDG_STATE_HOME` or `~/.local/state`, as the worker has it. */
+const folderOf = (env: Env) => {
+  if (env.XDG_STATE_HOME !== undefined && env.XDG_STATE_HOME !== "")
+    return join(env.XDG_STATE_HOME, "upkeep");
+
+  return env.HOME === undefined || env.HOME === ""
+    ? undefined
+    : join(env.HOME, ".local", "state", "upkeep");
+};
+
+const missing = (error: Error) => "code" in error && error.code === "ENOENT";
+
+/**
+ * The worker's file, read again only when it has changed. None without one;
+ * one that can't be read, having been read before, counts as never heard.
+ */
+const readerOf = (file: string) => {
+  let stamp: string | undefined;
+  let read: Kept | undefined;
+  let good: Kept | undefined;
+
+  const unheard = () =>
+    good === undefined ? undefined : { ...good, heard: 0 };
+
+  return async () => {
+    try {
+      const found = await stat(file);
+      const now = `${found.ino}:${found.mtimeMs}:${found.size}`;
+
+      if (now === stamp) return read;
+
+      const kept = decodeKept(await Bun.file(file).text());
+
+      if (Option.isSome(kept)) good = kept.value;
+
+      read = Option.isSome(kept) ? kept.value : unheard();
+      stamp = now;
+
+      return read;
+    } catch (error) {
+      stamp = undefined;
+
+      return error instanceof Error && missing(error) ? undefined : unheard();
+    }
+  };
+};
+
+/** What the guard needs of the host. */
+export interface Host<Id extends string> {
+  readonly parentOf: (session: Id) => Effect.Effect<Id | undefined, unknown>;
+  readonly interrupt: (session: Id) => Effect.Effect<unknown, unknown>;
+}
+
+/**
+ * Marks the guard as loaded when this is the machine's own service, and gives
+ * back what each step and tool call waits on: it returns once the session may
+ * go on, at once unless it's cut off.
+ */
+export const make = <Id extends string>(
+  host: Host<Id>,
+  env: Env = process.env,
+) =>
+  Effect.gen(function* () {
+    const folder = folderOf(env);
+
+    if (folder === undefined) return (_session: Id) => Effect.void;
+
+    const read = readerOf(join(folder, "worker-cutoff.json"));
+    const parents = new Map<Id, Id | undefined>();
+
+    const parentOf = (session: Id) =>
+      parents.has(session)
+        ? Effect.succeed(parents.get(session))
+        : host.parentOf(session).pipe(
+            Effect.map((parent) => {
+              parents.set(session, parent);
+
+              return parent;
+            }),
+            Effect.catchCause(() => Effect.succeed(undefined)),
+          );
+
+    /** The session and every one it's a subagent of. */
+    const lineOf = Effect.fnUntraced(function* (session: Id) {
+      const line = new Set([session]);
+
+      // A set yields what's added while it's walked, so every parent is reached
+      for (const each of line) {
+        const parent = yield* parentOf(each);
+
+        if (parent !== undefined) line.add(parent);
+      }
+
+      return [...line];
+    });
+
+    /** Why a session mustn't go on: held, or covered and unheard too long. */
+    const stopped = Effect.fnUntraced(function* (session: Id) {
+      const kept = yield* Effect.promise(read);
+
+      if (kept === undefined || kept.byHand || !kept.armed) return undefined;
+
+      const late =
+        (yield* Clock.currentTimeMillis) - kept.heard > kept.stopAfter;
+
+      if (!late && kept.held.length === 0) return undefined;
+
+      const line = yield* lineOf(session);
+
+      if (line.some((id) => kept.held.includes(id))) return { root: undefined };
+
+      const root = late
+        ? line.find((id) => kept.covered.includes(id))
+        : undefined;
+
+      return root === undefined ? undefined : { root };
+    });
+
+    // For the worker to carry it on once the server says it's still this machine's
+    const mark = (name: string, root: string) =>
+      Effect.tryPromise(async () => {
+        const markers = join(folder, "plugin-stopped");
+
+        await mkdir(markers, { recursive: true, mode: 0o700 });
+        await writeFile(join(markers, name), root, { mode: 0o600 });
+      }).pipe(Effect.ignore);
+
+    const hold = Effect.fnUntraced(function* (session: Id) {
+      for (;;) {
+        const why = yield* stopped(session);
+
+        if (why === undefined) return;
+
+        if (why.root !== undefined) yield* mark(session, why.root);
+
+        // The interrupt stops this very step, so it can't be waited for here:
+        // the sleep holds the call back until it lands
+        yield* host.interrupt(session).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(`upkeep: couldn't interrupt ${session}`, cause),
+          ),
+          Effect.forkDetach,
+        );
+
+        yield* Effect.sleep("5 seconds");
+      }
+    });
+
+    if (yield* Effect.promise(() => isOwnService(env)))
+      yield* Effect.tryPromise(async () => {
+        const file = join(folder, "plugin-guard.json");
+        const next = `${file}.${process.pid}`;
+
+        await mkdir(folder, { recursive: true, mode: 0o700 });
+
+        await writeFile(next, JSON.stringify({ pid: process.pid }), {
+          mode: 0o600,
+        });
+
+        await rename(next, file);
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("upkeep: couldn't mark the guard as loaded", error),
+        ),
+      );
+
+    return hold;
+  });
