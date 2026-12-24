@@ -477,3 +477,21 @@ test("a title's web or email address stays words, and never breaks the link arou
   // Outside the table a code span's pipe shows as it is
   expect(literal("`e|f`")).toBe("`e|f`");
 });
+
+test("code that names a file stays plain, whatever follows the name", () => {
+  expect(
+    [
+      "`Makefile:5`",
+      "`Dockerfile:10-20`",
+      "`Makefile#x`",
+      "`src/Makefile:42:5`",
+      "`src/app.ts:42:5`",
+    ].map((code) => literal(code)),
+  ).toEqual([
+    "`Make\u2060file:5`",
+    "`Docker\u2060file:10-20`",
+    "`Make\u2060file#x`",
+    "`src/Make\u2060file:42:5`",
+    "`src/app.\u2060ts:42:5`",
+  ]);
+});

@@ -860,13 +860,19 @@ export const unlinked = (text: string) =>
     `$&${wordJoiner}`,
   );
 
+/** What may follow a file's name to the end of its span: a line, a range or a column, and an anchor. */
+const place = "(?::\\d+(?:-\\d+|:\\d+)?)?(?:#[^`]*)? *`+$";
+
+/** A file's ending, or the name of one that has none. */
+const fileName = new RegExp(
+  `\\.(?=[a-z][a-z0-9]*${place})|(?<=docker|make|rake|gem|proc|vagrant|brew|just)(?=file${place})`,
+  "gi",
+);
+
 /** A code span of one word that names a file opens it, and nothing else in code links. */
 const unopened = (code: string) =>
   /^`+ *[^\s`]+ *`+$/.test(code)
-    ? code.replace(
-        /\.(?=[a-z][a-z0-9]*(?::\d+(?:-\d+)?)?(?:#[^`]*)? *`+$)|(?<=docker|make|rake|gem|proc|vagrant|brew|just)(?=file *`+$)/gi,
-        `$&${wordJoiner}`,
-      )
+    ? code.replace(fileName, `$&${wordJoiner}`)
     : code;
 
 /**
