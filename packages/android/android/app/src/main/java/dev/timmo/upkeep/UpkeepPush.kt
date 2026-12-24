@@ -14,6 +14,9 @@ package dev.timmo.upkeep
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -131,8 +134,20 @@ object UpkeepPush {
     }
 
     UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { found ->
-      // No distributor app on the phone: use the one embedded in the app
-      if (!found) UnifiedPush.saveDistributor(activity, activity.packageName)
+      if (!found) {
+        val link = Intent(Intent.ACTION_VIEW, Uri.parse("unifiedpush://link"))
+        val flags = PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+
+        // The picker only opens when several apps answer its link, so the person closed it: pushes stay off
+        if (activity.packageManager.queryIntentActivities(link, flags).size > 1) {
+          if (turn == started) unsubscribe(activity)
+          return@tryUseCurrentOrDefaultDistributor
+        }
+
+        // No distributor app the picker can open: use the one embedded in the app
+        UnifiedPush.saveDistributor(activity, activity.packageName)
+      }
+
       send()
     }
   }
