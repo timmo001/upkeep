@@ -5859,3 +5859,31 @@ test("a waiting start limited to a list never runs outside it, and ends when the
   expect(result.waiting.state).toBe("ended");
   expect(result.started).toEqual([]);
 });
+
+test("a waiting start ends with its work, pending message or not", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const works = yield* Work.Service;
+      const work = yield* newWork(upkeep);
+
+      yield* works.update({ work: work.id, patch: { state: "in-progress" } });
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin({ work: work.id });
+
+      yield* sessions.wake({
+        session: waiting.id,
+        reason: "ask",
+        message: "one",
+      });
+      yield* works.update({ work: work.id, patch: { state: "done" } });
+      yield* drained;
+
+      return yield* sessions.get({ session: waiting.id });
+    }),
+  );
+
+  expect(result.state).toBe("ended");
+});

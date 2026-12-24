@@ -3792,7 +3792,7 @@ export const layerSql = Layer.effectContext(
       );
     });
 
-    /** Ends the worker's session when the work it's on is done, unless something is still running below it, an open item is about it or a wake is stored for it. Whether it did. */
+    /** Ends the worker's session when the work it's on is done, unless something is still running below it, an open item is about it or, once it has started, a wake is stored for it. Whether it did. */
     const endIfWorkDone = Effect.fnUntraced(function* (
       row: Row,
       kept?: ReadonlySet<string>,
@@ -3807,7 +3807,11 @@ export const layerSql = Layer.effectContext(
         Option.isNone(found) ||
         found.value.state !== "done" ||
         (yield* busyBelow(row.id, false)) ||
-        (kept ?? (yield* spared())).has(row.id)
+        // A start still waiting ends with its work, pending message or not
+        (row.queued === 1
+          ? yield* waitedOn()
+          : (kept ?? (yield* spared()))
+        ).has(row.id)
       )
         return false;
 
