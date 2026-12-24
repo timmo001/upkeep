@@ -3011,7 +3011,9 @@ export class Chat extends LitElement {
     for (const [key, sending] of this.running) {
       if (sending.session !== session) continue;
 
-      const made = madeSince(messages, sending.had, sending.command);
+      // An earlier command's message can come after this one was sent
+      const had = new Set([...sending.had, ...typed.keys()]);
+      const made = madeSince(messages, had, sending.command);
 
       if (made === undefined) continue;
 
