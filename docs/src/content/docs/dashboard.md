@@ -430,8 +430,12 @@ size, which saves it.
 
 A reply can carry files too. `upkeep_requests_reply`, and `upkeep requests
 reply`, take `files`: paths on the machine the coordinator runs on, each a
-regular file and no `.env`, key or certificate, within the same sizes. They're
-uploaded and sent with the reply or not at all, and `text` may then be empty.
+regular file that can be read, within the same sizes, and nothing that may hold
+secrets: a `.env`, key or certificate, a file that starts with a private key, a
+password file such as `.netrc` or `auth.json`, or anything in `.ssh`, `.gnupg`,
+`.aws`, `.kube`, `.password-store` or Upkeep's own config and state folders.
+They're uploaded and sent with the reply or not at all, and `text` may then be
+empty.
 
 A file's type comes from its first bytes, never from what an upload claimed.
 Pictures and videos (MP4, WebM and QuickTime) are served as what they are, and

@@ -15,9 +15,12 @@ import {
   sniffedType,
 } from "@upkeep/api/files";
 import { NotDelivered } from "@upkeep/api/requests/Schema";
+import { folder as stateFolder } from "@upkeep/worker/cutoff/Guard";
 import {
+  Config,
   Effect,
   FileSystem,
+  Option,
   Path,
   Predicate,
   Redacted,
@@ -31,6 +34,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 import type { Connection } from "../client.ts";
+import { clientPath } from "../connection.ts";
 import { OpFailed } from "./run.ts";
 import type { Operation } from "./table.ts";
 
@@ -53,9 +57,55 @@ const withPaths = Schema.is(
   Schema.Struct({ files: Schema.Array(Schema.String) }),
 );
 
+const secretNames = new Set([
+  ".netrc",
+  ".npmrc",
+  ".pgpass",
+  ".git-credentials",
+  "auth.json",
+]);
+
+const secretFolders = new Set([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".password-store",
+]);
+
+const privateKey =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|PuTTY-User-Key-File-|AGE-SECRET-KEY-1|age-secret-key-1/;
+
+/** How much of a file's start is looked at: a key may come after lines of comments. */
+const headBytes = Math.max(sniffBytes, 4096);
+
 const secret = (name: string) =>
   /^\.env(\.|$)/i.test(name) ||
+  secretNames.has(name.toLowerCase()) ||
   secretExtensions.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
+
+/** Upkeep's own config and state folders, as named and as what they link to. */
+const ownFolders = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const serverState = Option.filter(
+    yield* Config.option(Config.String("UPKEEP_STATE_DIR")),
+    (value) => value !== "",
+  );
+
+  const named = [
+    path.dirname(yield* clientPath),
+    yield* stateFolder,
+    ...Option.toArray(serverState),
+  ].map((folder) => path.resolve(folder));
+
+  const real = yield* Effect.forEach(named, (folder) =>
+    fs.realPath(folder).pipe(Effect.orElseSucceed(() => folder)),
+  );
+
+  return [...named, ...real];
+}).pipe(Effect.orDie);
 
 /**
  * An upload named by id goes only to a server that takes files on a reply,
@@ -79,8 +129,11 @@ const known = Effect.fnUntraced(function* (connection: Connection, id: string) {
   return id;
 });
 
-/** A path's file, when it may be sent: a regular one, within the cap and no secret. */
-const checked = Effect.fnUntraced(function* (given: string) {
+/** A path's file, when it may be sent: a regular one that can be read, within the cap and no secret. */
+const checked = Effect.fnUntraced(function* (
+  given: string,
+  own: ReadonlyArray<string>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -93,7 +146,15 @@ const checked = Effect.fnUntraced(function* (given: string) {
   if (found.type !== "File")
     return yield* notSent(`${given} isn't a regular file`);
 
-  if (secret(path.basename(given)) || secret(path.basename(real)))
+  const secretPath = (file: string) =>
+    secret(path.basename(file)) ||
+    path
+      .dirname(file)
+      .split(path.sep)
+      .some((part) => secretFolders.has(part)) ||
+    own.some((folder) => file.startsWith(`${folder}${path.sep}`));
+
+  if (secretPath(path.resolve(given)) || secretPath(real))
     return yield* notSent(`${given} may hold secrets`);
 
   const size = Number(found.size);
@@ -104,7 +165,17 @@ const checked = Effect.fnUntraced(function* (given: string) {
       "too-big",
     );
 
-  return { given, real, name: path.basename(given), size };
+  const head = yield* Stream.runCollect(
+    fs.stream(real, { bytesToRead: headBytes }),
+  ).pipe(
+    Effect.map((chunks) => Buffer.concat(chunks)),
+    Effect.mapError(() => notSent(`${given} couldn't be read`)),
+  );
+
+  if (privateKey.test(head.toString("latin1")))
+    return yield* notSent(`${given} may hold secrets`);
+
+  return { given, real, name: path.basename(given), size, head };
 });
 
 const upload = Effect.fnUntraced(function* (
@@ -113,13 +184,6 @@ const upload = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
 
-  const head = yield* Stream.runCollect(
-    fs.stream(file.real, { bytesToRead: sniffBytes }),
-  ).pipe(
-    Effect.map((chunks) => Buffer.concat(chunks)),
-    Effect.mapError(() => notSent(`${file.given} couldn't be read`)),
-  );
-
   const url = new URL(requestFilesPath, connection.server);
   url.searchParams.set("name", file.name);
 
@@ -127,7 +191,7 @@ const upload = Effect.fnUntraced(function* (
     HttpClientRequest.post(url).pipe(
       HttpClientRequest.bearerToken(Redacted.value(connection.token)),
       HttpClientRequest.bodyStream(fs.stream(file.real), {
-        contentType: sniffedType(head) ?? "application/octet-stream",
+        contentType: sniffedType(file.head) ?? "application/octet-stream",
         contentLength: file.size,
       }),
     ),
@@ -164,10 +228,12 @@ export const withReplyFiles = (
   Effect.gen(function* () {
     if (op.tag !== reply || !withPaths(input)) return input;
 
+    const own = yield* ownFolders;
+
     const files = yield* Effect.forEach(
       input.files,
       Effect.fnUntraced(function* (given) {
-        return isFileId(given) ? given : yield* checked(given);
+        return isFileId(given) ? given : yield* checked(given, own);
       }),
     );
 
