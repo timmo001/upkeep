@@ -35,11 +35,12 @@ import {
 import { Guard } from "../cutoff/Guard.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
+import { isScratch } from "@upkeep/api/sessions/Schema";
 import { Hello, Identity, State } from "../runtime/Hello.ts";
 import { make as makeFolders } from "./Folders.ts";
 import { sizeRefusal } from "./limits.ts";
 import { treeOf } from "./Mover.ts";
-import { isScratch, writtenPaths } from "./scratch.ts";
+import { writtenPaths } from "./scratch.ts";
 import { Transfer } from "./Transfer.ts";
 
 export const lookEvery = Duration.seconds(15);

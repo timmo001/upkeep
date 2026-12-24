@@ -90,6 +90,7 @@ import {
   RunCommand,
   type Focus,
   FocusFailed,
+  isScratch,
   type Say,
   Session,
   SessionEnded,
@@ -1644,6 +1645,42 @@ export const layerSql = Layer.effectContext(
       );
 
     /**
+     * An agent that names no folder starts in the scratch folder of its
+     * coordinator's session, when that's on the machine it was placed on:
+     * OpenCode has that one loaded, and loading a new one can take minutes.
+     */
+    const inHome = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      owner: Owner,
+      placed: MachineId,
+    ) {
+      // A flagged owner stands in for nobody: the session has no coordinator
+      if (
+        spec.directory !== undefined ||
+        spec.role === "coordinator" ||
+        owner.flagged !== undefined
+      )
+        return spec;
+
+      const found = yield* coordinators
+        .get({ coordinator: owner.coordinator })
+        .pipe(Effect.option);
+
+      const current = Option.getOrUndefined(found)?.session;
+
+      if (current === undefined) return spec;
+
+      const home = yield* rowOf(current);
+
+      return home !== undefined &&
+        home.state !== "ended" &&
+        home.machine === placed &&
+        isScratch(home.directory)
+        ? Object.assign({}, spec, { directory: home.directory })
+        : spec;
+    });
+
+    /**
      * Asks the machine a session was placed on to start it, on the first model
      * of its list that isn't cooled down and can hold what it starts with. A
      * start the provider refuses moves down the list as a running turn does:
@@ -2128,7 +2165,7 @@ export const layerSql = Layer.effectContext(
 
       const attempt = yield* launchOn(
         placed,
-        spec,
+        yield* inHome(spec, session.owner, placed),
         models,
         brief,
         coordinator,
@@ -2291,7 +2328,7 @@ export const layerSql = Layer.effectContext(
 
       const { started, profile, position, refused } = yield* startOn(
         placed.value,
-        bound.spec,
+        yield* inHome(bound.spec, owner, placed.value),
         models,
         brief,
         owner.coordinator,

@@ -6,10 +6,6 @@
 import { type Json } from "@upkeep/api/ids";
 import { Option, Schema } from "effect";
 
-/** Whether a folder is one Upkeep made for a session with none of its own. */
-export const isScratch = (directory: string) =>
-  directory.includes("/upkeep/scratch/");
-
 const Written = Schema.Struct({
   type: Schema.Literal("tool"),
   name: Schema.Literals(["edit", "write"]),

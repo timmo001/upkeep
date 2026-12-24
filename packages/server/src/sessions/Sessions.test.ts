@@ -1972,6 +1972,61 @@ test("a fresh coordinator session moves to the coordinators' machine in a new fo
   expect(result.child.owner.parent).toBe(result.moved.id);
 });
 
+test("an agent with no folder of its own starts in its coordinator's scratch folder, on the same machine", async () => {
+  const home = "/home/x/.cache/upkeep/scratch/0123456789abcdef";
+
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+
+      yield* fixture.connect("beta");
+
+      const coordinatorIn = (directory: string) =>
+        begin({
+          role: "coordinator",
+          coordinator: upkeep,
+          machine: alpha,
+          directory,
+        }).pipe(
+          Effect.tap((session) =>
+            coordinators.attachSession({
+              coordinator: upkeep,
+              session: session.id,
+            }),
+          ),
+        );
+
+      const own = yield* coordinatorIn(home);
+      const parent = own.id;
+
+      const near = yield* begin({ parent, machine: alpha });
+      const far = yield* begin({ parent, machine: beta });
+
+      const asked = yield* begin({
+        parent,
+        machine: alpha,
+        directory: "/asked",
+      });
+
+      const unowned = yield* begin({ machine: alpha });
+      const repository = yield* coordinatorIn("/checkout");
+
+      const checkout = yield* begin({
+        parent: repository.id,
+        machine: alpha,
+      });
+
+      return [near, far, asked, unowned, checkout].map(
+        (session) => session.directory,
+      );
+    }),
+  );
+
+  // The fixture's worker answers "/work" for a session it was given no folder for
+  expect(result).toEqual([home, "/work", "/asked", "/work", "/work"]);
+});
+
 test("a fresh coordinator session leaves the old session unarchived while a subagent runs under it", async () => {
   const result = await run(
     Effect.gen(function* () {

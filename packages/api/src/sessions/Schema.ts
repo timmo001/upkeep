@@ -174,6 +174,10 @@ export const StartSpec = Schema.Struct({
 
 export interface StartSpec extends Schema.Schema.Type<typeof StartSpec> {}
 
+/** Whether a folder is one Upkeep made for a session with none of its own. */
+export const isScratch = (directory: string) =>
+  directory.includes("/upkeep/scratch/");
+
 export const SessionRef = Schema.Struct({ session: SessionId });
 
 export interface SessionRef extends Schema.Schema.Type<typeof SessionRef> {}
