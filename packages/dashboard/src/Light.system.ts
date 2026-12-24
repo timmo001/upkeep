@@ -199,6 +199,8 @@ type Action =
       readonly shortcutId?: string;
       /** Through the installed web app's share target, which loads the page with it. */
       readonly byAddress: boolean;
+      /** With a file: one share fills the box, a second joins it. */
+      readonly file?: boolean;
     };
 
 type Act =
@@ -893,6 +895,78 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         return;
       }
 
+      if (action.file === true) {
+        const chips = await page.evaluate(async (url) => {
+          const box = document
+            .querySelector("upkeep-light")
+            ?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+          if (box == null) throw new Error("no box to share into");
+
+          const names = () =>
+            [...box.querySelectorAll("li[data-file]")].map(
+              (chip) => chip.getAttribute("data-file") ?? "",
+            );
+
+          const held = names();
+
+          // Reading a shared file takes no timer and no request
+          const offer = async (name: string, link?: string) => {
+            const added = new Promise<void>((resolve) => {
+              new MutationObserver((_changes, observer) => {
+                if (!names().includes(name)) return;
+
+                observer.disconnect();
+                resolve();
+              }).observe(box, { subtree: true, childList: true });
+            });
+
+            window.dispatchEvent(
+              new CustomEvent("gw-share", {
+                detail: {
+                  ...(link !== undefined && { url: link }),
+                  files: [
+                    {
+                      id: name,
+                      name,
+                      type: "text/plain",
+                      size: 5,
+                      url: "data:text/plain,hello",
+                    },
+                  ],
+                },
+              }),
+            );
+            await added;
+          };
+
+          // The first leaves text and a file in the box, for the second to join
+          await offer("first.txt", url);
+          await offer("second.txt");
+
+          const after = names();
+
+          // Taken back out, so the rest of the run finds the box as it expects
+          for (const name of ["first.txt", "second.txt"]) {
+            const remove = box.querySelector(
+              `li[data-file="${name}"] [data-remove]`,
+            );
+
+            if (remove instanceof HTMLElement) remove.click();
+          }
+
+          return { held, after };
+        }, link);
+
+        expect(chips.after, "a-shared-file-joins-the-box").toEqual([
+          ...chips.held,
+          "first.txt",
+          "second.txt",
+        ]);
+
+        return;
+      }
+
       await page.evaluate(
         async ({ url, shortcutId }) => {
           window.dispatchEvent(
@@ -1288,6 +1362,13 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             ...(view.connected
               ? [
                   step(drive<Action, Act>({ kind: "start-fresh" })),
+                  step(
+                    drive<Action, Act>({
+                      kind: "share",
+                      byAddress: false,
+                      file: true,
+                    }),
+                  ),
                   step(drive<Action, Act>({ kind: "share", byAddress: false })),
                   step(
                     drive<Action, Act>({

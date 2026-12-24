@@ -20,6 +20,7 @@
  * keeps the system bars in step with the page's theme by itself once
  * connected.
  */
+import type { SharedFile } from "@timmo001/groundwork-mobile/bridge";
 import {
   connectMobile,
   type Mobile,
@@ -93,6 +94,12 @@ const connectAndroidApp = async (): Promise<Mobile | undefined> => {
 
 /** The connection to the app, or `undefined` outside it. */
 export const androidApp = await connectAndroidApp();
+
+/** Lets the app stop serving a share's files, once each has gone wherever it's going. */
+export const releaseShared = (files: ReadonlyArray<SharedFile>) =>
+  void androidApp
+    ?.releaseShare(files.map((file) => file.id))
+    .catch(() => undefined);
 
 /**
  * Opens the phone's own speech prompt, giving what was said, or `undefined`

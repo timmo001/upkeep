@@ -76,7 +76,14 @@ export type ChatAction =
   | { kind: "more-press" }
   /** Adds a coordinator from the column's ⋮, pressing Add twice. */
   | { kind: "add-coordinator"; name: string; repo: string }
-  | { kind: "share"; to: string; link: string; byShortcut: boolean }
+  | {
+      kind: "share";
+      to: string;
+      link: string;
+      byShortcut: boolean;
+      /** Two shares with a file each, close together. */
+      file?: boolean;
+    }
   | { kind: "bulk-archive"; ids: ReadonlyArray<string> }
   /** Selects a message's first paragraph, to be looked at again as it updates. */
   | { kind: "select-words"; message: string }
@@ -538,10 +545,15 @@ const doChat = async (page: Page, action: ChatAction) => {
 
     // Dispatched as the shell does it, to a coordinator's sharing shortcut or with none, which asks
     return page.evaluate(
-      async ({ to, link, byShortcut }) => {
+      async ({ to, link, byShortcut, file }) => {
         const chat = document
           .querySelector("upkeep-app")
           ?.shadowRoot?.querySelector("upkeep-chat");
+
+        const dialog = () =>
+          chat?.shadowRoot
+            ?.querySelector("upkeep-share-dialog")
+            ?.shadowRoot?.querySelector("gw-dialog");
 
         const row = (selector: string) =>
           chat?.shadowRoot
@@ -549,37 +561,100 @@ const doChat = async (page: Page, action: ChatAction) => {
             ?.shadowRoot?.querySelector("gw-option-list")
             ?.shadowRoot?.querySelector(selector);
 
-        window.dispatchEvent(
-          new CustomEvent("gw-share", {
-            detail: {
-              url: link,
-              ...(byShortcut && { shortcutId: `share:${to}` }),
-            },
-          }),
-        );
+        const box = () =>
+          chat?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
 
-        let preselected: string | null = null;
+        const chips = (name: string) => [
+          ...(box()?.querySelectorAll(`li[data-file="${name}"]`) ?? []),
+        ];
 
-        if (!byShortcut) {
-          // Tear holds timers while this runs, so give the picker turns of the event loop to open
-          for (
-            let turns = 0;
-            turns < 50 && row('[aria-selected="true"]') == null;
-            turns++
-          )
+        // Tear holds timers while this runs, so give the page turns of the event loop instead
+        const until = async (done: () => boolean, turns = 50) => {
+          for (let turn = 0; turn < turns && !done(); turn++)
             await new Promise<void>((resolve) => {
               const channel = new MessageChannel();
 
               channel.port1.onmessage = () => resolve();
               channel.port2.postMessage(null);
             });
+        };
 
-          preselected =
-            row('[aria-selected="true"]')?.getAttribute("data-key") ?? "";
+        const offer = (url: string, name: string | undefined) =>
+          window.dispatchEvent(
+            new CustomEvent("gw-share", {
+              detail: {
+                url,
+                ...(byShortcut && { shortcutId: `share:${to}` }),
+                ...(name !== undefined && {
+                  files: [
+                    {
+                      id: name,
+                      name,
+                      type: "text/plain",
+                      size: 5,
+                      url: "data:text/plain,hello",
+                    },
+                  ],
+                }),
+              },
+            }),
+          );
 
-          const pick = row(`[data-key="option:${to}"]`);
+        // With a file, two close together: the second waits for the first, then joins it
+        const shares = file
+          ? [
+              // Another link altogether, so neither is found within the other
+              { url: link.replace("//", "//first."), name: "first.txt" },
+              { url: link, name: "second.txt" },
+            ]
+          : [{ url: link, name: undefined }];
 
-          if (pick instanceof HTMLElement) pick.click();
+        for (const share of shares) offer(share.url, share.name);
+
+        let preselected: string | null = null;
+
+        for (const share of shares) {
+          if (!byShortcut) {
+            await until(
+              () =>
+                dialog()?.hasAttribute("open") === true &&
+                row('[aria-selected="true"]') != null,
+            );
+
+            preselected =
+              row('[aria-selected="true"]')?.getAttribute("data-key") ?? "";
+
+            const pick = row(`[data-key="option:${to}"]`);
+
+            if (pick instanceof HTMLElement) pick.click();
+          }
+
+          if (share.name !== undefined)
+            await until(() => chips(share.name).length > 0, 10_000);
+        }
+
+        if (file) {
+          const lines = (box()?.querySelector("textarea")?.value ?? "").split(
+            "\n",
+          );
+
+          const landed = shares.map((share) => ({
+            text: lines.filter((line) => line === share.url).length,
+            files: chips(share.name ?? "").length,
+          }));
+
+          // Taken back out, so the rest of the run finds the box as it expects
+          for (const share of shares)
+            for (const chip of chips(share.name ?? "")) {
+              const remove = chip.querySelector("[data-remove]");
+
+              if (remove instanceof HTMLElement) remove.click();
+            }
+
+          if (landed.some((each) => each.text !== 1 || each.files !== 1))
+            throw new Error(
+              `two shares close together didn't both land: ${JSON.stringify(landed)}`,
+            );
         }
 
         // What the box then holds is its draft and the link, which the check looks for
@@ -594,6 +669,7 @@ const doChat = async (page: Page, action: ChatAction) => {
         to: action.to,
         link: action.link,
         byShortcut: action.byShortcut,
+        file: action.file === true,
       },
     );
   }

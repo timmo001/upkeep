@@ -135,6 +135,7 @@ import type { Remote } from "../shell/remote.ts";
 import { storedToken, tokenKey } from "../shell/token.ts";
 import {
   shareCoordinators,
+  readSharedFiles,
   shareShortcutId,
   takePendingShares,
 } from "../shell/share.ts";
@@ -147,6 +148,7 @@ import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
 import {
   androidApp,
+  releaseShared,
   openOutside,
   setLauncherShortcuts,
 } from "../android-app.ts";
@@ -1112,8 +1114,9 @@ export class Chat extends LitElement {
 
   private async landShare(share: ShellShare) {
     const text = shareText(share);
+    const files = share.files ?? [];
 
-    if (text === "") return;
+    if (text === "" && files.length === 0) return;
 
     await this.updateComplete;
 
@@ -1124,9 +1127,13 @@ export class Chat extends LitElement {
 
     const picked =
       coordinators.find((each) => shareShortcutId(each) === share.shortcutId) ??
-      (await this.shareDialog.value?.ask(text, coordinators));
+      (await this.shareDialog.value?.ask({ text, files }, coordinators));
 
-    if (picked === undefined) return;
+    if (picked === undefined) {
+      releaseShared(files);
+
+      return;
+    }
 
     // To the chat, which closes any sheet or drawer over it
     this.openConsumer.value?.open("chat");
@@ -1134,8 +1141,23 @@ export class Chat extends LitElement {
 
     const known = readDraft(picked.id);
 
-    writeDraft(picked.id, known === "" ? text : `${known}\n\n${text}`);
+    if (text !== "")
+      writeDraft(picked.id, known === "" ? text : `${known}\n\n${text}`);
+
     await this.updateComplete;
+    // The box sets the last coordinator's files aside and takes this one's
+    await this.composer.value?.updateComplete;
+
+    if (files.length > 0) {
+      const read = await readSharedFiles(
+        files,
+        this.composer.value?.heldFiles(picked.id) ?? [],
+        releaseShared,
+      );
+
+      this.composer.value?.addFiles(read.files, read.problems, picked.id);
+    }
+
     this.composer.value?.focus();
   }
 

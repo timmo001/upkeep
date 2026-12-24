@@ -799,6 +799,8 @@ export default areaTest<Server>({
                   to,
                   link: `https://example.test/share-${w.step}`,
                   byShortcut,
+                  // Through the picker, so the second arrives while it asks
+                  file: !byShortcut,
                 },
               }),
             ];

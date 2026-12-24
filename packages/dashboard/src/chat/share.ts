@@ -12,15 +12,21 @@ import type {
   GwOptionList,
   OptionItem,
 } from "@timmo001/groundwork-ui/gw-option-list.ts";
+import type { SharedFile } from "@timmo001/groundwork-mobile/bridge";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
-import { css, html, LitElement } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
+import { sizeLabel } from "./attachments.ts";
 
 interface Asking {
   readonly text: string;
+  readonly files: ReadonlyArray<SharedFile>;
   /** In the order to list them, the first one picked. */
   readonly coordinators: ReadonlyArray<Coordinator>;
 }
+
+/** How many of a share's files are named before the rest are counted. */
+const named = 3;
 
 const optionOf = (coordinator: Coordinator): OptionItem => ({
   value: coordinator.id,
@@ -48,6 +54,14 @@ export class ShareDialog extends LitElement {
       white-space: pre-wrap;
     }
 
+    ul {
+      color: var(--gw-color-text-secondary, GrayText);
+      list-style: none;
+      margin: 0 0 var(--gw-space-2, 0.5rem);
+      overflow-wrap: anywhere;
+      padding: 0;
+    }
+
     gw-option-list {
       --gw-option-list-height: min(24rem, 50dvh);
     }
@@ -64,9 +78,12 @@ export class ShareDialog extends LitElement {
     this.asking = undefined;
   }
 
-  async ask(text: string, coordinators: ReadonlyArray<Coordinator>) {
+  async ask(
+    share: Pick<Asking, "text" | "files">,
+    coordinators: ReadonlyArray<Coordinator>,
+  ) {
     this.answer?.(undefined);
-    this.asking = { text, coordinators };
+    this.asking = { ...share, coordinators };
     await this.updateComplete;
 
     return new Promise<Coordinator | undefined>((resolve) => {
@@ -95,13 +112,38 @@ export class ShareDialog extends LitElement {
 
   override render() {
     const coordinators = this.asking?.coordinators ?? [];
+    const text = this.asking?.text ?? "";
+    const files = this.asking?.files ?? [];
 
     return html`<gw-dialog
       heading="Share to a coordinator"
       ${ref(this.dialog)}
       @close=${this.onClose}
     >
-      <p>${this.asking?.text}</p>
+      ${text === "" ? nothing : html`<p>${text}</p>`}
+      ${
+        files.length === 0
+          ? nothing
+          : html`<ul>
+              ${files
+                .slice(0, named)
+                .map(
+                  (file) =>
+                    html`<li>
+                      ${file.name}${
+                        file.size === undefined
+                          ? nothing
+                          : ` · ${sizeLabel(file.size)}`
+                      }
+                    </li>`,
+                )}
+              ${
+                files.length > named
+                  ? html`<li>and ${files.length - named} more</li>`
+                  : nothing
+              }
+            </ul>`
+      }
       <gw-option-list
         label="Coordinators"
         search

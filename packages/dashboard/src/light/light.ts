@@ -18,7 +18,7 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import { ContextConsumer } from "@lit/context";
-import { type Share, shareText } from "@timmo001/groundwork-pwa";
+import { shareText } from "@timmo001/groundwork-pwa";
 import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
@@ -67,6 +67,7 @@ import {
   readDraft,
   writeDraft,
 } from "../chat/composer.ts";
+import { releaseShared } from "../android-app.ts";
 import { save, stored, upload } from "../chat/files.ts";
 import { StoredPictures } from "../chat/stored-pictures.ts";
 import {
@@ -100,7 +101,7 @@ import "../shell/reload.ts";
 import { addressOf, followGithubLink } from "../shell/github-link.ts";
 import { followAddress } from "../shell/route.ts";
 import { reconnecting } from "../shell/reconnecting.ts";
-import { passOn, takePendingShares } from "../shell/share.ts";
+import { passOn, readSharedFiles, takePendingShares } from "../shell/share.ts";
 import { signOut } from "../shell/sign-out.ts";
 import { bindTheme } from "../shell/theme.ts";
 import { storedToken, tokenKey } from "../shell/token.ts";
@@ -302,6 +303,7 @@ export class Light extends LitElement {
   private freshPopover: GwPopover | undefined;
   private bound = false;
   private stopShares: (() => void) | undefined;
+  private taking = Promise.resolve();
   /** The page's title before this took it over. */
   private titled: string | undefined;
 
@@ -569,16 +571,42 @@ export class Light extends LitElement {
   }
 
   /** A share from another app lands unsent in the box, after what's there. */
-  private takeShare(share: Share) {
+  private takeShare(share: ShellShare) {
+    // One at a time, so each is checked against what the one before put there
+    this.taking = this.taking
+      .then(() => this.landShare(share))
+      .catch(reportError);
+  }
+
+  private async landShare(share: ShellShare) {
     const text = shareText(share);
+    const files = share.files ?? [];
 
-    if (text === "") return;
+    if (text === "" && files.length === 0) return;
 
-    const known = readDraft(draft);
+    if (text !== "") {
+      const known = readDraft(draft);
 
-    writeDraft(draft, known === "" ? text : `${known}\n\n${text}`);
-    // One held since before the page drew has no box to focus yet
-    void this.updateComplete.then(() => this.composer.value?.focus());
+      writeDraft(draft, known === "" ? text : `${known}\n\n${text}`);
+    }
+
+    // One held since before the page drew has no box yet
+    await this.updateComplete;
+    await this.composer.value?.updateComplete;
+
+    // The box takes no files once the token's refused
+    if (this.connection === "refused") releaseShared(files);
+    else if (files.length > 0) {
+      const read = await readSharedFiles(
+        files,
+        this.composer.value?.heldFiles() ?? [],
+        releaseShared,
+      );
+
+      this.composer.value?.addFiles(read.files, read.problems);
+    }
+
+    this.composer.value?.focus();
   }
 
   private startFresh() {
