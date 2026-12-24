@@ -16,6 +16,9 @@ import type {
 import {
   basename,
   commandsOf,
+  lookupOf,
+  onlySets,
+  programOf,
   type Script,
   scriptsOf,
   unwrap,
@@ -203,7 +206,10 @@ const programsKnown = new Set([
 
 const interpreters = /^(?:sh|bash|zsh|python3?|node|bun)$/;
 
-/** A command in a few words: its program, with a subcommand or the script it runs. */
+/**
+ * A command in a few words: its program, with a subcommand or the script it
+ * runs. Empty when it only sets variables, nothing when the program can't be told.
+ */
 const nameOf = (command: string) => {
   const words = commandsOf(command)[0]?.words ?? [];
 
@@ -214,17 +220,43 @@ const nameOf = (command: string) => {
       ? words
       : unwrap(words);
 
-  if (first === undefined) return oneLine(command).split(" ")[0] ?? "";
+  if (first === undefined) {
+    if (!onlySets(words)) return oneLine(command).split(" ")[0] ?? "";
 
-  const program = basename(first);
+    return /\$\(|`/.test(command) ? undefined : "";
+  }
+
+  const program = programOf(first);
+
+  if (program === undefined) return undefined;
 
   if (programsKnown.has(program) && /^[a-z][a-z0-9_-]+$/.test(second ?? ""))
     return `${program} ${second}`;
 
-  if (interpreters.test(program) && /^[^-].*\.\w+$/.test(second ?? ""))
-    return `${program} ${basename(second ?? "")}`;
+  const script =
+    interpreters.test(program) && /^[^-].*\.\w+$/.test(second ?? "")
+      ? programOf(second ?? "")
+      : undefined;
 
-  return program;
+  return script === undefined ? program : `${program} ${script}`;
+};
+
+/** The commands that name something that runs: not one that only finds another's program. */
+const namedCommands = (commands: ReadonlyArray<string>) => {
+  const lookups = new Set(
+    commands.flatMap((command) => {
+      const [first] = unwrap(commandsOf(command)[0]?.words ?? []);
+
+      return lookupOf(first ?? "")?.command ?? [];
+    }),
+  );
+
+  return commands
+    .filter(
+      (command) => !lookups.has(commandsOf(command)[0]?.words.join(" ") ?? ""),
+    )
+    .map((command) => ({ name: nameOf(command) }))
+    .filter(({ name }) => name !== "");
 };
 
 const languages: Readonly<Record<Script["language"], string>> = {
@@ -256,12 +288,12 @@ const shellAsked = (
 ): Asked => {
   const found = scriptsOf(command);
 
-  const commands =
+  const commands = namedCommands(
     request.resources.length > 0
       ? request.resources
-      : commandsOf(command).map((each) => each.words.join(" "));
+      : commandsOf(command).map((each) => each.words.join(" ")),
+  );
 
-  const names = commands.map(nameOf).filter((name) => name !== "");
   const [script] = found;
   const others = Math.max(0, commands.length - found.length);
 
@@ -270,14 +302,24 @@ const shellAsked = (
       ? `a ${languages[script.language]} script`
       : `${found.length} scripts`;
 
-  const unique = [...new Set(names)];
+  const unnamed = "a program it doesn't name";
+
+  const unique = [
+    ...new Set(
+      commands.map(({ name }) => (name === undefined ? unnamed : span(name))),
+    ),
+  ];
+
+  const several = unique.every((each) => each === unnamed)
+    ? ""
+    : ` (${unique.slice(0, 4).join(", ")}${unique.length > 4 ? ", \u2026" : ""})`;
 
   const sentence =
     found.length > 0
       ? `Run ${scripted}${others > 0 ? ` and ${counted(others, "command")}` : ""}${script?.host === undefined ? "" : ` over SSH on ${span(script.host)}`}`
       : commands.length <= 1
-        ? `Run ${span(names[0] ?? command)}`
-        : `Run ${commands.length} commands (${unique.slice(0, 4).map(span).join(", ")}${unique.length > 4 ? ", \u2026" : ""})`;
+        ? `Run ${unique[0] ?? "a shell command"}`
+        : `Run ${commands.length} commands${several}`;
 
   return {
     tool: "shell",

@@ -197,6 +197,8 @@ const wrappers = new Set([
   "exec",
   "command",
   "nice",
+  "setsid",
+  "timeout",
   "do",
   "then",
   "else",
@@ -208,21 +210,77 @@ const wrappers = new Set([
   "{",
 ]);
 
+/** Each wrapper's options that take the next word as their value. */
+const valued = new Map([
+  ["env", /^(?:-[iv0]*[uCa]|--unset|--chdir|--argv0)$/],
+  ["exec", /^-[cl]*a$/],
+  ["nice", /^(?:-n|--adjustment)$/],
+  ["pkexec", /^--user$/],
+  [
+    "sudo",
+    /^(?:-[AbEHknPS]*[CDghpRrTtu]|--chdir|--group|--prompt|--user|--host)$/,
+  ],
+  ["time", /^(?:-[apqv]*[fo]|--format|--output)$/],
+  ["timeout", /^(?:-[fpv]*[ks]|--kill-after|--signal)$/],
+]);
+
+/** The words a wrapper runs, past its own options; none when it runs nothing. */
+const wrapped = (
+  wrapper: string,
+  words: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  let at = 1;
+
+  for (; at < words.length; at++) {
+    const word = words[at] ?? "";
+
+    if (word === "--") {
+      at++;
+      break;
+    }
+
+    if (!word.startsWith("-")) break;
+
+    // It only says where a program is
+    if (wrapper === "command" && /^-p*[vV]/.test(word)) return [];
+
+    const split =
+      wrapper === "env"
+        ? /^(?:-[iv0]*S|--split-string(?:=|$))(.*)$/s.exec(word)
+        : null;
+
+    if (split !== null) {
+      const text = split[1] || (words[++at] ?? "");
+
+      return [
+        "env",
+        ...(commandsOf(text)[0]?.words ?? []),
+        ...words.slice(at + 1),
+      ];
+    }
+
+    if (valued.get(wrapper)?.test(word)) at++;
+  }
+
+  // `timeout` takes how long before the command
+  return words.slice(wrapper === "timeout" ? at + 1 : at);
+};
+
 /** A command's words from the program it really runs. */
 export const unwrap = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
   const [first, second] = words;
 
   if (first === undefined) return words;
 
-  if (assignment.test(first) || wrappers.has(first))
-    return unwrap(words.slice(1));
+  if (assignment.test(first)) return unwrap(words.slice(1));
 
-  if (first === "timeout") {
-    const duration = words.findIndex(
-      (word, index) => index > 0 && !word.startsWith("-"),
-    );
+  const wrapper = first.replace(/^\/(?:usr\/)?bin\//, "");
 
-    return duration === -1 ? words : unwrap(words.slice(duration + 1));
+  if (wrappers.has(wrapper)) {
+    const rest = unwrap(wrapped(wrapper, words));
+
+    // With nothing to run, the wrapper is what runs
+    return rest.length === 0 ? words : rest;
   }
 
   const separator = words.indexOf("--");
@@ -236,6 +294,29 @@ export const unwrap = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
 
   return words;
 };
+
+/** A substitution that only finds a program, such as `$(mise which bun)`: the command it runs and the program it finds. */
+export const lookupOf = (word: string) => {
+  const found =
+    /^\$\(\s*((?:mise which|which|command -v|type -p) +([\w.+-]+))\s*\)$/.exec(
+      word,
+    );
+
+  return found?.[1] === undefined || found[2] === undefined
+    ? undefined
+    : { command: found[1], program: found[2] };
+};
+
+/** The name of the file a word runs, or nothing when only running it would tell. */
+export const programOf = (word: string) => {
+  const name = lookupOf(word)?.program ?? basename(word);
+
+  return /^-|^$|[$`()]/.test(name) ? undefined : name;
+};
+
+/** Whether the words only set variables, so no program of their own runs. */
+export const onlySets = (words: ReadonlyArray<string>) =>
+  words.length > 0 && words.every((word) => assignment.test(word));
 
 export interface Script {
   readonly language: "python" | "js" | "ts" | "bash";

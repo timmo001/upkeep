@@ -297,6 +297,44 @@ test("a long inline script has the room first, and what's left out is counted on
   ]);
 });
 
+test("the heading names the program that runs, past wrappers, their options and variables", () => {
+  const real = `exec env -i PATH="$PATH" HOME=$G/home UPKEEP_PORT=47291 "$(mise which bun)" /x/packages/cli/src/index.ts serve > $G/server.log 2>&1`;
+
+  const cases = [
+    [`G=/x; ${real}`, "Run `bun index.ts`"],
+    ["env -u A -C /tmp -- B=1 rg x", "Run `rg`"],
+    ["env -S 'B=1 rg x'", "Run `rg`"],
+    ["/usr/bin/env -i", "Run `env`"],
+    ["nohup nice -n 5 timeout -s KILL 5m setsid -w rg x", "Run `rg`"],
+    ["command rg x", "Run `rg`"],
+    ["command -v rg", "Run `command`"],
+    ["$G/bin/rg x", "Run `rg`"],
+    [`env -i "$TOOL" serve`, "Run a program it doesn't name"],
+    [
+      `G=/x; "$TOOL" x; git status`,
+      "Run 2 commands (a program it doesn't name, `git status`)",
+    ],
+  ];
+
+  expect(
+    cases.map(([command]) => [
+      command,
+      read("shell", { command: command ?? "" }).sentence,
+    ]),
+  ).toEqual(cases);
+
+  // As OpenCode lists it, with the lookup as a command of its own
+  expect(
+    read(
+      "shell",
+      { command: `G=/x; ${real}` },
+      {
+        resources: [real, "mise which bun"],
+      },
+    ).sentence,
+  ).toBe("Run `bun index.ts`");
+});
+
 test("a command keeps its line breaks, and an inline script is shown on its own", () => {
   const command = `G=~/sim; python3 - <<'E'\nimport pathlib\nprint("\`\`\`")\nE\ncp a b\ngit status`;
 
