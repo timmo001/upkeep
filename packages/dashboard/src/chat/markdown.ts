@@ -60,6 +60,7 @@ const filter = new xss.FilterXSS({
   whiteList: {
     ...xss.getDefaultWhiteList(),
     a: ["target", "href", "title", "rel"],
+    ol: ["start"],
     pre: ["data-rich"],
     span: ["data-long"],
   },
