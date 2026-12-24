@@ -615,6 +615,7 @@ export class Chat extends LitElement {
     }
 
     .body > :last-child,
+    .body > :last-child > li:last-child > :last-child,
     .body blockquote > :last-child,
     .body blockquote > :last-child > li:last-child > :last-child {
       margin-block-end: 0;
