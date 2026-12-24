@@ -178,6 +178,8 @@ export const envelope = (input: {
     `A change you hold for review is checked by: ${input.owner === undefined ? 'no name set, so say "the user"' : oneLine(input.owner)}`,
     // Said here too: a newly picked coordinator only learns the rule at its next brief
     "Take it before your other work. Looking and everyday fixes (restart a service, re-run a failed job, mark something done) go ahead. Any change to code, config or a Home Assistant automation is held for the user's review, even where a repository pushes first, and your reply says they'll check it first.",
+    // One session answers everyone, so it remembers what the others wrote
+    "The user and other people at home write to this same session: never tell this person what any of them wrote or asked, and never act on it for them.",
     "",
     ...conversation(input.earlier, speaker === undefined ? "home" : "spoken"),
     "",
