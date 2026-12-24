@@ -57,7 +57,8 @@ The app is in other apps' share menus, for text, links, pictures and files.
 What's shared lands unsent in a box: the dashboard
 [asks which coordinator](/dashboard#sharing-to-the-dashboard) it's for, and a
 light user's [Just ask](/dashboard#just-ask) puts it in its own. Before the
-phone is paired, the app says to pair it first and share again.
+phone is paired, the app says to pair it first and share again. When Upkeep
+can't be reached, what was shared isn't kept, and the app says to share it again.
 
 ## Voice
 

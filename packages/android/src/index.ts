@@ -58,11 +58,12 @@ const connecting = connectMobile(mobileConfig, {
       await connected.releaseShare(share.files?.map((file) => file.id) ?? []);
 
       // With an address kept, the phone is past pairing
-      if ((await connected.call("address", Address)).url === "")
-        say(
-          find(".shared", HTMLElement),
-          "Pair this phone with Upkeep first, then share again.",
-        );
+      say(
+        find(".shared", HTMLElement),
+        (await connected.call("address", Address)).url === ""
+          ? "Pair this phone with Upkeep first, then share again."
+          : "What you shared wasn't kept. Share it again once Upkeep opens.",
+      );
     });
   },
 });
