@@ -1374,10 +1374,18 @@ export const layerSql = Layer.effect(
         {
           path: rejected.path,
           coordinator: rejected.by.coordinator,
+          data: {
+            proposal: rejected.id,
+            ...(by !== undefined && { session: by.session }),
+          },
         },
       );
 
-      if (heldId !== null) yield* withdrawIfSettled(heldId);
+      if (heldId !== null)
+        yield* withdrawIfSettled(
+          heldId,
+          by && { reason: `Rejected by the agent ${by.name}`, by: by.session },
+        );
 
       return rejected;
     });

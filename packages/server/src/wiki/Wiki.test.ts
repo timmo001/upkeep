@@ -2885,9 +2885,28 @@ test("rejecting the last proposal of a batched item withdraws it", async () => {
 
       if (heldId === undefined) return;
 
-      yield* wiki.reject({ proposal: lone.id });
+      const session = SessionId.make("session-1");
 
-      expect((yield* held.get({ held: heldId })).state).toBe("withdrawn");
+      yield* wiki.reject({
+        proposal: lone.id,
+        decidedBy: { session, name: "Kestrel" },
+      });
+
+      const item = yield* held.get({ held: heldId });
+
+      expect(item.state).toBe("withdrawn");
+      expect(item.pulledBack).toEqual({
+        reason: "Rejected by the agent Kestrel",
+        session,
+      });
+
+      const log = yield* Log;
+
+      expect(
+        (yield* log.read({ kinds: ["wiki"], limit: 200 })).entries.find(
+          (entry) => entry.text.startsWith("Rejected "),
+        )?.data,
+      ).toEqual({ proposal: lone.id, session });
       expect(yield* noOrphanedItems).toEqual([]);
     }),
     ["notes/stale"],
