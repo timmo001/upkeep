@@ -26,6 +26,7 @@ import type {
   WikiPath,
   WorkId,
 } from "@upkeep/api/ids";
+import type { Sending } from "../light/sending.ts";
 import type { SectionId } from "../settings/sections.ts";
 import type { AreaId, SheetId } from "./registry.ts";
 import type { Remote } from "./remote.ts";
@@ -92,6 +93,15 @@ export const headerMenuContext = createContext<
  */
 export const sheetActionsContext = createContext<HTMLElement | undefined>(
   Symbol("upkeep.sheet-actions"),
+);
+
+/**
+ * Just ask's messages on their way, for the sheet: it makes a new element each
+ * time it opens, and a send has to outlast that. Absent on a page of its own,
+ * which keeps its own.
+ */
+export const sendingContext = createContext<Sending | undefined>(
+  Symbol("upkeep.sending"),
 );
 
 /**

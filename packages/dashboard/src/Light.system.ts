@@ -165,6 +165,8 @@ const ViewSchema = Schema.Struct({
   /** Whether the page on its own has the way back to the dashboard, and Sign out. */
   toDashboard: Schema.Boolean,
   signOut: Schema.Boolean,
+  /** How many places hold the words of the last send that failed. */
+  unsent: Schema.NullOr(Schema.Int),
   /** The box's hint, while it's typed in. */
   prompt: Schema.NullOr(Schema.String),
 });
@@ -183,6 +185,8 @@ type Action =
     }
   | { readonly kind: "attach" }
   | { readonly kind: "ask" }
+  /** A send that never leaves the device, then Retry or Edit on what stays. */
+  | { readonly kind: "unsent"; readonly press: "retry" | "edit" }
   | { readonly kind: "save" }
   | { readonly kind: "open-picture" }
   | { readonly kind: "start-fresh" }
@@ -445,6 +449,12 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   // The pictures this page load uploaded, which it has no need to ask for
   const uploaded = new Set();
   window.fetch = function (...args) {
+    const body = args[1]?.body;
+    if (
+      sessionStorage.getItem("tear.drop") !== null &&
+      (typeof body === "string" ? body : new TextDecoder().decode(body)).includes('"requests.send"')
+    )
+      return Promise.reject(new TypeError("Failed to fetch"));
     const before = counted();
     const reply = monitored.apply(this, args);
     const address = String(args[0]);
@@ -559,6 +569,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         sessionStorage.setItem("tear.fresh", "1");
         sessionStorage.removeItem("tear.freshing");
         sessionStorage.removeItem("tear.attached");
+        sessionStorage.removeItem("tear.unsent");
       }
 
       const replying =
@@ -575,7 +586,10 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
 
       const chips = composer?.querySelectorAll("li[data-file]").length ?? 0;
 
-      const last = [...(light?.querySelectorAll("li.message") ?? [])].at(-1);
+      const last = [
+        ...(light?.querySelectorAll("li.message:not([data-pending])") ?? []),
+      ].at(-1);
+
       const opened = localStorage.getItem("tear.opened");
       const count = light?.querySelectorAll("li.message").length ?? 0;
 
@@ -583,7 +597,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const said = last?.querySelector("gw-markdown");
 
       const expected =
-        light?.querySelector("li[data-pending]") === null &&
+        light?.querySelector('li[data-pending]:not([data-status="failed"])') ===
+          null &&
         said != null &&
         "content" in said &&
         said.content === "Shall I widen it?" &&
@@ -624,7 +639,9 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           light != null &&
           !problem &&
           (Number(document.documentElement.dataset["tearFiles"] ?? "0") > 0 ||
-            light.querySelector("li[data-pending]") !== null ||
+            light.querySelector(
+              'li[data-pending]:not([data-status="failed"])',
+            ) !== null ||
             composer?.querySelector("[data-speak][loading]") != null ||
             sessionStorage.getItem("tear.freshing") !== null ||
             // Not for a send to settle: a resize hardly moves the clock, so a
@@ -679,6 +696,18 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             []),
         ].map((each) => each.textContent?.replace(/\s+/g, " ").trim() ?? ""),
         opened: sessionStorage.getItem("tear.opened"),
+        unsent:
+          sessionStorage.getItem("tear.unsent") === null
+            ? null
+            : [...(light?.querySelectorAll("li.message p.text") ?? [])].filter(
+                (each) =>
+                  each.textContent === sessionStorage.getItem("tear.unsent"),
+              ).length +
+              (textarea?.value.includes(
+                sessionStorage.getItem("tear.unsent") ?? "",
+              )
+                ? 1
+                : 0),
         saves,
         asked,
         startedFresh: sessionStorage.getItem("tear.fresh") !== null,
@@ -1115,6 +1144,61 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       return;
     }
 
+    if (action.kind === "unsent") {
+      await page.evaluate(async (press) => {
+        const light = document.querySelector("upkeep-light")?.shadowRoot;
+        const composer = light?.querySelector("upkeep-composer")?.shadowRoot;
+        const input = composer?.querySelector("textarea");
+
+        if (light == null || composer == null || input == null) return;
+
+        const until = (root: ShadowRoot, met: () => boolean) =>
+          new Promise<void>((resolve) => {
+            if (met()) return resolve();
+
+            new MutationObserver((_changes, observer) => {
+              if (!met()) return;
+
+              observer.disconnect();
+              resolve();
+            }).observe(root, {
+              subtree: true,
+              childList: true,
+              attributes: true,
+            });
+          });
+
+        const count = Number(sessionStorage.getItem("tear.drops") ?? "0") + 1;
+        const words = `Is the shed locked, ${count}?`;
+
+        sessionStorage.setItem("tear.drops", String(count));
+        sessionStorage.setItem("tear.drop", "1");
+        input.value = words;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await until(
+          composer,
+          () => composer.querySelector("[data-send]:not([disabled])") !== null,
+        );
+        composer.querySelector("form")?.requestSubmit();
+        sessionStorage.removeItem("tear.fresh");
+
+        const failed = () =>
+          [...light.querySelectorAll('li[data-status="failed"]')].find(
+            (row) => row.querySelector("p.text")?.textContent === words,
+          );
+
+        await until(light, () => failed() !== undefined);
+        sessionStorage.removeItem("tear.drop");
+        sessionStorage.setItem("tear.unsent", words);
+
+        const button = failed()?.querySelector(`[data-${press}]`);
+
+        if (button instanceof HTMLElement) button.click();
+      }, action.press);
+
+      return;
+    }
+
     if (action.kind === "attach") {
       await page.evaluate(async () => {
         const light = document.querySelector("upkeep-light")?.shadowRoot;
@@ -1380,7 +1464,18 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                   step(drive<Action, Act>({ kind: "share", byAddress: true })),
                   // Weighted, so there's often a message open to watch
                   ...(view.box === "" && view.chips === 0 && !view.voice
-                    ? [choice(drive<Action, Act>({ kind: "ask" }), 4)]
+                    ? [
+                        choice(drive<Action, Act>({ kind: "ask" }), 4),
+                        choice(
+                          drive<Action, Act>({
+                            kind: "unsent",
+                            press: "retry",
+                          }),
+                        ),
+                        choice(
+                          drive<Action, Act>({ kind: "unsent", press: "edit" }),
+                        ),
+                      ]
                     : []),
                   // Weighted, or a run rarely gets as far as these
                   ...(view.attached < 2
@@ -1481,6 +1576,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         expect(view.messages, "started-from-scratch-stays-clear").toEqual(0);
 
       expect(view.problem, "nothing-goes-wrong").toEqual(false);
+
+      if (view.connected && view.unsent !== null)
+        expect(view.unsent, "a-failed-send-is-never-lost-or-doubled").toEqual(
+          1,
+        );
 
       if (view.connected) {
         const ids = view.statuses.map((each) => each.id);

@@ -63,6 +63,7 @@ import {
   serverContext,
   serverUrl,
   sessionBarContext,
+  sendingContext,
   sheetActionsContext,
   transportOf,
   type Target,
@@ -75,6 +76,7 @@ import "./header.ts";
 import "./reload.ts";
 import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
+import { Sending } from "../light/sending.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
 import { reconnectingStyles } from "./reconnecting.ts";
 import { emptyMoving, MovesFeed, movingContext } from "./moves.ts";
@@ -582,6 +584,10 @@ export class App extends LitElement {
     this.sheetActionsProvider = new ContextProvider(this, {
       context: sheetActionsContext,
       initialValue: undefined,
+    });
+    new ContextProvider(this, {
+      context: sendingContext,
+      initialValue: new Sending(),
     });
 
     const running = new ContextProvider(this, {

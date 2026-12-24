@@ -423,6 +423,14 @@ its own, with **Dashboard** to go back, and on a wider screen the same sheet. A
 link or text shared from another app while the page of its own shows goes into
 its box, unless it was shared to a coordinator, which opens that chat.
 
+A message on its way shows in the thread with a dashed outline, and they go one
+at a time, in the order written; one still waiting can be edited or cancelled.
+One that fails stays there with what went wrong, **Retry** and **Edit**, which
+puts it back in the box. It's still there after closing the page, though its
+files aren't. Scrolled up, **Jump to latest** goes back to the newest message.
+**Sign out** forgets whatever either chat had kept on the device: drafts,
+history and messages that hadn't gone.
+
 Photos and files go with a request, as [Attached files](#attached-files) says.
 They go to the coordinator with the request. The thread shows pictures (PNG, JPEG, WebP
 and GIF) you send as thumbnails, and anything else as its name and size, which

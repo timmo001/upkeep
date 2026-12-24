@@ -29,6 +29,7 @@ import { pictureTypes, type RequestFile } from "@upkeep/api/files";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Message } from "@upkeep/api/requests/Schema";
 import * as RequestsService from "@upkeep/api/requests/Service";
+import { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
   type Cause,
   DateTime,
@@ -49,7 +50,10 @@ import {
 } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
-import { type Attached, sendingLabel, sizeLabel } from "../chat/attachments.ts";
+import { type Attached, sizeLabel } from "../chat/attachments.ts";
+import { jumpPill, jumpStyles } from "../chat/jump.ts";
+import { type Entry, sendTimeout } from "../chat/outbox.ts";
+import { pendingMessage, pendingStyles } from "../chat/pending.ts";
 import {
   fileStrip,
   fileStripStyles,
@@ -90,8 +94,10 @@ import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
 import { phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
 import { type Ideas } from "./ideas.ts";
 import "./ideas.ts";
+import { type Deliver, offline, Sending } from "./sending.ts";
 import {
   openContext,
+  sendingContext,
   serverUrl,
   sheetActionsContext,
   transportOf,
@@ -125,31 +131,15 @@ const when = new Intl.DateTimeFormat(undefined, {
 
 type Connection = "connecting" | "connected" | "unreachable" | "refused";
 
-/** Words and files on their way, until the server has them. */
-interface Pending {
-  readonly key: number;
-  readonly text: string;
-  readonly files: ReadonlyArray<Attached>;
-  /** How many of its files' bytes have gone. */
-  readonly sent?: number;
-}
-
-const offline = "Couldn't send that. Check you're on the home network.";
-
-const revoke = (files: ReadonlyArray<Attached>) => {
-  for (const file of files)
-    if (file.preview !== undefined) URL.revokeObjectURL(file.preview);
-};
-
 export class Light extends LitElement {
   static override readonly properties = {
     full: { type: Boolean },
     name: { state: true },
     messages: { state: true },
-    pending: { state: true },
     connection: { state: true },
     problem: { state: true },
     opened: { state: true },
+    away: { state: true },
   };
 
   static override readonly styles = css`
@@ -186,7 +176,16 @@ export class Light extends LitElement {
       min-inline-size: 4.5rem;
     }
 
+    /* Holds Jump to latest over the thread's foot */
+    .latest {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
     .thread {
+      flex: 1;
       min-height: 0;
       overflow-y: auto;
       /* A scrollbar that takes room is matched on the other side, and what's in
@@ -225,6 +224,8 @@ export class Light extends LitElement {
 
     ${messageRowStyles}
     ${messageStatusStyles}
+    ${pendingStyles}
+    ${jumpStyles}
 
     time,
     .quiet {
@@ -258,11 +259,12 @@ export class Light extends LitElement {
   declare full: boolean;
   declare private name: string;
   declare private messages: ReadonlyArray<Message>;
-  declare private pending: ReadonlyArray<Pending>;
   declare private connection: Connection;
   declare private problem: string | undefined;
   /** The id of the reply whose suggestions were last opened. */
   declare private opened: string | undefined;
+  /** Scrolled away from the thread's end. */
+  declare private away: boolean;
 
   /** Drawn in the dashboard's sheet, which has its own header. */
   protected readonly sheet: boolean = false;
@@ -276,7 +278,12 @@ export class Light extends LitElement {
   private remote: Remote | undefined;
   private server: Server | undefined;
   private watching: Fiber.Fiber<void> | undefined;
-  private sent = 0;
+  /** The dashboard's, when this is in its sheet, so it outlives the sheet. */
+  private readonly shared = new ContextConsumer(this, {
+    context: sendingContext,
+  });
+  private outbox: Sending | undefined;
+  private unwatch: (() => void) | undefined;
   /** Messages on their way, which finish even if the page is put away. */
   private readonly sending = new Set<Promise<void>>();
   /** The stored pictures, told as "pictures" so a thread at its end stays there. */
@@ -290,8 +297,6 @@ export class Light extends LitElement {
       this.problem = "Couldn't copy the message.";
     },
   );
-  /** Pictures uploaded whose message isn't on the thread yet, by file id. */
-  private readonly uploaded = new Map<string, Attached>();
   private readonly announcer = new StatusAnnouncer();
   /** The messages as last drawn, to tell what has changed. */
   private drawn: ReadonlyArray<Message> = [];
@@ -317,14 +322,32 @@ export class Light extends LitElement {
     this.full = false;
     this.name = "";
     this.messages = [];
-    this.pending = [];
     this.connection = "connecting";
     this.problem = undefined;
     this.opened = undefined;
+    this.away = false;
   }
+
+  private get pending(): ReadonlyArray<Entry> {
+    return this.outbox?.shown ?? [];
+  }
+
+  private readonly onSending = (arrived?: Message) => {
+    // The stream's copy of it may be here already, and is the newer
+    if (
+      arrived !== undefined &&
+      !this.messages.some((each) => each.id === arrived.id)
+    )
+      this.take(arrived);
+
+    this.requestUpdate("pending");
+  };
 
   override connectedCallback() {
     super.connectedCallback();
+    this.outbox = this.shared.value ?? this.outbox ?? new Sending();
+    this.unwatch = this.outbox.watch(this.onSending);
+    this.requestUpdate("pending");
 
     // The page and the sheet share it, so it's read as each is put up
     this.opened = Option.getOrUndefined(
@@ -353,6 +376,8 @@ export class Light extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.unwatch?.();
+    this.unwatch = undefined;
     this.stopShares?.();
     this.stopShares = undefined;
 
@@ -417,19 +442,13 @@ export class Light extends LitElement {
   }
 
   private take(message: Message) {
-    // What this page uploaded is already here, so it needn't be fetched
-    for (const file of message.files ?? []) {
-      const own = this.uploaded.get(file.id);
-
-      if (own === undefined) continue;
-
-      this.uploaded.delete(file.id);
-
-      if (pictureTypes.has(file.mime))
-        this.pictures.keep(file.id, URL.createObjectURL(own.file));
-    }
-
     const had = this.messages.find((each) => each.id === message.id);
+
+    // What this page uploaded is already here, so it needn't be fetched
+    for (const [id, own] of this.outbox?.heard(message, had === undefined) ??
+      [])
+      if (pictureTypes.has(own.mime))
+        this.pictures.keep(id, URL.createObjectURL(own.file));
 
     // Sent again only when its status has changed or gone
     if (
@@ -446,90 +465,101 @@ export class Light extends LitElement {
   }
 
   private readonly onSend = (event: Event) => {
-    const connected = this.remote;
-    const server = this.server;
+    const deliver = this.deliverer();
 
     if (!(event instanceof CustomEvent)) return;
 
-    if (connected === undefined || server === undefined) {
+    if (deliver === undefined || this.outbox === undefined) {
       event.preventDefault();
 
       return;
     }
 
     const { text, attachments }: ComposerSend = event.detail;
-    const key = ++this.sent;
 
-    this.pending = [...this.pending, { key, text, files: attachments }];
     this.problem = undefined;
     this.atEnd = true;
+    this.away = false;
 
-    const ids: Array<string> = [];
+    // The composer has already emptied its box: cancelling the event gives the text back
+    try {
+      this.finishing(this.outbox.add(text, attachments, deliver));
+    } catch {
+      event.preventDefault();
+    }
+  };
 
-    const kept = (id: string, file: Attached) => {
-      ids.push(id);
-      this.uploaded.set(id, file);
-    };
+  /** Sends one message with what this page is connected to, when it is. */
+  private deliverer(): Deliver | undefined {
+    const connected = this.remote;
+    const server = this.server;
 
-    const progress = (sent: number) => {
-      this.pending = this.pending.map((each) =>
-        each.key === key ? { ...each, sent } : each,
+    if (connected === undefined || server === undefined) return undefined;
+
+    return (text, attachments, hooks) =>
+      connected.runPromise(
+        Effect.gen(function* () {
+          // Ahead of the send: its message can arrive ahead of the reply
+          const files = yield* Effect.tryPromise({
+            try: (signal) => upload(server, attachments, { signal, ...hooks }),
+            // What the server said of a file, or that it never answered
+            catch: (error) =>
+              error instanceof Refused && error.status !== 0
+                ? error
+                : new Refused(0, offline),
+          });
+
+          const requests = yield* RequestsService.Service;
+
+          return yield* requests
+            .send(files.length === 0 ? { text } : { text, files })
+            .pipe(Effect.timeout(sendTimeout));
+        }).pipe(
+          Effect.match({
+            onSuccess: (message) => ({ message }),
+            onFailure: (error) =>
+              error instanceof Refused || error instanceof NotDelivered
+                ? { error: error.message, lost: false }
+                : { error: offline, lost: true },
+          }),
+        ),
       );
-    };
+  }
 
-    const done = () => {
-      this.pending = this.pending.filter((each) => each.key !== key);
-    };
+  private retry(key: string) {
+    const deliver = this.deliverer();
 
-    const back = (problem: string) => {
-      for (const id of ids) this.uploaded.delete(id);
-      done();
-      this.problem = problem;
+    if (deliver !== undefined && this.outbox !== undefined)
+      this.finishing(this.outbox.retry(key, deliver));
+  }
 
-      // Their words and files go back in the box, unless they've typed more
-      if (readDraft(draft) === "") writeDraft(draft, text);
-      this.composer.value?.restore(attachments);
-    };
+  /** Takes a message back into the box, ahead of whatever is written there now. */
+  private edit(key: string) {
+    const taken = this.outbox?.take(key);
 
-    const sending = connected.runPromise(
-      Effect.gen(function* () {
-        // Ahead of the send: its message can arrive ahead of the reply
-        const files = yield* Effect.tryPromise({
-          try: (signal) =>
-            upload(server, attachments, { signal, progress, kept }),
-          // What the server said of a file, or that it never answered
-          catch: (error) =>
-            error instanceof Refused && error.status !== 0
-              ? error
-              : new Refused(0, offline),
-        });
+    if (taken === undefined) return;
 
-        const requests = yield* RequestsService.Service;
-
-        return yield* requests.send(
-          files.length === 0 ? { text } : { text, files },
-        );
-      }).pipe(
-        Effect.match({
-          onSuccess: (message) => {
-            // Sent before a start from scratch, or since put away, it's not on this screen
-            const shown =
-              this.isConnected && this.pending.some((each) => each.key === key);
-
-            done();
-            revoke(attachments);
-
-            // The stream's copy of it may be here already, and is the newer
-            if (shown && !this.messages.some((each) => each.id === message.id))
-              this.take(message);
-          },
-          onFailure: (error) => back(error.message),
-        }),
-        Effect.catchCause(() => Effect.sync(() => back(offline))),
-      ),
+    writeDraft(
+      draft,
+      [taken.text, readDraft(draft)].filter((part) => part !== "").join("\n\n"),
     );
 
-    this.finishing(sending);
+    void this.updateComplete.then(() => {
+      this.composer.value?.restore(taken.files);
+      this.composer.value?.focus();
+    });
+  }
+
+  private readonly jump = () => {
+    const thread = this.thread.value;
+
+    if (thread === undefined) return;
+
+    this.atEnd = true;
+    this.away = false;
+    thread.scrollTop = thread.scrollHeight;
+    // The pill goes with this press, so the keys carry on from the thread
+    thread.focus({ preventScroll: true });
   };
 
   /** Lets go of the pictures no longer on the thread; the rest are fetched as drawn. */
@@ -621,6 +651,9 @@ export class Light extends LitElement {
 
     if (connected === undefined) return;
 
+    // Only what was here when asked: one written while it's on its way stays
+    const held = this.outbox?.keys() ?? [];
+
     this.finishing(
       connected.runPromise(
         Effect.flatMap(RequestsService.Service, (requests) =>
@@ -629,7 +662,9 @@ export class Light extends LitElement {
           Effect.andThen(
             Effect.sync(() => {
               this.messages = [];
-              this.pending = [];
+              this.outbox?.clear(held);
+              this.atEnd = true;
+              this.away = false;
               this.pictures.clear();
             }),
           ),
@@ -648,9 +683,11 @@ export class Light extends LitElement {
   private readonly onScroll = () => {
     const thread = this.thread.value;
 
-    if (thread !== undefined)
-      this.atEnd =
-        thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
+    if (thread === undefined) return;
+
+    this.atEnd =
+      thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
+    this.away = !this.atEnd;
   };
 
   private readonly keepPopover = (element: Element | undefined) => {
@@ -669,7 +706,11 @@ export class Light extends LitElement {
   };
 
   private readonly onSignOut = () => {
-    if (this.signOutPopover?.returnValue === "sign-out") signOut();
+    if (this.signOutPopover?.returnValue !== "sign-out") return;
+
+    // Or a send that ends before the page reloads writes them back
+    this.outbox?.forget();
+    signOut();
   };
 
   private readonly onStartFresh = () => {
@@ -847,6 +888,34 @@ export class Light extends LitElement {
     };
   }
 
+  private pendingView(entry: Entry) {
+    const files = this.outbox?.files(entry.key) ?? [];
+
+    return html`<li
+      class="message pending"
+      data-from="person"
+      data-row="mine"
+      data-status=${entry.status}
+      data-pending
+    >
+      ${pendingMessage({
+        author: "You",
+        status: entry.status,
+        text: entry.text,
+        files:
+          files.length === 0
+            ? nothing
+            : this.stripView(files.map((file) => this.waitingFile(file))),
+        sent: this.outbox?.progress(entry.key),
+        total: files.reduce((sum, file) => sum + file.bytes, 0),
+        error: entry.error,
+        retry: () => this.retry(entry.key),
+        edit: () => this.edit(entry.key),
+        cancel: () => this.outbox?.cancel(entry.key),
+      })}
+    </li>`;
+  }
+
   private waitingFile(file: Attached): StripFile {
     return {
       name: file.name,
@@ -897,15 +966,16 @@ export class Light extends LitElement {
     });
   }
 
+  /** A failed one is going nowhere until it's retried. */
+  private get onItsWay() {
+    return this.pending.some((each) => each.status !== "failed");
+  }
+
   /** The latest reply's suggestions, until something else is on its way. */
   private get replies() {
     const latest = this.messages.at(-1);
 
-    if (
-      this.pending.length > 0 ||
-      latest === undefined ||
-      latest.from === "person"
-    )
+    if (this.onItsWay || latest === undefined || latest.from === "person")
       return undefined;
 
     const suggestions = [...new Set(latest.suggestions ?? [])].slice(0, 4);
@@ -1059,7 +1129,7 @@ export class Light extends LitElement {
 
     // For a server that sends no statuses, so the page is never silent
     const waiting =
-      this.pending.length === 0 &&
+      !this.onItsWay &&
       this.messages.at(-1)?.from === "person" &&
       this.messages.every((each) => each.status === undefined);
 
@@ -1069,69 +1139,44 @@ export class Light extends LitElement {
 
     return html`
       ${this.sheet ? nothing : this.barView()}
-      <div
-        class="thread"
-        tabindex="0"
-        role="log"
-        aria-label="Your requests and replies"
-        @scroll=${this.onScroll}
-        ${ref(this.thread)}
-      >
-        ${
-          this.connection === "connecting" && empty
-            ? loadingView("Loading")
-            : nothing
-        }
-        <div class="column">
-          ${empty && this.connection === "connected" ? this.emptyView() : nothing}
-          <ol>
-            ${repeat(
-              this.messages,
-              (message) => message.id,
-              (message) => this.messageView(message),
-            )}
-            ${repeat(
-              this.pending,
-              (each) => each.key,
-              (each) =>
-                html`<li
-                  class="message"
-                  data-from="person"
-                  data-row="mine"
-                  data-pending
-                >
-                  <header>
-                    <strong>You</strong
-                    ><span class="quiet"
-                      >${sendingLabel(
-                        each.sent,
-                        each.files.reduce((sum, file) => sum + file.bytes, 0),
-                      )}</span
-                    >
-                  </header>
-                  ${
-                    each.text === ""
-                      ? nothing
-                      : html`<p class="text">${each.text}</p>`
-                  }
-                  ${
-                    each.files.length === 0
-                      ? nothing
-                      : this.stripView(
-                          each.files.map((file) => this.waitingFile(file)),
-                        )
-                  }
-                </li>`,
-            )}
-          </ol>
+      <div class="latest">
+        <div
+          class="thread"
+          tabindex="0"
+          role="log"
+          aria-label="Your requests and replies"
+          @scroll=${this.onScroll}
+          ${ref(this.thread)}
+        >
           ${
-            waiting
-              ? html`<p class="quiet" data-waiting>
-                  Looking into it. The reply shows here.
-                </p>`
+            this.connection === "connecting" && empty
+              ? loadingView("Loading")
               : nothing
           }
+          <div class="column">
+            ${empty && this.connection === "connected" ? this.emptyView() : nothing}
+            <ol>
+              ${repeat(
+                this.messages,
+                (message) => message.id,
+                (message) => this.messageView(message),
+              )}
+              ${repeat(
+                this.pending,
+                (each) => each.key,
+                (each) => this.pendingView(each),
+              )}
+            </ol>
+            ${
+              waiting
+                ? html`<p class="quiet" data-waiting>
+                    Looking into it. The reply shows here.
+                  </p>`
+                : nothing
+            }
+          </div>
         </div>
+        ${this.away && !empty ? jumpPill(this.jump) : nothing}
       </div>
       ${this.copies.status()} ${this.announcer.status()}
       <div class="problem">
