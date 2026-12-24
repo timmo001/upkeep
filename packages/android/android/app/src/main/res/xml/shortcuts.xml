@@ -5,7 +5,7 @@
 -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
   <share-target android:targetClass="dev.timmo.upkeep.MainActivity">
-    <data android:mimeType="text/plain" />
+    <data android:mimeType="*/*" />
     <category android:name="dev.timmo.groundwork.shell.SHARE_TARGET" />
   </share-target>
 </shortcuts>
