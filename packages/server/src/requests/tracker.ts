@@ -14,6 +14,7 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import { Service as Work } from "@upkeep/api/work/Service";
 import {
   DateTime,
+  Duration,
   Effect,
   Fiber,
   Option,
@@ -23,6 +24,7 @@ import {
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
+import { backgroundFor } from "../sessions/stuck.ts";
 import { orDieSql } from "../store/Store.ts";
 import {
   type Asked,
@@ -277,11 +279,25 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
 
     const away = machine?.connected === false;
 
-    const turn =
-      session !== undefined &&
-      !away &&
-      (session.state === "running" || session.state === "waiting")
+    const at = DateTime.toEpochMillis;
+    const taking = session?.state === "running" || session?.state === "waiting";
+
+    // Once more as it goes idle, for what it left running in the background
+    const left =
+      session?.state === "idle" &&
+      watch.readAt < at(session.stateSince ?? session.startedAt);
+
+    const latest =
+      session !== undefined && !away && (taking || left)
         ? yield* read(watch, session, now)
+        : undefined;
+
+    const turn = taking ? latest : undefined;
+    const started = watch.turn?.background;
+
+    const background =
+      started !== undefined && now - started < Duration.toMillis(backgroundFor)
+        ? started
         : undefined;
 
     // Only asked for when the turn itself doesn't show an answer is coming
@@ -289,10 +305,15 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       asked.some((each) => !watch.inTurn.has(each.id)) ||
       (turn !== undefined && now - turn.activity >= 60_000);
 
-    const awaited =
+    const others =
       session !== undefined && quiet
         ? yield* awaitingSince(coordinator, session)
         : undefined;
+
+    const awaited =
+      others === undefined && background === undefined
+        ? undefined
+        : Math.max(others ?? 0, background ?? 0);
 
     for (const each of asked)
       kept.set(

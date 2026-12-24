@@ -307,6 +307,25 @@ test("a turn is read from the server's own headers, and a prompt between its ste
     [id("A")],
     true,
   ]);
+
+  // A subagent still out is something to wait for, until its result is back
+  const out = message("assistant", "", [
+    tool("subagent", {
+      status: "completed",
+      metadata: { status: "running", sessionID: "ses_child" },
+    }),
+  ]);
+
+  expect([
+    turnSnapshot([out]).background,
+    turnSnapshot([
+      message(
+        "system",
+        '<background-result kind="subagent" sessionID="ses_child" state="completed">',
+      ),
+      out,
+    ]).background,
+  ]).toEqual([start, undefined]);
 });
 
 test("work a reply started tells a light page less than the user's own", () => {

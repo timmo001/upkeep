@@ -14,7 +14,7 @@ import type {
 } from "@upkeep/api/sessions/Schema";
 import type { Work } from "@upkeep/api/work/Schema";
 import { DateTime, Duration, Option, Schema } from "effect";
-import { activityOf } from "../sessions/stuck.ts";
+import { activityOf, endedIn, startedIn } from "../sessions/stuck.ts";
 
 const queued = (text: string): MessageStatus => ({ kind: "queued", text });
 const working = (text: string): MessageStatus => ({ kind: "working", text });
@@ -164,6 +164,8 @@ export interface Turn {
   /** Whether where the turn began was in what was read. */
   readonly complete: boolean;
   readonly activity: number;
+  /** When the newest background work still out was started. */
+  readonly background: number | undefined;
   readonly tool:
     | { readonly phrase: MessageStatus | undefined; readonly started: number }
     | undefined;
@@ -188,6 +190,22 @@ const runningTool = (messages: ReadonlyArray<TranscriptMessage>) => {
           part.time?.created ??
           DateTime.toEpochMillis(latest.at),
       };
+};
+
+const backgroundOf = (messages: ReadonlyArray<TranscriptMessage>) => {
+  const ended = new Set<string>();
+  const out: Array<number> = [];
+
+  for (const message of messages) {
+    const over = endedIn(message);
+
+    if (over !== undefined) ended.add(over);
+
+    for (const { id, at } of startedIn(message))
+      if (!ended.has(id)) out.push(at);
+  }
+
+  return out.length === 0 ? undefined : Math.max(...out);
 };
 
 /**
@@ -219,6 +237,7 @@ export const turnSnapshot = (
     earlier,
     complete,
     activity: Math.max(0, ...messages.map(activityOf)),
+    background: backgroundOf(messages),
     tool: runningTool(messages),
   };
 };

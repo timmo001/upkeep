@@ -123,7 +123,7 @@ const Running = Schema.Struct({
 const decodeRunning = Schema.decodeUnknownOption(Running);
 
 /** The background shells and subagents a message's tool calls started, and when. */
-const startedIn = (message: TranscriptMessage) =>
+export const startedIn = (message: TranscriptMessage) =>
   partsOf(message).flatMap((part) => {
     if (
       part.type !== "tool" ||
@@ -147,7 +147,7 @@ const resultOf =
   /^<background-result kind="\w+" (?:id|sessionID)="([^"]+)" state="([^"]+)"/;
 
 /** The background work a message says is over. A `running` result is from a subagent that's still going. */
-const endedIn = (message: TranscriptMessage) => {
+export const endedIn = (message: TranscriptMessage) => {
   if (!isBackgroundResult(message)) return undefined;
 
   const [, id, state] = resultOf.exec(message.text) ?? [];
