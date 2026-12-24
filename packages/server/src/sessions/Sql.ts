@@ -4648,18 +4648,24 @@ export const layerSql = Layer.effectContext(
         yield* note(`Moved ${row.title} to ${coordinator}`, after);
     });
 
-    /** A reply goes to the session; one it can't reach goes to its coordinator's current session instead. */
+    /**
+     * A reply goes to the session; one it can't reach goes to its
+     * coordinator's current session instead. One that reaches neither is
+     * dropped with a warning, unless it's the answer to `keep`, which then
+     * waits.
+     */
     const deliverReply = Effect.fnUntraced(function* (
       id: SessionId,
       message: string,
+      keep?: HeldItem,
     ) {
       const row = yield* rowOf(id);
 
       yield* wake({ session: id, reason: "reply", message }).pipe(
         Effect.catchTags({
           SessionNotFound: () => Effect.void,
-          SessionEnded: () => reroute(row, message),
-          NoRunner: () => reroute(row, message),
+          SessionEnded: () => reroute(row, message, keep),
+          NoRunner: () => reroute(row, message, keep),
         }),
       );
     });
@@ -4667,16 +4673,19 @@ export const layerSql = Layer.effectContext(
     const reroute = Effect.fnUntraced(function* (
       row: Row | undefined,
       message: string,
+      keep: HeldItem | undefined,
     ) {
       if (row === undefined) return;
 
       const coordinator = decodeCoordinatorId(row.owner_coordinator);
       const target = yield* currentSessionOf(coordinator);
 
+      const undelivered = (warning: string) =>
+        keep === undefined ? warn(warning, coordinator) : keepAnswer(keep);
+
       if (target === undefined || target === row.id)
-        return yield* warn(
+        return yield* undelivered(
           `A reply from the user to ${row.title} had nowhere to go`,
-          coordinator,
         );
 
       yield* wake({
@@ -4685,12 +4694,27 @@ export const layerSql = Layer.effectContext(
         message: `From ${row.title}, which ended: ${message}`,
       }).pipe(
         Effect.catch((error) =>
-          warn(
+          undelivered(
             `A reply from the user to ${row.title} wasn't delivered: ${error._tag}`,
-            coordinator,
           ),
         ),
       );
+    });
+
+    /** Marks an answer as waiting for a session, then tries its coordinator. */
+    const keepAnswer = Effect.fnUntraced(function* (item: HeldItem) {
+      yield* sql`UPDATE session_says SET message = ${waiting} WHERE key = ${`held:${item.id}`}`.pipe(
+        Effect.orDie,
+      );
+      yield* tellOrWait(item);
+    });
+
+    const tellOrWait = Effect.fnUntraced(function* (item: HeldItem) {
+      if (!(yield* tellCoordinator(item)))
+        yield* warn(
+          `Kept the answer to "${item.title}": no session of ${item.coordinator} or General is running`,
+          item.coordinator,
+        );
     });
 
     /**
@@ -4725,6 +4749,12 @@ export const layerSql = Layer.effectContext(
 
           const session = item.about.session;
 
+          const asker =
+            session === undefined ? undefined : yield* rowOf(session);
+
+          const from =
+            asker === undefined ? "" : `From ${asker.title}, which ended: `;
+
           const scope =
             item.answer?.choice === "allow-for" &&
             item.answer.scope !== undefined
@@ -4740,7 +4770,7 @@ export const layerSql = Layer.effectContext(
           const message =
             item.kind === "permission"
               ? `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
-              : `${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
+              : `${from}${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
 
           // The session that answered knows already
           const known =
@@ -4845,15 +4875,7 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
-      if (owed) {
-        if (!(yield* tellCoordinator(item)))
-          yield* warn(
-            `Kept the answer to "${item.title}": no session of ${item.coordinator} or General is running`,
-            item.coordinator,
-          );
-
-        return;
-      }
+      if (owed) return yield* tellOrWait(item);
 
       if (item.kind === "permission") return;
 
@@ -4927,6 +4949,9 @@ export const layerSql = Layer.effectContext(
       yield* deliverReply(
         session,
         `${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}": ${answerText(item)}`,
+        item.kind === "decision" || (item.kind === "review" && detail === null)
+          ? item
+          : undefined,
       );
     });
 

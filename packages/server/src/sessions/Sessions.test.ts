@@ -3651,6 +3651,91 @@ test("an answer given while neither its coordinator nor General is running waits
   expect(result.sent).toHaveLength(2);
 });
 
+test("an answer for a session that ended is kept with who asked, for its coordinator or General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const sessions = yield* Service;
+
+      const answers = fixture.delivered.pipe(
+        Effect.map((sent) =>
+          sent.filter((each) => each.message.includes('Answered "')),
+        ),
+      );
+
+      const answer = (
+        kind: "decision" | "review",
+        title: string,
+        fields: Partial<NewHeld>,
+      ) =>
+        Effect.gen(function* () {
+          const question = yield* held.hold(holdOf(kind, title, fields));
+
+          yield* held.answer({
+            held: question.id,
+            text: "Yes",
+            from: "dashboard",
+          });
+          yield* settle;
+
+          return question.id;
+        });
+
+      const asker = yield* coordinatorOf(upkeep);
+      const stoodIn = yield* coordinatorOf(general);
+      const about = { session: asker.id };
+
+      yield* sessions.end({ session: asker.id });
+
+      const decision = yield* answer("decision", "Which first?", { about });
+      const review = yield* answer("review", "Read this?", { about });
+
+      yield* sessions.end({ session: stoodIn.id });
+
+      const alone = yield* answer("decision", "Which next?", { about });
+      const before = (yield* answers).length;
+
+      yield* restartedServer;
+
+      const back = yield* coordinatorOf(upkeep);
+
+      yield* settle;
+      yield* restartedServer;
+
+      return {
+        asker,
+        stoodIn,
+        back,
+        decision,
+        review,
+        alone,
+        before,
+        sent: yield* answers,
+      };
+    }),
+  );
+
+  const from = `From ${result.asker.title}, which ended: `;
+
+  expect(result.before).toBe(2);
+  expect(result.sent).toMatchObject([
+    {
+      session: result.stoodIn.id,
+      message: `${from}Answered "Which first?" for upkeep (${result.decision}): Yes`,
+    },
+    {
+      session: result.stoodIn.id,
+      message: `${from}Answered "Read this?" for upkeep (${result.review}): Yes`,
+    },
+    {
+      session: result.back.id,
+      message: `${from}Answered "Which next?" (${result.alone}): Yes`,
+    },
+  ]);
+  expect(result.sent).toHaveLength(3);
+});
+
 const answerBuilderReview = (choice: string) =>
   run(
     Effect.gen(function* () {
