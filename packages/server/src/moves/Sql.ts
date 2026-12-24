@@ -38,6 +38,7 @@ import {
   awayFrom,
   handOverEvery,
   handOverWait,
+  leftAt,
 } from "@upkeep/api/moves/handover";
 import {
   type Move,
@@ -700,6 +701,7 @@ export const layerSql = Layer.effect(
             since === undefined ? undefined : DateTime.toEpochMillis(since),
             started,
           ),
+          left: record === undefined ? 0 : leftAt(record),
           now,
         };
       });
@@ -842,7 +844,7 @@ export const layerSql = Layer.effect(
               if (
                 row.state === "cancelled" &&
                 progress.handover?.dropped === false &&
-                row.created_at >= away.since
+                row.created_at >= away.left
               )
                 return;
 
@@ -986,15 +988,23 @@ export const layerSql = Layer.effect(
       const now = yield* Clock.currentTimeMillis;
       const here = yield* connected;
 
+      const left = new Map(
+        (yield* machines.list()).map((each) => [each.id, leftAt(each)]),
+      );
+
       // The hand over still leaves these be, however long ago it was cancelled
       const leftThere = rows
-        .filter(
-          (row) =>
+        .filter((row) => {
+          const from = decodeMachine(row.from_machine);
+
+          return (
             row.state === "cancelled" &&
             now - row.updated_at >= shownFor &&
             decodeHandover(row.progress).handover?.dropped === false &&
-            !here.includes(decodeMachine(row.from_machine)),
-        )
+            !here.includes(from) &&
+            row.created_at >= (left.get(from) ?? 0)
+          );
+        })
         .map(toMove);
 
       return {

@@ -14,6 +14,7 @@ import {
   awayFrom,
   handOverEvery,
   handOverWait,
+  leftAt,
 } from "@upkeep/api/moves/handover";
 import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -227,14 +228,13 @@ const whatNext = (
 
   // Someone cancelled its move since the machine left, so it's left there
   if (
-    from !== undefined &&
     moves.some(
       (move) =>
         move.state === "cancelled" &&
         move.dropped !== true &&
         move.session === session.id &&
         move.from === machine.id &&
-        move.createdAt >= from,
+        move.createdAt >= leftAt(machine),
     )
   )
     return `Its move was cancelled, so it waits for ${name}.`;

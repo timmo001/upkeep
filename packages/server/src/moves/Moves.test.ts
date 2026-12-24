@@ -770,6 +770,20 @@ test("a move cancelled by hand is still told of, apart from the recent ones, whi
       expect(away.moves).toEqual([]);
       expect(away.leftThere?.map((move) => move.id)).toEqual([started.id]);
 
+      // A restart of the server doesn't make it forget the cancel
+      yield* fixture.connect("beta", able);
+
+      yield* Effect.gen(function* () {
+        const restarted = yield* Service;
+
+        yield* passed("10 minutes");
+
+        expect(yield* movesNow).toEqual([]);
+        expect(
+          (yield* restarted.list()).leftThere?.map((move) => move.id),
+        ).toEqual([started.id]);
+      }).pipe(Effect.provide(Layer.fresh(layerSql)));
+
       yield* fixture.connect("alpha", able);
 
       expect((yield* moves.list()).leftThere).toBeUndefined();

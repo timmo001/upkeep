@@ -5,7 +5,8 @@
  * link drop, which is never earlier. The page tells of the server's from here
  * too, so it says the time the server acts on.
  */
-import type { Stopping } from "../machines/Schema.ts";
+import { DateTime } from "effect";
+import type { Machine, Stopping } from "../machines/Schema.ts";
 
 /** The server hands a session over once its machine has been away this long. */
 export const handOverAfter = 5 * 60 * 1000;
@@ -38,6 +39,14 @@ export const awayFrom = (
   awaySince: number | undefined,
   serverStarted: number,
 ): number => Math.max(awaySince ?? serverStarted, serverStarted);
+
+/**
+ * Since when a machine has been gone, to tell what a person said about it since
+ * it left: a restart of the server doesn't move it. Its last word when that
+ * was never recorded, as for one still connected when the server stopped.
+ */
+export const leftAt = (machine: Pick<Machine, "awaySince" | "lastSeen">) =>
+  DateTime.toEpochMillis(machine.awaySince ?? machine.lastSeen);
 
 /** A worker that hasn't heard from the server for this long stops the sessions that could be handed over. */
 export const stopCutOffAfter = 4 * 60 * 1000;
