@@ -264,7 +264,7 @@ export const upkeepRows = (data: UpkeepData): ReadonlyArray<Row> => {
   ];
 };
 
-const words: Record<
+export const words: Record<
   Mode,
   { label: string; search: string; reading: string; none: string }
 > = {

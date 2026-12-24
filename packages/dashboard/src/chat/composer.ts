@@ -11,6 +11,11 @@
  * a browser's undo doesn't reach. The draft and the history are kept per
  * coordinator in the browser, so they outlast a reload and a switch of chat.
  *
+ * Typing `/` first in the box lists the commands, and `@` or `#` starting a
+ * word the skills or the things in Upkeep, in `gw-suggestions` with the
+ * picker's own rows. A pick replaces the typed word: a command by its name, a
+ * skill or a thing by a chip.
+ *
  * While there is text, a file or a chip the toolbar has Clear, which takes all
  * of them at once and sets the text aside as Escape does. Undo stands in its
  * place for a few seconds, only while the box stays as Clear left it.
@@ -58,6 +63,8 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
+import type { GwSuggestions } from "@timmo001/groundwork-ui/gw-suggestions.ts";
 import { fadeIn, motionDuration } from "@timmo001/groundwork-ui/motion.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Option, Schema } from "effect";
@@ -108,11 +115,32 @@ import {
 import type { UpkeepListing } from "./from-upkeep.ts";
 import { withItems } from "./items.ts";
 import { PendingCommand, PendingItem, PendingSkill } from "./outbox.ts";
-import { itemIcons, type AddPicker, type Mode, type Picked } from "./picker.ts";
+import {
+  commandRows,
+  itemIcons,
+  skillRows,
+  upkeepRows,
+  words,
+  type AddPicker,
+  type Mode,
+  type Picked,
+  type Row,
+} from "./picker.ts";
 import "./picker.ts";
 import { opensSlash, readSlash } from "./slash.ts";
+import { readTrigger, type Trigger } from "./trigger.ts";
 
 const storage = getStorage();
+
+/** What each trigger lists. */
+const listed = { "/": "commands", "@": "skills", "#": "upkeep" } as const;
+
+type Listed = (typeof listed)[Trigger["kind"]];
+
+/** The one row of a list that has nothing to pick yet, saying why. */
+const unpickable = (label: string): ReadonlyArray<OptionItem> => [
+  { value: "unread", label, disabled: true },
+];
 
 const draftKey = (scope: string) => `upkeep.chat.draft.${scope}`;
 
@@ -281,6 +309,7 @@ export class Composer extends LitElement {
     catalog: { attribute: false },
     catalogFailure: { attribute: false },
     upkeep: { attribute: false },
+    listReady: { state: true },
     skills: { state: true },
     items: { state: true },
     text: { state: true },
@@ -720,6 +749,37 @@ export class Composer extends LitElement {
   private readonly box = createRef<HTMLTextAreaElement>();
   private readonly noteRef = createRef<HTMLElement>();
   private readonly adder = createRef<AddPicker>();
+
+  /** Whether `gw-suggestions` is loaded, which only the full chat does. */
+  declare private listReady: boolean;
+
+  private readonly list = createRef<GwSuggestions>();
+
+  /** The rows last built for a typed list, and what they were built from. */
+  private built:
+    | {
+        readonly mode: Listed;
+        readonly from: unknown;
+        readonly rows: ReadonlyArray<Row>;
+      }
+    | undefined;
+
+  /** What the open list shows, and the trigger it's for. */
+  private showing:
+    | {
+        readonly at: number;
+        readonly rows: ReadonlyArray<OptionItem>;
+        readonly query: string;
+      }
+    | undefined;
+
+  /** The word a list was last asked for, and what Upkeep had by then. */
+  private asked:
+    | { readonly word: string; readonly upkeep: UpkeepListing | undefined }
+    | undefined;
+
+  /** Where the trigger is that Escape closed the list on. */
+  private dismissed: number | undefined;
   private readonly heardRef = createRef<HTMLElement>();
   private readonly speakRef = createRef<HTMLElement>();
   private readonly clearRef = createRef<HTMLElement>();
@@ -744,6 +804,7 @@ export class Composer extends LitElement {
     this.catalog = undefined;
     this.catalogFailure = undefined;
     this.upkeep = undefined;
+    this.listReady = false;
     this.items = [];
     this.skills = [];
     this.text = "";
@@ -787,6 +848,8 @@ export class Composer extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     window.addEventListener("pagehide", this.onHide);
+    // Not every browser tells the box itself that its caret moved
+    document.addEventListener("selectionchange", this.onCaret);
     this.pointer = window.matchMedia(touchQuery);
     this.pointer.addEventListener("change", this.onPointer);
     window.visualViewport?.addEventListener("resize", this.onViewport);
@@ -796,6 +859,7 @@ export class Composer extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     window.removeEventListener("pagehide", this.onHide);
+    document.removeEventListener("selectionchange", this.onCaret);
     this.pointer?.removeEventListener("change", this.onPointer);
     this.pointer = undefined;
     window.visualViewport?.removeEventListener("resize", this.onViewport);
@@ -887,10 +951,23 @@ export class Composer extends LitElement {
   }
 
   override willUpdate(changed: PropertyValues<this>) {
+    if (changed.has("scope")) {
+      this.list.value?.close();
+      this.dismissed = undefined;
+      this.asked = undefined;
+    }
+
     if (changed.has("scope") || this.loaded === undefined) this.load();
 
     // Anything newer in the box, however it got there, is never overwritten
     if (!this.bare) this.forget();
+  }
+
+  override firstUpdated() {
+    if (!this.plain)
+      void import("@timmo001/groundwork-ui/define/gw-suggestions.ts").then(
+        () => (this.listReady = true),
+      );
   }
 
   private readonly onInput = (event: Event) => {
@@ -904,7 +981,241 @@ export class Composer extends LitElement {
     this.keep();
 
     if (!was && opensSlash(this.text)) this.wantCatalog();
+
+    if (!(event instanceof InputEvent)) return;
+
+    // A trigger just typed lists again where Escape closed it before
+    if (event.inputType === "insertText" && /[/@#]$/.test(event.data ?? ""))
+      this.dismissed = undefined;
+
+    // Only typing opens a list: not composing, pasting, dropping or undo
+    this.suggest(
+      !event.isComposing &&
+        !/^(insertFromPaste|insertFromDrop|history)/.test(event.inputType),
+    );
   };
+
+  private readonly onComposed = (event: CompositionEvent) => {
+    if (this.shadowRoot?.activeElement === event.target) this.suggest(true);
+  };
+
+  /** A caret that leaves the word takes its list with it. */
+  private readonly onCaret = () => {
+    if (this.list.value?.open === true) this.suggest();
+  };
+
+  /**
+   * Keeps the list in step with the word at the caret: what it shows, and
+   * whether it's there at all. Only typing passes `opens`.
+   */
+  private suggest(opens = false) {
+    const list = this.list.value;
+    const box = this.box.value;
+
+    if (list === undefined || box === undefined) return;
+
+    const trigger =
+      this.blocked === undefined && box.selectionStart === box.selectionEnd
+        ? readTrigger(box.value, box.selectionStart)
+        : undefined;
+
+    if (trigger === undefined) {
+      this.asked = undefined;
+      list.close();
+
+      return;
+    }
+
+    if (
+      !(list.open && this.showing?.at === trigger.at) &&
+      (!opens || trigger.at === this.dismissed)
+    ) {
+      list.close();
+
+      return;
+    }
+
+    this.ask(trigger);
+
+    const mode = listed[trigger.kind];
+    const unread = mode !== "upkeep" && this.catalog === undefined;
+    const rows = unread ? undefined : this.rowsFor(mode);
+
+    // The status row is never searched, so what's typed can't hide it
+    const query = unread ? "" : trigger.query;
+
+    if (
+      list.open &&
+      rows !== undefined &&
+      this.showing?.at === trigger.at &&
+      this.showing.rows === rows &&
+      this.showing.query === query
+    )
+      return;
+
+    list.field = box;
+    list.label = words[mode].label;
+    this.present(
+      list,
+      trigger.at,
+      rows ?? unpickable(this.catalogFailure ?? words[mode].reading),
+      query,
+    );
+
+    if (list.active !== undefined) return;
+
+    // With no match there's no list, unless more of Upkeep is still coming
+    if (
+      mode === "upkeep" &&
+      (this.upkeep === undefined ||
+        this.upkeep.reading ||
+        this.upkeep === this.asked?.upkeep)
+    )
+      this.present(list, trigger.at, unpickable(words.upkeep.reading), "");
+    else list.close();
+  }
+
+  private present(
+    list: GwSuggestions,
+    at: number,
+    rows: ReadonlyArray<OptionItem>,
+    query: string,
+  ) {
+    this.showing = { at, rows, query };
+    list.options = rows;
+    list.query = query;
+    list.show();
+  }
+
+  /** Asks for what a list shows, once as it first opens on a word. */
+  private ask(trigger: Trigger) {
+    const word = `${trigger.kind}${trigger.at}`;
+
+    if (this.asked?.word === word) return;
+
+    this.asked = { word, upkeep: this.upkeep };
+
+    if (trigger.kind === "#") this.wantItems();
+    else this.wantCatalog();
+  }
+
+  /** The picker's rows, kept while what they're from stays the same. */
+  private rowsFor(mode: Listed): ReadonlyArray<Row> {
+    const from = mode === "upkeep" ? this.upkeep?.data : this.catalog;
+
+    if (this.built?.mode !== mode || this.built.from !== from)
+      this.built = {
+        mode,
+        from,
+        rows:
+          mode === "upkeep"
+            ? upkeepRows(this.upkeep?.data ?? {})
+            : this.catalog === undefined
+              ? []
+              : mode === "commands"
+                ? commandRows(this.catalog)
+                : skillRows(this.catalog),
+      };
+
+    return this.built.rows;
+  }
+
+  private wantItems() {
+    this.dispatchEvent(
+      new CustomEvent("composer-items", { bubbles: true, composed: true }),
+    );
+  }
+
+  /**
+   * Closes the list ahead of a key that isn't its to take: Enter after a
+   * command's whole name sends, and neither Enter nor Tab stops on a row that
+   * can't be picked.
+   */
+  private readonly beforeKey = {
+    capture: true,
+    handleEvent: (event: KeyboardEvent) => {
+      const list = this.list.value;
+      const box = event.target;
+
+      if (
+        list?.open !== true ||
+        event.isComposing ||
+        !(box instanceof HTMLTextAreaElement) ||
+        (event.key !== "Enter" && event.key !== "Tab")
+      )
+        return;
+
+      const whole =
+        event.key === "Enter" &&
+        this.showing?.at === 0 &&
+        box.value.startsWith("/") &&
+        readSlash(box.value.split(/\s/, 1).join(), this.catalog).kind !==
+          "text";
+
+      if (whole || list.active?.disabled === true) list.close();
+    },
+  };
+
+  private readonly onListClosed = (event: Event) => {
+    if (event instanceof CustomEvent && event.detail?.reason === "escape")
+      this.dismissed = this.showing?.at;
+  };
+
+  /** A pick from a typed list takes the typed word's place. */
+  private readonly onSuggested = (event: Event) => {
+    // Not to be taken for the box's own `select` further up
+    event.stopPropagation();
+
+    const box = this.box.value;
+
+    if (!(event instanceof CustomEvent) || box === undefined) return;
+
+    const value: unknown = event.detail?.value;
+    const picks = this.built?.rows.find((row) => row.value === value)?.picks;
+    const caret = box.selectionStart;
+    const trigger = readTrigger(box.value, caret);
+
+    if (picks === undefined || trigger === undefined) return;
+
+    if (picks.kind === "command") {
+      // A space after the name, unless one's there to step over
+      const spaced = box.value[caret] === " ";
+
+      this.overtype(
+        box,
+        trigger.at,
+        caret,
+        spaced ? `/${picks.name}` : `/${picks.name} `,
+      );
+
+      if (spaced)
+        box.setSelectionRange(box.selectionStart + 1, box.selectionStart + 1);
+    } else this.overtype(box, trigger.at, caret, "");
+
+    this.list.value?.close();
+
+    if (picks.kind !== "command") this.take(picks);
+  };
+
+  /** Writes over part of the box by its editing commands, so Ctrl+Z puts it back. */
+  private overtype(
+    box: HTMLTextAreaElement,
+    from: number,
+    to: number,
+    text: string,
+  ) {
+    const next = `${box.value.slice(0, from)}${text}${box.value.slice(to)}`;
+
+    box.focus();
+    box.setSelectionRange(from, to);
+
+    const done =
+      text === ""
+        ? document.execCommand("delete")
+        : document.execCommand("insertText", false, text);
+
+    if (!done || box.value !== next) this.write(next, from + text.length);
+  }
 
   private put(step: Step) {
     this.text = step.text;
@@ -1485,9 +1796,7 @@ export class Composer extends LitElement {
     )
       void this.adder.value?.show(value satisfies Mode);
     else if (value === "upkeep") {
-      this.dispatchEvent(
-        new CustomEvent("composer-items", { bubbles: true, composed: true }),
-      );
+      this.wantItems();
       void this.adder.value?.show(value satisfies Mode);
     }
   };
@@ -1505,10 +1814,10 @@ export class Composer extends LitElement {
   };
 
   private readonly onPicked = (event: Event) => {
-    if (!(event instanceof CustomEvent)) return;
+    if (event instanceof CustomEvent) this.take(event.detail);
+  };
 
-    const picked: Picked = event.detail;
-
+  private take(picked: Picked) {
     // Before anything opens, so a confirmation gives the focus back to the box
     this.focusInput();
 
@@ -1538,7 +1847,7 @@ export class Composer extends LitElement {
 
         this.insert(picked.template.text);
     }
-  };
+  }
 
   private readonly onPaste = (event: ClipboardEvent) => {
     const files = [...(event.clipboardData?.files ?? [])];
@@ -1590,8 +1899,10 @@ export class Composer extends LitElement {
   };
 
   private readonly onKey = (event: KeyboardEvent) => {
-    // Enter that picks an IME candidate is the IME's
-    if (event.isComposing || event.keyCode === 229) return;
+    // Enter that picks an IME candidate is the IME's, and a key the list took
+    // is the list's
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+      return;
 
     const box = event.currentTarget;
 
@@ -1730,6 +2041,11 @@ export class Composer extends LitElement {
       (this.catalog !== undefined || this.catalogFailure !== undefined)
     )
       this.release();
+
+    // What the box no longer holds, or the catalogue now does, moves the list
+    if (changed.has("text") && this.text === "") this.dismissed = undefined;
+
+    this.onCaret();
 
     // The newest words stay in view under a long draft
     if (heard !== undefined && changed.has("text"))
@@ -2142,10 +2458,11 @@ export class Composer extends LitElement {
       >`;
 
     return html`<span class="sr" id="how"
-      >${shortcut}. Up and Down arrows at the start and end of the box recall
-      earlier messages. Escape clears the box, and with the box empty stops a
-      running turn; Ctrl+Z or Up arrow brings cleared text back. Paste or drop
-      files to attach
+      >${shortcut}. Type / at the start for commands, @ for skills and # for
+      things in Upkeep. Up and Down arrows at the start and end of the box
+      recall earlier messages. Escape clears the box, and with the box empty
+      stops a running turn; Ctrl+Z or Up arrow brings cleared text back. Paste
+      or drop files to attach
       them.${sendMenu ? " Right-click or hold Send to choose Queue or Steer." : ""}</span
     >`;
   }
@@ -2158,6 +2475,15 @@ export class Composer extends LitElement {
       <span class="sr" aria-live="polite" data-announce
         >${this.announce}</span
       >`;
+  }
+
+  /** The lists typing `/`, `@` or `#` brings up beside the box. */
+  private listView() {
+    return html`<gw-suggestions
+      @select=${this.onSuggested}
+      @close=${this.onListClosed}
+      ${ref(this.list)}
+    ></gw-suggestions>`;
   }
 
   /** From Upkeep's picker, which the full chat's + opens. */
@@ -2193,26 +2519,30 @@ export class Composer extends LitElement {
         @dragover=${this.onDragOver}
         @dragleave=${this.onDragLeave}
         @drop=${this.onDrop}
+        @keydown=${this.beforeKey}
       >
         ${this.noteView()}
         ${
           this.voicing
             ? this.voiceView()
             : html`<textarea
-                data-composer
-                rows="2"
-                maxlength=${this.plain ? plainLength : nothing}
-                enterkeyhint=${touch ? "enter" : "send"}
-                aria-label=${this.plain ? "Your message" : `Message ${this.who}`}
-                aria-describedby="how"
-                placeholder=${this.plain ? this.prompt : hint}
-                ?disabled=${this.blocked !== undefined}
-                .value=${live(this.text)}
-                @input=${this.onInput}
-                @keydown=${this.onKey}
-                @paste=${this.onPaste}
-                ${ref(this.box)}
-              ></textarea>`
+                  data-composer
+                  rows="2"
+                  maxlength=${this.plain ? plainLength : nothing}
+                  enterkeyhint=${touch ? "enter" : "send"}
+                  aria-label=${this.plain ? "Your message" : `Message ${this.who}`}
+                  aria-describedby="how"
+                  placeholder=${this.plain ? this.prompt : hint}
+                  ?disabled=${this.blocked !== undefined}
+                  .value=${live(this.text)}
+                  @input=${this.onInput}
+                  @keydown=${this.onKey}
+                  @paste=${this.onPaste}
+                  @compositionend=${this.onComposed}
+                  @selectionchange=${this.onCaret}
+                  ${ref(this.box)}
+                ></textarea
+                >${this.listReady && !this.plain ? this.listView() : nothing}`
         }
         ${this.filesView()} ${this.problemView()}
         <div class=${this.plain ? "toolbar plain" : "toolbar"}>
