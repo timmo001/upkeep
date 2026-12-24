@@ -1686,6 +1686,8 @@ test("a fresh coordinator session is attached, given a rebuilt brief, and freshS
 
       const afterFirst = yield* coordinators.get({ coordinator: upkeep });
 
+      yield* coordinators.update({ coordinator: upkeep, name: "Tooling" });
+
       const second = yield* coordinators.freshSession({
         coordinator: upkeep,
         handover: "Second handover",
@@ -1714,7 +1716,7 @@ test("a fresh coordinator session is attached, given a rebuilt brief, and freshS
   expect(result.first.replaces).toBeUndefined();
   expect(result.afterFirst.session).toBe(result.first.id);
   expect(result.second.replaces).toBe(result.first.id);
-  expect(result.second.title).toBe(result.first.title);
+  expect(result.second.title).toBe("Coordinator: Tooling");
   expect(result.afterSecond.session).toBe(result.second.id);
   expect(result.old.state).toBe("ended");
   expect(result.briefs).toHaveLength(2);

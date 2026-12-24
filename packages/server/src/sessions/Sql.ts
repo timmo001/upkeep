@@ -2079,6 +2079,15 @@ export const layerSql = Layer.effectContext(
       return toSession(row);
     });
 
+    /** What a coordinator's session is called: its name as it is now. */
+    const coordinatorTitle = (coordinator: CoordinatorId) =>
+      coordinators.get({ coordinator }).pipe(
+        Effect.map((found) => `Coordinator: ${found.name}`),
+        Effect.catchTag("CoordinatorNotFound", () =>
+          Effect.succeed(`Coordinator: ${coordinator}`),
+        ),
+      );
+
     const freshFrom = Effect.fnUntraced(function* (
       input: Fresh,
       attach: boolean,
@@ -2092,6 +2101,13 @@ export const layerSql = Layer.effectContext(
       const { owner } = session;
       const coordinator = owner.coordinator;
 
+      // A coordinator may have a new name since; a title the user gave stays
+      const title =
+        session.role === "coordinator" &&
+        session.title.startsWith("Coordinator: ")
+          ? yield* coordinatorTitle(coordinator)
+          : session.title;
+
       const models = yield* profileFor(session.role, owner);
 
       const brief = yield* briefFor(session.role, coordinator).pipe(
@@ -2099,7 +2115,7 @@ export const layerSql = Layer.effectContext(
       );
 
       const spec: StartSpec = {
-        title: session.title,
+        title,
         role: session.role,
         why: session.why,
         prompt: input.handover,
@@ -2122,7 +2138,7 @@ export const layerSql = Layer.effectContext(
 
       const successor: Session = {
         id: started.id,
-        title: session.title,
+        title,
         role: session.role,
         owner,
         why: session.why,
@@ -2162,7 +2178,7 @@ export const layerSql = Layer.effectContext(
       const row = yield* requireRow(successor.id).pipe(Effect.orDie);
 
       yield* note(
-        `Started a fresh ${session.role} session for ${session.title}, replacing ${old.id}${skipped(profile, position)}`,
+        `Started a fresh ${session.role} session for ${title}, replacing ${old.id}${skipped(profile, position)}`,
         row,
       );
 
@@ -5109,18 +5125,9 @@ export const layerSql = Layer.effectContext(
 
           if (replaced !== undefined) return replaced;
 
-          const name = yield* coordinators
-            .get({ coordinator: input.coordinator })
-            .pipe(
-              Effect.map((found) => found.name),
-              Effect.catchTag("CoordinatorNotFound", () =>
-                Effect.succeed(input.coordinator),
-              ),
-            );
-
           return yield* startWith(
             {
-              title: `Coordinator: ${name}`,
+              title: yield* coordinatorTitle(input.coordinator),
               role: "coordinator",
               why: `Fresh session (${input.reason})`,
               prompt: input.handover,
