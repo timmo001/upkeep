@@ -1126,11 +1126,12 @@ const doChat = async (page: Page, action: ChatAction) => {
           ["repos", repo],
         ]) {
           // Its native box is in the light DOM
-          const native = form.querySelector(
-            `gw-input[data-field="${field}"] :is(input, textarea)`,
-          ) as HTMLInputElement | null;
+          const box = form.querySelector(`gw-input[data-field="${field}"]`);
 
-          if (native === null || value === undefined) return;
+          const native =
+            box?.querySelector("input") ?? box?.querySelector("textarea");
+
+          if (native == null || value === undefined) return;
 
           native.value = value;
           native.dispatchEvent(
@@ -2077,8 +2078,10 @@ const extra = (page: Page) =>
             ),
             values: inputs.map(
               (input) =>
-                input.querySelector<HTMLInputElement>("input, textarea")
-                  ?.value ?? "",
+                (
+                  input.querySelector("input") ??
+                  input.querySelector("textarea")
+                )?.value ?? "",
             ),
             selected: new URL(location.href).searchParams.get("coordinator"),
           };
