@@ -59,6 +59,11 @@ export class Sending {
   /** Each entry's files, kept in memory only. */
   private readonly attached = new Map<string, ReadonlyArray<Attached>>();
   private readonly sent = new Map<string, number>();
+  /**
+   * The ids of the messages heard. Kept here, not read off an element's thread:
+   * one just opened, or reconnected, lists a message still on its way.
+   */
+  private readonly known = new Set<string>();
   private readonly hidden = new Map<string, Hidden>();
   /** Files uploaded whose message isn't on the thread yet, by file id. */
   private readonly uploaded = new Map<
@@ -161,7 +166,11 @@ export class Sending {
    * the thread while words are on their way only hides them until the answer.
    * Returns the files of it this page holds.
    */
-  heard(message: Message, added: boolean) {
+  heard(message: Message) {
+    const added = !this.known.has(message.id);
+
+    this.known.add(message.id);
+
     const own: Array<readonly [string, Attached]> = [];
 
     for (const { id } of message.files ?? []) {

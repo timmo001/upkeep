@@ -442,13 +442,12 @@ export class Light extends LitElement {
   }
 
   private take(message: Message) {
-    const had = this.messages.find((each) => each.id === message.id);
-
     // What this page uploaded is already here, so it needn't be fetched
-    for (const [id, own] of this.outbox?.heard(message, had === undefined) ??
-      [])
+    for (const [id, own] of this.outbox?.heard(message) ?? [])
       if (pictureTypes.has(own.mime))
         this.pictures.keep(id, URL.createObjectURL(own.file));
+
+    const had = this.messages.find((each) => each.id === message.id);
 
     // Sent again only when its status has changed or gone
     if (
