@@ -19,6 +19,7 @@ import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
+import type { Machine } from "@upkeep/api/machines/Schema";
 import { bind, bindingsOf, routeSubjectOf } from "@upkeep/api/runs/bind";
 import {
   FailedRun,
@@ -72,7 +73,7 @@ import {
 import { SqlClient } from "effect/sql";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { Channel } from "../machines/Channel.ts";
-import { canTakeWork } from "../machines/load.ts";
+import { canTakeWork, takesOwnRun } from "../machines/load.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import {
@@ -113,6 +114,7 @@ interface Row {
   readonly pinned_at: string | null;
   readonly started_at: string | null;
   readonly step: number | null;
+  readonly started_by_hand: number;
 }
 
 interface ParkRow {
@@ -138,6 +140,30 @@ const encodeFailed = Schema.encodeSync(FailedRun);
 
 /** How much of a failure's text `automation.failed` carries. */
 const failureSummaryLimit = 500;
+
+const startedByHand = (row: Row) => {
+  if (row.started_by_hand === 1) return true;
+
+  const { fired } = toRun(row);
+
+  return (
+    Predicate.isTagged(fired, "TryIt") ||
+    (Predicate.isTagged(fired, "ByHand") && fired.by !== "session")
+  );
+};
+
+/** Whether a queued run for one machine may go to it, however loaded it is. */
+const isOwnRun = (machine: Machine, row: Row) =>
+  row.machine === machine.id && takesOwnRun(machine, startedByHand(row));
+
+/** How much a machine takes: none, what the user started for it, any run for it, or any run. */
+const reach = (machine: Machine) => {
+  if (!machine.connected) return 0;
+
+  if (canTakeWork(machine)) return 3;
+
+  return takesOwnRun(machine, false) ? 2 : 1;
+};
 
 const toRun = (row: Row): Run =>
   decodeRun({
@@ -292,10 +318,14 @@ export const layerSql = Layer.effect(
       Effect.gen(function* () {
         const all = yield* machines.list();
 
+        const pinned =
+          yield* sql<Row>`SELECT * FROM runs WHERE state = 'queued' AND machine IS NOT NULL`;
+
         yield* Effect.forEach(
           all.filter(
             (machine) =>
-              canTakeWork(machine) &&
+              (canTakeWork(machine) ||
+                pinned.some((row) => isOwnRun(machine, row))) &&
               machine.placement.takesRuns &&
               (only === undefined || machine.id === only),
           ),
@@ -998,9 +1028,7 @@ export const layerSql = Layer.effect(
               ids.push(row.id);
             }
 
-            // A full or held machine keeps what it has and takes no more
-            if (ids.length >= input.lanes || !canTakeWork(machine))
-              return { ids, fresh, missed };
+            if (ids.length >= input.lanes) return { ids, fresh, missed };
 
             let limit = input.lanes;
 
@@ -1017,7 +1045,15 @@ export const layerSql = Layer.effect(
               ORDER BY queued_at, id`;
 
             for (const row of queued) {
-              if (ids.length >= limit) break;
+              if (ids.length >= input.lanes) break;
+
+              // A full or held machine takes no more than what's for it alone,
+              // and someone at it doesn't hold back what they started for it
+              const own = isOwnRun(machine, row);
+
+              if (!own && !canTakeWork(machine)) continue;
+
+              if (ids.length >= limit && !(own && startedByHand(row))) continue;
 
               const candidate = toRun(row);
 
@@ -1840,22 +1876,22 @@ export const layerSql = Layer.effect(
       });
     });
 
-    // Whether each machine could take work when last seen
-    const couldTake = new Map<MachineId, boolean>();
+    // How much each machine took when last seen
+    const reached = new Map<MachineId, number>();
 
-    // Queued runs wait while a machine is full or held back, so it's nudged once it clears
+    // Queued runs wait while a machine is full or held back, so it's nudged once it takes more
     yield* machines.changes().pipe(
       Stream.runForEach((all) =>
         Effect.forEach(
           all.filter((machine) => machine.placement.takesRuns),
           (machine) =>
             Effect.gen(function* () {
-              const before = couldTake.get(machine.id);
-              const takes = canTakeWork(machine);
+              const before = reached.get(machine.id);
+              const takes = reach(machine);
 
-              couldTake.set(machine.id, takes);
+              reached.set(machine.id, takes);
 
-              if (before !== false || !takes) return;
+              if (before === undefined || takes <= before) return;
 
               const waiting =
                 yield* sql`SELECT id FROM runs WHERE state = 'queued' LIMIT 1`;

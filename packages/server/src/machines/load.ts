@@ -150,6 +150,14 @@ export const canTakeWork = (machine: Machine) =>
   machine.load?.state !== "full" &&
   machine.load?.state !== "stressed";
 
+/**
+ * Whether a run for this machine alone may go to it now. A full, stressed,
+ * silent or low on disk one takes it, as its own update and clean-up are what
+ * clear that; one on battery or full screen only what the user started.
+ */
+export const takesOwnRun = (machine: Machine, byHand: boolean) =>
+  byHand || (machine.hold !== "battery" && machine.hold !== "fullscreen");
+
 /** The verdict after `reading`, taken at `now`; `before` is left out when the last one is stale. */
 export const judge = (
   before: Verdict | undefined,

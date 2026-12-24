@@ -2556,3 +2556,118 @@ test("a full or held machine keeps its leased run and claims nothing queued, is 
     after: ["two", "three"],
   });
 });
+
+test("a run for one machine goes to it full, low on disk or silent, on battery or full screen only when started by hand, and a held machine takes nothing else", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      for (const id of ["theirs", "own", "hand"])
+        yield* fixture.put(definitionOf({ id }));
+
+      const nudged = (from: number) =>
+        Effect.yieldNow.pipe(
+          Effect.andThen(fixture.nudges),
+          Effect.repeat({ until: (all) => all.length > from, times: 100 }),
+          Effect.map((all) => all.length > from),
+        );
+
+      const nudges = Effect.map(fixture.nudges, (all) => all.length);
+
+      const claim = Effect.gen(function* () {
+        const claimed = yield* runs.claim({ machine: alpha, lanes: 3 });
+
+        for (const each of claimed)
+          yield* runs.finish(finished(each.id, each.id, alpha));
+
+        return claimed.map((each): string => each.automation);
+      });
+
+      const scheduled = Fired.cases.Schedule.make({
+        cron: "0 * * * *",
+        due: DateTime.makeUnsafe(0),
+      });
+
+      const queue = (id: string, fired: Fired, machine?: MachineId) =>
+        runs.queue({
+          automation: AutomationId.make(id),
+          fired,
+          ...(machine !== undefined && { machine }),
+        });
+
+      yield* fixture.connect("alpha", { lanes: 3 });
+      yield* fixture.report("alpha", { load: loaded("full") });
+      yield* queue("theirs", byHand);
+
+      const goes = [];
+
+      for (const state of [
+        { load: loaded("full") },
+        { load: loaded("calm"), hold: "disk" },
+        { hold: "stale" },
+      ] as const) {
+        yield* fixture.report("alpha", state);
+        yield* Effect.yieldNow;
+
+        const before = yield* nudges;
+
+        yield* queue("own", scheduled, alpha);
+        goes.push({ nudged: yield* nudged(before), claimed: yield* claim });
+      }
+
+      const waits = [];
+
+      for (const hold of ["battery", "fullscreen"] as const) {
+        yield* fixture.report("alpha", { load: loaded("calm"), hold });
+        yield* Effect.yieldNow;
+
+        const before = yield* nudges;
+
+        yield* queue("own", scheduled, alpha);
+
+        const quiet = !(yield* nudged(before));
+        const held = yield* claim;
+
+        yield* queue("hand", byHand, alpha);
+
+        const woken = yield* nudged(before);
+        const byHandClaim = yield* claim;
+        const settled = yield* nudges;
+
+        // Plugged in or out of the game, though still short of disk
+        yield* fixture.report("alpha", {
+          load: loaded("calm"),
+          hold: "disk",
+        });
+
+        waits.push({
+          quiet,
+          held,
+          woken,
+          byHandClaim,
+          wokenAfter: yield* nudged(settled),
+          after: yield* claim,
+        });
+      }
+
+      return { goes, waits };
+    }),
+  );
+
+  const gone = { nudged: true, claimed: ["own"] };
+
+  const waited = {
+    quiet: true,
+    held: [],
+    woken: true,
+    byHandClaim: ["hand"],
+    wokenAfter: true,
+    after: ["own"],
+  };
+
+  expect(result).toEqual({
+    goes: [gone, gone, gone],
+    waits: [waited, waited],
+  });
+});
