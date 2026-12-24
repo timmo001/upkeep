@@ -15,7 +15,6 @@ import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
-import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import { ContextConsumer } from "@lit/context";
@@ -67,6 +66,7 @@ import {
   messageHeader,
   messageRowStyles,
 } from "../chat/message-row.ts";
+import { emptyView, loadingView, stateStyles } from "../chat/states.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
 import { phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
@@ -206,9 +206,11 @@ export class Light extends LitElement {
 
     ${fileStripStyles}
 
-    h2 {
-      margin: 0;
-      font-size: var(--gw-font-size-l, 1.25rem);
+    ${stateStyles}
+
+    /* The thread already keeps its sides off the edges */
+    .skeleton {
+      padding-inline: 0;
     }
 
     .problem {
@@ -734,13 +736,10 @@ export class Light extends LitElement {
   }
 
   private emptyView() {
-    return html`<div data-empty>
-      <h2>What can I help with?</h2>
-      <p class="quiet">
-        Say what's wrong or what you'd like, in your own words. Ideas has things
-        to start from.
-      </p>
-    </div>`;
+    return emptyView({
+      heading: "What can I help with?",
+      line: "Say what's wrong or what you'd like, in your own words. Ideas has things to start from.",
+    });
   }
 
   /** The latest reply's suggestions, until something else is on its way. */
@@ -920,13 +919,13 @@ export class Light extends LitElement {
         @scroll=${this.onScroll}
         ${ref(this.thread)}
       >
+        ${
+          this.connection === "connecting" && empty
+            ? loadingView("Loading")
+            : nothing
+        }
         <div class="column">
           ${empty && this.connection === "connected" ? this.emptyView() : nothing}
-          ${
-            this.connection === "connecting" && empty
-              ? html`<gw-spinner label="Loading"></gw-spinner>`
-              : nothing
-          }
           <ol>
             ${repeat(
               this.messages,

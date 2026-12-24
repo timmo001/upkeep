@@ -426,7 +426,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         linkWrong: sessionStorage.getItem("tear.linkWrong"),
         asking:
           document.documentElement.dataset["tearAsking"] === "1" ||
-          light?.querySelector("gw-spinner") != null,
+          light?.querySelector("[data-skeleton]") != null,
         busy:
           light != null &&
           !problem &&

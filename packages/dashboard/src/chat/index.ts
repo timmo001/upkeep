@@ -32,7 +32,6 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
-import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./about.ts";
 import "./composer.ts";
 import "./menu.ts";
@@ -44,6 +43,7 @@ import { ContextConsumer } from "@lit/context";
 import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
+import { emptyView, loadingView, stateStyles } from "./states.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { shareText } from "@timmo001/groundwork-pwa";
@@ -551,30 +551,7 @@ export class Chat extends LitElement {
       box-sizing: border-box;
     }
 
-    .empty {
-      margin: var(--gw-space-4, 1rem);
-      color: var(--gw-color-text-secondary, GrayText);
-    }
-
-    .skeleton {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-5, 1.25rem);
-      max-width: var(--reading);
-      margin-inline: auto;
-      padding: var(--gw-space-4, 1rem) var(--gw-space-3, 0.75rem);
-      box-sizing: border-box;
-    }
-
-    .skeleton gw-skeleton {
-      width: 8rem;
-      height: 1rem;
-    }
-
-    .skeleton .you {
-      align-self: flex-end;
-      width: min(100%, 22rem);
-    }
+    ${stateStyles}
 
     .jump {
       position: absolute;
@@ -3765,25 +3742,10 @@ export class Chat extends LitElement {
       >
         ${
           this.items.length === 0 && status !== "loading"
-            ? html`<p class="empty">${emptyNote(status)}</p>`
+            ? emptyView({ line: emptyNote(status) })
             : nothing
         }
-        ${
-          loadingFirst
-            ? html`<div
-                class="skeleton"
-                role="status"
-                aria-busy="true"
-                aria-label="Loading messages"
-                data-skeleton
-              >
-                <gw-skeleton class="you"></gw-skeleton>
-                <gw-skeleton-lines lines="3"></gw-skeleton-lines>
-                <gw-skeleton></gw-skeleton>
-                <gw-skeleton-lines lines="4"></gw-skeleton-lines>
-              </div>`
-            : nothing
-        }
+        ${loadingFirst ? loadingView("Loading messages") : nothing}
         <div class="sizer" style="height: ${virtualizer.getTotalSize()}px">
           ${repeat(
             virtualizer.getVirtualItems(),
