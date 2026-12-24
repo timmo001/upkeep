@@ -2387,7 +2387,13 @@ export class Chat extends LitElement {
     if (source !== undefined) this.catalogs.follow(source);
 
     const { transcript, session, family } = this.view;
-    const replaces = session?.replaces;
+
+    // The session before a launched waiting start is its empty placeholder, not one to go back to
+    const replaces =
+      session?.replaces !== undefined && waitingStart(session.replaces)
+        ? undefined
+        : session?.replaces;
+
     const scope = this.bubbles;
 
     const own =
