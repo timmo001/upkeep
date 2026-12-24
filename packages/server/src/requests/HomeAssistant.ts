@@ -93,8 +93,9 @@ const Updates = Schema.fromJsonString(
 const decodeUpdates = Schema.decodeUnknownEffect(Updates);
 
 /** How long an announcement may take to say: longer for more words, but a reply waits on it. */
-const sayingLimit = (message: string) =>
-  Duration.seconds(Math.min(30 + Math.ceil(message.length / 10), 120));
+const mostSaying = 120;
+
+const sayingSeconds = (message: string) => 30 + Math.ceil(message.length / 10);
 
 class BridgeFailed extends Schema.TaggedError<BridgeFailed>()("BridgeFailed", {
   message: Schema.String,
@@ -209,8 +210,10 @@ export const layerBridge = Layer.effect(
           ),
         ),
       atHome,
-      announce: (message, satellites) =>
-        run(
+      announce: (message, satellites) => {
+        const needed = sayingSeconds(message);
+
+        return run(
           [
             "assist_satellite",
             "announce",
@@ -218,17 +221,24 @@ export const layerBridge = Layer.effect(
             message.replace(/^[\s-]+/, ""),
             ...satellites,
           ],
-          sayingLimit(message),
+          Duration.seconds(Math.min(needed, mostSaying)),
         ).pipe(
           Effect.as(true),
-          // The call ends once it's said, so one still going has started
-          Effect.catchTag("TimeoutError", () => Effect.succeed(true)),
+          // The call ends once it's said, and the limit allows for the words,
+          // so one still going there said nothing. Only words the cap cut the
+          // limit short for are taken as still being said
+          Effect.catchTag("TimeoutError", () =>
+            Effect.logWarning(
+              "Home Assistant was still announcing at the time limit",
+            ).pipe(Effect.as(needed > mostSaying)),
+          ),
           Effect.catchCause((cause) =>
             Effect.logWarning("Home Assistant didn't announce", cause).pipe(
               Effect.as(false),
             ),
           ),
-        ),
+        );
+      },
     };
   }),
 );
