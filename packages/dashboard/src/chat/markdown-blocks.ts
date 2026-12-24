@@ -9,8 +9,9 @@ import type { MarkedExtension, Token } from "marked";
 /** How deep boxes and folds draw inside one another; deeper ones stay text. */
 const deepest = 8;
 
+// A title is written `:::info Title` or, as Groundwork has it, `:::info[Title]`
 const boxOpening =
-  /^ {0,3}:::(success|warning|danger|info)(?:[ \t]+([^\n]*))?(?:\n|$)/;
+  /^ {0,3}:::(success|warning|danger|info)(?:\[([^\]\n]*)\][ \t]*|[ \t]+([^\n]*))?(?:\n|$)/;
 
 const foldOpening =
   /^ {0,3}<details(\s+open(?:="(?:open)?")?)?\s*>(?=[ \t]*(?:\n|<summary[\s>]|$))(?:\s*<summary\s*>([\s\S]*?)(?:<\/summary\s*>|$))?[ \t]*\n?/i;
@@ -146,7 +147,7 @@ export const blocks: MarkedExtension = {
           type: "box",
           raw: source.slice(0, opening[0].length + (end?.after ?? rest.length)),
           tone: opening[1],
-          heading: plain(opening[2] ?? ""),
+          heading: plain(opening[2] ?? opening[3] ?? ""),
           tokens,
         };
       },

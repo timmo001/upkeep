@@ -62,6 +62,9 @@ test("boxes and folds hold Markdown, and one still streaming holds the rest", ()
   expect(
     renderMarkdown("<details>\n<summary>a</summary>\n\n```\n</details>"),
   ).toContain('data-fold="0">\n<pre><code>&lt;/details&gt;');
+  expect(renderMarkdown(":::warning[Careful]\n**now**\n:::\nafter")).toBe(
+    renderMarkdown(":::warning Careful\n**now**\n:::\nafter"),
+  );
   expect(renderMarkdown("```\n:::info\n<details>\n```")).not.toContain("<gw-");
 
   const nested = renderMarkdown(":::info\n".repeat(3000));
