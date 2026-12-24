@@ -217,6 +217,7 @@ interface QueuedRow {
   readonly files: string | null;
   readonly attempt_key: string | null;
   readonly attempt_machine: string | null;
+  readonly machines: string | null;
 }
 
 const SpecJson = Schema.fromJsonString(StartSpec);
@@ -251,6 +252,10 @@ type Sent = Wake & { readonly files?: ReadonlyArray<string> | undefined };
 const FileIds = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeFileIds = Schema.decodeUnknownSync(FileIds);
 const encodeFileIds = Schema.encodeSync(FileIds);
+
+const MachineIds = Schema.fromJsonString(Schema.Array(MachineId));
+const decodeMachineIds = Schema.decodeUnknownSync(MachineIds);
+const encodeMachineIds = Schema.encodeSync(MachineIds);
 
 interface Watched {
   readonly state: string;
@@ -1648,13 +1653,14 @@ export const layerSql = Layer.effectContext(
 
       const at = DateTime.formatIso(session.startedAt);
       const files = fileIds === undefined ? null : encodeFileIds(fileIds);
+      const limit = prefer.length > 0 ? encodeMachineIds(prefer) : null;
 
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* writeSession(session);
-            yield* sql`INSERT INTO session_queued (session, spec, files, at)
-              VALUES (${session.id}, ${encodeSpec(spec)}, ${files}, ${at})`;
+            yield* sql`INSERT INTO session_queued (session, spec, files, machines, at)
+              VALUES (${session.id}, ${encodeSpec(spec)}, ${files}, ${limit}, ${at})`;
             // As any start has one, so it's never taken for a subagent
             yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${session.id}, ${session.id}, ${at})`;
           }),
@@ -1808,7 +1814,7 @@ export const layerSql = Layer.effectContext(
       const models = session.models ?? [session.profile];
       const { parent: _asked, ...asked } = decodeSpec(waiting.spec);
 
-      const { spec, prefer } = yield* bounded(
+      const { spec, prefer: listed } = yield* bounded(
         // A fresh coordinator session takes its waiting starts over
         owner.parent === undefined
           ? asked
@@ -1833,22 +1839,27 @@ export const layerSql = Layer.effectContext(
           ? MachineId.make(waiting.attempt_machine)
           : undefined;
 
+      // A start limited to a list stays limited when that list is emptied
+      const prefer =
+        listed.length > 0 || waiting.machines === null
+          ? listed
+          : decodeMachineIds(waiting.machines);
+
+      if (under === undefined && prefer.length > 0 && !prefer.some(isKnown))
+        return yield* giveUp(row, "every machine on its list has been forgotten");
+
+      if (listed.length > 0)
+        yield* sql`UPDATE session_queued SET machines = ${encodeMachineIds(listed)} WHERE session = ${row.id}`.pipe(
+          Effect.orDie,
+        );
+
       const placing = yield* (
         under === undefined
           ? placeStart(spec, prefer)
           : placeStart(Object.assign({}, spec, { machine: under }), [])
       ).pipe(Effect.result);
 
-      if (Result.isFailure(placing)) {
-        if (
-          placing.failure.busy !== true &&
-          prefer.length > 0 &&
-          !prefer.some(isKnown)
-        )
-          yield* giveUp(row, "every machine on its list has been forgotten");
-
-        return;
-      }
+      if (Result.isFailure(placing)) return;
 
       const placed = placing.success;
       let saved = waiting.attempt_key;

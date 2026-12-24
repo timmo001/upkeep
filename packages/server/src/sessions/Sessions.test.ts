@@ -5823,3 +5823,39 @@ test("a retired coordinator's waiting starts go to whoever takes over its work, 
   expect(result.became).toMatchObject({ owner });
   expect(result.delivered.map((each) => each.message)).toEqual(["one"]);
 });
+
+test("a waiting start limited to a list never runs outside it, and ends when the last machine on it is forgotten", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const machines = yield* Machines.Service;
+
+      yield* fixture.connect("beta");
+      yield* coordinators.update({
+        coordinator: upkeep,
+        workerMachines: [beta],
+      });
+      yield* fixture.busy("alpha", true);
+      yield* fixture.busy("beta", true);
+
+      const work = yield* newWork(upkeep);
+      const waiting = yield* begin({ work: work.id });
+
+      yield* machines.forget({ machine: beta });
+      // As forgetting a machine takes it off every coordinator's list
+      yield* coordinators.update({ coordinator: upkeep, workerMachines: [] });
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+
+      return {
+        waiting: yield* sessions.get({ session: waiting.id }),
+        started: yield* fixture.started,
+      };
+    }),
+  );
+
+  expect(result.waiting.state).toBe("ended");
+  expect(result.started).toEqual([]);
+});

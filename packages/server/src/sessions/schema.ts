@@ -98,6 +98,8 @@ export const columns: ReadonlyArray<Column> = [
   { table: "sessions", name: "stopped", type: "TEXT" },
   /** The request files that go with a wake, as a JSON list of ids. */
   { table: "session_wakes", name: "files", type: "TEXT" },
+  /** The machines a waiting start was limited to, as a JSON list of ids. */
+  { table: "session_queued", name: "machines", type: "TEXT" },
   /** The message a command made, to answer its key with again. */
   { table: "session_says", name: "message", type: "TEXT" },
   /** 1 while a start waits for a machine with room. */
