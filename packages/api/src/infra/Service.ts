@@ -4,7 +4,7 @@
  * Infra's, but server-only, in `server/src/store/`. The server implements
  * the rest in `server/src/{settings,tokens,pairing,backups}/`.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
 import type { Recommendations } from "./Recommendations.ts";
 import type {
   AccessToken,
@@ -36,6 +36,8 @@ import type {
 
 export interface Interface {
   readonly settings: () => Effect.Effect<Settings>;
+  /** The settings as they are, then again after each save. */
+  readonly changes: () => Stream.Stream<Settings>;
   /**
    * Refuses to empty a filled list of tracked repositories, which would stop
    * every sweep. What `SettingsSave` says is kept when left out.

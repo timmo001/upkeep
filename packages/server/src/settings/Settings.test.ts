@@ -10,7 +10,7 @@ import type { LoadLimits, Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import { Profile } from "@upkeep/api/sessions/Schema";
-import { DateTime, Effect, Schema, Struct } from "effect";
+import { DateTime, Effect, Fiber, Schema, Stream, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { layerMemory } from "./testing.ts";
 
@@ -185,6 +185,36 @@ test("the in-use limits and the disk floor are refused outside their ranges, and
 
   expect(saved.refused).toEqual(Array(5).fill("SettingsRefused"));
   expect(saved.kept).toEqual(newer);
+});
+
+test("the settings stream gives them as they are, then after each save", async () => {
+  const seen = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const before = yield* infra.settings();
+
+      const following = yield* infra
+        .changes()
+        .pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+      yield* infra.setSettings(
+        Struct.assign(before, {
+          homeCoordinator: CoordinatorId.make("upkeep"),
+        }),
+      );
+
+      return yield* Fiber.join(following);
+    }),
+  );
+
+  expect(seen.map((each) => each.homeCoordinator)).toEqual([
+    undefined,
+    CoordinatorId.make("upkeep"),
+  ]);
 });
 
 test("emptying a filled list of tracked repositories is refused", async () => {

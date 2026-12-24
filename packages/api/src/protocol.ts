@@ -11,6 +11,8 @@
  * its catalogue returned, so one that can't list is never sent a field it
  * would drop. A transcript message's `skills` didn't either: an older server
  * or dashboard ignores it, and an older worker never sends it.
+ * `infra.changes` didn't either: only the dashboard, which the server itself
+ * serves, follows it.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

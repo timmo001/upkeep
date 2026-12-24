@@ -23,6 +23,10 @@ export const layer = Layer.mergeAll(
     ),
   ),
   ServerRpcs.toLayerHandler(
+    "infra.changes",
+    Effect.map(Effect.service(Infra.Service), (infra) => () => infra.changes()),
+  ),
+  ServerRpcs.toLayerHandler(
     "infra.setSettings",
     Effect.gen(function* () {
       const infra = yield* Infra.Service;

@@ -5,7 +5,7 @@
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { Authenticated } from "../auth.ts";
-import { call, callKeepingUnauthorized } from "../remote.ts";
+import { call, callKeepingUnauthorized, stream } from "../remote.ts";
 import { Recommendations } from "./Recommendations.ts";
 import {
   AccessToken,
@@ -38,6 +38,7 @@ import { Service } from "./Service.ts";
 
 export class Rpcs extends RpcGroup.make(
   Rpc.make("infra.settings", { success: Settings }),
+  Rpc.make("infra.changes", { success: Settings, stream: true }),
   Rpc.make("infra.setSettings", {
     payload: SettingsSave,
     success: Settings,
@@ -86,6 +87,7 @@ export const layerRemote = Layer.effect(
 
     return Service.of({
       settings: () => call(client["infra.settings"]()),
+      changes: () => stream(client["infra.changes"]()),
       setSettings: (input) => call(client["infra.setSettings"](input)),
       profiles: () => call(client["infra.profiles"]()),
       setProfiles: (input) => call(client["infra.setProfiles"](input)),
