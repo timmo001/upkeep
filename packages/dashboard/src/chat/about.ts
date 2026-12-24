@@ -145,9 +145,28 @@ export class About extends Sheet {
       event.currentTarget instanceof Element ? event.currentTarget : undefined,
     );
 
+  /** Redraws each minute while it's open, so how long ago things were moves on. */
+  private ticking: ReturnType<typeof setInterval> | undefined;
+
+  private stopTicking() {
+    clearInterval(this.ticking);
+    this.ticking = undefined;
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.stopTicking();
+  }
+
   /** Opens the popover at an element: the About button, or the chat menu's button where About is one of its items. */
   showAt(anchor: Element | undefined) {
     this.panel.value?.toggle(anchor);
+    this.stopTicking();
+
+    if (this.panel.value?.open === true) {
+      this.requestUpdate();
+      this.ticking = setInterval(() => this.requestUpdate(), 60_000);
+    }
 
     if (this.session === undefined && this.coordinator !== undefined)
       this.load(this.coordinator.id);
@@ -276,7 +295,13 @@ export class About extends Sheet {
               >About</gw-button
             >`
       }
-      <gw-popover heading=${`About ${name}`} live fit ${ref(this.panel)}>
+      <gw-popover
+        heading=${`About ${name}`}
+        live
+        fit
+        ${ref(this.panel)}
+        @close=${() => this.stopTicking()}
+      >
         ${this.body()}
       </gw-popover>`;
   }

@@ -99,6 +99,7 @@ import {
 } from "./nav.ts";
 import { peekFacts } from "./peek.ts";
 import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
+import { Calls } from "../search/sheet.ts";
 import { capitalised } from "./title.ts";
 import {
   applyLive,
@@ -487,6 +488,7 @@ export class Sessions extends LitElement {
   private remote: Remote | undefined;
   private watching: Fiber.Fiber<void> | undefined;
   private refreshing: ReturnType<typeof setInterval> | undefined;
+  private readonly peeking = new Calls();
   /** The coordinator whose chat is open, and whether its unread messages have been read for this opening. */
   private opened: CoordinatorId | undefined;
   private read: CoordinatorId | undefined;
@@ -599,6 +601,8 @@ export class Sessions extends LitElement {
   }
 
   private stop() {
+    this.peeking.stop();
+
     if (this.watching !== undefined)
       void Effect.runFork(Fiber.interrupt(this.watching));
 
@@ -1398,19 +1402,29 @@ export class Sessions extends LitElement {
     });
   }
 
-  /** The session's own record for the popover, dropped if another agent was pressed since. */
+  /** The session's own record for the popover, followed while it's open so a copy saved or failed since shows. */
   private describe(id: SessionId) {
     const remote = this.remote;
 
+    this.peeking.stop();
+
     if (remote === undefined) return;
 
-    void remote.runFork(
-      Effect.gen({ self: this }, function* () {
-        const sessions = yield* SessionsService.Service;
-        const session = yield* sessions.get({ session: id });
-
+    const show = (session: Session) =>
+      Effect.sync(() => {
         if (this.peek?.row.id === id)
           this.peek = { row: this.peek.row, session };
+      });
+
+    this.peeking.run(
+      remote,
+      Effect.gen(function* () {
+        const sessions = yield* SessionsService.Service;
+
+        yield* Stream.merge(
+          Stream.fromEffect(sessions.get({ session: id })),
+          sessions.changes().pipe(Stream.filter((each) => each.id === id)),
+        ).pipe(Stream.runForEach(show));
       }).pipe(Effect.ignore),
     );
   }
@@ -1622,6 +1636,7 @@ export class Sessions extends LitElement {
         heading=${capitalised(this.peek?.row.title ?? "")}
         data-peek
         ${ref(this.panel)}
+        @close=${() => this.peeking.stop()}
       >
         <div class="peek">
           <gw-facts
