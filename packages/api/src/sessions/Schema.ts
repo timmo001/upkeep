@@ -278,6 +278,9 @@ export interface FollowSession extends Schema.Schema.Type<
   typeof FollowSession
 > {}
 
+/** Whether the id is a waiting start's: what it launches as is another session, naming it in `replaces`. */
+export const waitingStart = (id: string) => id.startsWith("wait_");
+
 export const SessionFilter = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
   work: Schema.optionalKey(WorkId),
@@ -285,6 +288,8 @@ export const SessionFilter = Schema.Struct({
   states: Schema.optionalKey(Schema.Array(SessionState)),
   flagged: Schema.optionalKey(Schema.Boolean),
   run: Schema.optionalKey(RunId),
+  /** The sessions that took over from this one. */
+  replaces: Schema.optionalKey(SessionId),
 });
 
 export interface SessionFilter extends Schema.Schema.Type<

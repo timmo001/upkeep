@@ -1167,17 +1167,24 @@ export class App extends LitElement {
     this.provideSelected();
   };
 
-  private readonly selectSession = (session: SessionId | undefined) => {
+  private readonly selectSession = (
+    session: SessionId | undefined,
+    coordinator = this.coordinator,
+  ) => {
     if (session !== this.session) {
       const url = new URL(location.href);
 
       if (session === undefined) url.searchParams.delete("session");
       else url.searchParams.set("session", session);
 
+      if (coordinator !== this.coordinator)
+        url.searchParams.set("coordinator", coordinator);
+
       if (entryHere().height > 0) history.replaceState(history.state, "", url);
       else pushEntry(url);
     }
 
+    this.coordinator = coordinator;
     this.session = session;
     this.leaveLeftDrawer();
     this.provideSelected();

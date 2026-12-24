@@ -814,6 +814,33 @@ export class Composer extends LitElement {
     if (this.loaded !== undefined) writeDraft(this.loaded, this.text);
   }
 
+  /**
+   * Takes what's half written, and what's attached to it, along to another
+   * coordinator's box, unless something there is already waiting.
+   */
+  carry(scope: string) {
+    if (
+      readDraft(scope) !== "" ||
+      readSkills(scope).length > 0 ||
+      readItems(scope).length > 0 ||
+      (this.kept.get(scope)?.length ?? 0) > 0
+    )
+      return;
+
+    writeDraft(scope, this.text);
+
+    if (this.skills.length > 0) storage.set(skillsKey(scope), [...this.skills]);
+
+    if (this.items.length > 0) storage.set(itemsKey(scope), [...this.items]);
+
+    this.kept.set(scope, this.attached);
+    this.text = "";
+    this.attached = [];
+    this.setSkills([]);
+    this.setItems([]);
+    this.keep();
+  }
+
   /** Shows the coordinator's own draft and history, after setting the last one's aside. */
   private load() {
     this.unsubscribe?.();

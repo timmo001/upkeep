@@ -66,18 +66,19 @@ import type { MoveId } from "@upkeep/api/moves/Schema";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Repository } from "@upkeep/api/repositories";
 import type { NotDelivered } from "@upkeep/api/requests/Schema";
-import type {
-  FilePart,
-  CommandFailed,
-  ImagePart,
-  LinkFailed,
-  NoRunner,
-  Session,
-  SessionEnded,
-  SessionNotFound,
-  SkillsRefused,
-  TranscriptMessage,
-  WorkerOutdated,
+import {
+  type FilePart,
+  type CommandFailed,
+  type ImagePart,
+  type LinkFailed,
+  type NoRunner,
+  type Session,
+  type SessionEnded,
+  type SessionNotFound,
+  type SkillsRefused,
+  type TranscriptMessage,
+  type WorkerOutdated,
+  waitingStart,
 } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Work } from "@upkeep/api/work/Schema";
@@ -255,7 +256,7 @@ interface View {
   readonly work: Work | undefined;
   readonly transcript: Transcript;
   /** The session that took over from an ended one, when there is one. */
-  readonly successor: SessionId | undefined;
+  readonly successor: Session | undefined;
   /** Every session of the same coordinator, by id, once read: the agents it started are found among them. */
   readonly family: ReadonlyMap<SessionId, Session> | undefined;
   /** The repositories each piece of open work touches, as the left column reads them for an agent's name. */
@@ -1540,13 +1541,12 @@ export class Chat extends LitElement {
         status: session.state === "ended" ? "ended" : view.status,
       }));
 
-    const successor = (found: SessionId | undefined) =>
+    const successor = (found: Session | undefined) =>
       this.revise(id, (view) => ({ ...view, successor: found }));
 
     /** A waiting start launched as `found`: the chat goes over to it, so it's watched as it starts. */
-    const launched = (found: SessionId) => {
-      if (this.following === id)
-        this.selectedConsumer.value?.selectSession(found);
+    const launched = (found: Session) => {
+      if (this.following === id) this.goTo(found);
     };
 
     /** The session landed on another machine: what was followed there is gone, so follow it again where it is. */
@@ -1645,7 +1645,7 @@ export class Chat extends LitElement {
         ),
         Stream.runForEach((each) =>
           Effect.sync(() => {
-            if (waiting && each.replaces === id) launched(each.id);
+            if (waiting && each.replaces === id) launched(each);
 
             if (each.id === id && session.state !== "ended") changed(each);
 
@@ -1694,12 +1694,13 @@ export class Chat extends LitElement {
 
       family(all);
 
-      // It may have launched before the changes were followed
-      const already = waiting
-        ? all.find((each) => each.replaces === id)
-        : undefined;
+      // What a waiting start became is asked for by its own id: it's under another coordinator when its own retired
+      const next = (
+        waitingStart(id) ? yield* sessions.list({ replaces: id }) : all
+      ).find((each) => each.replaces === id);
 
-      if (already !== undefined) launched(already.id);
+      // It may have launched before the changes were followed
+      if (waiting && next !== undefined) launched(next);
 
       for (const each of earlyKin) kin(each);
 
@@ -1707,7 +1708,7 @@ export class Chat extends LitElement {
       earlyKin.length = 0;
 
       if (following === undefined) {
-        successor(all.find((each) => each.replaces === id)?.id);
+        successor(next);
 
         return yield* Effect.never;
       }
@@ -3506,6 +3507,27 @@ export class Chat extends LitElement {
     ]);
   }
 
+  /**
+   * Opens the session this one became, under its own coordinator: a waiting
+   * start launches under another when its own retired.
+   */
+  private goTo(session: Session) {
+    const selected = this.selectedConsumer.value;
+
+    if (selected === undefined) return;
+
+    const { coordinator } = session.owner;
+
+    // A retired coordinator can't be written to, so what's half written to it goes along
+    if (
+      coordinator !== selected.coordinator &&
+      this.coordinators.get(selected.coordinator)?.state === "retired"
+    )
+      this.composer.value?.carry(coordinator);
+
+    selected.selectSession(session.id, coordinator);
+  }
+
   private banner(coordinator: Coordinator | undefined) {
     return html`${this.moveBanner()}${this.statusBanner(coordinator)}`;
   }
@@ -3529,11 +3551,11 @@ export class Chat extends LitElement {
                 size="small"
                 appearance="outlined"
                 variant="neutral"
-                data-successor=${successor}
+                data-successor=${successor.id}
                 @click=${() =>
-                  successor === coordinator?.session
+                  successor.id === coordinator?.session
                     ? selected?.select(coordinator.id)
-                    : selected?.selectSession(successor)}
+                    : this.goTo(successor)}
                 >Go to its successor</gw-button
               >`
         }

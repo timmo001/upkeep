@@ -50,13 +50,17 @@ export const remoteContext = createContext<Remote | undefined>(
  * `select` opens a coordinator's chat and clears the session. To show
  * another coordinator's session (from Search), `select` it, then
  * `selectSession`: both act on the page's current selection, never on the
- * value they came from.
+ * value they came from. Given the coordinator too, `selectSession` moves to
+ * both as one step for Back.
  */
 export interface Selected {
   readonly coordinator: CoordinatorId;
   readonly session: SessionId | undefined;
   readonly select: (coordinator: CoordinatorId) => void;
-  readonly selectSession: (session: SessionId | undefined) => void;
+  readonly selectSession: (
+    session: SessionId | undefined,
+    coordinator?: CoordinatorId,
+  ) => void;
 }
 
 export const selectedContext = createContext<Selected>(

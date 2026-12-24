@@ -102,6 +102,7 @@ import {
   type TranscriptMessage,
   type Wake,
   WorkerOutdated,
+  waitingStart,
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
@@ -230,8 +231,6 @@ const waitingForRoom = "Waiting for a machine with room";
 
 /** How often waiting starts are tried again: a reservation running out announces nothing. */
 const retryQueuedEvery = Duration.seconds(15);
-
-const waitingStart = (id: string) => id.startsWith("wait_");
 
 /** Why a start on a placed machine made no session: no model can take it, the machine couldn't be asked, or its runner refused. */
 class Unstarted extends Data.TaggedError("Unstarted")<{
@@ -2443,6 +2442,9 @@ export const layerSql = Layer.effectContext(
                 : sql`json_extract(owner, '$.flagged') IS NULL`,
             ]),
         ...(input.run === undefined ? [] : [sql`owner_run = ${input.run}`]),
+        ...(input.replaces === undefined
+          ? []
+          : [sql`replaces = ${input.replaces}`]),
       ];
 
       const rows =
