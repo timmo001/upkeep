@@ -57,6 +57,11 @@ import {
   writeDraft,
 } from "../chat/composer.ts";
 import { save, stored, upload } from "../chat/files.ts";
+import {
+  Copies,
+  messageHeader,
+  messageRowStyles,
+} from "../chat/message-row.ts";
 import { type ImageViewer } from "../chat/viewer.ts";
 import "../chat/viewer.ts";
 import { phFile, phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
@@ -168,40 +173,20 @@ export class Light extends LitElement {
     .column {
       display: flex;
       flex-direction: column;
-      gap: var(--gw-space-3, 0.75rem);
-      max-inline-size: 60rem;
-      margin: 0 auto;
-      padding-block: var(--gw-space-3, 0.75rem);
+      gap: var(--gw-space-4, 1rem);
+      padding-block: var(--gw-space-2, 0.5rem);
     }
 
     ol {
       display: flex;
       flex-direction: column;
-      gap: var(--gw-space-3, 0.75rem);
+      gap: var(--gw-space-4, 1rem);
       margin: 0;
       padding: 0;
       list-style: none;
     }
 
-    .message {
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    .message[data-from="person"] {
-      max-inline-size: min(100%, 44rem);
-      margin-inline-start: auto;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      border-radius: var(--gw-radius-panel, 0.5rem);
-      background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.15));
-    }
-
-    .message header {
-      display: flex;
-      gap: var(--gw-space-2, 0.5rem);
-      align-items: baseline;
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
+    ${messageRowStyles}
 
     time,
     .quiet {
@@ -305,6 +290,13 @@ export class Light extends LitElement {
   /** Messages on their way, which finish even if the page is put away. */
   private readonly sending = new Set<Promise<void>>();
   private readonly fetching = new Set<string>();
+  private readonly copies = new Copies(
+    this,
+    { copy: "Copy message", copied: "Copied" },
+    () => {
+      this.problem = "Couldn't copy the message.";
+    },
+  );
   /** Pictures uploaded whose message isn't on the thread yet, by file id. */
   private readonly uploaded = new Map<string, Attached>();
   /** Counts the times the pictures were thrown away, so one still being fetched is too. */
@@ -760,13 +752,17 @@ export class Light extends LitElement {
     const mine = message.from === "person";
     const files = message.files ?? [];
 
-    return html`<li class="message" data-from=${message.from}>
-      <header>
-        <strong>${mine ? "You" : "Reply"}</strong>
-        <time datetime=${DateTime.formatIso(message.at)}
-          >${when.format(DateTime.toEpochMillis(message.at))}</time
-        >
-      </header>
+    return html`<li
+      class="message"
+      data-from=${message.from}
+      data-row=${mine ? "mine" : "reply"}
+    >
+      ${messageHeader({
+        author: mine ? "You" : "Reply",
+        at: DateTime.formatIso(message.at),
+        time: when.format(DateTime.toEpochMillis(message.at)),
+        copy: this.copies.button(message.id, message.text),
+      })}
       ${
         mine
           ? message.text === ""
@@ -967,7 +963,7 @@ export class Light extends LitElement {
     return html`
       ${this.sheet ? nothing : this.barView()}
       <div
-        class="thread"
+        class="thread frame"
         tabindex="0"
         role="log"
         aria-label="Your requests and replies"
@@ -991,7 +987,12 @@ export class Light extends LitElement {
               this.pending,
               (each) => each.key,
               (each) =>
-                html`<li class="message" data-from="person" data-pending>
+                html`<li
+                  class="message"
+                  data-from="person"
+                  data-row="mine"
+                  data-pending
+                >
                   <header>
                     <strong>You</strong
                     ><span class="quiet"

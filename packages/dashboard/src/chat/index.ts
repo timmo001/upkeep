@@ -43,7 +43,7 @@ import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
-import { CopyFeedback } from "@timmo001/groundwork-ui/copy.ts";
+import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { shareText } from "@timmo001/groundwork-pwa";
@@ -162,8 +162,6 @@ import {
   phCaretDown,
   phCaretLeft,
   phCaretUp,
-  phCheck,
-  phCopy,
   phFile,
   phInfo,
   phLink,
@@ -460,7 +458,6 @@ export class Chat extends LitElement {
     connection: { state: true },
     display: { state: true },
     away: { state: true },
-    copied: { state: true },
     stopping: { state: true },
     confirming: { state: true },
     narrow: { state: true },
@@ -490,8 +487,7 @@ export class Chat extends LitElement {
       border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
     }
 
-    .subtitle,
-    .time {
+    .subtitle {
       color: var(--gw-color-text-secondary, GrayText);
       font-size: var(--gw-font-size-s, 0.875rem);
     }
@@ -533,14 +529,6 @@ export class Chat extends LitElement {
       min-height: 0;
       display: flex;
       flex-direction: column;
-      container-type: inline-size;
-      --reading: 52rem;
-    }
-
-    @container (min-width: 70rem) {
-      .frame {
-        --reading: 60rem;
-      }
     }
 
     .scroll {
@@ -561,11 +549,6 @@ export class Chat extends LitElement {
       inset: 0 0 auto 0;
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       box-sizing: border-box;
-    }
-
-    .column {
-      max-width: var(--reading);
-      margin-inline: auto;
     }
 
     .empty {
@@ -609,52 +592,7 @@ export class Chat extends LitElement {
       box-shadow: var(--gw-shadow-l, none);
     }
 
-    .message,
-    .pending {
-      min-width: 0;
-      border-radius: var(--gw-radius-panel, 0.5rem);
-    }
-
-    .message[data-role="assistant"] {
-      padding: var(--gw-space-1, 0.25rem) 0;
-    }
-
-    .message[data-role="user"],
-    .pending {
-      max-width: min(100%, 44rem);
-      margin-inline-start: auto;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
-      background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.15));
-    }
-
-    .message > header,
-    .pending > header {
-      display: flex;
-      gap: var(--gw-space-2, 0.5rem);
-      align-items: center;
-      min-height: 1.75rem;
-      font-weight: var(--gw-font-weight-strong, 600);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    .message > header .copy {
-      margin-inline-start: auto;
-      opacity: 0;
-      transition: opacity var(--gw-motion-fast, 120ms);
-    }
-
-    .message:hover > header .copy,
-    .message:focus-within > header .copy,
-    .copy:focus-visible,
-    .copy[data-copied] {
-      opacity: 1;
-    }
-
-    @media (hover: none) {
-      .message > header .copy {
-        opacity: 1;
-      }
-    }
+    ${messageRowStyles}
 
     .said {
       position: relative;
@@ -763,8 +701,7 @@ export class Chat extends LitElement {
       padding-inline-start: var(--gw-space-3, 0.75rem);
       margin-inline: 0;
       color: var(--gw-color-text-secondary, GrayText);
-      border-inline-start: 0.25rem solid
-        var(--gw-color-border-normal, GrayText);
+      border-inline-start: 0.25rem solid var(--gw-color-border-normal, GrayText);
     }
 
     .body hr {
@@ -827,7 +764,6 @@ export class Chat extends LitElement {
     .pending .status {
       margin-inline-start: auto;
       color: var(--gw-color-text-secondary, GrayText);
-      font-weight: normal;
     }
 
     .pending .text {
@@ -892,8 +828,6 @@ export class Chat extends LitElement {
   declare private connection: Connection;
   declare private display: Display;
   declare private away: boolean;
-  /** The message or turn whose copy button just copied, for a moment. */
-  declare private copied: string | undefined;
   /** The session a stop was asked of and hasn't answered yet. */
   declare private stopping: SessionId | undefined;
   /** The header action waiting on its confirmation popover. */
@@ -914,9 +848,12 @@ export class Chat extends LitElement {
     { readonly session: SessionId; readonly open: boolean } | undefined;
   /** The long messages he has opened in full. */
   private readonly unfolded = new Set<string>();
-  private readonly copying = new CopyFeedback((state) => {
-    if (state === "idle") this.copied = undefined;
-  });
+  private readonly copies = new Copies(
+    this,
+    { copy: "Copy message", copied: "Copied" },
+    () =>
+      toast("Couldn't copy the message", { tone: "danger", key: "session" }),
+  );
   private stopDisplay: (() => void) | undefined;
   private stopStreaming: (() => void) | undefined;
   private remote: Remote | undefined;
@@ -1189,7 +1126,7 @@ export class Chat extends LitElement {
     this.connection = "unpaired";
     this.display = readDisplay();
     this.away = false;
-    this.copied = undefined;
+    this.copies.show(undefined);
     this.stopping = undefined;
     this.confirming = undefined;
     this.narrow = this.buttons.matches;
@@ -2829,32 +2766,6 @@ export class Chat extends LitElement {
     return next;
   }
 
-  /** Copies what he'd read, and shows the check for a moment. */
-  private copy(key: string, text: string) {
-    void this.copying.copy(text).then((worked) => {
-      if (worked) this.copied = key;
-      else
-        toast("Couldn't copy the message", { tone: "danger", key: "session" });
-    });
-  }
-
-  private copyButton(key: string, text: string) {
-    const done = this.copied === key;
-
-    return html`<gw-button
-      class="copy"
-      size="xs"
-      appearance="plain"
-      variant="neutral"
-      labels="hide"
-      icon=${done ? phCheck : phCopy}
-      ?data-copied=${done}
-      data-copy
-      @click=${() => this.copy(key, text)}
-      >${done ? "Copied" : "Copy message"}</gw-button
-    >`;
-  }
-
   /** A press on an `[Image N]` link in a message's text opens its picture, and one on a GitHub link its page here. */
   private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
     const link = event
@@ -3105,12 +3016,14 @@ export class Chat extends LitElement {
       class="message"
       data-id=${message.id}
       data-role=${message.role}
+      data-row="mine"
     >
-      <header>
-        <span>You</span>
-        <span class="time">${time.format(DateTime.toDateUtc(message.at))}</span>
-        ${this.copyButton(message.id, textWithSkills(message))}
-      </header>
+      ${messageHeader({
+        author: "You",
+        at: DateTime.formatIso(message.at),
+        time: time.format(DateTime.toDateUtc(message.at)),
+        copy: this.copies.button(message.id, textWithSkills(message)),
+      })}
       ${this.said(message)}
     </article>`;
   }
@@ -3291,19 +3204,19 @@ export class Chat extends LitElement {
       class="message"
       data-id=${turn.key}
       data-role="assistant"
+      data-row="reply"
       data-turn
     >
       ${
         // Notes alone, such as one that came in while idle, are just their row
         turn.key !== reply.key || onlyNotes(reply)
           ? nothing
-          : html`<header>
-              <span>Assistant</span>
-              <span class="time"
-                >${time.format(DateTime.toDateUtc(reply.at))}</span
-              >
-              ${text === "" ? nothing : this.copyButton(reply.key, text)}
-            </header>`
+          : messageHeader({
+              author: "Assistant",
+              at: DateTime.formatIso(reply.at),
+              time: time.format(DateTime.toDateUtc(reply.at)),
+              copy: this.copies.button(reply.key, text),
+            })
       }
       ${repeat(
         turn.blocks,
@@ -3399,15 +3312,16 @@ export class Chat extends LitElement {
       class="pending"
       data-id=${entry.key}
       data-status=${entry.status}
+      data-row="mine"
       data-pending
     >
       <header>
-        <span
+        <strong
           >${
             this.view.session?.id === to?.session
               ? "You"
               : `You to ${to?.name ?? "the coordinator"}`
-          }</span
+          }</strong
         >
         <span class="status" data-status-text>${status}</span>
       </header>
