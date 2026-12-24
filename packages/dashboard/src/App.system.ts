@@ -164,6 +164,8 @@ const ViewSchema = Schema.Struct({
   scheme: Schema.String,
   /** Whether the stand-in for the browser's caches holds the copy of the token the service worker answers from. */
   workerCopy: Schema.Boolean,
+  /** Whether the reply whose ideas Just ask had opened is still kept. */
+  ideasKept: Schema.Boolean,
   /** What the app's stand-in was told: each scheme, the launcher's shortcut addresses and where it says this phone's pushes stand. */
   bridge: Schema.Struct({
     bars: Schema.Array(Schema.String),
@@ -296,6 +298,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         workerCopy: JSON.parse(
           sessionStorage.getItem("tear.caches") ?? "[]",
         ).includes("upkeep-worker-session"),
+        ideasKept: localStorage.getItem("upkeep.light.ideas") !== null,
         bridge: {
           bars: bridge.bars ?? [],
           // As addresses on this page's own server, so they read as the manifest's do
@@ -484,6 +487,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       // Pressing the header's Sign out, then the popover's, as a person does
       case "sign-out":
         return page.evaluate(() => {
+          // As Just ask on this device would have left it
+          localStorage.setItem("upkeep.light.ideas", '"req_opened"');
+
           const header = document
             .querySelector("upkeep-app")
             ?.shadowRoot?.querySelector("upkeep-header")?.shadowRoot;
@@ -832,6 +838,9 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         view.workerCopy,
         "signing-out-takes-back-the-workers-copy",
       ).toEqual(false);
+      expect(view.ideasKept, "signing-out-takes-back-the-opened-ideas").toEqual(
+        false,
+      );
 
       return;
     }

@@ -7,7 +7,10 @@ import { clearAppToken, forgetSharing } from "../android-app.ts";
 import { scopeKey, tokenKey } from "./token.ts";
 import { forgetWorkerSession } from "./worker-session.ts";
 
-/** Where either chat keeps drafts, history and messages that haven't gone. */
+/**
+ * Where either chat keeps drafts, history and messages that haven't gone, and
+ * Just ask the reply whose ideas were opened.
+ */
 const written = [
   "upkeep.chat.draft.",
   "upkeep.chat.history.",
@@ -15,6 +18,7 @@ const written = [
   "upkeep.chat.items.",
   "upkeep.chat.outbox",
   "upkeep.light.outbox",
+  "upkeep.light.ideas",
 ];
 
 const forgetWritten = () => {
