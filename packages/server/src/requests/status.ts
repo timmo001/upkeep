@@ -192,7 +192,8 @@ const runningTool = (messages: ReadonlyArray<TranscriptMessage>) => {
 
 /**
  * Reads a transcript, newest first. A turn began at the newest prompts that
- * follow a reply calling no tool: one delivered between a turn's steps joins it.
+ * follow a reply which failed or called no tool: one delivered between a turn's
+ * steps joins it.
  */
 export const turnSnapshot = (
   messages: ReadonlyArray<TranscriptMessage>,
@@ -207,7 +208,8 @@ export const turnSnapshot = (
       (complete ? earlier : ids).push(...envelopeRequestIds(message.text));
       prompted = true;
     } else if (message.role === "assistant" && prompted && !complete) {
-      if (toolsOf(message).length > 0) prompted = false;
+      if (message.error === undefined && toolsOf(message).length > 0)
+        prompted = false;
       else complete = true;
     }
   }
@@ -255,8 +257,6 @@ export interface Look {
   readonly seen: ReadonlySet<RequestId>;
   /** When it last began to wait on a coordinator or a subagent still at work. */
   readonly awaitingSince: number | undefined;
-  /** Every open request this coordinator was given. */
-  readonly open: ReadonlySet<RequestId>;
 }
 
 /** What's kept of a request between looks. */
@@ -318,12 +318,14 @@ export const statusOf = (
     };
   };
 
+  // Only the turn that failed: what is still queued is taken by a later one
   if (
-    session?.stoppedAt !== undefined &&
+    session?.state === "idle" &&
+    session.stoppedAt !== undefined &&
     session.stoppedAt >= request.at &&
-    session.state !== "running"
+    inTurn
   )
-    return is(words.wrong);
+    return { status: words.wrong, life, gone: true };
 
   if (session === undefined || session.state === "ended") return lost(now);
 
@@ -365,12 +367,11 @@ export const statusOf = (
 
         const quiet = interim ? words.looking : words.thinking;
 
-        // A tool is only said when it can't be for anyone else's request
-        const alone =
-          look.inTurn.size === 1 &&
-          [...look.open].every((id) => id === request.id || !look.seen.has(id));
-
-        return is(alone ? (turn.tool?.phrase ?? quiet) : quiet, last);
+        // A tool is only said when it can be for no other request
+        return is(
+          look.inTurn.size === 1 ? (turn.tool?.phrase ?? quiet) : quiet,
+          last,
+        );
       }
 
       // Not taken yet: it's next, and the coordinator is at work

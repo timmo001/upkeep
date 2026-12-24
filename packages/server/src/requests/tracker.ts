@@ -272,7 +272,8 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       session?.state === "waiting" ||
       session?.state === "compacting";
 
-    if (!busy) watch.inTurn = new Set();
+    // A failed turn keeps its requests, to say which ones it failed
+    if (!busy && session?.stopped === undefined) watch.inTurn = new Set();
 
     const away = machine?.connected === false;
 
@@ -292,8 +293,6 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
       session !== undefined && quiet
         ? yield* awaitingSince(coordinator, session)
         : undefined;
-
-    const open = new Set(asked.map((each) => each.id));
 
     for (const each of asked)
       kept.set(
@@ -324,7 +323,6 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
             inTurn: watch.inTurn,
             seen: watch.seen,
             awaitingSince: awaited,
-            open,
           },
           kept.get(each.id),
         ),
@@ -414,26 +412,34 @@ export const followStatuses = Effect.fnUntraced(function* (options: {
     let following = false;
 
     if (worked.length > 0) {
+      const linked = yield* Effect.forEach(worked, ([row, id]) =>
+        work.get({ work: id }).pipe(
+          Effect.option,
+          Effect.map((found) => Option.map(found, (item) => ({ row, item }))),
+        ),
+      );
+
+      const found = linked.flatMap(Option.toArray);
+
+      // Answered ones only matter for what is done, and there are many
       const items = yield* held.list({
         area: "all",
-        states: ["open", "answered"],
+        states: found.some(({ item }) => item.state === "done")
+          ? ["open", "answered"]
+          : ["open"],
         kinds: ["decision", "asks-you", "permission", "review", "failure"],
       });
 
-      for (const [row, linked] of worked) {
-        const found = yield* work.get({ work: linked }).pipe(Effect.option);
-
-        if (Option.isNone(found)) continue;
-
+      for (const { row, item } of found) {
         const status = workStatus(
-          found.value,
-          items.filter((item) => item.about.work === linked),
+          item,
+          items.filter((each) => each.about.work === item.id),
           row.thread === userThread,
           now,
         );
 
         statuses.set(row.id, status);
-        following ||= status !== undefined || found.value.state !== "done";
+        following ||= status !== undefined || item.state !== "done";
       }
     }
 

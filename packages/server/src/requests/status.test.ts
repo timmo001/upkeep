@@ -80,7 +80,6 @@ const look = (names: ReadonlyArray<string>, over: Partial<Look> = {}): Look => {
     inTurn: new Set(names.map(id)),
     seen: new Set(names.map(id)),
     awaitingSince: undefined,
-    open: new Set(names.map(id)),
     ...over,
   };
 };
@@ -97,8 +96,7 @@ const idle = (now: number, over: Partial<Look> = {}) =>
   });
 
 test("each request in flight says its own, and a shared turn says no tool", () => {
-  const three = new Set([id("a"), id("b"), id("c")]);
-  const first = look(["a"], { open: three });
+  const first = look(["a"]);
 
   expect(
     ["a", "b", "c"].map((name) =>
@@ -123,14 +121,6 @@ test("each request in flight says its own, and a shared turn says no tool", () =
   expect(
     text(statusOf(asked("b", { interimAt: start }), joined, undefined)),
   ).toBe("Looking into it");
-
-  // a waits on something: the tool running for b may be a's
-  const later = look(["b"], {
-    open: new Set([id("a"), id("b")]),
-    seen: new Set([id("a"), id("b")]),
-  });
-
-  expect(text(statusOf(asked("b"), later, undefined))).toBe("Thinking");
 });
 
 test("only a request's own turn or what it waits on keeps it going, however long", () => {
@@ -217,17 +207,14 @@ test("given up on 45 seconds after its turn, unless something else is coming", (
     text(statusOf(interim, idle(start + 17 * minute), undefined)),
   ]).toEqual(["Looking into it", "Something went wrong"]);
 
+  // A failed turn says so for its own requests, not for one still queued
+  const failed = look(["a"], {
+    session: { ...session("idle"), stoppedAt: start + 500 },
+  });
+
   expect(
-    text(
-      statusOf(
-        asked("a"),
-        look(["a"], {
-          session: { ...session("idle"), stoppedAt: start + 500 },
-        }),
-        undefined,
-      ),
-    ),
-  ).toBe("Something went wrong");
+    ["a", "b"].map((name) => text(statusOf(asked(name), failed, undefined))),
+  ).toEqual(["Something went wrong", "Thinking"]);
 });
 
 test("a request waiting on a machine or a fresh session says so", () => {

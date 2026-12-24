@@ -522,8 +522,12 @@ export const layerSql = Layer.effect(
 
       const [shown = message] = yield* tracker.attach([message]);
 
-      // Not onto a screen started from scratch while the handover ran
-      if ((yield* read(thread)).some((each) => each.id === message.id))
+      // Not onto a screen started from scratch while the handover ran. The pass
+      // above has sent one with a status already
+      if (
+        shown.status === undefined &&
+        (yield* read(thread)).some((each) => each.id === message.id)
+      )
         yield* arrived(shown);
 
       yield* tracker.poke;
