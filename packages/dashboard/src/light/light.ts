@@ -754,6 +754,7 @@ export class Light extends LitElement {
 
     return html`<li
       class="message"
+      data-id=${message.id}
       data-from=${message.from}
       data-row=${mine ? "mine" : "reply"}
       data-live=${message.status?.kind ?? nothing}

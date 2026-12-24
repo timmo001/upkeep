@@ -56,6 +56,8 @@ export const drive = <A, S>(action: A): Step<A, S> => ({
 export interface SheetSuite<A, S, V> {
   readonly id: string;
   readonly maxSteps: number;
+  /** How far time runs by itself after each step, for a server with timers to meet. */
+  readonly horizonMs?: number;
   /** The sheet that opens with the page, by its id in the registry. */
   readonly sheet?: string;
   /** The page's own initial script, where it isn't the harness's (which holds the token in `localStorage`). */
@@ -112,7 +114,7 @@ export const sheetTest = <A, S = never, V = never>(
   return test<Step<A, S>>({
     id: suite.id,
     maxSteps: suite.maxSteps,
-    horizonMs: 60,
+    horizonMs: suite.horizonMs ?? 60,
     hosts: {
       page: host,
       server: serverHost<S>({

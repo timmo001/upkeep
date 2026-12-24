@@ -35,14 +35,23 @@
  */
 import { choice, expect } from "@anomaly/tear/mbt";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  MachineId,
+  RequestId,
+  SessionId,
+  WorkId,
+} from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
+import * as Requests from "@upkeep/api/requests/Service";
 import * as SessionsService from "@upkeep/api/sessions/Service";
+import { State as WorkState } from "@upkeep/api/work/Schema";
+import * as Work from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { drive, sheetTest, step } from "./search/suite.ts";
+import { drive, sheetTest, type Step, step } from "./search/suite.ts";
 import {
   appInitScript,
   checkVoicePress,
@@ -53,7 +62,29 @@ import {
 
 const Scope = Schema.Literals(["light", "dashboard"]);
 
-const ServerView = Schema.Struct({ scope: Scope });
+const ServerView = Schema.Struct({
+  scope: Scope,
+  /** The person's messages on the page's thread, and what each has had. */
+  requests: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      answered: Schema.Boolean,
+      work: Schema.NullOr(WorkState),
+    }),
+  ),
+});
+
+/** What a message whose reply started work says, by where the work is. */
+const workWords = {
+  backlog: "Request sent",
+  todo: "Request sent",
+  "in-progress": "Being worked on",
+  review: "Being worked on",
+  done: "Ready",
+} satisfies Record<typeof WorkState.Type, string>;
+
+/** The messages the suite writes straight to the store, which nothing follows. */
+const written = /^req_\d$/;
 
 const ViewSchema = Schema.Struct({
   /** Whether the page is still waiting for the server, so there's nothing to check yet. */
@@ -86,6 +117,10 @@ const ViewSchema = Schema.Struct({
   /** What a pick did, where that isn't filling the box and no more. */
   pickWrong: Schema.NullOr(Schema.String),
   messages: Schema.Int,
+  /** Each of the person's messages drawn, by id, and the status on it. */
+  statuses: Schema.Array(
+    Schema.Struct({ id: Schema.String, status: Schema.NullOr(Schema.String) }),
+  ),
   /** How many sends with files are on the thread since it last started from scratch. */
   attached: Schema.Int,
   pictures: Schema.Int,
@@ -143,6 +178,7 @@ type Action =
       readonly heard: string | null;
     }
   | { readonly kind: "attach" }
+  | { readonly kind: "ask" }
   | { readonly kind: "save" }
   | { readonly kind: "start-fresh" }
   | { readonly kind: "new-build" }
@@ -162,7 +198,45 @@ type Action =
 
 type Act =
   | { readonly kind: "scope"; readonly scope: typeof Scope.Type }
-  | { readonly kind: "thread"; readonly suggests?: boolean };
+  | { readonly kind: "thread"; readonly suggests?: boolean }
+  /** Answers the newest message with no reply yet, starting work or not. */
+  | { readonly kind: "answer"; readonly work: boolean }
+  /** Moves on the work one of those replies started. */
+  | { readonly kind: "move-work" };
+
+/** The person's messages on the page's thread, those it sent itself first. */
+const asked = Effect.gen(function* () {
+  const token = yield* paired;
+  const sql = yield* SqlClient.SqlClient;
+  const work = yield* Work.Service;
+
+  const rows = yield* sql<{
+    readonly id: string;
+    readonly answers: number;
+    readonly work: string | null;
+  }>`SELECT r.id AS id,
+    (SELECT count(*) FROM requests a WHERE a.reply_to = r.id AND a.interim = 0) AS answers,
+    (SELECT a.work FROM requests a WHERE a.reply_to = r.id AND a.work IS NOT NULL LIMIT 1) AS work
+    FROM requests r
+    WHERE r.author = 'person' AND r.thread = ${token.id} AND r.cleared = 0
+    ORDER BY length(r.id) DESC, r.id DESC`;
+
+  return yield* Effect.forEach(rows, (row) =>
+    Effect.gen(function* () {
+      const linked =
+        row.work === null
+          ? undefined
+          : yield* work.get({ work: WorkId.make(row.work) });
+
+      return {
+        id: row.id,
+        answered: row.answers > 0,
+        work: linked?.state ?? null,
+        linked,
+      };
+    }),
+  );
+});
 
 /** The page's own token: the one that's light or full, not a worker's. */
 const paired = Effect.gen(function* () {
@@ -232,6 +306,46 @@ const act = (action: Act) =>
       return;
     }
 
+    if (action.kind === "answer") {
+      const open = (yield* asked).find((each) => !each.answered);
+
+      if (open === undefined) return;
+
+      const started = action.work
+        ? yield* (yield* Work.Service).create({
+            kind: "task",
+            title: "The porch light",
+            stages: [],
+            coordinator: CoordinatorId.make("general"),
+          })
+        : undefined;
+
+      yield* (yield* Requests.Service).reply({
+        request: RequestId.make(open.id),
+        text: "Here you go.",
+        ...(started !== undefined && { work: started.id }),
+      });
+
+      return;
+    }
+
+    if (action.kind === "move-work") {
+      const moving = (yield* asked).find(
+        (each) => each.linked !== undefined && each.work !== "done",
+      )?.linked;
+
+      if (moving === undefined) return;
+
+      yield* (yield* Work.Service).update({
+        work: moving.id,
+        patch: {
+          state: moving.state === "in-progress" ? "done" : "in-progress",
+        },
+      });
+
+      return;
+    }
+
     const sql = yield* SqlClient.SqlClient;
 
     for (const [n, author, text] of [
@@ -260,6 +374,7 @@ const fullShortcuts = [
 
 export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   id: "light",
+  horizonMs: 300,
   maxSteps: 12,
   initScript: `${appInitScript}
   document.startViewTransition = undefined;
@@ -331,7 +446,18 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
   settling: (view) => view.asking || view.busy,
   seed,
   act,
-  observe: Effect.map(paired, (token) => ({ scope: token.scope })),
+  observe: Effect.gen(function* () {
+    const { scope } = yield* paired;
+
+    return {
+      scope,
+      requests: (yield* asked).map(({ id, answered, work }) => ({
+        id,
+        answered,
+        work,
+      })),
+    };
+  }),
   view: ViewSchema,
   look: (page) =>
     page.evaluate(() => {
@@ -474,6 +600,15 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         ].map((each) => each.textContent?.trim() ?? ""),
         connected,
         messages: count,
+        statuses: [
+          ...(light?.querySelectorAll("li.message[data-id][data-row=mine]") ??
+            []),
+        ].map((each) => ({
+          id: each.getAttribute("data-id") ?? "",
+          status:
+            each.querySelector(".msg-status .words")?.textContent?.trim() ??
+            null,
+        })),
         attached: Number(sessionStorage.getItem("tear.attached") ?? "0"),
         // This browser draws no blob: picture, so one that's had time to fail
         // is offered by name to save instead
@@ -819,6 +954,40 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     }
 
     // Tear answers the page only once this returns, so these start and leave
+    if (action.kind === "ask") {
+      await page.evaluate(async () => {
+        const composer = document
+          .querySelector("upkeep-light")
+          ?.shadowRoot?.querySelector("upkeep-composer")?.shadowRoot;
+
+        const input = composer?.querySelector("textarea");
+
+        if (composer == null || input == null) return;
+
+        const ready = new Promise<void>((resolve) => {
+          new MutationObserver((_changes, observer) => {
+            if (composer.querySelector("[data-send]:not([disabled])") === null)
+              return;
+
+            observer.disconnect();
+            resolve();
+          }).observe(composer, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+          });
+        });
+
+        input.value = "Is the gate shut?";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await ready;
+        composer.querySelector("form")?.requestSubmit();
+        sessionStorage.removeItem("tear.fresh");
+      });
+
+      return;
+    }
+
     if (action.kind === "attach") {
       await page.evaluate(async () => {
         const light = document.querySelector("upkeep-light")?.shadowRoot;
@@ -933,7 +1102,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
     });
   },
   choices: (w, _snap, view) => {
-    const { scope } = serverView(w, ServerView);
+    const { scope, requests } = serverView(w, ServerView);
     const reload = step(drive<Action, Act>({ kind: "reload", as: scope }));
 
     const resize = [
@@ -974,6 +1143,28 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         : []),
       ...(scope === "light"
         ? [
+            ...(requests.some((each) => !each.answered)
+              ? [
+                  choice<Step<Action, Act>>(
+                    { server: { kind: "answer", work: true } },
+                    3,
+                  ),
+                  choice<Step<Action, Act>>(
+                    { server: { kind: "answer", work: false } },
+                    2,
+                  ),
+                ]
+              : []),
+            ...(requests.some(
+              (each) => each.work !== null && each.work !== "done",
+            )
+              ? [
+                  choice<Step<Action, Act>>(
+                    { server: { kind: "move-work" } },
+                    4,
+                  ),
+                ]
+              : []),
             step(drive<Action, Act>({ kind: "new-build" })),
             step(
               drive<Action, Act>({
@@ -1020,6 +1211,10 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
                     }),
                   ),
                   step(drive<Action, Act>({ kind: "share", byAddress: true })),
+                  // Weighted, so there's often a message open to watch
+                  ...(view.box === "" && view.chips === 0 && !view.voice
+                    ? [choice(drive<Action, Act>({ kind: "ask" }), 4)]
+                    : []),
                   // Weighted, or a run rarely gets as far as these
                   ...(view.attached < 2
                     ? [choice(drive<Action, Act>({ kind: "attach" }), 4)]
@@ -1040,7 +1235,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           ]),
     ];
   },
-  check: (_w, _snap, view) => {
+  check: (w, snap, view) => {
     expect(
       view.linkWrong,
       "a-replys-github-link-opens-in-the-app-only-for-a-full-token",
@@ -1121,6 +1316,39 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       expect(view.problem, "nothing-goes-wrong").toEqual(false);
 
       if (view.connected) {
+        const ids = view.statuses.map((each) => each.id);
+
+        // Sent again with each new status, it keeps its one place
+        expect(ids, "a-message-sent-again-never-doubles-or-moves").toEqual(
+          [...new Set(ids)].toSorted(),
+        );
+        // Listed once for each page load and each start from scratch, however
+        // often a status changes
+        expect(
+          (snap.rpcCalls["requests.list"] ?? 0) <=
+            1 + (snap.rpcCalls["requests.fresh"] ?? 0),
+          "a-status-refetches-nothing",
+        ).toEqual(true);
+
+        const { requests } = serverView(w, ServerView);
+
+        for (const { id, status } of view.statuses) {
+          const has = requests.find((each) => each.id === id);
+
+          if (has === undefined) continue;
+
+          if (has.work !== null)
+            expect(status, "a-message-says-where-its-work-is").toEqual(
+              workWords[has.work],
+            );
+          else if (has.answered)
+            expect(status, "a-status-goes-once-answered").toEqual(null);
+          else if (!written.test(id))
+            expect(status, "an-open-message-shows-its-status").toEqual(
+              "Waiting its turn",
+            );
+        }
+
         // Each share is in the box, unsent, exactly once, however it arrived.
         // Words heard since join its line
         for (const link of view.shared)
