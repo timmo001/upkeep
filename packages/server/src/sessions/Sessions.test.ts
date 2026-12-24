@@ -3582,6 +3582,72 @@ test("an answer to an item with no session wakes its coordinator's current sessi
   });
 });
 
+test("an answer given while neither its coordinator nor General is running waits for whichever comes back, is sent once, and not again after a restart", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const sessions = yield* Service;
+
+      const answers = fixture.delivered.pipe(
+        Effect.map((sent) =>
+          sent.filter((each) => each.message.startsWith("Answered")),
+        ),
+      );
+
+      const answerWithNobody = (title: string) =>
+        Effect.gen(function* () {
+          const question = yield* held.hold(holdOf("decision", title));
+
+          yield* held.answer({
+            held: question.id,
+            text: "Yes",
+            from: "dashboard",
+          });
+          yield* settle;
+
+          return question.id;
+        });
+
+      const first = yield* answerWithNobody("Which first?");
+      const before = (yield* answers).length;
+      const stoodIn = yield* coordinatorOf(general);
+
+      yield* settle;
+      yield* restartedServer;
+      yield* sessions.end({ session: stoodIn.id });
+
+      const second = yield* answerWithNobody("Which next?");
+      const asked = yield* coordinatorOf(upkeep);
+
+      yield* settle;
+      yield* restartedServer;
+
+      return {
+        before,
+        first,
+        second,
+        stoodIn,
+        asked,
+        sent: yield* answers,
+      };
+    }),
+  );
+
+  expect(result.before).toBe(0);
+  expect(result.sent).toMatchObject([
+    {
+      session: result.stoodIn.id,
+      message: `Answered "Which first?" for upkeep (${result.first}): Yes`,
+    },
+    {
+      session: result.asked.id,
+      message: `Answered "Which next?" (${result.second}): Yes`,
+    },
+  ]);
+  expect(result.sent).toHaveLength(2);
+});
+
 const answerBuilderReview = (choice: string) =>
   run(
     Effect.gen(function* () {

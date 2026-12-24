@@ -396,6 +396,18 @@ const settledItself = (item: HeldItem) => {
   );
 };
 
+/** Whether an answer is passed on to a coordinator: a wider permission, or an item that names no session to take it. */
+const owedToCoordinator = (item: HeldItem) =>
+  item.kind === "permission"
+    ? item.answer?.choice === "allow-always" ||
+      item.answer?.choice === "allow-for"
+    : item.about.session === undefined &&
+      item.kind !== "unowned-session" &&
+      !settledItself(item);
+
+/** The `message` of a `held:<id>` key while its answer has no session to go to: such a key is never pruned. */
+const waiting = "waiting";
+
 const midConversation = Duration.hours(1);
 
 /** What a failed turn's second sign of the same trouble is measured over: a second provider error within this, on the same model, moves the session instead of retrying it. */
@@ -704,7 +716,7 @@ export const layerSql = Layer.effectContext(
         DateTime.subtractDuration(yield* DateTime.now, keptFor),
       );
 
-      yield* sql`DELETE FROM session_says WHERE at < ${cutoff}`.pipe(
+      yield* sql`DELETE FROM session_says WHERE at < ${cutoff} AND message IS NOT ${waiting}`.pipe(
         Effect.orDie,
       );
     });
@@ -1484,18 +1496,21 @@ export const layerSql = Layer.effectContext(
       message: string,
     ) => tryWakeCoordinator(coordinator, reason, message).pipe(Effect.asVoid);
 
-    /** Whether the coordinator has a session that's live, or one that replaced it. */
-    const hasLiveSession = Effect.fnUntraced(function* (
+    /** The coordinator's current session while it's live, or the live one that replaced it. */
+    const liveSessionOf = Effect.fnUntraced(function* (
       coordinator: CoordinatorId,
     ) {
       const session = yield* currentSessionOf(coordinator);
 
       const row = session === undefined ? undefined : yield* rowOf(session);
 
-      if (row === undefined) return false;
+      if (row === undefined) return undefined;
 
-      return row.state !== "ended" || (yield* liveSuccessor(row)) !== undefined;
+      return row.state !== "ended" ? row : yield* liveSuccessor(row);
     });
+
+    const hasLiveSession = (coordinator: CoordinatorId) =>
+      liveSessionOf(coordinator).pipe(Effect.map((row) => row !== undefined));
 
     // ---- start, link, fresh ---------------------------------------------
 
@@ -4665,34 +4680,117 @@ export const layerSql = Layer.effectContext(
     });
 
     /**
-     * An answer to an item that names no session goes to the current session
-     * of the coordinator it was held for, or to General when that has none
-     * live. A session that recorded the answer itself already has it.
+     * Hands a waiting answer to the live session of the coordinator it was
+     * held for, or to General's when that has none; false when neither has
+     * one, so it keeps waiting. Its wake is stored as the wait ends, in one
+     * step, so it's sent once. A session that recorded the answer itself
+     * already has it.
      */
-    const tellHolder = Effect.fnUntraced(function* (item: HeldItem) {
-      const to = (yield* hasLiveSession(item.coordinator))
-        ? item.coordinator
-        : general;
+    const tellCoordinator = Effect.fnUntraced(function* (item: HeldItem) {
+      const key = `held:${item.id}`;
 
-      const recorder = item.answer?.recordedBy?.session;
+      const outcome = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const pending = yield* sql<{
+            readonly key: string;
+          }>`SELECT key FROM session_says WHERE key = ${key} AND message = ${waiting}`.pipe(
+            Effect.orDie,
+          );
 
-      if (recorder !== undefined && recorder === (yield* currentSessionOf(to)))
-        return;
+          if (pending.length === 0) return "done" as const;
 
-      const about = [item.id, item.about.work].filter((id) => id !== undefined);
+          const own = yield* liveSessionOf(item.coordinator);
+          const row = own ?? (yield* liveSessionOf(general));
 
-      yield* wakeCoordinator(
-        to,
-        "reply",
-        `Answered "${item.title}" (${about.join(", ")}): ${answerText(item)}`,
+          if (row === undefined) return "waiting" as const;
+
+          const to = own === undefined ? general : item.coordinator;
+
+          const meant =
+            to === item.coordinator ? "" : ` for ${item.coordinator}`;
+
+          const session = item.about.session;
+
+          const scope =
+            item.answer?.choice === "allow-for" &&
+            item.answer.scope !== undefined
+              ? ` for ${item.answer.scope}`
+              : "";
+
+          const about = [item.id, item.about.work].filter(
+            (id) => id !== undefined,
+          );
+
+          const message =
+            item.kind === "permission"
+              ? `The user allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
+              : `Answered "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
+
+          const known =
+            item.kind !== "permission" &&
+            item.answer?.recordedBy?.session === row.id;
+
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                if (!known)
+                  yield* storeWake(key, row.id, { reason: "reply", message });
+
+                yield* sql`UPDATE session_says SET message = NULL WHERE key = ${key}`;
+              }),
+            )
+            .pipe(Effect.orDie);
+
+          return known ? ("done" as const) : row;
+        }),
       );
+
+      if (outcome === "waiting") return false;
+
+      if (outcome !== "done") yield* deliverStored(outcome.id);
+
+      return true;
+    });
+
+    /** Tries every answer still waiting for a session. */
+    const tellWaiting = Effect.gen(function* () {
+      const pending = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE message = ${waiting} AND key LIKE 'held:%' ORDER BY at, rowid`.pipe(
+        Effect.orDie,
+      );
+
+      for (const { key } of pending) {
+        const item = yield* held
+          .get({ held: HeldId.make(key.slice("held:".length)) })
+          .pipe(
+            Effect.catchTag("HeldNotFound", () => Effect.succeed(undefined)),
+          );
+
+        if (item !== undefined) yield* tellCoordinator(item);
+      }
     });
 
     const answered = Effect.fnUntraced(function* (item: HeldItem) {
       if (item.state !== "answered" || item.answer === undefined) return;
 
       const session = item.about.session;
-      const claimed = yield* claimKey(`held:${item.id}`, session ?? "");
+
+      // A review with a change has its own settling, so no one is owed it
+      const detail =
+        item.kind === "review"
+          ? yield* held
+              .detail({ held: item.id })
+              .pipe(Effect.orElseSucceed(() => null))
+          : null;
+
+      const owed = detail === null && owedToCoordinator(item);
+
+      const claimed = yield* claimKey(
+        `held:${item.id}`,
+        session ?? "",
+        owed ? waiting : undefined,
+      );
 
       if (!claimed) return;
 
@@ -4713,24 +4811,17 @@ export const layerSql = Layer.effectContext(
         return;
       }
 
-      if (item.kind === "permission") {
-        const choice = item.answer.choice;
-
-        if (choice !== "allow-always" && choice !== "allow-for") return;
-
-        const scope =
-          choice === "allow-for" && item.answer.scope !== undefined
-            ? ` for ${item.answer.scope}`
-            : "";
-
-        yield* wakeCoordinator(
-          item.coordinator,
-          "permission",
-          `The user allowed "${item.title}"${session === undefined ? "" : ` from session ${session}`}: ${choice}${scope}. Make the wider config change and report done.`,
-        );
+      if (owed) {
+        if (!(yield* tellCoordinator(item)))
+          yield* warn(
+            `Kept the answer to "${item.title}": no session of ${item.coordinator} or General is running`,
+            item.coordinator,
+          );
 
         return;
       }
+
+      if (item.kind === "permission") return;
 
       // A review with a change is settled by `review-settle`, not by telling
       // its builder. Dropped or started fresh, its builder ends here, as the
@@ -4738,10 +4829,6 @@ export const layerSql = Layer.effectContext(
       // answer, so its builder stays for that, and a resume is left to the run
       // that resumes it: the sweep ends them once nothing waits on them
       if (item.kind === "review") {
-        const detail = yield* held
-          .detail({ held: item.id })
-          .pipe(Effect.orElseSucceed(() => null));
-
         if (detail !== null && detail.handler === undefined) {
           const builder = detail.session ?? session;
 
@@ -4761,11 +4848,7 @@ export const layerSql = Layer.effectContext(
         if (detail !== null && session === undefined) return;
       }
 
-      if (session === undefined) {
-        if (!settledItself(item)) yield* tellHolder(item);
-
-        return;
-      }
+      if (session === undefined) return;
 
       // A session that keeps stopping partway: Nudge it, End it or Leave it
       if (
@@ -5057,6 +5140,8 @@ export const layerSql = Layer.effectContext(
         )
           yield* answered(item);
       }
+
+      yield* tellWaiting;
     });
 
     const deliverTo = Effect.fnUntraced(function* (machine: MachineId) {
@@ -5529,6 +5614,13 @@ export const layerSql = Layer.effectContext(
       Stream.runForEach(() =>
         drainQueued.pipe(logged("handing on a retired coordinator's starts")),
       ),
+      Effect.forkScoped,
+    );
+
+    // A coordinator taking a session is when a waiting answer can go
+    yield* coordinators.changes().pipe(
+      Stream.filter((change) => Predicate.isTagged(change, "Coordinator")),
+      Stream.runForEach(() => tellWaiting.pipe(logged("telling kept answers"))),
       Effect.forkScoped,
     );
 
