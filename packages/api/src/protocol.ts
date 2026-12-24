@@ -10,7 +10,9 @@
  * answers them `WorkerOutdated`, and `skills` go to a session only from what
  * its catalogue returned, so one that can't list is never sent a field it
  * would drop. A transcript message's `skills` didn't either: an older server
- * or dashboard ignores it, and an older worker never sends it.
+ * or dashboard ignores it, and an older worker never sends it. A message's
+ * `media` and `sessions.recordMedia` didn't either: an older worker never
+ * calls it, and a newer one logs once that an older server takes no pictures.
  * `infra.changes` didn't either: only the dashboard, which the server itself
  * serves, follows it.
  * 32: attached files upload over plain HTTP, and messages carry them by id.

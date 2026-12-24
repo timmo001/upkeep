@@ -79,6 +79,8 @@ export interface ConnectOptions {
   readonly herdrHome?: boolean;
   /** A worker built before the catalogue and model methods: calling them dies as an unknown RPC tag does. */
   readonly outdated?: boolean;
+  /** Followed sessions stay open after what's in the transcript. */
+  readonly open?: boolean;
 }
 
 export interface Renamed {
@@ -363,7 +365,7 @@ export const standIns = Layer.effectContext(
         ),
       );
 
-    const handlers = (machine: string) =>
+    const handlers = (machine: string, open = false) =>
       WorkerRpcs.toLayer({
         "worker.describe": unused,
         "worker.nudge": unused,
@@ -438,7 +440,11 @@ export const standIns = Layer.effectContext(
           Stream.unwrap(
             hereOrGone(machine, session).pipe(
               Effect.andThen(Ref.get(transcript)),
-              Effect.map(Stream.fromIterable),
+              Effect.map((messages) =>
+                open
+                  ? Stream.concat(Stream.fromIterable(messages), Stream.never)
+                  : Stream.fromIterable(messages),
+              ),
             ),
           ),
         "worker.compact": ({ session }) =>
@@ -774,7 +780,7 @@ export const standIns = Layer.effectContext(
           const id = MachineId.make(machine);
 
           const client = yield* RpcTest.makeClient(WorkerRpcs).pipe(
-            Effect.provide(handlers(machine)),
+            Effect.provide(handlers(machine, options.open)),
             Scope.provide(scope),
           );
 

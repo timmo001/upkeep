@@ -206,6 +206,7 @@ export const sessionsLayer = (recording: Recording) =>
 
         return Effect.void;
       },
+      recordMedia: () => Effect.void,
       transcript: unused,
       follow: () => Stream.empty,
       say: unused,

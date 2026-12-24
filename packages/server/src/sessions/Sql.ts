@@ -84,10 +84,14 @@ import {
   Profile,
   profileOf,
   type ReadTranscript,
+  type MessageMedia,
+  type RecordedMedia,
+  type RecordMedia,
   type Role,
   Runner,
   type Rename,
   RunCommand,
+  type TypedCommand,
   type Focus,
   FocusFailed,
   isScratch,
@@ -108,7 +112,8 @@ import {
 } from "@upkeep/api/sessions/Schema";
 import { Service } from "@upkeep/api/sessions/Service";
 import { chatOf, forChat, skillsRefusal } from "@upkeep/api/sessions/catalog";
-import type { RequestFile } from "@upkeep/api/files";
+import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
+import { userThread } from "../requests/thread.ts";
 import { movedText, whenText } from "@upkeep/api/sessions/moved";
 import type { SearchQuery } from "@upkeep/api/search";
 import * as Work from "@upkeep/api/work/Service";
@@ -466,8 +471,8 @@ export const layerSql = Layer.effectContext(
       PubSub.shutdown,
     );
 
-    /** A command's message whose id has just been learned. */
-    const commandMade = yield* Effect.acquireRelease(
+    /** A message the server has something new to add to: a command's id just learned, or its media just recorded. */
+    const added = yield* Effect.acquireRelease(
       PubSub.unbounded<{
         readonly session: string;
         readonly message: string;
@@ -483,14 +488,19 @@ export const layerSql = Layer.effectContext(
       yield* sql`INSERT INTO session_commands (session, message, name, text)
         VALUES (${session}, ${message}, ${name}, ${text})
         ON CONFLICT (session, message) DO NOTHING`.pipe(Effect.orDie);
-      yield* PubSub.publish(commandMade, { session, message });
+      yield* PubSub.publish(added, { session, message });
     });
 
-    const withCommands = Effect.fnUntraced(function* (
+    /** A reply whose text could point at a picture or video, so media may be recorded for it. */
+    const mayPoint = (message: TranscriptMessage) =>
+      message.role === "assistant" && message.text.includes("]");
+
+    const commandsOf = Effect.fnUntraced(function* (
       session: string,
       messages: ReadonlyArray<TranscriptMessage>,
     ) {
-      if (!messages.some((message) => message.role === "user")) return messages;
+      if (!messages.some((message) => message.role === "user"))
+        return new Map<string, TypedCommand>();
 
       const rows = yield* sql<{
         readonly message: string;
@@ -500,37 +510,95 @@ export const layerSql = Layer.effectContext(
         Effect.orDie,
       );
 
-      const typed = new Map(
+      return new Map(
         rows.map(({ message, name, text }) => [message, { name, text }]),
       );
+    });
+
+    const mediaOf = Effect.fnUntraced(function* (
+      session: string,
+      messages: ReadonlyArray<TranscriptMessage>,
+    ) {
+      const media = new Map<string, Array<MessageMedia>>();
+
+      const ids = messages.flatMap((message) =>
+        mayPoint(message) ? [message.id] : [],
+      );
+
+      if (ids.length === 0) return media;
+
+      const rows = yield* sql<{
+        readonly message: string;
+        readonly path: string;
+        readonly status: MessageMedia["status"];
+        readonly file: string | null;
+      }>`SELECT message, path, status, file FROM session_media
+        WHERE session = ${session} AND ${sql.in("message", ids)}
+        ORDER BY rowid`.pipe(Effect.orDie);
+
+      const found = yield* requestFiles.refs(
+        rows.flatMap((row) => row.file ?? []),
+      );
+
+      const files = new Map(found.map((file) => [file.id, file]));
+
+      for (const { message, path, status, file } of rows) {
+        const kept = file === null ? undefined : files.get(file);
+
+        media.set(message, [
+          ...(media.get(message) ?? []),
+          kept === undefined
+            ? { path, status: status === "kept" ? "gone" : status }
+            : { path, status, file: kept },
+        ]);
+      }
+
+      return media;
+    });
+
+    /** These messages with what only the server knows of them: the command typed, the media kept. */
+    const withAdded = Effect.fnUntraced(function* (
+      session: string,
+      messages: ReadonlyArray<TranscriptMessage>,
+    ) {
+      const typed = yield* commandsOf(session, messages);
+      const kept = yield* mediaOf(session, messages);
 
       return messages.map((message) => {
         const command =
           message.role === "user" ? typed.get(message.id) : undefined;
 
-        return command === undefined
+        const media =
+          message.role === "assistant" ? kept.get(message.id) : undefined;
+
+        return command === undefined && media === undefined
           ? message
-          : Object.assign({}, message, { command });
+          : Object.assign(
+              {},
+              message,
+              command !== undefined && { command },
+              media !== undefined && { media },
+            );
       });
     });
 
     /**
-     * A followed session's messages with their commands. A message can come
-     * before the worker has answered with its id, so it goes out again once
-     * that's known.
+     * A followed session's messages with what the server adds. A command's id
+     * and a reply's media can come after the message has, so it goes out again
+     * once they're known.
      */
-    const followCommands = <E>(
+    const followAdded = <E>(
       session: string,
       messages: Stream.Stream<TranscriptMessage, E>,
     ) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const made = yield* PubSub.subscribe(commandMade);
+          const later = yield* PubSub.subscribe(added);
           const said = new Map<string, TranscriptMessage>();
 
           return Stream.merge(
             messages,
-            Stream.fromSubscription(made).pipe(
+            Stream.fromSubscription(later).pipe(
               Stream.filter((each) => each.session === session),
               Stream.map((each) => each.message),
             ),
@@ -542,9 +610,10 @@ export const layerSql = Layer.effectContext(
 
               if (message === undefined) return Effect.succeed([]);
 
-              if (message.role === "user") said.set(message.id, message);
+              if (message.role === "user" || mayPoint(message))
+                said.set(message.id, message);
 
-              return withCommands(session, [message]);
+              return withAdded(session, [message]);
             }),
             Stream.flattenIterable,
           );
@@ -4276,7 +4345,54 @@ export const layerSql = Layer.effectContext(
         ),
       ).pipe(Effect.mapError(() => noRunner(read)));
 
-      return { ...page, messages: yield* withCommands(read.id, page.messages) };
+      return { ...page, messages: yield* withAdded(read.id, page.messages) };
+    });
+
+    const recordMedia = Effect.fn("Sessions.recordMedia")(function* (
+      { session, message, media }: RecordMedia,
+      uploader?: string,
+    ) {
+      const { id } = yield* requireRow(session);
+
+      // The file's move to the user's thread and its row stand or fall together
+      yield* Effect.forEach(
+        media,
+        Effect.fnUntraced(function* (each) {
+          const known = yield* sql`SELECT 1 FROM session_media
+            WHERE session = ${id} AND message = ${message} AND path = ${each.path}`;
+
+          if (known.length > 0) return;
+
+          let status: RecordedMedia["status"] = each.status;
+          let file: string | null = null;
+
+          if (each.status === "kept") {
+            const upload = yield* requestFiles.read(each.file);
+
+            // Only a file the worker itself sent, so none of another's is taken
+            if (Option.isNone(upload) || upload.value.thread !== uploader)
+              return;
+
+            const mime = upload.value.file.mime;
+
+            if (pictureTypes.has(mime) || videoTypes.has(mime)) {
+              yield* requestFiles.bind({
+                thread: uploader,
+                to: `session:${id}:${message}`,
+                files: [each.file],
+                moveTo: userThread,
+              });
+              file = each.file;
+            } else status = "refused";
+          }
+
+          yield* sql`INSERT INTO session_media (session, message, path, status, file)
+            VALUES (${id}, ${message}, ${each.path}, ${status}, ${file})`;
+        }),
+        { discard: true },
+      ).pipe(sql.withTransaction, Effect.orDie);
+
+      yield* PubSub.publish(added, { session: id, message });
     });
 
     /** Says nothing until the waiting start launches or is cancelled, then ends. */
@@ -4311,7 +4427,7 @@ export const layerSql = Layer.effectContext(
                     Option.match({
                       onNone: () => Stream.fail(noRunner(row)),
                       onSome: (worker) =>
-                        followCommands(
+                        followAdded(
                           row.id,
                           worker["worker.followSession"](
                             Object.assign({}, input, {
@@ -5937,6 +6053,7 @@ export const layerSql = Layer.effectContext(
         setModel,
         observe,
         failed,
+        recordMedia,
         transcript,
         follow,
         say,

@@ -6,7 +6,7 @@
  * as unowned, never guessed.
  */
 import { Schema } from "effect";
-import { RequestFileId } from "../files.ts";
+import { RequestFile, RequestFileId } from "../files.ts";
 import {
   CoordinatorId,
   Instant,
@@ -386,6 +386,48 @@ export const TypedCommand = Schema.Struct({
 
 export interface TypedCommand extends Schema.Schema.Type<typeof TypedCommand> {}
 
+/** The most pictures and videos of one message the server keeps. */
+export const maxMessageMedia = 12;
+
+/** Why a picture or video a message points at wasn't kept. */
+const notKept = ["refused", "too-big", "missing"] as const;
+
+/** A link or picture's target, exactly as the message wrote it, before any decoding. */
+const MediaPath = Schema.NonEmptyString.check(Schema.isMaxLength(4096));
+
+/**
+ * What became of one picture or video a message points at: `kept` comes with
+ * the `file` the server holds, and `gone` is one it kept for its 30 days.
+ */
+export const MessageMedia = Schema.Struct({
+  path: MediaPath,
+  status: Schema.Literals(["kept", ...notKept, "gone"]),
+  file: Schema.optionalKey(RequestFile),
+});
+
+export interface MessageMedia extends Schema.Schema.Type<typeof MessageMedia> {}
+
+export const RecordedMedia = Schema.Union([
+  Schema.Struct({
+    path: MediaPath,
+    status: Schema.Literal("kept"),
+    /** An upload of the worker's own token. */
+    file: RequestFileId,
+  }),
+  Schema.Struct({ path: MediaPath, status: Schema.Literals(notKept) }),
+]);
+
+export type RecordedMedia = typeof RecordedMedia.Type;
+
+/** A worker's account of one message's pictures and videos; the first one for a path stands. */
+export const RecordMedia = Schema.Struct({
+  session: SessionId,
+  message: Schema.NonEmptyString,
+  media: Schema.Array(RecordedMedia).check(Schema.isMaxLength(maxMessageMedia)),
+});
+
+export interface RecordMedia extends Schema.Schema.Type<typeof RecordMedia> {}
+
 /** One message in a session's transcript, as OpenCode keeps it. */
 export const TranscriptMessage = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -410,6 +452,11 @@ export const TranscriptMessage = Schema.Struct({
    * what it expanded to.
    */
   command: Schema.optionalKey(TypedCommand),
+  /**
+   * The pictures and videos a reply points at on its machine, filled in by
+   * the server once the worker has sent them.
+   */
+  media: Schema.optionalKey(Schema.Array(MessageMedia)),
   /** The `<provider>/<id>` that wrote a reply; left out by an older worker. */
   model: Schema.optionalKey(Schema.String),
   /** What the turn failed with, from OpenCode's record; left out by an older worker. */

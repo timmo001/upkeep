@@ -4,7 +4,9 @@
  * own under the state folder's `requests`, readable by the server's user
  * alone (0600 in a 0700 folder). An upload is written to a part file and
  * renamed once it's whole, and belongs to its uploader's thread (`thread.ts`)
- * until a message binds it, so one light token can't send another's. It's a
+ * until a message binds it, so one light token can't send another's. A reply's
+ * pictures and videos, sent by its worker, are bound to the message and moved
+ * to the user's thread (`sessions.recordMedia`). It's a
  * service of its own, since Sessions reads a message's files as it delivers it
  * and a revoked light token's files go with it, both below Requests. Uploads
  * nothing bound within an hour are swept away, and every file 30 days after it

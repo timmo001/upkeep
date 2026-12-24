@@ -29,6 +29,7 @@ import {
   Observed,
   Owner,
   ReadTranscript,
+  RecordMedia,
   Rename,
   RunCommand,
   Say,
@@ -119,6 +120,11 @@ export class Rpcs extends RpcGroup.make(
    * down its model list or retries it.
    */
   Rpc.make("sessions.failed", { payload: Failed, error: SessionNotFound }),
+  /** What a worker did with the pictures and videos one of its session's replies points at. */
+  Rpc.make("sessions.recordMedia", {
+    payload: RecordMedia,
+    error: SessionNotFound,
+  }),
   Rpc.make("sessions.transcript", {
     payload: ReadTranscript,
     success: Transcript,
@@ -225,6 +231,7 @@ export const layerRemote = Layer.effect(
       focus: (input) => call(client["sessions.focus"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
       failed: (input) => call(client["sessions.failed"](input)),
+      recordMedia: (input) => call(client["sessions.recordMedia"](input)),
       transcript: (input) => call(client["sessions.transcript"](input)),
       follow: (input) => stream(client["sessions.follow"](input)),
       models: (input) => call(client["sessions.models"](input)),

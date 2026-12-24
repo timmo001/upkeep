@@ -33,6 +33,7 @@ import type {
   Observed,
   Owner,
   ReadTranscript,
+  RecordMedia,
   Rename,
   RunCommand,
   Say,
@@ -100,6 +101,14 @@ export interface Interface {
   ) => Effect.Effect<Session, SessionNotFound>;
   /** A worker's report of a turn that failed on its model's provider; the server moves the session or retries it. */
   readonly failed: (input: Failed) => Effect.Effect<void, SessionNotFound>;
+  /**
+   * A worker's account of one reply's pictures and videos. `uploader` is the
+   * token its uploads are kept under, which only the server has to give.
+   */
+  readonly recordMedia: (
+    input: RecordMedia,
+    uploader?: string,
+  ) => Effect.Effect<void, SessionNotFound>;
   /** The session's transcript, recent first, read from its machine. */
   readonly transcript: (
     input: ReadTranscript,

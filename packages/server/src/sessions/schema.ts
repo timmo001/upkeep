@@ -12,7 +12,9 @@
  * and `session_wakes` the wakes waiting on a machine, each with the key its
  * delivery will carry. `session_commands` holds what was typed for each
  * message a command made, as long as the session itself, which is never
- * removed: OpenCode keeps only what it expanded to. `session_queued` holds each start waiting for a
+ * removed: OpenCode keeps only what it expanded to. `session_media` holds what
+ * became of each picture or video a reply points at, the file kept for one
+ * named by its id in `request_files`. `session_queued` holds each start waiting for a
  * machine with room: what it was asked with, and the key and machine of the
  * attempt under way, so one cut short by a restart isn't started twice. Its
  * `sessions` row has `queued` set till it launches or ends.
@@ -76,6 +78,14 @@ export const statements: ReadonlyArray<string> = [
     name TEXT NOT NULL,
     text TEXT NOT NULL,
     PRIMARY KEY (session, message)
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS session_media (
+    session TEXT NOT NULL,
+    message TEXT NOT NULL,
+    path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    file TEXT,
+    PRIMARY KEY (session, message, path)
   ) STRICT`,
   `CREATE TABLE IF NOT EXISTS session_queued (
     session TEXT PRIMARY KEY,

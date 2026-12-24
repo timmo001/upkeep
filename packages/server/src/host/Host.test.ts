@@ -869,6 +869,79 @@ test("a home-assistant token takes only the plain routes that name it, and can r
   expect(result.left).not.toContain("Sam");
 });
 
+test("a worker records media only for its own machine's sessions, and no light token reads it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const infra = yield* InfraService;
+      const sessions = yield* SessionsService;
+      const sam = yield* infra.issueToken({ name: "Sam", scope: "light" });
+
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+
+      const linked = (id: string, machine: string) =>
+        sessions.link({
+          session: SessionId.make(id),
+          machine: MachineId.make(machine),
+          runner: "headless",
+          directory: "/work",
+        });
+
+      const own = yield* linked("ses_media_own", "box");
+      const other = yield* linked("ses_media_other", "elsewhere");
+
+      const http = yield* HttpClient.HttpClient;
+
+      const uploaded = yield* http.execute(
+        HttpClientRequest.post(`${requestFilesPath}?name=shot.png`).pipe(
+          HttpClientRequest.bodyUint8Array(
+            Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+            "image/png",
+          ),
+          HttpClientRequest.bearerToken(worker),
+        ),
+      );
+
+      const file = yield* decodeFile(yield* uploaded.json);
+
+      const record = (session: SessionId) =>
+        viaChannel(worker, (client) =>
+          client["sessions.recordMedia"]({
+            session,
+            message: "msg_1",
+            media: [{ path: "/tmp/shot.png", status: "kept", file: file.id }],
+          }),
+        ).pipe(
+          Effect.as("recorded"),
+          Effect.catchCause(() => Effect.succeed("refused")),
+        );
+
+      const read = (as: string) =>
+        http
+          .execute(
+            HttpClientRequest.get(`${requestFilesPath}/${file.id}`).pipe(
+              HttpClientRequest.bearerToken(as),
+            ),
+          )
+          .pipe(Effect.map(({ status }) => status));
+
+      return {
+        other: yield* record(other.id),
+        own: yield* record(own.id),
+        light: yield* read(Redacted.value(sam.secret)),
+        worker: yield* read(worker),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    other: "refused",
+    own: "recorded",
+    light: 404,
+    worker: 200,
+  });
+});
+
 test("attached files are read back only by their sender and the server's own callers, go with a request, and are gone with their token", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -997,7 +1070,6 @@ test("attached files are read back only by their sender and the server's own cal
           (yield* read("file_..%2F..%2Fupkeep.db", dashboard)).status,
         ],
         uploads: [
-          (yield* upload(worker, "no.png", "image/png")).status,
           (yield* upload(
             theirs,
             "big.bin",
@@ -1157,7 +1229,7 @@ test("attached files are read back only by their sender and the server's own cal
       "attachment; filename=\"plan _ <1>.svg\"; filename*=UTF-8''plan%20%E2%80%93%20%3C1%3E.svg",
   });
   expect(result.readers).toEqual([404, 200, 200, 200, 401, 404]);
-  expect(result.uploads).toEqual([403, 413, 200]);
+  expect(result.uploads).toEqual([413, 200]);
   expect(result.shared).toEqual({
     readers: [200, 404, 404],
     lightSend: 404,

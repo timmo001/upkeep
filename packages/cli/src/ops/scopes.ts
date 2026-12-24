@@ -65,6 +65,7 @@ export const restricted: Readonly<
   "notifier.setCategories": ["dashboard"],
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
+  "sessions.recordMedia": ["worker"],
   "sessions.command": ["dashboard", "cli", "worker"],
   "wiki.propose": writers,
   "wiki.saveState": writers,

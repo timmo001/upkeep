@@ -14,7 +14,9 @@
  * words go in, for `send`, `sessions.say` or `coordinators.freshSession` to
  * name, and `GET` of `<id>` reads one back, for who sent it, the dashboard, the
  * CLI, agents and the workers that put it where a session reads it. Another
- * light token's file is a 404, and one over the cap a 413.
+ * light token's file is a 404, and one over the cap a 413. A worker sends the
+ * pictures and videos a session's reply points at the same way, and
+ * `sessions.recordMedia` puts them on the message.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import {
@@ -203,7 +205,7 @@ const uploaded = HttpRouter.add(
   "POST",
   requestFilesPath,
   Effect.gen(function* () {
-    const caller = yield* callerAmong([...askers, "plugin"]);
+    const caller = yield* callerAmong([...askers, "plugin", "worker"]);
 
     if (Option.isNone(caller)) return wrongScope;
 
@@ -226,12 +228,13 @@ const uploaded = HttpRouter.add(
         `A file holds at most ${maxAttachmentBytes / 1024 / 1024} MiB`,
       );
 
-    // A plugin's upload is its own until a reply takes it, never the user's
+    // A plugin's upload is its own until a reply takes it, and a worker's until
+    // it's recorded on its message: neither is the user's yet
     return yield* HttpServerResponse.schemaJson(RequestFile)(
       yield* files.write(
         {
           thread:
-            caller.value.scope === "plugin"
+            caller.value.scope === "plugin" || caller.value.scope === "worker"
               ? caller.value.token
               : threadFor(caller.value),
           name,

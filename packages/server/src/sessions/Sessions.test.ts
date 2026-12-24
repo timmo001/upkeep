@@ -1241,6 +1241,75 @@ test("a command's message keeps what was typed, in its own session only", async 
   expect(result.followed.map((each) => each.command)).toEqual(typed);
 });
 
+test("a reply's kept media shows in the transcript and to a follower, the first record stands, and a swept file is gone", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+
+      yield* fixture.connect("alpha", { open: true });
+
+      const sessions = yield* Service;
+      const files = yield* Files;
+      const worker = yield* begin({ title: "A worker" });
+
+      yield* Ref.set(fixture.transcript, [
+        {
+          id: "msg_1",
+          role: "assistant" as const,
+          text: "![a](/tmp/a.png)",
+          at: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+        },
+      ]);
+
+      const upload = (name: string) =>
+        files.write(
+          { thread: "tok_worker", name, mime: "image/png" },
+          Stream.make(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)),
+        );
+
+      const record = (path: string, file: string) =>
+        sessions.recordMedia(
+          {
+            session: worker.id,
+            message: "msg_1",
+            media: [{ path, status: "kept", file }],
+          },
+          "tok_worker",
+        );
+
+      const followed = yield* sessions
+        .follow({ session: worker.id })
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+
+      yield* settle;
+
+      const first = yield* upload("a.png");
+
+      yield* record("/tmp/a.png", first.id);
+      yield* record("/tmp/a.png", (yield* upload("again.png")).id);
+
+      const read = sessions
+        .transcript({ session: worker.id, limit: 10 })
+        .pipe(Effect.map((page) => page.messages[0]?.media));
+
+      const kept = yield* read;
+      const again = Array.from(yield* Fiber.join(followed));
+
+      yield* files.remove("owner");
+
+      return { first, kept, again, swept: yield* read };
+    }),
+  );
+
+  const kept = [
+    { path: "/tmp/a.png", status: "kept" as const, file: result.first },
+  ];
+
+  expect(result.kept).toEqual(kept);
+  expect(result.again.map((each) => each.media)).toEqual([undefined, kept]);
+  expect(result.swept).toEqual([{ path: "/tmp/a.png", status: "gone" }]);
+});
+
 test("a worker built before the catalogue methods is WorkerOutdated", async () => {
   const result = await run(
     Effect.gen(function* () {
