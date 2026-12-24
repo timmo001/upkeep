@@ -893,6 +893,10 @@ export class FakeOpenCode {
       const archived = url.searchParams.get("archived");
       const parent = url.searchParams.get("parentID");
 
+      const order =
+        url.searchParams.get("cursor")?.split(":")[0] ??
+        url.searchParams.get("order");
+
       const all = [...this.sessions.values()]
         .filter((each) =>
           parent === null
@@ -901,7 +905,13 @@ export class FakeOpenCode {
         )
         .map((each) => this.info(each));
 
-      return this.json(request, 200, this.page(all, url, "desc"));
+      // Reversed first, so two changed at the same moment are newest first too
+      const listed =
+        order === "desc"
+          ? all.toReversed().sort((a, b) => b.time.updated - a.time.updated)
+          : all;
+
+      return this.json(request, 200, this.page(listed, url, order ?? "desc"));
     }
 
     if (id === "active")
