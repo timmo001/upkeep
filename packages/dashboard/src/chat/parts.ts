@@ -455,7 +455,9 @@ const outputOf = (content: Value): Output => {
   const images = parts.flatMap((part) => {
     const uri = part.uri ?? "";
 
-    return part.type === "file" && /^data:image\/[a-z+.-]+;base64,/i.test(uri)
+    // Only raster pictures: an SVG is a page of its own
+    return part.type === "file" &&
+      /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,/i.test(uri)
       ? [{ uri, name: part.name ?? "" }]
       : [];
   });
