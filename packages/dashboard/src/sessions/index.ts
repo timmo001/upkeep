@@ -1493,7 +1493,7 @@ export class Sessions extends LitElement {
 
     const open = this.openConsumer.value?.sheet ?? "";
 
-    // Rows wait a moment for the picked coordinator, so none moves once it's known
+    // Rows wait for the picked coordinator, so none moves once it's known
     const items = this.ruled(
       this.nav(
         tree.branches,
