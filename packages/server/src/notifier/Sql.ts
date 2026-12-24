@@ -17,6 +17,11 @@
  * its item is settled or the device's token is revoked. Live Updates aren't
  * tried again. A restart loses the pending tries, never the subscription.
  *
+ * Pushes go out four at a time. A device whose push hasn't left when the
+ * notification is taken back is never sent it, nor a close unless an earlier
+ * push under the key may still show; one whose push is on its way is closed
+ * once it lands.
+ *
  * An urgent item Held opens notifies by itself, with an expiry and, for a
  * permission, Allow once and Deny buttons the service worker answers in
  * place (the Android app opens Decisions for them instead, as does a tap);
@@ -116,11 +121,13 @@ interface SubscriptionRow {
 /** What a push came to: `refused` is a 404 or 410 to an address too new to drop. */
 type Pushed = "sent" | "refused" | "dropped" | "failed";
 
-/** What a new device is still owed under one key. */
+/** What a device is still owed under one key. */
 interface Owed {
   readonly key: string;
   /** The notification it has yet to be shown; nothing once it's owed the take-back. */
   show: Notification | undefined;
+  /** An earlier push under the key may still show, so it's closed even if this one never leaves. */
+  readonly shownBefore: boolean;
   takenBack: boolean;
 }
 
@@ -507,13 +514,36 @@ export const layerSql = Layer.effectContext(
         Effect.orDie,
       );
 
-    /** What new devices are still owed, by device and key; a restart loses it. */
+    /** What devices are still owed, by device and key; a restart loses it. */
     const owed = new Map<string, Owed>();
+
+    /**
+     * Marks each device as owed the notification, or its take-back, before any
+     * try starts, so a take-back knows of those still queued behind others.
+     */
+    const owing = (
+      rows: ReadonlyArray<SubscriptionRow>,
+      key: string,
+      show: Notification | undefined,
+      shownBefore: ReadonlyArray<string> = [],
+    ) =>
+      rows.map((row) => {
+        const entry: Owed = {
+          key,
+          show,
+          shownBefore: shownBefore.includes(row.id),
+          takenBack: show === undefined,
+        };
+
+        owed.set(slotOf(row.id, key), entry);
+
+        return [row, entry] as const;
+      });
 
     /** Keeps a take-back from landing between a try's answer and what it records. */
     const ledger = yield* Semaphore.make(1);
 
-    /** One try at what a new device is owed: `now` when a take-back overtook the notification, `later` when refused. */
+    /** One try at what a device is owed: `now` when a take-back overtook the notification, `later` when refused. */
     const attempt = Effect.fnUntraced(function* (
       row: SubscriptionRow,
       entry: Owed,
@@ -524,25 +554,36 @@ export const layerSql = Layer.effectContext(
       const now = yield* DateTime.now;
       const { show } = entry;
 
-      if (show !== undefined) {
-        const leaving = yield* ledger.withPermits(1)(
-          Effect.gen(function* () {
-            // Taken back before this try left: never shown, so nothing to send
-            if (entry.takenBack) return false;
+      const instead = yield* ledger.withPermits(1)(
+        Effect.gen(function* () {
+          // A later push under the same key took its place
+          if (owed.get(slot) !== entry) return "done";
 
+          if (show === undefined) return undefined;
+
+          if (!entry.takenBack) {
             // Listed while it's on its way, so a take-back meanwhile leaves this device to the try
             yield* record(key, row.id);
 
-            return true;
-          }),
-        );
+            return undefined;
+          }
 
-        if (!leaving) {
-          if (owed.get(slot) === entry) owed.delete(slot);
+          if (entry.shownBefore) {
+            entry.show = undefined;
+
+            return "now";
+          }
+
+          // Taken back before it left: never shown, so nothing to send or close
+          yield* unrecord(key, row.id);
+          yield* forgetTold(key);
+          owed.delete(slot);
 
           return "done";
-        }
-      }
+        }),
+      );
+
+      if (instead !== undefined) return instead;
 
       const pushed = yield* show === undefined
         ? push(row, closePayload(key), closeDelivery, keys)
@@ -658,8 +699,6 @@ export const layerSql = Layer.effectContext(
       row: SubscriptionRow,
       entry: Owed,
     ) {
-      owed.set(slotOf(row.id, entry.key), entry);
-
       let tried = yield* attempt(row, entry);
 
       if (tried === "now") tried = yield* attempt(row, entry);
@@ -673,32 +712,12 @@ export const layerSql = Layer.effectContext(
         );
     });
 
-    /** Shows each device the notification, trying a new one again if it's refused. */
-    const showOn = Effect.fnUntraced(function* (
-      rows: ReadonlyArray<SubscriptionRow>,
-      notification: Notification,
-    ) {
-      const keys = yield* vapid();
-      const now = yield* DateTime.now;
-
-      yield* Effect.forEach(
-        rows,
-        (row) =>
-          ageOf(row, now) < newFor
-            ? owe(row, {
-                key: notification.key,
-                show: notification,
-                takenBack: false,
-              })
-            : push(
-                row,
-                payloadOf(notification),
-                showDelivery(notification, now),
-                keys,
-              ),
-        { concurrency: 4, discard: true },
-      );
-    });
+    /** Sends each device what it's owed, four at a time. */
+    const oweAll = (sends: ReturnType<typeof owing>) =>
+      Effect.forEach(sends, ([row, entry]) => owe(row, entry), {
+        concurrency: 4,
+        discard: true,
+      });
 
     /**
      * Tells the devices that were sent the notification with this key to close
@@ -712,7 +731,7 @@ export const layerSql = Layer.effectContext(
 
         const found = yield* ledger.withPermits(1)(
           Effect.gen(function* () {
-            // What a new device is still owed isn't shown now, and a try on its way closes it once it lands
+            // What a device is still owed isn't shown now, and a try on its way closes it once it lands
             for (const entry of owed.values())
               if (entry.key === key) entry.takenBack = true;
 
@@ -731,44 +750,46 @@ export const layerSql = Layer.effectContext(
             );
 
             // Those with a try still owed are told by it
-            const waiting = phones
-              .map((row) => row.id)
-              .filter((id) => owed.has(slotOf(id, key)));
+            const telling = phones.filter(
+              (row) => !owed.has(slotOf(row.id, key)),
+            );
 
-            return { sentTo, phones, waiting };
+            const now = yield* DateTime.now;
+            const old = telling.filter((row) => ageOf(row, now) >= newFor);
+
+            // Owed under this permit, so a later send under the key takes the close's place
+            const fresh = owing(
+              telling.filter((row) => ageOf(row, now) < newFor),
+              key,
+              undefined,
+            );
+
+            return { sentTo, phones, old, fresh };
           }),
         );
 
         if (found === undefined)
           return Decision.cases.Quiet.make({ reason: "muted" });
 
-        const { sentTo, phones, waiting } = found;
+        const { sentTo, phones, old, fresh } = found;
 
         // A worker that doesn't offer `gdbus` would show a take-back as a new pop-up
         const machineIds = yield* desktopsWith("notify-send", "gdbus");
 
         yield* popUp(machineIds, notification);
 
-        const now = yield* DateTime.now;
-        const telling = phones.filter((row) => !waiting.includes(row.id));
-        const fresh = telling.filter((row) => ageOf(row, now) < newFor);
-        const old = telling.filter((row) => ageOf(row, now) >= newFor);
-
-        yield* Effect.forEach(
-          fresh,
-          (row) => owe(row, { key, show: undefined, takenBack: true }),
-          { concurrency: 4, discard: true },
-        );
+        yield* oweAll(fresh);
 
         const missed =
           old.length === 0
             ? []
             : yield* deliverAll(old, closePayload(key), closeDelivery);
 
-        const left = new Set([
-          ...waiting,
-          ...[...fresh, ...missed].map((row) => row.id),
-        ]);
+        const left = new Set(
+          [...phones.filter((row) => !old.includes(row)), ...missed].map(
+            (row) => row.id,
+          ),
+        );
 
         yield* ledger.withPermits(1)(
           Effect.forEach(
@@ -814,7 +835,7 @@ export const layerSql = Layer.effectContext(
         ...machineIds.map((machine) => Target.cases.Desktop.make({ machine })),
       ];
 
-      const decision = yield* gate.withPermits(1)(
+      const { decision, sends } = yield* gate.withPermits(1)(
         Effect.gen(function* () {
           const recent = yield* sql<{
             readonly key: string;
@@ -834,34 +855,40 @@ export const layerSql = Layer.effectContext(
             recentKeys: recent.map((row) => row.key),
           });
 
-          if (Predicate.isTagged(decision, "Sent")) {
-            const earlier = yield* sql<{
-              readonly phones: string | null;
-            }>`SELECT phones FROM notify_keys WHERE key = ${notification.key}`.pipe(
-              Effect.orDie,
-            );
+          if (!Predicate.isTagged(decision, "Sent"))
+            return { decision, sends: [] };
 
-            const sentTo = JSON.stringify([
-              ...new Set([
-                ...recipientsOf(earlier[0]?.phones),
-                ...phones.map((row) => row.id),
-              ]),
-            ]);
+          // One step to a take-back: it finds every device both listed and owed
+          const sends = yield* ledger.withPermits(1)(
+            Effect.gen(function* () {
+              const earlier = yield* sql<{
+                readonly phones: string | null;
+              }>`SELECT phones FROM notify_keys WHERE key = ${notification.key}`.pipe(
+                Effect.orDie,
+              );
 
-            yield* sql`INSERT INTO notify_keys (key, at, phones)
-              VALUES (${notification.key}, ${DateTime.formatIso(now)}, ${sentTo})
-              ON CONFLICT (key) DO UPDATE SET at = excluded.at, phones = excluded.phones`.pipe(
-              Effect.orDie,
-            );
-          }
+              const before = recipientsOf(earlier[0]?.phones);
+              const sentTo = JSON.stringify([
+                ...new Set([...before, ...phones.map((row) => row.id)]),
+              ]);
 
-          return decision;
+              yield* sql`INSERT INTO notify_keys (key, at, phones)
+                VALUES (${notification.key}, ${DateTime.formatIso(now)}, ${sentTo})
+                ON CONFLICT (key) DO UPDATE SET at = excluded.at, phones = excluded.phones`.pipe(
+                Effect.orDie,
+              );
+
+              return owing(phones, notification.key, notification, before);
+            }),
+          );
+
+          return { decision, sends };
         }),
       );
 
       if (Predicate.isTagged(decision, "Quiet")) return decision;
 
-      yield* showOn(phones, notification);
+      yield* oweAll(sends);
 
       yield* popUp(machineIds, notification);
 
@@ -1168,7 +1195,7 @@ export const layerSql = Layer.effectContext(
       phones: ReadonlyArray<SubscriptionRow>,
       notification: Notification,
     ) {
-      if (phones.length > 0) yield* showOn(phones, notification);
+      yield* oweAll(owing(phones, notification.key, notification));
 
       return phones.length;
     });

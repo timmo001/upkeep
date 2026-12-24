@@ -5,7 +5,8 @@
  * inside ten minutes sends once, and again after them; a push the service
  * answers `PushGone` to removes that subscription, but one turned on in the
  * last minute only after it has refused what's tried again, which arrives once
- * it's taken unless it was taken back; an urgent item Held
+ * it's taken unless it was taken back; a take-back never lets a push that
+ * hasn't left go out, queued or not; an urgent item Held
  * opens notifies by itself; a quiet hour stays quiet; subscribing again
  * with one endpoint keeps one subscription; the real `web-push` sender, over
  * a local TLS server standing in for the push service, maps a 410 to a
@@ -50,6 +51,7 @@ import {
   DateTime,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   PubSub,
@@ -307,6 +309,76 @@ test("what a new address refused reaches it once, later, unless taken back first
     ),
   ).toEqual(["kept"]);
 });
+
+for (const [when, holding, told] of [
+  ["before any push has left", "keys", 0],
+  ["while four are on their way and a fifth is queued", "pushes", 4],
+] as const)
+  test(`a take-back ${when} closes what left and never sends the rest`, async () => {
+    const sent: Array<Sent> = [];
+    const reached = Deferred.makeUnsafe<void>();
+    const released = Deferred.makeUnsafe<void>();
+    let held = 0;
+
+    /** Stops the sender at the keys, before anything leaves, or at the pushes, until released. */
+    const hold = (at: typeof holding) =>
+      Effect.suspend(() => {
+        if (at !== holding) return Effect.void;
+
+        if (++held === (told || 1)) Deferred.doneUnsafe(reached, Effect.void);
+
+        return Deferred.await(released);
+      });
+
+    const sender = Layer.succeed(
+      PushSender,
+      PushSender.of({
+        send: (destination, payload, _vapid, delivery) =>
+          Effect.suspend(() => {
+            sent.push({ destination, payload, delivery });
+
+            return "close" in JSON.parse(payload)
+              ? Effect.void
+              : hold("pushes");
+          }),
+        generateKeys: hold("keys").pipe(
+          Effect.as({ publicKey: "p", privateKey: "k" }),
+        ),
+      }),
+    );
+
+    const again = await run(
+      sent,
+      Effect.gen(function* () {
+        const notifier = yield* Notifier;
+
+        for (const device of [1, 2, 3, 4, 5])
+          yield* notifier.subscribe(phone(`https://push.example/${device}`));
+
+        const notifying = yield* notifier
+          .notify(notification())
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(reached);
+        yield* notifier.notify(notification({ close: true }));
+        yield* Deferred.succeed(released, undefined);
+        yield* Fiber.join(notifying);
+
+        // Only a forgotten key leaves a second take-back with nobody to tell
+        return yield* notifier.notify(notification({ close: true }));
+      }),
+      { sender },
+    );
+
+    expect(sent.map((each) => "close" in JSON.parse(each.payload))).toEqual([
+      ...Array.from({ length: told }, () => false),
+      ...Array.from({ length: told }, () => true),
+    ]);
+    expect(new Set(sent.map((each) => each.destination.endpoint)).size).toBe(
+      told,
+    );
+    expect(again).toEqual(Decision.cases.Quiet.make({ reason: "muted" }));
+  });
 
 test("an urgent item Held opens notifies by itself, and a quiet item doesn't", async () => {
   const sent: Array<Sent> = [];
