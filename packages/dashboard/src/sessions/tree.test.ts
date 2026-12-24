@@ -230,7 +230,7 @@ propTest(
       initial(snapshot).map((session) => [session.id, session]),
     );
 
-    let tree = buildTree(coordinators, works, [...sessions.values()]);
+    let tree = buildTree(coordinators, works, [...sessions.values()], null);
 
     for (const [id, session] of sessions) {
       tree = applyLive(
@@ -267,7 +267,7 @@ propTest(
         initial(snapshot).map((session) => [session.id, session]),
       );
 
-      let tree = buildTree(coordinators, works, [...sessions.values()]);
+      let tree = buildTree(coordinators, works, [...sessions.values()], null);
 
       for (const op of ops) {
         const step = apply(sessions, op);
@@ -276,7 +276,7 @@ propTest(
         sessions = step.sessions;
       }
 
-      const built = buildTree(coordinators, works, [...sessions.values()]);
+      const built = buildTree(coordinators, works, [...sessions.values()], null);
 
       expect(tree.branches).toEqual(built.branches);
       expect(rows(tree)).toEqual(rows(built));
@@ -287,7 +287,7 @@ propTest(
 propTest(
   "a session is drawn once, under one parent, and never a retired coordinator's own branch",
   property(snapshotGen, (snapshot) => {
-    const tree = buildTree(coordinators, works, initial(snapshot));
+    const tree = buildTree(coordinators, works, initial(snapshot), null);
     const drawn = placed(tree);
 
     expect(new Set(drawn).size).toBe(drawn.length);
@@ -305,7 +305,7 @@ test("the home coordinator follows General, unless none is picked or it's retire
   const listed = (tree: Tree) =>
     tree.branches.map((branch) => String(branch.coordinator.id));
 
-  const built = buildTree(coordinators, works, []);
+  const built = buildTree(coordinators, works, [], null);
   const picked = withHome(built, CoordinatorId.make("upkeep"));
 
   expect(listed(picked)).toEqual(["general", "upkeep", "ha"]);
@@ -329,7 +329,7 @@ propTest(
         initial(snapshot).map((session) => [session.id, session]),
       );
 
-      let tree = buildTree(coordinators, works, [...sessions.values()]);
+      let tree = buildTree(coordinators, works, [...sessions.values()], null);
 
       for (const op of ops) {
         const step = apply(sessions, op);
@@ -365,7 +365,7 @@ propTest(
       ],
     );
 
-    const tree = buildTree(coordinators, works, initial(flagged));
+    const tree = buildTree(coordinators, works, initial(flagged), null);
 
     const general = tree.branches.find(
       (branch) => branch.coordinator.id === "general",
@@ -405,7 +405,7 @@ propTest(
         ["s0", sessionOf("s0", 0, true, base)],
       ]);
 
-      const tree = buildTree(coordinators, works, [...sessions.values()]);
+      const tree = buildTree(coordinators, works, [...sessions.values()], null);
 
       expect([...tree.rows.values()].map((row) => row.unowned)).toEqual([true]);
 

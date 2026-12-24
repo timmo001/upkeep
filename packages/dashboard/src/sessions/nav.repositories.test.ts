@@ -104,7 +104,7 @@ const sessions = [
 ];
 
 const labels = (listed: ReadonlyArray<Repository>) => {
-  const tree = buildTree(coordinators, work, sessions);
+  const tree = buildTree(coordinators, work, sessions, null);
 
   const items = navOf({
     branches: tree.branches,
@@ -148,7 +148,7 @@ propTest(
   property(
     gen.array(gen.constantFrom(...repositories), { maxLength: 3 }),
     (listed) => {
-      const tree = buildTree(coordinators, work, sessions);
+      const tree = buildTree(coordinators, work, sessions, null);
 
       const items = navOf({
         branches: tree.branches,

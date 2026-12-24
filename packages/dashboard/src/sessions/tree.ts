@@ -261,7 +261,7 @@ export const buildTree = (
   coordinators: ReadonlyArray<Coordinator>,
   work: ReadonlyArray<Work>,
   sessions: ReadonlyArray<Session>,
-  home: Home = null,
+  home: Home,
 ): Tree =>
   make(
     coordinators,
