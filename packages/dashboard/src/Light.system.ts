@@ -763,10 +763,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         // By the reply, as messages can join the thread with it still the latest
         localStorage.setItem(
           "tear.opened",
-          [
-            ...(light?.querySelectorAll("li.message:not([data-pending])") ??
-              []),
-          ]
+          [...(light?.querySelectorAll("li.message:not([data-pending])") ?? [])]
             .at(-1)
             ?.getAttribute("data-id") ?? "",
         );
