@@ -75,7 +75,11 @@ object UpkeepPush {
       val distributors = UnifiedPush.getDistributors(activity)
 
       // Choosing between several is the person's, when they next turn pushes on
-      if (distributors.size > 1) return finish("default")
+      if (distributors.size > 1) {
+        // Nothing to send again until then
+        unsent = false
+        return finish("default")
+      }
 
       UnifiedPush.saveDistributor(activity, distributors.firstOrNull() ?: activity.packageName)
       return send()
