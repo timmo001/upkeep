@@ -434,7 +434,8 @@ export class Light extends LitElement {
         schedule: Schedule.spaced("5 seconds"),
         while: (cause) => Option.isNone(unauthorized(cause)),
       }),
-      Effect.repeat(Schedule.spaced("1 second")),
+      // A start from scratch ends the stream, and what's sent next needs it back
+      Effect.repeat(Schedule.spaced("100 millis")),
       Effect.ignore,
     );
 
