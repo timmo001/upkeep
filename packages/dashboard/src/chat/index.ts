@@ -698,8 +698,14 @@ export class Chat extends LitElement {
       object-fit: cover;
     }
 
+    /* Text reads as gw-markdown draws it on the simple page */
     .body {
+      line-height: 1.5;
       overflow-wrap: anywhere;
+    }
+
+    .body :is(p, ul, ol, pre, blockquote, table) {
+      margin-block: 0 var(--gw-space-3, 0.75rem);
     }
 
     .body > :first-child {
@@ -708,6 +714,63 @@ export class Chat extends LitElement {
 
     .body > :last-child {
       margin-block-end: 0;
+    }
+
+    .body :is(h1, h2, h3, h4, h5, h6) {
+      margin-block: var(--gw-space-4, 1rem) var(--gw-space-2, 0.5rem);
+      font-size: var(--gw-font-size-m, 1rem);
+      font-weight: var(--gw-font-weight-strong, 600);
+      line-height: 1.3;
+      color: var(--gw-color-text-strong, CanvasText);
+    }
+
+    .body h1 {
+      font-size: var(--gw-font-size-l, 1.25rem);
+    }
+
+    .body :is(ul, ol) {
+      padding-inline-start: var(--gw-space-5, 1.25rem);
+    }
+
+    .body li + li {
+      margin-block-start: var(--gw-space-1, 0.25rem);
+    }
+
+    .body li:has(> input[type="checkbox"]) {
+      list-style: none;
+    }
+
+    .body a {
+      color: var(--gw-color-link, LinkText);
+    }
+
+    .body code {
+      padding: 0.1em 0.3em;
+      font-family: var(--gw-font-mono, monospace);
+      font-size: 0.9em;
+      background: var(--gw-color-fill-neutral-resting, rgb(128 128 128 / 0.12));
+      border-radius: var(--gw-radius-xs, 0.25rem);
+    }
+
+    .body pre code {
+      padding: 0;
+      font-size: inherit;
+      background: none;
+      overflow-wrap: normal;
+    }
+
+    .body blockquote {
+      padding-inline-start: var(--gw-space-3, 0.75rem);
+      margin-inline: 0;
+      color: var(--gw-color-text-secondary, GrayText);
+      border-inline-start: 0.25rem solid
+        var(--gw-color-border-normal, GrayText);
+    }
+
+    .body hr {
+      margin-block: var(--gw-space-4, 1rem);
+      border: 0;
+      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
     }
 
     .body pre {
