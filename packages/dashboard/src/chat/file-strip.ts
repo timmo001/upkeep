@@ -47,13 +47,13 @@ export const fileStripStyles = css`
     border: var(--gw-border-width, 1px) solid
       var(--gw-color-border-quiet, GrayText);
     border-radius: var(--gw-radius-control, 0.375rem);
-    background: none;
+    background: var(--gw-color-fill-neutral-resting, rgb(128 128 128 / 0.12));
     cursor: zoom-in;
     overflow: hidden;
   }
 
+  /* One still on its way */
   span.thumb {
-    background: var(--gw-color-fill-neutral-resting, rgb(128 128 128 / 0.12));
     cursor: auto;
   }
 
@@ -61,11 +61,16 @@ export const fileStripStyles = css`
     display: block;
     inline-size: 100%;
     block-size: 100%;
-    object-fit: cover;
+    object-fit: contain;
   }
 
   .files gw-button {
     max-width: 100%;
+  }
+
+  .unsaved {
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-s, 0.875rem);
   }
 
   /* A long name gives way, so the size after it still shows */
@@ -119,15 +124,20 @@ export const fileStrip = ({
       </button>`;
     }
 
+    // One that can't be saved is text: a disabled button is too faint to read
+    if (file.save === undefined)
+      return html`<span class="unsaved"
+        ><span class="name">${file.name}</span> (${file.size})</span
+      >`;
+
     return html`<gw-button
       size="small"
       appearance="outlined"
       variant="neutral"
       icon=${phFile}
-      ?data-download=${file.save !== undefined}
-      ?disabled=${file.save === undefined}
-      title=${file.save === undefined ? nothing : saveLabel(file.name)}
-      @click=${file.save ?? nothing}
+      data-download
+      title=${saveLabel(file.name)}
+      @click=${file.save}
       ><span class="name">${file.name}</span> (${file.size})</gw-button
     >`;
   };
