@@ -113,7 +113,7 @@ test("a pyproject.toml pin is locked again where it's depended on, without a fil
     const uv = (await callsLog()).filter((line) => line.includes(" uv "));
 
     expect(uv.map((line) => line.replace(/^.*\/integration /, ""))).toEqual([
-      "uv lock",
+      "uv lock --refresh-package pyalpha",
       "uv lock --upgrade",
     ]);
   } finally {

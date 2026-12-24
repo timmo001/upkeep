@@ -298,10 +298,14 @@ export const uvLocks = Effect.fnUntraced(function* (directory: string) {
   };
 });
 
-/** Lock again every uv.lock that takes in an edited pyproject.toml. */
+/**
+ * Lock again every uv.lock that takes in an edited pyproject.toml, asking
+ * PyPI anew about the packages just moved, which uv's cache may not have yet.
+ */
 export const relock = Effect.fnUntraced(function* (
   directory: string,
   edited: ReadonlyArray<string>,
+  moved: ReadonlyArray<string>,
   mise: boolean,
 ) {
   const path = yield* Path.Path;
@@ -316,7 +320,7 @@ export const relock = Effect.fnUntraced(function* (
     yield* tool(
       mise,
       "uv",
-      ["lock"],
+      ["lock", ...moved.flatMap((name) => ["--refresh-package", name])],
       path.join(directory, path.dirname(lockfile)),
     );
 });

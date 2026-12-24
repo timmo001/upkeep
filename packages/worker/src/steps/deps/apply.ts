@@ -507,7 +507,23 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       return { kind: "Unchanged" } satisfies Applied;
     }
 
-    yield* Lock.relock(path, edited, mise);
+    yield* Lock.relock(
+      path,
+      edited,
+      [
+        ...new Set(
+          moving.updates.flatMap(({ dependency }) =>
+            // Only a Python package's name is one uv takes
+            edited.includes(dependency.file) &&
+            dependency.file.endsWith("pyproject.toml") &&
+            /^[\w.-]+$/.test(dependency.depName)
+              ? [Lockfiles.pythonName(dependency.depName)]
+              : [],
+          ),
+        ),
+      ],
+      mise,
+    );
 
     yield* Lock.install(
       path,
