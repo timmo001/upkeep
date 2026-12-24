@@ -260,8 +260,7 @@ export class Sessions extends LitElement {
       max-block-size: calc(100dvh - 11rem);
     }
 
-    .foot gw-divider,
-    .coordinators gw-divider {
+    .foot gw-divider {
       flex: none;
       margin-block: var(--gw-space-2, 0.5rem);
     }
@@ -920,13 +919,13 @@ export class Sessions extends LitElement {
     selected.selectSession(row.id);
   }
 
-  /** What matches in the two coordinator lists, in the order they're drawn. */
+  /** What matches in the coordinator list, in the order it's drawn. */
   private listed(selector: string): Array<Element> {
     return [
-      ...(this.list.value?.querySelectorAll("gw-nav-list") ?? []),
-    ].flatMap((list) => [
-      ...(list.shadowRoot?.querySelectorAll(selector) ?? []),
-    ]);
+      ...(this.list.value
+        ?.querySelector("gw-nav-list")
+        ?.shadowRoot?.querySelectorAll(selector) ?? []),
+    ];
   }
 
   /** The row link under an event, found by the nav list's documented `link` part. */
@@ -1458,42 +1457,20 @@ export class Sessions extends LitElement {
   /** The tree as drawn: without the sessions being archived. */
   private readonly drawn = memoised(without);
 
-  /** The rows of the pinned coordinators, then the rest; neither until the picked one is known. */
-  private readonly split = memoised(
-    (
-      items: ReadonlyArray<NavItem>,
-      tree: Tree,
-    ): readonly [ReadonlyArray<NavItem>, ReadonlyArray<NavItem>] => {
-      if (tree.home === undefined) return [[], []];
+  /** The rows with a line above the first coordinator that isn't pinned; none until the picked one is known. */
+  private readonly ruled = memoised(
+    (items: ReadonlyArray<NavItem>, tree: Tree): ReadonlyArray<NavItem> => {
+      if (tree.home === undefined) return [];
 
-      const pinned = tree.branches.filter(
-        (branch) => placeOf(branch.coordinator, tree.home) < 2,
-      ).length;
+      const first = tree.branches.findIndex(
+        (branch) => placeOf(branch.coordinator, tree.home) === 2,
+      );
 
-      return [items.slice(0, pinned), items.slice(pinned)];
+      return items.map((item, index) =>
+        index === first ? { ...item, separator: true } : item,
+      );
     },
   );
-
-  private coordinatorList(
-    items: ReadonlyArray<NavItem>,
-    current: string,
-    label: string,
-    storageKey: string,
-  ) {
-    return html`<gw-nav-list
-      class="agents"
-      tree
-      label=${label}
-      storage-key=${storageKey}
-      current=${current}
-      .items=${items}
-      @pick=${this.onPick}
-      @contextmenu=${this.aim}
-      @keydown=${this.aim}
-      @pointerdown=${this.aim}
-      @click=${{ handleEvent: this.onPress, capture: true }}
-    ></gw-nav-list>`;
-  }
 
   /** The sheets' rows, drawn again only when the count on Decisions changes. */
   private readonly sheets = memoised(sheetsNav);
@@ -1517,7 +1494,7 @@ export class Sessions extends LitElement {
     const open = this.openConsumer.value?.sheet ?? "";
 
     // Rows wait for the picked coordinator, so none moves once it's known
-    const [pinned, others] = this.split(
+    const items = this.ruled(
       this.nav(
         tree.branches,
         tree.work,
@@ -1597,23 +1574,19 @@ export class Sessions extends LitElement {
         @keydown=${this.onKey}
       >
         <div class="coordinators" ${ref(this.list)}>
-          ${this.coordinatorList(
-            pinned,
-            current,
-            "Pinned coordinators",
-            "upkeep.nav.coordinators.pinned",
-          )}
-          ${
-            pinned.length === 0 || others.length === 0
-              ? nothing
-              : html`<gw-divider></gw-divider>`
-          }
-          ${this.coordinatorList(
-            others,
-            current,
-            "Coordinators",
-            "upkeep.nav.coordinators",
-          )}
+          <gw-nav-list
+            class="agents"
+            tree
+            label="Coordinators"
+            storage-key="upkeep.nav.coordinators"
+            current=${current}
+            .items=${items}
+            @pick=${this.onPick}
+            @contextmenu=${this.aim}
+            @keydown=${this.aim}
+            @pointerdown=${this.aim}
+            @click=${{ handleEvent: this.onPress, capture: true }}
+          ></gw-nav-list>
         </div>
       </gw-context-menu>
       <div class="foot" ${ref(this.foot)}>
