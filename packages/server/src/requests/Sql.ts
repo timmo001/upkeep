@@ -11,7 +11,9 @@
  * there, and only there, when it comes too late for that, in the same hours.
  * Starting from scratch marks what's in a thread as cleared: it's kept, but
  * neither the page nor a coordinator is given it again. A send waits
- * `patience`, so a caller always gets an answer (`handOver`).
+ * `patience`, so a caller always gets an answer (`handOver`). An open message
+ * is sent with where it's got to, and again each time that changes
+ * (`tracker.ts`); none of it is stored.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -54,6 +56,7 @@ import { Files } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
 import { spoken } from "./spoken.ts";
 import { threadFor, userThread } from "./thread.ts";
+import { followStatuses } from "./tracker.ts";
 
 interface Row {
   readonly id: string;
@@ -207,6 +210,9 @@ export const layerSql = Layer.effect(
         message: Option.some(message),
       });
 
+    // Requests whose handover isn't over, so no status sends one early
+    const sending = new Set<RequestId>();
+
     const caller = Effect.serviceOption(CurrentCaller).pipe(
       Effect.flatMap(
         Option.match({
@@ -238,6 +244,17 @@ export const layerSql = Layer.effect(
           messageOf(row, attached.get(row.id)),
         );
       });
+
+    const tracker = yield* followStatuses({
+      sending,
+      publish: Effect.fnUntraced(function* (thread, request, status) {
+        const found = (yield* read(thread)).find((each) => each.id === request);
+
+        if (found === undefined) return;
+
+        yield* arrived(status === undefined ? found : { ...found, status });
+      }),
+    });
 
     const write = Effect.fnUntraced(function* (
       input: Omit<Message, "id" | "at">,
@@ -375,7 +392,7 @@ export const layerSql = Layer.effect(
     });
 
     const list = Effect.fn("Requests.list")(function* (input: Thread) {
-      return yield* read(yield* threadOf(input.thread));
+      return yield* tracker.attach(yield* read(yield* threadOf(input.thread)));
     });
 
     const changes = (input: Thread) =>
@@ -384,7 +401,7 @@ export const layerSql = Layer.effect(
           const thread = yield* threadOf(input.thread);
           // Subscribed before the read, so nothing falls between them
           const next = yield* PubSub.subscribe(changed);
-          const held = yield* read(thread);
+          const held = yield* tracker.attach(yield* read(thread));
 
           return Stream.fromIterable(held).pipe(
             Stream.concat(
@@ -420,6 +437,11 @@ export const layerSql = Layer.effect(
           }),
         },
         to,
+      );
+
+      sending.add(written.id);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => sending.delete(written.id)),
       );
 
       const attached = yield* files
@@ -495,11 +517,18 @@ export const layerSql = Layer.effect(
         });
       }
 
+      sending.delete(message.id);
+      yield* tracker.refresh;
+
+      const [shown = message] = yield* tracker.attach([message]);
+
       // Not onto a screen started from scratch while the handover ran
       if ((yield* read(thread)).some((each) => each.id === message.id))
-        yield* arrived(message);
+        yield* arrived(shown);
 
-      return message;
+      yield* tracker.poke;
+
+      return shown;
     });
 
     const send = Effect.fn("Requests.send")(function* (input: Send) {
@@ -512,6 +541,7 @@ export const layerSql = Layer.effect(
 
       // On its own fiber, so a caller that hangs up can't leave it half sent
       const sending = yield* keepAndDeliver(thread, token, input).pipe(
+        Effect.scoped,
         Effect.forkIn(service),
       );
 
@@ -525,6 +555,7 @@ export const layerSql = Layer.effect(
         WHERE thread = ${thread} AND cleared = 0`.pipe(orDieSql);
 
       yield* PubSub.publish(changed, { thread, message: Option.none() });
+      yield* tracker.poke;
     });
 
     const quiet = Effect.map(DateTime.now, (now) => {
@@ -668,6 +699,8 @@ export const layerSql = Layer.effect(
       }).pipe(sql.withTransaction, Effect.catchTag("SqlError", Effect.die));
 
       yield* arrived(message);
+      // The message it answers is sent again with its new status, or none
+      yield* tracker.poke;
 
       const notification = {
         title: token?.scope === "light" ? "Reply" : "Upkeep replied",

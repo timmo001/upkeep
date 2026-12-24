@@ -11,11 +11,31 @@ import { BunFileSystem } from "@effect/platform-bun";
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { maxAttachmentBytes } from "@upkeep/api/files";
-import { CoordinatorId } from "@upkeep/api/ids";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
+import { MachineNotFound } from "@upkeep/api/machines/Schema";
+import * as Machines from "@upkeep/api/machines/Service";
 import { Service } from "@upkeep/api/requests/Service";
-import { Deferred, Effect, Fiber, Layer, Option, Ref, Stream } from "effect";
+import {
+  Profile,
+  type Session,
+  SessionNotFound,
+  type TranscriptMessage,
+} from "@upkeep/api/sessions/Schema";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import { Service as Work } from "@upkeep/api/work/Service";
+import {
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Ref,
+  Stream,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { CoordinatorHooks } from "../coordinators/Hooks.ts";
@@ -31,6 +51,14 @@ const announced: Array<readonly [string, ReadonlyArray<string>]> = [];
 
 /** What was pushed: to one token's phones, or to the user's. */
 const pushed: Array<readonly [string, string]> = [];
+
+/** What the statuses are worked out from: General's session and its transcript. */
+interface Seen {
+  session: Session | undefined;
+  transcript: ReadonlyArray<TranscriptMessage>;
+}
+
+const seen: Seen = { session: undefined, transcript: [] };
 
 const layer = layerSql.pipe(
   Layer.provide(
@@ -64,6 +92,26 @@ const layer = layerSql.pipe(
     }),
   ),
   Layer.provideMerge(layerMemory),
+  // Nothing to see of any coordinator: what a status is worked out from
+  Layer.provide(
+    Layer.mock(Sessions.Service)({
+      get: ({ session }) =>
+        Effect.suspend(() =>
+          seen.session === undefined
+            ? Effect.fail(new SessionNotFound({ session }))
+            : Effect.succeed(seen.session),
+        ),
+      list: () => Effect.succeed([]),
+      transcript: ({ session }) =>
+        Effect.sync(() => ({ session, messages: seen.transcript })),
+      changes: () => Stream.never,
+    }),
+  ),
+  Layer.provide(
+    Layer.mock(Machines.Service)({
+      get: ({ machine }) => Effect.fail(new MachineNotFound({ machine })),
+    }),
+  ),
   Layer.provideMerge(infraSql.pipe(Layer.provide(Secrets.layerRandom))),
   Layer.provideMerge(testLayer),
   Layer.provide(BunFileSystem.layer),
@@ -709,3 +757,219 @@ test("the user's own, light users' and speakers' go to the coordinator Settings 
   expect(to(result.retired)).toEqual(["general", "general", "general"]);
   expect(result.told).toBe(1);
 });
+
+test("an open message is sent again as where it's got to changes, to its own thread alone", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const requests = yield* Service;
+      const coordinators = yield* Coordinators;
+      const work = yield* Work;
+      const { wakes } = yield* recordSessions;
+      const general = CoordinatorId.make("general");
+
+      yield* coordinators.freshSession({
+        coordinator: general,
+        reason: "request",
+      });
+
+      /** Moves the clock on, then lets what that woke, or an event did, finish. */
+      const wait = Effect.fnUntraced(function* (time: Duration.Input) {
+        const run = Effect.forEach(
+          Array.from({ length: 500 }),
+          () => Effect.yieldNow,
+          { discard: true },
+        );
+
+        yield* run;
+        yield* TestClock.adjust(time);
+        yield* run;
+      });
+
+      const began = yield* DateTime.now;
+
+      seen.session = {
+        id: SessionId.make("session-1"),
+        title: "Coordinator",
+        role: "coordinator",
+        owner: { coordinator: general },
+        why: "Requests",
+        profile: Profile.make("github-copilot/claude-opus-5.5#high"),
+        machine: MachineId.make("desktop"),
+        runner: "headless",
+        directory: "/tmp",
+        state: "running",
+        startedAt: began,
+      };
+
+      /** A light token's page: what it's sent, and what it's sent of itself. */
+      const page = Effect.fnUntraced(function* (name: string) {
+        const { token } = yield* infra.issueToken({ name, scope: "light" });
+
+        const caller = Effect.provideService(CurrentCaller, {
+          token: token.id,
+          scope: "light",
+        });
+
+        const shown: Array<string> = [];
+
+        yield* requests.changes({}).pipe(
+          Stream.filter((message) => message.from === "person"),
+          Stream.runForEach((message) =>
+            Effect.sync(() => {
+              shown.push(`${message.text}: ${message.status?.text ?? "-"}`);
+            }),
+          ),
+          caller,
+          Effect.forkScoped,
+        );
+
+        return {
+          say: (text: string) => caller(requests.send({ text })),
+          fresh: caller(requests.fresh()),
+          list: caller(requests.list({})),
+          /** What the page has been sent since this was last asked. */
+          since: () => shown.splice(0),
+        };
+      });
+
+      /** The turn's prompts, newest first, with the tool it's on. */
+      const turn = Effect.fnUntraced(function* (tool: string) {
+        const prompts = (yield* Ref.get(wakes)).map(
+          (wake, index): TranscriptMessage => ({
+            id: `msg_${index}`,
+            role: "user",
+            text: wake.message,
+            at: began,
+          }),
+        );
+
+        seen.transcript = [
+          {
+            id: "msg_tool",
+            role: "assistant",
+            text: "",
+            parts: [
+              {
+                type: "tool",
+                name: "execute",
+                state: {
+                  status: "running",
+                  metadata: { toolCalls: [{ tool }] },
+                },
+              },
+            ],
+            at: yield* DateTime.now,
+          },
+          ...prompts.toReversed(),
+        ];
+      });
+
+      const sam = yield* page("Sam");
+      const alex = yield* page("Alex");
+
+      yield* wait("1 second");
+
+      const first = yield* sam.say("one");
+      const queued = sam.since();
+
+      yield* turn("kestrel.status");
+      yield* wait("2 seconds");
+
+      const second = yield* sam.say("two");
+      const both = sam.since();
+
+      // Too soon after the last words for new ones to show
+      yield* turn("ha-bridge.get_entities");
+      yield* wait("1 second");
+
+      const soon = sam.since();
+
+      yield* wait("4 seconds");
+
+      const after = sam.since();
+
+      yield* requests.reply({
+        request: first.id,
+        text: "Looking",
+        announce: false,
+      });
+      yield* requests.reply({ request: second.id, text: "Yes" });
+      yield* wait("2 seconds");
+
+      const outOfOrder = sam.since();
+
+      const job = yield* work.create({
+        kind: "task",
+        title: "Fix the porch light",
+        stages: ["build"],
+        coordinator: general,
+      });
+
+      yield* requests.reply({ request: first.id, text: "On it", work: job.id });
+      yield* wait("1 second");
+
+      const sent = sam.since();
+
+      yield* work.update({ work: job.id, patch: { state: "in-progress" } });
+      yield* wait("1 second");
+
+      const worked = sam.since();
+
+      yield* work.update({ work: job.id, patch: { state: "done" } });
+      yield* wait("1 second");
+
+      const ready = sam.since();
+
+      yield* wait("24 hours");
+      yield* wait("2 minutes");
+
+      const dayLater = sam.since();
+
+      yield* Ref.set(wakes, []);
+      yield* sam.say("three");
+      yield* turn("kestrel.status");
+      yield* wait("2 seconds");
+      yield* alex.say("four");
+      alex.since();
+      yield* sam.fresh;
+      sam.since();
+      yield* wait("10 seconds");
+
+      return {
+        queued,
+        both,
+        soon,
+        after,
+        outOfOrder,
+        sent,
+        worked,
+        ready,
+        dayLater,
+        cleared: sam.since(),
+        other: (yield* alex.list).map((each) => each.status?.text),
+        alex: alex.since(),
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(layer.pipe(Layer.provideMerge(TestClock.layer()))),
+    ),
+  );
+
+  expect(result.queued).toContain("one: Waiting its turn");
+  expect(result.both).toContain("one: Checking the cameras");
+  expect(result.both).toContain("two: Waiting its turn");
+  expect(result.soon).toEqual([]);
+  // "two" is taken into the same turn, so neither is told of a tool
+  expect(result.after).toContain("one: Thinking");
+  expect(result.after).toContain("two: Thinking");
+  expect(result.outOfOrder).toContain("two: -");
+  expect(result.outOfOrder).not.toContain("one: -");
+  expect(result.sent.at(-1)).toBe("one: Request sent");
+  expect(result.worked).toEqual(["one: Being worked on"]);
+  expect(result.ready).toEqual(["one: Ready"]);
+  expect(result.dayLater).toContain("one: -");
+  expect(result.cleared).toEqual([]);
+  expect(result.other).toEqual(["Waiting its turn"]);
+  expect(result.alex.join()).not.toMatch(/Checking|three/);
+}, 30_000);
