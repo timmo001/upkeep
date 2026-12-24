@@ -10,10 +10,10 @@
  */
 import { expect, test } from "bun:test";
 import { MachineId, SessionId } from "@upkeep/api/ids";
-import { moveEnded, type Move } from "@upkeep/api/moves/Schema";
+import { MoveId, moveEnded, type Move } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Option, Predicate, Ref } from "effect";
+import { Effect, Layer, Option, Predicate, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Channel } from "../machines/Channel.ts";
 import {
@@ -23,6 +23,7 @@ import {
 import { layerSql } from "./Sql.ts";
 import { Fixture, layer } from "./testing.ts";
 import { Packs } from "./Packs.ts";
+import { Snapshots } from "./Snapshots.ts";
 
 type Services = Layer.Success<typeof layer>;
 
@@ -635,4 +636,270 @@ test("moving a waiting start is refused in plain words, with nothing asked of a 
       "Waiting hasn't started yet, it's waiting for a machine, so there's nothing to move",
   });
   expect(result.checks).toEqual([]);
+});
+
+// Handing over, from the copy of a session whose machine is away
+
+const able = { ...machine, handover: true };
+
+const bothAble = Effect.gen(function* () {
+  const fixture = yield* Fixture;
+
+  yield* fixture.connect("alpha", able);
+  yield* fixture.connect("beta", able);
+
+  return fixture;
+});
+
+const builder = Sessions.Service.use((sessions) =>
+  sessions.start({
+    title: "Builder",
+    role: "builder",
+    why: "To be handed over",
+    prompt: "go",
+    machine: alpha,
+  }),
+);
+
+/** Keeps alpha's copy of the session, with a subagent's transcript in it. */
+const copied = (session: SessionId) =>
+  Snapshots.use((snapshots) =>
+    snapshots.keep({
+      session,
+      machine: alpha,
+      pack: Stream.succeed(
+        new TextEncoder().encode(
+          JSON.stringify({
+            sessions: [{ id: session }, { id: "ses_sub" }],
+            folders: [],
+          }),
+        ),
+      ),
+      left: [],
+      still: Effect.succeed(true),
+    }),
+  ).pipe(Effect.orDie);
+
+const passed = (time: `${number} ${"seconds" | "minutes"}`) =>
+  TestClock.adjust(time).pipe(Effect.andThen(settle));
+
+const movesNow = Service.use((moves) => moves.list()).pipe(
+  Effect.map((all) => all.moves),
+);
+
+const on = (session: SessionId) =>
+  Sessions.Service.use((sessions) => sessions.get({ session }));
+
+test("a session whose machine stays away is handed over from its copy, subagents and all, and tidied when it's back", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha");
+      yield* passed("4 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
+      yield* passed("90 seconds");
+
+      const [move] = yield* movesNow;
+
+      expect(move?.state).toBe("landed");
+      expect(move?.sessions).toEqual([session.id, SessionId.make("ses_sub")]);
+      expect((yield* on(session.id)).machine).toBe(beta);
+
+      yield* fixture.connect("alpha", able);
+      yield* settle;
+
+      expect((yield* movesNow)[0]?.state).toBe("done");
+    }),
+  );
+});
+
+test("a machine back before the new one is asked keeps its session", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha", undefined, "shutting-down");
+      yield* fixture.disconnect("beta");
+      yield* Service.use((moves) =>
+        moves.start({ session: session.id, to: beta }),
+      );
+      yield* settle;
+
+      expect((yield* movesNow)[0]?.state).toBe("waiting");
+      expect((yield* on(session.id)).movingTo).toBe(beta);
+
+      yield* fixture.connect("alpha", able);
+      yield* settle;
+
+      expect((yield* movesNow)[0]?.state).toBe("cancelled");
+      expect((yield* on(session.id)).machine).toBe(alpha);
+      expect((yield* on(session.id)).movingTo).toBeUndefined();
+      expect(yield* fixture.unpacks).toEqual([]);
+    }),
+  );
+});
+
+test("with nowhere to go it waits, then hands over once there's somewhere", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+
+      yield* fixture.connect("alpha", able);
+      // A worker without the landing check is never handed anything
+      yield* fixture.connect("old", machine);
+
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha");
+      yield* passed("7 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
+      yield* fixture.connect("beta", able);
+      yield* passed("15 seconds");
+
+      expect((yield* on(session.id)).machine).toBe(beta);
+    }),
+  );
+});
+
+test("a copy made into a pack with no row is swept at the next start and handed over afresh", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+
+      yield* fixture.connect("alpha", able);
+      yield* fixture.connect("beta", able);
+
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha");
+      yield* Snapshots.use((snapshots) =>
+        snapshots.copyToMove(session.id, alpha, MoveId.make("mv_cut")),
+      );
+      // The server stops here, and starts again long after
+      yield* TestClock.adjust("20 minutes");
+
+      yield* Effect.gen(function* () {
+        const packs = yield* Packs;
+
+        expect(Option.isNone(yield* packs.read("mv_cut"))).toBe(true);
+
+        // Counted from this start, not from when the machine left
+        yield* passed("4 minutes");
+
+        expect(yield* movesNow).toEqual([]);
+
+        yield* passed("90 seconds");
+
+        expect((yield* on(session.id)).machine).toBe(beta);
+      }).pipe(Effect.provide(Layer.fresh(layerSql)));
+    }).pipe(Effect.provide(sessionsLayer())),
+  );
+});
+
+test("what's sent to an idle session on an away machine arrives once, where it lands", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const sessions = yield* Sessions.Service;
+      const session = yield* builder;
+
+      yield* sessions.observe({ session: session.id, state: "idle" });
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha");
+      yield* passed("10 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
+      const said = {
+        key: "msg_later",
+        session: session.id,
+        text: "Carry on",
+      };
+
+      yield* sessions.say(said);
+      yield* sessions.say(said);
+      yield* passed("15 seconds");
+      yield* sessions.say(said);
+
+      expect((yield* on(session.id)).machine).toBe(beta);
+      expect(
+        (yield* fixture.delivered).filter((each) => each.key === "msg_later"),
+      ).toHaveLength(1);
+    }),
+  );
+});
+
+test("what must not be handed over stays", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const sessions = yield* Sessions.Service;
+      const coordinator = yield* worker();
+      const idle = yield* builder;
+      const ended = yield* builder;
+      const uncopied = yield* builder;
+
+      yield* copied(coordinator.id);
+      yield* sessions.observe({ session: idle.id, state: "idle" });
+      yield* copied(idle.id);
+      yield* copied(ended.id);
+      yield* sessions.end({ session: ended.id });
+      yield* fixture.disconnect("alpha");
+      yield* passed("20 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
+      // Nor one whose worker was only stopped by hand, however long ago
+      yield* fixture.connect("alpha", able);
+      yield* copied(uncopied.id);
+      yield* fixture.disconnect("alpha", undefined, "stopped");
+      yield* passed("20 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+
+      // Nor one from a worker that wouldn't stop it
+      yield* fixture.connect("alpha", machine);
+      yield* fixture.disconnect("alpha");
+      yield* passed("20 minutes");
+
+      expect(yield* movesNow).toEqual([]);
+    }),
+  );
+});
+
+test("someone asking skips the wait after a shutdown, but not for a lost link", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const moves = yield* Service;
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha");
+
+      const early = yield* moves
+        .start({ session: session.id, to: beta })
+        .pipe(Effect.flip);
+
+      expect(early.message).toContain("try again in a few minutes");
+
+      yield* fixture.connect("alpha", able);
+      yield* fixture.disconnect("alpha", undefined, "shutting-down");
+      yield* moves.start({ session: session.id, to: beta });
+      yield* settle;
+
+      expect((yield* on(session.id)).machine).toBe(beta);
+    }),
+  );
 });

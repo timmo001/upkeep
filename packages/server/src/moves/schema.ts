@@ -8,6 +8,8 @@
  * The pack itself isn't here: it's a file the server keeps until the move is
  * over (`Packs.ts`).
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS session_moves (
     id TEXT PRIMARY KEY,
@@ -34,4 +36,9 @@ export const statements: ReadonlyArray<string> = [
     "left" TEXT NOT NULL,
     skipped TEXT
   ) STRICT`,
+];
+
+export const columns: ReadonlyArray<Column> = [
+  /** The ids of every session in the copy, as a JSON list; empty on a copy taken before they were recorded. */
+  { table: "session_snapshots", name: "sessions", type: "TEXT" },
 ];

@@ -18,6 +18,12 @@ export const Capabilities = Schema.Struct({
   tools: Schema.Array(Schema.NonEmptyString),
   /** Steps it can run; empty means every step. */
   steps: Schema.Array(Schema.NonEmptyString),
+  /**
+   * Its worker lands only the copy a move asked for, stops its sessions when
+   * cut off and asks whose one is before carrying it on, so sessions can be
+   * handed over to and from it. Left out, it's from before that.
+   */
+  handover: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
@@ -208,6 +214,10 @@ export interface SetName extends Schema.Schema.Type<typeof SetName> {}
 
 /** What has to be placed: a step of a run, or a session. */
 export const PlaceRequest = Schema.Struct({
+  /** Only a machine that sessions can be handed over to. */
+  takesHandovers: Schema.optionalKey(Schema.Boolean),
+  /** Machines to pass over. */
+  without: Schema.optionalKey(Schema.Array(MachineId)),
   kind: Schema.Literals(["run", "session"]),
   step: Schema.optionalKey(Schema.NonEmptyString),
   runner: Schema.optionalKey(Runner),

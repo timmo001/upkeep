@@ -6,15 +6,25 @@
  * order the words promise; only a waiting move can be cancelled; and an ended
  * move is shown for an hour.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { MachineId, SessionId } from "@upkeep/api/ids";
+import {
+  handOverAfter,
+  handOverMargin,
+  stopCutOffAfter,
+} from "@upkeep/api/moves/handover";
 import { Move, MoveState, moveEnded } from "@upkeep/api/moves/Schema";
 import { Schema } from "effect";
 import {
+  awayFrom,
   cancelRefusal,
   capitalise,
+  fenceWait,
+  handOverList,
+  handOverWait,
+  shutDownWait,
   type Placed,
   shownFor,
   startRefusal,
@@ -185,3 +195,38 @@ propTest(
     },
   ),
 );
+
+test("each way a machine goes away has its wait, and a worker stopped by hand has none", () => {
+  expect(handOverWait("shutting-down")).toBe(shutDownWait);
+
+  for (const reason of ["rebooting", "restarting", undefined] as const) {
+    expect(handOverWait(reason)).toBe(handOverAfter);
+    expect(fenceWait(reason)).toBe(handOverAfter);
+  }
+
+  expect(handOverWait("stopped")).toBeUndefined();
+  expect(fenceWait("shutting-down")).toBe(0);
+});
+
+test("a machine is away no longer than the server has been up", () => {
+  expect(awayFrom(10, 500)).toBe(500);
+  expect(awayFrom(900, 500)).toBe(900);
+  expect(awayFrom(undefined, 500)).toBe(500);
+});
+
+test("a worker cut off stops well before its sessions are handed over", () => {
+  expect(handOverAfter - stopCutOffAfter).toBeGreaterThanOrEqual(
+    handOverMargin,
+  );
+});
+
+test("a handover goes down the list without the machine that left, the coordinators' last", () => {
+  const [a, b, home] = ["a", "b", "home"].map((id) => MachineId.make(id));
+
+  if (a === undefined || b === undefined || home === undefined) return;
+
+  expect(handOverList([a, home, b], a, home)).toEqual([b, home]);
+  expect(handOverList([], a, home)).toEqual([]);
+  expect(handOverList([a], a, home)).toBeUndefined();
+  expect(handOverList([a, b], b, home)).toEqual([a]);
+});

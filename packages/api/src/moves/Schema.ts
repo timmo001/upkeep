@@ -193,6 +193,8 @@ export const UnpackRequest = Schema.Struct({
   move: MoveId,
   session: SessionId,
   from: MachineId,
+  /** Set when `from` went away and this is its last copy: `resume` says whether it was working. */
+  carriedOn: Schema.optionalKey(Schema.Struct({ resume: Schema.Boolean })),
 });
 
 export interface UnpackRequest extends Schema.Schema.Type<

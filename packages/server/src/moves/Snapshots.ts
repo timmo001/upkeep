@@ -14,16 +14,19 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   Context,
+  Data,
   DateTime,
   Effect,
   Layer,
   Option,
+  Schema,
   Semaphore,
   Stream,
 } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { SqlClient } from "effect/sql";
 import { filesIn, inMemory, type PackFiles, Packs } from "./Packs.ts";
+import { scanPack } from "./scan.ts";
 
 /** How long a copy that's never replaced is kept, checked at start. */
 const keptFor = { days: 7 };
@@ -35,7 +38,16 @@ interface Row {
   readonly bytes: number;
   readonly left: string;
   readonly skipped: string | null;
+  readonly sessions: string | null;
 }
+
+/** What arrived isn't a whole pack that holds the session it's for. */
+export class WrongCopy extends Data.TaggedError("WrongCopy") {}
+
+const Ids = Schema.fromJsonString(Schema.Array(SessionId));
+
+const encodeIds = Schema.encodeSync(Ids);
+const decodeIds = Schema.decodeUnknownSync(Ids);
 
 export class Snapshots extends Context.Service<
   Snapshots,
@@ -44,7 +56,8 @@ export class Snapshots extends Context.Service<
      * Keeps `pack`, a pack's JSON, as the session's copy, replacing any. It's
      * written as it arrives; then `still` is asked, under the lock the writes
      * share, and false keeps nothing. A pack that fails or is empty of bytes
-     * keeps nothing either, which leaves the earlier copy as it was.
+     * keeps nothing either, and one that isn't a whole pack holding the
+     * session is `WrongCopy`: each leaves the earlier copy as it was.
      */
     readonly keep: <E>(copy: {
       readonly session: SessionId;
@@ -53,7 +66,7 @@ export class Snapshots extends Context.Service<
       /** The secrets the pack left on the machine. */
       readonly left: ReadonlyArray<string>;
       readonly still: Effect.Effect<boolean>;
-    }) => Effect.Effect<boolean, E | PlatformError>;
+    }) => Effect.Effect<boolean, E | PlatformError | WrongCopy>;
     /** Says why no new copy could be taken, keeping an earlier one from the same machine; `still` as `keep`'s. */
     readonly skip: (
       session: SessionId,
@@ -61,16 +74,27 @@ export class Snapshots extends Context.Service<
       reason: string,
       still: Effect.Effect<boolean>,
     ) => Effect.Effect<boolean>;
+    /** The sessions a move has leaving their machine, each with where to. */
+    readonly leaving: Effect.Effect<ReadonlyMap<string, string>>;
     /** The sessions, each with what's held of it from the machine it's on. */
     readonly attach: (
       sessions: ReadonlyArray<Session>,
     ) => Effect.Effect<ReadonlyArray<Session>>;
-    /** Makes the session's copy the move's pack; false when there's none from `machine`, the one it's on. */
+    /** Whether there's a copy of the session from `machine` that can be handed over. */
+    readonly usable: (
+      session: string,
+      machine: string,
+    ) => Effect.Effect<boolean>;
+    /**
+     * Makes the session's copy the move's pack and answers the ids it holds,
+     * or nothing when there's no copy from `machine`, the one it's on, that
+     * can be handed over: one taken before ids were recorded can't.
+     */
     readonly copyToMove: (
       session: SessionId,
       machine: MachineId,
       move: MoveId,
-    ) => Effect.Effect<boolean, PlatformError>;
+    ) => Effect.Effect<Option.Option<ReadonlyArray<SessionId>>, PlatformError>;
     /**
      * Drops the session's copy, unless it's from `on`, the machine that still
      * has a use for it. `on` can be old, so before a copy goes `current` is
@@ -103,12 +127,11 @@ const make = (files: PackFiles) =>
       );
 
     const upsert = (row: Row) =>
-      sql`INSERT INTO session_snapshots (session, machine, taken_at, bytes, "left", skipped)
-        VALUES (${row.session}, ${row.machine}, ${row.taken_at}, ${row.bytes}, ${row.left}, ${row.skipped})
+      sql`INSERT INTO session_snapshots (session, machine, taken_at, bytes, "left", skipped, sessions)
+        VALUES (${row.session}, ${row.machine}, ${row.taken_at}, ${row.bytes}, ${row.left}, ${row.skipped}, ${row.sessions})
         ON CONFLICT (session) DO UPDATE SET machine = excluded.machine, taken_at = excluded.taken_at,
-          bytes = excluded.bytes, "left" = excluded."left", skipped = excluded.skipped`.pipe(
-        Effect.orDie,
-      );
+          bytes = excluded.bytes, "left" = excluded."left", skipped = excluded.skipped,
+          sessions = excluded.sessions`.pipe(Effect.orDie);
 
     const drop = (session: string) =>
       files
@@ -130,9 +153,21 @@ const make = (files: PackFiles) =>
       readonly left: ReadonlyArray<string>;
       readonly still: Effect.Effect<boolean>;
     }) {
-      const staged = yield* files.stage(copy.session, copy.pack);
+      const scan = scanPack();
+
+      const staged = yield* files.stage(
+        copy.session,
+        copy.pack.pipe(
+          Stream.tap((chunk) => Effect.sync(() => scan.push(chunk))),
+        ),
+      );
 
       if (staged.bytes === 0) return false;
+
+      const carried = scan.result();
+
+      if (carried === undefined || !carried.includes(copy.session))
+        return yield* Effect.fail(new WrongCopy());
 
       // The file and its row change together, even if the caller hangs up
       const commit = Effect.gen(function* () {
@@ -146,6 +181,7 @@ const make = (files: PackFiles) =>
           bytes: staged.bytes,
           left: JSON.stringify(copy.left),
           skipped: null,
+          sessions: encodeIds(carried.map((id) => SessionId.make(id))),
         });
 
         return true;
@@ -176,12 +212,31 @@ const make = (files: PackFiles) =>
             bytes: 0,
             left: "[]",
             skipped: reason,
+            sessions: null,
           });
         }
 
         return true;
       },
       (effect) => writing.withPermits(1)(effect),
+    );
+
+    // A handover, or any move whose new machine was asked to land, has the
+    // session leaving: its old machine mustn't carry it on
+    const leaving = sql<{
+      readonly session: string;
+      readonly to_machine: string;
+    }>`SELECT session, to_machine FROM session_moves
+      WHERE state IN ('moving', 'waiting')
+      AND (json_extract(progress, '$.landing') = 1
+        OR json_extract(progress, '$.handover') IS NOT NULL)`.pipe(
+      Effect.orDie,
+      Effect.map(
+        (moves) =>
+          new Map(
+            moves.map((move) => [move.session, move.to_machine] as const),
+          ),
+      ),
     );
 
     const attach = Effect.fn("Snapshots.attach")(function* (
@@ -198,7 +253,16 @@ const make = (files: PackFiles) =>
 
       const held = new Map(rows.map((row) => [row.session, row] as const));
 
-      return sessions.map((session): Session => {
+      const going = yield* leaving;
+
+      return sessions.map((listed): Session => {
+        const to = going.get(listed.id);
+
+        const session =
+          to === undefined
+            ? listed
+            : Object.assign({}, listed, { movingTo: MachineId.make(to) });
+
         const row = held.get(session.id);
 
         return row === undefined ||
@@ -215,20 +279,31 @@ const make = (files: PackFiles) =>
       });
     });
 
+    /** The ids in the session's copy from `machine`, when it can be handed over. */
+    const carriedBy = (session: string, machine: string) =>
+      Effect.map(rowOf(session), (row) =>
+        row === undefined ||
+        row.machine !== machine ||
+        row.bytes === 0 ||
+        row.sessions === null
+          ? Option.none<ReadonlyArray<SessionId>>()
+          : Option.some(decodeIds(row.sessions)),
+      );
+
+    const usable = (session: string, machine: string) =>
+      Effect.map(carriedBy(session, machine), Option.isSome);
+
     const copyToMove = Effect.fn("Snapshots.copyToMove")(
       function* (session: SessionId, machine: MachineId, move: MoveId) {
-        const row = yield* rowOf(session);
-
-        if (row === undefined || row.machine !== machine || row.bytes === 0)
-          return false;
-
+        const carried = yield* carriedBy(session, machine);
         const kept = yield* files.read(session);
 
-        if (Option.isNone(kept)) return false;
+        if (Option.isNone(carried) || Option.isNone(kept))
+          return Option.none<ReadonlyArray<SessionId>>();
 
         yield* packs.write(move, kept.value);
 
-        return true;
+        return carried;
       },
       (effect) => writing.withPermits(1)(effect),
     );
@@ -270,7 +345,16 @@ const make = (files: PackFiles) =>
       (effect) => writing.withPermits(1)(effect),
     );
 
-    return Snapshots.of({ keep, skip, attach, copyToMove, remove, sweep });
+    return Snapshots.of({
+      keep,
+      skip,
+      leaving,
+      attach,
+      usable,
+      copyToMove,
+      remove,
+      sweep,
+    });
   });
 
 export const layer = Layer.effect(

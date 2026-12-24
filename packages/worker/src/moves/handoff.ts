@@ -18,6 +18,8 @@ export interface HandoffInput {
   readonly to: string;
   /** Its turn was stopped for the move. */
   readonly running: boolean;
+  /** `from` went away and this is its last copy. */
+  readonly carriedOn?: boolean;
   readonly landing: Landing | undefined;
   readonly pack: CheckoutPack | undefined;
   /** The workers that moved with the session, for the one the move was asked for. */
@@ -65,9 +67,13 @@ const landingLine = (landing: Landing, pack: CheckoutPack | undefined) => {
 
 export const handoffOf = (input: HandoffInput): string =>
   [
-    `Upkeep moved this session from ${capitalise(input.from)} to ${capitalise(input.to)}${
-      input.running ? ", stopping the turn it was in" : ""
-    }.${input.landing === undefined ? "" : ` ${landingLine(input.landing, input.pack)}`}`,
+    `${
+      input.carriedOn === true
+        ? `${capitalise(input.from)} went away, so Upkeep carried this session on from its last copy on ${capitalise(input.to)}. Anything done after that copy isn't here.`
+        : `Upkeep moved this session from ${capitalise(input.from)} to ${capitalise(input.to)}${
+            input.running ? ", stopping the turn it was in" : ""
+          }.`
+    }${input.landing === undefined ? "" : ` ${landingLine(input.landing, input.pack)}`}`,
     ...(input.workers.length > 0
       ? [
           `Its workers moved with it and are on ${capitalise(input.to)} too, so reach them without a machine: ${input.workers

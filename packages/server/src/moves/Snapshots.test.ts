@@ -27,6 +27,9 @@ const two = SessionId.make("ses_two");
 
 const text = (value: string) => new TextEncoder().encode(value);
 
+const packOf = (session: string) =>
+  JSON.stringify({ sessions: [{ id: session }], folders: [] });
+
 const onDisk = <A, E>(
   body: (
     stateDir: string,
@@ -73,7 +76,7 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
         snapshots.keep({
           session,
           machine: alpha,
-          pack: Stream.succeed(text(`the copy of ${session}`)),
+          pack: Stream.succeed(text(packOf(session))),
           left: [".env"],
           still: Effect.succeed(true),
         });
@@ -170,24 +173,34 @@ test("a copy is a private file, handed to a move, kept when the next can't be ta
   );
 
   expect(outcome.modes).toEqual([0o700, 0o600]);
-  expect(outcome.moved).toBe(true);
-  expect(outcome.notThere).toBe(false);
-  expect(outcome.move).toBe("the copy of ses_one");
+  expect(Option.isSome(outcome.moved)).toBe(true);
+  expect(Option.isSome(outcome.notThere)).toBe(false);
+  expect(outcome.move).toBe(packOf("ses_one"));
   expect(outcome.skipped).toEqual([
-    { session: "ses_one", bytes: 19, skipped: "too big" },
-    { session: "ses_two", bytes: 19, skipped: null },
+    { session: "ses_one", bytes: packOf("ses_one").length, skipped: "too big" },
+    { session: "ses_two", bytes: packOf("ses_one").length, skipped: null },
   ]);
   expect(outcome.whole).toEqual(["ses_one.pack", "ses_two.pack"]);
   expect(outcome.elsewhere).toEqual({
     rows: [
-      { session: "ses_one", bytes: 19, skipped: "too big" },
+      {
+        session: "ses_one",
+        bytes: packOf("ses_one").length,
+        skipped: "too big",
+      },
       { session: "ses_two", bytes: 0, skipped: "too big" },
     ],
     files: ["ses_one.pack"],
-    moved: false,
+    moved: Option.none(),
   });
   expect(outcome.swept).toEqual({
-    rows: [{ session: "ses_one", bytes: 19, skipped: "too big" }],
+    rows: [
+      {
+        session: "ses_one",
+        bytes: packOf("ses_one").length,
+        skipped: "too big",
+      },
+    ],
     files: ["ses_one.pack"],
   });
   expect(outcome.old).toEqual({ rows: [], files: [] });
@@ -231,7 +244,7 @@ test("a session says it has a copy until it ends or reaches the machine that hol
         yield* snapshots.keep({
           session: session.id,
           machine: alpha,
-          pack: Stream.succeed(text("{}")),
+          pack: Stream.succeed(text(packOf(session.id))),
           left: [],
           still: Effect.succeed(true),
         });
@@ -264,9 +277,9 @@ test("a session says it has a copy until it ends or reaches the machine that hol
   );
 
   expect(outcome).toEqual({
-    before: [2, 2],
+    before: [expect.any(Number), expect.any(Number)],
     after: [undefined, undefined],
-    copies: [false, false],
+    copies: [Option.none(), Option.none()],
   });
 });
 
@@ -299,7 +312,7 @@ test("a copy goes once its session is on another machine, and the new machine's 
         snapshots.keep({
           session: moving.id,
           machine,
-          pack: Stream.succeed(text("{}")),
+          pack: Stream.succeed(text(packOf(moving.id))),
           left: [],
           still: Effect.succeed(true),
         });
@@ -330,7 +343,7 @@ test("a copy goes once its session is on another machine, and the new machine's 
     }).pipe(Effect.provide(kept)),
   );
 
-  expect(outcome).toEqual([false, true]);
+  expect(outcome.map(Option.isSome)).toEqual([false, true]);
 });
 
 test("an old change event doesn't drop the copy the session's new machine made", async () => {
@@ -378,7 +391,7 @@ test("an old change event doesn't drop the copy the session's new machine made",
       yield* snapshots.keep({
         session: before.id,
         machine: beta,
-        pack: Stream.succeed(text("{}")),
+        pack: Stream.succeed(text(packOf(before.id))),
         left: [],
         still: Effect.succeed(true),
       });
@@ -390,5 +403,5 @@ test("an old change event doesn't drop the copy the session's new machine made",
     }).pipe(Effect.provide(kept)),
   );
 
-  expect(outcome).toBe(true);
+  expect(Option.isSome(outcome)).toBe(true);
 });

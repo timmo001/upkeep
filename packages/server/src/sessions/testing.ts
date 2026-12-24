@@ -14,7 +14,11 @@ import {
   WorkerRpcs,
 } from "@upkeep/api/channel";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
-import { MachineNotFound, type Machine } from "@upkeep/api/machines/Schema";
+import {
+  MachineNotFound,
+  type Machine,
+  type Stopping,
+} from "@upkeep/api/machines/Schema";
 import { NoMachine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import {
@@ -67,6 +71,8 @@ export interface ConnectOptions {
   readonly runners?: ReadonlyArray<Runner>;
   readonly lanes?: number;
   readonly takesSessions?: boolean;
+  /** Its worker can be handed sessions over, and have them handed over. */
+  readonly handover?: boolean;
   /** The tools the machine says it has, such as `opencode` for a machine a session can move to. */
   readonly tools?: ReadonlyArray<string>;
   /** Whether it's the machine Herdr sessions go to. */
@@ -124,10 +130,11 @@ export class Fixture extends Context.Service<
       machine: string,
       options?: ConnectOptions,
     ) => Effect.Effect<void>;
-    /** Drops the machine's link, `awayFor` ago: just now by default. */
+    /** Drops the machine's link, `awayFor` ago: just now by default, saying why when it could. */
     readonly disconnect: (
       machine: string,
       awayFor?: Duration.Duration,
+      reason?: Stopping,
     ) => Effect.Effect<void>;
     /** The next this many `startSession` and `message` calls fail as a dropped link does. */
     readonly drop: Ref.Ref<number>;
@@ -639,9 +646,18 @@ export const standIns = Layer.effectContext(
                 message: `${move} has no pack to land`,
               });
 
-            yield* Stream.runDrain(kept.value);
+            const carried = yield* Stream.mkString(
+              Stream.decodeText(kept.value),
+            );
 
-            const ids = (yield* Ref.get(packed)).get(move) ?? [session];
+            // A handover packs nothing: its pack is the session's copy, which names its own
+            const ids =
+              (yield* Ref.get(packed)).get(move) ??
+              (carried.startsWith('{"sessions":[{')
+                ? Array.from(carried.matchAll(/"id":"([^"]+)"/g), (found) =>
+                    SessionId.make(found[1] ?? ""),
+                  )
+                : [session]);
 
             const made: Array<string> = [];
 
@@ -663,6 +679,16 @@ export const standIns = Layer.effectContext(
               ...all,
               ...made.map((id) => `unpack ${machine} ${id}`),
             ]);
+
+            // A handover's copy is what runs from here on
+            if (!(yield* Ref.get(packed)).has(move))
+              yield* Ref.update(running, (all) => {
+                const next = new Map(all);
+
+                for (const id of ids) next.set(id, machine);
+
+                return next;
+              });
 
             return {
               sessions: ids.map((id) => ({
@@ -764,6 +790,7 @@ export const standIns = Layer.effectContext(
               runners: options.runners ?? ["headless"],
               tools: options.tools ?? [],
               steps: [],
+              ...(options.handover === true && { handover: true }),
             },
             placement: {
               lanes: options.lanes ?? 2,
@@ -784,7 +811,7 @@ export const standIns = Layer.effectContext(
           );
           yield* PubSub.publish(changes, { machine: id, connected: true });
         }),
-      disconnect: (machine, awayFor = Duration.zero) =>
+      disconnect: (machine, awayFor = Duration.zero, reason) =>
         Effect.gen(function* () {
           const since = DateTime.subtractDuration(yield* DateTime.now, awayFor);
 
@@ -797,6 +824,7 @@ export const standIns = Layer.effectContext(
                 machine: Object.assign({}, known.machine, {
                   connected: false,
                   awaySince: since,
+                  ...(reason !== undefined && { restart: { reason, since } }),
                 }),
                 client: undefined,
               });

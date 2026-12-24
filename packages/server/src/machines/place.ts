@@ -41,6 +41,8 @@ const accepts = (request: PlaceRequest, machine: Machine) =>
   (request.tools ?? []).every((tool) =>
     machine.capabilities.tools.includes(tool),
   ) &&
+  (request.takesHandovers !== true || machine.capabilities.handover === true) &&
+  !(request.without ?? []).includes(machine.id) &&
   (request.step === undefined ||
     machine.capabilities.steps.length === 0 ||
     machine.capabilities.steps.includes(request.step));

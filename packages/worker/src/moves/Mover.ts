@@ -369,6 +369,9 @@ export const layer = Layer.effect(
           if (handedOff.includes(session)) continue;
 
           const isRoot = session.id === input.session;
+          // A copy says what the session did when it was taken, the server
+          // what it was doing when its machine went away
+          const running = input.carriedOn?.resume ?? session.running;
           const folder = landed.get(session.directory);
 
           yield* oc
@@ -377,7 +380,8 @@ export const layer = Layer.effect(
               `${handoffOf({
                 from: input.from,
                 to,
-                running: session.running,
+                running,
+                carriedOn: input.carriedOn !== undefined,
                 landing: folder,
                 pack: pack.folders.find(
                   (each) => each.directory === session.directory,
@@ -392,7 +396,9 @@ export const layer = Layer.effect(
                       }))
                   : [],
               })}\n\n${markerOf(move)}`,
-              isRoot || session.running,
+              input.carriedOn === undefined
+                ? isRoot || session.running
+                : running,
             )
             .pipe(failing(`Couldn't send ${session.id} its handoff`));
         }

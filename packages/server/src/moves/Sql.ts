@@ -45,9 +45,11 @@ import {
   moveEnded,
 } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import {
   Clock,
+  DateTime,
   Effect,
   Layer,
   Option,
@@ -65,13 +67,19 @@ import { Relocation } from "../sessions/Relocation.ts";
 import { newId } from "../store/ids.ts";
 import { Packs } from "./Packs.ts";
 import {
+  awayFrom,
   cancelRefusal,
   capitalise,
+  fenceWait,
+  handOverEvery,
+  handOverWait,
   leftBehindNote,
+  refusedWait,
   startRefusal,
   visible,
   workersOf,
 } from "./plan.ts";
+import { Snapshots } from "./Snapshots.ts";
 
 interface Row {
   readonly id: string;
@@ -106,6 +114,14 @@ const Progress = Schema.Struct({
   relinked: Schema.Boolean,
   /** The originals archived on the old machine, children first. */
   archived: Ids,
+  /**
+   * Set on a move made from the session's copy, its old machine away:
+   * whether it was working, and `dropped` once this server has given the move
+   * up, unlike one a person cancelled.
+   */
+  handover: Schema.optionalKey(
+    Schema.Struct({ resume: Schema.Boolean, dropped: Schema.Boolean }),
+  ),
 });
 
 type Progress = typeof Progress.Type;
@@ -180,6 +196,11 @@ export const layerSql = Layer.effect(
       PubSub.unbounded<Move>(),
       PubSub.shutdown,
     );
+
+    const snapshots = yield* Snapshots;
+    const started = yield* Clock.currentTimeMillis;
+    // One handover is made at a time, so no session gets two
+    const handing = yield* Semaphore.make(1);
 
     const locks = new Map<string, Semaphore.Semaphore>();
 
@@ -305,8 +326,27 @@ export const layerSql = Layer.effect(
         ),
       );
 
+    /** Gives a handover up, leaving its session where it is. */
+    const drop = Effect.fnUntraced(function* (
+      row: Row,
+      progress: Progress,
+      message: string,
+    ) {
+      yield* update(row.id, {
+        state: "cancelled",
+        message,
+        progress: {
+          ...progress,
+          handover: { resume: false, dropped: true },
+        },
+      });
+      yield* note(message, decodeSession(row.session));
+      yield* relocation.settled(decodeIds(row.sessions));
+    });
+
     const fail = Effect.fnUntraced(function* (row: Row, message: string) {
       yield* update(row.id, { state: "failed", message });
+      yield* relocation.settled(decodeIds(row.sessions));
       yield* note(
         `Moving ${row.title} to ${yield* label(row.to_machine)} failed: ${message}`,
         decodeSession(row.session),
@@ -388,6 +428,18 @@ export const layerSql = Layer.effect(
         });
       }
 
+      // A machine that's back before the new one was asked keeps its session
+      if (
+        progress.handover !== undefined &&
+        !progress.landing &&
+        (yield* isConnected(from))
+      )
+        return yield* drop(
+          row,
+          progress,
+          `${yield* label(from)} is back, so ${row.title} stays there`,
+        );
+
       if (progress.landed === null) {
         if (!(yield* isConnected(to))) {
           yield* update(id, {
@@ -398,6 +450,18 @@ export const layerSql = Layer.effect(
           return;
         }
 
+        // Looked again, since finding the new machine took a moment
+        if (
+          progress.handover !== undefined &&
+          !progress.landing &&
+          (yield* isConnected(from))
+        )
+          return yield* drop(
+            row,
+            progress,
+            `${yield* label(from)} is back, so ${row.title} stays there`,
+          );
+
         // From the moment it's asked, a copy may be on the new machine
         progress = { ...progress, landing: true };
 
@@ -407,11 +471,18 @@ export const layerSql = Layer.effect(
           progress,
         });
 
+        // Only now is it certain the old machine's prompts are behind it
+        if (progress.handover !== undefined)
+          yield* relocation.leftBehind(session);
+
         const landed = yield* onWorker(to, (client) =>
           client["worker.unpackSession"]({
             move: decodeMoveId(id),
             session,
             from,
+            ...(progress.handover !== undefined && {
+              carriedOn: { resume: progress.handover.resume },
+            }),
           }),
         ).pipe(Effect.result);
 
@@ -474,6 +545,9 @@ export const layerSql = Layer.effect(
         message: `Landed on ${toName}; archiving the originals on ${yield* label(from)}`,
       });
 
+      // What was kept for them while they moved goes to where they are now
+      yield* relocation.settled(carried);
+
       if (!(yield* isConnected(from))) return;
 
       const current = yield* rowOf(id);
@@ -528,6 +602,253 @@ export const layerSql = Layer.effect(
       return undefined;
     });
 
+    /**
+     * The move that has the session now. A landed one only waits to tidy the
+     * machine it left, so it's in the way of moving there and nowhere else.
+     */
+    const clashOf = (
+      open: ReadonlyArray<Row>,
+      session: SessionId,
+      to: MachineId,
+    ) =>
+      open.find(
+        (each) =>
+          (each.session === session ||
+            decodeIds(each.sessions).includes(session)) &&
+          (each.state !== "landed" || each.from_machine === to),
+      );
+
+    /**
+     * Makes a move from the session's copy, for one whose machine is away:
+     * the pack and then the row, so a server that stops between leaves only a
+     * pack the next start sweeps. Nothing when there's no copy to use.
+     */
+    const handOver = Effect.fnUntraced(function* (
+      session: Session,
+      to: MachineId,
+    ) {
+      const from = session.machine;
+      const id = yield* newId("mv");
+
+      const carried = yield* snapshots
+        .copyToMove(session.id, from, decodeMoveId(id))
+        .pipe(Effect.orDie);
+
+      if (Option.isNone(carried)) return Option.none<Move>();
+
+      const now = yield* Clock.currentTimeMillis;
+      const message = `Carrying ${session.title} on from its copy`;
+
+      yield* sql`INSERT INTO session_moves
+        (id, session, title, from_machine, to_machine, state, sessions, members, message, progress, created_at, updated_at)
+        VALUES (${id}, ${session.id}, ${session.title}, ${from}, ${to}, 'moving',
+          ${encodeIds(carried.value)}, ${encodeIds([])}, ${message},
+          ${encodeProgress({
+            ...fresh,
+            packed: true,
+            handover: {
+              resume: session.state !== "idle" && session.state !== "ended",
+              dropped: false,
+            },
+          })}, ${now}, ${now})`.pipe(Effect.orDie);
+
+      const made = yield* rowOf(id);
+
+      if (made === undefined) return yield* Effect.die("A move wasn't kept");
+
+      const move = toMove(made);
+
+      yield* PubSub.publish(pubsub, move);
+      yield* note(
+        `${yield* label(from)} is away, so ${session.title} carries on on ${yield* label(to)}`,
+        session.id,
+      );
+      yield* relocation.republish(session.id);
+      yield* background(id);
+
+      return Option.some(move);
+    });
+
+    const awayFor = (machine: MachineId) =>
+      Effect.gen(function* () {
+        const found = yield* machines.get({ machine }).pipe(Effect.option);
+        const now = yield* Clock.currentTimeMillis;
+        const record = Option.getOrUndefined(found);
+        const since = record?.awaySince;
+
+        return {
+          record,
+          reason: record?.restart?.reason,
+          since: awayFrom(
+            since === undefined ? undefined : DateTime.toEpochMillis(since),
+            started,
+          ),
+          now,
+        };
+      });
+
+    /** A move someone asked for of a session whose machine is away: from its copy, once the old one has stopped. */
+    const carryOn = Effect.fnUntraced(function* (
+      session: Session,
+      from: MachineId,
+      to: MachineId,
+    ) {
+      const offline = `${yield* label(from)} is offline`;
+
+      if (session.role === "coordinator" || session.owner.run !== undefined)
+        return yield* refused(
+          `${offline}, so its sessions can't move until it's back`,
+        );
+
+      if (!(yield* targets).includes(to))
+        return yield* refused(
+          `${yield* label(to)} isn't a machine sessions move to`,
+        );
+
+      const away = yield* awayFor(from);
+      const takes = (yield* machines.list()).find((each) => each.id === to);
+
+      if (
+        away.record?.capabilities.handover !== true ||
+        takes?.capabilities.handover !== true
+      )
+        return yield* refused(
+          `${offline}, and carrying a session on needs a newer worker on both machines`,
+        );
+
+      if (away.now - away.since < fenceWait(away.reason))
+        return yield* refused(
+          `${offline}. It may not have stopped working yet, so try again in a few minutes`,
+        );
+
+      const move = yield* handing.withPermits(1)(
+        Effect.gen(function* () {
+          const clash = clashOf(yield* openRows, session.id, to);
+
+          if (clash !== undefined)
+            return yield* refused(`${session.title} is already moving`);
+
+          return yield* handOver(session, to);
+        }),
+      );
+
+      if (Option.isNone(move))
+        return yield* refused(
+          `${offline} and there's no copy of ${session.title} to carry on from`,
+        );
+
+      return move.value;
+    });
+
+    /** Hands over each session whose machine has been away long enough. */
+    const sweep = Effect.gen(function* () {
+      const here = yield* connected;
+
+      // A new machine that left before it was asked to land holds nothing, so another is picked
+      for (const each of yield* openRows) {
+        yield* lockOf(each.id).withPermits(1)(
+          Effect.gen(function* () {
+            const row = yield* rowOf(each.id);
+
+            if (row === undefined || row.state !== "waiting") return;
+
+            const progress = decodeProgress(row.progress);
+
+            if (
+              progress.handover === undefined ||
+              progress.landing ||
+              (yield* isConnected(row.to_machine))
+            )
+              return;
+
+            yield* drop(
+              row,
+              progress,
+              `${yield* label(row.to_machine)} went away before ${row.title} got there`,
+            );
+          }),
+        );
+      }
+
+      const live = yield* sessions.list({
+        states: ["starting", "running", "waiting", "idle", "compacting"],
+      });
+
+      const sentTo = yield* relocation.sentTo;
+
+      for (const session of live) {
+        if (
+          session.queued === true ||
+          session.role === "coordinator" ||
+          session.owner.run !== undefined ||
+          here.includes(session.machine) ||
+          (session.state === "idle" && !sentTo.has(session.id))
+        )
+          continue;
+
+        const away = yield* awayFor(session.machine);
+        const wait = handOverWait(away.reason);
+
+        if (
+          wait === undefined ||
+          away.now - away.since < wait ||
+          away.record?.capabilities.handover !== true ||
+          !(yield* snapshots.usable(session.id, session.machine))
+        )
+          continue;
+
+        yield* handing.withPermits(1)(
+          Effect.gen(function* () {
+            if (
+              clashOf(yield* openRows, session.id, session.machine) !==
+              undefined
+            )
+              return;
+
+            const before = yield* sql<Row>`SELECT * FROM session_moves
+              WHERE session = ${session.id} AND from_machine = ${session.machine}
+              AND state IN ('failed', 'cancelled')`.pipe(Effect.orDie);
+
+            const avoid: Array<MachineId> = [];
+
+            for (const row of before) {
+              const progress = decodeProgress(row.progress);
+
+              // Cancelled by a person since the machine left: leave it there
+              if (
+                row.state === "cancelled" &&
+                progress.handover?.dropped === false &&
+                row.created_at >= away.since
+              )
+                return;
+
+              // Refused it a moment ago
+              if (
+                row.state === "failed" &&
+                away.now - row.updated_at < refusedWait
+              )
+                avoid.push(decodeMachine(row.to_machine));
+            }
+
+            // Where an earlier move left it, not tidied yet, its archive is still to come
+            for (const row of yield* openRows)
+              if (row.session === session.id && row.state === "landed")
+                avoid.push(decodeMachine(row.from_machine));
+
+            const to = yield* relocation.placeAway(
+              session.id,
+              session.machine,
+              avoid,
+            );
+
+            if (Option.isNone(to)) return;
+
+            yield* handOver(session, to.value);
+          }),
+        );
+      }
+    });
+
     const start = Effect.fn("Moves.start")(function* (input: MoveStart) {
       const known = yield* sessions
         .get({ session: input.session })
@@ -555,15 +876,17 @@ export const layerSql = Layer.effect(
           `${row.title} isn't on ${yield* label(from)}, it's on ${yield* label(row.machine)}`,
         );
 
-      const open = yield* openRows;
-
-      const clash = open.find(
-        (each) =>
-          each.session === input.session ||
-          decodeIds(each.sessions).includes(input.session),
-      );
+      const clash = clashOf(yield* openRows, input.session, input.to);
 
       const title = row?.title ?? input.session;
+
+      if (
+        row !== undefined &&
+        input.to !== from &&
+        clash === undefined &&
+        !(yield* isConnected(from))
+      )
+        return yield* carryOn(row, from, input.to);
 
       const reason = startRefusal({
         title,
@@ -672,6 +995,7 @@ export const layerSql = Layer.effect(
             state: "cancelled",
             message: `Cancelled; ${row.title} is still on ${yield* label(row.from_machine)}`,
           });
+          yield* relocation.settled(decodeIds(row.sessions));
 
           yield* note(
             `Cancelled moving ${row.title} to ${yield* label(row.to_machine)}`,
@@ -705,8 +1029,9 @@ export const layerSql = Layer.effect(
                 (row) =>
                   ((row.state === "waiting" || row.state === "moving") &&
                     row.to_machine === change.machine) ||
-                  (row.state === "landed" &&
-                    row.from_machine === change.machine),
+                  (row.from_machine === change.machine &&
+                    (row.state === "landed" ||
+                      decodeProgress(row.progress).handover !== undefined)),
               ),
               (row) => background(row.id),
               { discard: true },
@@ -715,6 +1040,12 @@ export const layerSql = Layer.effect(
           logged("carrying on after a machine connected"),
         ),
       ),
+      Effect.forkScoped,
+    );
+
+    yield* Effect.sleep(handOverEvery).pipe(
+      Effect.andThen(sweep.pipe(logged("handing over"))),
+      Effect.forever,
       Effect.forkScoped,
     );
 

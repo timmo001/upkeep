@@ -104,4 +104,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "session_says", name: "message", type: "TEXT" },
   /** 1 while a start waits for a machine with room. */
   { table: "sessions", name: "queued", type: "INTEGER" },
+  /** What a stored message goes with besides its files, as JSON: its skills, or the command it runs. */
+  { table: "session_wakes", name: "sent", type: "TEXT" },
 ];

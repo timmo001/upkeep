@@ -86,7 +86,7 @@ import {
   type Role,
   Runner,
   type Rename,
-  type RunCommand,
+  RunCommand,
   type Focus,
   FocusFailed,
   type Say,
@@ -160,6 +160,7 @@ import {
   type OwnerRequest,
   type Refusal,
 } from "./owner.ts";
+import { handOverList } from "../moves/plan.ts";
 import { Snapshots } from "../moves/Snapshots.ts";
 import { type Placement, Relocation } from "./Relocation.ts";
 import { lacksMethod } from "./outdated.ts";
@@ -244,7 +245,19 @@ interface WakeRow {
   readonly message: string;
   readonly at: string;
   readonly files: string | null;
+  readonly sent: string | null;
 }
+
+/** What a stored message goes with besides its files: its skills, or the command it runs. */
+const Stored = Schema.fromJsonString(
+  Schema.Struct({
+    skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    command: Schema.optionalKey(RunCommand),
+  }),
+);
+
+const decodeStored = Schema.decodeUnknownSync(Stored);
+const encodeStored = Schema.encodeSync(Stored);
 
 /** A wake as the server sends one: a coordinator's may carry request files, which only the server can add. */
 type Sent = Wake & { readonly files?: ReadonlyArray<string> | undefined };
@@ -1000,15 +1013,22 @@ export const layerSql = Layer.effectContext(
     const storeWake = Effect.fnUntraced(function* (
       id: string,
       session: string,
-      input: Pick<Sent, "reason" | "message" | "files">,
+      input: {
+        readonly reason: Sent["reason"] | "said";
+        readonly message: string;
+        readonly files?: ReadonlyArray<string> | undefined;
+      },
+      extra?: typeof Stored.Type,
     ) {
       const at = yield* nowIso;
 
       const files =
         input.files === undefined ? null : encodeFileIds(input.files);
 
-      yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, files)
-        VALUES (${id}, ${session}, ${input.reason}, ${input.message}, ${at}, ${files}) ON CONFLICT (id) DO NOTHING`.pipe(
+      const sent = extra === undefined ? null : encodeStored(extra);
+
+      yield* sql`INSERT INTO session_wakes (id, session, reason, message, at, files, sent)
+        VALUES (${id}, ${session}, ${input.reason}, ${input.message}, ${at}, ${files}, ${sent}) ON CONFLICT (id) DO NOTHING`.pipe(
         Effect.orDie,
       );
     });
@@ -1030,7 +1050,8 @@ export const layerSql = Layer.effectContext(
         row === undefined ||
         row.queued === 1 ||
         row.state === "ended" ||
-        row.state === "compacting"
+        row.state === "compacting" ||
+        (yield* copies.leaving).has(id)
       )
         return "nothing" as const;
 
@@ -1039,16 +1060,42 @@ export const layerSql = Layer.effectContext(
       if (Option.isNone(client)) return "nothing" as const;
 
       for (const wake of yield* wakesOf(id)) {
-        const sent = yield* client.value["worker.message"]({
-          key: wake.id,
-          session: decodeSessionId(id),
-          message: wake.message,
-          ...(yield* attached(
-            wake.files === null ? undefined : decodeFileIds(wake.files),
-          )),
-        }).pipe(Effect.result);
+        const extra = wake.sent === null ? {} : decodeStored(wake.sent);
 
-        if (Result.isFailure(sent)) {
+        const files = yield* attached(
+          wake.files === null ? undefined : decodeFileIds(wake.files),
+        );
+
+        const command = extra.command;
+
+        const sent = yield* (
+          command === undefined
+            ? client.value["worker.message"]({
+                key: wake.id,
+                session: decodeSessionId(id),
+                message: wake.message,
+                ...(extra.skills !== undefined && { skills: extra.skills }),
+                ...files,
+              })
+            : client.value["worker.command"]({
+                key: command.key,
+                session: command.session,
+                name: command.name,
+                text: command.text,
+                ...(command.skills !== undefined && { skills: command.skills }),
+                ...(command.steer !== undefined && { steer: command.steer }),
+                ...files,
+              })
+        ).pipe(Effect.result);
+
+        if (
+          Result.isFailure(sent) &&
+          // A command the session refuses would hold up all behind it
+          !(
+            command !== undefined &&
+            Predicate.isTagged(sent.failure, "RunnerFailed")
+          )
+        ) {
           return Predicate.isTagged(sent.failure, "NotRunningHere")
             ? ("ended" as const)
             : ("nothing" as const);
@@ -1157,7 +1204,11 @@ export const layerSql = Layer.effectContext(
 
           const store = storeWake(key, row.id, input);
 
-          if (current.state === "compacting" || current.queued === 1) {
+          if (
+            current.state === "compacting" ||
+            current.queued === 1 ||
+            (yield* copies.leaving).has(row.id)
+          ) {
             yield* store;
 
             return "stored" as const;
@@ -4066,6 +4117,41 @@ export const layerSql = Layer.effectContext(
         return yield* new SkillsRefused({ message: refusal });
     });
 
+    /**
+     * Whether a session's copy could be handed over: a worker's, with a copy,
+     * on a machine whose worker stops it when cut off.
+     */
+    const carryable = Effect.fnUntraced(function* (row: Row) {
+      if (row.role === "coordinator" || row.queued === 1) return false;
+
+      if (toOwner(row).run !== undefined) return false;
+
+      if (!(yield* copies.usable(row.id, row.machine))) return false;
+
+      const machine = yield* machines
+        .get({ machine: MachineId.make(row.machine) })
+        .pipe(Effect.option);
+
+      return (
+        Option.isSome(machine) &&
+        machine.value.capabilities.handover === true &&
+        machine.value.restart?.reason !== "stopped"
+      );
+    });
+
+    /**
+     * Whether what's sent to a session is kept for later: it's on its way to
+     * another machine, or its own is away and it can be handed over, where
+     * it's sent once it lands.
+     */
+    const keptBack = Effect.fnUntraced(function* (row: Row) {
+      if ((yield* copies.leaving).has(row.id)) return true;
+
+      const client = yield* channel.worker(MachineId.make(row.machine));
+
+      return Option.isNone(client) && (yield* carryable(row));
+    });
+
     const say = Effect.fn("Sessions.say")(function* (input: Say) {
       const row = yield* requireRow(input.session);
 
@@ -4081,6 +4167,22 @@ export const layerSql = Layer.effectContext(
       );
 
       if (said.length > 0) return;
+
+      if (yield* keptBack(row)) {
+        yield* delivery.withPermits(1)(
+          storeWake(
+            input.key,
+            row.id,
+            { reason: "said", message: input.text, files: input.files },
+            input.skills === undefined ? undefined : { skills: input.skills },
+          ),
+        );
+        yield* claimKey(input.key, row.id);
+        // It may have come back while this was being kept
+        yield* deliverStored(row.id);
+
+        return;
+      }
 
       yield* attachable(row, input.skills);
 
@@ -4240,6 +4342,21 @@ export const layerSql = Layer.effectContext(
 
         yield* compact({ session: input.session });
         yield* claimKey(key, row.id);
+
+        return {};
+      }
+
+      if (yield* keptBack(row)) {
+        yield* delivery.withPermits(1)(
+          storeWake(
+            key,
+            row.id,
+            { reason: "said", message: "", files: input.files },
+            { command: input },
+          ),
+        );
+        yield* claimKey(key, row.id);
+        yield* deliverStored(row.id);
 
         return {};
       }
@@ -5325,6 +5442,82 @@ export const layerSql = Layer.effectContext(
       yield* publish(known.id);
     });
 
+    /** Picks where a session that's leaving `from` carries on, within its coordinator's list. */
+    const placeAway = Effect.fnUntraced(function* (
+      id: SessionId,
+      from: MachineId,
+      avoid: ReadonlyArray<MachineId>,
+    ) {
+      const row = yield* rowOf(id);
+
+      if (row === undefined) return Option.none<MachineId>();
+
+      const coordinator = yield* coordinators
+        .get({ coordinator: decodeCoordinatorId(row.owner_coordinator) })
+        .pipe(Effect.option);
+
+      const { coordinatorMachine } = yield* infra.settings();
+
+      const prefer = handOverList(
+        Option.getOrUndefined(coordinator)?.workerMachines ?? [],
+        from,
+        coordinatorMachine,
+      );
+
+      if (prefer === undefined) return Option.none<MachineId>();
+
+      return yield* machines
+        .place(
+          {
+            kind: "session",
+            runner: "headless",
+            tools: ["opencode"],
+            takesHandovers: true,
+            without: [from, ...avoid],
+            ...(prefer.length > 0 && { prefer }),
+          },
+          yield* liveByMachine,
+          { reserve: true },
+        )
+        .pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("NoMachine", () =>
+            Effect.succeed(Option.none<MachineId>()),
+          ),
+        );
+    });
+
+    /** A session being handed over has left its prompts behind: the copy asks again. */
+    const leftBehind = Effect.fnUntraced(function* (id: SessionId) {
+      const open = yield* held.list({
+        kinds: ["permission"],
+        states: ["open"],
+        area: "all",
+      });
+
+      for (const item of open)
+        if (item.about.session === id)
+          yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+    });
+
+    /** A move of these sessions is over, so what was kept for them can go. */
+    const settled = Effect.fnUntraced(function* (
+      ids: ReadonlyArray<SessionId>,
+    ) {
+      for (const id of ids) {
+        yield* publish(id);
+        yield* deliverStored(id);
+      }
+    });
+
+    /** The sessions with something kept to send them. */
+    const sentTo = sql<{
+      readonly session: string;
+    }>`SELECT DISTINCT session FROM session_wakes`.pipe(
+      Effect.orDie,
+      Effect.map((rows) => new Set(rows.map((row) => row.session))),
+    );
+
     return Context.make(
       Service,
       Service.of({
@@ -5355,7 +5548,14 @@ export const layerSql = Layer.effectContext(
     ).pipe(
       Context.add(
         Relocation,
-        Relocation.of({ relocate, republish: (session) => publish(session) }),
+        Relocation.of({
+          relocate,
+          republish: (session) => publish(session),
+          placeAway,
+          leftBehind,
+          settled,
+          sentTo,
+        }),
       ),
     );
   }),

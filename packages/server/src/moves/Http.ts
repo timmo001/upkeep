@@ -170,9 +170,10 @@ export const route = Layer.mergeAll(
           })
           .pipe(
             Effect.map(Option.some),
-            Effect.catchTag("NotACopy", () =>
-              Effect.succeed(Option.none<boolean>()),
-            ),
+            Effect.catchTags({
+              NotACopy: () => Effect.succeed(Option.none<boolean>()),
+              WrongCopy: () => Effect.succeed(Option.none<boolean>()),
+            }),
             Effect.orDie,
           );
 
