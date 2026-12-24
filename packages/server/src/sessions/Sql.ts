@@ -1042,7 +1042,11 @@ export const layerSql = Layer.effectContext(
     });
 
     /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
-    const deliverUnlocked = Effect.fnUntraced(function* (id: string) {
+    const deliverUnlocked = Effect.fnUntraced(function* (
+      id: string,
+      /** Takes the name and reason of each command the session refused. */
+      refused: Array<{ readonly name: string; readonly why: string }>,
+    ) {
       const row = yield* rowOf(id);
 
       if (
@@ -1103,6 +1107,13 @@ export const layerSql = Layer.effectContext(
         yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
           Effect.orDie,
         );
+
+        if (
+          command !== undefined &&
+          Result.isFailure(sent) &&
+          Predicate.isTagged(sent.failure, "RunnerFailed")
+        )
+          refused.push({ name: command.name, why: sent.failure.message });
       }
 
       return "nothing" as const;
@@ -1114,7 +1125,24 @@ export const layerSql = Layer.effectContext(
       // Stored wakes are about to be handed to it, so it goes back up first
       if ((yield* wakesOf(id)).length > 0) yield* goBack(id);
 
-      const outcome = yield* delivery.withPermits(1)(deliverUnlocked(id));
+      const refused: Array<{ readonly name: string; readonly why: string }> =
+        [];
+
+      const outcome = yield* delivery.withPermits(1)(
+        deliverUnlocked(id, refused),
+      );
+
+      // Told once, as the command is gone, and outside the lock a wake takes
+      for (const each of refused) {
+        const row = yield* rowOf(id);
+
+        if (row !== undefined)
+          yield* wakeCoordinator(
+            decodeCoordinatorId(row.owner_coordinator),
+            "worker",
+            `${row.title} (${row.id}) refused /${each.name}, which was kept for it, so it didn't run: ${each.why}`,
+          );
+      }
 
       if (outcome === "ended") {
         const row = yield* rowOf(id);
@@ -2248,6 +2276,10 @@ export const layerSql = Layer.effectContext(
 
       yield* launched(old);
 
+      // A successor started now would work beside the one that's leaving
+      if (old.state !== "ended" && (yield* keptBack(old)))
+        return yield* noRunner(old);
+
       const session = toSession(old);
       const { owner } = session;
       const coordinator = owner.coordinator;
@@ -2490,6 +2522,9 @@ export const layerSql = Layer.effectContext(
         return yield* new SessionEnded({ session: input.session });
 
       yield* launched(row);
+
+      // Refused while it's leaving, as messages are kept
+      if (yield* keptBack(row)) return yield* noRunner(row);
 
       const known = yield* machines
         .get({ machine: MachineId.make(row.machine) })
@@ -2771,6 +2806,8 @@ export const layerSql = Layer.effectContext(
         return yield* new SessionEnded({ session: input.session });
 
       yield* launched(row);
+
+      if (yield* keptBack(row)) return yield* noRunner(row);
 
       const done = yield* viaNewerWorker(
         row.machine,

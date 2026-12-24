@@ -138,9 +138,13 @@ export const handOverWait = (
  * How long even someone asking must wait, so the old machine has stopped: none
  * when it said it's going for good, else as long as its worker takes to stop
  * by itself. A worker that's only restarting may leave its agents working.
+ * Never for one stopped by hand, whose agents nothing has stopped.
  */
-export const fenceWait = (reason: Stopping | undefined): number =>
-  reason === "shutting-down" || reason === "stopped" ? 0 : handOverAfter;
+export const fenceWait = (reason: Stopping | undefined): number | undefined => {
+  if (reason === "stopped") return undefined;
+
+  return reason === "shutting-down" ? 0 : handOverAfter;
+};
 
 /**
  * Since when a machine has been away as far as this server can say: never

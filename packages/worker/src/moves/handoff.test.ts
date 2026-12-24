@@ -70,6 +70,27 @@ propTest(
 );
 
 propTest(
+  "a session carried on from its copy says its machine went away and what may be missing, not that it moved",
+  property(word, word, gen.bool(), (from, to, running) => {
+    const text = handoffOf({
+      from,
+      to,
+      running,
+      carriedOn: true,
+      landing: undefined,
+      pack: CheckoutPack.cases.Plain.make({ directory: "/old" }),
+      workers: [],
+    });
+
+    expect(text).toContain(`${capitalise(from)} went away`);
+    expect(text).toContain(`from its last copy on ${capitalise(to)}`);
+    expect(text).toContain("Anything done after that copy isn't here");
+    expect(text).not.toContain("moved this session");
+    expect(text).not.toContain("stopping the turn");
+  }),
+);
+
+propTest(
   "a handoff lists the workers that moved with the session and where each works",
   property(
     gen.array(word, { minLength: 1, maxLength: 4 }),

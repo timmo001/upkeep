@@ -206,6 +206,7 @@ test("each way a machine goes away has its wait, and a worker stopped by hand ha
 
   expect(handOverWait("stopped")).toBeUndefined();
   expect(fenceWait("shutting-down")).toBe(0);
+  expect(fenceWait("stopped")).toBeUndefined();
 });
 
 test("a machine is away no longer than the server has been up", () => {

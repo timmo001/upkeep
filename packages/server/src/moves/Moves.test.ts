@@ -9,6 +9,8 @@
  * failing pack or landing leaving the originals alone.
  */
 import { expect, test } from "bun:test";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
 import { MachineId, SessionId } from "@upkeep/api/ids";
 import { MoveId, moveEnded, type Move } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
@@ -900,6 +902,114 @@ test("someone asking skips the wait after a shutdown, but not for a lost link", 
       yield* settle;
 
       expect((yield* on(session.id)).machine).toBe(beta);
+    }),
+  );
+});
+
+test("someone asking is refused while the old worker is stopped by hand", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const moves = yield* Service;
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha", undefined, "stopped");
+      yield* passed("3600 seconds");
+
+      const refusal = yield* moves
+        .start({ session: session.id, to: beta })
+        .pipe(Effect.flip);
+
+      expect(refusal.message).toContain("stopped by hand");
+      expect((yield* on(session.id)).machine).toBe(alpha);
+    }),
+  );
+});
+
+test("while a session is leaving, compact, a model change and a fresh session are refused; a kept command it refuses once landed is told to its coordinator once", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const sessions = yield* Sessions.Service;
+      const session = yield* builder;
+      const coordinators = yield* Coordinators.Service;
+
+      const chief = yield* sessions.start({
+        title: "Coordinator: general",
+        role: "coordinator",
+        why: "To be told",
+        prompt: "go",
+        coordinator: session.owner.coordinator,
+        machine: beta,
+      });
+
+      yield* coordinators.attachSession({
+        coordinator: session.owner.coordinator,
+        session: chief.id,
+      });
+
+      yield* sessions.observe({ session: session.id, state: "idle" });
+      yield* copied(session.id);
+
+      const held = yield* Held.Service;
+      const cards = held.list({ kinds: ["permission"], states: ["open"] });
+
+      yield* held.hold({
+        key: `permission:${session.id}:per_1`,
+        kind: "permission",
+        coordinator: session.owner.coordinator,
+        title: "Run it?",
+        summary: "A command",
+        choices: [],
+        about: { session: session.id },
+        urgent: true,
+      });
+
+      expect(yield* cards).toHaveLength(1);
+
+      yield* fixture.disconnect("alpha");
+
+      const command = (key: string, name: string) =>
+        sessions.command({ key, session: session.id, name, text: "" });
+
+      yield* command("c-1", "init");
+      yield* command("c-2", "nope");
+
+      const refused = yield* Effect.all([
+        sessions.compact({ session: session.id }).pipe(Effect.flip),
+        sessions
+          .setModel({
+            session: session.id,
+            model: { providerID: "a", id: "b" },
+          })
+          .pipe(Effect.flip),
+        sessions
+          .fresh({ session: session.id, handover: "Carry on" })
+          .pipe(Effect.flip),
+      ]);
+
+      expect(refused.map((error) => error._tag)).toEqual([
+        "NoRunner",
+        "NoRunner",
+        "NoRunner",
+      ]);
+
+      yield* passed("10 minutes");
+      yield* passed("15 seconds");
+
+      // The card asked on the old machine is taken back
+      expect(yield* cards).toEqual([]);
+
+      expect(
+        (yield* fixture.commands).map((each) => [each.machine, each.name]),
+      ).toEqual([["beta", "init"]]);
+
+      expect(
+        (yield* fixture.delivered).filter((each) =>
+          each.message.includes("refused /nope"),
+        ),
+      ).toHaveLength(1);
     }),
   );
 });

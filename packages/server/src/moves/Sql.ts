@@ -716,7 +716,14 @@ export const layerSql = Layer.effect(
           `${offline}, and carrying a session on needs a newer worker on both machines`,
         );
 
-      if (away.now - away.since < fenceWait(away.reason))
+      const wait = fenceWait(away.reason);
+
+      if (wait === undefined)
+        return yield* refused(
+          `Upkeep was stopped by hand on ${yield* label(from)}, so its agents may still be working there. Start Upkeep on it again, or shut it down with Upkeep running`,
+        );
+
+      if (away.now - away.since < wait)
         return yield* refused(
           `${offline}. It may not have stopped working yet, so try again in a few minutes`,
         );

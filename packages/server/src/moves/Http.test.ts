@@ -378,6 +378,13 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
           yield* put(worker.id, onAlpha, copy),
         ];
 
+        // Another session's copy sent for this one replaces nothing
+        const wrong = yield* put(
+          worker.id,
+          onAlpha,
+          copy.replaceAll(worker.id, "ses_other"),
+        );
+
         yield* snapshots.copyToMove(worker.id, alpha, MoveId.make("mv_copy"));
 
         const kept = yield* (yield* Packs).read("mv_copy");
@@ -424,6 +431,7 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
 
         return {
           statuses,
+          wrong,
           same: stored === copy,
           skipped,
           headed,
@@ -442,6 +450,7 @@ test("a session's copy is taken gzipped from the machine it's on alone, and only
   );
 
   expect(outcome.statuses).toEqual([401, 404, 404, 404, 404, 400, 200]);
+  expect(outcome.wrong).toBe(400);
   expect(outcome.same).toBe(true);
   expect(outcome.skipped).toBe(200);
   expect(outcome.headed).toEqual([200, 400, 400, 400, 400]);
