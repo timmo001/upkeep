@@ -103,7 +103,7 @@ import { newId } from "../store/ids.ts";
 import { choiceOfVerdict, splitAnswer } from "./answer.ts";
 import { takesWords } from "../held/stopped.ts";
 import { askedAs, promptOf, sameCard, threadName, withNote } from "./card.ts";
-import { learnInboxAddress } from "./address.ts";
+import { inboxAddress, learnInboxAddress, promptThread } from "./address.ts";
 import {
   aboutOf,
   plan,
@@ -401,6 +401,15 @@ export const layerSql = Layer.effect(
         ),
       );
 
+    /** A card can't wait on an address, so one that can't be kept is only logged. */
+    const keepAddress = (door: string, url: string) =>
+      learnInboxAddress(door, url).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Couldn't keep the Inbox's address", cause),
+        ),
+      );
+
     /** Sends through the primary door and records the thread and the message. */
     const post = Effect.fn("Inbox.post")(function* (input: Send, as: Posting) {
       const primary = (yield* readDoors).find((door) => door.primary);
@@ -425,13 +434,7 @@ export const layerSql = Layer.effect(
       );
 
       // A card can't wait on this, so one that fails is only logged
-      if (sent.url !== undefined)
-        yield* learnInboxAddress(sent.url).pipe(
-          Effect.provideService(SqlClient.SqlClient, sql),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Couldn't keep the Inbox's address", cause),
-          ),
-        );
+      if (sent.url !== undefined) yield* keepAddress(primary.machine, sent.url);
 
       const at = DateTime.formatIso(yield* DateTime.now);
 
@@ -574,18 +577,17 @@ export const layerSql = Layer.effect(
         return undefined;
       });
 
-    /** What a permission's card says about having a thread to itself. */
-    const ownThread = (item: Held, missing: boolean) =>
+    /** What a permission's card says about not being in its work's thread. */
+    const ownThread = (item: Held, missing: boolean, shared = false) =>
       Effect.gen(function* () {
         const near = item.permission?.nearThread;
-        const inboxUrl = item.permission?.inboxUrl;
 
         if (
           !missing &&
           item.permission?.workTitle !== undefined &&
           near !== undefined
         )
-          return `This work has no Inbox thread yet. The nearest is ${threadLinks(literal(near.title), near.thread, inboxUrl)}.`;
+          return `This work has no Inbox thread yet. The nearest is ${threadLinks(literal(near.title), near.thread, item.permission.inboxUrl)}.`;
 
         const why = missing
           ? "The work's Inbox thread couldn't be found"
@@ -595,7 +597,16 @@ export const layerSql = Layer.effect(
 
         const nearest = yield* nearestThread(item);
 
-        return `${why}, so this has a thread of its own.${
+        // Its address is that of the Inbox that holds it
+        const inboxUrl =
+          nearest === undefined
+            ? undefined
+            : yield* inboxAddress(nearest.door).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.orDie,
+              );
+
+        return `${why}${shared ? "." : ", so this has a thread of its own."}${
           nearest === undefined
             ? ""
             : ` Closest thread: ${threadLinks(threadName(nearest.id, nearest.subject), nearest.id, inboxUrl)}`
@@ -617,17 +628,37 @@ export const layerSql = Layer.effect(
     };
 
     /**
-     * A permission goes in its work's own thread, else one of its own. It's
-     * linked to no session: a reply that answers nothing there is the work's
-     * or the coordinator's, not for the session that's waiting.
+     * A permission goes in its work's own thread, else the one its work's
+     * permissions are asked in, else one of its own. It's linked to no
+     * session: a reply that answers nothing there is the work's or the
+     * coordinator's, not for the session that's waiting.
      */
     const sendPermission = (item: Held, payload: InboxPayload) =>
       Effect.gen(function* () {
         const context = item.permission;
-        const thread = context?.workThread ?? payload.thread;
+        const workThread = context?.workThread ?? payload.thread;
+
+        // Only for a prompt the server placed with its work
+        const shared =
+          workThread !== undefined ||
+          context?.asker === undefined ||
+          item.about.work === undefined
+            ? undefined
+            : yield* promptThread(item.about.work).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.orDie,
+              );
+
+        const thread = workThread ?? shared;
 
         if (thread !== undefined) {
-          const body = yield* worded(thread, payload.body, false);
+          const body = yield* worded(
+            thread,
+            shared === undefined
+              ? payload.body
+              : withNote(payload.body, yield* ownThread(item, false, true)),
+            false,
+          );
 
           const sent = yield* post(
             {
@@ -657,7 +688,7 @@ export const layerSql = Layer.effect(
             ? payload.body
             : withNote(
                 payload.body,
-                yield* ownThread(item, thread !== undefined),
+                yield* ownThread(item, workThread !== undefined),
               );
 
         return yield* post(
@@ -1583,6 +1614,9 @@ export const layerSql = Layer.effect(
     });
 
     const threads = Effect.fn("Inbox.threads")(function* (input: ThreadFilter) {
+      if (input.answeredAt !== undefined)
+        yield* keepAddress(input.answeredAt.door, input.answeredAt.url);
+
       const rows =
         yield* sql<ThreadRow>`SELECT * FROM inbox_threads WHERE ${sql.and([
           sql`1 = 1`,

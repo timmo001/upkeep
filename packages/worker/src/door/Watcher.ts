@@ -71,7 +71,10 @@ import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { DoorConfig } from "./Door.ts";
 import { runningElsewhere } from "./Elsewhere.ts";
-import { make as makePlannotator } from "./Plannotator.ts";
+import {
+  make as makePlannotator,
+  type PlannotatorFailed,
+} from "./Plannotator.ts";
 import { due } from "./schedule.ts";
 
 export const every = Duration.seconds(30);
@@ -212,6 +215,17 @@ const Read = Schema.Struct({
     messages: Schema.Array(Message),
     questions: Schema.optionalKey(Schema.Array(Question)),
   }),
+  /** The thread's full address, from this Inbox. */
+  url: Schema.optionalKey(Schema.String),
+});
+
+/** The newest thread of a folder, and one thread read only for its address. */
+const Newest = Schema.Struct({
+  threads: Schema.Array(Schema.Struct({ thread_id: Schema.String })),
+});
+
+const Addressed = Schema.Struct({
+  url: Schema.optionalKey(Schema.String),
 });
 
 /** An answer as the text the server reads: the choices picked, then the note written with them; else what he wrote instead. */
@@ -306,6 +320,10 @@ export const make = Effect.gen(function* () {
   let known:
     { readonly at: number; readonly roots: ReadonlyArray<string> } | undefined;
 
+  /** The full address the latest read gave, and whether one has been looked for with nothing read. */
+  let answeredAt: string | undefined;
+  let lookedForAddress = false;
+
   const present = (root: string, now: number) =>
     now - (absent.get(root) ?? Number.NEGATIVE_INFINITY) >=
     Duration.toMillis(wideEvery);
@@ -327,6 +345,58 @@ export const make = Effect.gen(function* () {
     }
 
     return known?.roots ?? [];
+  });
+
+  /** The Inbox refusing a folder that isn't on this machine. */
+  const noFolder = (failed: PlannotatorFailed) =>
+    failed.code === "validation_error" &&
+    failed.message.includes("no such folder");
+
+  /**
+   * A card links to this Inbox even when the door has no thread of its own to
+   * read, so once per run it reads one thread for its address. A read with no
+   * session leaves his replies unread.
+   */
+  const lookForAddress = Effect.fnUntraced(function* (now: number) {
+    if (lookedForAddress || answeredAt !== undefined) return;
+
+    const roots = yield* wideRoots(now);
+
+    // The Inbox didn't answer, so the next pass asks
+    if (known === undefined) return;
+
+    lookedForAddress = true;
+
+    for (const root of roots.filter((each) => present(each, now))) {
+      const listed = yield* call(
+        "read_thread",
+        { project_path: root, include_resolved: true, limit: 1 },
+        Newest,
+      ).pipe(
+        Effect.catchTag("PlannotatorFailed", (failed) =>
+          Effect.sync(() => {
+            if (noFolder(failed)) absent.set(root, now);
+
+            return { threads: [] };
+          }),
+        ),
+        Effect.option,
+      );
+
+      const thread = Option.getOrUndefined(listed)?.threads[0];
+
+      if (thread === undefined) continue;
+
+      const read = yield* call(
+        "read_thread",
+        { thread_id: thread.thread_id, limit: 1 },
+        Addressed,
+      ).pipe(Effect.option);
+
+      answeredAt = Option.getOrUndefined(read)?.url;
+
+      if (answeredAt !== undefined) return;
+    }
   });
 
   /**
@@ -365,6 +435,8 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.option);
 
     if (Option.isNone(read)) return false;
+
+    if (read.value.url !== undefined) answeredAt = read.value.url;
 
     const messages = read.value.thread.messages;
 
@@ -773,10 +845,7 @@ export const make = Effect.gen(function* () {
           }),
           Effect.catchTag("PlannotatorFailed", (failed) =>
             Effect.sync(() => {
-              if (
-                failed.code === "validation_error" &&
-                failed.message.includes("no such folder")
-              ) {
+              if (noFolder(failed)) {
                 absent.set(task.root, now);
                 task.mark?.last.set(task.mark.key, now);
               }
@@ -862,7 +931,12 @@ export const make = Effect.gen(function* () {
 
     // Threads the server has only because a reply created them belong to the
     // sessions' side, which looks at them while their session is watched
-    const threads = (yield* inbox.threads({})).filter(
+    const threads = (yield* inbox.threads(
+      // The server writes it only when it changed
+      answeredAt === undefined
+        ? {}
+        : { answeredAt: { door: identity.machine, url: answeredAt } },
+    )).filter(
       (thread) =>
         thread.door === identity.machine && thread.subject !== thread.id,
     );
@@ -913,6 +987,8 @@ export const make = Effect.gen(function* () {
     yield* Effect.forEach(threads, (thread) => watch(thread.id, now, true), {
       discard: true,
     });
+
+    yield* lookForAddress(now);
   });
 
   return { pass };

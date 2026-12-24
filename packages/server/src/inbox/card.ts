@@ -3,6 +3,7 @@
  * goes: the prompt, which a thread must never have twice, and a line on why
  * the card has a thread of its own. Pure.
  */
+import { unlinked } from "@upkeep/api/held/permission-format";
 
 /** The line under `:::question`, which is all the Inbox compares to call a card a repeat. */
 const prompt = /^(:::question.*\n)(.*)$/m;
@@ -47,5 +48,5 @@ export const threadName = (id: string, subject: string) => {
   const name =
     subject === id ? "" : subject.replace(/[[\]`*_<>|\\\s]+/g, " ").trim();
 
-  return name === "" ? "open it" : name;
+  return name === "" ? "open it" : unlinked(name);
 };

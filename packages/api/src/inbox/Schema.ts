@@ -149,6 +149,13 @@ export interface Withdraw extends Schema.Schema.Type<typeof Withdraw> {}
 export const ThreadFilter = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
   work: Schema.optionalKey(WorkId),
+  /**
+   * From a door's worker: what a read of its Inbox gave as a thread's address,
+   * so cards can link there. An older server ignores it.
+   */
+  answeredAt: Schema.optionalKey(
+    Schema.Struct({ door: MachineId, url: Schema.String }),
+  ),
 });
 
 export interface ThreadFilter extends Schema.Schema.Type<typeof ThreadFilter> {}

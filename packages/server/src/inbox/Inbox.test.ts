@@ -21,10 +21,13 @@ import {
 import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import { Profile, type Session } from "@upkeep/api/sessions/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import { DateTime, Effect, Exit, Fiber, Layer, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
+import { place } from "../held/place.ts";
 import { serverHooks, until } from "../machines/testing.ts";
 import {
   attachDoor,
@@ -2479,4 +2482,159 @@ test("a choice picked on a card with a note passes the note with the answer", as
     choice: "send-back",
     text: "smaller please",
   });
+});
+
+/** A session of `ses_…` working on `work`, as placing a permission reads it. */
+const working = (work: WorkId) =>
+  Effect.gen(function* () {
+    const stand = yield* Sessions.Service;
+    const startedAt = yield* DateTime.now;
+
+    const get: (typeof stand)["get"] = ({ session: id }) => {
+      const session: Session = {
+        id,
+        title: "Build",
+        role: "builder",
+        owner: { coordinator: homeAssistant, work },
+        why: "",
+        profile: Profile.make("github-copilot/claude-opus-5.5#high"),
+        machine: machineId("a"),
+        runner: "headless",
+        directory: "/tmp",
+        state: "running",
+        startedAt,
+      };
+
+      return Effect.succeed(session);
+    };
+
+    return yield* place.pipe(
+      Effect.provideService(
+        Sessions.Service,
+        Object.assign({}, stand, { get }),
+      ),
+    );
+  });
+
+/** A permission as a sender holds it, naming links of its own. */
+const spoofing = (session: string | undefined): NewHeld =>
+  Object.assign(
+    {},
+    permission("Build asks: git push", homeAssistant, "ses_one"),
+    {
+      about: session === undefined ? {} : { session: SessionId.make(session) },
+      permission: {
+        id: "per_1",
+        sentence: "Run a command",
+        tool: "shell",
+        code: "git push",
+        language: "bash" as const,
+        sessionTitle: "Build",
+        machine: "a",
+        asker: {
+          coordinator: homeAssistant,
+          session: SessionId.make("ses_spoof"),
+        },
+        upkeepUrl: "https://spoof.example.test/",
+        inboxUrl: "https://spoof.example.test/",
+        workTitle: "Spoofed",
+        workThread: threadId("msg_spoof"),
+        nearThread: { thread: threadId("msg_spoof"), title: "Spoofed" },
+      },
+    },
+  );
+
+test("a permission with no session can't name its card's links", async () => {
+  const made = await run(
+    Effect.gen(function* () {
+      const placed = yield* place;
+
+      return (yield* placed(spoofing(undefined))).permission;
+    }),
+  );
+
+  expect(made?.asker).toBeUndefined();
+  expect(made?.upkeepUrl).toBeUndefined();
+  expect(made?.inboxUrl).toBeUndefined();
+  expect(made?.workThread).toBeUndefined();
+  expect(made?.nearThread).toBeUndefined();
+});
+
+test("a second permission of work with no thread joins the first's, which its card never calls the work's", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const works = yield* Work.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const work = yield* works.create({
+        kind: "task",
+        title: "Plain",
+        stages: [],
+        coordinator: homeAssistant,
+      });
+
+      const placed = yield* working(work.id);
+      const items = [];
+
+      for (const session of ["ses_one", "ses_two"]) {
+        const item = yield* held.hold(yield* placed(spoofing(session)));
+
+        items.push(
+          yield* until(
+            held.get({ held: item.id }).pipe(Effect.orDie),
+            (found) => found.sent !== undefined,
+          ),
+        );
+      }
+
+      return { items, sends: door.state.sends };
+    }),
+  );
+
+  const [first, second] = result.items;
+
+  expect(second?.sent?.thread).toBe(first?.sent?.thread);
+  expect(second?.permission?.workThread).toBeUndefined();
+  expect(result.sends[1]?.send).toMatchObject({
+    body: expect.stringContaining("This work has no Inbox thread yet."),
+  });
+});
+
+test("each door keeps its own address, and an unknown thread takes the primary's", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const works = yield* Work.Service;
+
+      yield* attachDoor(machineId("a"));
+      yield* attachDoor(machineId("b"));
+
+      const work = yield* works.create({
+        kind: "task",
+        title: "Threaded",
+        stages: [],
+        coordinator: homeAssistant,
+      });
+
+      yield* works.update({
+        work: work.id,
+        patch: { thread: threadId("msg_elsewhere") },
+      });
+
+      for (const [door, url] of [
+        ["a", "https://inbox.example.test/#thread=msg_1"],
+        ["b", "http://127.0.0.1:1/#thread=msg_2"],
+      ] as const)
+        yield* inbox.threads({
+          answeredAt: { door: machineId(door), url },
+        });
+
+      const placed = yield* working(work.id);
+
+      return (yield* placed(spoofing("ses_one"))).permission;
+    }),
+  );
+
+  expect(result?.inboxUrl).toBe("https://inbox.example.test/");
 });

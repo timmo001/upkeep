@@ -94,7 +94,12 @@ const threads = ServerRpcs.toLayerHandler(
   Effect.gen(function* () {
     const inbox = yield* Service;
 
-    return (input) => inbox.threads(input);
+    // A worker may say only where its own machine's Inbox answers
+    return (input) =>
+      (input.answeredAt === undefined
+        ? Effect.void
+        : requireMachine(input.answeredAt.door)
+      ).pipe(Effect.andThen(inbox.threads(input)));
   }),
 );
 

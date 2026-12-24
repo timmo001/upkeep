@@ -23,7 +23,7 @@ import { type BranchClaim, Link, type Work } from "@upkeep/api/work/Schema";
 import { Service as Works } from "@upkeep/api/work/Service";
 import { DateTime, Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { inboxAddress, talkThread } from "../inbox/address.ts";
+import { inboxAddress, talkThread, threadDoor } from "../inbox/address.ts";
 import { ServerConfig } from "../store/Config.ts";
 
 const unsure = "Not certain which piece of work this session is on";
@@ -35,6 +35,7 @@ const withoutLinks = ({
   asker: _asker,
   upkeepUrl: _upkeepUrl,
   inboxUrl: _inboxUrl,
+  workThread: _workThread,
   nearThread: _nearThread,
   ...context
 }: typeof PermissionContext.Type) => context;
@@ -167,22 +168,34 @@ export const place = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const sql = yield* SqlClient.SqlClient;
 
+  /** The full address of the Inbox that holds a thread, or the primary one's for a thread Upkeep doesn't know. */
+  const inboxOf = (thread: string) =>
+    Effect.gen(function* () {
+      const door =
+        (yield* threadDoor(thread)) ??
+        (yield* inbox.doors()).find((each) => each.primary)?.machine;
+
+      return door === undefined ? undefined : yield* inboxAddress(door);
+    }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+
   /** The server's own address and the Inbox's, each when another device can open it. */
-  const addresses = Effect.gen(function* () {
-    const upkeepUrl = URL.canParse(config.publicUrl)
-      ? new URL(config.publicUrl)
-      : undefined;
+  const addresses = (thread: string | undefined) =>
+    Effect.gen(function* () {
+      const upkeepUrl = URL.canParse(config.publicUrl)
+        ? new URL(config.publicUrl)
+        : undefined;
 
-    const inboxUrl = yield* inboxAddress.pipe(
-      Effect.provideService(SqlClient.SqlClient, sql),
-    );
+      const inboxUrl =
+        thread === undefined ? undefined : yield* inboxOf(thread);
 
-    return {
-      ...(upkeepUrl !== undefined &&
-        /^https?:$/.test(upkeepUrl.protocol) && { upkeepUrl: upkeepUrl.href }),
-      ...(inboxUrl !== undefined && { inboxUrl }),
-    };
-  });
+      return {
+        ...(upkeepUrl !== undefined &&
+          /^https?:$/.test(upkeepUrl.protocol) && {
+            upkeepUrl: upkeepUrl.href,
+          }),
+        ...(inboxUrl !== undefined && { inboxUrl }),
+      };
+    });
 
   /** For work with no thread of its own, the nearest to link to. */
   const near = (work: Work | undefined, thread: string | undefined) =>
@@ -242,14 +255,15 @@ export const place = Effect.gen(function* () {
         })),
       });
 
+    // A thread made for a permission isn't the work's: the card is still
+    // posted there, but never links it as the work's
     const thread =
       work === undefined
         ? undefined
         : (threadsOf(work)[0] ??
-          (yield* inbox.threads({ work: work.id }))
-            .map((each) => each.id)
-            .toSorted()
-            .at(-1));
+          (yield* talkThread(work.id).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+          )));
 
     const repo = Option.getOrUndefined(
       Option.orElse(repoOf(context.refs?.repo), () =>
@@ -273,9 +287,11 @@ export const place = Effect.gen(function* () {
         ? ""
         : session.why.trim();
 
+    const nearest = yield* near(work, thread);
+    const linkedThread = thread ?? nearest.nearThread?.thread;
+
     const permission: PermissionContext = {
-      // Where a card links to is the server's alone to say
-      ...withoutLinks(context),
+      ...context,
       sentence:
         context.tool === "shell"
           ? `${context.sentence} on ${machine}`
@@ -287,8 +303,8 @@ export const place = Effect.gen(function* () {
       ...(why !== "" && { why }),
       ...(work === undefined ? { unsure } : { workTitle: work.title }),
       ...(thread !== undefined && { workThread: thread }),
-      ...(yield* addresses),
-      ...(yield* near(work, thread)),
+      ...(yield* addresses(linkedThread)),
+      ...nearest,
     };
 
     return {
@@ -304,7 +320,14 @@ export const place = Effect.gen(function* () {
     } satisfies NewHeld;
   });
 
-  return (input: NewHeld) => {
+  return (sent: typeof NewHeld.Type) => {
+    // Where a card links to is the server's alone to say, so what was sent
+    // goes first, whatever happens after
+    const input: typeof NewHeld.Type =
+      sent.permission === undefined
+        ? sent
+        : { ...sent, permission: withoutLinks(sent.permission) };
+
     const { permission, about } = input;
 
     return input.kind !== "permission" ||

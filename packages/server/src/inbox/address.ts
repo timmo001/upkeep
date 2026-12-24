@@ -1,7 +1,7 @@
 /**
  * The addresses and threads a permission's card links to that the Inbox
- * service knows: the Inbox's full address, as its own sends give it, and the
- * thread a piece of work is talked about in.
+ * service knows: each Inbox's full address, as its sends and reads give it,
+ * and the threads a piece of work is talked about or asked in.
  */
 import type { InboxThreadId, WorkId } from "@upkeep/api/ids";
 import { Effect } from "effect";
@@ -24,28 +24,59 @@ const fullAddress = (url: string) => {
   return found.href;
 };
 
-/** Keeps what the latest send said of the Inbox's address. */
-export const learnInboxAddress = (url: string) =>
+/**
+ * Keeps what the latest send or read said of one Inbox's address, writing only
+ * when it changed.
+ */
+export const learnInboxAddress = (door: string, url: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const address = fullAddress(url);
 
     // It was published once and isn't now, so the old address opens nothing
     yield* address === undefined
-      ? sql`DELETE FROM inbox_address`
-      : sql`INSERT INTO inbox_address (id, url) VALUES (1, ${address})
-          ON CONFLICT (id) DO UPDATE SET url = excluded.url`;
+      ? sql`DELETE FROM inbox_addresses WHERE door = ${door}`
+      : sql`INSERT INTO inbox_addresses (door, url) VALUES (${door}, ${address})
+          ON CONFLICT (door) DO UPDATE SET url = excluded.url
+          WHERE url <> excluded.url`;
   });
 
-export const inboxAddress = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
+export const inboxAddress = (door: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
 
-  const [row] = yield* sql<{
-    readonly url: string;
-  }>`SELECT url FROM inbox_address WHERE id = 1`;
+    const [row] = yield* sql<{
+      readonly url: string;
+    }>`SELECT url FROM inbox_addresses WHERE door = ${door}`;
 
-  return row?.url;
-});
+    return row?.url;
+  });
+
+/** The door whose Inbox holds a thread, when Upkeep knows the thread. */
+export const threadDoor = (thread: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    const [row] = yield* sql<{
+      readonly door: string;
+    }>`SELECT door FROM inbox_threads WHERE id = ${thread}`;
+
+    return row?.door;
+  });
+
+/** The newest thread of a piece of work made for a permission. */
+export const promptThread = (work: WorkId) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    const [row] = yield* sql<{
+      readonly id: InboxThreadId;
+    }>`SELECT id FROM inbox_threads
+      WHERE work = ${work} AND permission_only = 1
+      ORDER BY id DESC LIMIT 1`;
+
+    return row?.id;
+  });
 
 /** The newest thread of a piece of work that isn't one made for a permission. */
 export const talkThread = (work: WorkId) =>
