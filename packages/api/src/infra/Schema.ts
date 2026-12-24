@@ -117,7 +117,7 @@ export const Settings = Schema.Struct({
   pushFirst: Schema.Array(RepoSlug),
   /** What catch-up reads for him beyond his repositories, in plain words. */
   interests: Schema.Array(Schema.NonEmptyString),
-  /** The user's name: Just ask's messages are known by it, and a light user is told it will check a change. */
+  /** The user's name: Just ask's messages are known by it. */
   ownerName: Schema.optionalKey(Schema.NonEmptyString),
   /** The user's Home Assistant person, so a message on Just ask says whether they're home. */
   ownerPerson: Schema.optionalKey(Person),
