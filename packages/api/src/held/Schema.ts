@@ -383,14 +383,21 @@ export const PulledBack = Schema.Struct({
 
 export interface PulledBack extends Schema.Schema.Type<typeof PulledBack> {}
 
-/** The words every surface shows for a pulled-back item. */
+/** The words every surface shows for a pulled-back item. A wiki change an agent decided says only that. */
 export const pulledBackLine = (item: {
+  readonly kind: HeldKind;
   readonly coordinator: string;
   readonly pulledBack?: PulledBack;
-}) =>
-  item.pulledBack === undefined
-    ? undefined
-    : `Pulled back by ${item.coordinator}: ${item.pulledBack.reason}`;
+}) => {
+  if (item.pulledBack === undefined) return undefined;
+
+  const { reason } = item.pulledBack;
+
+  return item.kind === "wiki-change" &&
+    /^(Approved|Rejected) by the agent /.test(reason)
+    ? reason
+    : `Pulled back by ${item.coordinator}: ${reason}`;
+};
 
 /** A script a command runs inline, shown on its own as well as in the command. */
 export const PermissionScript = Schema.Struct({
