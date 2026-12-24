@@ -19,7 +19,9 @@ object Address {
   // The previous app kept its push options as a JSON string under this key
   private const val LEGACY_PUSH = "push"
   private const val SUBSCRIPTION = "subscription"
-  private const val PUSH_KEY = "pushKey"
+  // Was `pushKey`: renamed so each phone replaces its address once, as earlier apps could register twice at once and
+  // be left with one that never works
+  private const val PUSH_KEY = "registeredPushKey"
   private const val REPLACED = "replacedSubscription"
 
   /** The address the app opens, or null before one is given. */
