@@ -46,6 +46,15 @@ main {
   margin: 0 0 var(--gw-space-3);
 }
 
+.shared {
+  margin: 0;
+  color: var(--gw-color-text-strong);
+}
+
+.shared:empty {
+  display: none;
+}
+
 .error {
   margin: var(--gw-space-2) 0 0;
   color: var(--gw-color-danger);

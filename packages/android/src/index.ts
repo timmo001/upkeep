@@ -29,8 +29,6 @@ const Phone = Schema.Struct({ name: Schema.String });
 /** A redeemed pairing code: the phone's own token and its name. */
 const Redeemed = Schema.Struct({ token: Schema.String, name: Schema.String });
 
-const mobile = await connectMobile(mobileConfig, {});
-
 /** An element of the page, if it's there and of the type it should be. */
 const find = <E extends Element>(
   selector: string,
@@ -51,6 +49,25 @@ const unreachable = find("gw-card#unreachable", GwCard);
 const say = (where: Element | null, message: string) => {
   if (where !== null) where.textContent = message;
 };
+
+// This page has no box for a share, so its files go back to the shell. One the
+// app opened with arrives while this is still connecting
+const connecting = connectMobile(mobileConfig, {
+  onShare: (share) => {
+    void connecting.then(async (connected) => {
+      await connected.releaseShare(share.files?.map((file) => file.id) ?? []);
+
+      // With an address kept, the phone is past pairing
+      if ((await connected.call("address", Address)).url === "")
+        say(
+          find(".shared", HTMLElement),
+          "Pair this phone with Upkeep first, then share again.",
+        );
+    });
+  },
+});
+
+const mobile = await connecting;
 
 /** Whether an address is on the home network, which Android 17 asks about first. */
 const onLocalNetwork = ({ hostname }: URL) =>
