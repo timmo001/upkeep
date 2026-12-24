@@ -150,6 +150,15 @@ const decodeMoveId = Schema.decodeUnknownSync(MoveIdSchema);
 const decodeMachine = Schema.decodeUnknownSync(MachineIdSchema);
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
+/** Only what a move is told of its progress, so a row kept with less of it still lists. */
+const decodeHandover = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      handover: Schema.optionalKey(Schema.Struct({ dropped: Schema.Boolean })),
+    }),
+  ),
+);
+
 const toMove = (row: Row): Move => ({
   id: decodeMoveId(row.id),
   session: decodeSession(row.session),
@@ -161,6 +170,9 @@ const toMove = (row: Row): Move => ({
   message: row.message,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  ...(decodeHandover(row.progress).handover?.dropped === true && {
+    dropped: true,
+  }),
 });
 
 const isTransport = (error: { readonly _tag: string }) =>

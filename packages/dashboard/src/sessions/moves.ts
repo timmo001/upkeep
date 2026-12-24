@@ -231,6 +231,7 @@ const whatNext = (
     moves.some(
       (move) =>
         move.state === "cancelled" &&
+        move.dropped !== true &&
         move.session === session.id &&
         move.from === machine.id &&
         move.createdAt >= from,

@@ -50,6 +50,8 @@ export const Move = Schema.Struct({
   message: Schema.NullOr(Schema.String),
   createdAt: Schema.Finite,
   updatedAt: Schema.Finite,
+  /** Set on a cancelled move the server gave up itself, not one a person cancelled. */
+  dropped: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Move extends Schema.Schema.Type<typeof Move> {}

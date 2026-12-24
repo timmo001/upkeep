@@ -427,10 +427,12 @@ test("an unreachable agent's line says whether it carries on elsewhere, when and
     ...more,
   });
 
-  const cancelled = moveOf(1, "cancelled", {
+  const sinceAway = {
     from: MachineId.make("box"),
     createdAt: since + 1,
-  });
+  };
+
+  const cancelled = moveOf(1, "cancelled", sinceAway);
 
   const cases: ReadonlyArray<{
     readonly line: string;
@@ -501,6 +503,11 @@ test("an unreachable agent's line says whether it carries on elsewhere, when and
     {
       moves: [cancelled],
       line: "Its move was cancelled, so it waits for Box.",
+    },
+    // One the server gave up is handed over afresh
+    {
+      moves: [moveOf(1, "cancelled", { ...sinceAway, dropped: true })],
+      line: "It carries on from another machine at about m400000, from its copy saved at m90000.",
     },
   ];
 
