@@ -19,6 +19,7 @@
 /* oxlint-disable anti-slop-effect/no-manual-tag-comparison -- the model reads replies by tag */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { MachineId, SessionId } from "@upkeep/api/ids";
+import { handOverAfter } from "@upkeep/api/moves/handover";
 import { MoveId, moveEnded, type MoveState } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
@@ -33,8 +34,11 @@ import {
   Result,
   Schema,
   Scope,
+  Clock,
+  Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { Snapshots } from "./Snapshots.ts";
 import { Fixture, layer } from "./testing.ts";
 
 const machines = ["alpha", "beta"] as const;
@@ -46,7 +50,13 @@ type Act =
   | { op: "move"; n: number; to: Machine }
   | { op: "again"; n: number; to: Machine }
   | { op: "cancel"; k: number }
-  | { op: "link"; machine: Machine; up: boolean }
+  | {
+      op: "link";
+      machine: Machine;
+      up: boolean;
+      reason?: "shutting-down" | "stopped";
+    }
+  | { op: "copy"; n: number }
   | { op: "fail"; step: "pack" | "unpack"; on: boolean }
   | { op: "drop"; times: number }
   | { op: "refuse"; on: boolean }
@@ -62,6 +72,7 @@ interface MoveView {
   readonly from: string;
   readonly to: string;
   readonly state: MoveState;
+  readonly carriedOn: boolean;
 }
 
 interface Snap {
@@ -73,6 +84,8 @@ interface Snap {
   readonly moves: ReadonlyArray<MoveView>;
   readonly events: ReadonlyArray<string>;
   readonly changedAfterEnd: ReadonlyArray<string>;
+  /** Moves off a machine that may still have been working. */
+  readonly early: ReadonlyArray<string>;
 }
 
 type Out = Layer.Success<typeof layer>;
@@ -89,6 +102,11 @@ interface App {
   readonly changed: Array<string>;
   /** The old machine is refusing every move at its check, so every start must be refused. */
   refusing: boolean;
+  /** Since when each machine has been away, and why it said it was going. */
+  readonly down: Map<string, { since: number; reason: string | undefined }>;
+  readonly early: Array<string>;
+  /** Moves the model asked for while their old machine was there. */
+  readonly asked: Set<string>;
 }
 
 const tick = (n: number) =>
@@ -124,7 +142,14 @@ const moveNumber = (app: App, id: string) => {
   return app.moveIds.length - 1;
 };
 
-const opencode = { tools: ["opencode"] };
+const opencode = { tools: ["opencode"], handover: true };
+
+/** How long a machine must have been away before anything may carry its sessions on. */
+const stoppedAfter = (reason: string | undefined) => {
+  if (reason === "stopped") return Number.POSITIVE_INFINITY;
+
+  return reason === "shutting-down" ? 0 : handOverAfter;
+};
 
 const movesHost = host<App, Act, typeof Reply.Type, Snap>({
   open: async (ctx) => {
@@ -156,6 +181,9 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
       ended: new Map(),
       changed: [],
       refusing: false,
+      down: new Map(),
+      early: [],
+      asked: new Set(),
     };
   },
   act: async (app, a) => {
@@ -192,6 +220,19 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
     const { sessions, listed, events } = exit.value;
 
     for (const move of listed.moves) {
+      const away = app.down.get(move.from);
+
+      // First seen off a machine that's been away since before it was made
+      if (
+        !app.moveIds.includes(move.id) &&
+        away !== undefined &&
+        away.since <= move.createdAt &&
+        move.createdAt - away.since < stoppedAfter(away.reason)
+      )
+        app.early.push(
+          `${move.id} left ${move.from} ${move.createdAt - away.since} ms after it went (${away.reason ?? "lost"})`,
+        );
+
       const before = app.ended.get(move.id);
 
       if (before !== undefined && before !== move.state)
@@ -216,10 +257,13 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
           from: move.from,
           to: move.to,
           state: move.state,
+          // Upkeep's own, or asked for off a machine that was away
+          carriedOn: !app.asked.has(move.id),
         }))
         .toSorted((a, b) => a.k - b.k),
       events,
       changedAfterEnd: [...app.changed],
+      early: [...app.early],
     };
   },
   close: async (app) => {
@@ -230,7 +274,9 @@ const movesHost = host<App, Act, typeof Reply.Type, Snap>({
 const call = async (app: App, a: Act) => {
   switch (a.op) {
     case "session": {
-      const exit = await on(
+      // A start pinned to a machine that's away waits for it, so it isn't
+      // waited for: it's numbered whenever it lands
+      const started = on(
         app,
         Effect.flatMap(Sessions.Service, (sessions) =>
           Effect.result(
@@ -243,11 +289,21 @@ const call = async (app: App, a: Act) => {
             }),
           ),
         ),
-      );
+      ).then((exit) => {
+        if (Exit.isSuccess(exit) && Result.isSuccess(exit.value))
+          number(app, exit.value.success.id);
+
+        return exit;
+      });
+
+      const exit = await Promise.race([
+        started,
+        tick(500).then(() => undefined),
+      ]);
+
+      if (exit === undefined) return { op: a.op, outcome: "waiting" };
 
       if (!Exit.isSuccess(exit)) throw new Error("start failed");
-
-      if (Result.isSuccess(exit.value)) number(app, exit.value.success.id);
 
       return {
         op: a.op,
@@ -268,10 +324,19 @@ const call = async (app: App, a: Act) => {
 
       if (!Exit.isSuccess(exit)) throw new Error("move failed");
 
-      if (Result.isSuccess(exit.value)) moveNumber(app, exit.value.success.id);
+      if (Result.isSuccess(exit.value)) {
+        const { id, from } = exit.value.success;
+        moveNumber(app, id);
+        if (!app.down.has(from)) app.asked.add(id);
+      }
 
-      // A machine that refuses at its check never lets a move start
-      if (app.refusing && Result.isSuccess(exit.value))
+      // A machine that refuses at its check never lets a move start, though
+      // one that's away isn't asked
+      if (
+        app.refusing &&
+        Result.isSuccess(exit.value) &&
+        !app.down.has(exit.value.success.from)
+      )
         return { op: a.op, outcome: "started-while-refused" };
 
       return {
@@ -298,14 +363,54 @@ const call = async (app: App, a: Act) => {
       };
     }
 
+    case "copy": {
+      const session = SessionId.make(app.ids[a.n] ?? "ses_unknown");
+
+      await on(
+        app,
+        Effect.gen(function* () {
+          const sessions = yield* Sessions.Service;
+          const found = yield* sessions.get({ session });
+
+          if (app.down.has(found.machine)) return;
+
+          yield* (yield* Snapshots).keep({
+            session,
+            machine: found.machine,
+            pack: Stream.succeed(
+              new TextEncoder().encode(
+                JSON.stringify({ sessions: [{ id: session }], folders: [] }),
+              ),
+            ),
+            left: [],
+            still: Effect.succeed(true),
+          });
+        }),
+      );
+
+      return { op: a.op, outcome: "ok" };
+    }
+
     case "link": {
       const exit = await on(
         app,
-        Effect.flatMap(Fixture, (fixture) =>
-          a.up
-            ? fixture.connect(a.machine, opencode)
-            : fixture.disconnect(a.machine),
-        ),
+        Effect.gen(function* () {
+          const fixture = yield* Fixture;
+
+          if (a.up) {
+            app.down.delete(a.machine);
+
+            return yield* fixture.connect(a.machine, opencode);
+          }
+
+          if (!app.down.has(a.machine))
+            app.down.set(a.machine, {
+              since: yield* Clock.currentTimeMillis,
+              reason: a.reason,
+            });
+
+          yield* fixture.disconnect(a.machine, undefined, a.reason);
+        }),
       );
 
       if (!Exit.isSuccess(exit)) throw new Error("link failed");
@@ -366,11 +471,12 @@ const call = async (app: App, a: Act) => {
 };
 
 const allowed = new Map<string, ReadonlyArray<string>>([
-  ["session", ["ok", "NoRunner", "LinkFailed"]],
+  ["session", ["ok", "NoRunner", "LinkFailed", "waiting"]],
   ["move", ["ok", "MoveRefused"]],
   ["again", ["MoveRefused", "ok"]],
   ["cancel", ["ok", "MoveRefused"]],
   ["link", ["ok"]],
+  ["copy", ["ok"]],
   ["fail", ["ok"]],
   ["drop", ["ok"]],
   ["refuse", ["ok"]],
@@ -407,6 +513,13 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
       ...machines.flatMap((machine) => [
         choice<Act>({ op: "session", machine }, 3),
         choice<Act>({ op: "link", machine, up: false }, 2),
+        choice<Act>({
+          op: "link",
+          machine,
+          up: false,
+          reason: "shutting-down",
+        }),
+        choice<Act>({ op: "link", machine, up: false, reason: "stopped" }),
         choice<Act>({ op: "link", machine, up: true }, 3),
       ]),
       choice<Act>({ op: "fail", step: "pack", on: true }),
@@ -419,6 +532,10 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
       choice<Act>({ op: "refuse", on: true }),
       choice<Act>({ op: "refuse", on: false }, 3),
       choice<Act>({ op: "advance", minutes: 1 }),
+      choice<Act>({ op: "advance", minutes: 6 }, 2),
+      ...sessions.map((session) =>
+        choice<Act>({ op: "copy", n: session.n }, 2),
+      ),
     ];
 
     const starts = sessions
@@ -463,7 +580,11 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
     );
   },
   check(w) {
-    const { sessions, moves, events, changedAfterEnd } = w.snapshots.moves;
+    const { sessions, moves, events, changedAfterEnd, early } =
+      w.snapshots.moves;
+
+    // Its worker stops by the deadline, so nothing may carry a session on sooner
+    for (const move of early) assert(false, "a-session-never-works-on-two", move);
 
     for (const change of changedAfterEnd)
       assert(false, "an-ended-move-never-changes", change);
@@ -511,7 +632,14 @@ export default test<Act, Record<string, never>, { moves: typeof movesHost }>({
       if (moves.filter((other) => other.session === move.session).length > 1)
         continue;
 
-      if (move.state === "done") {
+      if (move.state === "done" && move.carriedOn) {
+        // Its old machine was away, so there was no original to archive
+        assert(
+          landed >= 0,
+          "a-carried-on-move-landed",
+          `move ${move.k} is done with landing at ${landed}`,
+        );
+      } else if (move.state === "done") {
         assert(
           landed >= 0 && archived > landed,
           "a-done-move-landed-and-archived-the-original",
