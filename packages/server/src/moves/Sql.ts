@@ -538,6 +538,11 @@ export const layerSql = Layer.effect(
       if (row?.state === "ended")
         return yield* refused(`${row.title} has ended, so it can't move`);
 
+      if (row?.queued === true)
+        return yield* refused(
+          `${row.title} hasn't started yet, it's waiting for a machine, so there's nothing to move`,
+        );
+
       const from = yield* whereIs(input.session, input.from ?? row?.machine);
 
       if (from === undefined)

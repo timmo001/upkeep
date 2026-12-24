@@ -16,7 +16,10 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Option, Ref } from "effect";
 import { TestClock } from "effect/testing";
 import { Channel } from "../machines/Channel.ts";
-import { layer as sessionsLayer } from "../sessions/testing.ts";
+import {
+  Fixture as SessionsFixture,
+  layer as sessionsLayer,
+} from "../sessions/testing.ts";
 import { layerSql } from "./Sql.ts";
 import { Fixture, layer } from "./testing.ts";
 import { Packs } from "./Packs.ts";
@@ -597,4 +600,39 @@ test("a landing without the move's session, or with one the move isn't for, fail
     expect(result.root.machine).toBe(alpha);
     expect(result.other.machine).toBe(alpha);
   }
+});
+
+test("moving a waiting start is refused in plain words, with nothing asked of a machine", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* connected;
+
+      const stand = yield* SessionsFixture;
+      const moves = yield* Service;
+      const sessions = yield* Sessions.Service;
+
+      yield* stand.busy("alpha", true);
+      yield* stand.busy("beta", true);
+
+      const waiting = yield* sessions.start({
+        title: "Waiting",
+        role: "builder",
+        why: "To be moved",
+        prompt: "go",
+      });
+
+      const refused = yield* Effect.flip(
+        moves.start({ session: waiting.id, to: beta }),
+      );
+
+      return { refused, checks: yield* stand.checks };
+    }),
+  );
+
+  expect(result.refused).toMatchObject({
+    _tag: "MoveRefused",
+    message:
+      "Waiting hasn't started yet, it's waiting for a machine, so there's nothing to move",
+  });
+  expect(result.checks).toEqual([]);
 });
