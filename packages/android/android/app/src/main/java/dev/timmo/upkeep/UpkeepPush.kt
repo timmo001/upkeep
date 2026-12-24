@@ -7,6 +7,8 @@
  * the app sends it again each time it opens, in case the push address changed
  * while it was closed, and again when the person comes back to it if that
  * didn't reach the server. A changed server key needs a new registration.
+ * One registration goes at a time, since two at once can leave an address
+ * that never works.
  */
 package dev.timmo.upkeep
 
@@ -15,12 +17,16 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.util.concurrent.Executors
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 import org.unifiedpush.android.connector.data.PushEndpoint
 
 object UpkeepPush {
+  /** How long a registration can go unanswered before another may be tried. */
+  private const val LAPSE_MS = 30_000L
+
   private val io = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
 
@@ -34,6 +40,21 @@ object UpkeepPush {
 
   /** Counts each time pushes are turned off, so a registration already on its way stops. Changed on the main thread only. */
   @Volatile private var turn = 0
+
+  /** The `turn` of the registration on its way, or null. Another request of that turn joins it. */
+  private var pending: Int? = null
+
+  /**
+   * Whether the push service has been asked and hasn't answered. Until
+   * `unregister`, a later turn would register the same one, so it joins too.
+   */
+  private var asking = false
+
+  /** Whether the person asked for the one on its way, or for one that joined it. */
+  private var pickable = false
+
+  /** When the one on its way was last set off. */
+  private var since = 0L
 
   /**
    * Subscribes this phone to the server's pushes, and calls `done` with the push
@@ -49,35 +70,59 @@ object UpkeepPush {
     // Saved before the server answers, so a server that can't be reached now is asked again
     if (asked) Address.setPushWanted(activity, true)
 
+    val now = SystemClock.elapsedRealtime()
+
+    if ((pending == started || asking) && now - since < LAPSE_MS) {
+      pickable = pickable || asked
+      waiting.add(done)
+      return
+    }
+
+    pending = started
+    asking = false
+    pickable = asked
+    since = now
+
     io.execute {
       val key = runCatching { Rpc.call(address, token, "notifier.publicKey") as String }.getOrNull()
 
       main.post {
-        if (key == null || turn != started) return@post done("default")
+        if (turn != started) return@post done("default")
+
+        waiting.add(done)
+
+        if (key == null) return@post finish("default", started)
 
         Address.setPushWanted(activity, true)
         replaceForKey(activity, address, key)
-        waiting.add(done)
-        register(activity, address, key, asked)
+        register(activity, address, key)
       }
     }
   }
 
   /** A saved distributor is used as it is, since looking for one again can open a picker. */
-  private fun register(activity: Activity, address: String, key: String, asked: Boolean) {
+  private fun register(activity: Activity, address: String, key: String) {
     val started = turn
     // The picker can answer after pushes were turned off
-    val send = { if (turn == started) UnifiedPush.register(activity, address, Build.MODEL, key) }
+    val send = {
+      if (turn == started) {
+        asking = true
+        since = SystemClock.elapsedRealtime()
+        UnifiedPush.register(activity, address, Build.MODEL, key)
+      }
+    }
 
     if (UnifiedPush.getSavedDistributor(activity) != null) return send()
 
-    if (!asked) {
+    if (!pickable) {
       val distributors = UnifiedPush.getDistributors(activity)
 
       // Choosing between several is the person's, when they next turn pushes on
       if (distributors.size > 1) {
         // Nothing to send again until then
         unsent = false
+        // At once, so a request the person makes next opens the picker rather than joining this
+        pending = null
         return finish("default")
       }
 
@@ -154,7 +199,11 @@ object UpkeepPush {
     val saved = Address.get(context)
     val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
 
-    if (saved != null && saved != next) UnifiedPush.unregister(context, saved)
+    if (saved != null && saved != next) {
+      UnifiedPush.unregister(context, saved)
+      // The next registration is a new one, so it needn't wait for this one's answer
+      asking = false
+    }
 
     turn++
     unsent = false
@@ -168,7 +217,9 @@ object UpkeepPush {
   internal fun onEndpoint(context: Context, instance: String, endpoint: PushEndpoint) {
     val keys = endpoint.pubKeySet
 
-    if (instance != Address.get(context) || keys == null || !Address.pushWanted(context)) return finish("default")
+    asking = false
+
+    if (instance != Address.get(context) || keys == null || !Address.pushWanted(context)) return finish("default", turn)
 
     val subscription =
       JSONObject()
@@ -180,17 +231,20 @@ object UpkeepPush {
     val started = turn
 
     unsent = true
+    // A later turn's, when this answers for it
+    pending = started
+    since = SystemClock.elapsedRealtime()
 
     io.execute {
       val id =
         runCatching { (Rpc.call(instance, token, "notifier.subscribe", subscription) as JSONObject).getString("id") }.getOrNull()
 
-      if (id == null) return@execute finish("default")
+      if (id == null) return@execute finish("default", started)
 
       // Turned off, signed out or moved while this was on its way
       if (turn != started || !Address.pushWanted(context)) {
         drop(instance, token, id)
-        return@execute finish("default")
+        return@execute finish("default", started)
       }
 
       // The ones this takes the place of go only now, and any that can't be dropped are tried again next time
@@ -203,13 +257,14 @@ object UpkeepPush {
 
       // Turning off meanwhile has its own list of what's left to drop
       if (turn == started) Address.setReplaced(context, left)
-      finish("subscribed")
+      finish("subscribed", started)
     }
   }
 
   internal fun onFailed() {
+    asking = false
     unsent = true
-    finish("default")
+    finish("default", turn)
   }
 
   /** The distributor dropped the registration, so the server's subscription goes too. */
@@ -220,6 +275,7 @@ object UpkeepPush {
     val token = Address.token(context)
 
     turn++
+    asking = false
     unsent = false
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
@@ -233,8 +289,11 @@ object UpkeepPush {
     runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }
       .fold({ true }, { it is Rpc.Failed && it.message == "SubscriptionNotFound" })
 
-  private fun finish(state: String) {
+  /** Answers what waits, and ends the registration of the turn `ended` when that's the one on its way. */
+  private fun finish(state: String, ended: Int? = null) {
     main.post {
+      if (ended != null && pending == ended) pending = null
+
       val done = waiting.toList()
 
       waiting.clear()
