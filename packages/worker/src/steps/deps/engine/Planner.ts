@@ -278,11 +278,84 @@ export const branchFor = (
 const isRange = (value: string) =>
   semver.valid(value) === null && semver.validRange(value) !== null;
 
+/** A PEP 440 specifier's clauses, none for a bare version or a semver range. */
+const specifier = (value: string) => {
+  const clauses = value.split(",").flatMap((part) => {
+    const { operator, version } =
+      /^(?<operator>===|==|!=|~=|<=|>=|<|>)\s*(?<version>[^\s,]+)$/.exec(
+        part.trim(),
+      )?.groups ?? {};
+
+    return operator === undefined || version === undefined
+      ? []
+      : [{ operator, version }];
+  });
+
+  return clauses.length === value.split(",").length ? clauses : undefined;
+};
+
+/**
+ * Whether a version meets a PEP 440 specifier. A prerelease only does where
+ * the specifier names one.
+ */
+const satisfiesSpecifier = (version: string, value: string) => {
+  const parsed = parseVersion(version, "pep440");
+  const clauses = specifier(value);
+
+  if (parsed === undefined || clauses === undefined) return false;
+
+  if (
+    parsed.prerelease !== undefined &&
+    clauses.every(
+      (clause) =>
+        parseVersion(clause.version, "pep440")?.prerelease === undefined,
+    )
+  )
+    return false;
+
+  return clauses.every((clause) => {
+    const wildcard = clause.version.endsWith(".*");
+    const bound = clause.version.replace(/\.\*$/, "");
+    const target = parseVersion(bound, "pep440");
+
+    if (target === undefined) return false;
+
+    // How many release parts the clause writes, which `==1.2.*` and `~=` keep
+    const written = /^v?(\d+(?:\.\d+)*)/.exec(bound)?.[1]?.split(".").length;
+
+    const shares = (length: number) =>
+      target.parts
+        .slice(0, length)
+        .every((part, index) => parsed.parts[index] === part);
+
+    const order = compareVersions(parsed, target);
+
+    switch (clause.operator) {
+      case "==":
+      case "===":
+        return wildcard ? shares(written ?? 0) : order === 0;
+      case "!=":
+        return wildcard ? !shares(written ?? 0) : order !== 0;
+      case "~=":
+        return order >= 0 && shares((written ?? 1) - 1);
+      case ">=":
+        return order >= 0;
+      case "<=":
+        return order <= 0;
+      case ">":
+        return order > 0;
+      default:
+        return order < 0;
+    }
+  });
+};
+
 /**
  * The range strategy Renovate's npm manager resolves a dependency's to:
  * `auto` widens a peer dependency or a range of several parts, such as
  * `^1 || ^2`, and otherwise only updates the lockfile within the range;
- * `in-range-only` updates the lockfile too.
+ * `in-range-only` updates the lockfile too. Its pep621 manager's `auto`
+ * replaces.
  */
 const resolveRangeStrategy = (
   dependency: Dependency,
@@ -296,6 +369,8 @@ const resolveRangeStrategy = (
     rangeStrategy !== "auto"
   )
     return rangeStrategy;
+
+  if (dependency.manager === "pep621") return "replace";
 
   const complex =
     dependency.currentValue.trim().split(/\s*\|\|\s*|\s+/).length > 1;
@@ -577,7 +652,22 @@ const versionUpdates = (
       ? undefined
       : splitCompatibility(compatibilityPattern, tag);
 
-  const currentValue = compatible?.version ?? tag;
+  const pep440 = versioning === "pep440";
+
+  // PEP 440's `==1.2.3` pin is that one version, not a range
+  const pinned = pep440
+    ? /^===?\s*(?<version>[^\s,*]+)$/.exec(tag)?.groups?.version
+    : undefined;
+
+  const currentValue = compatible?.version ?? pinned ?? tag;
+  const specified = pep440 && specifier(currentValue) !== undefined;
+
+  const ranged = specified || (pinned === undefined && isRange(currentValue));
+
+  const satisfies = (version: string, range: string) =>
+    specified
+      ? satisfiesSpecifier(version, range)
+      : semver.satisfies(version, range);
 
   const read = (release: Release) => {
     const text = extract(release);
@@ -610,19 +700,41 @@ const versionUpdates = (
   // than the lockfile, Renovate takes the highest release in the range that
   // isn't past latest, so nothing inside the range is an update. A fix bumps
   // the range instead, so it reads from the lowest
+  const floor = (range: string) =>
+    specifier(range)
+      ?.find((clause) => [">=", ">", "~=", "=="].includes(clause.operator))
+      ?.version.replace(/\.\*$/, "");
+
   const inRange = (range: string, lowest: boolean) => {
     const versions = metadata.releases.flatMap((release) => {
       const text = read(release);
 
-      return text !== undefined && semver.satisfies(text, range) ? [text] : [];
+      return text !== undefined && satisfies(text, range) ? [text] : [];
     });
 
     const latest = metadata.latest;
 
+    const order = (a: string, b: string) => {
+      const left = parseVersion(a, versioning);
+      const right = parseVersion(b, versioning);
+
+      return left === undefined || right === undefined
+        ? 0
+        : compareVersions(left, right);
+    };
+
     const capped =
-      latest !== undefined && semver.satisfies(latest, range)
-        ? versions.filter((version) => semver.lte(version, latest))
+      latest !== undefined && satisfies(latest, range)
+        ? versions.filter((version) =>
+            specified
+              ? order(version, latest) <= 0
+              : semver.lte(version, latest),
+          )
         : versions;
+
+    // With no release in a specifier's range, its lower bound stands in
+    if (specified)
+      return capped.toSorted(order).at(lowest ? 0 : -1) ?? floor(range);
 
     return (
       (lowest
@@ -635,7 +747,7 @@ const versionUpdates = (
   const currentFor = (lowest: boolean, locked: string | undefined) => {
     const text =
       locked ??
-      (precision === undefined && !docker && isRange(currentValue)
+      (precision === undefined && !docker && ranged
         ? inRange(currentValue, lowest)
         : currentValue);
 
@@ -668,15 +780,25 @@ const versionUpdates = (
       : undefined;
 
   // `in-range-only` keeps to releases the range already allows
-  const allowedRange =
-    rangeStrategy === "in-range-only" &&
-    semver.validRange(withSource.currentValue) !== null
-      ? withSource.currentValue
+  const keeps =
+    pep440 && specifier(withSource.currentValue) !== undefined
+      ? satisfiesSpecifier
+      : semver.validRange(withSource.currentValue) === null
+        ? undefined
+        : (version: string, range: string) => semver.satisfies(version, range);
+
+  const allows = rangeStrategy === "in-range-only" ? keeps : undefined;
+
+  // `bump` and `pin` move a specifier a release already meets, so every one
+  // above its lower bound is an update
+  const bumped =
+    specified && (rangeStrategy === "bump" || rangeStrategy === "pin")
+      ? floor(currentValue)
       : undefined;
 
   const { text: currentText, version: current } =
     fixing === undefined || vulnerable === undefined
-      ? currentFor(false, locked)
+      ? currentFor(false, locked ?? bumped)
       : vulnerable;
 
   // The version in use, which can still need its digest pinned or moved
@@ -777,7 +899,7 @@ const versionUpdates = (
 
     if (order < 0) continue;
 
-    if (allowedRange !== undefined && !semver.satisfies(text, allowedRange))
+    if (allows !== undefined && !allows(text, withSource.currentValue))
       continue;
 
     if (fixing !== undefined && compareVersions(next, fixing.version) < 0)
@@ -847,9 +969,7 @@ const versionUpdates = (
     }
 
     const lockfile =
-      locked !== undefined &&
-      isRange(withSource.currentValue) &&
-      semver.satisfies(text, withSource.currentValue);
+      locked !== undefined && ranged && satisfies(text, currentValue);
 
     const key =
       fixing === undefined ? bucket(settings, updateType, next) : "fix";
