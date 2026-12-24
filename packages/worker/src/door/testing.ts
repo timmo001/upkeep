@@ -194,6 +194,8 @@ const padding =
 
 export class FakeInbox {
   up = true;
+  /** The address a read gives: the computer's own while the Inbox isn't published. */
+  address = "http://localhost:41234/";
   now = 0;
   /** A thread by its id, which is its first message's. */
   readonly threads = new Map<string, Array<FakeMessage>>();
@@ -739,10 +741,8 @@ export class FakeInbox {
     }
 
     if (action === "read_thread" && input.thread_id === undefined) {
-      if (session === undefined || input.project_path === undefined)
-        return refuse(
-          "validation_error: a listing needs a session and a project",
-        );
+      if (input.project_path === undefined)
+        return refuse("validation_error: a listing needs a project");
 
       if (this.absent.has(input.project_path))
         return refuse("validation_error: project_path: no such folder.");
@@ -752,7 +752,8 @@ export class FakeInbox {
 
         if (
           !(
-            poster?.session === session && poster.root === input.project_path
+            (session === undefined || poster?.session === session) &&
+            poster?.root === input.project_path
           ) &&
           !this.joined
             .get(id)
@@ -830,6 +831,7 @@ export class FakeInbox {
       });
 
       const result = ok({
+        url: `${this.address}#thread=${input.thread_id}`,
         thread: {
           thread_id: thread[0]?.id ?? "",
           resolved_at: this.resolvedTime(input.thread_id ?? ""),
@@ -1256,6 +1258,8 @@ export class Server {
   readonly threads = new Set<string>();
   /** The threads a reply made a row for, as the real server does, titled by their own id. */
   readonly adopted = new Set<string>();
+  /** The Inbox address the watcher gave on each pass. */
+  readonly addresses: Array<string | undefined> = [];
   /** The sessions on this machine. */
   sessions: Array<Session> = [];
   /** The session each coordinator is now, by coordinator. */
@@ -1305,19 +1309,23 @@ export class Server {
             return Effect.succeed(routed);
           }),
         markHandled: () => Effect.die("not used"),
-        threads: () =>
-          Effect.succeed([
-            ...[...this.threads].map((id) => ({
-              id: decodeThread(id),
-              subject: "s",
-              door: machine,
-            })),
-            ...[...this.adopted].map((id) => ({
-              id: decodeThread(id),
-              subject: id,
-              door: machine,
-            })),
-          ]),
+        threads: (filter) =>
+          Effect.sync(() => {
+            this.addresses.push(filter.answeredAt?.url);
+
+            return [
+              ...[...this.threads].map((id) => ({
+                id: decodeThread(id),
+                subject: "s",
+                door: machine,
+              })),
+              ...[...this.adopted].map((id) => ({
+                id: decodeThread(id),
+                subject: id,
+                door: machine,
+              })),
+            ];
+          }),
       } satisfies InboxInterface),
     ),
     Layer.succeed(

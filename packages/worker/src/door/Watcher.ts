@@ -97,6 +97,9 @@ export const wideEvery = Duration.minutes(10);
  */
 export const endedEvery = Duration.minutes(2);
 
+/** How long with no thread read before one is read only to see whether the Inbox's address still holds. */
+export const addressEvery = Duration.minutes(10);
+
 /** How long the folders the Inbox has projects for are kept before it's asked again. */
 export const projectsEvery = Duration.minutes(2);
 
@@ -320,9 +323,9 @@ export const make = Effect.gen(function* () {
   let known:
     { readonly at: number; readonly roots: ReadonlyArray<string> } | undefined;
 
-  /** The full address the latest read gave, and whether one has been looked for with nothing read. */
+  /** The full address the latest read gave, and when one last gave or was asked for it. */
   let answeredAt: string | undefined;
-  let lookedForAddress = false;
+  let addressedAt: number | undefined;
 
   const present = (root: string, now: number) =>
     now - (absent.get(root) ?? Number.NEGATIVE_INFINITY) >=
@@ -354,18 +357,22 @@ export const make = Effect.gen(function* () {
 
   /**
    * A card links to this Inbox even when the door has no thread of its own to
-   * read, so once per run it reads one thread for its address. A read with no
-   * session leaves his replies unread.
+   * read, so while nothing else is read it reads one thread for its address
+   * every `addressEvery`. A read with no session leaves his replies unread.
    */
   const lookForAddress = Effect.fnUntraced(function* (now: number) {
-    if (lookedForAddress || answeredAt !== undefined) return;
+    if (
+      addressedAt !== undefined &&
+      now - addressedAt < Duration.toMillis(addressEvery)
+    )
+      return;
 
     const roots = yield* wideRoots(now);
 
     // The Inbox didn't answer, so the next pass asks
     if (known === undefined) return;
 
-    lookedForAddress = true;
+    addressedAt = now;
 
     for (const root of roots.filter((each) => present(each, now))) {
       const listed = yield* call(
@@ -393,9 +400,15 @@ export const make = Effect.gen(function* () {
         Addressed,
       ).pipe(Effect.option);
 
-      answeredAt = Option.getOrUndefined(read)?.url;
+      const url = Option.getOrUndefined(read)?.url;
 
-      if (answeredAt !== undefined) return;
+      // Only an answer changes the address: one that isn't published gives a
+      // local one, which the server takes away
+      if (url !== undefined) {
+        answeredAt = url;
+
+        return;
+      }
     }
   });
 
@@ -436,7 +449,10 @@ export const make = Effect.gen(function* () {
 
     if (Option.isNone(read)) return false;
 
-    if (read.value.url !== undefined) answeredAt = read.value.url;
+    if (read.value.url !== undefined) {
+      answeredAt = read.value.url;
+      addressedAt = now;
+    }
 
     const messages = read.value.thread.messages;
 

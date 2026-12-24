@@ -772,6 +772,37 @@ const unreadFor = (session: string, root: string) =>
     inbox.call("read_thread", { project_path: root }, session).out,
   ).threads.map((row: { unread: boolean }) => row.unread);
 
+test("an address the Inbox stops publishing goes away with none of Upkeep's threads to read, and one that can't be had stays", async () => {
+  const runtime = open();
+  const thread = inbox.postAs("ses_other", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+  inbox.address = "https://inbox.example.test/";
+
+  const tenMinutes = async () => {
+    for (const _ of Array.from({ length: 21 })) await passes(runtime);
+  };
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(server.addresses.at(-1)).toStartWith(inbox.address);
+
+  inbox.address = "http://localhost:41234/";
+  await tenMinutes();
+
+  expect(server.addresses.at(-1)).toStartWith(inbox.address);
+  expect(unreadFor("ses_other", "/repo/a")).toEqual([true]);
+
+  inbox.threads.delete(thread);
+  inbox.address = "https://inbox.example.test/";
+  await tenMinutes();
+
+  expect(server.addresses.at(-1)).toStartWith("http://localhost:41234/");
+
+  await runtime.dispose();
+});
+
 test("the door's own read leaves his reply unread for the session", async () => {
   server.sessions = [coordinator()];
 
