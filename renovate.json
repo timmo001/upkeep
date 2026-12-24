@@ -12,6 +12,12 @@
       "description": "jactionlint 3.0.0 is the project renamed to arbitre, which mise can't verify under the jactionlint name. Hold on 2.x until the move to arbitre.",
       "matchPackageNames": ["jactionlint"],
       "allowedVersions": "<3"
+    },
+    {
+      "description": "renovate-config leaves Effect alone in `**/opencode*/package.json` for the OpenCode plugin, which also matches Upkeep's own OpenCode client. It isn't a plugin and moves with the other packages, or an Effect update leaves it behind and the check fails.",
+      "matchFileNames": ["packages/opencode-client/package.json"],
+      "matchPackageNames": ["effect", "@effect/**"],
+      "enabled": true
     }
   ]
 }
