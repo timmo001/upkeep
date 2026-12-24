@@ -57,11 +57,12 @@ export const fileStripStyles = css`
     cursor: auto;
   }
 
+  /* A tiny one stays its own size, in the middle of the square */
   .thumb img {
     display: block;
     inline-size: 100%;
     block-size: 100%;
-    object-fit: contain;
+    object-fit: scale-down;
   }
 
   .files gw-button {
@@ -84,12 +85,16 @@ export const fileStripStyles = css`
   }
 `;
 
+/** The addresses of pictures the browser couldn't draw. */
+const undrawable = new Set<string>();
+
 export const fileStrip = ({
   files,
   label,
   openLabel,
   saveLabel,
   open,
+  redraw,
   chips,
 }: {
   readonly files: ReadonlyArray<StripFile>;
@@ -98,6 +103,8 @@ export const fileStrip = ({
   readonly openLabel: (name: string) => string;
   readonly saveLabel: (name: string) => string;
   readonly open: (src: string, name: string) => void;
+  /** Draws the page again, once a picture turns out not to draw. */
+  readonly redraw: () => void;
   /** Items of the list's own, ahead of the files. */
   readonly chips?: unknown;
 }) => {
@@ -109,7 +116,7 @@ export const fileStrip = ({
         aria-label=${file.name}
       ></span>`;
 
-    if (file.picture !== undefined) {
+    if (file.picture !== undefined && !undrawable.has(file.picture)) {
       const picture = file.picture;
 
       return html`<button
@@ -120,7 +127,14 @@ export const fileStrip = ({
         aria-label=${openLabel(file.name)}
         @click=${() => open(picture, file.name)}
       >
-        <img src=${picture} alt=${file.name} />
+        <img
+          src=${picture}
+          alt=${file.name}
+          @error=${() => {
+            undrawable.add(picture);
+            redraw();
+          }}
+        />
       </button>`;
     }
 

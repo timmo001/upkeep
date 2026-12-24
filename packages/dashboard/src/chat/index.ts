@@ -175,6 +175,7 @@ import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import { type Attached, sendingLabel, sizeLabel } from "./attachments.ts";
 import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
 import { save, stored, upload } from "./files.ts";
+import { StoredPictures } from "./stored-pictures.ts";
 import {
   askingUnder,
   cardOf,
@@ -833,12 +834,9 @@ export class Chat extends LitElement {
   >();
   /** What was typed for each message this page's commands made. */
   private readonly typed = new Map<string, TypedCommand>();
-  /** The listed pictures' object URLs by file id; unset while one is being fetched. */
-  private readonly pictures = new Map<string, string | undefined>();
+  private readonly pictures = new StoredPictures(() => this.requestUpdate());
   /** The listed files that couldn't be fetched when asked for. */
   private readonly unfetched = new Set<string>();
-  /** Pictures asked for that didn't come, which show as their name. */
-  private readonly unshown = new Set<string>();
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
@@ -1131,9 +1129,6 @@ export class Chat extends LitElement {
     // The header outlives the chat's controls drawn in it
     if (this.bar !== undefined) render(nothing, this.bar);
     this.stop();
-
-    for (const url of this.pictures.values())
-      if (url !== undefined) URL.revokeObjectURL(url);
 
     this.pictures.clear();
   }
@@ -2734,31 +2729,10 @@ export class Chat extends LitElement {
   private picture(file: FilePart) {
     const server = serverOf(this.serverConsumer.value);
 
-    if (this.pictures.has(file.id) || server === undefined)
-      return this.pictures.get(file.id);
-
-    this.pictures.set(file.id, undefined);
-
-    void stored(server, file).then(
-      (contents) => {
-        this.pictures.set(file.id, URL.createObjectURL(contents));
-        this.requestUpdate();
-      },
-      (error) => {
-        // Refused, it stays a button naming it; one that never arrived is
-        // asked for again at the next draw
-        if (!(error instanceof Refused && error.status !== 0))
-          this.pictures.delete(file.id);
-
-        // Once, or a redraw would ask again and again while it can't be had
-        if (this.unshown.has(file.id)) return;
-
-        this.unshown.add(file.id);
-        this.requestUpdate();
-      },
+    return this.pictures.address(
+      file.id,
+      server && (() => stored(server, file)),
     );
-
-    return undefined;
   }
 
   private async download(file: FilePart) {
@@ -2779,15 +2753,11 @@ export class Chat extends LitElement {
 
   /** A file a message carried, as the strip draws it. */
   private sentFile(file: FilePart): StripFile {
-    const picture = pictureTypes.has(file.mime)
-      ? // One that can't be had is its name, to save
-        (this.picture(file) ?? (this.unshown.has(file.id) ? undefined : ""))
-      : undefined;
-
     return {
       name: file.name,
       size: this.unfetched.has(file.id) ? "couldn't get it" : file.size,
-      picture,
+      // One that can't be had is its name, to save
+      picture: pictureTypes.has(file.mime) ? this.picture(file) : undefined,
       save: () => void this.download(file),
     };
   }
@@ -2803,6 +2773,7 @@ export class Chat extends LitElement {
       openLabel: (name) => `Open ${name} full size`,
       saveLabel: (name) => `Save ${name}`,
       open: this.showPicture,
+      redraw: () => this.requestUpdate(),
       chips: skills.map(
         (skill) =>
           html`<li data-skill=${skill.id}>

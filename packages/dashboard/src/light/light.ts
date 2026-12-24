@@ -61,6 +61,7 @@ import {
   writeDraft,
 } from "../chat/composer.ts";
 import { save, stored, upload } from "../chat/files.ts";
+import { StoredPictures } from "../chat/stored-pictures.ts";
 import {
   Copies,
   messageHeader,
@@ -131,7 +132,6 @@ export class Light extends LitElement {
     pending: { state: true },
     connection: { state: true },
     problem: { state: true },
-    pictures: { state: true },
     opened: { state: true },
   };
 
@@ -224,8 +224,6 @@ export class Light extends LitElement {
   declare private pending: ReadonlyArray<Pending>;
   declare private connection: Connection;
   declare private problem: string | undefined;
-  /** The stored pictures fetched so far, by file id, each at an object URL. */
-  declare private pictures: ReadonlyMap<string, string>;
   /** The id of the reply whose suggestions were last opened. */
   declare private opened: string | undefined;
 
@@ -244,9 +242,10 @@ export class Light extends LitElement {
   private sent = 0;
   /** Messages on their way, which finish even if the page is put away. */
   private readonly sending = new Set<Promise<void>>();
-  private readonly fetching = new Set<string>();
-  /** Pictures asked for that didn't come. */
-  private readonly unshown = new Set<string>();
+  /** The stored pictures, told as "pictures" so a thread at its end stays there. */
+  private readonly pictures = new StoredPictures(() =>
+    this.requestUpdate("pictures"),
+  );
   private readonly copies = new Copies(
     this,
     { copy: "Copy message", copied: "Copied" },
@@ -256,8 +255,6 @@ export class Light extends LitElement {
   );
   /** Pictures uploaded whose message isn't on the thread yet, by file id. */
   private readonly uploaded = new Map<string, Attached>();
-  /** Counts the times the pictures were thrown away, so one still being fetched is too. */
-  private cleared = 0;
   /** Whether the thread is scrolled to its end, so a new message keeps it there. */
   private atEnd = true;
   private signOutPopover: GwPopover | undefined;
@@ -280,7 +277,6 @@ export class Light extends LitElement {
     this.pending = [];
     this.connection = "connecting";
     this.problem = undefined;
-    this.pictures = new Map();
     this.opened = undefined;
   }
 
@@ -329,7 +325,7 @@ export class Light extends LitElement {
     void Promise.allSettled(this.sending).then(() => connected?.dispose());
     this.watching = undefined;
     this.remote = undefined;
-    this.dropPictures();
+    this.pictures.clear();
   }
 
   private follow(connected: Remote) {
@@ -382,7 +378,7 @@ export class Light extends LitElement {
       this.uploaded.delete(file.id);
 
       if (pictureTypes.has(file.mime))
-        this.keep(file.id, URL.createObjectURL(own.file));
+        this.pictures.keep(file.id, URL.createObjectURL(own.file));
     }
 
     if (this.messages.some((each) => each.id === message.id)) return;
@@ -477,64 +473,15 @@ export class Light extends LitElement {
     this.finishing(sending);
   };
 
-  /** Holds a stored picture's object URL; a second one for the same file is let go. */
-  private keep(id: string, url: string) {
-    if (this.pictures.has(id)) URL.revokeObjectURL(url);
-    else this.pictures = new Map([...this.pictures, [id, url]]);
-  }
-
-  private dropPictures() {
-    for (const url of this.pictures.values()) URL.revokeObjectURL(url);
-
-    this.pictures = new Map();
-    this.fetching.clear();
-    this.unshown.clear();
-    this.cleared += 1;
-  }
-
-  /** Fetches the thread's pictures, and lets go of those no longer on it. */
+  /** Lets go of the pictures no longer on the thread; the rest are fetched as drawn. */
   private showPictures() {
-    const server = this.server;
-
-    if (server === undefined) return;
-
-    const cleared = this.cleared;
-    const files = this.messages.flatMap((each) => each.files ?? []);
-    const shown = new Set(files.map((file) => file.id));
-    const gone = [...this.pictures].filter(([id]) => !shown.has(id));
-
-    if (gone.length > 0) {
-      for (const [, url] of gone) URL.revokeObjectURL(url);
-
-      this.pictures = new Map(
-        [...this.pictures].filter(([id]) => shown.has(id)),
-      );
-    }
-
-    for (const file of files) {
-      if (
-        !pictureTypes.has(file.mime) ||
-        this.pictures.has(file.id) ||
-        this.fetching.has(file.id)
-      )
-        continue;
-
-      this.fetching.add(file.id);
-
-      void stored(server, file)
-        .then((blob) => {
-          if (cleared === this.cleared)
-            this.keep(file.id, URL.createObjectURL(blob));
-        })
-        // It shows as its name until the thread next changes
-        .catch(() => {
-          if (cleared !== this.cleared) return;
-
-          this.unshown.add(file.id);
-          this.requestUpdate();
-        })
-        .finally(() => this.fetching.delete(file.id));
-    }
+    this.pictures.retain(
+      new Set(
+        this.messages
+          .flatMap((each) => each.files ?? [])
+          .map((file) => file.id),
+      ),
+    );
   }
 
   private async download(file: RequestFile) {
@@ -598,7 +545,7 @@ export class Light extends LitElement {
             Effect.sync(() => {
               this.messages = [];
               this.pending = [];
-              this.dropPictures();
+              this.pictures.clear();
             }),
           ),
           Effect.catchCause(() => failed),
@@ -672,17 +619,19 @@ export class Light extends LitElement {
       openLabel: (name) => `Open ${name} full size`,
       saveLabel: (name) => `Save ${name}`,
       open: (src, name) => void this.viewer.value?.show({ src, name }),
+      redraw: () => this.requestUpdate("pictures"),
     });
   }
 
   private sentFile(file: RequestFile): StripFile {
+    const server = this.server;
+
     return {
       name: file.name,
       size: sizeLabel(file.bytes),
       // One that didn't come is its name, to save
       picture: pictureTypes.has(file.mime)
-        ? (this.pictures.get(file.id) ??
-          (this.unshown.has(file.id) ? undefined : ""))
+        ? this.pictures.address(file.id, server && (() => stored(server, file)))
         : undefined,
       save: () => void this.download(file),
     };
