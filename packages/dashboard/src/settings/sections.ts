@@ -351,6 +351,24 @@ export const settingsOf = (
     "machines",
   ),
   entry(
+    "in-use-memory",
+    "In use: busy above memory %",
+    "Lower memory limit while you're actively using a desktop or laptop.",
+    "machines",
+  ),
+  entry(
+    "in-use-load-multiple",
+    "In use: busy above load per thread",
+    "Lower load limit while you're actively using a desktop or laptop.",
+    "machines",
+  ),
+  entry(
+    "min-free-disk",
+    "Minimum free disk (GB)",
+    "A machine with less free space than this takes nothing new.",
+    "machines",
+  ),
+  entry(
     "backup-now",
     "Back up now",
     "Make a backup of the server's store.",

@@ -319,7 +319,13 @@ const ViewSchema = Schema.Struct({
   appControls: Schema.Boolean,
   /** The Machines section's stressed memory field, and whether its limits say they're saved. */
   limits: Schema.NullOr(
-    Schema.Struct({ memory: Schema.String, saved: Schema.Boolean }),
+    Schema.Struct({
+      memory: Schema.String,
+      inUseMemory: Schema.String,
+      inUseLoad: Schema.String,
+      disk: Schema.String,
+      saved: Schema.Boolean,
+    }),
   ),
   /** The section shown (none on a list), the page it is on and whether the width puts them on pages of their own. */
   section: Schema.String,
@@ -915,11 +921,21 @@ const expectNavigation = (view: View, server: typeof ServerView.Type) => {
     );
   }
 
-  if (view.limits?.saved === true)
+  if (view.limits?.saved === true) {
+    const { stressed, inUse, minFreeDiskGb } = server.settings.loadLimits ?? {};
+
     expect(
-      server.settings.loadLimits?.stressed.memory,
+      [stressed?.memory, inUse?.memory, inUse?.loadMultiple, minFreeDiskGb],
       "saved-load-limits-are-the-servers",
-    ).toEqual(Number(view.limits.memory));
+    ).toEqual(
+      [
+        view.limits.memory,
+        view.limits.inUseMemory,
+        view.limits.inUseLoad,
+        view.limits.disk,
+      ].map(Number),
+    );
+  }
 
   if (view.expect === null) return;
 
@@ -1212,15 +1228,25 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           root?.querySelector("[data-change-address], [data-phone-push]") !=
           null,
         limits: (() => {
-          const field: unknown = root?.querySelector(
-            '[data-load-limits] [data-field="stressed-memory"]',
-          );
+          const value = (name: string) => {
+            const field: unknown = root?.querySelector(
+              `[data-load-limits] [data-field="${name}"]`,
+            );
 
-          if (!(field instanceof HTMLElement) || !("value" in field))
-            return null;
+            return field instanceof HTMLElement && "value" in field
+              ? String(field.value)
+              : null;
+          };
+
+          const memory = value("stressed-memory");
+
+          if (memory === null) return null;
 
           return {
-            memory: String(field.value),
+            memory,
+            inUseMemory: value("in-use-memory") ?? "",
+            inUseLoad: value("in-use-load-multiple") ?? "",
+            disk: value("min-free-disk") ?? "",
             saved:
               root?.querySelector('[data-note="limits"][data-tone="ok"]') !=
               null,
@@ -1473,11 +1499,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       }
 
       case "limits":
-        await set(
-          '[data-section="machines"]',
-          "stressed-memory",
-          String(action.memory),
-        );
+        for (const [field, value] of [
+          ["stressed-memory", action.memory],
+          ["in-use-memory", 60],
+          ["in-use-load-multiple", 0.7],
+          ["min-free-disk", 10],
+        ] as const)
+          await set('[data-section="machines"]', field, String(value));
 
         return press("[data-save-limits]");
 

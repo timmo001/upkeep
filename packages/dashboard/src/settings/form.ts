@@ -5,7 +5,12 @@
  * decoded against the real schema, so the fields can never say more than a
  * `Settings` or `Profiles` can. Pure, and property-tested as a round trip.
  */
-import type { Profiles, Settings, LoadLimits } from "@upkeep/api/infra/Schema";
+import {
+  type Profiles,
+  type Settings,
+  type LoadLimits,
+  resolveLoadLimits,
+} from "@upkeep/api/infra/Schema";
 import type { Role } from "@upkeep/api/sessions/Schema";
 import { lines } from "./remit.ts";
 
@@ -95,18 +100,37 @@ export interface LimitsForm {
   readonly stressedMemory: string;
   readonly stressedSwap: string;
   readonly loadMultiple: string;
+  readonly inUseMemory: string;
+  readonly inUseLoadMultiple: string;
+  readonly minFreeDisk: string;
 }
 
-export const toLimitsForm = (limits: LoadLimits): LimitsForm => ({
-  busyMemory: String(limits.full.memory),
-  busySwap: String(limits.full.swap),
-  stressedMemory: String(limits.stressed.memory),
-  stressedSwap: String(limits.stressed.swap),
-  loadMultiple: String(limits.loadMultiple),
-});
+/** The fields as they show: what `limits` leaves out shows its default. */
+export const toLimitsForm = (limits: LoadLimits): LimitsForm => {
+  const { inUse, minFreeDiskGb } = resolveLoadLimits(limits);
 
-/** The limits the fields say, or nothing when one isn't a number. */
-export const fromLimitsForm = (form: LimitsForm): LoadLimits | undefined => {
+  return {
+    busyMemory: String(limits.full.memory),
+    busySwap: String(limits.full.swap),
+    stressedMemory: String(limits.stressed.memory),
+    stressedSwap: String(limits.stressed.swap),
+    loadMultiple: String(limits.loadMultiple),
+    inUseMemory: String(inUse.memory),
+    inUseLoadMultiple: String(inUse.loadMultiple),
+    minFreeDisk: String(minFreeDiskGb),
+  };
+};
+
+/**
+ * The limits the fields say, or nothing when one isn't a number. An in-use or
+ * disk limit `saved` leaves out stays out while its field still shows the
+ * default, so it goes on following the limits it defaults from: a written one
+ * could be left looser than a lowered busy limit, which the server refuses.
+ */
+export const fromLimitsForm = (
+  form: LimitsForm,
+  saved: LoadLimits,
+): LoadLimits | undefined => {
   const limits = {
     full: { memory: int(form.busyMemory), swap: int(form.busySwap) },
     stressed: {
@@ -116,12 +140,29 @@ export const fromLimitsForm = (form: LimitsForm): LoadLimits | undefined => {
     loadMultiple: int(form.loadMultiple),
   };
 
+  const inUse = {
+    memory: int(form.inUseMemory),
+    loadMultiple: int(form.inUseLoadMultiple),
+  };
+
+  const minFreeDiskGb = int(form.minFreeDisk);
+  const shown = toLimitsForm(saved);
+
   return [
     ...Object.values(limits.full),
     ...Object.values(limits.stressed),
     limits.loadMultiple,
+    ...Object.values(inUse),
+    minFreeDiskGb,
   ].every(Number.isFinite)
-    ? limits
+    ? {
+        ...limits,
+        ...((saved.inUse !== undefined ||
+          form.inUseMemory !== shown.inUseMemory ||
+          form.inUseLoadMultiple !== shown.inUseLoadMultiple) && { inUse }),
+        ...((saved.minFreeDiskGb !== undefined ||
+          form.minFreeDisk !== shown.minFreeDisk) && { minFreeDiskGb }),
+      }
     : undefined;
 };
 

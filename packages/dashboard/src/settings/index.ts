@@ -3369,6 +3369,9 @@ export class SettingsSheet extends Sheet implements Guard {
         ${limit("stressed-memory", "stressedMemory")}
         ${limit("stressed-swap", "stressedSwap")}
         ${limit("load-multiple", "loadMultiple")}
+        ${limit("in-use-memory", "inUseMemory")}
+        ${limit("in-use-load-multiple", "inUseLoadMultiple")}
+        ${limit("min-free-disk", "minFreeDisk")}
       </div>
       ${this.note("limits")}
       <div class="save">
@@ -3386,7 +3389,10 @@ export class SettingsSheet extends Sheet implements Guard {
           data-save-limits
           ?disabled=${this.limits === undefined}
           @click=${() => {
-            const limits = fromLimitsForm(form);
+            const limits = fromLimitsForm(
+              form,
+              this.saved?.loadLimits ?? defaultLoadLimits,
+            );
 
             if (limits === undefined)
               this.say("limits", {
