@@ -27,6 +27,26 @@ const Spoken = {
   ),
 };
 
+export const StatusKind = Schema.Literals([
+  "queued",
+  "working",
+  "waiting",
+  "done",
+  "problem",
+]);
+
+export type StatusKind = typeof StatusKind.Type;
+
+/** Where an open message has got to, in words the server picks from a fixed list. */
+export const MessageStatus = Schema.Struct({
+  kind: StatusKind,
+  text: Schema.NonEmptyString,
+});
+
+export interface MessageStatus extends Schema.Schema.Type<
+  typeof MessageStatus
+> {}
+
 export const Message = Schema.Struct({
   id: RequestId,
   /** The token whose thread it is, or `owner` for the one the user's pages share. */
@@ -51,6 +71,8 @@ export const Message = Schema.Struct({
    * from `text`.
    */
   spoken: Schema.optionalKey(Schema.String),
+  /** Only on a person's message that's still open: it can change, and the message is then sent again. */
+  status: Schema.optionalKey(MessageStatus),
   ...Spoken,
 });
 
