@@ -23,7 +23,12 @@ const definition = /^\s*\[[^\]]+\]:\s*\S/;
 /** `(address)`, which may hold a pair of brackets of its own. */
 const target = String.raw`\((?:[^()]|\([^()]*\))*\)`;
 const image = new RegExp(String.raw`!\[([^\]]*)\]${target}`, "g");
-const link = new RegExp(String.raw`\[([^\]]+)\](?:${target}|\[[^\]]*\])`, "g");
+
+// A label may hold a pair of square brackets
+const link = new RegExp(
+  String.raw`\[((?:[^\[\]]|\[[^\[\]]*\])+)\](?:${target}|\[[^\]]*\])`,
+  "g",
+);
 
 // Brackets count as the address's own only in pairs, and it ends before a full stop
 const address =
@@ -56,6 +61,15 @@ const inline = (text: string) =>
     .replace(/\s{2,}/g, " ")
     .trim();
 
+/** A fold opened and closed on one line, the innermost first. */
+const inlineDetails = /<details\b[^>]*>(?:(?!<details\b).)*?<\/details>/gi;
+
+const unfolded = (line: string): string => {
+  const rest = line.replace(inlineDetails, "");
+
+  return rest === line ? line : unfolded(rest);
+};
+
 /** The words of some Markdown, which may be none. */
 export const cleaned = (markdown: string) => {
   const lines = markdown.split("\n");
@@ -66,14 +80,15 @@ export const cleaned = (markdown: string) => {
   let inTable = false;
   let details = 0;
 
-  for (const [at, line] of lines.entries()) {
-    if (fence.test(line)) {
+  for (const [at, full] of lines.entries()) {
+    if (fence.test(full)) {
       inCode = !inCode;
       continue;
     }
 
     if (inCode) continue;
 
+    const line = unfolded(full);
     const opened = details;
     details += (line.match(/<details\b/gi) ?? []).length;
     details -= (line.match(/<\/details>/gi) ?? []).length;

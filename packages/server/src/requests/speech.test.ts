@@ -19,6 +19,9 @@ test("a reply's plain words drop what can't be said", () => {
     "Done.\n<details><summary>Earlier</summary>\n\n- 9pm\n</details>\n:::details More\nHidden\n:::\nBye.",
     "Table only:\n| a |\n|---|",
     "| a |\n|---|",
+    "Done. <details><summary>More</summary>Secret</details> All clear.",
+    "<details>a<details>b</details>Still folded</details>Kept.",
+    "Fixed [item[0]](https://x.io) and [the [old] one][ref].",
   ].map((text) => plainWords({ text }));
 
   expect(said).toEqual([
@@ -36,6 +39,9 @@ test("a reply's plain words drop what can't be said", () => {
     "Done.\nBye.",
     "Table only:",
     "I've sent the answer to your chat.",
+    "Done. All clear.",
+    "Kept.",
+    "Fixed item[0] and the [old] one.",
   ]);
 
   expect([
