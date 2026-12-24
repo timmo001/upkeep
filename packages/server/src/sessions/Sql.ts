@@ -1366,6 +1366,7 @@ export const layerSql = Layer.effectContext(
         ...(spec.machine !== undefined && { machine: spec.machine }),
         ...(prefer.length > 0 && { prefer }),
       };
+
       const live = yield* liveByMachine;
 
       return yield* machines
@@ -1764,10 +1765,12 @@ export const layerSql = Layer.effectContext(
       const { flagged: _flagged, parent, ...owner } = toOwner(row);
       const above = parent === undefined ? undefined : yield* rowOf(parent);
       // A start the retired coordinator asked for now answers to the heir's session
+
       const under =
         above?.role === "coordinator" && above.owner_coordinator === from
           ? heir.session
           : parent;
+
       const moved: Owner = {
         ...owner,
         coordinator: heir.id,
@@ -1846,7 +1849,10 @@ export const layerSql = Layer.effectContext(
           : decodeMachineIds(waiting.machines);
 
       if (under === undefined && prefer.length > 0 && !prefer.some(isKnown))
-        return yield* giveUp(row, "every machine on its list has been forgotten");
+        return yield* giveUp(
+          row,
+          "every machine on its list has been forgotten",
+        );
 
       if (listed.length > 0)
         yield* sql`UPDATE session_queued SET machines = ${encodeMachineIds(listed)} WHERE session = ${row.id}`.pipe(

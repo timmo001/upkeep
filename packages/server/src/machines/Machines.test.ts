@@ -780,6 +780,7 @@ test("a machine that reports its load is held on a new connection until its firs
       const machines = yield* Machines;
       const box = yield* attach(machineId("box"));
       const old = yield* attach(machineId("old"));
+
       const hold = (id: string) =>
         machines
           .get({ machine: machineId(id) })

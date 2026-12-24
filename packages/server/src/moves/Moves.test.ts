@@ -13,7 +13,7 @@ import { MachineId, SessionId } from "@upkeep/api/ids";
 import { moveEnded, type Move } from "@upkeep/api/moves/Schema";
 import { Service } from "@upkeep/api/moves/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import { Effect, Layer, Option, Ref } from "effect";
+import { Effect, Layer, Option, Predicate, Ref } from "effect";
 import { TestClock } from "effect/testing";
 import { Channel } from "../machines/Channel.ts";
 import {
@@ -629,8 +629,8 @@ test("moving a waiting start is refused in plain words, with nothing asked of a 
     }),
   );
 
+  expect(Predicate.isTagged(result.refused, "MoveRefused")).toBe(true);
   expect(result.refused).toMatchObject({
-    _tag: "MoveRefused",
     message:
       "Waiting hasn't started yet, it's waiting for a machine, so there's nothing to move",
   });
