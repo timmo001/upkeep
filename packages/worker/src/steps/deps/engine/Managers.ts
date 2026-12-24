@@ -5,9 +5,9 @@
  * configs, GitHub Actions reads workflows and actions, git submodules read
  * .gitmodules and the commits the tree pins, Dockerfiles and Compose files
  * give their images, go.mod its modules, Gradle scripts their artifacts and
- * plugins, requirements files their pins, and custom regex and jsonata
- * managers read whatever
- * files a policy points them at.
+ * plugins, requirements files their pins, pyproject.toml its dependencies with
+ * the versions uv.lock pins, and custom regex and jsonata managers read
+ * whatever files a policy points them at.
  */
 import jsonata from "jsonata";
 import {
@@ -47,7 +47,11 @@ const filePatterns = {
   gomod: ["/(^|/)go\\.mod$/"],
   gradle: ["/\\.gradle(\\.kts)?$/"],
   pip_requirements: ["/(^|/)[\\w-]*requirements([-._]\\w+)?\\.(txt|pip)$/"],
+  pep621: ["/(^|/)pyproject\\.toml$/"],
 };
+
+/** mise's own locks of the tools it installs, which only mise writes. */
+const miseLocks = /(^|\/)\.mise\/locks\//;
 
 /** What extraction found, with what it couldn't read. */
 export interface Extraction {
@@ -76,6 +80,7 @@ export const wanted = (policy: Policy, tree: ReadonlyArray<string>) =>
     (file) =>
       !ignored(policy, file) &&
       (/(^|\/)bun\.lockb?$/.test(file) ||
+        /(^|\/)uv\.lock$/.test(file) ||
         Lockfiles.names.some(
           (name) => file === name || file.endsWith(`/${name}`),
         ) ||
@@ -280,6 +285,223 @@ const extractPackage = (
   return { dependencies, notes };
 };
 
+// A dependency group also holds `{ include-group }` tables
+const List = Schema.Array(Schema.Unknown);
+const Requirements = Schema.optional(List);
+
+const PyProject = Schema.Struct({
+  project: Schema.optional(
+    Schema.Struct({
+      "requires-python": Schema.optional(Schema.String),
+      dependencies: Requirements,
+      "optional-dependencies": Schema.optional(
+        Schema.Record(Schema.String, List),
+      ),
+    }),
+  ),
+  "dependency-groups": Schema.optional(Schema.Record(Schema.String, List)),
+  "build-system": Schema.optional(Schema.Struct({ requires: Requirements })),
+  tool: Schema.optional(
+    Schema.Struct({
+      uv: Schema.optional(
+        Schema.Struct({
+          "dev-dependencies": Requirements,
+          sources: Schema.optional(
+            Schema.Record(Schema.String, Schema.Unknown),
+          ),
+          index: Schema.optional(
+            Schema.Array(
+              Schema.Struct({
+                name: Schema.optional(Schema.String),
+                url: Schema.optional(Schema.String),
+              }),
+            ),
+          ),
+        }),
+      ),
+    }),
+  ),
+});
+
+const decodePyProject = Schema.decodeUnknownOption(PyProject);
+
+/** Where `[tool.uv.sources]` has a package come from instead of PyPI. */
+const UvSource = Schema.Struct({
+  git: Schema.optional(Schema.String),
+  tag: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
+  workspace: Schema.optional(Schema.Boolean),
+  url: Schema.optional(Schema.String),
+  index: Schema.optional(Schema.String),
+});
+
+const decodeUvSource = Schema.decodeUnknownOption(UvSource);
+
+/**
+ * pyproject.toml's dependencies with the versions uv.lock pins, read as
+ * Renovate's pep621 manager reads them.
+ */
+const extractPep621 = (
+  file: string,
+  text: string,
+  files: ReadonlyMap<string, string>,
+  read: (lockfile: string) => Lockfiles.Locked | undefined,
+): Extraction => {
+  const decoded = decodePyProject(Bun.TOML.parse(text));
+
+  if (Option.isNone(decoded))
+    return { dependencies: [], notes: [`${file} couldn't be read`] };
+
+  const { project, tool, ...manifest } = decoded.value;
+  const lock = Lockfiles.nearest(file, files, ["uv.lock"]);
+  const locked = lock === undefined ? undefined : read(lock);
+  const lockFiles = lock === undefined ? undefined : [lock];
+  const dependencies: Array<Dependency> = [];
+  const notes: Array<string> = [];
+
+  const sources = new Map(
+    Object.entries(tool?.uv?.sources ?? {}).map(([name, source]) => [
+      Lockfiles.pythonName(name),
+      source,
+    ]),
+  );
+
+  const requirement = (depType: string, value: string) => {
+    const parsed =
+      /^(?<name>[A-Za-z\d](?:[\w.-]*[A-Za-z\d])?)\s*(?:\[[^\]]*\])?\s*(?<specifier>[^;]*)(?:;.*)?$/.exec(
+        value.trim(),
+      )?.groups;
+
+    if (parsed?.name === undefined || parsed.specifier === undefined) {
+      notes.push(`${file}: ${value} isn't read`);
+
+      return;
+    }
+
+    const { name } = parsed;
+    const packageName = Lockfiles.pythonName(name);
+
+    const specifier = parsed.specifier
+      .trim()
+      .replace(/^\((.*)\)$/, "$1")
+      .trim();
+
+    const declared = sources.get(packageName);
+    let index: string | undefined;
+
+    if (declared !== undefined) {
+      const source = Option.getOrUndefined(decodeUvSource(declared));
+
+      if (Array.isArray(declared) || source === undefined) {
+        notes.push(`${file}: ${name} has sources that aren't read`);
+
+        return;
+      }
+
+      // Its own code, in this repository
+      if (source.path !== undefined || source.workspace === true) return;
+
+      if (source.url !== undefined) {
+        notes.push(`${file}: ${name} comes from a URL, so it isn't read`);
+
+        return;
+      }
+
+      if (source.git !== undefined) {
+        const git =
+          source.tag === undefined
+            ? undefined
+            : packageDependency(
+                "pep621",
+                file,
+                name,
+                `${source.git}#${source.tag}`,
+                "tool.uv.sources",
+              );
+
+        if (git?.sourceUrl === undefined)
+          notes.push(
+            `${file}: ${name} is only read from git by a GitHub tag, so it isn't`,
+          );
+        else dependencies.push({ ...git, lockFiles });
+
+        return;
+      }
+
+      index = source.index;
+    }
+
+    if (specifier === "") return;
+
+    if (!/^(?:===|==|!=|~=|<=|>=|<|>)/.test(specifier)) {
+      notes.push(`${file}: ${value} isn't read`);
+
+      return;
+    }
+
+    const url = tool?.uv?.index?.find((entry) => entry.name === index)?.url;
+
+    if (index !== undefined && url?.includes("//pypi.org/") !== true)
+      notes.push(
+        `${file}: ${name} is looked up on PyPI, not its ${index} index`,
+      );
+
+    dependencies.push({
+      manager: "pep621",
+      file,
+      depName: name,
+      packageName,
+      datasource: "pypi",
+      versioning: "pep440",
+      depType: index === undefined ? depType : "tool.uv.sources",
+      currentValue: specifier,
+      lockFiles,
+      // uv.lock doesn't lock what only builds the package
+      lockedVersion:
+        lock === undefined || depType === "build-system.requires"
+          ? undefined
+          : locked?.("", depType, name, specifier),
+    });
+  };
+
+  const python = project?.["requires-python"];
+
+  if (python !== undefined)
+    dependencies.push({
+      manager: "pep621",
+      file,
+      depName: "python",
+      packageName: "python",
+      datasource: "python-version",
+      versioning: "pep440",
+      depType: "requires-python",
+      currentValue: python.trim(),
+      lockFiles,
+    });
+
+  const tables: ReadonlyArray<
+    readonly [string, ReadonlyArray<typeof Requirements.Type>]
+  > = [
+    ["project.dependencies", [project?.dependencies]],
+    [
+      "project.optional-dependencies",
+      Object.values(project?.["optional-dependencies"] ?? {}),
+    ],
+    ["dependency-groups", Object.values(manifest["dependency-groups"] ?? {})],
+    ["build-system.requires", [manifest["build-system"]?.requires]],
+    ["tool.uv.dev-dependencies", [tool?.uv?.["dev-dependencies"]]],
+  ];
+
+  // A dependency group's `{ include-group }` entry names no package
+  for (const [depType, lists] of tables)
+    for (const value of lists
+      .flatMap((list) => list ?? [])
+      .filter(Predicate.isString))
+      requirement(depType, value);
+
+  return { dependencies, notes };
+};
+
 /** GitHub repositories of mise's core and common tools, which it doesn't name. */
 const upstreams = new Map([
   ["bun", "oven-sh/bun"],
@@ -323,6 +545,7 @@ const upstreams = new Map([
   ["ghui", "kitlangton/ghui"],
   ["playwright", "microsoft/playwright"],
   ["aube", "aubepkg/aube"],
+  ["arbitre", "jdx/arbitre"],
   ["golangci-lint", "golangci/golangci-lint"],
 ]);
 
@@ -1310,6 +1533,13 @@ export const extract = Effect.fnUntraced(function* (
       enabled(policy, "pip_requirements")
     )
       attempt(file, () => extractRequirements(file, text));
+
+    if (
+      matchesFiles(file, filePatterns.pep621) &&
+      !miseLocks.test(file) &&
+      enabled(policy, "pep621")
+    )
+      attempt(file, () => extractPep621(file, text, files, readLockfile));
 
     for (const manager of policy.customManagers) {
       if (!matchesFiles(file, manager.files)) continue;

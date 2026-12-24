@@ -61,6 +61,7 @@ const categories = new Map([
   ["gomod", ["golang"]],
   ["gradle", ["java"]],
   ["pip_requirements", ["python"]],
+  ["pep621", ["python"]],
 ]);
 
 export const managerCategories = (manager: string) =>
@@ -75,8 +76,14 @@ export interface Context {
 
 /** Whether a version range or regex covers the version in use. */
 const matchesCurrentVersion = (dependency: Dependency, pattern: string) => {
+  // PEP 440's `==1.2.3` pin is that version
+  const value =
+    dependency.versioning === "pep440"
+      ? dependency.currentValue.replace(/^===?\s*(?=[^,*]+$)/, "")
+      : dependency.currentValue;
+
   if (regexPattern.test(pattern)) {
-    const version = dependency.lockedVersion ?? dependency.currentValue;
+    const version = dependency.lockedVersion ?? value;
 
     return matchesPattern(version, pattern);
   }
@@ -84,12 +91,10 @@ const matchesCurrentVersion = (dependency: Dependency, pattern: string) => {
   // An exact version matches when the range in use allows it
   if (semver.valid(pattern) !== null)
     return (
-      semver.validRange(dependency.currentValue) !== null &&
-      semver.satisfies(pattern, dependency.currentValue)
+      semver.validRange(value) !== null && semver.satisfies(pattern, value)
     );
 
-  const version =
-    semver.valid(dependency.currentValue) ?? dependency.lockedVersion;
+  const version = semver.valid(value) ?? dependency.lockedVersion;
 
   return (
     version !== undefined &&

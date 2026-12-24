@@ -657,6 +657,7 @@ export const managers = [
   "gomod",
   "gradle",
   "pip_requirements",
+  "pep621",
 ];
 
 /** A custom datasource, as Renovate writes it. */

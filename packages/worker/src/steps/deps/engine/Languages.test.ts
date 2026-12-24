@@ -1,16 +1,23 @@
 /**
- * The go.mod, Gradle and requirements managers: what they read, how their
- * edits land, and how PEP 440 versions compare.
+ * The go.mod, Gradle, requirements and pyproject.toml managers: what they
+ * read, how their edits land, and how PEP 440 versions compare and plan.
  */
 import { expect, test } from "bun:test";
+import { Effect } from "effect";
 import { apply, Edit } from "./Applier.ts";
 import {
+  extract,
   extractGoMod,
   extractGradle,
   extractRequirements,
 } from "./Managers.ts";
-import { compareVersions, parseVersion, type Update } from "./Planner.ts";
-import type { Dependency } from "./Policy.ts";
+import {
+  compareVersions,
+  parseVersion,
+  type Update,
+  updatesFor,
+} from "./Planner.ts";
+import type { Dependency, Policy } from "./Policy.ts";
 
 const update = (dependency: Dependency, to: string): Update => ({
   dependency,
@@ -188,4 +195,133 @@ test("PEP 440 orders post releases after theirs and reads rc and dev as prerelea
   expect(read("2.0.0rc1").prerelease).toBe("rc1");
   expect(read("2.0.0.dev3").prerelease).toBe("dev3");
   expect(read("2.0").parts).toEqual([2, 0, 0]);
+});
+
+const policy: Policy = {
+  updater: "renovate",
+  updaterRuns: false,
+  file: "renovate.json",
+  settings: {},
+  ignorePaths: [],
+  enabledManagers: [],
+  ignoreDeps: [],
+  rules: [],
+  customManagers: [],
+  customDatasources: {},
+  notes: [],
+  unmodelled: [],
+};
+
+const pyproject = `[project]
+requires-python = ">=3.14.2"
+dependencies = ["PyTurboJPEG==1.8.3", "aiohttp>=3.14.0", "unpinned", "local==1.0"]
+
+[project.optional-dependencies]
+dev = ["ruff[format] == 0.17.5 ; python_version >= '3.14'"]
+
+[dependency-groups]
+test = ["pytest==9.0.0", { include-group = "lint" }]
+lint = ["prek==1.4.1"]
+
+[build-system]
+requires = ["setuptools==84.1.0"]
+
+[tool.uv]
+dev-dependencies = ["mypy==1.19.0"]
+
+[tool.uv.sources]
+local = { workspace = true }
+`;
+
+const uvLock = `[[package]]
+name = "aiohttp"
+version = "3.14.1"
+
+[[package]]
+name = "pyturbojpeg"
+version = "1.8.3"
+`;
+
+const python = Effect.runSync(
+  extract(
+    policy,
+    new Map([
+      ["pyproject.toml", pyproject],
+      ["uv.lock", uvLock],
+      [".mise/locks/pipx-yamllint/1.38.0/pyproject.toml", pyproject],
+    ]),
+  ),
+).dependencies;
+
+test("pyproject.toml gives Renovate's pep621 tables with what uv.lock pins", () => {
+  expect(
+    python.map((dependency) => [
+      dependency.depType,
+      dependency.depName,
+      dependency.packageName,
+      dependency.currentValue,
+      dependency.lockedVersion,
+    ]),
+  ).toEqual([
+    ["requires-python", "python", "python", ">=3.14.2", undefined],
+    ["project.dependencies", "PyTurboJPEG", "pyturbojpeg", "==1.8.3", "1.8.3"],
+    ["project.dependencies", "aiohttp", "aiohttp", ">=3.14.0", "3.14.1"],
+    ["project.optional-dependencies", "ruff", "ruff", "== 0.17.5", undefined],
+    ["dependency-groups", "pytest", "pytest", "==9.0.0", undefined],
+    ["dependency-groups", "prek", "prek", "==1.4.1", undefined],
+    [
+      "build-system.requires",
+      "setuptools",
+      "setuptools",
+      "==84.1.0",
+      undefined,
+    ],
+    ["tool.uv.dev-dependencies", "mypy", "mypy", "==1.19.0", undefined],
+  ]);
+});
+
+const planned = (
+  depName: string,
+  versions: ReadonlyArray<string>,
+  own: Policy = policy,
+) =>
+  python
+    .filter((dependency) => dependency.depName === depName)
+    .flatMap((dependency) =>
+      updatesFor(
+        own,
+        dependency,
+        {
+          releases: versions.map((version) => ({ version })),
+          latest: versions.at(-1),
+        },
+        0,
+      ).updates.map(({ from, to, lockfile }) => [from, to, lockfile]),
+    );
+
+test("an exact pin moves, a post release too, and a range a release meets stays", () => {
+  expect(planned("prek", ["1.4.1", "1.4.1.post1"])).toEqual([
+    ["1.4.1", "1.4.1.post1", false],
+  ]);
+  expect(planned("aiohttp", ["3.14.1", "3.15.0"])).toEqual([]);
+  expect(planned("python", ["3.14.2", "3.15.0"])).toEqual([]);
+});
+
+test("a vulnerability fix on a range moves uv.lock alone", () => {
+  expect(
+    planned("aiohttp", ["3.14.1", "3.14.2", "3.15.0"], {
+      ...policy,
+      vulnerabilityAlerts: {
+        settings: { rangeStrategy: "update-lockfile" },
+        fixStrategy: "lowest",
+      },
+      vulnerabilities: [
+        {
+          datasources: ["pypi"],
+          packageName: "aiohttp",
+          fixVersion: "3.14.2",
+        },
+      ],
+    }),
+  ).toEqual([["3.14.1", "3.14.2", true]]);
 });
