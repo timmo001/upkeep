@@ -3,7 +3,9 @@
  * real Log, Work, Held, Machines and channel (no worker connected), and a
  * recording push sender in place of the push service: the same key twice
  * inside ten minutes sends once, and again after them; a push the service
- * answers `PushGone` to removes that subscription; an urgent item Held
+ * answers `PushGone` to removes that subscription, but one turned on in the
+ * last minute only after it has refused what's tried again, which arrives once
+ * it's taken unless it was taken back; an urgent item Held
  * opens notifies by itself; a quiet hour stays quiet; subscribing again
  * with one endpoint keeps one subscription; the real `web-push` sender, over
  * a local TLS server standing in for the push service, maps a 410 to a
@@ -43,6 +45,7 @@ import {
 } from "@upkeep/api/notifier/Schema";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
 import {
+  Clock,
   Deferred,
   DateTime,
   Effect,
@@ -61,7 +64,7 @@ import { Channel } from "../machines/Channel.ts";
 import * as Machines from "../machines/Sql.ts";
 import { layerSql as infraLayer } from "../settings/Sql.ts";
 import * as Secrets from "../tokens/Secrets.ts";
-import { layerWebPushWith, PushFailed, PushSender } from "./Push.ts";
+import { layerWebPushWith, PushFailed, PushGone, PushSender } from "./Push.ts";
 import { layerSql } from "./Sql.ts";
 import {
   type Desktop,
@@ -178,7 +181,7 @@ test("the same key twice inside ten minutes sends once, and again after them", a
   });
 });
 
-test("a push the service answers gone to removes that subscription", async () => {
+test("a push the service answers gone to removes a subscription older than a minute at once", async () => {
   const sent: Array<Sent> = [];
 
   const result = await run(
@@ -191,6 +194,7 @@ test("a push the service answers gone to removes that subscription", async () =>
 
       const before = yield* notifier.subscriptions();
 
+      yield* TestClock.adjust(60 * 1000);
       yield* notifier.notify(notification({ urgent: true }));
 
       return { before, after: yield* notifier.subscriptions() };
@@ -205,6 +209,103 @@ test("a push the service answers gone to removes that subscription", async () =>
   expect(sent.map((each) => each.destination.endpoint)).toEqual([
     "https://push.example/live",
   ]);
+});
+
+test("a new address refused for its whole first minute is dropped then, with one log line", async () => {
+  const result = await run(
+    [],
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+      const log = yield* Log;
+
+      yield* notifier.subscribe(phone("https://push.example/gone"));
+      yield* notifier.notify(notification({ urgent: true }));
+      yield* notifier.notify(notification({ urgent: true, key: "k2" }));
+
+      yield* TestClock.adjust(59 * 1000);
+      yield* ticks;
+      const before = yield* notifier.subscriptions();
+
+      yield* TestClock.adjust(1000);
+      yield* ticks;
+
+      return {
+        before,
+        after: yield* notifier.subscriptions(),
+        logged: (yield* log.read({ limit: 20 })).entries.map(
+          (entry) => entry.text,
+        ),
+      };
+    }),
+  );
+
+  expect(result.before).toHaveLength(1);
+  expect(result.after).toEqual([]);
+  expect(result.logged.filter((text) => text.includes("dropped"))).toHaveLength(
+    1,
+  );
+});
+
+/** Refuses the address ending `/new` for its first ten seconds, as a push service may. */
+const slowToKnow = (sent: Array<Sent>) =>
+  Layer.succeed(
+    PushSender,
+    PushSender.of({
+      send: (destination, payload, _vapid, delivery) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+
+          if (destination.endpoint.endsWith("/new") && now < start + 10_000)
+            return yield* new PushGone({ endpoint: destination.endpoint });
+
+          sent.push({ destination, payload, delivery });
+        }),
+      generateKeys: Effect.succeed({
+        publicKey: "public-key",
+        privateKey: "private-key",
+      }),
+    }),
+  );
+
+test("what a new address refused reaches it once, later, unless taken back first, and holds no other device up", async () => {
+  const sent: Array<Sent> = [];
+
+  const result = await run(
+    sent,
+    Effect.gen(function* () {
+      const notifier = yield* Notifier;
+
+      yield* notifier.subscribe(phone("https://push.example/new"));
+      yield* notifier.subscribe(phone("https://push.example/other"));
+
+      yield* notifier.notify(notification({ urgent: true, key: "kept" }));
+      yield* notifier.notify(notification({ urgent: true, key: "taken" }));
+      yield* notifier.notify(notification({ key: "taken", close: true }));
+
+      const atOnce = sent.map((each) => each.destination.endpoint);
+
+      for (const seconds of [5, 10, 15, 30]) {
+        yield* TestClock.adjust(seconds * 1000);
+        yield* ticks;
+      }
+
+      return { atOnce, after: yield* notifier.subscriptions() };
+    }),
+    { sender: slowToKnow(sent) },
+  );
+
+  expect(result.atOnce).toEqual(
+    Array.from({ length: 3 }, () => "https://push.example/other"),
+  );
+  expect(result.after).toHaveLength(2);
+
+  expect(
+    sent.flatMap((each) =>
+      each.destination.endpoint.endsWith("/new")
+        ? [JSON.parse(each.payload).tag]
+        : [],
+    ),
+  ).toEqual(["kept"]);
 });
 
 test("an urgent item Held opens notifies by itself, and a quiet item doesn't", async () => {
@@ -423,6 +524,8 @@ test("the real web-push sender maps a 410 to a deleted subscription, and a 500 o
             yield* subscribe("/broken");
             yield* subscribe("/refused");
             yield* subscribe("/live");
+
+            yield* TestClock.adjust(60 * 1000);
 
             const decision = yield* notifier.notify(
               notification({ urgent: true }),

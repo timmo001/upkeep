@@ -36,4 +36,6 @@ export const columns: ReadonlyArray<Column> = [
   { table: "notify_keys", name: "phones", type: "TEXT" },
   // The token that subscribed, so a light one's phone gets only its own replies
   { table: "push_subscriptions", name: "token", type: "TEXT" },
+  // When it was last turned on, which is what makes its address new
+  { table: "push_subscriptions", name: "renewed_at", type: "TEXT" },
 ];

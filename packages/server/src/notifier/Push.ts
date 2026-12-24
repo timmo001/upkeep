@@ -4,7 +4,8 @@
  * keys (`layerWebPushWith` takes an agent, so a test can trust a local push
  * service's certificate), and other tests provide a recording sender. A 404
  * or 410 from the push service is `PushGone`: that subscription is dead and
- * gets deleted. Any other refusal is `PushFailed` with the status and body
+ * gets deleted, unless it was turned on in the last minute, when the Notifier
+ * tries it again. Any other refusal is `PushFailed` with the status and body
  * the push service answered, so a log can say why, not only that it did.
  */
 import type * as https from "node:https";
