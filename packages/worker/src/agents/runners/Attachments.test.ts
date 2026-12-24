@@ -66,13 +66,13 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
 
             const response = yield* http.execute(
               HttpClientRequest.post(
-                new URL(`${requestFilesPath}?name=shot.png`, base).toString(),
+                new URL(`${requestFilesPath}?name=shot.gif`, base).toString(),
               ).pipe(
                 HttpClientRequest.bearerToken(dashboard.secret),
                 HttpClientRequest.setBody(
                   HttpBody.uint8Array(
-                    new TextEncoder().encode("pixels"),
-                    "image/png",
+                    new TextEncoder().encode("GIF89a"),
+                    "image/gif",
                   ),
                 ),
               ),
@@ -110,7 +110,7 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
             ),
           );
 
-          const path = `${folder}/.cache/upkeep/attachments/${file.id}/${file.id}.png`;
+          const path = `${folder}/.cache/upkeep/attachments/${file.id}/${file.id}.gif`;
 
           return {
             prompt,
@@ -129,17 +129,17 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
 
   const { id } = seen;
 
-  expect(seen.onDisk).toBe("pixels");
+  expect(seen.onDisk).toBe("GIF89a");
   expect(seen.written.toSorted()).toEqual([
     "upkeep",
     "upkeep/attachments",
     `upkeep/attachments/${id}`,
-    `upkeep/attachments/${id}/${id}.png`,
+    `upkeep/attachments/${id}/${id}.gif`,
   ]);
   expect(seen.prompt.files).toEqual([
     { uri: `file://${seen.path}`, name: "../../../../.ssh/authorized.env" },
   ]);
-  expect(seen.prompt.text).toContain(`(image/png, 6 B): ${seen.path}`);
+  expect(seen.prompt.text).toContain(`(image/gif, 6 B): ${seen.path}`);
   expect(seen.split).toEqual({
     text: "Look",
     files: [
@@ -147,7 +147,7 @@ test("an uploaded file reaches a worker's disk under its id, listed by path, eve
         type: "file",
         id,
         name: "../../../../.ssh/authorized.env",
-        mime: "image/png",
+        mime: "image/gif",
         size: "6 B",
       },
     ],
