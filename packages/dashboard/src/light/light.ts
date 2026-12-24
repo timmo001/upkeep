@@ -23,6 +23,7 @@ import type { ShellShare } from "@timmo001/groundwork-mobile/view";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
+import { measureLayout } from "@timmo001/groundwork-ui/motion.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
 import { pictureTypes, type RequestFile } from "@upkeep/api/files";
 import { unauthorized } from "@upkeep/api/remote";
@@ -62,6 +63,11 @@ import {
 } from "../chat/composer.ts";
 import { save, stored, upload } from "../chat/files.ts";
 import { StoredPictures } from "../chat/stored-pictures.ts";
+import {
+  messageStatus,
+  messageStatusStyles,
+  StatusAnnouncer,
+} from "../chat/message-status.ts";
 import {
   Copies,
   messageHeader,
@@ -207,6 +213,7 @@ export class Light extends LitElement {
     }
 
     ${messageRowStyles}
+    ${messageStatusStyles}
 
     time,
     .quiet {
@@ -270,6 +277,11 @@ export class Light extends LitElement {
   );
   /** Pictures uploaded whose message isn't on the thread yet, by file id. */
   private readonly uploaded = new Map<string, Attached>();
+  private readonly announcer = new StatusAnnouncer();
+  /** The messages as last drawn, to tell what has changed. */
+  private drawn: ReadonlyArray<Message> = [];
+  /** Holds the thread's place once a change of rows has drawn. */
+  private settle: (() => void) | undefined;
   /** Whether the thread is scrolled to its end, so a new message keeps it there. */
   private atEnd = true;
   private signOutPopover: GwPopover | undefined;
@@ -358,7 +370,12 @@ export class Light extends LitElement {
       this.name = me.name;
 
       // Replaced rather than added to: it may have started from scratch
-      this.messages = yield* requests.list({});
+      const thread = yield* requests.list({});
+
+      // What was already there as the page opened isn't read out
+      if (this.messages.length === 0) this.announcer.seed(thread);
+
+      this.messages = thread;
 
       this.connection = "connected";
 
@@ -396,11 +413,20 @@ export class Light extends LitElement {
         this.pictures.keep(file.id, URL.createObjectURL(own.file));
     }
 
-    if (this.messages.some((each) => each.id === message.id)) return;
+    const had = this.messages.find((each) => each.id === message.id);
 
-    this.messages = [...this.messages, message].toSorted((a, b) =>
-      a.id < b.id ? -1 : 1,
-    );
+    // Sent again only when its status has changed or gone
+    if (
+      had !== undefined &&
+      had.status?.kind === message.status?.kind &&
+      had.status?.text === message.status?.text
+    )
+      return;
+
+    this.messages = [
+      ...this.messages.filter((each) => each.id !== message.id),
+      message,
+    ].toSorted((a, b) => (a.id < b.id ? -1 : 1));
   }
 
   private readonly onSend = (event: Event) => {
@@ -477,7 +503,9 @@ export class Light extends LitElement {
             done();
             revoke(attachments);
 
-            if (shown) this.take(message);
+            // The stream's copy of it may be here already, and is the newer
+            if (shown && !this.messages.some((each) => each.id === message.id))
+              this.take(message);
           },
           onFailure: (error) => back(error.message),
         }),
@@ -606,17 +634,76 @@ export class Light extends LitElement {
     if (this.freshPopover?.returnValue === "fresh") this.startFresh();
   };
 
+  override willUpdate(changed: PropertyValues) {
+    if (!changed.has("messages")) return;
+
+    this.announcer.hear(this.messages, Date.now());
+
+    const drawn = new Map(this.drawn.map((each) => [each.id, each.status]));
+
+    // A row only changes height when its status comes or goes
+    if (
+      this.messages.some(
+        (each) =>
+          drawn.has(each.id) &&
+          (drawn.get(each.id) === undefined) !== (each.status === undefined),
+      )
+    )
+      this.settle = this.holdPlace();
+  }
+
+  /**
+   * Measures the thread ahead of rows changing height, and returns what keeps
+   * the end, or what's being read further up, where it was, and slides the
+   * other rows to their places.
+   */
+  private holdPlace() {
+    const thread = this.thread.value;
+    const list = thread?.querySelector("ol");
+
+    if (thread === undefined || list === null || list === undefined)
+      return undefined;
+
+    const atBottom =
+      thread.scrollHeight - thread.scrollTop - thread.clientHeight < 2;
+
+    // The first row with more than its foot in view
+    const edge = thread.getBoundingClientRect().top + 40;
+
+    const row = [...list.children].find(
+      (each) => each.getBoundingClientRect().bottom > edge,
+    );
+
+    const top = row?.getBoundingClientRect().top;
+    const slide = measureLayout(list);
+
+    return () => {
+      if (atBottom) thread.scrollTop = thread.scrollHeight;
+      else if (row?.isConnected && top !== undefined) {
+        const moved = row.getBoundingClientRect().top - top;
+
+        // Where the browser anchors the scroll itself, it hasn't moved
+        if (Math.abs(moved) >= 1) thread.scrollTop += moved;
+      }
+
+      slide();
+    };
+  }
+
   override updated(changed: PropertyValues) {
+    const known = new Set(this.drawn.map((each) => each.id));
+    const added = this.messages.some((each) => !known.has(each.id));
+
+    this.drawn = this.messages;
+    this.settle?.();
+    this.settle = undefined;
+
     if (changed.has("messages")) this.showPictures();
 
     if (!this.atEnd) return;
 
-    if (
-      !changed.has("messages") &&
-      !changed.has("pending") &&
-      !changed.has("pictures")
-    )
-      return;
+    // A status changing alone never pulls the thread to its end
+    if (!added && !changed.has("pending") && !changed.has("pictures")) return;
 
     const thread = this.thread.value;
 
@@ -669,6 +756,7 @@ export class Light extends LitElement {
       class="message"
       data-from=${message.from}
       data-row=${mine ? "mine" : "reply"}
+      data-live=${message.status?.kind ?? nothing}
     >
       ${messageHeader({
         author: mine ? "You" : "Reply",
@@ -691,6 +779,7 @@ export class Light extends LitElement {
           ? nothing
           : this.stripView(files.map((file) => this.sentFile(file)))
       }
+      ${messageStatus(message.status)}
     </li>`;
   }
 
@@ -861,8 +950,11 @@ export class Light extends LitElement {
   override render() {
     const empty = this.messages.length === 0 && this.pending.length === 0;
 
+    // For a server that sends no statuses, so the page is never silent
     const waiting =
-      this.pending.length === 0 && this.messages.at(-1)?.from === "person";
+      this.pending.length === 0 &&
+      this.messages.at(-1)?.from === "person" &&
+      this.messages.every((each) => each.status === undefined);
 
     // Once it has reached the server, and while it's reconnecting
     const joined =
@@ -934,7 +1026,7 @@ export class Light extends LitElement {
           }
         </div>
       </div>
-      ${this.copies.status()}
+      ${this.copies.status()} ${this.announcer.status()}
       <div class="problem">
         ${
           this.problem === undefined
