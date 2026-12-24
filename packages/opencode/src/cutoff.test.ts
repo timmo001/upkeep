@@ -1,15 +1,16 @@
 /**
  * The plugin's guard on a cut-off machine, over a real state folder and a
  * stand-in host: what holds a step or a tool call back, which both wait on
- * the same hold, and what doesn't.
+ * the same hold, what doesn't, and the look between them.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- reads and writes the same real files the guard does */
 import { expect, test } from "bun:test";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { make } from "./cutoff";
+import { make, type Host } from "./cutoff";
 
 const minutes = (count: number) => count * 60 * 1000;
 
@@ -30,6 +31,19 @@ const kept = (given: Given) =>
     held: given.held ?? [],
   });
 
+/** A host where `ses_sub` is a subagent of `ses_root` and `ses_lost` can't be looked up. */
+const hostOf = (interrupted: Array<string>): Host<string> => ({
+  parentOf: (of) =>
+    of === "ses_lost"
+      ? Effect.fail("no answer")
+      : Effect.succeed(of === "ses_sub" ? "ses_root" : undefined),
+  interrupt: (of) =>
+    Effect.sync(() => {
+      interrupted.push(of);
+    }),
+  ended: Stream.never,
+});
+
 /** Whether a step or tool call of this session is held back, with the file as given. */
 const tried = async (
   file: string | undefined,
@@ -42,16 +56,10 @@ const tried = async (
 
   try {
     const hold = await Effect.runPromise(
-      make<string>(
-        {
-          parentOf: (of) =>
-            Effect.succeed(of === "ses_sub" ? "ses_root" : undefined),
-          interrupt: (of) =>
-            Effect.sync(() => {
-              interrupted.push(of);
-            }),
-        },
-        { XDG_STATE_HOME: state },
+      Effect.scoped(
+        make(hostOf(interrupted), {
+          XDG_STATE_HOME: state,
+        }),
       ),
     );
 
@@ -107,6 +115,64 @@ test("fresh, missing, stopped by hand and uncovered hold nothing back", async ()
   ]);
 
   expect(free.map(({ held }) => held)).toEqual([false, false, false, false]);
+});
+
+test("a failed parent lookup stops the agent, but only when cut off or something is held", async () => {
+  const stale = await tried(kept({ age: minutes(5) }), "ses_lost");
+
+  expect(stale).toEqual({
+    held: true,
+    interrupted: new Set(["ses_lost"]),
+    marked: ["ses_lost"],
+  });
+  expect((await tried(kept({ held: ["ses_other"] }), "ses_lost")).held).toBe(
+    true,
+  );
+  expect((await tried(kept({}), "ses_lost")).held).toBe(false);
+});
+
+test("a long tool call is interrupted without waiting for it to end", async () => {
+  const state = await mkdtemp(join(tmpdir(), "upkeep-guard-"));
+  const interrupted: Array<string> = [];
+
+  try {
+    await mkdir(join(state, "upkeep"));
+    await mkdir(join(state, "opencode"));
+    await writeFile(
+      join(state, "opencode", "service.json"),
+      JSON.stringify({ pid: process.pid }),
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const file = join(state, "upkeep", "worker-cutoff.json");
+
+        const write = (text: string) =>
+          Effect.promise(() => writeFile(file, text));
+
+        yield* TestClock.setTime(Date.now());
+
+        const hold = yield* make(hostOf(interrupted), {
+          XDG_STATE_HOME: state,
+        });
+
+        yield* write(kept({}));
+        // The tool call starts, and nothing else of this session asks again
+        yield* hold("ses_root");
+        yield* write(kept({ age: minutes(5) }));
+
+        // The look reads a real file, which the test clock doesn't wait for
+        for (let tries = 0; tries < 50 && interrupted.length === 0; tries++) {
+          yield* TestClock.adjust("15 seconds");
+          yield* Effect.promise(() => Bun.sleep(10));
+        }
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    );
+
+    expect(new Set(interrupted)).toEqual(new Set(["ses_root"]));
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
 });
 
 test("a held session is stopped however fresh the file", async () => {

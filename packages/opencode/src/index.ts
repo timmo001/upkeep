@@ -56,6 +56,15 @@ export default Plugin.define({
             .get({ sessionID })
             .pipe(Effect.map((session) => session.parentID)),
         interrupt: (sessionID) => context.session.interrupt({ sessionID }),
+        ended: context.event
+          .subscribe({
+            types: [
+              "session.execution.succeeded",
+              "session.execution.failed",
+              "session.execution.interrupted",
+            ],
+          })
+          .pipe(Stream.map((event) => event.data.sessionID)),
       });
 
       yield* context.session.hook("experimental.step", (step) =>

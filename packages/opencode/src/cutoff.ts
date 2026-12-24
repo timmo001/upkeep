@@ -3,12 +3,15 @@
  * is dead, crash-looping or frozen while OpenCode works on. The worker keeps
  * what it goes by in a file in its state folder; this reads it before each
  * step and tool call, and a session it covers that has gone unheard past the
- * deadline is interrupted and held back. It also leaves a mark that it's
- * loaded in this service, which the worker looks for before it tells the
- * server sessions can be handed over from here.
+ * deadline is interrupted and held back. It also looks at the running sessions
+ * every few seconds, so a long tool call is interrupted without waiting for
+ * it. It can't end the commands a session left in the background, which a
+ * plugin has no way to; the worker does once it's running again. It also
+ * leaves a mark that it's loaded in this service, which the worker looks for
+ * before it tells the server sessions can be handed over from here.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the plugin imports nothing from Upkeep, so it reads the worker's file with plain Bun and Node */
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema, Stream } from "effect";
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isOwnService } from "./service";
@@ -41,6 +44,9 @@ const folderOf = (env: Env) => {
 };
 
 const missing = (error: Error) => "code" in error && error.code === "ENOENT";
+
+/** A wall clock this far behind the last time heard was set back, so how long it's been is unknown. */
+const setBackBy = 5_000;
 
 /**
  * The worker's file, read again only when it has changed. None without one;
@@ -81,6 +87,8 @@ const readerOf = (file: string) => {
 export interface Host<Id extends string> {
   readonly parentOf: (session: Id) => Effect.Effect<Id | undefined, unknown>;
   readonly interrupt: (session: Id) => Effect.Effect<unknown, unknown>;
+  /** Each session as its turn ends, however it does. */
+  readonly ended: Stream.Stream<Id, unknown>;
 }
 
 /**
@@ -99,31 +107,39 @@ export const make = <Id extends string>(
 
     const read = readerOf(join(folder, "worker-cutoff.json"));
     const parents = new Map<Id, Id | undefined>();
+    /** Sessions with a step or tool call since their last turn ended. */
+    const running = new Set<Id>();
 
     const parentOf = (session: Id) =>
       parents.has(session)
         ? Effect.succeed(parents.get(session))
         : host.parentOf(session).pipe(
-            Effect.map((parent) => {
-              parents.set(session, parent);
-
-              return parent;
-            }),
-            Effect.catchCause(() => Effect.succeed(undefined)),
+            Effect.tap((parent) =>
+              Effect.sync(() => {
+                parents.set(session, parent);
+              }),
+            ),
           );
 
-    /** The session and every one it's a subagent of. */
+    /** The session and every one it's a subagent of, as far as they can be read. */
     const lineOf = Effect.fnUntraced(function* (session: Id) {
       const line = new Set([session]);
+      let whole = true;
 
       // A set yields what's added while it's walked, so every parent is reached
       for (const each of line) {
-        const parent = yield* parentOf(each);
+        const parent = yield* parentOf(each).pipe(
+          Effect.catchCause(() => {
+            whole = false;
+
+            return Effect.succeed(undefined);
+          }),
+        );
 
         if (parent !== undefined) line.add(parent);
       }
 
-      return [...line];
+      return { ids: [...line], whole };
     });
 
     /** Why a session mustn't go on: held, or covered and unheard too long. */
@@ -132,20 +148,24 @@ export const make = <Id extends string>(
 
       if (kept === undefined || kept.byHand || !kept.armed) return undefined;
 
-      const late =
-        (yield* Clock.currentTimeMillis) - kept.heard > kept.stopAfter;
+      const since = (yield* Clock.currentTimeMillis) - kept.heard;
+      const late = since > kept.stopAfter || since < -setBackBy;
 
       if (!late && kept.held.length === 0) return undefined;
 
-      const line = yield* lineOf(session);
+      const { ids, whole } = yield* lineOf(session);
 
-      if (line.some((id) => kept.held.includes(id))) return { root: undefined };
+      if (ids.some((id) => kept.held.includes(id))) return { root: undefined };
 
       const root = late
-        ? line.find((id) => kept.covered.includes(id))
+        ? ids.find((id) => kept.covered.includes(id))
         : undefined;
 
-      return root === undefined ? undefined : { root };
+      if (root !== undefined) return { root };
+
+      // It may be a subagent of one that's stopped: marked as its own root,
+      // which the worker looks up
+      return whole ? undefined : { root: session };
     });
 
     // For the worker to carry it on once the server says it's still this machine's
@@ -157,28 +177,55 @@ export const make = <Id extends string>(
         await writeFile(join(markers, name), root, { mode: 0o600 });
       }).pipe(Effect.ignore);
 
-    const hold = Effect.fnUntraced(function* (session: Id) {
-      for (;;) {
-        const why = yield* stopped(session);
+    /** Interrupts a session that mustn't go on; false when it may. */
+    const stop = Effect.fnUntraced(function* (session: Id) {
+      const why = yield* stopped(session);
 
-        if (why === undefined) return;
+      if (why === undefined) return false;
 
-        if (why.root !== undefined) yield* mark(session, why.root);
+      if (why.root !== undefined) yield* mark(session, why.root);
 
-        // The interrupt stops this very step, so it can't be waited for here:
-        // the sleep holds the call back until it lands
-        yield* host.interrupt(session).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`upkeep: couldn't interrupt ${session}`, cause),
-          ),
-          Effect.forkDetach,
-        );
+      // The interrupt stops this very step, so it can't be waited for here
+      yield* host.interrupt(session).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`upkeep: couldn't interrupt ${session}`, cause),
+        ),
+        Effect.forkDetach,
+      );
 
-        yield* Effect.sleep("5 seconds");
-      }
+      return true;
     });
 
-    if (yield* Effect.promise(() => isOwnService(env)))
+    const hold = Effect.fnUntraced(function* (session: Id) {
+      running.add(session);
+
+      // The sleep holds the call back until the interrupt lands
+      while (yield* stop(session)) yield* Effect.sleep("5 seconds");
+    });
+
+    if (yield* Effect.promise(() => isOwnService(env))) {
+      yield* host.ended.pipe(
+        Stream.runForEach((session) =>
+          Effect.sync(() => {
+            running.delete(session);
+          }),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("upkeep: the session events stopped", cause),
+        ),
+        Effect.forkScoped,
+      );
+
+      yield* Effect.sleep("15 seconds").pipe(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.forEach(running, stop, { discard: true }),
+          ),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
+
       yield* Effect.tryPromise(async () => {
         const file = join(folder, "plugin-guard.json");
         const next = `${file}.${process.pid}`;
@@ -195,6 +242,7 @@ export const make = <Id extends string>(
           Effect.logWarning("upkeep: couldn't mark the guard as loaded", error),
         ),
       );
+    }
 
     return hold;
   });
