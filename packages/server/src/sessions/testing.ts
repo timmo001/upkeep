@@ -894,15 +894,19 @@ export const standIns = Layer.effectContext(
       hello: unused,
       setPlacement: unused,
       setName: unused,
-      place: (request, live) =>
+      place: (request, live, options) =>
         Ref.get(connections).pipe(
-          Effect.map((all) =>
-            placeWithReason(
+          Effect.map((all) => {
+            const machines = [...all.values()].map((entry) => entry.machine);
+
+            return placeWithReason(
               request,
-              [...all.values()].map((entry) => entry.machine),
+              options?.anyLoad === true
+                ? machines.map(({ load: _load, hold: _hold, ...rest }) => rest)
+                : machines,
               live,
-            ),
-          ),
+            );
+          }),
           Effect.flatMap((placed) =>
             Choice.$is("Placed")(placed)
               ? Effect.succeed(placed.machine)

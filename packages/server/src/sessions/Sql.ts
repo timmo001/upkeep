@@ -1344,21 +1344,31 @@ export const layerSql = Layer.effectContext(
         ? ""
         : ` (on ${profile}: the first ${position} in its list ${position === 1 ? "is" : "are"} cooled down or too small)`;
 
-    /** Picks a machine for a session and reserves its place there. */
+    /**
+     * Picks a machine for a session and reserves its place there. A
+     * coordinator takes one with room, else any that can run it.
+     */
     const placeStart = Effect.fnUntraced(function* (
       spec: StartSpec,
       prefer: ReadonlyArray<MachineId>,
     ) {
-      return yield* machines.place(
-        {
-          kind: "session",
-          ...(spec.runner !== undefined && { runner: spec.runner }),
-          ...(spec.machine !== undefined && { machine: spec.machine }),
-          ...(prefer.length > 0 && { prefer }),
-        },
-        yield* liveByMachine,
-        { reserve: true },
-      );
+      const request: PlaceRequest = {
+        kind: "session",
+        ...(spec.runner !== undefined && { runner: spec.runner }),
+        ...(spec.machine !== undefined && { machine: spec.machine }),
+        ...(prefer.length > 0 && { prefer }),
+      };
+      const live = yield* liveByMachine;
+
+      return yield* machines
+        .place(request, live, { reserve: true })
+        .pipe(
+          Effect.catchTag("NoMachine", (error) =>
+            spec.role === "coordinator" && error.busy === true
+              ? machines.place(request, live, { reserve: true, anyLoad: true })
+              : Effect.fail(error),
+          ),
+        );
     });
 
     /**

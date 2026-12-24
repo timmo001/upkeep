@@ -5752,3 +5752,24 @@ test("a start waiting for a machine is never taken for a stall", async () => {
   expect(result.waiting.queued).toBe(true);
   expect(result.told).toEqual([]);
 });
+
+test("with every machine full or held and none set for coordinators, a coordinator's session starts on one anyway, and takes a calm one when there is one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* fixture.connect("beta");
+      yield* fixture.busy("alpha", true);
+
+      const calm = yield* coordinatorOf(upkeep);
+
+      yield* fixture.busy("beta", true);
+
+      return { calm, held: yield* coordinatorOf(kestrel) };
+    }),
+  );
+
+  expect(result.calm.machine).toBe(beta);
+  expect(result.held.queued).toBeUndefined();
+  expect(result.held.id).toStartWith("ses_");
+});
