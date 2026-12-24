@@ -116,7 +116,7 @@ const filter = new xss.FilterXSS({
     code: ["class"],
     del: [],
     em: [],
-    "gw-alert": ["tone", "heading"],
+    "gw-alert": ["static", "tone", "heading"],
     "gw-expansion": ["heading", "data-fold", "open"],
     h1: [],
     h2: [],

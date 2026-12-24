@@ -157,7 +157,8 @@ export const blocks: MarkedExtension = {
         const titled =
           heading === "" ? "" : ` heading="${escapeText(heading)}"`;
 
-        return `<gw-alert tone="${escapeText(String(token["tone"]))}"${titled}>\n${this.parser.parse(token.tokens ?? [])}</gw-alert>\n`;
+        // Part of the text, so `static`: a note, not an alert to announce
+        return `<gw-alert static tone="${escapeText(String(token["tone"]))}"${titled}>\n${this.parser.parse(token.tokens ?? [])}</gw-alert>\n`;
       },
     },
     {

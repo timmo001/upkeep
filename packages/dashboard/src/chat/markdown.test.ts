@@ -105,7 +105,7 @@ test("a diagram that spells a style out or hides it in a comment stays source", 
 
 test("boxes and folds hold Markdown, and one still streaming holds the rest", () => {
   expect(renderMarkdown(":::warning Careful\n**now**\n:::\nafter")).toBe(
-    '<gw-alert tone="warning" heading="Careful">\n<p><strong>now</strong></p>\n</gw-alert>\n<p>after</p>\n',
+    '<gw-alert static tone="warning" heading="Careful">\n<p><strong>now</strong></p>\n</gw-alert>\n<p>after</p>\n',
   );
   expect(
     renderMarkdown("<details>\n<summary>a</summary>\n\n```\n</details>"),
