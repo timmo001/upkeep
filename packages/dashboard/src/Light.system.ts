@@ -602,7 +602,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         said != null &&
         "content" in said &&
         said.content === "Shall I widen it?" &&
-        opened !== String(count)
+        opened !== last?.getAttribute("data-id")
           ? "2 suggestions"
           : "Ideas";
 
@@ -760,7 +760,13 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
 
         const sent = light?.querySelectorAll("li.message").length ?? 0;
 
-        localStorage.setItem("tear.opened", String(sent));
+        // By the reply, as messages can join the thread with it still the latest
+        localStorage.setItem(
+          "tear.opened",
+          [...(light?.querySelectorAll("li.message") ?? [])]
+            .at(-1)
+            ?.getAttribute("data-id") ?? "",
+        );
         button.click();
         await rendered(ideas);
 
