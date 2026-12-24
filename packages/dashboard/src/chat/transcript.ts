@@ -121,14 +121,17 @@ export const fingerprint = (message: TranscriptMessage) => {
   const parts =
     message.parts === undefined ? "" : JSON.stringify(message.parts);
 
-  return `${message.role}.${message.text.length}.${hash(message.text)}.${parts.length}.${hash(parts)}`;
+  return `${message.role}.${message.text.length}.${hash(message.text)}.${parts.length}.${hash(parts)}${mediaPrint(message)}`;
 };
 
-/** The same for what it says alone, which is all its Markdown depends on. */
+const mediaPrint = ({ media }: TranscriptMessage) =>
+  media === undefined ? "" : `.${hash(JSON.stringify(media))}`;
+
+/** The same for what it says and what became of the files it points at, which is all its Markdown depends on. */
 export const textPrint = (message: TranscriptMessage) => {
   const said = saidText(message);
 
-  return `${said.length}.${hash(said)}`;
+  return `${said.length}.${hash(said)}${mediaPrint(message)}`;
 };
 
 const same = (a: TranscriptMessage, b: TranscriptMessage) =>
@@ -138,7 +141,8 @@ const same = (a: TranscriptMessage, b: TranscriptMessage) =>
     a.command?.name === b.command?.name &&
     a.command?.text === b.command?.text &&
     DateTime.toEpochMillis(a.at) === DateTime.toEpochMillis(b.at) &&
-    JSON.stringify(a.parts) === JSON.stringify(b.parts));
+    JSON.stringify(a.parts) === JSON.stringify(b.parts) &&
+    JSON.stringify(a.media) === JSON.stringify(b.media));
 
 /** The message with this id replaced, a new one appended; the same transcript when nothing changed. */
 export const applyMessage = (

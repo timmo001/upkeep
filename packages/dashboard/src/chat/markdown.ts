@@ -5,12 +5,19 @@
  * only those. A fenced `mermaid` block and a fenced `diff` or `patch` block
  * come out as a `pre` marked `data-rich`, holding the source text, which
  * `rich.ts` turns into a drawing or a diff the first time one is on screen, so
- * neither library loads before a message needs it.
+ * neither library loads before a message needs it. A path the server says it
+ * kept a copy of comes out as that file's `data-kept` id, which only its
+ * `media` can put there.
  */
+import { RequestFileId } from "@upkeep/api/files";
+import type { MessageMedia } from "@upkeep/api/sessions/Schema";
+import { Schema } from "effect";
 import { Marked, Renderer } from "marked";
 import * as xss from "xss";
 import { blocks, escapeText, newFolds } from "./markdown-blocks.ts";
-import { fileRef, loads, picture } from "./markdown-media.ts";
+import { fileRef, keptLink, loads, picture } from "./markdown-media.ts";
+
+const isFileId = Schema.is(RequestFileId);
 
 const escape = (text: string) =>
   text
@@ -41,6 +48,9 @@ const lowerScheme = (href: string) =>
 
 let linked = 0;
 
+/** What became of each file the message being made points at, by its path as written. */
+let kept = new Map<string, MessageMedia>();
+
 const marked = new Marked(
   {
     gfm: true,
@@ -65,9 +75,23 @@ const marked = new Marked(
       },
       // Links leave for another tab without handing it this page, as Groundwork's gw-markdown does; "#" links stay
       link({ href, title, tokens, text: written }) {
+        const media = kept.get(href);
+        const file = media?.status === "kept" ? media.file : undefined;
+
+        // A picture that links to itself is the picture alone
+        if (
+          file !== undefined &&
+          tokens.length === 1 &&
+          tokens[0]?.type === "image" &&
+          tokens[0]["href"] === href
+        )
+          return this.parser.parseInline(tokens);
+
         linked += 1;
         const text = this.parser.parseInline(tokens);
         linked -= 1;
+
+        if (file !== undefined) return keptLink(file, text);
 
         if (/^file:/i.test(href)) return fileRef(href, written, text);
 
@@ -94,6 +118,7 @@ const marked = new Marked(
           title,
           alt,
           linked: linked > 0,
+          media: kept.get(href),
         });
       },
       code({ text, lang }) {
@@ -125,7 +150,9 @@ const filter = new xss.FilterXSS({
     h5: [],
     h6: [],
     hr: [],
-    img: ["src", "alt", "title", "loading"],
+    img: ["src", "alt", "title", "loading", "data-kept"],
+    button: ["data-kept"],
+    "gw-button": ["data-kept"],
     li: [],
     ol: ["start"],
     p: ["data-raw"],
@@ -153,13 +180,19 @@ const filter = new xss.FilterXSS({
 
     if (name === "src" && !loads(value)) return "";
 
+    if (name === "data-kept" && !isFileId(value)) return "";
+
     return xss.safeAttrValue(tag, name, value, css);
   },
 });
 
-export const renderMarkdown = (markdown: string): string => {
+export const renderMarkdown = (
+  markdown: string,
+  media: ReadonlyArray<MessageMedia> = [],
+): string => {
   newFolds();
   linked = 0;
+  kept = new Map(media.map((each) => [each.path, each]));
 
   try {
     return filter.process(marked.parse(markdown, { async: false }));

@@ -15,6 +15,7 @@ import {
   markdownOf,
   mergeLatest,
   prependPage,
+  textPrint,
   textWithSkills,
   type Transcript,
 } from "./transcript.ts";
@@ -174,3 +175,16 @@ propTest(
     expect(merged.messages).toEqual([...transcript.messages, extra]);
   }),
 );
+
+test("a reply that gains its pictures replaces the one without", () => {
+  const bare = message("a", "![shot](/tmp/shot.png)");
+
+  const sent: TranscriptMessage = Object.assign({}, bare, {
+    media: [{ path: "/tmp/shot.png", status: "missing" as const }],
+  });
+
+  const next = applyMessage(fromPage({ messages: [bare] }), sent);
+
+  expect(next.messages).toEqual([sent]);
+  expect(textPrint(sent)).not.toBe(textPrint(bare));
+});

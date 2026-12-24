@@ -58,7 +58,7 @@ import type {
   CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { pictureTypes } from "@upkeep/api/files";
+import { pictureTypes, type RequestFile } from "@upkeep/api/files";
 import {
   type CoordinatorId,
   type SessionId,
@@ -199,10 +199,12 @@ import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
+import { GwButton } from "@timmo001/groundwork-ui/gw-button.ts";
 import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
 import {
   foldToggled,
   messageHtml,
+  fillKept,
   messageStyles,
   pressedPicture,
 } from "./message-html.ts";
@@ -738,6 +740,8 @@ export class Chat extends LitElement {
   private readonly pictures = new StoredPictures(() => this.requestUpdate());
   /** The listed files that couldn't be fetched when asked for. */
   private readonly unfetched = new Set<string>();
+  /** The files the server kept for the replies drawn, by id. */
+  private readonly keptFiles = new Map<string, RequestFile>();
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
@@ -2562,6 +2566,11 @@ export class Chat extends LitElement {
     }
 
     void enrich(this.renderRoot);
+    fillKept(this.renderRoot, {
+      file: (id) => this.keptFiles.get(id),
+      address: (file) => this.picture(file),
+      unsaved: (id) => this.unfetched.has(id),
+    });
 
     const composer = this.composer.value;
 
@@ -2618,9 +2627,15 @@ export class Chat extends LitElement {
 
     const next: Rendered = {
       print,
-      html: renderMarkdown(withLinks(saidText(message), imagesOf(message))),
+      html: renderMarkdown(
+        withLinks(saidText(message), imagesOf(message)),
+        message.media,
+      ),
       renders: (known?.renders ?? 0) + 1,
     };
+
+    for (const { file } of message.media ?? [])
+      if (file !== undefined) this.keptFiles.set(file.id, file);
 
     this.rendered.delete(message.id);
     this.rendered.set(message.id, next);
@@ -2634,12 +2649,26 @@ export class Chat extends LitElement {
     return next;
   }
 
-  /** A press on an `[Image N]` link in a message's text opens its picture, and one on a GitHub link its page here. */
+  /** A press on a picture, video or `[Image N]` link in a message's text opens or saves it, and one on a GitHub link its page here. */
   private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
     const picture = pressedPicture(event);
 
     if (picture !== undefined) {
       this.showPictures(picture.pictures, picture.at);
+
+      return;
+    }
+
+    const video = event
+      .composedPath()
+      .find(
+        (target) => target instanceof GwButton && target.matches("[data-kept]"),
+      );
+
+    if (video instanceof GwButton) {
+      const file = this.keptFiles.get(video.dataset["kept"] ?? "");
+
+      if (file !== undefined) void video.waitFor(this.download(file));
 
       return;
     }
@@ -2680,7 +2709,7 @@ export class Chat extends LitElement {
   }
 
   /** A listed picture's address, fetched the first time it's drawn. */
-  private picture(file: FilePart) {
+  private picture(file: Pick<FilePart, "id" | "mime">) {
     const server = serverOf(this.serverConsumer.value);
 
     return this.pictures.address(
@@ -2689,7 +2718,7 @@ export class Chat extends LitElement {
     );
   }
 
-  private async download(file: FilePart) {
+  private async download(file: Pick<FilePart, "id" | "name" | "mime">) {
     const server = serverOf(this.serverConsumer.value);
 
     if (server === undefined) return;

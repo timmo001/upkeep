@@ -119,3 +119,63 @@ test("boxes and folds hold Markdown, and one still streaming holds the rest", ()
 
   expect(nested.match(/<gw-alert/g)).toHaveLength(8);
 });
+
+const file = (name: string, mime: string) => ({
+  id: `file_${"A".repeat(26)}`,
+  name,
+  mime,
+  bytes: 2048,
+});
+
+const shot = {
+  path: "/tmp/a%20b.png",
+  status: "kept" as const,
+  file: file("a b.png", "image/png"),
+};
+
+const clip = {
+  path: "file:///tmp/clip.mp4",
+  status: "kept" as const,
+  file: file("clip.mp4", "video/mp4"),
+};
+
+test("a path the server kept draws as its copy, matched as written", () => {
+  const { id } = shot.file;
+
+  expect(renderMarkdown("![s](/tmp/a%20b.png)", [shot])).toContain(
+    `<img data-kept="${id}" alt="s">`,
+  );
+  expect(renderMarkdown("[see **it**](/tmp/a%20b.png)", [shot])).toContain(
+    `<button data-kept="${id}">see <strong>it</strong></button>`,
+  );
+
+  for (const written of [
+    "![c](file:///tmp/clip.mp4)",
+    "[c](file:///tmp/clip.mp4)",
+  ])
+    expect(renderMarkdown(written, [clip])).toContain(
+      `<gw-button data-kept="${id}">clip.mp4 · 2 KiB</gw-button>`,
+    );
+
+  expect(renderMarkdown("![s](/tmp/a%20b.png)")).toContain("data-local-media");
+
+  for (const near of [
+    "/tmp/a b.png",
+    "/tmp/A%20b.png",
+    "file:///tmp/a%20b.png",
+  ])
+    expect(renderMarkdown(`![s](<${near}>)`, [shot])).not.toContain(
+      "data-kept",
+    );
+});
+
+test("a message can't write a kept file or name one itself", () => {
+  const { id } = shot.file;
+
+  for (const written of [
+    `<img data-kept="${id}">`,
+    `:::info\n<button data-kept="${id}">x</button>\n:::`,
+    `![s](/tmp/x.png "data-kept=${id}")`,
+  ])
+    expect(renderMarkdown(written)).not.toMatch(/<[a-z-]+[^<>]* data-kept="/);
+});

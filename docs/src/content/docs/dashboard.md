@@ -179,6 +179,13 @@ than the session, or one the session read or wrote with its file tools, is
 copied. Nothing in a `.ssh`, `.gnupg`, `.config` or `.local` folder under home
 ever is.
 
+The chat shows the server's copy, so it's there with the machine asleep. A
+picture written as `![...]()` is drawn in the reply, and one written as a link
+keeps its words; pressing either opens it full size, stepping through that
+reply's pictures. A video is a button with its name and size, which saves it. A
+file that wasn't kept is a quiet line saying why: not copied, too big, not
+found or no longer kept.
+
 The server keeps a file for 30 days, as each machine does its copy, sweeps away
 one that no message took within an hour, and deletes a light token's files when
 the token is revoked.

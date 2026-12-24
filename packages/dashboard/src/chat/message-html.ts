@@ -3,13 +3,18 @@
  * left, so one stays open while a reply streams and after its row scrolls away
  * and back, and its pictures are buttons that open them. A change redraws only
  * from the first part that's different, so what was selected before it stays.
+ * A file the server kept gets its address once it's drawn, without a redraw.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import type { RequestFile } from "@upkeep/api/files";
 import { css, noChange } from "lit";
 import { type ChildPart, Directive, directive } from "lit/directive.js";
+import { phDownloadSimple } from "../icons.ts";
+import { videoLine } from "./markdown-media.ts";
 import type { Shown } from "./picture-viewer.ts";
 
 const foldKey = (scope: string, fold: Element) =>
@@ -56,7 +61,84 @@ const dressed = (
     button.append(image);
   }
 
+  // Each waits for its file, with the line that says it didn't come
+  for (const button of copy.querySelectorAll(
+    "button[data-kept], button.picture:has(img[data-kept])",
+  )) {
+    const frame = document.createElement("span");
+    const line = document.createElement("span");
+
+    frame.setAttribute("data-kept-frame", "");
+    line.setAttribute("data-local-media", "");
+    line.hidden = true;
+    button.setAttribute("type", "button");
+    button.setAttribute("disabled", "");
+    button.replaceWith(frame);
+    frame.append(button, line);
+  }
+
+  for (const video of copy.querySelectorAll("gw-button[data-kept]")) {
+    video.setAttribute("variant", "neutral");
+    video.setAttribute("appearance", "outlined");
+    video.setAttribute("icon", phDownloadSimple);
+  }
+
   return copy;
+};
+
+/**
+ * Gives each file the server kept what the page has of it: a picture its
+ * address, or the line saying it couldn't be fetched, and a video its words.
+ */
+export const fillKept = (
+  root: ParentNode,
+  {
+    file,
+    address,
+    unsaved,
+  }: {
+    readonly file: (id: string) => RequestFile | undefined;
+    /** "" while it's on its way, and none when it didn't come. */
+    readonly address: (file: RequestFile) => string | undefined;
+    readonly unsaved: (id: string) => boolean;
+  },
+) => {
+  for (const element of root.querySelectorAll("[data-kept]")) {
+    if (!(element instanceof HTMLElement)) continue;
+
+    const kept = file(element.dataset["kept"] ?? "");
+
+    if (kept === undefined) continue;
+
+    if (element.matches("gw-button")) {
+      const words = videoLine(kept, unsaved(kept.id));
+
+      if (element.textContent !== words) element.textContent = words;
+
+      continue;
+    }
+
+    const button = element.closest("button");
+    const line = button?.nextElementSibling;
+
+    if (!button || !(line instanceof HTMLElement)) continue;
+
+    const url = address(kept);
+
+    button.hidden = url === undefined;
+    button.disabled = !url;
+    line.hidden = url !== undefined;
+    line.textContent =
+      element instanceof HTMLImageElement
+        ? `Picture couldn't be fetched: ${kept.name}`
+        : `${element.textContent} (${kept.name} couldn't be fetched)`;
+
+    if (element instanceof HTMLImageElement) {
+      if (!url) element.removeAttribute("src");
+      else if (element.getAttribute("src") !== url) element.src = url;
+    } else if (url) element.dataset["src"] = url;
+    else delete element.dataset["src"];
+  }
 };
 
 /**
@@ -188,8 +270,8 @@ export const foldToggled = (
 };
 
 /**
- * The picture a press in a message's HTML was on, if it was on one: all the
- * pictures of that text, and which of them it was.
+ * The picture a press in a message's HTML was on, if it was on one, or on a
+ * link to one: all the pictures of that text, and which of them it was.
  */
 export const pressedPicture = (event: Event) => {
   const button = event
@@ -197,23 +279,44 @@ export const pressedPicture = (event: Event) => {
     .find(
       (target) =>
         target instanceof HTMLButtonElement &&
-        target.classList.contains("picture"),
+        target.matches(".picture, [data-kept]"),
     );
 
   if (button === undefined || !(event.currentTarget instanceof Element))
     return undefined;
 
-  const images = [...event.currentTarget.querySelectorAll("img")].filter(
-    (image) => image.parentElement?.matches("button.picture"),
-  );
+  const shown = [
+    ...event.currentTarget.querySelectorAll(
+      "button.picture, button[data-kept]",
+    ),
+  ].flatMap((each) => {
+    if (!(each instanceof HTMLButtonElement)) return [];
 
-  const at = images.findIndex((image) => image.parentElement === button);
+    const image = [...each.children].find(
+      (child) => child instanceof HTMLImageElement,
+    );
+
+    // A kept one still on its way, or that didn't come, has no address
+    const src =
+      image === undefined
+        ? each.dataset["src"]
+        : image.getAttribute("src") === null
+          ? undefined
+          : image.src;
+
+    const name =
+      (image === undefined ? each.textContent : image.alt) || "Picture";
+
+    return src ? [{ button: each, src, name }] : [];
+  });
+
+  const at = shown.findIndex((each) => each.button === button);
 
   if (at < 0) return undefined;
 
-  const pictures: ReadonlyArray<Shown> = images.map((image) => ({
-    src: image.src,
-    name: image.alt || "Picture",
+  const pictures: ReadonlyArray<Shown> = shown.map(({ src, name }) => ({
+    src,
+    name,
   }));
 
   return { pictures, at };
@@ -282,6 +385,34 @@ export const messageStyles = css`
   /* One a tool returned, in its row */
   .picture.shot {
     inline-size: min(100%, 25rem);
+  }
+
+  .picture[hidden] {
+    display: none;
+  }
+
+  [data-kept-frame] {
+    display: contents;
+  }
+
+  .picture:disabled {
+    cursor: progress;
+  }
+
+  /* A kept picture written as a link keeps its words, and looks like one */
+  button[data-kept] {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--gw-color-link, LinkText);
+    font: inherit;
+    text-align: start;
+    text-decoration: underline;
+    cursor: zoom-in;
+  }
+
+  button[data-kept]:disabled {
+    cursor: progress;
   }
 
   /* Deep nesting stops stepping in before it runs out of width */
