@@ -50,6 +50,7 @@
 import {
   CoordinatorId,
   HeldId,
+  type SessionId,
   type Json,
   MachineId,
   RepoSlug,
@@ -1286,17 +1287,24 @@ export const layerSql = Layer.effect(
       if (approved === undefined) return yield* lost;
 
       const proposal = proposalOf(approved);
+      const by = input.decidedBy;
 
       yield* note(
-        `Approved ${proposal.kind} to ${proposal.path}: ${proposal.why}`,
+        `Approved ${proposal.kind} to ${proposal.path}${by === undefined ? "" : `, answered by the agent ${by.name}`}: ${proposal.why}`,
         {
           path: proposal.path,
           coordinator: proposal.by.coordinator,
-          data: { proposal: proposal.id },
+          data: {
+            proposal: proposal.id,
+            ...(by !== undefined && { session: by.session }),
+          },
         },
       );
 
-      yield* withdrawIfSettled(row.held);
+      yield* withdrawIfSettled(
+        row.held,
+        by && { reason: `Approved by the agent ${by.name}`, by: by.session },
+      );
 
       yield* runs
         .emit({ event: "wiki.proposed" })
@@ -1309,8 +1317,11 @@ export const layerSql = Layer.effect(
       return proposal;
     });
 
-    /** Withdraws the open `wiki-change` item once every proposal in it is decided: rejected, landed, or approved on its own and queued. */
-    const withdrawIfSettled = Effect.fnUntraced(function* (heldId: string) {
+    /** Withdraws the open `wiki-change` item once every proposal in it is decided: rejected, landed, or approved on its own and queued. When an agent decided the last one, the card says so. */
+    const withdrawIfSettled = Effect.fnUntraced(function* (
+      heldId: string,
+      agent?: { readonly reason: string; readonly by: SessionId },
+    ) {
       const siblings = yield* sql<{
         readonly state: string;
       }>`SELECT state FROM wiki_proposals WHERE held = ${heldId}`;
@@ -1321,7 +1332,15 @@ export const layerSql = Layer.effect(
       const item = yield* held.get({ held: id }).pipe(Effect.option);
 
       if (Option.isSome(item) && item.value.state === "open")
-        yield* held.withdraw({ held: id }).pipe(Effect.ignore);
+        yield* held
+          .withdraw({
+            held: id,
+            ...(agent !== undefined && {
+              reason: agent.reason,
+              session: agent.by,
+            }),
+          })
+          .pipe(Effect.ignore);
     });
 
     const reject = Effect.fn("Wiki.reject")(function* (input: ProposalRef) {
@@ -1348,9 +1367,10 @@ export const layerSql = Layer.effect(
 
       const rejected = proposalOf(flipped[0]);
       const heldId = flipped[0].held;
+      const by = input.decidedBy;
 
       yield* note(
-        `Rejected ${rejected.kind} to ${rejected.path}: ${rejected.why}`,
+        `Rejected ${rejected.kind} to ${rejected.path}${by === undefined ? "" : `, answered by the agent ${by.name}`}: ${rejected.why}`,
         {
           path: rejected.path,
           coordinator: rejected.by.coordinator,

@@ -3,17 +3,30 @@
  * service. Reading is open to every scope; proposing, relying, stamping,
  * landing and reindexing to the worker, plugin and CLI (agents, and the
  * `wiki-filing` step, which lands), and approving or rejecting a held change
- * to the dashboard, CLI and worker. Approving still needs the user's answer on
- * the held item, which the service checks.
+ * to the dashboard, CLI, plugin and worker. An agent's approval or rejection
+ * names its session and is recorded as its own.
  */
 import { ServerRpcs } from "@upkeep/api/server";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import type { ProposalRef } from "@upkeep/api/wiki/Schema";
 import { Service } from "@upkeep/api/wiki/Service";
 import { Effect, Layer } from "effect";
+import { decider } from "../sessions/speaker.ts";
 import { requireScope } from "../tokens/scope.ts";
 
 const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
 const agents = ["worker", "plugin", "cli"] as const;
-const review = ["dashboard", "cli", "worker"] as const;
+
+/** The input of an approval or rejection, saying which agent's it is when one made it. */
+const reviewed = Effect.fnUntraced(function* (
+  sessions: Sessions["Service"],
+  { session, decidedBy: _given, ...input }: ProposalRef,
+) {
+  const caller = yield* requireScope(...anyScope);
+  const by = yield* decider(sessions, caller, session);
+
+  return by === undefined ? input : { ...input, decidedBy: by };
+});
 
 export const layer = Layer.mergeAll(
   ServerRpcs.toLayerHandler(
@@ -134,18 +147,20 @@ export const layer = Layer.mergeAll(
     "wiki.approve",
     Effect.gen(function* () {
       const wiki = yield* Service;
+      const sessions = yield* Sessions;
 
       return (input) =>
-        requireScope(...review).pipe(Effect.andThen(() => wiki.approve(input)));
+        reviewed(sessions, input).pipe(Effect.flatMap(wiki.approve));
     }),
   ),
   ServerRpcs.toLayerHandler(
     "wiki.reject",
     Effect.gen(function* () {
       const wiki = yield* Service;
+      const sessions = yield* Sessions;
 
       return (input) =>
-        requireScope(...review).pipe(Effect.andThen(() => wiki.reject(input)));
+        reviewed(sessions, input).pipe(Effect.flatMap(wiki.reject));
     }),
   ),
 );

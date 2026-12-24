@@ -47,6 +47,7 @@ export interface HeldDecision {
     readonly choice?: string | undefined;
     readonly text?: string | undefined;
     readonly at: number;
+    readonly decidedBy?: object | undefined;
   };
 }
 
@@ -93,6 +94,8 @@ export const gather = (input: {
       item.kind !== "decision" ||
       item.state !== "answered" ||
       answer === undefined ||
+      // An agent's own answer isn't his decision
+      answer.decidedBy !== undefined ||
       !within(answer.at, range)
     )
       return [];

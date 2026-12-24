@@ -39,25 +39,30 @@ export const withKey = Effect.fnUntraced(function* (
   return { ...json, key: yield* newKey };
 });
 
-/** The tags whose input carries the session it comes from. */
-const stamped: ReadonlySet<string> = new Set([
-  "coordinators.send",
-  "held.answer",
-  "held.withdraw",
+/** The tags whose input carries the session it comes from, and the field that does. */
+const stamped: ReadonlyMap<string, string> = new Map([
+  ["coordinators.send", "session"],
+  ["held.answer", "session"],
+  ["held.withdraw", "session"],
+  ["wiki.approve", "session"],
+  ["wiki.reject", "session"],
+  ["sessions.say", "by"],
+  ["sessions.command", "by"],
 ]);
 
-/** The input of a message to a coordinator, an answer recorded for him or a pull-back of a held item, with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks and shows which session spoke. */
+/** The input of an operation that says who it's from, with the session it comes from, `OPENCODE_SESSION_ID` when the shell has one and none was given: the server checks and shows which session spoke. */
 export const withSession = Effect.fnUntraced(function* (
   op: Operation,
   json: unknown,
 ) {
-  if (!stamped.has(op.tag) || !Predicate.isObject(json)) return json;
+  const field = stamped.get(op.tag);
 
-  if ("session" in json) return json;
+  if (field === undefined || !Predicate.isObject(json) || field in json)
+    return json;
 
   const session = yield* Config.option(Config.String("OPENCODE_SESSION_ID"));
 
-  return Option.isSome(session) ? { ...json, session: session.value } : json;
+  return Option.isSome(session) ? { ...json, [field]: session.value } : json;
 });
 
 const failed = (op: Operation) => (error: CallError | InputInvalid) =>

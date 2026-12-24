@@ -3,8 +3,10 @@
  * calls the service. Answers must come from the surface the token belongs to
  * (the Inbox answers only through S11, in process), so an answer can't be
  * credited to a place it didn't come from; a worker's token is the machine's
- * CLI and answers as `cli`. A session's answer is attributed to
- * the session that recorded it, and never one of a permission. Withdrawing sets
+ * CLI and answers as `cli`. An agent's answer is attributed to its session:
+ * the plugin's on a permission or a wiki change, and a shell's that names one,
+ * are the agent's own (`decidedBy`), and the plugin's on anything else records
+ * what he said in chat (`recordedBy`). Withdrawing sets
  * `by` from the token: the dashboard is his Dismiss, of an item with nothing to
  * choose; every other caller is the system. An agent pulls an item back only
  * with a reason, from a live session of the item's own coordinator, and only a
@@ -23,21 +25,13 @@ import { Service } from "@upkeep/api/held/Service";
 import type { SessionId } from "@upkeep/api/ids";
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { ServerRpcs } from "@upkeep/api/server";
-import type { SessionState } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Effect, Layer } from "effect";
+import { live, speaker } from "../sessions/speaker.ts";
 import { requireScope } from "../tokens/scope.ts";
 import { place } from "./place.ts";
 
 const writers = ["worker", "plugin", "cli"] as const;
-
-const live: ReadonlyArray<SessionState> = [
-  "starting",
-  "running",
-  "waiting",
-  "idle",
-  "compacting",
-];
 
 const answerSource = {
   dashboard: "dashboard",
@@ -99,51 +93,39 @@ const answer = ServerRpcs.toLayerHandler(
           message: `A ${caller.scope} token can't answer as ${input.from}`,
         });
 
-      const { session, recordedBy: _given, ...given } = input;
+      const {
+        session,
+        recordedBy: _recorded,
+        decidedBy: _decided,
+        ...given
+      } = input;
 
-      if (caller.scope !== "plugin") return yield* held.answer(given);
+      if (caller.scope === "dashboard") return yield* held.answer(given);
 
-      // A session only records an answer he gave in chat, and a permission
-      // is his alone: in the session he answers its prompt, and the worker
-      // takes the item back
-      const item = yield* held.get({ held: input.held });
+      // A shell that names a session is an agent's. The plugin's answer to a
+      // permission or a wiki change is its own too; to anything else it
+      // records what he said in chat
+      let own = session !== undefined;
 
-      if (item.kind === "permission")
-        return yield* new Unauthorized({
-          message: "A permission is the user's to answer; a session can't",
-        });
+      if (caller.scope === "plugin") {
+        const { kind } = yield* held.get({ held: input.held });
+
+        own = kind === "permission" || kind === "wiki-change";
+
+        if (own && session === undefined)
+          return yield* new Unauthorized({
+            message:
+              "Name the session that answers: an agent's answer is shown as its own",
+          });
+      }
 
       if (session === undefined) return yield* held.answer(given);
 
-      // The session is the one the plugin stamped, or the CLI took from
-      // OPENCODE_SESSION_ID: as for coordinators.send, an agent calling the
-      // CLI from its shell can name another, so this attributes, it doesn't
-      // authenticate
-      const found = yield* sessions
-        .get({ session })
-        .pipe(
-          Effect.catchTag("SessionNotFound", () =>
-            Effect.fail(
-              new Unauthorized({ message: `No session ${session} is known` }),
-            ),
-          ),
-        );
+      const by = yield* speaker(sessions, session);
 
-      // Any running session may record his answer, General's included for
-      // one given in its chat, but not one that has ended
-      if (!live.includes(found.state))
-        return yield* new Unauthorized({
-          message: `Session ${found.id} isn't running`,
-        });
-
-      return yield* held.answer({
-        ...given,
-        recordedBy: {
-          session: found.id,
-          name:
-            found.title.trim() === "" ? found.owner.coordinator : found.title,
-        },
-      });
+      return yield* held.answer(
+        own ? { ...given, decidedBy: by } : { ...given, recordedBy: by },
+      );
     });
   }),
 );

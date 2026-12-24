@@ -565,6 +565,8 @@ export const layerSql = Layer.effect(
           if (input.from === "session" && input.recordedBy !== undefined)
             answer.recordedBy = input.recordedBy;
 
+          if (input.decidedBy !== undefined) answer.decidedBy = input.decidedBy;
+
           const stored = encodeAnswer(answer);
 
           const rows = yield* sql<Row>`UPDATE held
@@ -606,6 +608,7 @@ export const layerSql = Layer.effect(
         "";
 
       const recorded = recordedLine(answered.answer);
+      const by = answered.answer?.decidedBy ?? answered.answer?.recordedBy;
 
       yield* note(
         answered,
@@ -617,9 +620,7 @@ export const layerSql = Layer.effect(
           ...(recorded !== undefined && {
             data: {
               held: answered.id,
-              ...(answered.answer?.recordedBy !== undefined && {
-                session: answered.answer.recordedBy.session,
-              }),
+              ...(by !== undefined && { session: by.session }),
             },
           }),
         },

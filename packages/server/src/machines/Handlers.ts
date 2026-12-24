@@ -2,9 +2,9 @@
  * The Machines tags' handlers on the server's one RPC group. Reading is for
  * every scope; `hello` and `reportLoad` are the worker's own, made on its
  * channel; placing and
- * changing a machine's placement or name is for the dashboard, CLI, plugin and
- * workers, and forgetting it for those but the plugin. The integrator merges
- * this layer into the channel's handlers and the RPC route.
+ * changing a machine's placement or name, and forgetting it, are for the
+ * dashboard, CLI, plugin and workers. The integrator merges this layer into the
+ * channel's handlers and the RPC route.
  */
 import { Service } from "@upkeep/api/machines/Service";
 import type { Hello, MachineLoad } from "@upkeep/api/machines/Schema";
@@ -124,7 +124,7 @@ export const layer = Layer.mergeAll(
       const machines = yield* Service;
 
       return (payload) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope("dashboard", "cli", "plugin", "worker").pipe(
           Effect.andThen(machines.forget(payload)),
         );
     }),

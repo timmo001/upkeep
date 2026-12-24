@@ -164,9 +164,8 @@ HTTP request, and provides `CurrentCaller`. A handler refuses a scope that
 may not call it, and checks a worker's `machine` fields against its login.
 A worker token may call everything a `cli` token may (the `upkeep` command on a
 paired machine signs in with it); the `plugin` scope, which agent sessions call
-as, does the admin work but nothing that acts as the user (answering as them,
-wiki approval, tokens and pairing, the GitHub token, coordinator records,
-`sessions.say`), and
+as, is a full admin, with its words and answers recorded as that agent's and
+never the user's (the GitHub token and `inbox.markHandled` stay closed to it), and
 the `dashboard`-only rows (`notifier.subscribe`, `.unsubscribe`,
 `.setCategories`) stay the dashboard's. Where a worker is held to its own
 machine or run inside a tag it may call, the handler narrows it.

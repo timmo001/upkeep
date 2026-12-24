@@ -50,7 +50,7 @@ export const PermissionScope = Schema.Literals([
 
 export type PermissionScope = typeof PermissionScope.Type;
 
-/** The session that recorded an answer he gave in chat, and the name it's shown by: its title, else its coordinator. */
+/** The session that recorded an answer he gave in chat, or decided one itself, and the name it's shown by: its title, else its coordinator. */
 export const Recorder = Schema.Struct({
   session: SessionId,
   name: Schema.NonEmptyString,
@@ -66,15 +66,21 @@ export const Answer = Schema.Struct({
   at: Instant,
   /** Set on a `session` answer: never shown as his own, always as recorded by this session. */
   recordedBy: Schema.optionalKey(Recorder),
+  /** Set on an answer an agent decided itself: it's that agent's, never his, whatever `from` says. */
+  decidedBy: Schema.optionalKey(Recorder),
 });
 
 export interface Answer extends Schema.Schema.Type<typeof Answer> {}
 
-/** The words every surface shows for an answer a session recorded, or nothing for any other answer. */
-export const recordedLine = (answer: Answer | undefined) =>
-  answer?.from === "session"
+/** The words every surface shows for an agent's answer, or one a session recorded, or nothing for any other. */
+export const recordedLine = (answer: Answer | undefined) => {
+  if (answer?.decidedBy !== undefined)
+    return `Answered by the agent ${answer.decidedBy.name}`;
+
+  return answer?.from === "session"
     ? `Answered in chat, recorded by ${answer.recordedBy?.name ?? "an agent"}`
     : undefined;
+};
 
 export const HeldState = Schema.Literals([
   "open",
@@ -563,10 +569,12 @@ export const AnswerHeld = Schema.Struct({
   text: Schema.optionalKey(Schema.String),
   scope: Schema.optionalKey(PermissionScope),
   from: Answer.fields.from,
-  /** The session a `session` answer comes from, which the plugin and the CLI stamp. */
+  /** The session an agent's answer comes from, which the plugin and the CLI stamp. */
   session: Schema.optionalKey(SessionId),
   /** Set by the server from `session`, whatever the caller says. */
   recordedBy: Schema.optionalKey(Recorder),
+  /** Set by the server from `session`, whatever the caller says. */
+  decidedBy: Schema.optionalKey(Recorder),
 });
 
 export interface AnswerHeld extends Schema.Schema.Type<typeof AnswerHeld> {}

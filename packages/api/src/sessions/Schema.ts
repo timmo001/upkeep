@@ -454,6 +454,8 @@ export const Say = Schema.Struct({
   skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** Interrupt the turn that's running and send this now, rather than after it (release-17: 2c). */
   steer: Schema.optionalKey(Schema.Boolean),
+  /** The session an agent says it from, which the plugin and the CLI stamp; the session then hears which agent it is. */
+  by: Schema.optionalKey(SessionId),
 }).check(
   Schema.makeFilter((say) =>
     say.text === "" &&
@@ -479,6 +481,8 @@ export const RunCommand = Schema.Struct({
   skills: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   /** Interrupt the turn that's running first. */
   steer: Schema.optionalKey(Schema.Boolean),
+  /** The session an agent runs it from, which the CLI stamps; an agent's command is refused. */
+  by: Schema.optionalKey(SessionId),
 });
 
 export interface RunCommand extends Schema.Schema.Type<typeof RunCommand> {}

@@ -6,6 +6,7 @@
  * automation page change without them, waits for the user.
  */
 import { Schema } from "effect";
+import { Recorder } from "../held/Schema.ts";
 import {
   CoordinatorId,
   HeldId,
@@ -225,7 +226,13 @@ export const Land = Schema.Struct({
 
 export interface Land extends Schema.Schema.Type<typeof Land> {}
 
-export const ProposalRef = Schema.Struct({ proposal: Schema.NonEmptyString });
+export const ProposalRef = Schema.Struct({
+  proposal: Schema.NonEmptyString,
+  /** The session an agent's approval or rejection comes from, which the plugin and the CLI stamp. */
+  session: Schema.optionalKey(SessionId),
+  /** Set by the server from `session`, whatever the caller says. */
+  decidedBy: Schema.optionalKey(Recorder),
+});
 
 export interface ProposalRef extends Schema.Schema.Type<typeof ProposalRef> {}
 

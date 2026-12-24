@@ -2280,7 +2280,7 @@ test("held.withdraw: an agent's pull-back of an item already answered or closed 
   });
 });
 
-test("a session never answers a permission, Allow always included, and an answer it records is shown as recorded by it, never as his", async () => {
+test("a session's answer to a permission is its own, applied once, and refused with no session; an answer it records is shown as recorded by it", async () => {
   const result = await run(
     Effect.gen(function* () {
       const scoped = yield* tokens;
@@ -2357,9 +2357,18 @@ test("a session never answers a permission, Allow always included, and an answer
         );
 
       const outcomes = {
+        unnamed: yield* answer({
+          held: permission.id,
+          choice: "allow-always",
+        }),
         allowAlways: yield* answer({
           held: permission.id,
           choice: "allow-always",
+          session: lead,
+        }),
+        again: yield* answer({
+          held: permission.id,
+          choice: "deny",
           session: lead,
         }),
         unknownSession: yield* answer({
@@ -2394,9 +2403,18 @@ test("a session never answers a permission, Allow always included, and an answer
 
       const answered = (yield* read(decision.id)).answer;
 
+      const allowed = (yield* read(permission.id)).answer;
+
       return {
         outcomes,
-        permission: (yield* read(permission.id)).state,
+        permission: {
+          choice: allowed?.choice,
+          by: allowed?.decidedBy?.name,
+          recorded: allowed?.recordedBy,
+        },
+        permissionLine: log.entries
+          .filter((entry) => entry.text.startsWith("Run rm:"))
+          .map((entry) => entry.text),
         recordedBy:
           answered?.recordedBy === undefined
             ? undefined
@@ -2416,14 +2434,23 @@ test("a session never answers a permission, Allow always included, and an answer
   );
 
   expect(result.outcomes).toEqual({
-    allowAlways:
-      "Unauthorized: A permission is the user's to answer; a session can't",
+    unnamed:
+      "Unauthorized: Name the session that answers: an agent's answer is shown as its own",
+    allowAlways: "ok",
+    again: expect.stringContaining("AlreadyAnswered"),
     unknownSession: "Unauthorized: No session ses_x is known",
     endedSession: "Unauthorized: Session ses_upkeep_ended isn't running",
     otherCoordinator: "ok",
     recorded: "ok",
   });
-  expect(result.permission).toBe("open");
+  expect(result.permission).toEqual({
+    choice: "allow-always",
+    by: "Upkeep lead",
+    recorded: undefined,
+  });
+  expect(result.permissionLine).toEqual([
+    "Run rm: Answered by the agent Upkeep lead: Allow always",
+  ]);
   expect(result.recordedBy).toEqual({
     session: "ses_upkeep_lead",
     name: "Upkeep lead",
@@ -2483,7 +2510,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(LogService, (log) => log.prune()),
           scoped.worker,
         ),
-        coordinatorsRetire: yield* outcome(
+        coordinatorsRetire: yield* pastScope(
           Effect.flatMap(CoordinatorsService, (coordinators) =>
             coordinators.retire({
               coordinator: CoordinatorId.make("kestrel"),
@@ -2533,7 +2560,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
-        machinesForget: yield* outcome(
+        machinesForget: yield* pastScope(
           Effect.flatMap(MachinesService, (machines) =>
             machines.forget({ machine: MachineId.make("other") }),
           ),
@@ -2768,7 +2795,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(InboxService, (inbox) => inbox.threads({})),
           scoped.plugin,
         ),
-        inboxSetPrimary: yield* outcome(
+        inboxSetPrimary: yield* pastScope(
           Effect.flatMap(InboxService, (inbox) =>
             inbox.setPrimary({ machine: MachineId.make("box") }),
           ),
@@ -2833,13 +2860,13 @@ test("each service's handlers refuse the scopes that may not call them", async (
   );
 
   expect(result).toEqual({
-    infraIssue: "Unauthorized: A plugin token can't do this",
+    infraIssue: "ok",
     infraSetProfilesAsPlugin: "ok",
     infraSetProfilesAsWorker: "ok",
     infraSetProfilesAsCli: "ok",
     logAppend: "Unauthorized: A dashboard token can't do this",
     logPrune: "past the scope check",
-    coordinatorsRetire: "Unauthorized: A plugin token can't do this",
+    coordinatorsRetire: "past the scope check",
     workCreate: "past the scope check",
     workClaimForRun:
       "Unauthorized: This token is for another machine than other",
@@ -2848,7 +2875,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     automationsReload: "past the scope check",
     automationsReloadAsPlugin: "ok",
     automationsList: "ok",
-    machinesForget: "Unauthorized: A plugin token can't do this",
+    machinesForget: "past the scope check",
     machinesList: "ok",
     runsQueueAsWorker:
       "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
@@ -2893,7 +2920,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     sessionsList: "ok",
     sessionsStart:
       "Unauthorized: A worker starts a session only for a run, on its own machine",
-    sessionsSay: "Unauthorized: A plugin token can't do this",
+    sessionsSay:
+      "Unauthorized: Name the session this comes from: an agent's words and answers are shown as its own",
     sessionsObserve: "Unauthorized: A dashboard token can't do this",
     sessionsObserveAnotherMachine:
       "Unauthorized: This token is for another machine than other",
@@ -2901,7 +2929,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     liveSnapshotAsPlugin: "ok",
     inboxDoors: "ok",
     inboxThreads: "ok",
-    inboxSetPrimary: "Unauthorized: A plugin token can't do this",
+    inboxSetPrimary: "past the scope check",
     inboxSend: "past the scope check",
     inboxIngestAsDashboard: "Unauthorized: A dashboard token can't do this",
     inboxIngestAnotherDoor:
@@ -2915,7 +2943,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     wikiReindex: "ok",
     wikiReindexAsCli: "ok",
     wikiApprove: "past the scope check",
-    wikiReject: "Unauthorized: A plugin token can't do this",
+    wikiReject:
+      "Unauthorized: Name the session this comes from: an agent's words and answers are shown as its own",
   });
 });
 

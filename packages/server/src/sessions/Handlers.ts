@@ -6,10 +6,10 @@
  * session on its own machine for a run whose lease it holds, owned by that
  * run's coordinator, and ends only a session of a run it still holds the lease
  * on); waking is every one of theirs (a worker wakes the coordinator of a
- * session it saw cut off); listing a machine's models is theirs too; `say` is
- * his own message, so the dashboard, CLI and workers only, and so is switching
- * a session's model, which agents never do; and a worker reports only on its
- * own machine's sessions.
+ * session it saw cut off); listing a machine's models, switching a session's
+ * and `say` are theirs too. An agent's `say` tells the session which agent it
+ * is, and an agent can't run a command, which couldn't say; and a worker
+ * reports only on its own machine's sessions.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import type { MachineId, RunId } from "@upkeep/api/ids";
@@ -21,6 +21,7 @@ import { DateTime, Effect, Layer } from "effect";
 import { claiming, Files } from "../requests/Files.ts";
 import { threadFor } from "../requests/thread.ts";
 import { requireMachine, requireScope } from "../tokens/scope.ts";
+import { decider } from "./speaker.ts";
 
 const editors = ["dashboard", "cli", "plugin", "worker"] as const;
 
@@ -153,27 +154,51 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(sessions.models(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.setModel", (input) =>
-        requireScope("dashboard", "cli", "worker").pipe(
-          Effect.andThen(sessions.setModel(input)),
-        ),
+        requireScope(...editors).pipe(Effect.andThen(sessions.setModel(input))),
       ),
-      ServerRpcs.toLayerHandler("sessions.say", (input) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+      ServerRpcs.toLayerHandler("sessions.say", ({ by, ...input }) =>
+        requireScope(...editors).pipe(
           Effect.flatMap((caller) =>
-            sessions
-              .say(input)
-              .pipe(
-                claiming(threadFor(caller), input.files, input.key),
-                provideFiles,
-              ),
+            Effect.gen(function* () {
+              const agent = yield* decider(sessions, caller, by);
+
+              yield* sessions
+                .say(
+                  agent === undefined
+                    ? input
+                    : {
+                        ...input,
+                        text: `From the agent ${agent.name} (session ${agent.session}), not from the user:\n\n${input.text}`,
+                      },
+                )
+                .pipe(
+                  claiming(threadFor(caller), input.files, input.key),
+                  provideFiles,
+                );
+            }),
           ),
         ),
       ),
       ServerRpcs.toLayerHandler("sessions.catalog", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.catalog(input))),
       ),
-      ServerRpcs.toLayerHandler("sessions.command", (input) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+      // A command's only words are its arguments, which its template takes
+      // apart, so it can't say which agent ran it: agents can't run one
+      ServerRpcs.toLayerHandler("sessions.command", ({ by, ...input }) =>
+        requireScope(...editors).pipe(
+          Effect.tap((caller) =>
+            decider(sessions, caller, by).pipe(
+              Effect.flatMap((agent) =>
+                agent === undefined
+                  ? Effect.void
+                  : Effect.fail(
+                      refuse(
+                        "An agent can't run a command: it would read as the user's. Send it with sessions.say",
+                      ),
+                    ),
+              ),
+            ),
+          ),
           Effect.flatMap((caller) =>
             sessions
               .command(input)

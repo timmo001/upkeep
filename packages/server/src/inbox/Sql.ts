@@ -959,7 +959,12 @@ export const layerSql = Layer.effect(
           Effect.catchTag("AlreadyAnswered", (error) =>
             Effect.gen(function* () {
               const chosen = answerLabel(yield* held.get({ held: id }));
-              const source = sourceWords(error.answer.from);
+              const agent = error.answer.decidedBy;
+
+              const where =
+                agent === undefined
+                  ? `in ${sourceWords(error.answer.from)}`
+                  : `by the agent ${agent.name}`;
 
               // Only a strictly wider choice than the one that stood is a
               // standing rule he wants: it goes to the coordinator to make,
@@ -973,7 +978,7 @@ export const layerSql = Layer.effect(
                   error.answer,
                 );
 
-              const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.`;
+              const late = `Already answered ${where}: ${chosen ?? "answered"}. Your answer "${said}" came after it, so it didn't change that.`;
 
               // The same answer twice needs no line
               const same =
@@ -983,7 +988,7 @@ export const layerSql = Layer.effect(
                 request.scope === error.answer.scope;
 
               return {
-                note: `Decisions already had an answer from ${error.answer.from}${
+                note: `Decisions already had an answer from ${agent === undefined ? error.answer.from : `the agent ${agent.name}`}${
                   standing
                     ? ` (${chosen ?? "answered"}). The user then chose "${said}" on "${item.title}", a standing rule: make the wider config change and report done`
                     : ""

@@ -94,19 +94,31 @@ and nothing is announced.
 
 A worker token may call everything a `cli` token may, so the `upkeep` command on
 a paired machine can do what you can. The plugin's token, which the `upkeep`
-command in an agent session uses, keeps its own, narrower limits. It does the
-admin work: saving automations and writing their step state, settings, model
-profiles and recommendations, a machine's placement and name, backups, rolling
-up the Log, replaying GitHub events, Shepherd's records, filing the wiki and
-listing a machine's models.
+command in an agent session uses, is a full admin: it also issues, revokes and
+re-scopes tokens, starts pairings, creates, changes and retires coordinators,
+forgets machines, prunes the Log, sets the primary Inbox, switches a session's
+model, types into a session, answers permissions and approves or rejects wiki
+changes. A token or pairing code an agent makes ends up in its transcript.
 
-It can't act as you. It can pull back held items, and record an answer you gave
-in chat on a held item that isn't a permission, but it can't answer a permission
-or answer as the CLI or dashboard. Approving or rejecting wiki changes, tokens
-and pairing, the GitHub token, creating, changing or retiring coordinators,
-typing into a session as you and your push notification subscriptions stay
-yours. It also can't forget a machine, prune the Log, mark an Inbox reply
-handled, change the primary Inbox or switch a session's model.
+An agent's words and answers never read as yours:
+
+- What it types into a session (`upkeep sessions say`) starts with a line naming
+  the agent, in the session and in its chat. It can't run a slash command there,
+  which couldn't say who ran it.
+- Its answer to a permission or a wiki change shows as `Answered by the agent
+<session>` in Decisions, the Log and the Inbox, the asking session is told the
+  same, and one that names no session is refused. The first answer stands,
+  yours or an agent's, and the other is told who answered.
+- On any other held item, its answer records what you said in chat, as
+  `Answered in chat, recorded by <session>`.
+
+The `upkeep` command in a shell with `OPENCODE_SESSION_ID` set names that
+session, so its answers and messages show as the agent's too. Naming the session
+says who spoke; it doesn't prove it.
+
+Not open to the plugin's token: the GitHub token, marking an Inbox reply handled,
+your push notification subscriptions, requests from home other than its replies,
+and what only a worker calls.
 
 The first token is made on the server's own machine, with no server running
 needed:

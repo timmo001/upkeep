@@ -42,10 +42,11 @@ either, General when none is. It can offer short next replies with it, and send
 files: paths on its machine, which are uploaded with the reply. `spoken` is a
 short plain version for speakers and phones, for a reply that's mostly a picture
 or a table.
-`upkeep_held_answer` always answers as the session, whatever the agent says,
-and records an answer you gave in chat: everywhere it shows as `Answered in
-chat, recorded by <session>`, never as yours, and a session can't answer a
-permission at all. `upkeep_held_withdraw` pulls an item back, never
+`upkeep_held_answer` always answers as the session, whatever the agent says. On
+a permission or a wiki change the answer is the agent's own, shown everywhere as
+`Answered by the agent <session>`; on anything else it records an answer you gave
+in chat, shown as `Answered in chat, recorded by <session>`. Neither ever shows
+as yours. `upkeep_held_withdraw` pulls an item back, never
 answers it: it needs a `reason`, and the plugin stamps the session it was called
 from. A session may pull back only its own coordinator's items, and only a
 coordinator's session may pull back one with choices, such as a permission.
@@ -55,10 +56,9 @@ already closed, can't be pulled back: the tool fails with `AlreadyAnswered`
 and the answer that stood, or `HeldClosed`, so the agent never reads it as
 done.
 
-A plugin token is its own scope. It does Upkeep's admin work from a session's
-shell (automations, settings, model profiles, machines, backups, Shepherd's
-records and wiki filing) but nothing that acts as you;
-[Tokens and pairing](/running#tokens-and-pairing) has the whole list. Set it
+A plugin token is its own scope. It's a full admin from a session's shell, with
+its words and answers shown as that agent's, never yours;
+[Tokens and pairing](/running#tokens-and-pairing) says what it can do. Set it
 with `UPKEEP_PLUGIN_TOKEN`, or leave it
 in `upkeep/plugin.env` under the config folder, which the plugin reads when the
 environment lacks it; without one, the binary uses the machine's own pairing

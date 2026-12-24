@@ -86,6 +86,7 @@ export const check = Effect.fn("decision-check.check")(function* (
           choice: item.answer.choice,
           text: item.answer.text,
           at: DateTime.toEpochMillis(item.answer.at),
+          decidedBy: item.answer.decidedBy,
         },
       }),
     })),

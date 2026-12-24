@@ -1,8 +1,8 @@
 /**
  * The RPC handlers for tokens. `verify` answers for any caller, since it
  * only says who the secret given belongs to, and `whoami` only about the
- * caller; the rest are for the dashboard, the CLI and workers. Only the
- * dashboard and CLI change a token between light and full.
+ * caller; the rest are for the dashboard, the CLI, the plugin and workers. A
+ * worker can't change a token between light and full.
  */
 import { Unauthorized } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
@@ -18,7 +18,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => () =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope("dashboard", "cli", "plugin", "worker").pipe(
           Effect.andThen(infra.tokens()),
         ),
     ),
@@ -28,7 +28,7 @@ export const layer = Layer.mergeAll(
     Effect.map(
       Effect.service(Infra.Service),
       (infra) => (token) =>
-        requireScope("dashboard", "cli", "worker").pipe(
+        requireScope("dashboard", "cli", "plugin", "worker").pipe(
           Effect.andThen(infra.issueToken(token)),
         ),
     ),
@@ -39,7 +39,7 @@ export const layer = Layer.mergeAll(
       Effect.all([Effect.service(Infra.Service), Effect.service(Files)]),
       ([infra, files]) =>
         (ref) =>
-          requireScope("dashboard", "cli", "worker").pipe(
+          requireScope("dashboard", "cli", "plugin", "worker").pipe(
             Effect.andThen(revoke(ref)),
             Effect.provideService(Infra.Service, infra),
             Effect.provideService(Files, files),
@@ -50,7 +50,7 @@ export const layer = Layer.mergeAll(
     "infra.setTokenScope",
     Effect.map(Effect.service(Infra.Service), (infra) =>
       Effect.fn("Tokens.handlers.setTokenScope")(function* (change) {
-        const caller = yield* requireScope("dashboard", "cli");
+        const caller = yield* requireScope("dashboard", "cli", "plugin");
 
         if (change.id === caller.token && change.scope === "light")
           return yield* new Unauthorized({

@@ -4735,14 +4735,17 @@ export const layerSql = Layer.effectContext(
             (id) => id !== undefined,
           );
 
+          const agent = item.answer?.decidedBy;
+
           const message =
             item.kind === "permission"
-              ? `The user allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
-              : `Answered "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
+              ? `${agent === undefined ? "The user" : `The agent ${agent.name}, not the user,`} allowed "${item.title}"${meant}${session === undefined ? "" : ` from session ${session}`}: ${item.answer?.choice}${scope}. Make the wider config change and report done.`
+              : `${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}"${meant} (${about.join(", ")}): ${answerText(item)}`;
 
+          // The session that answered knows already
           const known =
             item.kind !== "permission" &&
-            item.answer?.recordedBy?.session === row.id;
+            (agent ?? item.answer?.recordedBy)?.session === row.id;
 
           const told = yield* sql
             .withTransaction(
@@ -4812,6 +4815,18 @@ export const layerSql = Layer.effectContext(
       );
 
       if (!claimed) return;
+
+      // Its prompt's reply can't say who gave it, so the asking session is told here
+      if (
+        item.kind === "permission" &&
+        session !== undefined &&
+        item.answer.decidedBy !== undefined &&
+        item.answer.decidedBy.session !== session
+      )
+        yield* deliverReply(
+          session,
+          `The agent ${item.answer.decidedBy.name}, not the user, answered your permission prompt "${item.title}": ${answerText(item)}`,
+        );
 
       if (item.kind === "unowned-session") {
         const chosen = item.answer.choice;
@@ -4907,9 +4922,11 @@ export const layerSql = Layer.effectContext(
         }
       }
 
+      const agent = item.answer.decidedBy;
+
       yield* deliverReply(
         session,
-        `Answered "${item.title}": ${answerText(item)}`,
+        `${agent === undefined ? "Answered" : `The agent ${agent.name}, not the user, answered`} "${item.title}": ${answerText(item)}`,
       );
     });
 

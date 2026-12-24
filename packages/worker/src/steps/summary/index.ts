@@ -101,7 +101,9 @@ export const check = Effect.fn("daily-summary.check")(function* (
 
   const answered = (yield* held.list({ states: ["answered"] })).flatMap(
     (item): ReadonlyArray<Answered> =>
-      item.answer !== undefined && localDay(item.answer.at) === day
+      item.answer !== undefined &&
+      item.answer.decidedBy === undefined &&
+      localDay(item.answer.at) === day
         ? [
             {
               id: item.id,

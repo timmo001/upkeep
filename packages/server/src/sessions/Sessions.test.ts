@@ -27,6 +27,9 @@ import {
 import { RequestFileId } from "@upkeep/api/files";
 import * as Infra from "@upkeep/api/infra/Service";
 import { Profiles } from "@upkeep/api/infra/Schema";
+import { Rpcs as SessionsRpcs } from "@upkeep/api/sessions/Rpc";
+import { RpcTest } from "effect/rpc";
+import { layer as sessionsHandlers } from "./Handlers.ts";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
@@ -6117,4 +6120,60 @@ test("a waiting start ends with its work, pending message or not", async () => {
   );
 
   expect(result.state).toBe("ended");
+});
+
+test("what an agent types into a session says which agent, and it can't run a command there", async () => {
+  const result = await run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* ready;
+        const worker = yield* begin();
+        const lead = yield* begin({ title: "Lead" });
+
+        const plugin = yield* RpcTest.makeClient(SessionsRpcs, {
+          flatten: true,
+        }).pipe(
+          Effect.provide(sessionsHandlers),
+          Effect.provideService(CurrentCaller, {
+            token: "tok",
+            scope: "plugin",
+          }),
+        );
+
+        yield* plugin("sessions.say", {
+          key: "say-agent",
+          session: worker.id,
+          text: "Ship it",
+          by: lead.id,
+        });
+
+        return {
+          lead: lead.id,
+          unnamed: yield* Effect.flip(
+            plugin("sessions.say", {
+              key: "say-unnamed",
+              session: worker.id,
+              text: "Ship it",
+            }),
+          ),
+          command: yield* Effect.flip(
+            plugin("sessions.command", {
+              key: "command-agent",
+              session: worker.id,
+              name: "deploy",
+              text: "",
+              by: lead.id,
+            }),
+          ),
+          delivered: yield* fixture.delivered,
+        };
+      }),
+    ),
+  );
+
+  expect(result.delivered.map((delivery) => delivery.message)).toEqual([
+    `From the agent Lead (session ${result.lead}), not from the user:\n\nShip it`,
+  ]);
+  expect(result.unnamed).toMatchObject({ _tag: "Unauthorized" });
+  expect(result.command).toMatchObject({ _tag: "Unauthorized" });
 });

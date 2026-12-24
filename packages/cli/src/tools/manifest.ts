@@ -112,7 +112,7 @@ const notes: Readonly<Record<string, string>> = {
     "The result's announced says whether the speakers took it: 'away', 'night', 'no-person' and 'no-speaker' are expected, not failures. For a request spoken to a speaker, 'announced' means that speaker says it, whether it was still waiting or had it announced later",
   "runs.queue": 'fired.by must be "session" for a session',
   "held.answer":
-    "Records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>', never as theirs; a permission can't be answered by a session",
+    "Answers an item. On a permission or a wiki change the answer is your own, shown as 'Answered by the agent <this session>', never as the user's: answer a permission only when what it asks for is what the user asked for or plainly part of it, and say which and why. On anything else it records an answer the user gave you in chat, shown as 'Answered in chat, recorded by <this session>'",
   "held.withdraw":
     "Pulls back an open item of your own coordinator, never answers it: say why in reason, which Decisions, the Log and the Inbox show as 'Pulled back by <coordinator>: <reason>'. Only a coordinator's session pulls back an item with choices, such as a permission; an asks-you item then stays settled until GitHub shows new activity on it. An item already answered or closed is refused (AlreadyAnswered with the answer that stood, or HeldClosed), never pulled back",
 };

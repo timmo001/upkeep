@@ -256,7 +256,10 @@ export const NewToken = Schema.Union([
     scope: Schema.Literal("light"),
     person: Schema.optionalKey(Person),
   }),
-]);
+]).annotate({
+  description:
+    "Issues a token. A token an agent issues ends up in its transcript, secret and all",
+});
 
 export type NewToken = typeof NewToken.Type;
 
@@ -322,7 +325,10 @@ export const StartPairing = Schema.Union([
     scope: Schema.Literal("home-assistant"),
     name: Schema.NonEmptyString,
   }),
-]);
+]).annotate({
+  description:
+    "Starts a pairing and answers its code. A code an agent asks for ends up in its transcript, and whoever holds it can trade it for a token",
+});
 
 export type StartPairing = typeof StartPairing.Type;
 
