@@ -737,6 +737,7 @@ const heldIn = Effect.fnUntraced(function* (
   directory: string,
   lockfile: string,
   manifests: ReadonlyArray<string>,
+  updateType?: "lockFileMaintenance",
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -780,7 +781,7 @@ const heldIn = Effect.fnUntraced(function* (
         settingsFor(
           policy,
           { ...dependency, lockFiles: [lockfile], lockedVersion },
-          { repository: repo },
+          { repository: repo, updateType },
         ).enabled === false,
     );
 
@@ -847,6 +848,7 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
             path,
             lockfile,
             manifestsOf(tracked, locksOf, lockfile),
+            "lockFileMaintenance",
           )
         : new Set<string>();
 

@@ -135,7 +135,7 @@ test("lock file maintenance keeps held packages where they are and leaves the lo
       )
       .join("\n");
 
-  const before = locked({ pyfree: "1.0.0", pyheld: "1.0.0" });
+  const before = locked({ pyfree: "1.0.0", pyheld: "1.0.0", pylater: "1.0.0" });
   const project = "[project]\ndependencies = []\n";
 
   try {
@@ -149,6 +149,11 @@ test("lock file maintenance keeps held packages where they are and leaves the lo
             {
               matchRepositories: [repo],
               matchPackageNames: ["pyheld"],
+              enabled: false,
+            },
+            {
+              matchPackageNames: ["pylater"],
+              matchUpdateTypes: ["lockFileMaintenance"],
               enabled: false,
             },
             {
