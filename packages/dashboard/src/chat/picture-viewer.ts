@@ -18,7 +18,14 @@ export interface Shown {
   readonly name: string;
 }
 
-const saveShown = async ({ src, name }: Shown) => {
+const toastNotSaved = () => {
+  toast("Couldn't get the picture", { tone: "danger", key: "picture" });
+};
+
+const saveShown = async (
+  { src, name }: Shown,
+  failed: (name: string) => void,
+) => {
   try {
     const reply = await fetch(src);
 
@@ -39,11 +46,11 @@ const saveShown = async ({ src, name }: Shown) => {
       contents,
     );
   } catch {
-    toast("Couldn't get the picture", { tone: "danger", key: "picture" });
+    failed(name);
   }
 };
 
-const inApp = {
+const inApp = (failed: (name: string) => void) => ({
   capture: true,
   handleEvent: (event: Event) => {
     const viewer = event.currentTarget;
@@ -63,18 +70,22 @@ const inApp = {
     if (!pressed || !(image instanceof Object)) return;
 
     event.stopPropagation();
-    void saveShown({ src: image.src, name: image.name ?? "Picture" });
+    void saveShown({ src: image.src, name: image.name ?? "Picture" }, failed);
   },
-};
+});
 
 // Its close is its own, not the chat's around it
 const stop = (event: Event) => event.stopPropagation();
 
-export const pictureViewer = (viewer: Ref<GwImageViewer>) =>
+/** `failed` says a save didn't happen, where a toast isn't the page's way. */
+export const pictureViewer = (
+  viewer: Ref<GwImageViewer>,
+  failed: (name: string) => void = toastNotSaved,
+) =>
   html`<gw-image-viewer
     ${ref(viewer)}
     @close=${stop}
-    @click=${inApp}
+    @click=${inApp(failed)}
   ></gw-image-viewer>`;
 
 export const pictureViewerStyles = css`

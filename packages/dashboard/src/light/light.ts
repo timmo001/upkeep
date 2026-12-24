@@ -80,9 +80,12 @@ import {
   messageRowStyles,
 } from "../chat/message-row.ts";
 import { emptyView, loadingView, stateStyles } from "../chat/states.ts";
-import "@timmo001/groundwork-ui/define/gw-image-viewer.ts";
+import {
+  pictureViewer,
+  pictureViewerStyles,
+  type Shown,
+} from "../chat/picture-viewer.ts";
 import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
-import { androidApp } from "../android-app.ts";
 import { phNotePencil, phSignOut, phSquaresFour } from "../icons.ts";
 import { type Ideas } from "./ideas.ts";
 import "./ideas.ts";
@@ -128,12 +131,6 @@ interface Pending {
   readonly files: ReadonlyArray<Attached>;
   /** How many of its files' bytes have gone. */
   readonly sent?: number;
-}
-
-/** A picture as the viewer takes it. */
-interface Viewed {
-  readonly src: string;
-  readonly name: string;
 }
 
 const offline = "Couldn't send that. Check you're on the home network.";
@@ -243,10 +240,7 @@ export class Light extends LitElement {
 
     ${replyPictureStyles}
 
-    /* The app's WebView can't open a picture's address in a tab */
-    gw-image-viewer[data-app]::part(open-original) {
-      display: none;
-    }
+    ${pictureViewerStyles}
 
     ${stateStyles}
 
@@ -314,8 +308,6 @@ export class Light extends LitElement {
   private readonly thread = createRef<HTMLDivElement>();
   private readonly composer = createRef<Composer>();
   private readonly viewer = createRef<GwImageViewer>();
-  /** The pictures the viewer was last opened on, in its order. */
-  private viewed: ReadonlyArray<Viewed> = [];
   private readonly ideas = createRef<Ideas>();
 
   constructor() {
@@ -754,38 +746,17 @@ export class Light extends LitElement {
   }
 
   /** Opens one of a message's pictures, to step between those that have come. */
-  private view(pictures: ReadonlyArray<Viewed>, src: string) {
-    this.viewed = pictures.filter((each) => !undrawable.has(each.src));
+  private view(pictures: ReadonlyArray<Shown>, src: string) {
+    const viewed = pictures.filter((each) => !undrawable.has(each.src));
+
     this.viewer.value?.show(
-      this.viewed,
-      this.viewed.findIndex((each) => each.src === src),
+      viewed,
+      viewed.findIndex((each) => each.src === src),
     );
   }
 
-  /** The app's WebView ignores the viewer's download link, so the app saves it. */
-  private readonly onViewerPress = {
-    capture: true,
-    handleEvent: (event: Event) => {
-      const viewed = this.viewed[this.viewer.value?.index ?? 0];
-
-      const download = event
-        .composedPath()
-        .some(
-          (each) => each instanceof Element && each.part.contains("download"),
-        );
-
-      if (androidApp === undefined || viewed === undefined || !download) return;
-
-      event.stopPropagation();
-      void fetch(viewed.src)
-        .then((reply) => reply.blob())
-        .then((contents) =>
-          save({ name: viewed.name, mime: contents.type }, contents),
-        )
-        .catch(() => {
-          this.problem = `Couldn't save ${viewed.name}.`;
-        });
-    },
+  private readonly pictureNotSaved = (name: string) => {
+    this.problem = `Couldn't save ${name}.`;
   };
 
   /**
@@ -1171,12 +1142,7 @@ export class Light extends LitElement {
               message="There's a new version. Reload to get it."
             ></upkeep-reload>`
       }
-      <gw-image-viewer
-        ${ref(this.viewer)}
-        ?data-app=${androidApp !== undefined}
-        @click=${this.onViewerPress}
-        @close=${(event: Event) => event.stopPropagation()}
-      ></gw-image-viewer>
+      ${pictureViewer(this.viewer, this.pictureNotSaved)}
       <gw-popover
         heading="Start from scratch?"
         confirm
