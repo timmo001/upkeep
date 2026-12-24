@@ -87,7 +87,7 @@ export const managerCategories = (manager: string) =>
 export interface Context {
   readonly repository?: string | undefined;
   readonly branch?: string | undefined;
-  readonly updateType?: UpdateType | undefined;
+  readonly updateType?: UpdateType | "lockFileMaintenance" | undefined;
 }
 
 /** Whether a version range or regex covers the version in use. */
