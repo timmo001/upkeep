@@ -533,6 +533,11 @@ const editGradle = (update: Update, text: string): Edit => {
  * the file as it is, for its package manager to move the lockfile.
  */
 export const apply = (update: Update, text: string): Edit => {
+  // Nothing locks a Python project again yet, so any change to one would be
+  // half done, its uv.lock alone included
+  if (/(^|\/)pyproject\.toml$/.test(update.dependency.file))
+    return unsupported("changes to pyproject.toml aren't applied yet");
+
   if (update.lockfile) return edited(text);
 
   if (
