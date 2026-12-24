@@ -868,6 +868,7 @@ export const layerSql = Layer.effectContext(
               );
 
               const before = recipientsOf(earlier[0]?.phones);
+
               const sentTo = JSON.stringify([
                 ...new Set([...before, ...phones.map((row) => row.id)]),
               ]);
