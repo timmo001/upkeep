@@ -571,6 +571,9 @@ export class Composer extends LitElement {
       margin: 0;
       padding: 0 var(--gw-space-3, 0.75rem) var(--gw-space-2, 0.5rem);
       list-style: none;
+      /* A box holds 20 files, more than a phone has room for above Send */
+      max-block-size: min(12rem, 30dvh);
+      overflow-y: auto;
     }
 
     .file {
@@ -674,6 +677,10 @@ export class Composer extends LitElement {
       .heard {
         max-block-size: 3rem;
         margin-block-end: var(--gw-space-1, 0.25rem);
+      }
+
+      .files {
+        max-block-size: 4.5rem;
       }
 
       .speak::part(button) {
