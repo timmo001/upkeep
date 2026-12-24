@@ -1464,11 +1464,26 @@ export class Sessions extends LitElement {
       remote,
       Effect.gen(function* () {
         const sessions = yield* SessionsService.Service;
+        let changed = false;
 
         yield* Stream.merge(
-          Stream.fromEffect(sessions.get({ session: id })),
-          sessions.changes().pipe(Stream.filter((each) => each.id === id)),
-        ).pipe(Stream.runForEach(show));
+          Stream.fromEffect(sessions.get({ session: id })).pipe(
+            Stream.map((session) => ({ session, read: true })),
+          ),
+          sessions.changes().pipe(
+            Stream.filter((each) => each.id === id),
+            Stream.map((session) => ({ session, read: false })),
+          ),
+        ).pipe(
+          Stream.runForEach(({ session, read }) => {
+            // A change that got here first is the newer copy
+            if (read && changed) return Effect.void;
+
+            changed ||= !read;
+
+            return show(session);
+          }),
+        );
       }).pipe(Effect.ignore),
     );
   }
