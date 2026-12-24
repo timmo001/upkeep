@@ -590,39 +590,52 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
 
 /**
  * Whether the config turns a lockfile off: a rule that names it or the manifest
- * beside it, or, for uv.lock, its manager left out.
+ * beside it, one for lock file maintenance, or, for uv.lock, its manager left
+ * out.
  */
-const turnedOff = (policy: Policy, lockfile: string) => {
+const turnedOff = (policy: Policy, repo: string, lockfile: string) => {
   const uv = /(^|\/)uv\.lock$/.test(lockfile);
-  const manager = uv ? "pep621" : "npm";
+
+  const names = uv
+    ? ["pep621"]
+    : /(^|\/)bun\.lockb?$/.test(lockfile)
+      ? ["npm", "bun"]
+      : ["npm"];
 
   // Rules about packages say nothing of a whole lockfile
   const rules = policy.rules.flatMap((rule) => {
-    const { fileNames, managers, updateTypes, ...others } = rule.match;
+    const { fileNames, managers, repositories, updateTypes, ...others } =
+      rule.match;
 
-    return fileNames !== undefined &&
-      Object.values(others).every((value) => value === undefined) &&
-      (updateTypes?.includes("lockFileMaintenance") ?? true)
-      ? [{ ...rule, match: { fileNames, managers } }]
+    return (updateTypes?.includes("lockFileMaintenance") ??
+      fileNames !== undefined) &&
+      Object.values(others).every((value) => value === undefined)
+      ? [{ ...rule, match: { fileNames, managers, repositories } }]
       : [];
   });
 
-  const settings = settingsFor(
-    { ...policy, rules, ignoreDeps: [] },
-    {
-      manager,
-      file: lockfile.replace(/[^/]*$/, uv ? "pyproject.toml" : "package.json"),
-      lockFiles: [lockfile],
-      depName: "",
-      packageName: "",
-      datasource: "",
-      currentValue: "",
-      depType: "",
-    },
-  );
-
   return (
-    settings.enabled === false || (uv && !Managers.enabled(policy, manager))
+    names.some(
+      (manager) =>
+        settingsFor(
+          { ...policy, rules, ignoreDeps: [] },
+          {
+            manager,
+            file: lockfile.replace(
+              /[^/]*$/,
+              uv ? "pyproject.toml" : "package.json",
+            ),
+            lockFiles: [lockfile],
+            depName: "",
+            packageName: "",
+            datasource: "",
+            currentValue: "",
+            depType: "",
+          },
+          { repository: repo },
+        ).enabled === false,
+    ) ||
+    (uv && !Managers.enabled(policy, "pep621"))
   );
 };
 
@@ -663,7 +676,7 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
         (!/(^|\/)uv\.lock$/.test(file) ||
           tracked.has(file.replace(/uv\.lock$/, "pyproject.toml"))) &&
         !Managers.ignored(input.policy, file) &&
-        !turnedOff(input.policy, file),
+        !turnedOff(input.policy, repo, file),
     );
 
     if (lockfiles.length === 0) {
