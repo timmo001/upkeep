@@ -36,6 +36,7 @@ import { layer as heldLayer } from "@upkeep/server/held/testing";
 import { Effect, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { WorkerConfig, layerOf, type File } from "../../runtime/Config.ts";
+import * as Guard from "../../cutoff/Guard.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import * as Attachments from "./Attachments.ts";
 
@@ -234,6 +235,7 @@ export const layer = (
     sessionsLayer(recording),
     coordinatorsLayer,
     Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
+    Guard.layerNone,
     layerOf(options.file ?? {}),
     options.attachments ?? Attachments.layerNone,
   ).pipe(

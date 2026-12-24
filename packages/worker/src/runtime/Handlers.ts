@@ -32,6 +32,7 @@ import { Door, SessionMover, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
 import * as Scan from "./Scan.ts";
 import { stopping } from "./Stopping.ts";
+import { Cutoff } from "../cutoff/Cutoff.ts";
 import { type StopReason, Worker } from "./Worker.ts";
 
 /** The most `worker.inboxSend` keys remembered. */
@@ -113,6 +114,7 @@ export const layer = WorkerRpcs.toLayer(
     const executor = yield* Executor;
     const lanes = yield* Lanes;
     const hello = yield* Hello;
+    const cutoff = yield* Cutoff;
     const log = yield* RunLog;
     const runner = yield* SessionRunner;
     const door = yield* Door;
@@ -139,7 +141,13 @@ export const layer = WorkerRpcs.toLayer(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, files),
         Effect.flatMap(([version, reason]) =>
-          hello.restarting(Option.getOrUndefined(version), reason),
+          Effect.all(
+            [
+              cutoff.goingDown(reason),
+              hello.restarting(Option.getOrUndefined(version), reason),
+            ],
+            { concurrency: "unbounded", discard: true },
+          ),
         ),
         Effect.timeoutOption("3 seconds"),
         Effect.ignore,

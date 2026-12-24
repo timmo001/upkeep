@@ -25,6 +25,7 @@ import {
   register,
 } from "@upkeep/opencode-client/testing";
 import { Effect, Layer, Predicate, Schema } from "effect";
+import * as Guard from "../cutoff/Guard.ts";
 import { TestClock } from "effect/testing";
 import { layer as checkoutsLayer } from "../checkouts/Checkouts.ts";
 import { layerAmbient } from "../checkouts/GitAuth.ts";
@@ -131,6 +132,7 @@ const withCopies = <A, E>(
 
   const services = Layer.mergeAll(
     layerClient(fake),
+    Guard.layerNone,
     Layer.succeed(
       Identity,
       Identity.of({ machine: MachineId.make("alpha"), version: "0" }),

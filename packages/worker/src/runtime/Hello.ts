@@ -31,6 +31,7 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
+import { Guard } from "../cutoff/Guard.ts";
 import { Link } from "./Link.ts";
 import { WorkerConfig } from "./Config.ts";
 import { SessionRunner } from "./Ports.ts";
@@ -158,6 +159,7 @@ export const layer = Layer.effect(
     const runner = yield* SessionRunner;
     const config = yield* WorkerConfig;
     const registry = yield* StepRegistry;
+    const guard = yield* Guard;
 
     const os = yield* Option.match(osOf(process.platform), {
       onNone: () =>
@@ -212,25 +214,32 @@ export const layer = Layer.effect(
       .map((part) => part.toString(36))
       .join("-");
 
-    const capabilities = Effect.fnUntraced(function* () {
+    // Whether the last answered hello said sessions can be handed over
+    let told = false;
+
+    const capabilities = Effect.fnUntraced(function* (handover: boolean) {
       return {
         os,
         arch,
         runners: yield* runner.runners(),
         tools: yield* Ref.get(tools),
         steps,
+        ...(handover && { handover }),
       } satisfies Capabilities;
     });
 
     /** The hello on one link, through to the server's answer. */
     const say = Effect.fnUntraced(function* () {
       const pending = yield* Ref.get(restart);
+      const handover = yield* guard.capable;
+
+      yield* guard.telling(handover);
 
       const welcome = yield* client["machines.hello"]({
         machine: identity.machine,
         protocol,
         version: identity.version,
-        capabilities: yield* capabilities(),
+        capabilities: yield* capabilities(handover),
         instance,
         ...(config.systemBridge !== undefined && {
           systemBridge: config.systemBridge,
@@ -252,6 +261,9 @@ export const layer = Layer.effect(
           times: 10,
         }),
       );
+
+      told = handover;
+      yield* guard.told(handover);
 
       yield* SubscriptionRef.set(
         state,
@@ -326,6 +338,16 @@ export const layer = Layer.effect(
         Effect.andThen(sayAgain("there's a display now")),
         Effect.forkScoped,
       );
+
+    // The plugin's guard loads with OpenCode's first use of it, and goes with
+    // OpenCode's restart
+    yield* guard.capable.pipe(
+      Effect.flatMap((now) =>
+        now === told ? Effect.void : sayAgain("what it can hand over"),
+      ),
+      Effect.repeat(Schedule.spaced("10 seconds")),
+      Effect.forkScoped,
+    );
 
     return Hello.of({
       state,

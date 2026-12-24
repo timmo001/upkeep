@@ -31,6 +31,7 @@ import { layer as handlers } from "./Handlers.ts";
 import { Hello, Identity, State } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
 import { Door, SessionMover, SessionRunner } from "./Ports.ts";
+import * as Cutoff from "../cutoff/Cutoff.ts";
 import { layerWith as runLogLayer, RunLog } from "./RunLog.ts";
 import { Worker, layer as workerLayer } from "./Worker.ts";
 
@@ -125,6 +126,7 @@ const served = (
         runLogLayer(),
         SessionRunner.layerNone,
         SessionMover.layerNone,
+        Cutoff.layerNone,
         door,
         layerOf(update ? { selfUpdate: [process.execPath, "--version"] } : {}),
         workerLayer,

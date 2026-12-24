@@ -61,6 +61,8 @@ import * as InboxDoor from "../door/Door.ts";
 import * as DoorWatcher from "../door/Watcher.ts";
 import * as SessionMovers from "../moves/Mover.ts";
 import * as Snapshotter from "../moves/Snapshotter.ts";
+import * as Cutoff from "../cutoff/Cutoff.ts";
+import * as Guard from "../cutoff/Guard.ts";
 import * as Transfers from "../moves/Transfer.ts";
 import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
@@ -83,6 +85,9 @@ import { StepRegistry } from "./Steps.ts";
 import { layer as trackedLayer, Tracked } from "./Tracked.ts";
 import { version } from "./version.ts";
 import { Worker, layer as workerLayer } from "./Worker.ts";
+
+/** Whether this worker tells the server it keeps its side of a handover, and so stops its sessions when cut off. */
+const reportsHandover = false;
 
 export interface Options {
   /** The server's base URL, such as `https://upkeep.example`. */
@@ -147,7 +152,24 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(wire),
   );
 
-  const parts = Layer.mergeAll(identity, config, runLogLayer, workerLayer);
+  // Below everything that nudges, delivers or observes, which wait on it
+  const guardLayer = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode")
+        ? Guard.layer({ enabled: reportsHandover })
+        : Guard.layerNone;
+    }),
+  ).pipe(Layer.provide(config));
+
+  const parts = Layer.mergeAll(
+    identity,
+    config,
+    runLogLayer,
+    workerLayer,
+    guardLayer,
+  );
 
   const base = Layer.merge(server, parts);
 
@@ -265,9 +287,21 @@ export const layerOn = <E, EL>(
     }),
   );
 
+  // Stops the sessions that could be handed over once the server is lost
+  const cutoff = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode")
+        ? Cutoff.layer.pipe(Layer.provide(OpenCode.layer))
+        : Cutoff.layerNone;
+    }),
+  );
+
   const everything = RpcServer.layer(WorkerRpcs).pipe(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
+    Layer.provideMerge(cutoff),
     Layer.provideMerge(lanesLayer),
     Layer.provideMerge(copies),
     Layer.provideMerge(options.reportLoad === false ? Layer.empty : loadLayer),

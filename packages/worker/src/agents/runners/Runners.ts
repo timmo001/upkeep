@@ -40,6 +40,7 @@ import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
 import { Identity } from "../../runtime/Hello.ts";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { SessionRunner } from "../../runtime/Ports.ts";
+import { Guard } from "../../cutoff/Guard.ts";
 import { Attachments, type Prompt } from "./Attachments.ts";
 import * as Catalog from "./Catalog.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
@@ -66,6 +67,7 @@ export const layer = Layer.effect(
   SessionRunner,
   Effect.gen(function* () {
     const oc = yield* OpenCode;
+    const guard = yield* Guard;
     const scope = yield* Effect.scope;
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
@@ -268,30 +270,34 @@ export const layer = Layer.effect(
       start: (input) => lock.withPermits(1)(begin(input)),
       message: ({ key, session, message, files, skills, steer }) =>
         // Under the lock, so a steer's interrupt and its prompt are one step:
-        // no other message lands between them
-        messageLock.withPermits(1)(
-          Effect.suspend(() =>
-            sent.has(key)
-              ? Effect.void
-              : Effect.gen(function* () {
-                  const prompt = yield* attachments.prompt(
-                    message,
-                    files ?? [],
-                  );
+        // no other message lands between them. Not until the sessions here
+        // have been checked since the link came back
+        Effect.andThen(
+          guard.settled,
+          messageLock.withPermits(1)(
+            Effect.suspend(() =>
+              sent.has(key)
+                ? Effect.void
+                : Effect.gen(function* () {
+                    const prompt = yield* attachments.prompt(
+                      message,
+                      files ?? [],
+                    );
 
-                  yield* Effect.gen(function* () {
-                    // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
-                    if (steer === true) yield* oc.interrupt(session);
+                    yield* Effect.gen(function* () {
+                      // An idle session answers `interrupted: false`, which is fine: it goes on to the prompt
+                      if (steer === true) yield* oc.interrupt(session);
 
-                    yield* send(session, prompt, {
-                      // So the transcript names the message as its sender does
-                      id: key.startsWith("msg_") ? key : undefined,
-                      skills,
-                    });
-                  }).pipe(onSession(session));
+                      yield* send(session, prompt, {
+                        // So the transcript names the message as its sender does
+                        id: key.startsWith("msg_") ? key : undefined,
+                        skills,
+                      });
+                    }).pipe(onSession(session));
 
-                  keep(sent, key, true);
-                }),
+                    keep(sent, key, true);
+                  }),
+            ),
           ),
         ),
       catalog: ({ session }) =>
@@ -316,98 +322,101 @@ export const layer = Layer.effect(
           return yield* list(directory);
         }),
       command: ({ key, session, name, text, files, skills, steer }) =>
-        messageLock.withPermits(1)(
-          Effect.suspend(() => {
-            const before = commanded.get(key);
+        Effect.andThen(
+          guard.settled,
+          messageLock.withPermits(1)(
+            Effect.suspend(() => {
+              const before = commanded.get(key);
 
-            if (before !== undefined)
-              return Option.isSome(before)
-                ? Effect.succeed(before.value)
-                : Effect.fail(unsure(name));
+              if (before !== undefined)
+                return Option.isSome(before)
+                  ? Effect.succeed(before.value)
+                  : Effect.fail(unsure(name));
 
-            return Effect.gen(function* () {
-              // OpenCode names an MCP prompt `<server>:<prompt>`; it takes its
-              // arguments by position and drops the rest, so its files are
-              // listed in a message of their own
-              const apart = name.includes(":") && (files?.length ?? 0) > 0;
+              return Effect.gen(function* () {
+                // OpenCode names an MCP prompt `<server>:<prompt>`; it takes its
+                // arguments by position and drops the rest, so its files are
+                // listed in a message of their own
+                const apart = name.includes(":") && (files?.length ?? 0) > 0;
 
-              const prompt = yield* attachments.prompt(
-                apart ? "" : text,
-                files ?? [],
-              );
-
-              return yield* Effect.gen(function* () {
-                if (steer === true) yield* oc.interrupt(session);
-
-                // OpenCode doesn't say what a command made, so it's the user
-                // message that wasn't there before
-                const had = new Set(yield* userMessages(session));
-
-                const run = (pictures: ReadonlyArray<PromptFile>) =>
-                  Effect.suspend(() => {
-                    keep(commanded, key, Option.none());
-
-                    return oc.command(session, {
-                      name,
-                      text: inert(apart ? text : prompt.text),
-                      files: pictures,
-                      skills,
-                    });
-                  }).pipe(
-                    // Refused, so it didn't run and the same key may try again
-                    Effect.tapError((error) =>
-                      Effect.sync(() => {
-                        if (!Predicate.isTagged(error, "OpenCodeUnavailable"))
-                          commanded.delete(key);
-                      }),
-                    ),
-                  );
-
-                yield* run(prompt.files).pipe(
-                  Effect.catchTag("OpenCodeRejected", (error) =>
-                    refusedPicture(error.message, prompt.files)
-                      ? run([])
-                      : Effect.fail(error),
-                  ),
+                const prompt = yield* attachments.prompt(
+                  apart ? "" : text,
+                  files ?? [],
                 );
 
-                keep(commanded, key, Option.some({}));
+                return yield* Effect.gen(function* () {
+                  if (steer === true) yield* oc.interrupt(session);
 
-                // The command has run, so nothing from here on may fail it
-                const message = (yield* userMessages(session).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning(
-                      "Reading a command's message failed",
-                      error,
-                    ).pipe(Effect.as([])),
-                  ),
-                )).find((id) => !had.has(id));
+                  // OpenCode doesn't say what a command made, so it's the user
+                  // message that wasn't there before
+                  const had = new Set(yield* userMessages(session));
 
-                const made = message === undefined ? {} : { message };
+                  const run = (pictures: ReadonlyArray<PromptFile>) =>
+                    Effect.suspend(() => {
+                      keep(commanded, key, Option.none());
 
-                keep(commanded, key, Option.some(made));
-
-                if (apart)
-                  yield* oc
-                    .prompt(session, prompt.text, [])
-                    .pipe(
-                      Effect.catchCause((cause) =>
-                        Effect.logWarning(
-                          "Listing a command's files failed",
-                          cause,
-                        ),
+                      return oc.command(session, {
+                        name,
+                        text: inert(apart ? text : prompt.text),
+                        files: pictures,
+                        skills,
+                      });
+                    }).pipe(
+                      // Refused, so it didn't run and the same key may try again
+                      Effect.tapError((error) =>
+                        Effect.sync(() => {
+                          if (!Predicate.isTagged(error, "OpenCodeUnavailable"))
+                            commanded.delete(key);
+                        }),
                       ),
                     );
 
-                return made;
-              }).pipe(onSession(session));
-            }).pipe(
-              // Still unsettled: the call was made and nothing says how it ended
-              Effect.catchTag("RunnerFailed", (error) =>
-                Effect.fail(commanded.has(key) ? unsure(name) : error),
-              ),
-            );
-          }),
+                  yield* run(prompt.files).pipe(
+                    Effect.catchTag("OpenCodeRejected", (error) =>
+                      refusedPicture(error.message, prompt.files)
+                        ? run([])
+                        : Effect.fail(error),
+                    ),
+                  );
+
+                  keep(commanded, key, Option.some({}));
+
+                  // The command has run, so nothing from here on may fail it
+                  const message = (yield* userMessages(session).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "Reading a command's message failed",
+                        error,
+                      ).pipe(Effect.as([])),
+                    ),
+                  )).find((id) => !had.has(id));
+
+                  const made = message === undefined ? {} : { message };
+
+                  keep(commanded, key, Option.some(made));
+
+                  if (apart)
+                    yield* oc
+                      .prompt(session, prompt.text, [])
+                      .pipe(
+                        Effect.catchCause((cause) =>
+                          Effect.logWarning(
+                            "Listing a command's files failed",
+                            cause,
+                          ),
+                        ),
+                      );
+
+                  return made;
+                }).pipe(onSession(session));
+              }).pipe(
+                // Still unsettled: the call was made and nothing says how it ended
+                Effect.catchTag("RunnerFailed", (error) =>
+                  Effect.fail(commanded.has(key) ? unsure(name) : error),
+                ),
+              );
+            }),
+          ),
         ),
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
@@ -415,7 +424,11 @@ export const layer = Layer.effect(
         Transcript.follow(oc, session, live === true).pipe(
           streamOnSession(session),
         ),
-      compact: ({ session }) => oc.compact(session).pipe(onSession(session)),
+      compact: ({ session }) =>
+        Effect.andThen(
+          guard.settled,
+          oc.compact(session).pipe(onSession(session)),
+        ),
       stop: ({ session }) =>
         Effect.gen(function* () {
           const info = yield* oc.get(session);

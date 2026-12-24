@@ -60,6 +60,9 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
+import { Guard } from "../../cutoff/Guard.ts";
+import { archiveHere, whoseOf } from "../../cutoff/whose.ts";
 import { Identity } from "../../runtime/Hello.ts";
 import { markingOfSession } from "./meta.ts";
 import { failureOf } from "./failure.ts";
@@ -157,6 +160,7 @@ interface Hold {
 
 export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
+  const guard = yield* Guard;
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
   const coordinators = yield* CoordinatorsService;
@@ -412,6 +416,10 @@ export const make = Effect.gen(function* () {
     now: number,
     restarted: boolean,
   ) {
+    // Stopped for a lost link: nothing is made of it looking idle
+    if (yield* guard.quiet(session, listed?.parentID ?? undefined, active))
+      return;
+
     const missed = unknown.get(session);
 
     const stamp =
@@ -490,6 +498,20 @@ export const make = Effect.gen(function* () {
     if (seen.active) nudged.delete(session);
 
     if (decision.nudge && !nudged.has(session)) {
+      const whose = yield* whoseOf(sessions, identity.machine, session);
+
+      // Another machine's now, or a move has it: it isn't carried on here
+      if (whose === "gone") {
+        yield* archiveHere(oc, session);
+
+        return;
+      }
+
+      if (whose === "arriving") return;
+
+      if (whose === "leaving" || whose === "cant")
+        return yield* guard.hold(session);
+
       const failed = yield* oc.prompt(session, nudgeText).pipe(
         Effect.as(undefined),
         Effect.catch((error) =>
@@ -535,6 +557,17 @@ export const make = Effect.gen(function* () {
           Effect.as(true),
           Effect.catchTag("SessionNotFound", () =>
             miss(session, stamp, active, now).pipe(Effect.as(undefined)),
+          ),
+          // Refused as another machine's: asked whose it is
+          Effect.catchDefect((defect) =>
+            defect instanceof Unauthorized
+              ? whoseOf(sessions, identity.machine, session).pipe(
+                  Effect.tap((whose) =>
+                    whose === "gone" ? archiveHere(oc, session) : Effect.void,
+                  ),
+                  Effect.as(undefined),
+                )
+              : Effect.die(defect),
           ),
         );
 
@@ -706,6 +739,10 @@ export const make = Effect.gen(function* () {
   /** One look at every session, and at the answers waiting to be applied; one at a time. */
   const pass = passing.withPermits(1)(
     Effect.gen(function* () {
+      // Nothing is nudged or observed until the sessions here have been
+      // checked since the link came back
+      if (!(yield* guard.isSettled)) return;
+
       if (!rebuilt) yield* rebuild;
 
       const now = yield* Clock.currentTimeMillis;

@@ -32,6 +32,7 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
+import { Guard } from "../cutoff/Guard.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Hello, Identity, State } from "../runtime/Hello.ts";
@@ -81,6 +82,7 @@ const reasonOf = (cause: Cause.Cause<unknown>) =>
 
 export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
+  const guard = yield* Guard;
   const sessions = yield* Sessions.Service;
   const identity = yield* Identity;
   const transfer = yield* Transfer;
@@ -164,7 +166,10 @@ export const make = Effect.gen(function* () {
 
     refusal ??= sizeRefusal(bytes);
 
-    const answer = yield* transfer.snapshot(
+    // The server may hold it the moment it's sent, so it counts from here
+    if (refusal === undefined) yield* guard.copying(session);
+
+    const sending = transfer.snapshot(
       session,
       refusal !== undefined
         ? { skipped: refusal }
@@ -183,6 +188,8 @@ export const make = Effect.gen(function* () {
             folders: yield* Effect.forEach(directories, folders.pack),
           },
     );
+
+    const answer = yield* sending.pipe(Effect.ensuring(guard.copied(session)));
 
     return {
       answer,
@@ -338,6 +345,7 @@ export const layer = Layer.effectDiscard(
     const infra = yield* Infra.Service;
     const identity = yield* Identity;
     const snapshotter = yield* make;
+    const guard = yield* Guard;
 
     /** Looks for as long as the link lasts; on the machine that holds the copies a look does nothing. */
     const copying = Effect.gen(function* () {
@@ -348,6 +356,9 @@ export const layer = Layer.effectDiscard(
         const { coordinatorMachine } = yield* infra.settings();
 
         if (coordinatorMachine === identity.machine) return true;
+
+        // Not before the sessions here have been checked since the link came back
+        if (!(yield* guard.isSettled)) return true;
 
         if (yield* snapshotter.pass) {
           failing = false;
