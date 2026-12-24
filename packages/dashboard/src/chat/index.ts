@@ -43,6 +43,8 @@ import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
 import { formattedText } from "@timmo001/groundwork-ui/styles.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
+import { jumpPill, jumpStyles } from "./jump.ts";
+import { pendingMessage, pendingStyles } from "./pending.ts";
 import { emptyView, loadingView, stateStyles } from "./states.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
@@ -156,7 +158,6 @@ import { followGithubLink } from "../shell/github-link.ts";
 import { Refused, serverOf } from "../shell/plain-http.ts";
 import {
   phArrowClockwise,
-  phArrowDown,
   phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowsOutLineVertical,
@@ -165,15 +166,13 @@ import {
   phCaretUp,
   phInfo,
   phLink,
-  phPencilSimple,
   phPuzzlePiece,
-  phX,
 } from "../icons.ts";
 import type { About } from "./about.ts";
 import type { MoreSelected } from "./menu.ts";
 import type { ShareDialog } from "./share.ts";
 import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
-import { type Attached, sendingLabel, sizeLabel } from "./attachments.ts";
+import { type Attached, sizeLabel } from "./attachments.ts";
 import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
 import { save, stored, upload } from "./files.ts";
 import { StoredPictures } from "./stored-pictures.ts";
@@ -583,23 +582,8 @@ export class Chat extends LitElement {
         );
       }
 
-      .jump {
-        position: absolute;
-        inset-inline: 0;
-        inset-block-end: var(--gw-space-3, 0.75rem);
-        width: max-content;
-        margin-inline: auto;
-        background: color-mix(
-          in oklch,
-          var(--gw-color-surface-raised, Canvas) 84%,
-          var(--gw-color-text-strong, CanvasText)
-        );
-        border: 1px solid var(--gw-color-border-normal, GrayText);
-        border-radius: var(--gw-radius-pill, 999px);
-        box-shadow: var(--gw-shadow-l, none);
-      }
-
       ${messageRowStyles}
+      ${jumpStyles}
 
       .said {
         position: relative;
@@ -666,47 +650,7 @@ export class Chat extends LitElement {
         border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
       }
 
-      .pending {
-        border: 1px dashed var(--gw-color-border-quiet, GrayText);
-      }
-
-      .pending[data-status="failed"] {
-        border-color: var(--gw-color-border-danger, GrayText);
-      }
-
-      .pending .status {
-        margin-inline-start: auto;
-        color: var(--gw-color-text-secondary, GrayText);
-      }
-
-      .pending .text {
-        margin: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
-
-      .pending .failure {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--gw-space-2, 0.5rem);
-        margin-block-start: var(--gw-space-2, 0.5rem);
-        color: var(--gw-color-danger, GrayText);
-        font-size: var(--gw-font-size-s, 0.875rem);
-      }
-
-      .pending .failure p {
-        flex: 1 1 auto;
-        margin: 0;
-      }
-
-      /* Retry and Edit, or Edit and Cancel, wrap as one group */
-      .pending .actions {
-        display: flex;
-        flex: none;
-        align-items: center;
-        gap: var(--gw-space-2, 0.5rem);
-      }
+      ${pendingStyles}
     `,
   ];
 
@@ -3154,71 +3098,6 @@ export class Chat extends LitElement {
       .values()
       .find((each) => each.id === entry.scope);
 
-    const status = Match.value(entry.status).pipe(
-      Match.when("queued", () => "Waiting to send"),
-      Match.when("sending", () =>
-        sendingLabel(
-          this.uploading.get(entry.key),
-          entry.files?.reduce((sum, file) => sum + file.bytes, 0) ?? 0,
-        ),
-      ),
-      Match.when("sent", () => "Sent"),
-      Match.when("failed", () => "Not sent"),
-      Match.exhaustive,
-    );
-
-    const edit = html`<gw-button
-      size="small"
-      appearance="outlined"
-      variant="neutral"
-      icon=${phPencilSimple}
-      data-edit
-      @click=${() => this.edit(entry.key)}
-      >Edit</gw-button
-    >`;
-
-    // What he can do with it: try again or take it back, or take it back or drop it while it waits
-    const actions = Match.value(entry.status).pipe(
-      Match.when(
-        "failed",
-        () =>
-          html`<div class="failure">
-            <p data-note role="alert">${entry.error ?? "It didn't send."}</p>
-            <div class="actions">
-              <gw-button
-                size="small"
-                appearance="filled"
-                variant="neutral"
-                icon=${phArrowClockwise}
-                data-retry
-                @click=${() => this.retry(entry.key)}
-                >Retry</gw-button
-              >
-              ${edit}
-            </div>
-          </div>`,
-      ),
-      Match.when(
-        "queued",
-        () =>
-          html`<div class="failure">
-            <div class="actions">
-              ${edit}
-              <gw-button
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                icon=${phX}
-                data-cancel
-                @click=${() => this.cancel(entry.key)}
-                >Cancel</gw-button
-              >
-            </div>
-          </div>`,
-      ),
-      Match.orElse(() => nothing),
-    );
-
     return html`<article
       class="pending"
       data-id=${entry.key}
@@ -3226,38 +3105,38 @@ export class Chat extends LitElement {
       data-row="mine"
       data-pending
     >
-      <header>
-        <strong
-          >${
-            this.view.session?.id === to?.session
-              ? "You"
-              : `You to ${to?.name ?? "the coordinator"}`
-          }</strong
-        >
-        <span class="status" data-status-text>${status}</span>
-      </header>
-      <p class="text">${entry.text}</p>
-      ${
-        entry.files === undefined && entry.skills === undefined
-          ? nothing
-          : this.strip(
-              (entry.files ?? []).map((file) => ({
-                name: file.name,
-                size: sizeLabel(file.bytes),
-                picture: file.preview,
-                waiting: file.name,
-              })),
-              "Attached",
-              entry.skills ?? [],
-            )
-      }
-      ${
-        entry.command !== undefined &&
-        (entry.status === "sending" || entry.status === "sent")
-          ? sendingRow()
-          : nothing
-      }
-      ${actions}
+      ${pendingMessage({
+        author:
+          this.view.session?.id === to?.session
+            ? "You"
+            : `You to ${to?.name ?? "the coordinator"}`,
+        status: entry.status,
+        text: entry.text,
+        files: [
+          entry.files === undefined && entry.skills === undefined
+            ? nothing
+            : this.strip(
+                (entry.files ?? []).map((file) => ({
+                  name: file.name,
+                  size: sizeLabel(file.bytes),
+                  picture: file.preview,
+                  waiting: file.name,
+                })),
+                "Attached",
+                entry.skills ?? [],
+              ),
+          entry.command !== undefined &&
+          (entry.status === "sending" || entry.status === "sent")
+            ? sendingRow()
+            : nothing,
+        ],
+        sent: this.uploading.get(entry.key),
+        total: entry.files?.reduce((sum, file) => sum + file.bytes, 0) ?? 0,
+        error: entry.error,
+        retry: () => this.retry(entry.key),
+        edit: () => this.edit(entry.key),
+        cancel: () => this.cancel(entry.key),
+      })}
     </article>`;
   }
 
@@ -3804,16 +3683,7 @@ export class Chat extends LitElement {
       </div>
       ${
         this.away && this.items.length > 0
-          ? html`<gw-button
-              class="jump"
-              size="small"
-              appearance="filled"
-              variant="neutral"
-              icon=${phArrowDown}
-              data-jump
-              @click=${() => this.jump()}
-              >Jump to latest</gw-button
-            >`
+          ? jumpPill(() => this.jump())
           : nothing
       }
       ${this.copies.status()}
