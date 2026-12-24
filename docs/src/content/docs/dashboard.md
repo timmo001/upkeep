@@ -157,11 +157,12 @@ You can also type a command: a message starting with `/name` runs it.
 
 ### Attached files
 
-Pick files from the **+** menu, or paste or drop them on the card: any type, up to
+Pick files from the **+** menu, paste or drop them on the card, or
+[share them to Upkeep](#sharing-to-the-dashboard): any type, up to 20 files,
 100 MiB each and 250 MiB a message, with words or without, to a running session
-or as the first message of a new one. A bigger one is refused before it's sent.
-Each goes to the server as it is, ahead of the message, and the pending bubble
-says how far a large one has got.
+or as the first message of a new one. One past a limit is refused before it's
+sent. Each goes to the server as it is, ahead of the message, and the pending
+bubble says how far a large one has got.
 
 The machine the session runs on fetches each file into
 `~/.cache/upkeep/attachments/`, under an id of its own, and the message the
@@ -389,14 +390,20 @@ and the knowledge lists. **Machines** opens its section of Settings.
 
 ### Sharing to the dashboard
 
-A link or text shared from another app opens a picker of the coordinators, with
-General picked. One press on a row puts what was shared in that coordinator's
-box, after anything already written there, and opens its chat, closing whatever
-sheet was open. Add a note and send it when you're ready. Cancel drops it.
+What's shared from another app opens a picker of the coordinators, with General
+picked. It shows the text, or the files' names and sizes. One press on a row puts
+what was shared in that coordinator's box, after anything already there, and opens
+its chat, closing whatever sheet was open. Nothing is sent until you press
+**Send**. Cancel drops it.
 
-The Android app also lists each coordinator in the share sheet's own row,
-in the same order, once the dashboard has been opened. Picking one there skips the
-picker. Photos and files can't be shared to Upkeep, only text and links.
+The [Android app](/android) takes links, text, pictures and files, one or
+several at once, within the limits on [Attached files](#attached-files). A file
+that goes past one, or can't be read, is named above the box, and the rest still
+arrive. An installed dashboard in a browser takes only links and text.
+
+The Android app also lists each coordinator in the share sheet's own row, in the
+same order, once the dashboard has been opened. Picking one there skips the
+picker.
 
 ## Just ask
 
@@ -419,9 +426,9 @@ With any other token it sits beside the dashboard. **Just ask** in the header,
 or in the command menu, opens it in a sheet over the page, with
 **Start from scratch** in the sheet's header. A long press on the app's icon has
 a **Just ask** shortcut too, which opens `?view=simple`: on a phone a page of
-its own, with **Dashboard** to go back, and on a wider screen the same sheet. A
-link or text shared from another app while the page of its own shows goes into
-its box, unless it was shared to a coordinator, which opens that chat.
+its own, with **Dashboard** to go back, and on a wider screen the same sheet.
+What's shared from another app while the page of its own shows goes into its
+box, unless it was shared to a coordinator, which opens that chat.
 
 A message on its way shows in the thread with a dashed outline, and they go one
 at a time, in the order written; one still waiting can be edited or cancelled.
@@ -467,8 +474,8 @@ pages, coordinators and the workers that fetch it for a session). Anyone else
 gets the same "not found" as for a file that doesn't exist, and so does a light
 token for the files of messages it cleared with **Start from scratch**.
 
-For a light user, a link or text shared to it goes into the box, unsent, with no
-picker, and the share sheet lists only the app itself.
+For a light user, what's shared to it (links, text, pictures and files) goes into
+the box, unsent, with no picker, and the share sheet lists only the app itself.
 
 While the box is empty, **Ideas** stands where **Send** was. It opens one sheet:
 up to four next replies offered with the latest answer, when nothing has

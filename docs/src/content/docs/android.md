@@ -53,9 +53,11 @@ A token, and the pushes it signed up for, belong to the server they came from.
 
 ## Sharing
 
-The app is in other apps' share menus, for text and links. What's shared lands
-unsent in a box: the dashboard [asks which coordinator](/dashboard#sharing-to-the-dashboard)
-it's for, and a light user's [Just ask](/dashboard#just-ask) puts it in its own.
+The app is in other apps' share menus, for text, links, pictures and files.
+What's shared lands unsent in a box: the dashboard
+[asks which coordinator](/dashboard#sharing-to-the-dashboard) it's for, and a
+light user's [Just ask](/dashboard#just-ask) puts it in its own. Before the
+phone is paired, the app says to pair it first and share again.
 
 ## Voice
 
