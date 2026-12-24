@@ -10,8 +10,8 @@
  * which is a full admin: it does what the CLI does, tokens, pairing,
  * coordinator records, wiki approval and permission answers included, with its
  * words and answers shown as that agent's, never the user's. Not open to it:
- * the GitHub token, marking an Inbox question handled, the pages' own calls and
- * what only a worker calls. Where a worker is held
+ * the GitHub token, marking an Inbox question handled, running a session's
+ * command, the pages' own calls and what only a worker calls. Where a worker is held
  * to its own machine or run inside a tag it may call (`runs.queue`,
  * `sessions.start`, `sessions.end`, `coordinators.send`, `held.withdraw`), the
  * handler narrows it, not this table.
@@ -65,6 +65,7 @@ export const restricted: Readonly<
   "notifier.setCategories": ["dashboard"],
   "sessions.observe": ["worker"],
   "sessions.failed": ["worker"],
+  "sessions.command": ["dashboard", "cli", "worker"],
   "wiki.propose": writers,
   "wiki.saveState": writers,
   "wiki.rely": writers,
