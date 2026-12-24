@@ -849,19 +849,65 @@ const wordJoiner = "\u2060";
 const unfenced = (text: string) =>
   text.replaceAll(":::", `:${wordJoiner}:${wordJoiner}:`);
 
-/** Someone else's words on the card: their code spans stay, and nothing else in them means anything. */
-export const literal = (text: string) => {
+/**
+ * What the Inbox links by itself: an address's `://`, `www.`, a domain's or a
+ * file's ending, an `@name` and a `#1` or `!1`. A word joiner after each
+ * mark reads the same and links nothing.
+ */
+export const unlinked = (text: string) =>
+  text.replace(
+    /:(?=\/\/)|(?<=www)\.|\.(?=\p{L})|@(?=\p{L})|[#!](?=\d)/giu,
+    `$&${wordJoiner}`,
+  );
+
+/** A code span of one word that names a file opens it, and nothing else in code links. */
+const unopened = (code: string) =>
+  /^`+ *[^\s`]+ *`+$/.test(code)
+    ? code.replace(
+        /\.(?=[a-z][a-z0-9]*(?::\d+(?:-\d+)?)?(?:#[^`]*)? *`+$)|(?<=docker|make|rake|gem|proc|vagrant|brew|just)(?=file *`+$)/gi,
+        `$&${wordJoiner}`,
+      )
+    : code;
+
+/**
+ * The Inbox matches a link's brackets through code spans too, so a span with
+ * an unpaired one would break the link around it.
+ */
+const unpaired = (code: string) => {
+  let open = 0;
+
+  for (const [mark] of code.matchAll(/\\.|[[\]]/g)) {
+    if (mark === "[") open++;
+
+    if (mark === "]" && --open < 0) return true;
+  }
+
+  return open !== 0;
+};
+
+/**
+ * Someone else's words on the card: their code spans stay, and nothing else in
+ * them means anything. Only in a table does a code span's pipe need its
+ * backslash; anywhere else it would show.
+ */
+export const literal = (text: string, inTable = false) => {
   const flat = oneLine(text);
 
   const tame = (plain: string) =>
-    plain.replace(/[\\`*_[\]|]/g, "\\$&").replaceAll("<", "&lt;");
+    unlinked(plain.replace(/[\\`*_[\]|]/g, "\\$&").replaceAll("<", "&lt;"));
 
   let made = "";
   let read = 0;
 
   for (const match of flat.matchAll(codeSpans)) {
+    // Left in with the words around it, which are escaped
+    if (unpaired(match[0])) continue;
+
+    const code = unopened(match[0]);
+
     made +=
-      tame(flat.slice(read, match.index)) + match[0].replaceAll("|", "\\|");
+      tame(flat.slice(read, match.index)) +
+      (inTable ? code.replaceAll("|", "\\|") : code);
     read = match.index + match[0].length;
   }
 
@@ -928,7 +974,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
   /** A name linked to a chat in Upkeep, the only address of it that opens from the Inbox. */
   const toChat = (name: string, session?: string) =>
     linked(
-      literal(name),
+      literal(name, true),
       asker === undefined || upkeepUrl === undefined
         ? undefined
         : remoteChat(upkeepUrl, asker.coordinator, session),
@@ -938,9 +984,9 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
     context.workTitle === undefined
       ? context.unsure
       : context.workThread === undefined
-        ? literal(context.workTitle)
+        ? literal(context.workTitle, true)
         : threadLinks(
-            literal(context.workTitle),
+            literal(context.workTitle, true),
             context.workThread,
             context.inboxUrl,
           );
@@ -952,7 +998,9 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
         context.coordinator === undefined
           ? undefined
           : toChat(context.coordinator),
-        context.machine === undefined ? undefined : literal(context.machine),
+        context.machine === undefined
+          ? undefined
+          : literal(context.machine, true),
       ]
         .filter((each) => each !== undefined)
         .join(", ")})`,
@@ -969,7 +1017,7 @@ export const permissionCard = (context: PermissionContext, card: Card) => {
       "Why",
       context.why === undefined
         ? undefined
-        : literal(clip(withoutIds(oneLine(context.why)), 200)),
+        : literal(clip(withoutIds(oneLine(context.why)), 200), true),
     ],
   ].flatMap(([name, value]) =>
     value === undefined ? [] : [`| ${name} | ${value} |`],

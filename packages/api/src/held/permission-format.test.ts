@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { CoordinatorId, InboxThreadId, SessionId } from "../ids.ts";
 import {
   codeCap,
+  literal,
   permissionCard,
   permissionContext,
   permissionNotification,
@@ -445,14 +446,34 @@ test("a title can't break its link or the table, and each name links to its chat
   );
 
   expect(rowsOf(card)).toEqual([
-    "| Asked by | [Fix \\](https://evil.example) \\| \\[now\\]](https://upkeep.example.test/?coordinator=upkeep&session=ses_agent) ([Upkeep](https://upkeep.example.test/?coordinator=upkeep), Server) |",
-    "| Work | [Close `a\\|b]` \\](#thread=msg\\_evil) \\|](#thread=msg_work) · [remote](https://inbox.example.test/#thread=msg_work) |",
+    "| Asked by | [Fix \\](https:\u2060//evil.\u2060example) \\| \\[now\\]](https://upkeep.example.test/?coordinator=upkeep&session=ses_agent) ([Upkeep](https://upkeep.example.test/?coordinator=upkeep), Server) |",
+    "| Work | [Close \\`a\\|b\\]\\` \\](#thread=msg\\_evil) \\|](#thread=msg_work) · [remote](https://inbox.example.test/#thread=msg_work) |",
   ]);
 });
 
 test("with no address of its own or the Inbox's, a card leaves those links out", () => {
   expect(rowsOf(permissionCard(asked, { choices: [] }))).toEqual([
-    "| Asked by | Fix \\](https://evil.example) \\| \\[now\\] (Upkeep, Server) |",
-    "| Work | [Close `a\\|b]` \\](#thread=msg\\_evil) \\|](#thread=msg_work) |",
+    "| Asked by | Fix \\](https:\u2060//evil.\u2060example) \\| \\[now\\] (Upkeep, Server) |",
+    "| Work | [Close \\`a\\|b\\]\\` \\](#thread=msg\\_evil) \\|](#thread=msg_work) |",
   ]);
+});
+
+test("a title's web or email address stays words, and never breaks the link around it", () => {
+  const card = permissionCard(
+    {
+      ...asked,
+      sessionTitle:
+        "See https://work.example.test, www.b.example.test and c@example.test",
+      workTitle: "Mail c@example.test about http://a.example.test `d.ts` `e|f`",
+    },
+    { choices: [] },
+  );
+
+  // What a person reads is the title as it was written
+  expect(card.replaceAll("\u2060", "")).toContain(
+    "| Work | [Mail c@example.test about http://a.example.test `d.ts` `e\\|f`](#thread=msg_work) |",
+  );
+  expect(card).not.toMatch(/https?:\/\/|www\.[a-z]|@[a-z]+\.[a-z]|\.ts`/);
+  // Outside the table a code span's pipe shows as it is
+  expect(literal("`e|f`")).toBe("`e|f`");
 });
