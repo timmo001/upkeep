@@ -24,6 +24,8 @@ import { step } from "./index.ts";
 import {
   addFile,
   badPatch,
+  callsLog,
+  clearCalls,
   context,
   input,
   openWorld,
@@ -66,6 +68,58 @@ const removeFile = (root: string, file: string) => {
   sh(clone, ["commit", "--quiet", "-m", `Remove ${file}`]);
   sh(clone, ["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
 };
+
+test("a pyproject.toml pin is locked again where it's depended on, without a file that can't be written", async () => {
+  const world = open();
+
+  const show = (file: string) =>
+    sh(originOf(world.root, repo), ["show", `refs/heads/main:${file}`]);
+
+  try {
+    world.registry.set("pyalpha", ["1.0.0", "1.1.0"]);
+    world.registry.set("pybeta", ["1.0.0", "1.1.0"]);
+
+    for (const [file, content] of [
+      [
+        "renovate.json",
+        JSON.stringify({
+          enabled: false,
+          lockFileMaintenance: { enabled: true },
+          packageRules: [{ matchManagers: ["pep621"], groupName: "python" }],
+        }),
+      ],
+      [
+        "connector/pyproject.toml",
+        `[project]\ndependencies = ["pyalpha==1.0.0"]\n`,
+      ],
+      [
+        "integration/pyproject.toml",
+        `[project]\ndependencies = ["connector"]\n[tool.uv.sources]\nconnector = { path = "../connector" }\n`,
+      ],
+      ["integration/uv.lock", "# old\n"],
+      ["ranged/pyproject.toml", `[project]\ndependencies = ["pybeta<1.1"]\n`],
+      [".mise/locks/pipx-a/1.0.0/pyproject.toml", "[project]\n"],
+      [".mise/locks/pipx-a/1.0.0/uv.lock", "# mise's\n"],
+    ] as const)
+      addFile(world.root, repo, file, content);
+
+    clearCalls();
+    await world.act(await world.check(), false);
+
+    expect(show("connector/pyproject.toml")).toContain("pyalpha==1.1.0");
+    expect(show("ranged/pyproject.toml")).toContain("pybeta<1.1");
+    expect(show(".mise/locks/pipx-a/1.0.0/uv.lock")).toBe("# mise's");
+
+    const uv = (await callsLog()).filter((line) => line.includes(" uv "));
+
+    expect(uv.map((line) => line.replace(/^.*\/integration /, ""))).toEqual([
+      "uv lock",
+      "uv lock --upgrade",
+    ]);
+  } finally {
+    await world.close();
+  }
+}, 60_000);
 
 test("a release is applied, pushed once, and a second check finds nothing", async () => {
   const world = open();

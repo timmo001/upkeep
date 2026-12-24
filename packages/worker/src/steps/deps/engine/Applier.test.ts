@@ -23,6 +23,48 @@ const text = (edit: Edit) =>
     Unsupported: ({ reason }) => reason,
   });
 
+const pyproject = `[project]
+dependencies = [
+  "Ruff[format] == 0.17.5 ; python_version >= '3.14'", # "Ruff == 0.17.5"
+  'other==0.17.5',
+]
+
+[dependency-groups]
+lint = ["Ruff[format] == 0.17.5"]
+
+[tool.ruff]
+required-version = "==0.17.5"
+`;
+
+const pin = (depType: string, currentValue = "== 0.17.5") =>
+  update(
+    {
+      manager: "pep621",
+      file: "pyproject.toml",
+      depName: "Ruff",
+      packageName: "ruff",
+      datasource: "pypi",
+      depType,
+      currentValue,
+    },
+    { to: "0.17.8" },
+  );
+
+test("an exact pin in pyproject.toml is rewritten in its own table alone, twice over too", () => {
+  const first = text(apply(pin("project.dependencies"), pyproject));
+
+  expect(first).toBe(
+    pyproject.replace(`"Ruff[format] == 0.17.5 ;`, `"Ruff[format] == 0.17.8 ;`),
+  );
+  expect(text(apply(pin("project.dependencies"), first))).toBe(first);
+  expect(text(apply(pin("dependency-groups"), first))).toBe(
+    first.replace(`["Ruff[format] == 0.17.5"]`, `["Ruff[format] == 0.17.8"]`),
+  );
+  expect(Edit.$is("Unsupported")(apply(pin("tool", ">=0.17"), pyproject))).toBe(
+    true,
+  );
+});
+
 test("a new value keeps the range operator, prefix and precision", () => {
   expect(newValue("^4.1.1", "4.1.2")).toBe("^4.1.2");
   expect(newValue("22", "24.1.0")).toBe("24");
