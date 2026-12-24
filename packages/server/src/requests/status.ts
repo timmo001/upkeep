@@ -292,9 +292,16 @@ export interface Kept {
 export const statusOf = (
   request: Asked,
   look: Look,
-  kept: Kept | undefined,
+  previous: Kept | undefined,
 ): Kept => {
   const { now, session, turn } = look;
+
+  // A machine that's back isn't waited for any more
+  const kept =
+    look.awaySince === undefined && previous?.status === words.server
+      ? { ...previous, status: undefined }
+      : previous;
+
   const life = Math.max(request.at, request.interimAt ?? 0, kept?.life ?? 0);
 
   const awaiting =
@@ -349,10 +356,13 @@ export const statusOf = (
 
   if (session === undefined || session.state === "ended") return lost(now);
 
-  if (away !== undefined)
-    return is(away >= awayFor ? words.wrong : (kept?.status ?? words.turn));
-
   if (kept?.gone === true && !inTurn && !awaiting) return kept;
+
+  if (away !== undefined) {
+    if (away >= awayFor) return is(words.wrong);
+
+    return is(away >= awayShown ? words.server : (kept?.status ?? words.turn));
+  }
 
   // Older than the session and not in its transcript: an earlier one had it,
   // or it's about to be given, which the grace allows for

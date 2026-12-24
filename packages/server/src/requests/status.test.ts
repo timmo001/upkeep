@@ -237,6 +237,18 @@ test("a request waiting on a machine or a fresh session says so", () => {
     "Something went wrong",
   ]);
 
+  // One it already had says the same while its machine is away, then what's true
+  const had = statusOf(
+    asked("a"),
+    look(["a"], { now: start + 3 * minute, awaySince: start - minute }),
+    undefined,
+  );
+
+  expect([
+    text(had),
+    text(statusOf(asked("a"), look(["a"], { turn: undefined }), had)),
+  ]).toEqual(["Waiting for the server", "Thinking"]);
+
   // A fresh session that isn't given it gives up after the grace, not before
   const fresh = (now: number) =>
     look([], {
