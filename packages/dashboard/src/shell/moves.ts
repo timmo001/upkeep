@@ -15,7 +15,7 @@ import { createContext } from "@lit/context";
 import type { MachineId } from "@upkeep/api/ids";
 import * as MachinesService from "@upkeep/api/machines/Service";
 import type { Machine } from "@upkeep/api/machines/Schema";
-import type { Move } from "@upkeep/api/moves/Schema";
+import type { Move, Moves } from "@upkeep/api/moves/Schema";
 import * as MovesService from "@upkeep/api/moves/Service";
 import { unauthorized } from "@upkeep/api/remote";
 import {
@@ -53,6 +53,9 @@ export const emptyMoving: Moving = {
 };
 
 export const movingContext = createContext<Moving>(Symbol("upkeep.moving"));
+
+/** Every move the list tells of: the recent ones, and older ones that still leave a session where it is. */
+const known = (list: Moves) => [...list.moves, ...(list.leftThere ?? [])];
 
 /** Follows the moves and machines on `remote` and hands each new state to `emit`. */
 export class MovesFeed {
@@ -107,7 +110,7 @@ export class MovesFeed {
             targets: listed.targets,
             since: listed.since,
             keeper: listed.keeper,
-            moves: listed.moves.reduce(applyMove, this.state.moves),
+            moves: known(listed).reduce(applyMove, this.state.moves),
           });
       }).pipe(
         Effect.ignore,
@@ -189,7 +192,7 @@ export class MovesFeed {
 
       this.set({
         ...this.state,
-        moves: list.moves.reduce<ReadonlyArray<Move>>(applyMove, []),
+        moves: known(list).reduce<ReadonlyArray<Move>>(applyMove, []),
         targets: list.targets,
         since: list.since,
         keeper: list.keeper,

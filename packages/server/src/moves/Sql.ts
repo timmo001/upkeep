@@ -78,6 +78,7 @@ import {
   fenceWait,
   leftBehindNote,
   refusedWait,
+  shownFor,
   startRefusal,
   visible,
   workersOf,
@@ -982,12 +983,26 @@ export const layerSql = Layer.effect(
       );
 
       const { coordinatorMachine } = yield* infra.settings();
+      const now = yield* Clock.currentTimeMillis;
+      const here = yield* connected;
+
+      // The hand over still leaves these be, however long ago it was cancelled
+      const leftThere = rows
+        .filter(
+          (row) =>
+            row.state === "cancelled" &&
+            now - row.updated_at >= shownFor &&
+            decodeHandover(row.progress).handover?.dropped === false &&
+            !here.includes(decodeMachine(row.from_machine)),
+        )
+        .map(toMove);
 
       return {
-        moves: visible(rows.map(toMove), yield* Clock.currentTimeMillis),
+        moves: visible(rows.map(toMove), now),
         targets: yield* targets,
         since: DateTime.makeUnsafe(started),
         ...(coordinatorMachine !== undefined && { keeper: coordinatorMachine }),
+        ...(leftThere.length > 0 && { leftThere }),
       } satisfies Moves;
     });
 

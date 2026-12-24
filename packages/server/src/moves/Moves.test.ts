@@ -748,6 +748,35 @@ test("a machine back before the new one is asked keeps its session", async () =>
   );
 });
 
+test("a move cancelled by hand is still told of, apart from the recent ones, while the machine it was leaving is away", async () => {
+  await run(
+    Effect.gen(function* () {
+      const fixture = yield* bothAble;
+      const moves = yield* Service;
+      const session = yield* builder;
+
+      yield* copied(session.id);
+      yield* fixture.disconnect("alpha", undefined, "shutting-down");
+      yield* fixture.disconnect("beta");
+
+      const started = yield* moves.start({ session: session.id, to: beta });
+
+      yield* settle;
+      yield* moves.cancel({ move: started.id });
+      yield* TestClock.adjust("2 hours");
+
+      const away = yield* moves.list();
+
+      expect(away.moves).toEqual([]);
+      expect(away.leftThere?.map((move) => move.id)).toEqual([started.id]);
+
+      yield* fixture.connect("alpha", able);
+
+      expect((yield* moves.list()).leftThere).toBeUndefined();
+    }),
+  );
+});
+
 test("with nowhere to go it waits, then hands over once there's somewhere", async () => {
   await run(
     Effect.gen(function* () {

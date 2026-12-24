@@ -65,6 +65,12 @@ export const Moves = Schema.Struct({
   since: Schema.optionalKey(Instant),
   /** The machine that holds the session copies, when the settings name one. */
   keeper: Schema.optionalKey(MachineId),
+  /**
+   * Moves a person cancelled over an hour ago, from a machine that's still
+   * away: their sessions are left there. Not among `moves`, which are the
+   * recent ones.
+   */
+  leftThere: Schema.optionalKey(Schema.Array(Move)),
 });
 
 export interface Moves extends Schema.Schema.Type<typeof Moves> {}
