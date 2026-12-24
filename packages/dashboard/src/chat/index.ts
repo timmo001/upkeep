@@ -3577,7 +3577,7 @@ export class Chat extends LitElement {
 
     if (id === undefined || moving === undefined) return nothing;
 
-    const move = latest(moving.moves, id, Date.now(), moving.machines);
+    const move = this.latestMove(moving, id);
 
     if (move === undefined) return nothing;
 
@@ -3753,10 +3753,20 @@ export class Chat extends LitElement {
 
     if (id === undefined || moving === undefined) return false;
 
-    const move = latest(moving.moves, id, Date.now(), moving.machines);
+    const move = this.latestMove(moving, id);
 
     // The only ended one it gives is a failed one
     return move !== undefined && move.state !== "failed";
+  }
+
+  private latestMove(moving: Moving, id: SessionId) {
+    return latest(
+      moving.moves,
+      id,
+      Date.now(),
+      moving.machines,
+      this.view.status === "unreachable",
+    );
   }
 
   private unreachableLine() {

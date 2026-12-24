@@ -521,13 +521,13 @@ test("an unreachable agent's line says whether it carries on elsewhere, when and
     ),
   ).toEqual(cases.map((each) => each.line));
 
-  // Once it has landed elsewhere, the move says nothing while Box is away
-  expect(
-    latest(
-      [moveOf(2, "landed", { from: MachineId.make("box") })],
-      SessionId.make("ses_1"),
-      since,
-      [gone()],
-    ),
-  ).toBeUndefined();
+  // Once it has landed elsewhere, the move says nothing while Box is away, but
+  // not before the page reads the session there
+  const landed = moveOf(2, "landed", { from: MachineId.make("box") });
+
+  const said = (unreachable: boolean) =>
+    latest([landed], SessionId.make("ses_2"), since, [gone()], unreachable)
+      ?.state;
+
+  expect([said(true), said(false)]).toEqual(["landed", undefined]);
 });

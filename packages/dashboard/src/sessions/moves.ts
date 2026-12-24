@@ -73,19 +73,27 @@ export const heldBy = (
  * What a session's chat says of its moves: the open one that holds it, or the
  * latest one if it failed within the hour and nothing has moved it since. A
  * landed one says nothing while the machine it left is away: its originals
- * wait for that machine, and nobody can do anything about it.
+ * wait for that machine, and nobody can do anything about it. Until the page
+ * reads the session where it landed, though, it still says so.
  */
 export const latest = (
   moves: ReadonlyArray<Move>,
   session: SessionId,
   now: number,
   machines: ReadonlyArray<Machine> = [],
+  /** Whether the page reads the session as unreachable. */
+  unreachable = false,
 ): Move | undefined => {
   const open = holding(moves, session);
 
+  const away = (id: MachineId) =>
+    machines.some((each) => each.id === id && !each.connected);
+
   if (open !== undefined)
     return open.state === "landed" &&
-      machines.some((each) => each.id === open.from && !each.connected)
+      away(open.from) &&
+      // Gone from where it landed too, that machine is the one to speak of
+      (!unreachable || away(open.to))
       ? undefined
       : open;
 
