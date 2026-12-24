@@ -4719,8 +4719,8 @@ export const layerSql = Layer.effectContext(
 
     /**
      * Hands a waiting answer to the live session of the coordinator it was
-     * held for, or to General's when that has none; false when neither has
-     * one, so it keeps waiting. Its wake is stored as the wait ends, in one
+     * held for, or of its successor once that's retired, or to General's when
+     * that has none; false when neither has one, so it keeps waiting. Its wake is stored as the wait ends, in one
      * step, so it's sent once. A session that recorded the answer itself
      * already has it.
      */
@@ -4737,12 +4737,15 @@ export const layerSql = Layer.effectContext(
 
           if (pending.length === 0) return "done" as const;
 
-          const own = yield* liveSessionOf(item.coordinator);
+          const heir =
+            (yield* heirOf(item.coordinator))?.id ?? item.coordinator;
+
+          const own = yield* liveSessionOf(heir);
           const row = own ?? (yield* liveSessionOf(general));
 
           if (row === undefined) return "waiting" as const;
 
-          const to = own === undefined ? general : item.coordinator;
+          const to = own === undefined ? general : heir;
 
           const meant =
             to === item.coordinator ? "" : ` for ${item.coordinator}`;

@@ -3651,12 +3651,13 @@ test("an answer given while neither its coordinator nor General is running waits
   expect(result.sent).toHaveLength(2);
 });
 
-test("an answer for a session that ended is kept with who asked, for its coordinator or General", async () => {
+test("an answer for a session that ended is kept with who asked, for its coordinator, its successor once retired, or General", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
       const held = yield* Held.Service;
       const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
 
       const answers = fixture.delivered.pipe(
         Effect.map((sent) =>
@@ -3703,6 +3704,13 @@ test("an answer for a session that ended is kept with who asked, for its coordin
       yield* settle;
       yield* restartedServer;
 
+      const retired = yield* answer("decision", "Which last?", {
+        coordinator: kestrel,
+      });
+
+      yield* coordinators.retire({ coordinator: kestrel, successor: upkeep });
+      yield* settle;
+
       return {
         asker,
         stoodIn,
@@ -3710,6 +3718,7 @@ test("an answer for a session that ended is kept with who asked, for its coordin
         decision,
         review,
         alone,
+        retired,
         before,
         sent: yield* answers,
       };
@@ -3732,8 +3741,12 @@ test("an answer for a session that ended is kept with who asked, for its coordin
       session: result.back.id,
       message: `${from}Answered "Which next?" (${result.alone}): Yes`,
     },
+    {
+      session: result.back.id,
+      message: `Answered "Which last?" for kestrel (${result.retired}): Yes`,
+    },
   ]);
-  expect(result.sent).toHaveLength(3);
+  expect(result.sent).toHaveLength(4);
 });
 
 const answerBuilderReview = (choice: string) =>
