@@ -40,6 +40,7 @@ import "./share.ts";
 import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
+import { formattedText } from "@timmo001/groundwork-ui/styles.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { Copies, messageHeader, messageRowStyles } from "./message-row.ts";
 import { emptyView, loadingView, stateStyles } from "./states.ts";
@@ -480,7 +481,9 @@ export class Chat extends LitElement {
     folding: { state: true },
   };
 
-  static override readonly styles = css`
+  static override readonly styles = [
+    formattedText(".body"),
+    css`
     :host {
       position: absolute;
       inset: 0;
@@ -612,104 +615,23 @@ export class Chat extends LitElement {
 
     ${fileStripStyles}
 
-    /* Text reads as gw-markdown draws it on the simple page */
-    .body {
-      line-height: 1.5;
-      overflow-wrap: anywhere;
-    }
-
-    .body :is(p, ul, ol, pre, blockquote, table) {
-      margin-block: 0 var(--gw-space-3, 0.75rem);
-    }
-
-    .body > :first-child {
-      margin-block-start: 0;
-    }
-
-    .body > :last-child,
-    .body > :last-child > li:last-child > :last-child,
-    .body blockquote > :last-child,
-    .body blockquote > :last-child > li:last-child > :last-child {
-      margin-block-end: 0;
-    }
-
-    .body :is(h1, h2, h3, h4, h5, h6) {
-      margin-block: var(--gw-space-4, 1rem) var(--gw-space-2, 0.5rem);
-      font-size: var(--gw-font-size-m, 1rem);
-      font-weight: var(--gw-font-weight-strong, 600);
-      line-height: 1.3;
-      color: var(--gw-color-text-strong, CanvasText);
-    }
-
-    .body h1 {
-      font-size: var(--gw-font-size-l, 1.25rem);
-    }
-
-    .body :is(ul, ol) {
-      padding-inline-start: var(--gw-space-5, 1.25rem);
-    }
-
-    /* Room for "100." */
-    .body ol {
-      padding-inline-start: 2.5em;
-    }
-
-    .body li + li {
-      margin-block-start: var(--gw-space-1, 0.25rem);
-    }
-
-    .body li:has(> input[type="checkbox"]),
+    /* A loose task list's box is inside its item's paragraph */
     .body li:has(> p:first-child > input[type="checkbox"]) {
       list-style: none;
     }
 
-    .body a {
-      color: var(--gw-color-link, LinkText);
-    }
-
-    .body code {
-      padding: 0.1em 0.3em;
+    /* Code here is flat and as tall as it is long */
+    .body pre {
+      max-height: none;
+      padding: var(--gw-space-2, 0.5rem);
       font-family: var(--gw-font-mono, monospace);
-      font-size: 0.9em;
-      background: var(--gw-color-fill-neutral-resting, rgb(128 128 128 / 0.12));
-      border-radius: var(--gw-radius-xs, 0.25rem);
+      font-size: var(--gw-font-size-s, 0.875rem);
+      background: var(--gw-color-surface-default, rgb(128 128 128 / 0.12));
+      border: 0;
     }
 
     .body pre code {
-      padding: 0;
       font-size: inherit;
-      background: none;
-      overflow-wrap: normal;
-    }
-
-    .body blockquote {
-      padding-inline-start: var(--gw-space-3, 0.75rem);
-      margin-inline: 0;
-      color: var(--gw-color-text-secondary, GrayText);
-      border-inline-start: 0.25rem solid var(--gw-color-border-normal, GrayText);
-    }
-
-    .body hr {
-      margin-block: var(--gw-space-4, 1rem);
-      border: 0;
-      border-block-start: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
-
-    .body pre {
-      overflow-x: auto;
-      padding: var(--gw-space-2, 0.5rem);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      background: var(--gw-color-surface-default, rgb(128 128 128 / 0.12));
-      font-family: var(--gw-font-mono, monospace);
-      font-size: var(--gw-font-size-s, 0.875rem);
-    }
-
-    /* Columns keep whole words, and a wide table scrolls within itself */
-    .body table {
-      border-collapse: collapse;
-      display: block;
-      overflow-x: auto;
-      overflow-wrap: normal;
     }
 
     /* A very long word, marked by markdown.ts, wraps in a column of its own width */
@@ -718,16 +640,6 @@ export class Chat extends LitElement {
       inline-size: min(20rem, 70vw);
       overflow-wrap: anywhere;
       vertical-align: top;
-    }
-
-    .body th,
-    .body td {
-      padding: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      border: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
-
-    .body img {
-      max-width: 100%;
     }
 
     ${messageStyles}
@@ -793,7 +705,8 @@ export class Chat extends LitElement {
       align-items: center;
       gap: var(--gw-space-2, 0.5rem);
     }
-  `;
+  `,
+  ];
 
   declare private coordinators: ReadonlyMap<CoordinatorId, Coordinator>;
   declare private view: View;

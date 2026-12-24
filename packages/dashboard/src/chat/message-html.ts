@@ -28,6 +28,15 @@ const dressed = (
 
   copy.append(...made.map((node) => node.cloneNode(true)));
 
+  // CSS counts a numbered list's items, but can't read where it starts
+  for (const list of copy.querySelectorAll("ol")) {
+    if (list.start === 1) continue;
+
+    const last = list.start + list.children.length - 1;
+
+    list.style.setProperty("--gw-list-digits", `${`${last}`.length}`);
+  }
+
   for (const fold of copy.querySelectorAll("gw-expansion[data-fold]")) {
     const written = fold.hasAttribute("open");
 
