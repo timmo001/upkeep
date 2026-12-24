@@ -87,7 +87,7 @@ import { version } from "./version.ts";
 import { Worker, layer as workerLayer } from "./Worker.ts";
 
 /** Whether this worker tells the server it keeps its side of a handover, and so stops its sessions when cut off. */
-const reportsHandover = false;
+const reportsHandover = true;
 
 export interface Options {
   /** The server's base URL, such as `https://upkeep.example`. */
