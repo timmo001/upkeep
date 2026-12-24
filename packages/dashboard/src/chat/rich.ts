@@ -14,7 +14,7 @@ const unique = () => `mermaid-${uuid().replaceAll("-", "")}`;
  * and CSS in a style line, written plainly or spelt out. It stays as source.
  */
 export const couldLoad = (source: string) =>
-  /url\s*\(|@import|image-set|\bproperties\s|@\{[\s\S]*(?:img|\\)|(?:classDef|style|linkStyle)\b[^\n]*(?:\\|\/\*|#(?:x0*(?:75|55|72|52|6c|4c|28|5c|40);?|(?:117|85|114|82|108|76|40|92|64|lpar|bsol|commat);))/i.test(
+  /url\s*\(|@import|image-set|\bproperties\s|@\{[\s\S]*(?:img|\\)|(?:classDef|style|linkStyle)\b[^\n]*(?:\\|\/\*|#(?:x0*(?:75|55|72|52|6c|4c|28|5c|40);?|(?:0*(?:117|85|114|82|108|76|40|92|64)|lpar|bsol|commat);)|&#0*(?:117|85|114|82|108|76|40|92|64)(?!\d))/i.test(
     source,
   );
 

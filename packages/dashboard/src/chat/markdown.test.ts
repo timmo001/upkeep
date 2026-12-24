@@ -93,6 +93,7 @@ test("a scheme written large still links", () => {
 test("a diagram that spells a style out or hides it in a comment stays source", () => {
   for (const style of [
     "fill:&#x75;rl(https://x.com/p)",
+    "fill:&#0117rl(https://x.com/p)",
     "fill:#x55;rl(https://x.com/p)",
     "fill:u&#x0072l(https://x.com/p)",
     "background:u/**/rl(https://x.com/p)",
