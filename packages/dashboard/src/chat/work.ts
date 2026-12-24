@@ -65,7 +65,8 @@ export interface WorkView {
  * is doing is in view and folds once the turn settles.
  */
 const startsOpen = (view: WorkView, group: boolean) =>
-  view.display === "expanded" || (group && view.live);
+  view.display === "expanded" ||
+  (view.display === "collapsed" && group && view.live);
 
 /** The rows of a group, each by the key the chat keeps it open or shut under, with the one item it shows. */
 const rowsOf = (group: Group) => {
@@ -87,7 +88,7 @@ const rowsOf = (group: Group) => {
 
 export const foldKeys = (group: Group) => rowsOf(group).map((row) => row.key);
 
-/** Whether everything in a group that can open is open. Hidden work doesn't open, and nor does a row with nothing to show. */
+/** Whether everything in a group that can open is open. Hidden never counts as all open, and a row with nothing to show counts as open. */
 export const allOpen = (group: Group, view: WorkView) =>
   view.display !== "hidden" &&
   rowsOf(group).every(
@@ -408,8 +409,8 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
           >${group.failed} failed</gw-chip
         >`;
 
-  // Hidden still says work happened, in a row that doesn't open
-  if (view.display === "hidden")
+  // Hidden still says work happened, in a row that only opens if something failed
+  if (view.display === "hidden" && group.failed === 0)
     return html`<div
       class="work static"
       data-work=${group.key}
@@ -417,13 +418,6 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
     >
       ${running ? html`<gw-spinner label="Working"></gw-spinner>` : glyph(iconOf(group), false)}
       <span class="heading">${label}</span>
-      ${
-        group.failed === 0
-          ? nothing
-          : html`<gw-chip size="xs" tone="danger"
-              >${group.failed} failed</gw-chip
-            >`
-      }
     </div>`;
 
   const alone = aloneIn(group);
