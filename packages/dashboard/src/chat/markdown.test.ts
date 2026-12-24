@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderMarkdown } from "./markdown.ts";
+import { couldLoad } from "./rich.ts";
 
 test("only a task list's disabled box gets through as an input", () => {
   const list = renderMarkdown("- [x] done\n- [ ] not yet");
@@ -87,6 +88,18 @@ test("a scheme written large still links", () => {
   ).toBe(
     '<p><a href="https://x.com" target="_blank" rel="noopener noreferrer">u</a> <a href="mailto:a@x.com" target="_blank" rel="noopener noreferrer">m</a> <a href="https://x.com" target="_blank" rel="noopener noreferrer">p (x.com)</a></p>\n',
   );
+});
+
+test("a diagram that spells a style out or hides it in a comment stays source", () => {
+  for (const style of [
+    "fill:&#x75;rl(https://x.com/p)",
+    "fill:#x55;rl(https://x.com/p)",
+    "fill:u&#x0072l(https://x.com/p)",
+    "background:u/**/rl(https://x.com/p)",
+  ])
+    expect(couldLoad(`graph TD\n A\n style A ${style}`)).toBe(true);
+
+  expect(couldLoad("graph TD\n A\n style A fill:#40e0d0")).toBe(false);
 });
 
 test("boxes and folds hold Markdown, and one still streaming holds the rest", () => {
