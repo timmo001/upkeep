@@ -203,6 +203,47 @@ test("lock file maintenance keeps held packages where they are and leaves the lo
   }
 }, 60_000);
 
+test("an update that would move a held package is kept, and leaves the lockfile as it was", async () => {
+  const world = open();
+
+  const show = (file: string) =>
+    sh(originOf(world.root, repo), ["show", `refs/heads/main:${file}`]);
+
+  const locked = (alpha: string, held: string) =>
+    `[[package]]\nname = "pyalpha"\nversion = "${alpha}"\n\n[[package]]\nname = "pyheld"\nversion = "${held}"\n`;
+
+  try {
+    world.registry.set("pyalpha", ["1.0.0", "1.1.0"]);
+
+    for (const [file, content] of [
+      [
+        "renovate.json",
+        JSON.stringify({
+          enabled: false,
+          packageRules: [
+            { matchManagers: ["pep621"], groupName: "python" },
+            { matchPackageNames: ["pyheld"], enabled: false },
+          ],
+        }),
+      ],
+      ["app/pyproject.toml", `[project]\ndependencies = ["pyalpha==1.0.0"]\n`],
+      ["app/uv.lock", locked("1.0.0", "1.0.0")],
+      ["app/moves.lock", locked("1.1.0", "2.0.0")],
+    ] as const)
+      addFile(world.root, repo, file, content);
+
+    await world.act(await world.check(), false);
+
+    expect(show("app/pyproject.toml")).toContain("pyalpha==1.0.0");
+    expect(show("app/uv.lock")).toBe(locked("1.0.0", "1.0.0").trim());
+    expect(world.recording.lines.join("\n")).toContain(
+      "app/uv.lock is left as it was: the update would move pyheld, which is held, from 1.0.0 to 2.0.0",
+    );
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a release is applied, pushed once, and a second check finds nothing", async () => {
   const world = open();
 

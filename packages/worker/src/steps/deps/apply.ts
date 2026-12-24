@@ -362,6 +362,60 @@ const heldBack = Effect.fnUntraced(function* (
   return held;
 });
 
+/** Why a uv.lock stays as it was: what `change` would do to what's held. */
+const leftAsItWas = (
+  lockfile: string,
+  change: string,
+  moved: ReadonlyArray<Lock.Moved>,
+) =>
+  `${lockfile} is left as it was: ${change} would move ${moved.map(({ name, from, to }) => `${name}, which is held, from ${from} to ${to}`).join(", and ")}`;
+
+/**
+ * Each uv.lock these updates lock again, as it is now, with what's held in it
+ * apart from the packages they update themselves.
+ */
+const lockedBefore = Effect.fnUntraced(function* (
+  policy: Policy,
+  repo: string,
+  directory: string,
+  updates: ReadonlyArray<Planner.Update>,
+) {
+  const python = updates.filter(({ dependency }) =>
+    /(^|\/)pyproject\.toml$/.test(dependency.file),
+  );
+
+  if (python.length === 0) return [];
+
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tracked = (yield* git(directory, ["ls-files", "-z"])).split("\0");
+  const locksOf = yield* Lock.uvLocks(directory);
+
+  return yield* Effect.forEach(
+    new Set(python.flatMap(({ dependency }) => locksOf(dependency.file))),
+    Effect.fnUntraced(function* (lockfile) {
+      const held = yield* heldIn(
+        policy,
+        repo,
+        directory,
+        lockfile,
+        manifestsOf(tracked, locksOf, lockfile),
+      );
+
+      for (const { dependency } of python)
+        if (
+          dependency.depType !== "build-system.requires" &&
+          locksOf(dependency.file).includes(lockfile)
+        )
+          held.delete(Lockfiles.pythonName(dependency.depName));
+
+      const before = yield* fs.readFileString(path.join(directory, lockfile));
+
+      return { lockfile, held, before };
+    }),
+  );
+});
+
 /**
  * Apply one group in a worktree: its edits, the lockfiles, the checks, and a
  * commit `Update <group name>`. A group that can't land is reset, so the next
@@ -371,6 +425,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
   readonly repo: string;
   readonly worktree: Worktree;
   readonly group: Planner.Group;
+  readonly policy: Policy;
   readonly config: DepsConfig;
   readonly context: StepContext;
   readonly mise: boolean;
@@ -470,6 +525,9 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       ),
     };
 
+    // Read before the edits, so what's held is as the branch declares it
+    const locks = yield* lockedBefore(input.policy, repo, path, moving.updates);
+
     for (const [file, text] of edits)
       if (!held.has(file))
         yield* fs.writeFileString(paths.join(path, file), text);
@@ -524,6 +582,22 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       ],
       mise,
     );
+
+    // uv moves a held package too, where the updated ones need another version
+    const stopped: Array<string> = [];
+
+    for (const { lockfile, held, before } of locks) {
+      const moved = Lock.movedHeld(
+        before,
+        yield* fs.readFileString(paths.join(path, lockfile)),
+        held,
+      );
+
+      if (moved.length > 0)
+        stopped.push(leftAsItWas(lockfile, "the update", moved));
+    }
+
+    if (stopped.length > 0) return yield* keep(stopped.join("; "));
 
     yield* Lock.install(
       path,
@@ -638,6 +712,19 @@ const turnedOff = (policy: Policy, repo: string, lockfile: string) => {
     (uv && !Managers.enabled(policy, "pep621"))
   );
 };
+
+/** The pyproject.toml files a uv.lock takes in. */
+const manifestsOf = (
+  tracked: Iterable<string>,
+  locksOf: (manifest: string) => ReadonlyArray<string>,
+  lockfile: string,
+) =>
+  [...tracked].filter(
+    (file) =>
+      /(^|\/)pyproject\.toml$/.test(file) &&
+      !Lock.miseLocks.test(file) &&
+      locksOf(file).includes(lockfile),
+  );
 
 /**
  * The packages in a uv.lock that the config turns off for the repository, by
@@ -759,12 +846,7 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
             repo,
             path,
             lockfile,
-            [...tracked].filter(
-              (file) =>
-                /(^|\/)pyproject\.toml$/.test(file) &&
-                !Lock.miseLocks.test(file) &&
-                locksOf(file).includes(lockfile),
-            ),
+            manifestsOf(tracked, locksOf, lockfile),
           )
         : new Set<string>();
 
@@ -772,7 +854,7 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
 
       if (moved.length > 0)
         refused.push(
-          `${lockfile} is left as it was: upgrading the other packages would move ${moved.map(({ name, from, to }) => `${name}, which is held, from ${from} to ${to}`).join(", and ")}`,
+          leftAsItWas(lockfile, "upgrading the other packages", moved),
         );
     }
 

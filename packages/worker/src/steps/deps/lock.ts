@@ -347,6 +347,25 @@ export interface Moved {
   readonly to: string;
 }
 
+/** The held packages a uv.lock has at another version than it did. */
+export const movedHeld = (
+  before: string,
+  after: string,
+  held: ReadonlySet<string>,
+): ReadonlyArray<Moved> => {
+  const now = Lockfiles.uvPackages(after);
+
+  return [...Lockfiles.uvPackages(before)].flatMap(([name, versions]) => {
+    const from = versions.join(" and ");
+    // One nothing needs any more is dropped, which moves it nowhere
+    const to = now.get(name)?.join(" and ");
+
+    return held.has(name) && to !== undefined && to !== from
+      ? [{ name, from, to }]
+      : [];
+  });
+};
+
 /**
  * Upgrade everything a uv.lock locks but what's held. uv keeps the version of
  * a package it isn't asked to upgrade only while the others allow it, so where
@@ -362,7 +381,6 @@ const upgradeUv = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const file = path.join(directory, lockfile);
   const before = yield* fs.readFileString(file);
-  const was = Lockfiles.uvPackages(before);
 
   yield* tool(
     mise,
@@ -371,7 +389,7 @@ const upgradeUv = Effect.fnUntraced(function* (
       "lock",
       ...(held.size === 0
         ? ["--upgrade"]
-        : [...was.keys()]
+        : [...Lockfiles.uvPackages(before).keys()]
             .filter((name) => !held.has(name))
             .flatMap((name) => ["--upgrade-package", name])),
     ],
@@ -380,17 +398,7 @@ const upgradeUv = Effect.fnUntraced(function* (
 
   if (held.size === 0) return [];
 
-  const now = Lockfiles.uvPackages(yield* fs.readFileString(file));
-
-  const moved: ReadonlyArray<Moved> = [...was].flatMap(([name, versions]) => {
-    const from = versions.join(" and ");
-    // One nothing needs any more is dropped, which moves it nowhere
-    const to = now.get(name)?.join(" and ");
-
-    return held.has(name) && to !== undefined && to !== from
-      ? [{ name, from, to }]
-      : [];
-  });
+  const moved = movedHeld(before, yield* fs.readFileString(file), held);
 
   if (moved.length > 0) yield* fs.writeFileString(file, before);
 

@@ -260,6 +260,7 @@ const applyIn = Effect.fnUntraced(function* (
             repo,
             worktree,
             group,
+            policy: plan.value.policy,
             config,
             context,
             mise,
