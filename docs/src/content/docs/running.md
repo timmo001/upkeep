@@ -250,15 +250,24 @@ A new session goes to another machine, and a run waits in the queue until a
 machine can take it, though one already leased keeps going. A machine also takes
 no more new sessions within 30 seconds than it has lanes (one while someone is at
 it), and runs one run at a time while someone is at it. A machine whose worker
-reports no load is never held back.
+reports no load is never held back. One that does report is `stale` on a new
+connection, such as after a server restart, until its first report is in.
+
+A run for one machine still goes to it when it's full, stressed, low on disk or
+stale, as its own update and clean-up are what clear that. On battery or with
+something full screen it waits, unless you started it by hand. A session that
+names a machine goes to it however it is, and so does a coordinator's session
+when no machine with room can run it.
 
 A new worker's session that names no machine, with none able to take it, waits
 rather than fails: `sessions start` returns it at once as `waiting` with
 `queued`, and its `wait_` id. Waiting starts launch oldest first as machines
 have room, each as a new session that `replaces` the waiting one. Wakes and
 `sessions end` on the `wait_` id follow through to it, and so does reading its
-transcript. They survive a server restart, and are cancelled when their work is
-done.
+transcript. It can't be moved until it has started. They survive a server
+restart, and are cancelled when their work is done. One limited to its
+coordinator's machines stays limited to them, and is cancelled when all of them
+are forgotten. Those of a retired coordinator go to its successor.
 
 The settings' `loadLimits` changes the numbers: `full` and `stressed`, each with
 `memory` and `swap` in percent, `loadMultiple`, `inUse` with its own `memory`
