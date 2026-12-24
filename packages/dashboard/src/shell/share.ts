@@ -79,14 +79,8 @@ const readWithin = async (
 
   if (!response.ok) throw new Error(`${response.status}`);
 
-  // The sharing app can give a size that isn't the file's
-  if (file.size !== undefined) {
-    const blob = await response.blob();
-
-    return refusal(blob.size) ?? blob;
-  }
-
-  // No size given: count it as it arrives, and stop at the limit
+  // The sharing app can give no size, or one that isn't the file's, so count it
+  // as it arrives and stop at the limit
   const reader = response.body?.getReader();
   const chunks: Array<Uint8Array<ArrayBuffer>> = [];
   let over = refusal(Number(response.headers.get("content-length") ?? 0) || 0);
