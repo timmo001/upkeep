@@ -1635,7 +1635,7 @@ export class Chat extends LitElement {
 
       const waiting = session.queued === true;
 
-      yield* sessions.changes().pipe(
+      const watching = yield* sessions.changes().pipe(
         Stream.filter(
           (each) =>
             each.id === id ||
@@ -1712,7 +1712,9 @@ export class Chat extends LitElement {
         return yield* Effect.never;
       }
 
-      yield* Fiber.join(following);
+      // A waiting start's transcript ends as it launches, just before the
+      // session it became is told of, so the changes are what's waited on
+      yield* Fiber.join(waiting ? watching : following);
     }).pipe(Effect.scoped);
   }
 
