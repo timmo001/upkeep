@@ -6,6 +6,7 @@
  */
 import { minimatch } from "minimatch";
 import semver from "semver";
+import * as Lockfiles from "./Lockfiles.ts";
 import type {
   Dependency,
   Match,
@@ -16,8 +17,20 @@ import type {
 
 const regexPattern = /^!?\/(?<source>.*)\/(?<flags>i?)$/;
 
-/** One pattern against one value, a `!` pattern holding when it doesn't match. */
-export const matchesPattern = (value: string, pattern: string) => {
+/** A name spelt out, not a glob or a regex. */
+const exactName = /^!?[\w.-]+$/;
+
+/**
+ * One pattern against one value, a `!` pattern holding when it doesn't match.
+ * PyPI reads `Charset_Normalizer` and `charset-normalizer` as one name, so with
+ * `python` an exact name matches every spelling of it. Renovate compares the
+ * rule's spelling as written, which would let a package it names move.
+ */
+export const matchesPattern = (
+  value: string,
+  pattern: string,
+  python = false,
+) => {
   if (pattern === "*") return true;
   const regex = regexPattern.exec(pattern)?.groups;
 
@@ -27,7 +40,9 @@ export const matchesPattern = (value: string, pattern: string) => {
     return pattern.startsWith("!") ? !result : result;
   }
 
-  return minimatch(value, pattern, { dot: true, nocase: true });
+  return python && exactName.test(pattern)
+    ? minimatch(Lockfiles.pythonName(value), Lockfiles.pythonName(pattern))
+    : minimatch(value, pattern, { dot: true, nocase: true });
 };
 
 /**
@@ -37,6 +52,7 @@ export const matchesPattern = (value: string, pattern: string) => {
 export const matchesPatterns = (
   value: string,
   patterns: ReadonlyArray<string>,
+  python = false,
 ) => {
   if (patterns.length === 0) return false;
 
@@ -45,8 +61,8 @@ export const matchesPatterns = (
 
   return (
     (positive.length === 0 ||
-      positive.some((pattern) => matchesPattern(value, pattern))) &&
-    negative.every((pattern) => matchesPattern(value, pattern))
+      positive.some((pattern) => matchesPattern(value, pattern, python))) &&
+    negative.every((pattern) => matchesPattern(value, pattern, python))
   );
 };
 
@@ -112,13 +128,14 @@ export const matchesRule = (
   const list = (
     patterns: ReadonlyArray<string> | undefined,
     values: ReadonlyArray<string | null | undefined>,
+    python?: boolean,
   ) =>
     patterns === undefined ||
     values.some(
       (value) =>
         value !== undefined &&
         value !== null &&
-        matchesPatterns(value, patterns),
+        matchesPatterns(value, patterns, python),
     );
 
   return (
@@ -128,7 +145,11 @@ export const matchesRule = (
     list(match.managers, [dependency.manager]) &&
     list(match.fileNames, [dependency.file, ...(dependency.lockFiles ?? [])]) &&
     list(match.datasources, [dependency.datasource]) &&
-    list(match.packageNames, [dependency.packageName]) &&
+    list(
+      match.packageNames,
+      [dependency.packageName],
+      dependency.datasource === "pypi",
+    ) &&
     list(match.depNames, [dependency.depName]) &&
     list(match.depTypes, [dependency.depType]) &&
     (match.currentValue === undefined ||

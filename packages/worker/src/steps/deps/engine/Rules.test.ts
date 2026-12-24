@@ -49,6 +49,22 @@ test("every exclusion must hold, alone or beside positives", () => {
   );
 });
 
+test("an exact Python name matches every spelling of it, and only on PyPI", () => {
+  const match = { packageNames: ["Charset_Normalizer"] };
+
+  const spelt = {
+    ...dependency,
+    packageName: "charset-normalizer",
+    datasource: "pypi",
+  };
+
+  expect(matchesRule(match, spelt)).toBe(true);
+  expect(matchesRule({ packageNames: ["!charset.normalizer"] }, spelt)).toBe(
+    false,
+  );
+  expect(matchesRule(match, { ...spelt, datasource: "npm" })).toBe(false);
+});
+
 test("a rule needs every matcher it gives, and one with none matches all", () => {
   expect(matchesRule({}, dependency)).toBe(true);
   expect(
