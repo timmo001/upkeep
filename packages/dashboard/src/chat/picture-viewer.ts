@@ -7,6 +7,7 @@
 import "@timmo001/groundwork-ui/define/gw-image-viewer.ts";
 
 import { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
+import { toast } from "@timmo001/groundwork-ui/gw-toast.ts";
 import { css, html } from "lit";
 import { ref, type Ref } from "lit/directives/ref.js";
 import { androidApp } from "../android-app.ts";
@@ -18,19 +19,28 @@ export interface Shown {
 }
 
 const saveShown = async ({ src, name }: Shown) => {
-  const contents = await (await fetch(src)).blob();
-  const kind = contents.type.split("/")[1]?.split("+")[0];
+  try {
+    const reply = await fetch(src);
 
-  await save(
-    {
-      name:
-        /\.[a-z0-9]+$/i.test(name) || !kind
-          ? name
-          : `${name}.${kind === "jpeg" ? "jpg" : kind}`,
-      mime: contents.type,
-    },
-    contents,
-  );
+    // An error's words are never saved as the picture
+    if (!reply.ok) throw new Error(`The server answered ${reply.status}`);
+
+    const contents = await reply.blob();
+    const kind = contents.type.split("/")[1]?.split("+")[0];
+
+    await save(
+      {
+        name:
+          /\.[a-z0-9]+$/i.test(name) || !kind
+            ? name
+            : `${name}.${kind === "jpeg" ? "jpg" : kind}`,
+        mime: contents.type,
+      },
+      contents,
+    );
+  } catch {
+    toast("Couldn't get the picture", { tone: "danger", key: "picture" });
+  }
 };
 
 const inApp = {
