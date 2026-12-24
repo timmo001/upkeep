@@ -56,6 +56,9 @@ object UpkeepPush {
   /** When the one on its way was last set off. */
   private var since = 0L
 
+  /** Whether the one on its way was set off recently enough to be waited for. */
+  private fun recent() = SystemClock.elapsedRealtime() - since < LAPSE_MS
+
   /**
    * Subscribes this phone to the server's pushes, and calls `done` with the push
    * state. Unless the person `asked`, the push service picker never opens.
@@ -70,9 +73,7 @@ object UpkeepPush {
     // Saved before the server answers, so a server that can't be reached now is asked again
     if (asked) Address.setPushWanted(activity, true)
 
-    val now = SystemClock.elapsedRealtime()
-
-    if ((pending == started || asking) && now - since < LAPSE_MS) {
+    if ((pending == started || asking) && recent()) {
       pickable = pickable || asked
       waiting.add(done)
       return
@@ -81,7 +82,7 @@ object UpkeepPush {
     pending = started
     asking = false
     pickable = asked
-    since = now
+    since = SystemClock.elapsedRealtime()
 
     io.execute {
       val key = runCatching { Rpc.call(address, token, "notifier.publicKey") as String }.getOrNull()
@@ -103,9 +104,9 @@ object UpkeepPush {
   /** A saved distributor is used as it is, since looking for one again can open a picker. */
   private fun register(activity: Activity, address: String, key: String) {
     val started = turn
-    // The picker can answer after pushes were turned off
+    // The picker can answer after pushes were turned off, and a slow one after another has asked
     val send = {
-      if (turn == started) {
+      if (turn == started && !(asking && recent())) {
         asking = true
         since = SystemClock.elapsedRealtime()
         UnifiedPush.register(activity, address, Build.MODEL, key)
