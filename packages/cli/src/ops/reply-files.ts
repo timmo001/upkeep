@@ -57,6 +57,28 @@ const secret = (name: string) =>
   /^\.env(\.|$)/i.test(name) ||
   secretExtensions.has(name.slice(name.lastIndexOf(".") + 1).toLowerCase());
 
+/**
+ * An upload named by id goes only to a server that takes files on a reply,
+ * which says so as it serves one: an older one would send the words without it.
+ */
+const known = Effect.fnUntraced(function* (connection: Connection, id: string) {
+  const response = yield* HttpClient.execute(
+    HttpClientRequest.head(
+      new URL(`${requestFilesPath}/${id}`, connection.server),
+    ).pipe(HttpClientRequest.bearerToken(Redacted.value(connection.token))),
+  ).pipe(Effect.mapError(() => notSent(`${id} couldn't be checked`)));
+
+  if (response.status !== 200)
+    return yield* notSent(`${id} isn't an upload on the server`);
+
+  if (response.headers["accept-ranges"] !== "bytes")
+    return yield* notSent(
+      "The server takes no files on a reply: it may need updating",
+    );
+
+  return id;
+});
+
 /** A path's file, when it may be sent: a regular one, within the cap and no secret. */
 const checked = Effect.fnUntraced(function* (given: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -162,10 +184,13 @@ export const withReplyFiles = (
 
     return {
       ...input,
-      files: yield* Effect.forEach(files, (file) =>
-        Predicate.isString(file)
-          ? Effect.succeed(file)
-          : upload(connection, file),
+      files: yield* Effect.forEach(
+        files,
+        Effect.fnUntraced(function* (file) {
+          return yield* Predicate.isString(file)
+            ? known(connection, file)
+            : upload(connection, file);
+        }),
       ),
     };
   }).pipe(Effect.provide(connection.http ?? FetchHttpClient.layer));

@@ -17,17 +17,33 @@
  * light token's file is a 404, and one over the cap a 413.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
-import type { Caller, TokenScope } from "@upkeep/api/infra/Schema";
+import {
+  type Caller,
+  type TokenScope,
+  Unauthorized,
+} from "@upkeep/api/infra/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
 import {
   maxAttachmentBytes,
   pictureTypes,
   RequestFile,
+  RequestFileLink,
   requestFilesPath,
+  videoTypes,
 } from "@upkeep/api/files";
 import { authHeader } from "@upkeep/api/protocol";
 import { Message, Send } from "@upkeep/api/requests/Schema";
 import { Service } from "@upkeep/api/requests/Service";
-import { Effect, Option, Schedule, Schema, Stream, Layer } from "effect";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  Option,
+  Schedule,
+  Schema,
+  Stream,
+  Layer,
+} from "effect";
 import {
   Headers,
   HttpRouter,
@@ -38,6 +54,7 @@ import { authenticate } from "../tokens/Authenticated.ts";
 import { refused, whileTokenKept } from "../tokens/plain.ts";
 import { Files, isFileId, type Kept } from "./Files.ts";
 import { askers } from "./Handlers.ts";
+import { linkLasts, rangeOf, signed, signedFor } from "./playback.ts";
 import { threadFor } from "./thread.ts";
 
 export const requestsPath = "/api/requests";
@@ -61,6 +78,7 @@ const callerAmong = (scopes: ReadonlyArray<TokenScope>) =>
   });
 
 const wrongScope = refused(403, "This token can't send requests");
+const noSuchFile = refused(404, "No such file");
 
 /** The status for a request that wasn't kept, by why. */
 const notDelivered = { "no-file": 404, "too-big": 413, unreachable: 503 };
@@ -247,45 +265,69 @@ const disposition = (name: string) => {
   return `attachment; filename="${plain}"; filename*=UTF-8''${encoded}`;
 };
 
-const downloaded = HttpRouter.add(
-  "GET",
-  `${requestFilesPath}/:id`,
+/** Who may read files back: the server's own callers any, a light token its own. */
+const readers: ReadonlyArray<TokenScope> = [...askers, "plugin", "worker"];
+
+type Reader = Pick<Caller, "scope" | "token">;
+
+/** The file, when this token may open it: another's reads as none at all, so its id says nothing. */
+const openedBy = Effect.fnUntraced(function* (id: string, reader: Reader) {
+  const kept = isFileId(id)
+    ? yield* (yield* Files).read(id)
+    : Option.none<Kept>();
+
+  // A light token sees its own thread's, and none from before a start from scratch
+  return Option.filter(
+    kept,
+    ({ thread, cleared }) =>
+      reader.scope !== "light" || (thread === reader.token && !cleared),
+  );
+});
+
+/** Whoever asks for a file: the request's token, or else the one its signed address was made for, while it's still a token. */
+const readerOf = Effect.fnUntraced(function* (id: string) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+
+  const authorization = Option.getOrUndefined(
+    Headers.get(request.headers, authHeader),
+  );
+
+  const query = new URL(request.url, "http://upkeep").searchParams;
+
+  if (authorization !== undefined || !query.has("sig"))
+    return yield* authenticate(authorization);
+
+  const signedBy = signedFor(id, query, yield* Clock.currentTimeMillis);
+
+  const token = (yield* (yield* Infra.Service).tokens()).find((each) =>
+    Option.contains(signedBy, each.id),
+  );
+
+  if (token === undefined)
+    return yield* new Unauthorized({
+      message: "This address no longer works: make another",
+    });
+
+  return { token: token.id, scope: token.scope } satisfies Reader;
+});
+
+const linked = HttpRouter.add(
+  "POST",
+  `${requestFilesPath}/:id/link`,
   Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest;
+    const caller = yield* callerAmong(askers);
+
+    if (Option.isNone(caller)) return wrongScope;
+
     const { id = "" } = yield* HttpRouter.params;
 
-    const caller = yield* authenticate(
-      Option.getOrUndefined(Headers.get(request.headers, authHeader)),
-    );
+    if (Option.isNone(yield* openedBy(id, caller.value))) return noSuchFile;
 
-    if (
-      ![...askers, "plugin", "worker"].some((scope) => scope === caller.scope)
-    )
-      return wrongScope;
+    const expiresAt = DateTime.addDuration(yield* DateTime.now, linkLasts);
 
-    const kept = isFileId(id)
-      ? yield* (yield* Files).read(id)
-      : Option.none<Kept>();
-
-    // Another's file reads as none at all, so its id says nothing
-    if (
-      Option.isNone(kept) ||
-      (caller.scope === "light" &&
-        (kept.value.thread !== caller.token || kept.value.cleared))
-    )
-      return refused(404, "No such file");
-
-    const { file, body } = kept.value;
-    const picture = pictureTypes.has(file.mime);
-
-    return HttpServerResponse.stream(body, {
-      // Anything else is only ever downloaded, never shown as a page
-      contentType: picture ? file.mime : "application/octet-stream",
-      headers: {
-        "x-content-type-options": "nosniff",
-        "cache-control": "private, no-store",
-        ...(!picture && { "content-disposition": disposition(file.name) }),
-      },
+    return yield* HttpServerResponse.schemaJson(RequestFileLink)({
+      url: `${requestFilesPath}/${id}?${signed(id, caller.value.token, DateTime.toEpochMillis(expiresAt))}`,
+      expiresAt,
     });
   }).pipe(
     Effect.catchTags({
@@ -295,4 +337,80 @@ const downloaded = HttpRouter.add(
   ),
 );
 
-export const routes = Layer.mergeAll(send, events, uploaded, downloaded);
+const downloaded = HttpRouter.add(
+  "GET",
+  `${requestFilesPath}/:id`,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const { id = "" } = yield* HttpRouter.params;
+    const reader = yield* readerOf(id);
+
+    if (!readers.includes(reader.scope)) return wrongScope;
+
+    const kept = yield* openedBy(id, reader);
+
+    if (Option.isNone(kept)) return noSuchFile;
+
+    const { file, source } = kept.value;
+    // Anything else is only ever downloaded, never shown as a page
+    const shown = pictureTypes.has(file.mime) || videoTypes.has(file.mime);
+
+    const headers = {
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, no-store",
+      "accept-ranges": "bytes",
+      ...(!shown && { "content-disposition": disposition(file.name) }),
+    };
+
+    const range = rangeOf(
+      Option.getOrUndefined(Headers.get(request.headers, "range")),
+      file.bytes,
+    );
+
+    if (range === "unsatisfiable")
+      return HttpServerResponse.empty({
+        status: 416,
+        headers: { ...headers, "content-range": `bytes */${file.bytes}` },
+      });
+
+    const offset = range?.start ?? 0;
+
+    const length =
+      range === undefined ? file.bytes : range.end - range.start + 1;
+
+    const options = {
+      status: range === undefined ? 200 : 206,
+      contentType: shown ? file.mime : "application/octet-stream",
+      headers: {
+        ...headers,
+        ...(range !== undefined && {
+          "content-range": `bytes ${range.start}-${range.end}/${file.bytes}`,
+        }),
+      },
+    };
+
+    return "path" in source
+      ? yield* HttpServerResponse.file(source.path, {
+          ...options,
+          offset,
+          bytesToRead: length,
+        })
+      : HttpServerResponse.uint8Array(
+          source.bytes.subarray(offset, offset + length),
+          options,
+        );
+  }).pipe(
+    Effect.catchTags({
+      Unauthorized: (error) => Effect.succeed(refused(401, error.message)),
+    }),
+    Effect.orDie,
+  ),
+);
+
+export const routes = Layer.mergeAll(
+  send,
+  events,
+  uploaded,
+  linked,
+  downloaded,
+);

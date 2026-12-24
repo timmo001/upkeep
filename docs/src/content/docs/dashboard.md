@@ -431,8 +431,21 @@ size, which saves it.
 A reply can carry files too. `upkeep_requests_reply`, and `upkeep requests
 reply`, take `files`: paths on the machine the coordinator runs on, each a
 regular file and no `.env`, key or certificate, within the same sizes. They're
-uploaded and sent with the reply or not at all, and `text` may then be empty. A
-file's type comes from its first bytes, never from what an upload claimed.
+uploaded and sent with the reply or not at all, and `text` may then be empty.
+
+A file's type comes from its first bytes, never from what an upload claimed.
+Pictures and videos (MP4, WebM and QuickTime) are served as what they are, and
+everything else, SVG and HTML included, only downloads. A file is served in
+byte ranges, so a video plays and skips without being fetched whole.
+
+`<video>` sends no token, so a page asks for a signed address first:
+`POST /api/requests/files/<id>/link`, with its token, answers
+`{ "url", "expiresAt" }`. `url` is a path on the server that opens that one
+file without a token until `expiresAt`, 15 minutes on. Each use checks again
+that the token still exists and may still open the file. An address that has run
+out, or that a restart of the server ended, is refused with a 401: ask for a new
+one, and to carry on mid-play set it as the `src`, restore `currentTime` once
+the metadata is loaded and play again.
 
 A file on a message opens for whoever asked and for your own full tokens (your
 pages, coordinators and the workers that fetch it for a session). Anyone else

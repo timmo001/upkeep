@@ -1,0 +1,73 @@
+/**
+ * What lets a video play: byte ranges, and a short-lived address for one file,
+ * since `<video>` can send no token. The address names the token it was made
+ * for, and each use checks the file against that token again. Its key lives as
+ * long as the process, so a restart ends every address.
+ */
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { Duration, Option } from "effect";
+
+/** How long an address opens its file. */
+export const linkLasts = Duration.minutes(15);
+
+const key = randomBytes(32);
+
+const signature = (id: string, token: string, expires: string) =>
+  createHmac("sha256", key).update(`${id}\n${token}\n${expires}`).digest();
+
+/** The query of the file's address for `token`, open until `expires` in epoch milliseconds. `sig` is a name the server's errors redact; its log drops the query. */
+export const signed = (id: string, token: string, expires: number) =>
+  new URLSearchParams({
+    token,
+    expires: `${expires}`,
+    sig: signature(id, token, `${expires}`).toString("hex"),
+  }).toString();
+
+/** The token an address was made for, when it's this file's, unaltered and not yet expired. */
+export const signedFor = (id: string, query: URLSearchParams, now: number) => {
+  const token = query.get("token") ?? "";
+  const expires = query.get("expires") ?? "";
+  const given = Buffer.from(query.get("sig") ?? "", "hex");
+  const made = signature(id, token, expires);
+
+  return given.length === made.length &&
+    timingSafeEqual(given, made) &&
+    Number(expires) > now
+    ? Option.some(token)
+    : Option.none<string>();
+};
+
+/** A part of a file, both ends counted. */
+export interface Range {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * The part a `Range` header asks of `size` bytes: none when the whole file is
+ * sent, as for no header or one this doesn't take (several ranges, another
+ * unit), and `unsatisfiable` when nothing of the file is in it.
+ */
+export const rangeOf = (
+  header: string | undefined,
+  size: number,
+): Range | "unsatisfiable" | undefined => {
+  const [, from = "", to = ""] =
+    /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? "") ?? [];
+
+  if (from === "") {
+    if (to === "") return undefined;
+
+    return Number(to) === 0 || size === 0
+      ? "unsatisfiable"
+      : { start: Math.max(0, size - Number(to)), end: size - 1 };
+  }
+
+  const start = Number(from);
+
+  if (to !== "" && Number(to) < start) return undefined;
+
+  if (start >= size) return "unsatisfiable";
+
+  return { start, end: to === "" ? size - 1 : Math.min(Number(to), size - 1) };
+};

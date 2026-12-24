@@ -18,6 +18,7 @@ import {
   RequestFileId,
   sniffBytes,
   sniffedType,
+  videoTypes,
 } from "@upkeep/api/files";
 import { NotDelivered } from "@upkeep/api/requests/Schema";
 import {
@@ -63,8 +64,11 @@ export interface Kept {
   readonly thread: string;
   /** The message it went with was there at a start from scratch. */
   readonly cleared: boolean;
-  readonly body: Stream.Stream<Uint8Array>;
+  readonly source: Source;
 }
+
+/** Where a kept file's bytes are, so a part of it is read without the rest. */
+export type Source = { readonly path: string } | { readonly bytes: Uint8Array };
 
 export class Files extends Context.Service<
   Files,
@@ -134,9 +138,7 @@ interface Disk {
     id: string,
     body: Stream.Stream<Uint8Array, E>,
   ) => Effect.Effect<number, E | PlatformError>;
-  readonly read: (
-    id: string,
-  ) => Effect.Effect<Option.Option<Stream.Stream<Uint8Array>>>;
+  readonly find: (id: string) => Effect.Effect<Option.Option<Source>>;
   readonly remove: (id: string) => Effect.Effect<void>;
 }
 
@@ -169,11 +171,11 @@ const memory = (): Disk => {
           return bytes.length;
         }),
       ),
-    read: (id) =>
+    find: (id) =>
       Effect.sync(() =>
-        Option.map(Option.fromUndefinedOr(kept.get(id)), (bytes) =>
-          Stream.make(bytes),
-        ),
+        Option.map(Option.fromUndefinedOr(kept.get(id)), (bytes) => ({
+          bytes,
+        })),
       ),
     remove: (id) =>
       Effect.sync(() => {
@@ -212,11 +214,11 @@ const folderDisk = Effect.gen(function* () {
 
         return Number((yield* fs.stat(fileOf(id))).size);
       }),
-    read: (id: string) =>
+    find: (id: string) =>
       Effect.map(fs.exists(fileOf(id)).pipe(Effect.orDie), (exists) =>
         exists
-          ? Option.some(fs.stream(fileOf(id)).pipe(Stream.orDie))
-          : Option.none<Stream.Stream<Uint8Array>>(),
+          ? Option.some<Source>({ path: fileOf(id) })
+          : Option.none<Source>(),
       ),
     remove: (id: string) =>
       drop(fileOf(id)).pipe(Effect.andThen(drop(partOf(id)))),
@@ -325,7 +327,10 @@ const make = (disk: Disk) =>
         const found = sniffedType(head);
 
         const mime =
-          found ?? (pictureTypes.has(claimed) ? plainBytes : claimed);
+          found ??
+          (pictureTypes.has(claimed) || videoTypes.has(claimed)
+            ? plainBytes
+            : claimed);
 
         const kept = yield* sql<{
           readonly id: string;
@@ -349,15 +354,15 @@ const make = (disk: Disk) =>
 
       if (Option.isNone(row)) return Option.none<Kept>();
 
-      const body = yield* disk.read(id);
+      const source = yield* disk.find(id);
 
-      if (Option.isNone(body)) return Option.none<Kept>();
+      if (Option.isNone(source)) return Option.none<Kept>();
 
       return Option.some<Kept>({
         file: yield* fileOfRow(row.value),
         thread: row.value.thread,
         cleared: row.value.cleared === 1,
-        body: body.value,
+        source: source.value,
       });
     });
 
