@@ -640,6 +640,70 @@ const turnedOff = (policy: Policy, repo: string, lockfile: string) => {
 };
 
 /**
+ * The packages in a uv.lock that the config turns off for the repository, by
+ * their normalized names: each as a project the file locks declares it, or, for
+ * one only the file names, as a dependency of the project beside it.
+ */
+const heldIn = Effect.fnUntraced(function* (
+  policy: Policy,
+  repo: string,
+  directory: string,
+  lockfile: string,
+  manifests: ReadonlyArray<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const files = new Map<string, string>();
+
+  for (const manifest of manifests)
+    files.set(
+      manifest,
+      yield* fs.readFileString(path.join(directory, manifest)),
+    );
+
+  const { dependencies } = yield* Managers.extract(policy, files);
+  const held = new Set<string>();
+
+  for (const [name, [lockedVersion]] of Lockfiles.uvPackages(
+    yield* fs.readFileString(path.join(directory, lockfile)),
+  )) {
+    const declared = dependencies.filter(
+      (dependency) =>
+        dependency.depType !== "build-system.requires" &&
+        Lockfiles.pythonName(dependency.depName) === name,
+    );
+
+    const found =
+      declared.length > 0
+        ? declared
+        : [
+            {
+              manager: "pep621",
+              file: lockfile.replace(/uv\.lock$/, "pyproject.toml"),
+              depName: name,
+              packageName: name,
+              datasource: "pypi",
+              currentValue: "",
+              depType: "",
+            },
+          ];
+
+    const off = found.some(
+      (dependency) =>
+        settingsFor(
+          policy,
+          { ...dependency, lockFiles: [lockfile], lockedVersion },
+          { repository: repo },
+        ).enabled === false,
+    );
+
+    if (off) held.add(name);
+  }
+
+  return held;
+});
+
+/**
  * Lock file maintenance: write each lockfile afresh, check, and commit. The
  * caller has already decided it is due.
  */
@@ -685,10 +749,42 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
       return { kind: "Unchanged" } satisfies Applied;
     }
 
-    for (const lockfile of lockfiles)
-      yield* Lock.regenerate(path, lockfile, mise);
+    const locksOf = yield* Lock.uvLocks(path);
+    const refused: Array<string> = [];
+
+    for (const lockfile of lockfiles) {
+      const held = /(^|\/)uv\.lock$/.test(lockfile)
+        ? yield* heldIn(
+            input.policy,
+            repo,
+            path,
+            lockfile,
+            [...tracked].filter(
+              (file) =>
+                /(^|\/)pyproject\.toml$/.test(file) &&
+                !Lock.miseLocks.test(file) &&
+                locksOf(file).includes(lockfile),
+            ),
+          )
+        : new Set<string>();
+
+      const moved = yield* Lock.regenerate(path, lockfile, mise, held);
+
+      if (moved.length > 0)
+        refused.push(
+          `${lockfile} is left as it was: upgrading the other packages would move ${moved.map(({ name, from, to }) => `${name}, which is held, from ${from} to ${to}`).join(", and ")}`,
+        );
+    }
 
     const changed = yield* changedFiles(path);
+
+    if (refused.length > 0) {
+      if (changed.length === 0) return yield* keep(refused.join("; "));
+
+      yield* host.log.warn(
+        `${repo}: lock file maintenance leaves a file out: ${refused.join("; ")}`,
+      );
+    }
 
     if (changed.length === 0) {
       yield* host.log.info(`${repo}: lockfiles already current`);

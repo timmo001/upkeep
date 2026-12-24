@@ -20,7 +20,7 @@ import { pythonPathSources } from "./engine/PyProject.ts";
 import { git, run } from "./shared.ts";
 
 /** mise's own locks of the tools it installs, which only mise writes. */
-const miseLocks = /(^|\/)\.mise\/locks\//;
+export const miseLocks = /(^|\/)\.mise\/locks\//;
 
 /**
  * Each lockfile, the package manager that writes it and its install. CI is
@@ -340,32 +340,94 @@ export const regenerates = (lockfile: string) => {
   );
 };
 
+/** A held package an upgrade would have moved all the same. */
+export interface Moved {
+  readonly name: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+/**
+ * Upgrade everything a uv.lock locks but what's held. uv keeps the version of
+ * a package it isn't asked to upgrade only while the others allow it, so where
+ * a held one moved the file is put back as it was, and it's returned.
+ */
+const upgradeUv = Effect.fnUntraced(function* (
+  directory: string,
+  lockfile: string,
+  mise: boolean,
+  held: ReadonlySet<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = path.join(directory, lockfile);
+  const before = yield* fs.readFileString(file);
+  const was = Lockfiles.uvPackages(before);
+
+  yield* tool(
+    mise,
+    "uv",
+    [
+      "lock",
+      ...(held.size === 0
+        ? ["--upgrade"]
+        : [...was.keys()]
+            .filter((name) => !held.has(name))
+            .flatMap((name) => ["--upgrade-package", name])),
+    ],
+    path.dirname(file),
+  );
+
+  if (held.size === 0) return [];
+
+  const now = Lockfiles.uvPackages(yield* fs.readFileString(file));
+
+  const moved: ReadonlyArray<Moved> = [...was].flatMap(([name, versions]) => {
+    const from = versions.join(" and ");
+    // One nothing needs any more is dropped, which moves it nowhere
+    const to = now.get(name)?.join(" and ");
+
+    return held.has(name) && to !== undefined && to !== from
+      ? [{ name, from, to }]
+      : [];
+  });
+
+  if (moved.length > 0) yield* fs.writeFileString(file, before);
+
+  return moved;
+});
+
 /**
  * Delete a lockfile and install again, as Renovate's lock file maintenance
  * does, so everything the manifests allow moves to its latest. uv upgrades
- * its own where it is.
+ * its own where it is, leaving the held packages; those that stopped it are
+ * returned.
  */
 export const regenerate = Effect.fnUntraced(function* (
   directory: string,
   lockfile: string,
   mise: boolean,
+  held: ReadonlySet<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const folder = path.join(directory, path.dirname(lockfile));
 
-  if (!regenerates(lockfile)) return;
+  if (!regenerates(lockfile)) return [];
 
-  if (path.basename(lockfile) === "uv.lock") {
-    yield* tool(mise, "uv", ["lock", "--upgrade"], folder);
-
-    return;
-  }
+  if (path.basename(lockfile) === "uv.lock")
+    return yield* upgradeUv(directory, lockfile, mise, held);
 
   const entry = lockfiles.find(([name]) => name === path.basename(lockfile));
 
-  if (entry === undefined) return;
+  if (entry === undefined) return [];
 
   yield* fs.remove(path.join(directory, lockfile));
-  yield* tool(mise, entry[1], entry[2], folder);
+  yield* tool(
+    mise,
+    entry[1],
+    entry[2],
+    path.join(directory, path.dirname(lockfile)),
+  );
+
+  return [];
 });

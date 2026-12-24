@@ -121,6 +121,88 @@ test("a pyproject.toml pin is locked again where it's depended on, without a fil
   }
 }, 60_000);
 
+test("lock file maintenance keeps held packages where they are and leaves the lockfiles the config turns off", async () => {
+  const world = open();
+
+  const show = (file: string) =>
+    sh(originOf(world.root, repo), ["show", `refs/heads/main:${file}`]);
+
+  const locked = (versions: Record<string, string>) =>
+    Object.entries(versions)
+      .map(
+        ([name, version]) =>
+          `[[package]]\nname = "${name}"\nversion = "${version}"\n`,
+      )
+      .join("\n");
+
+  const before = locked({ pyfree: "1.0.0", pyheld: "1.0.0" });
+  const project = "[project]\ndependencies = []\n";
+
+  try {
+    for (const [file, content] of [
+      [
+        "renovate.json",
+        JSON.stringify({
+          enabled: false,
+          lockFileMaintenance: { enabled: true },
+          packageRules: [
+            {
+              matchRepositories: [repo],
+              matchPackageNames: ["pyheld"],
+              enabled: false,
+            },
+            {
+              matchRepositories: [repo],
+              matchFileNames: ["off/uv.lock"],
+              enabled: false,
+            },
+            {
+              matchRepositories: ["acme/other"],
+              matchFileNames: ["free/uv.lock"],
+              enabled: false,
+            },
+            {
+              matchManagers: ["npm"],
+              matchUpdateTypes: ["lockFileMaintenance"],
+              enabled: false,
+            },
+          ],
+        }),
+      ],
+      ["free/pyproject.toml", project],
+      ["free/uv.lock", before],
+      ["forced/pyproject.toml", project],
+      ["forced/uv.lock", before],
+      ["forced/moves.lock", locked({ pyfree: "2.0.0", pyheld: "2.0.0" })],
+      ["off/pyproject.toml", project],
+      ["off/uv.lock", before],
+    ] as const)
+      addFile(world.root, repo, file, content);
+
+    clearCalls();
+    await world.act(await world.check(), false);
+
+    const calls = await callsLog();
+
+    expect(
+      calls
+        .filter((line) => line.includes(" uv "))
+        .map((line) => line.replace(/^.*\/(\w+) uv /, "$1: ")),
+    ).toEqual([
+      "forced: lock --upgrade-package pyfree",
+      "free: lock --upgrade-package pyfree",
+    ]);
+    expect(show("free/uv.lock")).not.toBe(before.trim());
+    expect(show("forced/uv.lock")).toBe(before.trim());
+    expect(show("pnpm-lock.yaml")).toContain("# seed");
+    expect(world.recording.lines.join("\n")).toContain(
+      "forced/uv.lock is left as it was: upgrading the other packages would move pyheld, which is held, from 1.0.0 to 2.0.0",
+    );
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
 test("a release is applied, pushed once, and a second check finds nothing", async () => {
   const world = open();
 

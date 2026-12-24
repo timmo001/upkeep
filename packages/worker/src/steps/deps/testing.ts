@@ -350,11 +350,12 @@ writeFileSync(`${bin}/pnpm`, stub);
 
 chmodSync(`${bin}/pnpm`, 0o755);
 
-/** A `uv` that notes its call and writes a lockfile from the projects beside it. */
+/** A `uv` that notes its call and writes a lockfile from the projects beside it, or the one `moves.lock` says it ends up with. */
 writeFileSync(
   `${bin}/uv`,
   `#!/bin/sh
 printf '%s uv %s\\n' "$PWD" "$*" >> '${calls}'
+if [ -f moves.lock ]; then cp moves.lock uv.lock; exit 0; fi
 printf '# %s %s\\n' "$(cat pyproject.toml ../*/pyproject.toml | sha1sum | cut -c1-12)" "$*" > uv.lock
 `,
 );
