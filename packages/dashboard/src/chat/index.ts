@@ -37,7 +37,6 @@ import "./composer.ts";
 import "./menu.ts";
 import "./model.ts";
 import "./share.ts";
-import "./viewer.ts";
 import "../permission/list.ts";
 import { ContextConsumer } from "@lit/context";
 import { fadeIn } from "@timmo001/groundwork-ui/motion.ts";
@@ -106,7 +105,6 @@ import {
 import { keyed } from "lit/directives/keyed.js";
 import { createRef, ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { Clock, memoised } from "../live/support.ts";
 import {
   openContext,
@@ -199,7 +197,14 @@ import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
-import type { ImageViewer } from "./viewer.ts";
+import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
+import {
+  foldToggled,
+  messageHtml,
+  messageStyles,
+  pressedPicture,
+} from "./message-html.ts";
+import { pictureViewer, pictureViewerStyles } from "./picture-viewer.ts";
 import {
   abandoned,
   commanded,
@@ -718,6 +723,10 @@ export class Chat extends LitElement {
       max-width: 100%;
     }
 
+    ${messageStyles}
+
+    ${pictureViewerStyles}
+
     ${workStyles}
 
     ${agentStyles}
@@ -866,7 +875,7 @@ export class Chat extends LitElement {
 
   private readonly scroller = createRef<HTMLElement>();
   private readonly composer = createRef<Composer>();
-  private readonly viewer = createRef<ImageViewer>();
+  private readonly viewer = createRef<GwImageViewer>();
   private readonly shareDialog = createRef<ShareDialog>();
   private readonly renamer = createRef<RenameDialog>();
   private readonly catalogs = new Catalogs(() => this.requestUpdate());
@@ -2722,6 +2731,14 @@ export class Chat extends LitElement {
 
   /** A press on an `[Image N]` link in a message's text opens its picture, and one on a GitHub link its page here. */
   private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
+    const picture = pressedPicture(event);
+
+    if (picture !== undefined) {
+      this.showPicture(picture.src, picture.name);
+
+      return;
+    }
+
     const link = event
       .composedPath()
       .find((target) => target instanceof HTMLAnchorElement);
@@ -2742,7 +2759,7 @@ export class Chat extends LitElement {
   }
 
   private readonly showPicture = (src: string, name: string) => {
-    void this.viewer.value?.show({ src, name });
+    this.viewer.value?.show([{ src, name }]);
   };
 
   private openImage(images: ReadonlyArray<ImagePart>, index: number) {
@@ -2832,9 +2849,13 @@ export class Chat extends LitElement {
               class="body"
               data-message=${message.id}
               data-renders=${renders}
+              @toggle=${(event: Event) =>
+                foldToggled(event, message.id, (key, open, fallback) =>
+                  this.remember(key, open, fallback),
+                )}
               @click=${(event: Event) => this.openLinked(event, images)}
             >
-              ${unsafeHTML(body)}
+              ${messageHtml(body, message.id, this.agentsView.open)}
             </div>`
       }
       ${
@@ -2997,6 +3018,7 @@ export class Chat extends LitElement {
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
       toggled: (key, open, fallback) => this.remember(key, open, fallback),
+      openPicture: this.showPicture,
     };
   }
 
@@ -3875,7 +3897,7 @@ export class Chat extends LitElement {
       <upkeep-rename-dialog ${ref(this.renamer)}></upkeep-rename-dialog>
       <upkeep-move-dialog ${ref(this.mover)}></upkeep-move-dialog>
       <upkeep-focus-dialog ${ref(this.focuser)}></upkeep-focus-dialog>
-      <upkeep-image-viewer ${ref(this.viewer)}></upkeep-image-viewer>
+      ${pictureViewer(this.viewer)}
       <upkeep-share-dialog ${ref(this.shareDialog)}></upkeep-share-dialog>`;
   }
 }

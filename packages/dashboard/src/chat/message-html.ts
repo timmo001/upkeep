@@ -1,0 +1,173 @@
+/**
+ * A message's HTML on the page. Its folds are made open or shut as they were
+ * left, so one stays open while a reply streams and after its row scrolls away
+ * and back, and its pictures are buttons that open them.
+ */
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+
+import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import { css, noChange } from "lit";
+import { Directive, directive } from "lit/directive.js";
+
+const foldKey = (scope: string, fold: Element) =>
+  `fold:${scope}:${fold.getAttribute("data-fold")}`;
+
+class MessageHtml extends Directive {
+  private drawn: string | undefined;
+
+  render(
+    html: string,
+    /** What the folds' states are kept under: the message's own id. */
+    scope: string,
+    open: (key: string, fallback: boolean) => boolean,
+  ) {
+    const drawn = `${scope}\n${html}`;
+
+    if (drawn === this.drawn) return noChange;
+
+    this.drawn = drawn;
+
+    const template = document.createElement("template");
+
+    template.innerHTML = html;
+
+    for (const fold of template.content.querySelectorAll(
+      "gw-expansion[data-fold]",
+    )) {
+      const written = fold.hasAttribute("open");
+
+      fold.toggleAttribute("data-written-open", written);
+      fold.toggleAttribute("open", open(foldKey(scope, fold), written));
+    }
+
+    for (const image of template.content.querySelectorAll("img")) {
+      if (image.closest("a") !== null) continue;
+
+      const button = document.createElement("button");
+
+      button.type = "button";
+      button.className = "picture";
+      button.ariaLabel = `Open ${image.alt || "picture"} full size`;
+      image.replaceWith(button);
+      button.append(image);
+    }
+
+    return template.content;
+  }
+}
+
+export const messageHtml = directive(MessageHtml);
+
+/** Keeps a press on one of a message's folds. */
+export const foldToggled = (
+  event: Event,
+  scope: string,
+  toggled: (key: string, open: boolean, fallback: boolean) => void,
+) => {
+  const fold = event.target;
+
+  if (!(fold instanceof GwExpansion) || !fold.hasAttribute("data-fold")) return;
+
+  // Its toggle isn't the row's around it
+  event.stopPropagation();
+  toggled(
+    foldKey(scope, fold),
+    fold.open,
+    fold.hasAttribute("data-written-open"),
+  );
+};
+
+/** The picture a press in a message's HTML was on, if it was on one. */
+export const pressedPicture = (event: Event) => {
+  const button = event
+    .composedPath()
+    .find(
+      (target) =>
+        target instanceof HTMLButtonElement &&
+        target.classList.contains("picture"),
+    );
+
+  const image =
+    button instanceof HTMLButtonElement
+      ? button.querySelector("img")
+      : undefined;
+
+  return image ? { src: image.src, name: image.alt || "Picture" } : undefined;
+};
+
+/** The pieces a message can hold beside plain text, wherever it's drawn. */
+export const messageStyles = css`
+  :is(.body, .reasoning) :is(gw-alert, gw-expansion) {
+    display: block;
+    margin-block: 0 var(--gw-space-3, 0.75rem);
+  }
+
+  :is(.body, .reasoning) > :is(gw-alert, gw-expansion):last-child {
+    margin-block-end: 0;
+  }
+
+  :is(.body, .reasoning) :is(gw-alert, gw-expansion) > :last-child {
+    margin-block-end: 0;
+  }
+
+  :is(.body, .reasoning) [data-raw] {
+    white-space: pre-wrap;
+  }
+
+  :is(.body, .reasoning) [data-file-ref] {
+    font-family: var(--gw-font-mono, monospace);
+    font-size: 0.9em;
+  }
+
+  :is(.body, .reasoning) [data-aside] {
+    position: absolute;
+    overflow: hidden;
+    clip-path: inset(50%);
+    inline-size: 1px;
+    block-size: 1px;
+    white-space: nowrap;
+  }
+
+  :is(.body, .reasoning) [data-local-media] {
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-s, 0.875rem);
+  }
+
+  /* Its frame is there before its bytes, so nothing moves as it loads */
+  .picture {
+    display: block;
+    box-sizing: border-box;
+    inline-size: min(100%, 34rem);
+    aspect-ratio: 16 / 9;
+    padding: 0;
+    border: var(--gw-border-width, 1px) solid
+      var(--gw-color-border-quiet, GrayText);
+    border-radius: var(--gw-radius-control, 0.375rem);
+    background: var(--gw-color-fill-neutral-resting, rgb(128 128 128 / 0.12));
+    cursor: zoom-in;
+    overflow: hidden;
+  }
+
+  .picture img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: scale-down;
+  }
+
+  /* One a tool returned, in its row */
+  .picture.shot {
+    inline-size: min(100%, 25rem);
+  }
+
+  /* Deep nesting stops stepping in before it runs out of width */
+  :is(.body, .reasoning) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) {
+    padding-inline-start: var(--gw-space-3, 0.75rem);
+  }
+
+  :is(.body, .reasoning) blockquote blockquote blockquote blockquote {
+    padding-inline-start: 0;
+    border: 0;
+  }
+`;

@@ -67,6 +67,7 @@ const view = (
   live,
   open: (key, fallback) => chosen.get(key) ?? fallback,
   toggled: () => undefined,
+  openPicture: () => undefined,
 });
 
 propTest(

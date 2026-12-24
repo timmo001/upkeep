@@ -15,7 +15,6 @@ import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
 import { Match } from "effect";
 import { css, html, nothing, render, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import {
   phBrain,
   phCheck,
@@ -33,6 +32,7 @@ import {
 import "./block.ts";
 import type { Display } from "./display.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { foldToggled, messageHtml, pressedPicture } from "./message-html.ts";
 import {
   capped,
   duration,
@@ -57,6 +57,8 @@ export interface WorkView {
   readonly open: (key: string, fallback: boolean) => boolean;
   /** He opened or shut a row, which is open by default when `fallback`. */
   readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
+  /** Shows a picture from a row at its full size. */
+  readonly openPicture: (src: string, name: string) => void;
 }
 
 /**
@@ -173,19 +175,24 @@ const sectionBlock = (section: Section) =>
     ?diff=${section.diff}
   ></upkeep-code-block>`;
 
-const toolDetail = (tool: Tool) => (target: HTMLElement) =>
+const shot = (image: Tool["output"]["images"][number], view: WorkView) => {
+  const name = image.name === "" ? "Image the tool returned" : image.name;
+
+  return html`<button
+    type="button"
+    class="picture shot"
+    aria-label=${`Open ${name} full size`}
+    @click=${() => view.openPicture(image.uri, name)}
+  >
+    <img src=${image.uri} alt=${name} loading="lazy" />
+  </button>`;
+};
+
+const toolDetail = (tool: Tool, view: WorkView) => (target: HTMLElement) =>
   render(
     html`<div class="sections">
       ${sectionsOf(tool).map(sectionBlock)}
-      ${tool.output.images.map(
-        (image) =>
-          html`<img
-            class="shot"
-            src=${image.uri}
-            alt=${image.name === "" ? "Image the tool returned" : image.name}
-            loading="lazy"
-          />`,
-      )}
+      ${tool.output.images.map((image) => shot(image, view))}
     </div>`,
     target,
   );
@@ -261,7 +268,7 @@ const toolRow = (tool: Tool, view: WorkView) => {
     data-tool=${tool.key}
     data-state=${tool.state}
     ?open=${view.open(key, fallback)}
-    .draw=${toolDetail(tool)}
+    .draw=${toolDetail(tool, view)}
     @toggle=${onToggle(view, key, fallback)}
   >
     ${glyph(icons[tool.tool])} ${toolLabel(tool, true)}
@@ -303,8 +310,18 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
     ?open=${view.open(key, fallback)}
     .draw=${(target: HTMLElement) =>
       render(
-        html`<div class="reasoning">
-          ${unsafeHTML(renderMarkdown(thought.text))}
+        html`<div
+          class="reasoning"
+          @toggle=${(event: Event) =>
+            foldToggled(event, thought.key, view.toggled)}
+          @click=${(event: Event) => {
+            const picture = pressedPicture(event);
+
+            if (picture !== undefined)
+              view.openPicture(picture.src, picture.name);
+          }}
+        >
+          ${messageHtml(renderMarkdown(thought.text), thought.key, view.open)}
         </div>`,
         target,
       )}
@@ -665,14 +682,6 @@ export const workStyles = css`
     display: flex;
     flex-direction: column;
     gap: var(--gw-space-2, 0.5rem);
-  }
-
-  .shot {
-    max-width: 100%;
-    max-height: 14rem;
-    border-radius: var(--gw-radius-control, 0.375rem);
-    object-fit: contain;
-    object-position: left;
   }
 
   .reasoning {

@@ -1,12 +1,16 @@
 /**
- * A message's Markdown as HTML the chat can draw: `marked`, then `xss`, as
- * the shell's wiki sheet does. A fenced `mermaid` block and a fenced `diff`
- * or `patch` block come out as a `pre` marked `data-rich`, holding the source
- * text, which `rich.ts` turns into a drawing or a diff the first time one is
- * on screen, so neither library loads before a message needs it.
+ * A message's Markdown as HTML the chat can draw: `marked`, then `xss`. Raw
+ * HTML in a message shows as its source, so only what `marked` and the blocks
+ * of `markdown-blocks.ts` make can become an element, and `xss` lets through
+ * only those. A fenced `mermaid` block and a fenced `diff` or `patch` block
+ * come out as a `pre` marked `data-rich`, holding the source text, which
+ * `rich.ts` turns into a drawing or a diff the first time one is on screen, so
+ * neither library loads before a message needs it.
  */
 import { Marked, Renderer } from "marked";
 import * as xss from "xss";
+import { blocks, escapeText, newFolds } from "./markdown-blocks.ts";
+import { fileRef, loads, picture } from "./markdown-media.ts";
 
 const escape = (text: string) =>
   text
@@ -27,46 +31,125 @@ const longWord = /(<[^>]*>)|[^\s<>]{40,}/g;
 // A task list's own box, which can't be pressed: the only input let through
 const taskBox = /^<input (?:checked="" )?disabled="" type="checkbox">$/;
 
-const marked = new Marked({
-  gfm: true,
-  renderer: {
-    tablecell(cell) {
-      return Renderer.prototype.tablecell
-        .call(this, cell)
-        .replace(longWord, (found: string, tag?: string) =>
-          tag === undefined ? `<span data-long>${found}</span>` : found,
-        );
-    },
-    // Links leave for another tab without handing it this page, as Groundwork's gw-markdown does; "#" links stay
-    link({ href, title, tokens }) {
-      const text = this.parser.parseInline(tokens);
-      const titled = title ? ` title="${escape(title)}"` : "";
+/** Where a link may go; anything else is only its words. */
+const linkable = /^(?:https?:\/\/|mailto:|tel:|#|\/|\.{1,2}\/)/;
 
-      return href.startsWith("#")
-        ? `<a href="${escape(href)}"${titled}>${text}</a>`
-        : `<a href="${escape(href)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
-    },
-    code({ text, lang }) {
-      const kind = richKinds.get((lang ?? "").split(/\s+/)[0] ?? "");
+let linked = 0;
 
-      return kind === undefined
-        ? false
-        : `<pre data-rich="${kind}"><code>${escape(text)}</code></pre>`;
+const marked = new Marked(
+  {
+    gfm: true,
+    walkTokens: (token) => {
+      // Inside raw HTML `marked` leaves text unescaped
+      if (token.type === "text") token["escaped"] = false;
+    },
+    renderer: {
+      html({ text, block }) {
+        if (/^\s*<!--(?:(?!-->)[\s\S])*-->\s*$/.test(text)) return "";
+
+        return block
+          ? `<p data-raw>${escape(text.trimEnd())}</p>\n`
+          : escape(text);
+      },
+      tablecell(cell) {
+        return Renderer.prototype.tablecell
+          .call(this, cell)
+          .replace(longWord, (found: string, tag?: string) =>
+            tag === undefined ? `<span data-long>${found}</span>` : found,
+          );
+      },
+      // Links leave for another tab without handing it this page, as Groundwork's gw-markdown does; "#" links stay
+      link({ href, title, tokens, text: written }) {
+        linked += 1;
+        const text = this.parser.parseInline(tokens);
+        linked -= 1;
+
+        if (/^file:/i.test(href)) return fileRef(href, written, text);
+
+        if (!linkable.test(href)) return text;
+
+        const titled = title ? ` title="${escapeText(title)}"` : "";
+
+        return href.startsWith("#")
+          ? `<a href="${escape(href)}"${titled}>${text}</a>`
+          : `<a href="${escape(href)}"${titled} target="_blank" rel="noopener noreferrer">${text}</a>`;
+      },
+      image({ href, title, text, tokens }) {
+        const alt = tokens
+          ? this.parser.parseInline(tokens, this.parser.textRenderer)
+          : escapeText(text);
+
+        return picture({ href, title, alt, linked: linked > 0 });
+      },
+      code({ text, lang }) {
+        const kind = richKinds.get((lang ?? "").split(/\s+/)[0] ?? "");
+
+        return kind === undefined
+          ? false
+          : `<pre data-rich="${kind}"><code>${escape(text)}</code></pre>`;
+      },
     },
   },
-});
+  blocks,
+);
 
 const filter = new xss.FilterXSS({
   whiteList: {
-    ...xss.getDefaultWhiteList(),
-    a: ["target", "href", "title", "rel"],
+    a: ["href", "title", "target", "rel"],
+    blockquote: [],
+    br: [],
+    code: ["class"],
+    del: [],
+    em: [],
+    "gw-alert": ["tone", "heading"],
+    "gw-expansion": ["heading", "data-fold", "open"],
+    h1: [],
+    h2: [],
+    h3: [],
+    h4: [],
+    h5: [],
+    h6: [],
+    hr: [],
+    img: ["src", "alt", "title", "loading"],
+    li: [],
     ol: ["start"],
+    p: ["data-raw"],
     pre: ["data-rich"],
-    span: ["data-long"],
+    span: [
+      "data-long",
+      "data-file-ref",
+      "data-aside",
+      "data-local-media",
+      "title",
+    ],
+    strong: [],
+    table: [],
+    tbody: [],
+    td: ["align"],
+    th: ["align"],
+    thead: [],
+    tr: [],
+    ul: [],
   },
   onTag: (tag, html) =>
     tag === "input" && taskBox.test(html) ? html : undefined,
+  safeAttrValue: (tag, name, value, css) => {
+    if (name === "href" && !linkable.test(value)) return "";
+
+    if (name === "src" && !loads(value)) return "";
+
+    return xss.safeAttrValue(tag, name, value, css);
+  },
 });
 
-export const renderMarkdown = (markdown: string): string =>
-  filter.process(marked.parse(markdown, { async: false }));
+export const renderMarkdown = (markdown: string): string => {
+  newFolds();
+  linked = 0;
+
+  try {
+    return filter.process(marked.parse(markdown, { async: false }));
+  } catch {
+    // Nested too deeply to read as Markdown: its words, as written
+    return `<p data-raw>${escape(markdown)}</p>`;
+  }
+};
