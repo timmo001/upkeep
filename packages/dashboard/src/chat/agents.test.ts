@@ -20,6 +20,7 @@ import {
   startsOf,
   summaryOf,
 } from "./agents.ts";
+import { entriesOf, partsOf, spoken } from "./turns.ts";
 
 const ids = Array.from({ length: 8 }, (_, index) =>
   SessionId.make(`s${index}`),
@@ -190,16 +191,70 @@ propTest(
         ),
       );
 
-      const found = startsOf(entries);
+      const found = startsOf(entries.flat());
+
+      // Each message's entry, as the messages are placed among
+      const flat = entries.flatMap((each, entry) => each.map(() => entry));
       const placed = placeAgents(begins, agents, older, found);
 
       for (const [index, agent] of agents.entries()) {
         const entry = named[index];
         const at = [...placed].find(([, held]) => held.includes(agent.id))?.[0];
 
-        if (entry !== undefined && entry < begins.length)
+        if (entry !== undefined && entry < begins.length) {
           expect(at).toBe(found.get(agent.id));
+          expect(flat[found.get(agent.id) ?? -1]).toBe(entry);
+        }
       }
+    },
+  ),
+);
+
+propTest(
+  "agents started at steps of one long reply sit after their own messages, which all stay, once and in order, with the whole reply still to copy",
+  property(
+    gen.array(gen.int({ min: 0, max: 11 }), { minLength: 3, maxLength: 3 }),
+    (steps) => {
+      const messages = Array.from(
+        { length: 12 },
+        (_, n): TranscriptMessage => ({
+          id: `m${n}`,
+          role: "assistant",
+          text: `step ${n}`,
+          at: DateTime.makeUnsafe(n),
+          children: steps.flatMap((step, agent) =>
+            step === n ? [ids[agent] ?? SessionId.make("s0")] : [],
+          ),
+        }),
+      );
+
+      const [entry] = entriesOf(messages);
+
+      if (entry?.kind !== "turn") throw new Error("not a turn");
+
+      const placed = placeAgents(
+        messages.map((each) => DateTime.toEpochMillis(each.at)),
+        steps.map((_, agent) => ({
+          id: ids[agent] ?? SessionId.make("s0"),
+          at: 0,
+        })),
+        false,
+        startsOf(messages),
+      );
+
+      const parts = partsOf(entry.turn, (index) => placed.get(index) ?? []);
+
+      expect(parts.flatMap((part) => part.turn.messages)).toEqual(messages);
+
+      for (const { turn, after } of parts)
+        for (const id of after)
+          expect(turn.messages.at(-1)?.children).toContain(id);
+
+      expect(parts.flatMap((part) => part.after).length).toBe(3);
+
+      expect(parts.map((part) => spoken(part.turn)).join("\n\n")).toBe(
+        spoken(entry.turn),
+      );
     },
   ),
 );

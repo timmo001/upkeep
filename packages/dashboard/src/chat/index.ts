@@ -234,9 +234,11 @@ import {
 } from "./transcript.ts";
 import {
   askedHeld,
+  carried,
   entriesOf,
   indexHolding,
   onlyNotes,
+  partsOf,
   spoken,
   type Turn,
 } from "./turns.ts";
@@ -287,12 +289,41 @@ const rowsOf = (scroller: HTMLElement) =>
     (each) => each instanceof HTMLElement,
   );
 
+/** A row held where it is, by its top, its foot, or something drawn inside it. */
+interface Hold extends Place {
+  readonly until: number;
+  readonly foot?: boolean;
+  /** Selects what is held, inside the row. */
+  readonly within?: string;
+}
+
+/** How long a place is held while older messages' rows are drawn, which can take a moment. */
+const olderHoldFor = 3000;
+
+/** What keeps its identity when older messages join its reply: what was said, and each step. */
+const leaves = ["said", "tool", "thought", "system"] as const;
+
+/** A row of one of the assistant's replies: the whole of it, or a stretch between what is drawn inside it. */
+interface TurnRow {
+  readonly key: string;
+  readonly turn: Turn;
+  readonly reply: Turn;
+}
+
 type Item =
   | { readonly key: string; readonly divider: SessionId }
   | { readonly key: string; readonly message: TranscriptMessage }
-  | { readonly key: string; readonly turn: Turn }
+  | TurnRow
   | { readonly key: string; readonly agents: ReadonlyArray<SessionId> }
   | { readonly key: string; readonly pending: Entry };
+
+/** The groups of work in the rows' replies. */
+const groupsIn = (items: ReadonlyArray<Item>) =>
+  items.flatMap((item) =>
+    "turn" in item
+      ? item.turn.blocks.filter((block) => block.kind === "work")
+      : [],
+  );
 
 interface Rendered {
   readonly print: string;
@@ -847,7 +878,7 @@ export class Chat extends LitElement {
       }
     | undefined;
   /** The row he's reading, held where it is until he scrolls or the rows around it stop changing size. */
-  private hold: (Place & { readonly until: number }) | undefined;
+  private hold: Hold | undefined;
   private loadingOlder = false;
   private announced = 0;
   /** The files of the messages in the outbox, by key: in memory only, so a retry sends them again. */
@@ -1411,14 +1442,21 @@ export class Chat extends LitElement {
     return undefined;
   }
 
-  /** Where the list has to be scrolled for a row to sit at the top the place gives it, going by the sizes known so far. */
-  private scrollFor(place: Place): number | undefined {
+  /** Where the list has to be scrolled for a row to sit where the place gives it, going by the sizes known so far. */
+  private scrollFor(place: Place | Hold): number | undefined {
     const index = this.items.findIndex((item) => item.key === place.key);
 
-    const start =
-      index < 0
-        ? undefined
-        : this.virtualizer.getVirtualizer().getOffsetForIndex(index, "start");
+    if (index < 0) return undefined;
+
+    const virtualizer = this.virtualizer.getVirtualizer();
+
+    if ("foot" in place && place.foot === true) {
+      const end = virtualizer.measurementsCache[index]?.end;
+
+      return end === undefined ? undefined : end - place.top;
+    }
+
+    const start = virtualizer.getOffsetForIndex(index, "start");
 
     return start === undefined ? undefined : start[0] - place.top;
   }
@@ -1441,16 +1479,85 @@ export class Chat extends LitElement {
       (each) => each.dataset["key"] === hold.key,
     );
 
-    const delta =
-      row === undefined
+    const held =
+      hold.within === undefined ? row : scroller.querySelector(hold.within);
+
+    // Nothing to measure in a row that's there means it isn't drawn yet
+    const delta = held
+      ? held.getBoundingClientRect()[hold.foot === true ? "bottom" : "top"] -
+        edge -
+        hold.top
+      : row === undefined
         ? (this.scrollFor(hold) ?? scroller.scrollTop) - scroller.scrollTop
-        : row.getBoundingClientRect().top - edge - hold.top;
+        : 0;
 
     if (Math.abs(delta) <= 0.5) return;
 
     scroller.scrollTop += delta;
     this.top = scroller.scrollTop;
-    this.hold = { ...hold, until: performance.now() + holdFor };
+
+    this.hold = {
+      ...hold,
+      until: Math.max(hold.until, performance.now() + holdFor),
+    };
+  }
+
+  /** What of the first row in view to hold where it is while older messages load above it, and the message its row is then found by. */
+  private readingPlace() {
+    const scroller = this.scroller.value;
+
+    if (scroller === undefined) return undefined;
+
+    const edge = scroller.getBoundingClientRect().top;
+    const inView = (each: Element) => each.getBoundingClientRect();
+
+    for (const row of rowsOf(scroller)) {
+      const item = this.items.find((each) => each.key === row.dataset["key"]);
+
+      if (
+        item === undefined ||
+        "divider" in item ||
+        inView(row).bottom <= edge + 1
+      )
+        continue;
+
+      if (!("turn" in item))
+        return {
+          last: item.key,
+          place: { key: item.key, top: inView(row).top - edge },
+        };
+
+      // A turn the page joins onto is found by the last of its messages
+      const last = item.turn.messages.at(-1)?.id ?? item.key;
+
+      // Not one in a shut group, which is drawn over and may not be drawn again
+      const leaf = [
+        ...row.querySelectorAll(
+          leaves.map((each) => `[data-${each}]`).join(","),
+        ),
+      ].find(
+        (each) =>
+          each.parentElement?.closest("gw-expansion:not([open])") === null &&
+          inView(each).bottom > edge + 1,
+      );
+
+      const name = leaves.find((each) => leaf?.hasAttribute(`data-${each}`));
+
+      return {
+        last,
+        place:
+          leaf === undefined || name === undefined
+            ? // What joins a reply is above all that was in it
+              { key: item.key, top: inView(row).bottom - edge, foot: true }
+            : {
+                key: item.key,
+                top: inView(leaf).top - edge,
+                within: `[data-${name}="${CSS.escape(leaf.getAttribute(`data-${name}`) ?? "")}"]`,
+              },
+      };
+    }
+
+    return undefined;
   }
 
   private releaseHold = () => {
@@ -1741,45 +1848,32 @@ export class Chat extends LitElement {
 
             if (page === undefined) return;
 
-            // The row at the top of what he's reading, and how far into it he is
-            const scroller = this.scroller.value;
-            const virtualizer = this.virtualizer.getVirtualizer();
-
-            const at =
-              scroller === undefined
-                ? undefined
-                : virtualizer.getVirtualItemForOffset(scroller.scrollTop);
-
-            const top = at === undefined ? undefined : this.items[at.index];
-
-            const anchor = (
-              at === undefined ? [] : this.items.slice(at.index)
-            ).find((item) => !("divider" in item));
-
-            const inside =
-              scroller === undefined || at === undefined || anchor !== top
-                ? 0
-                : Math.max(0, scroller.scrollTop - at.start);
+            const reading = this.readingPlace();
 
             this.revise(id, (current) => ({
               ...current,
               transcript: prependPage(current.transcript, page),
             }));
 
-            if (anchor === undefined) return;
+            if (reading === undefined) return;
 
-            // Back to where he was, which the older rows pushed down: the same
-            // row, which a turn the page joined onto is found by its messages
+            const { last, place } = reading;
+
             void this.updateComplete.then(() => {
-              if (this.following !== id) return;
+              const scroller = this.scroller.value;
 
-              const index = indexHolding(this.items, anchor.key);
-              const target = virtualizer.getOffsetForIndex(index, "start");
-              const joined = this.items[index]?.key !== anchor.key;
+              if (this.following !== id || scroller === undefined) return;
 
-              if (target === undefined) return;
+              const key = this.items[indexHolding(this.items, last)]?.key;
 
-              virtualizer.scrollToOffset(target[0] + (joined ? 0 : inside));
+              if (key === undefined || this.pinned) return;
+
+              this.hold = {
+                ...place,
+                key,
+                until: performance.now() + olderHoldFor,
+              };
+              this.holdPlace(scroller);
             });
           }),
         ),
@@ -2442,42 +2536,48 @@ export class Chat extends LitElement {
 
       const entries = this.entries(transcript.messages);
 
-      // Each agent's card goes where the message that started it is, or, for
-      // one no message names, after the last row that had begun when it started
-      const placed = placeAgents(
-        entries.map((entry) =>
-          DateTime.toEpochMillis(
-            entry.kind === "turn" ? entry.turn.at : entry.message.at,
-          ),
-        ),
-        started,
-        transcript.older !== undefined,
-        startsOf(
-          entries.map((entry) =>
-            entry.kind === "turn" ? entry.turn.messages : [entry.message],
-          ),
-        ),
+      const messages = entries.flatMap((entry) =>
+        entry.kind === "turn" ? entry.turn.messages : [entry.message],
       );
 
-      const agentsAt = (index: number): ReadonlyArray<Item> => {
-        const ids = placed.get(index);
+      // Each agent's card goes after the message that started it, or, for one
+      // no message names, after the last that had begun when it started
+      const placed = placeAgents(
+        messages.map((message) => DateTime.toEpochMillis(message.at)),
+        started,
+        transcript.older !== undefined,
+        startsOf(messages),
+      );
 
-        return ids === undefined || ids[0] === undefined
-          ? []
-          : [{ key: `agents:${ids[0]}`, agents: ids }];
-      };
+      const agentsRow = (ids: ReadonlyArray<SessionId>): ReadonlyArray<Item> =>
+        ids[0] === undefined ? [] : [{ key: `agents:${ids[0]}`, agents: ids }];
+
+      // The index of the next entry's first message
+      let next = 0;
 
       const items: ReadonlyArray<Item> = [
         ...(replaces === undefined
           ? []
           : [{ key: "divider", divider: replaces }]),
-        ...agentsAt(-1),
-        ...entries.flatMap((entry, index): ReadonlyArray<Item> => [
-          entry.kind === "turn"
-            ? { key: entry.turn.key, turn: entry.turn }
-            : { key: entry.message.id, message: entry.message },
-          ...agentsAt(index),
-        ]),
+        ...agentsRow(placed.get(-1) ?? []),
+        ...entries.flatMap((entry): ReadonlyArray<Item> => {
+          const from = next;
+
+          next += entry.kind === "turn" ? entry.turn.messages.length : 1;
+
+          return entry.kind === "message"
+            ? [
+                { key: entry.message.id, message: entry.message },
+                ...agentsRow(placed.get(from) ?? []),
+              ]
+            : partsOf(
+                entry.turn,
+                (index) => placed.get(from + index) ?? [],
+              ).flatMap(({ turn, after }) => [
+                { key: turn.key, turn, reply: entry.turn },
+                ...agentsRow(after),
+              ]);
+        }),
         // Beside a worker's chat only what hasn't gone is shown: what was sent lands in the coordinator's own transcript
         ...(scope === undefined
           ? []
@@ -2486,6 +2586,15 @@ export class Chat extends LitElement {
             )
         ).map((entry) => ({ key: `pending:${entry.key}`, pending: entry })),
       ];
+
+      if (this.toggled.size > 0)
+        for (const [key, open] of carried(
+          this.toggled,
+          groupsIn(this.items),
+          groupsIn(items),
+        ))
+          if (open === undefined) this.toggled.delete(key);
+          else this.toggled.set(key, open);
 
       this.items = items;
 
@@ -2724,7 +2833,11 @@ export class Chat extends LitElement {
     const files = filesOf(message);
     const skills = message.skills ?? [];
 
-    return html`<div class="said" ?data-clamped=${folded}>
+    return html`<div
+      class="said"
+      data-said=${message.id}
+      ?data-clamped=${folded}
+    >
       ${
         message.text === "" && skills.length > 0
           ? nothing
@@ -2877,7 +2990,7 @@ export class Chat extends LitElement {
     return this.items.flatMap((item) => {
       if (!("turn" in item)) return [];
 
-      const live = this.live(item.key);
+      const live = this.live(item.reply.key);
 
       return item.turn.blocks.flatMap((block) =>
         block.kind === "work" ? [{ group: block, live }] : [],
@@ -2990,10 +3103,10 @@ export class Chat extends LitElement {
     return agentsRow(key, cards, this.agentsView);
   }
 
-  /** One assistant turn as one block: what it said, with its work in rows between. */
-  private turn(turn: Turn, live: boolean) {
+  /** One row of an assistant turn: what it said, with its work in rows between, under a header on the first. */
+  private turn({ turn, reply }: TurnRow, live: boolean) {
     const view = this.workView(live);
-    const text = spoken(turn);
+    const text = spoken(reply);
 
     return html`<article
       class="message"
@@ -3003,14 +3116,14 @@ export class Chat extends LitElement {
     >
       ${
         // Notes alone, such as one that came in while idle, are just their row
-        onlyNotes(turn)
+        turn.key !== reply.key || onlyNotes(reply)
           ? nothing
           : html`<header>
               <span>Assistant</span>
               <span class="time"
-                >${time.format(DateTime.toDateUtc(turn.at))}</span
+                >${time.format(DateTime.toDateUtc(reply.at))}</span
               >
-              ${text === "" ? nothing : this.copyButton(turn.key, text)}
+              ${text === "" ? nothing : this.copyButton(reply.key, text)}
             </header>`
       }
       ${repeat(
@@ -3152,7 +3265,7 @@ export class Chat extends LitElement {
   private row(item: Item) {
     if ("message" in item) return this.message(item.message);
 
-    if ("turn" in item) return this.turn(item.turn, this.live(item.key));
+    if ("turn" in item) return this.turn(item, this.live(item.reply.key));
 
     if ("pending" in item) return this.pendingBubble(item.pending);
 
@@ -3583,14 +3696,18 @@ export class Chat extends LitElement {
     return nothing;
   }
 
-  /** Whether the turn is the newest one in a session still at work, so a call with no result is still running. */
-  private live(key: string) {
+  /** Whether the reply is the newest one in a session still at work, so a call with no result is still running. */
+  private live(reply: string) {
     const state = this.view.session?.state;
 
     if (state === undefined || state === "idle" || state === "ended")
       return false;
 
-    return this.items.findLast((each) => "turn" in each)?.key === key;
+    const newest = this.items.findLast((each) => "reply" in each);
+
+    return (
+      newest !== undefined && "reply" in newest && newest.reply.key === reply
+    );
   }
 
   private list() {

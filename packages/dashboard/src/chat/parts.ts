@@ -149,6 +149,8 @@ export interface Note {
   /** One line saying what it is. */
   readonly summary: string;
   readonly text: string;
+  /** It says a background command failed. */
+  readonly failed: boolean;
   /** A note takes no time, so it never stretches or holds open the work around it. */
   readonly startedAt: undefined;
   readonly endedAt: undefined;
@@ -515,6 +517,18 @@ export const toolOf = (part: Json): Option.Option<Tool> =>
     };
   });
 
+const resultStart = /^<background-result kind="(shell|subagent)"([^\n]*)/;
+
+const stateIn = / state="([^"]+)"/;
+
+/** A background command's end that means it failed, rather than was stopped or is still going. */
+const commandFailed = (text: string) => {
+  const result = resultStart.exec(text);
+  const state = stateIn.exec(result?.[2] ?? "")?.[1];
+
+  return result?.[1] === "shell" && (state === "error" || state === "failed");
+};
+
 /** What a note is, told from how OpenCode and Upkeep word it, or its first line. */
 const noteSummary = (text: string) => {
   if (text.startsWith("Instructions from: ")) {
@@ -526,14 +540,14 @@ const noteSummary = (text: string) => {
       return `Loaded rules from ${first}${more.length === 0 ? "" : ` and ${more.length} more`}`;
   }
 
-  const result = /^<background-result kind="(shell|subagent)"([^\n]*)/.exec(
-    text,
-  );
+  const result = resultStart.exec(text);
 
   if (result?.[1] === "subagent") return "Agent reported back";
 
   if (result !== null) {
-    const state = / state="([^"]+)"/.exec(result[2] ?? "")?.[1];
+    if (commandFailed(text)) return "Background command failed";
+
+    const state = stateIn.exec(result[2] ?? "")?.[1];
 
     return `Background command ${state === undefined || state === "completed" ? "finished" : state}`;
   }
@@ -560,6 +574,7 @@ export const noteOf = (message: string, text: string): ReadonlyArray<Note> => {
           key: message,
           summary: noteSummary(said),
           text: said,
+          failed: commandFailed(said),
           startedAt: undefined,
           endedAt: undefined,
         },

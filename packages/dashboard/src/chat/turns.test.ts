@@ -145,6 +145,24 @@ propTest(
 
       for (const row of after.slice(0, index))
         expect(older.has(row.key)).toBe(true);
+
+      // Joined or not, every block of work and words is there once
+      const drawn = (list: typeof messages) =>
+        entriesOf(list).flatMap((entry) =>
+          entry.kind === "turn"
+            ? entry.turn.blocks.flatMap((block) =>
+                block.kind === "work"
+                  ? block.items.map((item) => `${item.kind}:${item.key}`)
+                  : [`${block.kind}:${block.message.id}`],
+              )
+            : [],
+        );
+
+      const all_ = drawn(messages);
+
+      expect(new Set(all_).size).toBe(all_.length);
+
+      for (const key of drawn(newer)) expect(all_).toContain(key);
     },
   ),
 );
@@ -160,15 +178,31 @@ propTest(
 );
 
 propTest(
-  "a system note joins the turn around it, in order, and only a person's message splits turns",
+  "a system note joins the turn around it, in order, unless the assistant had finished, when it starts the next",
   property(messagesGen, (all) => {
     const messages = build(all);
     const entries = entriesOf(messages);
 
+    // Said something and called no tool
+    const finished = (message: TranscriptMessage | undefined) =>
+      message?.role === "assistant" &&
+      message.text !== "" &&
+      [message.parts].flat().every((part) => part === thought || !part);
+
     entries.forEach((entry, index) => {
       if (entry.kind !== "turn") return;
 
-      expect(entries[index + 1]?.kind).not.toBe("turn");
+      const next = entries[index + 1];
+
+      if (next?.kind === "turn") {
+        expect(next.turn.messages[0]?.role).toBe("system");
+        expect(finished(entry.turn.messages.at(-1))).toBe(true);
+      }
+
+      entry.turn.messages.forEach((each, at) => {
+        if (at > 0 && each.role === "system")
+          expect(finished(entry.turn.messages[at - 1])).toBe(false);
+      });
 
       const sources = entry.turn.blocks.flatMap((block) =>
         block.kind === "work"

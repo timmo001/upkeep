@@ -106,30 +106,28 @@ export const startedBy = (
   });
 
 /**
- * The entry that started each agent, when a message says so: the first entry
- * with the agent among the `children` of its messages. `entries` holds each
- * entry's messages, oldest first.
+ * The message that started each agent, when one says so: the first with the
+ * agent among its `children`. `messages` is oldest first.
  */
 export const startsOf = (
-  entries: ReadonlyArray<ReadonlyArray<TranscriptMessage>>,
+  messages: ReadonlyArray<TranscriptMessage>,
 ): ReadonlyMap<SessionId, number> => {
   const starts = new Map<SessionId, number>();
 
-  entries.forEach((messages, index) => {
-    for (const message of messages)
-      for (const child of message.children ?? [])
-        if (!starts.has(child)) starts.set(child, index);
+  messages.forEach((message, index) => {
+    for (const child of message.children ?? [])
+      if (!starts.has(child)) starts.set(child, index);
   });
 
   return starts;
 };
 
 /**
- * Where each agent's card goes among rows that began at `begins` (oldest
- * first): at the entry whose message started it, when `starts` knows, and
+ * Where each agent's card goes among messages that began at `begins` (oldest
+ * first): after the message that started it, when `starts` knows, and
  * otherwise (a worker Upkeep started, which no message names) after the last
- * row that began no later than the agent did, or at `-1`, before them all. An
- * agent from before the oldest row is left out while `older` messages remain
+ * that began no later than the agent did, or at `-1`, before them all. An
+ * agent from before the oldest message is left out while `older` ones remain
  * unread, since its place is among them.
  */
 export const placeAgents = (

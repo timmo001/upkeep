@@ -4,8 +4,9 @@
  * one turn. A turn's blocks follow what happened in order: what the assistant
  * said, and the work between (its thinking, tool calls and the system's own
  * notes), with the work of consecutive steps joined into one group, so a step
- * that only used tools never shows as a bubble of its own. Pure, so it can be
- * property-tested.
+ * that only used tools never shows as a bubble of its own. A note that comes
+ * after the assistant had finished woke it, so starts the next turn. Pure, so
+ * it can be property-tested.
  */
 import { HeldId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
@@ -72,6 +73,7 @@ export type Block = Say | Group | Stop;
 export interface Turn {
   /** The first message's id, which stays as the turn grows. */
   readonly key: string;
+  /** When the assistant began it, or for notes alone, when the first came. */
   readonly at: DateTime.DateTime;
   readonly messages: ReadonlyArray<TranscriptMessage>;
   readonly blocks: ReadonlyArray<Block>;
@@ -119,7 +121,11 @@ export const groupOf = (items: ReadonlyArray<Work>): Group => {
     key: items[0]?.key ?? "",
     items,
     tools: tools.length,
-    failed: tools.filter((each) => each.state === "failed").length,
+    failed: items.filter((each) =>
+      each.kind === "tool"
+        ? each.state === "failed"
+        : each.kind === "note" && each.failed,
+    ).length,
     edited: [...new Set(items.flatMap(editedBy))],
     unfinished,
     startedAt: starts.length === 0 ? undefined : Math.min(...starts),
@@ -183,6 +189,12 @@ export const blocksOf = (
   return blocks;
 };
 
+/** Whether the assistant had finished with a message: it said something and called no tool. */
+const finished = (message: TranscriptMessage) =>
+  message.role === "assistant" &&
+  said(message) &&
+  !workOf(message.id, message.parts).some(isTool);
+
 /** The transcript as it is drawn: people's messages alone, each run of the others a turn. */
 export const entriesOf = (
   messages: ReadonlyArray<TranscriptMessage>,
@@ -200,7 +212,7 @@ export const entriesOf = (
         kind: "turn",
         turn: {
           key: first.id,
-          at: first.at,
+          at: (run.find((each) => each.role === "assistant") ?? first).at,
           messages: run,
           blocks,
         },
@@ -211,6 +223,11 @@ export const entriesOf = (
 
   for (const message of messages) {
     if (message.role !== "user") {
+      const before = run.at(-1);
+
+      if (message.role === "system" && before !== undefined && finished(before))
+        flush();
+
       run.push(message);
 
       continue;
@@ -223,6 +240,128 @@ export const entriesOf = (
   flush();
 
   return entries;
+};
+
+/** A stretch of a reply drawn as one row, and what is drawn after it. */
+export interface Part<A> {
+  readonly turn: Turn;
+  readonly after: ReadonlyArray<A>;
+}
+
+/** A part as it fills, message by message. */
+interface Filling<A> {
+  readonly messages: Array<TranscriptMessage>;
+  readonly after: Array<A>;
+}
+
+const draws = (message: TranscriptMessage) => blocksOf([message]).length > 0;
+
+/**
+ * A reply cut after each of its messages that something else follows, so it
+ * can be drawn in the middle. `after` says what follows the message at an
+ * index. What has nothing drawn between it stays together.
+ */
+export const partsOf = <A>(
+  reply: Turn,
+  after: (index: number) => ReadonlyArray<A>,
+): ReadonlyArray<Part<A>> => {
+  const empty = (): Filling<A> => ({ messages: [], after: [] });
+  let part = empty();
+  const parts = [part];
+
+  for (const [index, message] of reply.messages.entries()) {
+    if (part.after.length > 0 && draws(message) && part.messages.some(draws)) {
+      part = empty();
+      parts.push(part);
+    }
+
+    part.messages.push(message);
+    part.after.push(...after(index));
+  }
+
+  return parts.map(({ messages, after }) => ({
+    after,
+    turn:
+      parts.length === 1
+        ? reply
+        : {
+            key: messages[0]?.id ?? reply.key,
+            at: reply.at,
+            messages,
+            blocks: blocksOf(messages),
+          },
+  }));
+};
+
+/** The one thought or note a group is, when that is all it is: it shows as its own row, with none around it. */
+export const aloneIn = (group: Group) => {
+  const [only] = group.items;
+
+  return group.items.length === 1 && only?.kind !== "tool" ? only : undefined;
+};
+
+const rowKey = (work: Work) => `${work.kind}:${work.key}`;
+
+/**
+ * What was opened or shut by hand, kept where the work is after it was regrouped, by
+ * older messages joining a reply or a reply being cut in two: the keys to set,
+ * or to forget when `undefined`. `open` is what is kept, by row.
+ */
+export const carried = (
+  open: ReadonlyMap<string, boolean>,
+  before: ReadonlyArray<Group>,
+  after: ReadonlyArray<Group>,
+): ReadonlyArray<readonly [key: string, open: boolean | undefined]> => {
+  const seen = new Set<string>();
+  const lone = new Set<string>();
+  // By item: what its own row was, and the group's row around it
+  const own = new Map<string, boolean>();
+  const around = new Map<string, boolean>();
+
+  for (const group of before) {
+    const alone = aloneIn(group);
+
+    const outer =
+      alone === undefined ? open.get(`work:${group.key}`) : undefined;
+
+    if (alone !== undefined) lone.add(rowKey(alone));
+
+    for (const item of group.items) {
+      const key = rowKey(item);
+
+      const mine = open.get(alone === undefined ? key : `work:${item.key}`);
+
+      seen.add(key);
+
+      if (mine !== undefined) own.set(key, mine);
+
+      if (outer !== undefined) around.set(key, outer);
+    }
+  }
+
+  return after.flatMap((group) => {
+    const keys = group.items.map(rowKey);
+
+    if (!keys.some((key) => seen.has(key))) return [];
+
+    const alone = aloneIn(group);
+
+    if (alone !== undefined)
+      return [[`work:${alone.key}`, own.get(rowKey(alone))] as const];
+
+    const outers = keys.flatMap((key) => around.get(key) ?? []);
+
+    // A row opened while it was alone needs the group around it open to show
+    const shown = keys.some((key) => lone.has(key) && own.get(key) === true);
+
+    return [
+      ...keys.map((key) => [key, own.get(key)] as const),
+      [
+        `work:${group.key}`,
+        shown || outers.includes(true) ? true : outers[0],
+      ] as const,
+    ];
+  });
 };
 
 /**

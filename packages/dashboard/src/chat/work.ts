@@ -46,7 +46,7 @@ import {
   type ToolKind,
   took,
 } from "./parts.ts";
-import { busyOf, type Group, notesOnly, spanOf } from "./turns.ts";
+import { aloneIn, busyOf, type Group, notesOnly, spanOf } from "./turns.ts";
 
 /** What the chat tells the work it draws. */
 export interface WorkView {
@@ -66,13 +66,6 @@ export interface WorkView {
  */
 const startsOpen = (view: WorkView, group: boolean) =>
   view.display === "expanded" || (group && view.live);
-
-/** The one thought or note a group is, when that is all it is: it shows as its own row, with none around it. */
-const aloneIn = (group: Group) => {
-  const [only] = group.items;
-
-  return group.items.length === 1 && only?.kind !== "tool" ? only : undefined;
-};
 
 /** The rows of a group, each by the key the chat keeps it open or shut under, with the one item it shows. */
 const rowsOf = (group: Group) => {
@@ -327,6 +320,7 @@ const noteRow = (note: Note, view: WorkView, alone?: Group) => {
     class=${alone === undefined ? "step" : "work"}
     data-system=${note.key}
     data-work=${alone === undefined ? nothing : alone.key}
+    data-state=${note.failed ? "failed" : nothing}
     heading=${note.summary}
     ?open=${view.open(key, fallback)}
     .draw=${(target: HTMLElement) =>
@@ -340,6 +334,11 @@ const noteRow = (note: Note, view: WorkView, alone?: Group) => {
     @toggle=${onToggle(view, key, fallback)}
   >
     ${glyph(phInfo)}
+    ${
+      note.failed
+        ? html`<gw-chip slot="actions" size="xs" tone="danger">Failed</gw-chip>`
+        : nothing
+    }
   </gw-expansion>`;
 };
 
@@ -568,7 +567,8 @@ export const workStyles = css`
     flex: 1 1 0;
   }
 
-  .step[data-state="failed"]::part(heading) {
+  .step[data-state="failed"]::part(heading),
+  .work[data-state="failed"]::part(heading) {
     color: var(--gw-color-danger, GrayText);
   }
 
@@ -589,7 +589,8 @@ export const workStyles = css`
     color: var(--gw-color-text-secondary, GrayText);
   }
 
-  .step[data-state="failed"] .glyph {
+  .step[data-state="failed"] .glyph,
+  .work[data-state="failed"] .glyph {
     color: var(--gw-color-danger, GrayText);
   }
 
