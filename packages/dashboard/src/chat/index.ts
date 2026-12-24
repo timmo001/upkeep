@@ -607,7 +607,9 @@ export class Chat extends LitElement {
       margin-block-start: 0;
     }
 
-    .body > :last-child {
+    .body > :last-child,
+    .body blockquote > :last-child,
+    .body blockquote > :last-child > li:last-child > :last-child {
       margin-block-end: 0;
     }
 
@@ -627,11 +629,17 @@ export class Chat extends LitElement {
       padding-inline-start: var(--gw-space-5, 1.25rem);
     }
 
+    /* Room for "100." */
+    .body ol {
+      padding-inline-start: 2.5em;
+    }
+
     .body li + li {
       margin-block-start: var(--gw-space-1, 0.25rem);
     }
 
-    .body li:has(> input[type="checkbox"]) {
+    .body li:has(> input[type="checkbox"]),
+    .body li:has(> p:first-child > input[type="checkbox"]) {
       list-style: none;
     }
 
@@ -676,10 +684,20 @@ export class Chat extends LitElement {
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
+    /* Columns keep whole words, and a wide table scrolls within itself */
     .body table {
       border-collapse: collapse;
       display: block;
       overflow-x: auto;
+      overflow-wrap: normal;
+    }
+
+    /* A very long word, marked by markdown.ts, wraps in a column of its own width */
+    .body [data-long] {
+      display: inline-block;
+      inline-size: min(20rem, 70vw);
+      overflow-wrap: anywhere;
+      vertical-align: top;
     }
 
     .body th,

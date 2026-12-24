@@ -5,7 +5,7 @@
  * text, which `rich.ts` turns into a drawing or a diff the first time one is
  * on screen, so neither library loads before a message needs it.
  */
-import { Marked } from "marked";
+import { Marked, Renderer } from "marked";
 import * as xss from "xss";
 
 const escape = (text: string) =>
@@ -21,9 +21,22 @@ const richKinds = new Map<string, "mermaid" | "diff">([
   ["patch", "diff"],
 ]);
 
+// A cell's words stay whole, so a very long one is marked to wrap instead
+const longWord = /(<[^>]*>)|[^\s<>]{40,}/g;
+
+// A task list's own box, which can't be pressed: the only input let through
+const taskBox = /^<input (?:checked="" )?disabled="" type="checkbox">$/;
+
 const marked = new Marked({
   gfm: true,
   renderer: {
+    tablecell(cell) {
+      return Renderer.prototype.tablecell
+        .call(this, cell)
+        .replace(longWord, (found: string, tag?: string) =>
+          tag === undefined ? `<span data-long>${found}</span>` : found,
+        );
+    },
     // Links leave for another tab without handing it this page, as Groundwork's gw-markdown does; "#" links stay
     link({ href, title, tokens }) {
       const text = this.parser.parseInline(tokens);
@@ -48,7 +61,10 @@ const filter = new xss.FilterXSS({
     ...xss.getDefaultWhiteList(),
     a: ["target", "href", "title", "rel"],
     pre: ["data-rich"],
+    span: ["data-long"],
   },
+  onTag: (tag, html) =>
+    tag === "input" && taskBox.test(html) ? html : undefined,
 });
 
 export const renderMarkdown = (markdown: string): string =>
