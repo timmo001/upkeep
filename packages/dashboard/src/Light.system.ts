@@ -401,9 +401,14 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const opened = localStorage.getItem("tear.opened");
       const count = light?.querySelectorAll("li.message").length ?? 0;
 
+      // A reply's words are in gw-markdown's shadow root, past textContent
+      const said = last?.querySelector("gw-markdown");
+
       const expected =
         light?.querySelector("li[data-pending]") === null &&
-        last?.textContent?.includes("Shall I widen it?") === true &&
+        said != null &&
+        "content" in said &&
+        said.content === "Shall I widen it?" &&
         opened !== String(count)
           ? "2 suggestions"
           : "Ideas";
@@ -510,6 +515,8 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
 
         const root = ideas.shadowRoot;
         const sheet = root.querySelector("gw-popover");
+        // By its part: the sheet's backdrop is a popover too, and comes first
+        const surface = sheet?.shadowRoot?.querySelector('[part="surface"]');
 
         const rendered = async (element: Element | null | undefined) => {
           if (element != null && "updateComplete" in element)
@@ -521,6 +528,13 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
         localStorage.setItem("tear.opened", String(sent));
         button.click();
         await rendered(ideas);
+
+        // It shows once its list has drawn: a close or pick before then is
+        // lost. A native event, as tear holds animation frames during an act
+        if (surface instanceof HTMLElement && !surface.matches(":popover-open"))
+          await new Promise((resolve) => {
+            surface.addEventListener("toggle", resolve, { once: true });
+          });
 
         const choose = async (value: string) => {
           root
@@ -551,11 +565,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           wanted = "The cameras aren't working. ";
           await choose("home-broken");
           await choose("choice:0");
-        } else {
-          const surface = sheet?.shadowRoot?.querySelector("[popover]");
-
-          if (surface instanceof HTMLElement) surface.hidePopover();
-        }
+        } else if (surface instanceof HTMLElement) surface.hidePopover();
 
         await closed;
         await rendered(composer);
