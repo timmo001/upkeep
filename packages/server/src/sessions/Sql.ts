@@ -36,7 +36,10 @@
  * and the session's `moved`. `model_cooldowns` is its table too.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
-import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
+import {
+  type Coordinator,
+  CoordinatorNotFound,
+} from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import {
   checkpointDue,
@@ -1713,11 +1716,78 @@ export const layerSql = Layer.effectContext(
       yield* wakeCoordinator(coordinator, "worker", text);
     });
 
+    /**
+     * Who has a coordinator's work: itself until it's retired, then whoever it
+     * was retired into. Nobody when that line ends with a retired one.
+     */
+    const heirOf = Effect.fnUntraced(function* (from: CoordinatorId) {
+      const seen = new Set<CoordinatorId>();
+      let next: CoordinatorId | undefined = from;
+
+      while (next !== undefined && !seen.has(next)) {
+        const found: Option.Option<Coordinator> = yield* coordinators
+          .get({ coordinator: next })
+          .pipe(Effect.option);
+
+        if (Option.isNone(found) || found.value.state !== "retired")
+          return { id: next, session: Option.getOrUndefined(found)?.session };
+
+        seen.add(next);
+        next = found.value.successor;
+      }
+
+      return undefined;
+    });
+
+    /**
+     * Moves a waiting start of a retired coordinator to whoever has its work,
+     * or ends it when nobody has. Gives the start as it now stands.
+     */
+    const handOn = Effect.fnUntraced(function* (row: Row) {
+      const from = decodeCoordinatorId(row.owner_coordinator);
+      const heir = yield* heirOf(from);
+
+      if (heir === undefined) {
+        yield* giveUp(row, `${from} was retired`);
+
+        return undefined;
+      }
+
+      if (heir.id === from) return row;
+
+      const { flagged: _flagged, parent, ...owner } = toOwner(row);
+      const above = parent === undefined ? undefined : yield* rowOf(parent);
+      // A start the retired coordinator asked for now answers to the heir's session
+      const under =
+        above?.role === "coordinator" && above.owner_coordinator === from
+          ? heir.session
+          : parent;
+      const moved: Owner = {
+        ...owner,
+        coordinator: heir.id,
+        ...(under !== undefined && { parent: under }),
+      };
+
+      yield* delivery.withPermits(1)(
+        sql`UPDATE sessions SET owner = ${encodeJson(moved)}, owner_coordinator = ${heir.id}, parent = ${under ?? null} WHERE id = ${row.id} AND queued = 1`.pipe(
+          Effect.orDie,
+        ),
+      );
+      yield* publish(row.id);
+
+      const after = yield* rowOf(row.id);
+
+      if (after !== undefined)
+        yield* note(`Moved ${row.title} to ${heir.id}`, after);
+
+      return after;
+    });
+
     /** Launches one waiting start if a machine has room for it now; otherwise leaves it waiting. */
     const startQueued = Effect.fnUntraced(function* (waiting: QueuedRow) {
-      const row = yield* rowOf(waiting.session);
+      const found = yield* rowOf(waiting.session);
 
-      if (row === undefined || row.queued !== 1) {
+      if (found === undefined || found.queued !== 1) {
         yield* sql`DELETE FROM session_queued WHERE session = ${waiting.session}`.pipe(
           Effect.orDie,
         );
@@ -1726,7 +1796,11 @@ export const layerSql = Layer.effectContext(
       }
 
       // Its work may have finished while the server was down
-      if (yield* endIfWorkDone(row)) return;
+      if (yield* endIfWorkDone(found)) return;
+
+      const row = yield* handOn(found);
+
+      if (row === undefined) return;
 
       const session = toSession(row);
       const { owner } = session;
@@ -5088,6 +5162,19 @@ export const layerSql = Layer.effectContext(
           Effect.andThen(checkpointCheck(item.coordinator)),
           logged("reacting to work that is done"),
         ),
+      ),
+      Effect.forkScoped,
+    );
+
+    // A retired coordinator's waiting starts move on at once
+    yield* coordinators.changes().pipe(
+      Stream.filter(
+        (change) =>
+          Predicate.isTagged(change, "Coordinator") &&
+          change.coordinator.state === "retired",
+      ),
+      Stream.runForEach(() =>
+        drainQueued.pipe(logged("handing on a retired coordinator's starts")),
       ),
       Effect.forkScoped,
     );

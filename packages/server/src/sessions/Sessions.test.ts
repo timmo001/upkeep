@@ -5773,3 +5773,53 @@ test("with every machine full or held and none set for coordinators, a coordinat
   expect(result.held.queued).toBeUndefined();
   expect(result.held.id).toStartWith("ses_");
 });
+
+test("a retired coordinator's waiting starts go to whoever takes over its work, with their messages", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const coordinators = yield* Coordinators.Service;
+      const heir = yield* coordinatorOf(general);
+      const own = yield* coordinatorOf(kestrel);
+      const work = yield* newWork(kestrel);
+
+      yield* fixture.busy("alpha", true);
+
+      const waiting = yield* begin({
+        coordinator: kestrel,
+        work: work.id,
+        parent: own.id,
+      });
+
+      yield* sessions.wake({
+        session: waiting.id,
+        reason: "ask",
+        message: "one",
+      });
+      yield* coordinators.retire({ coordinator: kestrel, successor: general });
+      yield* drained;
+
+      const moved = yield* sessions.get({ session: waiting.id });
+
+      yield* fixture.busy("alpha", false);
+      yield* drained;
+
+      const all = yield* sessions.list({});
+      const became = all.find((each) => each.replaces === waiting.id);
+
+      return {
+        heir,
+        moved,
+        became,
+        delivered: toSession(yield* fixture.delivered, String(became?.id)),
+      };
+    }),
+  );
+
+  const owner = { coordinator: general, parent: result.heir.id };
+
+  expect(result.moved).toMatchObject({ queued: true, owner });
+  expect(result.became).toMatchObject({ owner });
+  expect(result.delivered.map((each) => each.message)).toEqual(["one"]);
+});
