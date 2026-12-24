@@ -58,8 +58,7 @@ export interface WorkView {
   readonly open: (key: string, fallback: boolean) => boolean;
   /** He opened or shut a row, which is open by default when `fallback`. */
   readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
-  /** Shows a picture from a row at its full size. */
-  /** Opens one of the pictures shown together, to step through them. */
+  /** Opens one of the pictures shown together at its full size, to step through them. */
   readonly openPicture: (pictures: ReadonlyArray<Shown>, at: number) => void;
 }
 
