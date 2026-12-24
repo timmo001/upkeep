@@ -46,6 +46,9 @@ object UpkeepPush {
 
     unsent = true
 
+    // Saved before the server answers, so a server that can't be reached now is asked again
+    if (asked) Address.setPushWanted(activity, true)
+
     io.execute {
       val key = runCatching { Rpc.call(address, token, "notifier.publicKey") as String }.getOrNull()
 
