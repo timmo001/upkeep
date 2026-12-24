@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readTrigger } from "./trigger.ts";
+import { isNumber, readTrigger } from "./trigger.ts";
 
 const atEnd = (text: string) => readTrigger(text, text.length);
 
@@ -26,6 +26,13 @@ test("inside a word, or past it, nothing asks", () => {
   expect(atEnd("owner/repo#12")).toBeUndefined();
   expect(atEnd("@test ")).toBeUndefined();
   expect(atEnd("#test\n")).toBeUndefined();
+});
+
+test("only # and digits is a whole number", () => {
+  expect(isNumber(atEnd("see #12"))).toBe(true);
+  expect(isNumber(atEnd("#"))).toBe(false);
+  expect(isNumber(atEnd("#12a"))).toBe(false);
+  expect(isNumber(atEnd("@12"))).toBe(false);
 });
 
 test("the query stops at the caret", () => {

@@ -15,6 +15,10 @@ const command = /^\/(\S*)$/;
 
 const mention = /(?<!\S)([@#])(\S*)$/;
 
+/** Whether the word is `#` and a number, which already names a thing by itself. */
+export const isNumber = (trigger: Trigger | undefined) =>
+  trigger?.kind === "#" && /^\d+$/.test(trigger.query);
+
 export const readTrigger = (
   text: string,
   caret: number,

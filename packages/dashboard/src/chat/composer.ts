@@ -128,7 +128,7 @@ import {
 } from "./picker.ts";
 import "./picker.ts";
 import { opensSlash, readSlash } from "./slash.ts";
-import { readTrigger, type Trigger } from "./trigger.ts";
+import { isNumber, readTrigger, type Trigger } from "./trigger.ts";
 
 const storage = getStorage();
 
@@ -1133,8 +1133,9 @@ export class Composer extends LitElement {
 
   /**
    * Closes the list ahead of a key that isn't its to take: Enter after a
-   * command's whole name sends, unless the arrows have moved to a row, and
-   * neither Enter nor Tab stops on a row that can't be picked.
+   * command's whole name or a `#` and number sends, unless the arrows have
+   * moved to a row, and neither Enter nor Tab stops on a row that can't be
+   * picked.
    */
   private readonly beforeKey = {
     capture: true,
@@ -1167,10 +1168,11 @@ export class Composer extends LitElement {
       const whole =
         event.key === "Enter" &&
         !this.moved &&
-        this.showing?.at === 0 &&
-        box.value.startsWith("/") &&
-        readSlash(box.value.split(/\s/, 1).join(), this.catalog).kind !==
-          "text";
+        (isNumber(readTrigger(box.value, box.selectionStart)) ||
+          (this.showing?.at === 0 &&
+            box.value.startsWith("/") &&
+            readSlash(box.value.split(/\s/, 1).join(), this.catalog).kind !==
+              "text"));
 
       if (whole || list.active?.disabled === true) list.close();
     },
