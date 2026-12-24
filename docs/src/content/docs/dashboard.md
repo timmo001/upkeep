@@ -454,6 +454,11 @@ empty. Pictures in a reply show large under its words, whole and never cropped.
 Pressing a picture, yours or a reply's, opens it full size, where you can zoom,
 step through that message's pictures and save one.
 
+A reply's words are Markdown, and can hold a colored box (`:::success`,
+`:::warning`, `:::danger` or `:::info`, with a title if it needs one, closed by
+`:::`) and a fold (`<details>` with a `<summary>`, closed by `</details>` on a
+line of its own).
+
 A file's type comes from its first bytes, never from what an upload claimed.
 Pictures and videos (MP4, WebM and QuickTime) are served as what they are, and
 everything else, SVG and HTML included, only downloads. A file is served in
