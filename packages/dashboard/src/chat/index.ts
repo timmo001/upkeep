@@ -530,12 +530,16 @@ export class Chat extends LitElement {
       min-height: 0;
       display: flex;
       flex-direction: column;
+      container-type: inline-size;
     }
 
     .scroll {
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
+      /* A scrollbar that takes room is matched on the other side, and the rows
+         give up that much of their padding, so messages stay over the box */
+      scrollbar-gutter: stable both-edges;
       overscroll-behavior: contain;
       position: relative;
     }
@@ -548,7 +552,8 @@ export class Chat extends LitElement {
     .row {
       position: absolute;
       inset: 0 0 auto 0;
-      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
+      padding: var(--gw-space-2, 0.5rem)
+        max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2);
       box-sizing: border-box;
     }
 
@@ -556,7 +561,9 @@ export class Chat extends LitElement {
 
     /* The rows keep this far off the sides, so the placeholder does too */
     .skeleton {
-      width: calc(100% - 2 * var(--gw-space-3, 0.75rem));
+      width: calc(
+        100% - 2 * max(0px, var(--gw-space-3, 0.75rem) - (100cqw - 100%) / 2)
+      );
     }
 
     .jump {

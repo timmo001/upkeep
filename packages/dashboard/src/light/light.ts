@@ -141,6 +141,7 @@ export class Light extends LitElement {
       grid-template-rows: auto minmax(0, 1fr) auto auto;
       /* Or the bar's content widens the column, and the bar folds nothing */
       grid-template-columns: minmax(0, 1fr);
+      container-type: inline-size;
       height: 100dvh;
       overflow: hidden;
     }
@@ -171,8 +172,22 @@ export class Light extends LitElement {
     .thread {
       min-height: 0;
       overflow-y: auto;
-      padding-inline: max(var(--gw-space-3, 0.75rem), env(safe-area-inset-left))
-        max(var(--gw-space-3, 0.75rem), env(safe-area-inset-right));
+      /* A scrollbar that takes room is matched on the other side, and what's in
+         the thread gives up that much padding, so it stays over the chat box */
+      scrollbar-gutter: stable both-edges;
+    }
+
+    .thread > * {
+      padding-inline: max(
+          0px,
+          max(var(--gw-space-3, 0.75rem), env(safe-area-inset-left)) -
+            (100cqw - 100%) / 2
+        )
+        max(
+          0px,
+          max(var(--gw-space-3, 0.75rem), env(safe-area-inset-right)) -
+            (100cqw - 100%) / 2
+        );
     }
 
     .column {
