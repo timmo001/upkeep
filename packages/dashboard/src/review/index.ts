@@ -244,6 +244,7 @@ export class Review extends Sheet implements AnswerHost {
 
       .rows {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
         align-content: start;
         block-size: 100%;
@@ -356,6 +357,7 @@ export class Review extends Sheet implements AnswerHost {
 
       .page {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
         align-content: start;
         padding-block: var(--gw-space-3);
