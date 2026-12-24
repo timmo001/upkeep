@@ -34,7 +34,7 @@ export const statements: ReadonlyArray<string> = [
  * start from scratch. `reply_to` and `interim` are a reply's too. `satellite`,
  * `area` and `conversation` say where a request was spoken, and its replies
  * carry the same. `coordinator` is who a request went to and who wrote a
- * reply; a row without one was General's.
+ * reply; a row without one was General's. `spoken` is a reply in plain words.
  */
 export const columns: ReadonlyArray<Column> = [
   { table: "requests", name: "suggestions", type: "TEXT" },
@@ -45,4 +45,5 @@ export const columns: ReadonlyArray<Column> = [
   { table: "requests", name: "area", type: "TEXT" },
   { table: "requests", name: "conversation", type: "TEXT" },
   { table: "requests", name: "coordinator", type: "TEXT" },
+  { table: "requests", name: "spoken", type: "TEXT" },
 ];

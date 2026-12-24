@@ -118,7 +118,7 @@ class UpkeepConversationEntity(conversation.ConversationEntity):
         else:
             handed_over = reply.interim
             answer = (
-                self._requests.speech(user_input.text, reply.text)
+                self._requests.speech(user_input.text, reply)
                 if satellite
                 else reply.text
             )

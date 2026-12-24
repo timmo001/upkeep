@@ -119,10 +119,13 @@ export const call = (service: string, op: string, input: object | null) =>
         : Effect.fail(new Tool.Error({ message: failureMessage(run.stderr) })),
   );
 
+/** A reply's fields that only add to it, so it can go without them. Never `files`: a reply without its picture isn't the one meant. */
+const extras: ReadonlySet<string> = new Set(["suggestions", "spoken"]);
+
 /**
- * A tool call. An installed binary older than a reply's `suggestions` refuses
- * the whole reply, and the plugin's checkout can be ahead of it, so it's sent
- * again without them.
+ * A tool call. An installed binary older than a reply's `suggestions` or
+ * `spoken` refuses the whole reply, and the plugin's checkout can be ahead of
+ * it, so it's sent again without them.
  */
 export const callTool = (
   service: string,
@@ -132,16 +135,27 @@ export const callTool = (
 ) =>
   send(service, op, input).pipe(
     Effect.catch((error) => {
+      // The binary's refusal names every field it doesn't know
+      const refused = /takes no fields? (.*?) here/.exec(error.message)?.[1];
+
+      const names = [...(refused ?? "").matchAll(/(\w+)/g)].map(
+        ([name]) => name,
+      );
+
       if (
         input === null ||
-        !("suggestions" in input) ||
-        !error.message.includes('takes no field "suggestions"')
+        names.length === 0 ||
+        !names.every((name) => extras.has(name) && name in input)
       )
         return Effect.fail(error);
 
-      const { suggestions: _, ...rest } = input;
-
-      return send(service, op, rest);
+      return send(
+        service,
+        op,
+        Object.fromEntries(
+          Object.entries(input).filter(([name]) => !names.includes(name)),
+        ),
+      );
     }),
   );
 

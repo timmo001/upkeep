@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { plainWords } from "./speech.ts";
+
+const file = (mime: string) => ({ id: "file_a", name: "a", mime, bytes: 1 });
+
+test("a reply's plain words drop what can't be said", () => {
+  const said = [
+    "Edinburgh.",
+    "# Tides\nThe *Moon* pulls the __sea__.",
+    "- Mercury\n- [x] Venus!\n2. Earth",
+    "> Run `ls` in my_folder",
+    "~~No~~ yes, it's 5 * 3 = 15.",
+    "Read [the docs](https://x.io) or https://y.io/a_(b). Now <https://z.io>",
+    "Here:\n```py\nprint(1)\n```\nDone.",
+    "Sizes:\n| a | b |\n|---|---|\n\n---\nThat's all.",
+    "Times:\nDay | Bin\n--- | ---\nMonday | Green\nDone.",
+    "Short answer.\n**[Full answer]**\nLong answer.",
+    ":::success Back on\nThe plug responds.\n:::",
+    "Done.\n<details><summary>Earlier</summary>\n\n- 9pm\n</details>\n:::details More\nHidden\n:::\nBye.",
+    "Table only:\n| a |\n|---|",
+    "| a |\n|---|",
+  ].map((text) => plainWords({ text }));
+
+  expect(said).toEqual([
+    "Edinburgh.",
+    "Tides.\nThe Moon pulls the sea.",
+    "Mercury.\nVenus!\nEarth.",
+    "Run ls in my_folder",
+    "No yes, it's 5 * 3 = 15.",
+    "Read the docs or the link. Now the link",
+    "Here:\nDone.",
+    "Sizes:\nThat's all.",
+    "Times:\nDone.",
+    "Short answer.",
+    "Back on.\nThe plug responds.",
+    "Done.\nBye.",
+    "Table only:",
+    "I've sent the answer to your chat.",
+  ]);
+
+  expect([
+    plainWords({ text: "", files: [file("image/png")] }),
+    plainWords({ text: "![Front door](door.mp4)" }),
+    plainWords({
+      text: "",
+      files: [file("image/png"), file("image/jpeg"), file("video/mp4")],
+    }),
+    plainWords({ text: "| a |", spoken: "**Bins** go [today](https://x.io)." }),
+  ]).toEqual([
+    "I've sent a picture.",
+    "I've sent a video.",
+    "I've sent pictures and a video.",
+    "Bins go today.",
+  ]);
+});

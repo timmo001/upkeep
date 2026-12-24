@@ -202,11 +202,12 @@ class UpkeepRequests:
             self._hass, self._async_announce_reply(pending), f"{DOMAIN} late reply"
         )
 
-    def speech(self, question: str | None, answer: str) -> str:
-        """Return an answer to speak, putting it in a notification when that loses some."""
-        speech, has_more = to_speech(answer)
+    def speech(self, question: str | None, reply: Message) -> str:
+        """Return a reply to speak, putting it in a notification when that loses some."""
+        speech, has_more = to_speech(reply.text)
+        speech = reply.spoken or speech
         if has_more:
-            written = full_answer(answer)
+            written = full_answer(reply.text)
             persistent_notification.async_create(
                 self._hass,
                 f"> {question}\n\n{written}" if question else written,
@@ -275,7 +276,7 @@ class UpkeepRequests:
             # Upkeep announces a reply later than this itself. Its own times
             # decide, so a reply is never announced by both, or by neither.
             if pending.at is not None and reply.at - pending.at <= HANDOFF_LIMIT:
-                message = self.speech(pending.text, reply.text)
+                message = self.speech(pending.text, reply)
 
         if message is not None and pending.satellite is not None:
             await self._async_announce(pending.satellite, message, deadline)

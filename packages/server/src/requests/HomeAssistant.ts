@@ -6,7 +6,15 @@
  * speaker by accident.
  */
 import type { Home, Named } from "@upkeep/api/requests/Schema";
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 export interface Bridge {
@@ -84,6 +92,10 @@ const Updates = Schema.fromJsonString(
 
 const decodeUpdates = Schema.decodeUnknownEffect(Updates);
 
+/** How long an announcement may take to say: longer for more words, but a reply waits on it. */
+const sayingLimit = (message: string) =>
+  Duration.seconds(Math.min(30 + Math.ceil(message.length / 10), 120));
+
 class BridgeFailed extends Schema.TaggedError<BridgeFailed>()("BridgeFailed", {
   message: Schema.String,
 }) {}
@@ -94,7 +106,10 @@ export const layerBridge = Layer.effect(
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const run = (args: ReadonlyArray<string>) =>
+    const run = (
+      args: ReadonlyArray<string>,
+      limit: Duration.Input = "30 seconds",
+    ) =>
       Effect.scoped(
         Effect.gen(function* () {
           const handle = yield* spawner.spawn(
@@ -115,7 +130,7 @@ export const layerBridge = Layer.effect(
 
           return stdout.trim();
         }),
-      ).pipe(Effect.timeout("30 seconds"));
+      ).pipe(Effect.timeout(limit));
 
     const search = (domain: string) =>
       run(["search", "--domain", domain, "--kind", "entity", "--json"]).pipe(
@@ -195,14 +210,19 @@ export const layerBridge = Layer.effect(
         ),
       atHome,
       announce: (message, satellites) =>
-        run([
-          "assist_satellite",
-          "announce",
-          // A message opening with a dash would be read as a flag
-          message.replace(/^[\s-]+/, ""),
-          ...satellites,
-        ]).pipe(
+        run(
+          [
+            "assist_satellite",
+            "announce",
+            // A message opening with a dash would be read as a flag
+            message.replace(/^[\s-]+/, ""),
+            ...satellites,
+          ],
+          sayingLimit(message),
+        ).pipe(
           Effect.as(true),
+          // The call ends once it's said, so one still going has started
+          Effect.catchTag("TimeoutError", () => Effect.succeed(true)),
           Effect.catchCause((cause) =>
             Effect.logWarning("Home Assistant didn't announce", cause).pipe(
               Effect.as(false),

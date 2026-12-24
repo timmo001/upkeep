@@ -46,6 +46,11 @@ export const Message = Schema.Struct({
   /** A reply that only says it's being looked at: the answer follows. */
   interim: Schema.optionalKey(Schema.Boolean),
   files: Schema.optionalKey(Schema.Array(RequestFile)),
+  /**
+   * A reply in plain words, for a speaker to say: present when they differ
+   * from `text`.
+   */
+  spoken: Schema.optionalKey(Schema.String),
   ...Spoken,
 });
 
@@ -84,6 +89,10 @@ export const Reply = Schema.Struct({
    * also take paths on their own machine, upload them and send the ids.
    */
   files: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  /** What speakers say and phones show instead of `text`'s plain words. */
+  spoken: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(4000)),
+  ),
   work: Schema.optionalKey(WorkId),
   /** `false` marks a note that you're looking: it isn't announced, though a speaker still waiting says it. */
   announce: Schema.optionalKey(Schema.Boolean),

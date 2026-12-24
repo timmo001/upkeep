@@ -94,6 +94,8 @@ class Message:
     interim: bool
     """A reply that only says it's being looked at. The answer follows."""
     conversation: str | None
+    spoken: str | None = field(default=None, repr=False)
+    """A reply in plain words, to say instead of its text."""
 
     @classmethod
     def from_dict(cls, data: Any) -> Self:
@@ -108,6 +110,7 @@ class Message:
                 reply_to=_optional_text(data.get("replyTo")),
                 interim=data.get("interim") is True,
                 conversation=_optional_text(data.get("conversation")),
+                spoken=_optional_text(data.get("spoken")),
             ),
         )
 

@@ -39,7 +39,9 @@ dropped. By hand, `--json` also takes the input as its argument.
 Just ask](/dashboard#just-ask),
 which the coordinator [Settings picks](/dashboard#just-ask) is woken with for
 either, General when none is. It can offer short next replies with it, and send
-files: paths on its machine, which are uploaded with the reply.
+files: paths on its machine, which are uploaded with the reply. `spoken` is a
+short plain version for speakers and phones, for a reply that's mostly a picture
+or a table.
 `upkeep_held_answer` always answers as the session, whatever the agent says,
 and records an answer you gave in chat: everywhere it shows as `Answered in
 chat, recorded by <session>`, never as yours, and a session can't answer a

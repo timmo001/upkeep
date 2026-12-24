@@ -48,6 +48,7 @@ import { TokenPush } from "../notifier/TokenPush.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
+import { plainWords } from "./speech.ts";
 import { envelope } from "./envelope.ts";
 import { Files } from "./Files.ts";
 import { HomeAssistant } from "./HomeAssistant.ts";
@@ -68,6 +69,7 @@ interface Row {
   readonly area: string | null;
   readonly conversation: string | null;
   readonly coordinator: string | null;
+  readonly spoken: string | null;
 }
 
 const decodeMessage = Schema.decodeUnknownEffect(Message);
@@ -99,6 +101,7 @@ const messageOf = Effect.fnUntraced(function* (
     ...(row.reply_to !== null && { replyTo: row.reply_to }),
     ...(row.interim === 1 && { interim: true }),
     ...(files !== undefined && { files }),
+    ...(row.spoken !== null && { spoken: row.spoken }),
     ...(row.satellite !== null && { satellite: row.satellite }),
     ...(row.area !== null && { area: row.area }),
     ...(row.conversation !== null && { conversation: row.conversation }),
@@ -247,8 +250,8 @@ export const layerSql = Layer.effect(
       const suggestions =
         given === undefined || given.length === 0 ? undefined : given;
 
-      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions, reply_to, interim, satellite, area, conversation, coordinator)
-        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)}, ${input.replyTo ?? null}, ${input.interim === true ? 1 : 0}, ${input.satellite ?? null}, ${input.area ?? null}, ${input.conversation ?? null}, ${coordinator})`.pipe(
+      yield* sql`INSERT INTO requests (id, thread, author, text, at, work, suggestions, reply_to, interim, satellite, area, conversation, coordinator, spoken)
+        VALUES (${id}, ${input.thread}, ${input.from}, ${input.text}, ${DateTime.formatIso(at)}, ${input.work ?? null}, ${suggestions === undefined ? null : encodeSuggestions(suggestions)}, ${input.replyTo ?? null}, ${input.interim === true ? 1 : 0}, ${input.satellite ?? null}, ${input.area ?? null}, ${input.conversation ?? null}, ${coordinator}, ${input.spoken ?? null})`.pipe(
         orDieSql,
       );
 
@@ -543,7 +546,7 @@ export const layerSql = Layer.effect(
 
       if (yield* quiet) return "night";
 
-      return (yield* home.announce(reply.text, [satellite]))
+      return (yield* home.announce(reply.spoken ?? reply.text, [satellite]))
         ? "announced"
         : "failed";
     });
@@ -572,7 +575,10 @@ export const layerSql = Layer.effect(
       if (Option.getOrUndefined(yield* home.state(token.person)) !== "home")
         return "away";
 
-      return (yield* home.announce(spoken(token.name, reply.text), speakers))
+      return (yield* home.announce(
+        spoken(token.name, reply.spoken ?? reply.text),
+        speakers,
+      ))
         ? "announced"
         : "failed";
     });
@@ -616,6 +622,13 @@ export const layerSql = Layer.effect(
           message: `These files already went with your reply ${already.id} to this request, so nothing more was sent`,
         });
 
+      // Made once, so the speakers and the phones say the same
+      const words = plainWords({
+        text: input.text,
+        spoken: input.spoken,
+        files: yield* files.refs(ids),
+      });
+
       // The reply and its files together, or neither
       const message = yield* Effect.gen(function* () {
         const written = yield* write(
@@ -624,6 +637,7 @@ export const layerSql = Layer.effect(
             from: "general",
             coordinator,
             text: input.text,
+            ...(words !== input.text && { spoken: words }),
             replyTo: asked.id,
             ...(input.announce === false && { interim: true }),
             ...(input.work !== undefined && { work: input.work }),
@@ -657,7 +671,7 @@ export const layerSql = Layer.effect(
 
       const notification = {
         title: token?.scope === "light" ? "Reply" : "Upkeep replied",
-        body: clipped(input.text),
+        body: clipped(words),
         url: token === undefined ? "./?view=simple" : "./",
         urgent: true,
         active: true,

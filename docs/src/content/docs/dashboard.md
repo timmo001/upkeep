@@ -485,6 +485,13 @@ worked on and ready, never that you check or approve it. Their answer is also
 announced on the speakers **Settings** names, when their Home Assistant person is
 home between 08:00 and 21:00. A light phone never gets your own notifications.
 
+Speakers and phone notifications get a reply in plain words: no Markdown
+symbols, addresses, tables, code or folded detail, a link as its label, and a
+reply that's only a picture or a video says so. The coordinator can give
+`spoken`, a short version to use instead, which is cleaned the same way. A
+speaker's announcement gets longer to be said the longer it is, up to two
+minutes, and one still going then counts as announced.
+
 Yours is one thread, shared by every device you sign in on with a full token.
 What you write there is from you, and the coordinator treats it as it would in
 its chat, holds nothing on its account and posts nothing to "Requests from
