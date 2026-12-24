@@ -30,16 +30,17 @@ object UpkeepPush {
   private val io = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
 
-  /** Told `subscribed` or `default` once the server has the endpoint, as the view's `pushState`. Main thread only. */
+  // All that follows is read and written on the main thread only
+
+  /** Told `subscribed` or `default` once the server has the endpoint, as the view's `pushState`. */
   private val waiting = mutableListOf<(String) -> Unit>()
 
   /** Whether a registration tried since the app started hasn't reached the server. */
-  @Volatile
   var unsent = false
     private set
 
-  /** Counts each time pushes are turned off, so a registration already on its way stops. Changed on the main thread only. */
-  @Volatile private var turn = 0
+  /** Counts each time pushes are turned off, here or by the distributor, so a registration already on its way stops. */
+  private var turn = 0
 
   /** The `turn` of the registration on its way, or null. Another request of that turn joins it. */
   private var pending: Int? = null
@@ -122,8 +123,6 @@ object UpkeepPush {
       if (distributors.size > 1) {
         // Nothing to send again until then
         unsent = false
-        // At once, so a request the person makes next opens the picker rather than joining this
-        pending = null
         return finish("default")
       }
 
@@ -215,74 +214,93 @@ object UpkeepPush {
     finish("default")
   }
 
-  internal fun onEndpoint(context: Context, instance: String, endpoint: PushEndpoint) {
-    val keys = endpoint.pubKeySet
+  /** The distributor can call these three off the main thread, and its service can be gone before they're done. */
+  internal fun onEndpoint(service: Context, instance: String, endpoint: PushEndpoint) {
+    val context = service.applicationContext
 
-    asking = false
+    main.post {
+      val keys = endpoint.pubKeySet
 
-    if (instance != Address.get(context) || keys == null || !Address.pushWanted(context)) return finish("default", turn)
+      asking = false
 
-    val subscription =
-      JSONObject()
-        .put("endpoint", endpoint.url)
-        .put("keys", JSONObject().put("p256dh", keys.pubKey).put("auth", keys.auth))
-        .put("label", Build.MODEL)
+      if (instance != Address.get(context) || keys == null || !Address.pushWanted(context)) return@post finish("default")
 
-    val token = Address.token(context)
-    val started = turn
+      val subscription =
+        JSONObject()
+          .put("endpoint", endpoint.url)
+          .put("keys", JSONObject().put("p256dh", keys.pubKey).put("auth", keys.auth))
+          .put("label", Build.MODEL)
 
-    unsent = true
-    // A later turn's, when this answers for it
-    pending = started
-    since = SystemClock.elapsedRealtime()
+      val token = Address.token(context)
+      val started = turn
 
-    io.execute {
-      val id =
-        runCatching { (Rpc.call(instance, token, "notifier.subscribe", subscription) as JSONObject).getString("id") }.getOrNull()
+      unsent = true
+      // A later turn's, when this answers for it
+      pending = started
+      since = SystemClock.elapsedRealtime()
 
-      if (id == null) return@execute finish("default", started)
+      io.execute {
+        val id =
+          runCatching { (Rpc.call(instance, token, "notifier.subscribe", subscription) as JSONObject).getString("id") }.getOrNull()
 
-      // Turned off, signed out or moved while this was on its way
-      if (turn != started || !Address.pushWanted(context)) {
-        drop(instance, token, id)
-        return@execute finish("default", started)
+        main.post save@{
+          if (id == null) return@save finish("default", started)
+
+          // Turned off, signed out or moved while this was on its way
+          if (turn != started || !Address.pushWanted(context)) {
+            io.execute { drop(instance, token, id) }
+            return@save finish("default", started)
+          }
+
+          // The ones this takes the place of go only now, and any that can't be dropped are tried again next time
+          val old = (Address.replaced(context) + listOfNotNull(Address.subscription(context))).distinct().filter { it != id }
+
+          Address.setSubscription(context, id)
+          Address.setReplaced(context, old)
+          unsent = false
+
+          io.execute {
+            val left = old.filterNot { drop(instance, token, it) }
+
+            main.post {
+              // Turning off meanwhile has its own list of what's left to drop
+              if (turn == started) Address.setReplaced(context, left)
+              finish("subscribed", started)
+            }
+          }
+        }
       }
-
-      // The ones this takes the place of go only now, and any that can't be dropped are tried again next time
-      val old = (Address.replaced(context) + listOfNotNull(Address.subscription(context))).distinct().filter { it != id }
-
-      Address.setSubscription(context, id)
-      unsent = false
-
-      val left = old.filterNot { drop(instance, token, it) }
-
-      // Turning off meanwhile has its own list of what's left to drop
-      if (turn == started) Address.setReplaced(context, left)
-      finish("subscribed", started)
     }
   }
 
   internal fun onFailed() {
-    asking = false
-    unsent = true
-    finish("default", turn)
+    main.post {
+      asking = false
+      unsent = true
+      finish("default")
+    }
   }
 
   /** The distributor dropped the registration, so the server's subscription goes too. */
-  internal fun onUnregistered(context: Context, instance: String) {
-    if (instance != Address.get(context)) return
+  internal fun onUnregistered(service: Context, instance: String) {
+    val context = service.applicationContext
 
-    val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
-    val token = Address.token(context)
+    main.post {
+      if (instance != Address.get(context)) return@post
 
-    turn++
-    asking = false
-    unsent = false
-    Address.setPushWanted(context, false)
-    Address.setSubscription(context, null)
-    Address.setReplaced(context, emptyList())
+      val ids = listOfNotNull(Address.subscription(context)) + Address.replaced(context)
+      val token = Address.token(context)
 
-    io.execute { ids.forEach { drop(instance, token, it) } }
+      turn++
+      asking = false
+      unsent = false
+      Address.setPushWanted(context, false)
+      Address.setSubscription(context, null)
+      Address.setReplaced(context, emptyList())
+      finish("default")
+
+      io.execute { ids.forEach { drop(instance, token, it) } }
+    }
   }
 
   /** Takes a subscription off the server's list, and says whether it's off it, which one already gone is. */
@@ -290,15 +308,18 @@ object UpkeepPush {
     runCatching { Rpc.call(address, token, "notifier.unsubscribe", JSONObject().put("id", id)) }
       .fold({ true }, { it is Rpc.Failed && it.message == "SubscriptionNotFound" })
 
-  /** Answers what waits, and ends the registration of the turn `ended` when that's the one on its way. */
-  private fun finish(state: String, ended: Int? = null) {
-    main.post {
-      if (ended != null && pending == ended) pending = null
+  /**
+   * Answers what waits, and ends the registration on its way. The turn `ended`
+   * does neither once it has passed: what waited for it was answered then.
+   */
+  private fun finish(state: String, ended: Int = turn) {
+    if (ended != turn) return
 
-      val done = waiting.toList()
+    pending = null
 
-      waiting.clear()
-      done.forEach { it(state) }
-    }
+    val done = waiting.toList()
+
+    waiting.clear()
+    done.forEach { it(state) }
   }
 }
