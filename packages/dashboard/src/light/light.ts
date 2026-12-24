@@ -655,12 +655,11 @@ export class Light extends LitElement {
 
     const drawn = new Map(this.drawn.map((each) => [each.id, each.status]));
 
-    // A row only changes height when its status comes or goes
+    // A row's height can change with its status's words, which may wrap
     if (
       this.messages.some(
         (each) =>
-          drawn.has(each.id) &&
-          (drawn.get(each.id) === undefined) !== (each.status === undefined),
+          drawn.has(each.id) && drawn.get(each.id)?.text !== each.status?.text,
       )
     )
       this.settle = this.holdPlace();
