@@ -72,6 +72,19 @@ export const Active = Schema.Struct({
   data: Schema.Record(Schema.String, Schema.Json),
 });
 
+/** The commands running in one folder; `sessionID` names the session that started one. */
+export const Shells = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.String,
+      metadata: Schema.Struct({
+        sessionID: Schema.optionalKey(Schema.String),
+      }),
+    }),
+  ),
+});
+
 /** The folders OpenCode has loaded, from a debug endpoint an update may change. */
 export const Locations = Schema.Array(
   Schema.Struct({ directory: Schema.String }),
@@ -257,6 +270,8 @@ export const Config = Schema.Array(
 );
 
 export type Config = typeof Config.Type;
+
+export type Shells = typeof Shells.Type;
 
 /** The skills a folder's OpenCode discovers, the ones an agent may not use among them. */
 export const Skills = Schema.Struct({

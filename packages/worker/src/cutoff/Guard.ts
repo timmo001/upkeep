@@ -36,6 +36,10 @@ export const Kept = Schema.Struct({
   stopped: Schema.Record(Schema.String, Schema.String),
   /** Stopped however recently the server was heard from. */
   held: Schema.Array(Schema.String),
+  /** Roots whose commands were ended, for their nudge to say so. */
+  ended: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
 });
 
 export type Kept = typeof Kept.Type;
@@ -59,7 +63,8 @@ export class Guard extends Context.Service<
   Guard,
   {
     readonly read: Effect.Effect<Kept>;
-    readonly update: (change: (kept: Kept) => Kept) => Effect.Effect<void>;
+    /** False when the file couldn't be written, so the plugin still reads the old one. */
+    readonly update: (change: (kept: Kept) => Kept) => Effect.Effect<boolean>;
     /** Whether the plugin's guard is loaded in the OpenCode service running now, on a worker that hands over. */
     readonly capable: Effect.Effect<boolean>;
     /** A hello is about to say so. */
@@ -102,6 +107,7 @@ const empty: Kept = {
   spared: [],
   stopped: {},
   held: [],
+  ended: [],
 };
 
 const waiting = (kept: Kept) =>
@@ -149,6 +155,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   let disarm = false;
   const starting = new Map<string, number>();
   const uploads = new Map<string, number | undefined>();
+  // Whether the file on disk holds what's kept here
+  let saved = false;
 
   const write = Effect.suspend(() => {
     const next = `${file}.new`;
@@ -158,8 +166,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         fs.writeFileString(next, encodeKept(kept), { mode: 0o600 }),
       ),
       Effect.andThen(fs.rename(next, file)),
+      Effect.as(true),
       Effect.catch((error) =>
-        Effect.logWarning(`Couldn't write ${file}: ${error.message}`),
+        Effect.logWarning(`Couldn't write ${file}: ${error.message}`).pipe(
+          Effect.as(false),
+        ),
+      ),
+      Effect.tap((written) =>
+        Effect.sync(() => {
+          saved = written;
+        }),
       ),
     );
   });
@@ -171,7 +187,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.suspend(() => {
         const next = change(kept);
 
-        if (encodeKept(next) === encodeKept(kept)) return Effect.void;
+        if (saved && encodeKept(next) === encodeKept(kept))
+          return Effect.succeed(true);
 
         kept = next;
 
@@ -321,7 +338,7 @@ export const layerNone = Layer.succeed(
   Guard,
   Guard.of({
     read: Effect.succeed(empty),
-    update: () => Effect.void,
+    update: () => Effect.succeed(true),
     capable: Effect.succeed(false),
     telling: () => Effect.void,
     told: () => Effect.void,

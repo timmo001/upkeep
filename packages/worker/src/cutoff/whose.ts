@@ -47,6 +47,31 @@ export const whoseOf = (
     Effect.catchCause(() => Effect.succeed<Whose>("cant")),
   );
 
+/** The session at the top of those a session is a subagent of, of those listed. */
+export const rootsIn = (
+  listed: ReadonlyArray<{
+    readonly id: string;
+    readonly parentID?: string | null | undefined;
+  }>,
+) => {
+  const parents = new Map(listed.map((info) => [info.id, info.parentID]));
+
+  return (session: string) => {
+    const seen = new Set([session]);
+    let at = session;
+
+    for (;;) {
+      const parent = parents.get(at);
+
+      if (parent === undefined || parent === null || seen.has(parent))
+        return at;
+
+      seen.add(parent);
+      at = parent;
+    }
+  };
+};
+
 /** A session and every subagent under it, of those listed. */
 export const treeOf = (
   listed: ReadonlyArray<{

@@ -187,6 +187,18 @@ export class OpenCode extends Context.Service<
     readonly loaded: () => Effect.Effect<ReadonlyArray<string>, CallError>;
     /** Lets go of a loaded folder; it loads again when next used. */
     readonly unload: (directory: string) => Effect.Effect<void, CallError>;
+    /** The shell commands running in one folder; no other folder's are listed. */
+    readonly shells: (
+      directory: string,
+    ) => Effect.Effect<Wire.Shells["data"], CallError>;
+    /**
+     * Ends a command and every process in its group, which wakes its session.
+     * Without the command's own folder it answers and ends nothing.
+     */
+    readonly removeShell: (
+      directory: string,
+      shell: string,
+    ) => Effect.Effect<void, CallError>;
     /** Returns once the session is idle. */
     readonly wait: (session: string) => Effect.Effect<void, SessionError>;
     readonly messages: (
@@ -654,6 +666,19 @@ export class OpenCode extends Context.Service<
         // The folder goes in the query: in a body it answers 204 and unloads nothing
         unload: (directory) =>
           plain(done(send("DELETE", `/api/debug/location?${at(directory)}`))),
+        shells: (directory) =>
+          plain(
+            decoded(Wire.Shells, "GET", `/api/shell?${at(directory)}`),
+          ).pipe(Effect.map((found) => found.data)),
+        removeShell: (directory, shell) =>
+          plain(
+            done(
+              send(
+                "DELETE",
+                `/api/shell/${encodeURIComponent(shell)}?${at(directory)}`,
+              ),
+            ),
+          ),
         wait: (session) =>
           done(
             send(
@@ -843,6 +868,8 @@ export class OpenCode extends Context.Service<
       // Nothing is loaded where there's no OpenCode
       loaded: () => Effect.succeed([]),
       unload: () => none,
+      shells: () => none,
+      removeShell: () => none,
       wait: () => none,
       messages: () => none,
       message: () => none,

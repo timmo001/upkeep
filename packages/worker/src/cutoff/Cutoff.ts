@@ -1,10 +1,12 @@
 /**
  * The worker's side of a handover's deadline. The server hands a machine's
  * sessions over once it has been away five minutes; a worker that hasn't
- * heard from the server for four stops them itself, by the wall clock. When
- * the link is back it asks whose each one is before anything carries on: one
- * that's still this machine's is nudged once, one that isn't is archived, and
- * anything it can't tell about stays stopped.
+ * heard from the server for four stops them itself, by the wall clock, and
+ * ends the commands they left in the background (`commands.ts`). A wall clock
+ * set back counts as cut off too. When the link is back it asks whose each one
+ * is before anything carries on: one that's still this machine's is nudged
+ * once, one that isn't is archived, and anything it can't tell about stays
+ * stopped.
  */
 import type { Stopping } from "@upkeep/api/machines/Schema";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -22,8 +24,9 @@ import {
   SubscriptionRef,
 } from "effect";
 import { Hello, Identity, State } from "../runtime/Hello.ts";
+import * as Commands from "./commands.ts";
 import { Guard, type Kept } from "./Guard.ts";
-import { archiveHere, treeOf, whoseOf, type Whose } from "./whose.ts";
+import { archiveHere, rootsIn, treeOf, whoseOf, type Whose } from "./whose.ts";
 
 /** How often the server is asked for this machine's sessions, which is also how it's heard from. */
 export const beatEvery = Duration.seconds(10);
@@ -32,6 +35,13 @@ const every = Duration.seconds(1);
 
 export const carryText =
   "Upkeep stopped your turn while this machine was out of touch with its server. Carry on from where you were.";
+
+/** Added when commands it had running were ended with the turn. */
+export const endedText =
+  "The commands you had running, background ones included, were ended: start again any you still need.";
+
+/** A wall clock this far behind the last time heard was set back, so how long it's been is unknown. */
+const setBackBy = 5_000;
 
 const live = ["starting", "running", "waiting", "idle", "compacting"] as const;
 
@@ -71,8 +81,14 @@ const without = (
 export class Cutoff extends Context.Service<
   Cutoff,
   {
-    /** The worker is being stopped, for this reason when systemd says. */
-    readonly goingDown: (reason: Stopping | undefined) => Effect.Effect<void>;
+    /**
+     * The worker is being stopped, for this reason when systemd says. `tell`
+     * gives the server the reason, once it's safe for it to act on.
+     */
+    readonly goingDown: <E, R>(
+      reason: Stopping | undefined,
+      tell: (reason: Stopping | undefined) => Effect.Effect<void, E, R>,
+    ) => Effect.Effect<void, E, R>;
   }
 >()("@upkeep/worker/cutoff/Cutoff") {}
 
@@ -92,7 +108,7 @@ export const make = Effect.gen(function* () {
   let owed = (yield* guard.read).armed;
   let listed = false;
   let going = false;
-  let beatAt = Number.NEGATIVE_INFINITY;
+  let beatAt: bigint | undefined;
 
   const connected = SubscriptionRef.get(hello.state).pipe(
     Effect.map(State.$is("Connected")),
@@ -100,11 +116,12 @@ export const make = Effect.gen(function* () {
 
   const cutOff = Effect.gen(function* () {
     const kept = yield* guard.read;
+    const since = (yield* Clock.currentTimeMillis) - kept.heard;
 
     return (
       kept.armed &&
       !kept.byHand &&
-      (yield* Clock.currentTimeMillis) - kept.heard > kept.stopAfter
+      (since > kept.stopAfter || since < -setBackBy)
     );
   });
 
@@ -117,51 +134,88 @@ export const make = Effect.gen(function* () {
   const stopCovered = Effect.gen(function* () {
     const active = yield* oc.active();
 
-    if (active.length === 0) return;
+    if (active.length > 0) {
+      const rootOf = rootsIn(yield* oc.list());
 
-    const parents = new Map(
-      (yield* oc.list()).map((info) => [info.id, info.parentID] as const),
-    );
+      for (const session of active) {
+        const root = rootOf(session);
+        const kept = yield* guard.read;
 
-    const rootOf = (session: string) => {
-      const seen = new Set([session]);
-      let at = session;
+        // Not listed since this worker started: stopped unless it's known that
+        // the server has no reason to hand it over
+        if (
+          !kept.covered.includes(root) &&
+          (listed || kept.spared.includes(root))
+        )
+          continue;
 
-      for (;;) {
-        const parent: string | null | undefined = parents.get(at);
+        yield* guard.update((old) => ({
+          ...old,
+          stopped: { ...old.stopped, [session]: root },
+        }));
 
-        if (parent === undefined || parent === null || seen.has(parent))
-          return at;
-
-        seen.add(parent);
-        at = parent;
+        yield* oc.interrupt(session).pipe(Effect.ignore);
       }
-    };
+    }
 
-    for (const session of active) {
-      const root = rootOf(session);
-      const kept = yield* guard.read;
+    // After the interrupts, which end the commands the turns were waiting on.
+    // An idle session's are ended too.
+    const commands = yield* Commands.running(oc);
 
-      // Not listed since this worker started: stopped unless it's known that
-      // the server has no reason to hand it over
-      if (
-        !kept.covered.includes(root) &&
-        (listed || kept.spared.includes(root))
-      )
-        continue;
+    if (commands.length === 0) return;
+
+    const rootOf = rootsIn(yield* oc.list());
+
+    for (const command of commands) {
+      const root = rootOf(command.session);
+
+      if (!(yield* guard.read).covered.includes(root)) continue;
 
       yield* guard.update((old) => ({
         ...old,
-        stopped: { ...old.stopped, [session]: root },
+        stopped: { ...old.stopped, [command.session]: root },
+        ended: [...new Set([...old.ended, root])],
       }));
 
-      yield* oc.interrupt(session).pipe(Effect.ignore);
+      yield* oc
+        .removeShell(command.directory, command.shell)
+        .pipe(Effect.ignore);
     }
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("Couldn't stop the sessions here", cause),
     ),
   );
+
+  /**
+   * Ends what a session that's gone left running and gives back its tree when
+   * there was something. Ending a command wakes its session, so the tree is
+   * held first, for the plugin to refuse that turn.
+   */
+  const endGone = Effect.fnUntraced(function* (root: string) {
+    if (!(yield* guard.read).armed) return [];
+
+    const tree = treeOf(yield* oc.list(), root);
+
+    const commands = (yield* Commands.running(oc)).filter((command) =>
+      tree.includes(command.session),
+    );
+
+    if (commands.length === 0) return [];
+
+    yield* guard.update((old) => ({
+      ...old,
+      held: [...new Set([...old.held, ...tree])],
+    }));
+
+    yield* Effect.forEach(
+      commands,
+      (command) => oc.removeShell(command.directory, command.shell),
+      { discard: true },
+    );
+
+    return tree;
+  });
 
   const stopIfCut = turn.withPermit(
     Effect.gen(function* () {
@@ -198,7 +252,8 @@ export const make = Effect.gen(function* () {
 
         yield* guard.update((old) => ({
           ...old,
-          heard: asked,
+          // A shutdown under way holds the time back
+          heard: going ? 0 : asked,
           ...coverageOf(list.value, sending),
         }));
 
@@ -211,14 +266,25 @@ export const make = Effect.gen(function* () {
   const check = Effect.fnUntraced(function* (all: boolean) {
     const link = links;
     const asked = yield* Clock.currentTimeMillis;
-    const theirs = yield* guard.byPlugin;
+    const theirs = Object.entries(yield* guard.byPlugin);
 
-    yield* guard.update((old) => ({
-      ...old,
-      stopped: { ...old.stopped, ...theirs },
-    }));
+    if (theirs.length > 0) {
+      // The plugin marks a session whose parents it couldn't read as its own
+      // root, so the real one is looked up here
+      const rootOf = rootsIn(yield* oc.list());
 
-    yield* guard.forgetPlugin(Object.keys(theirs));
+      yield* guard.update((old) => ({
+        ...old,
+        stopped: {
+          ...old.stopped,
+          ...Object.fromEntries(
+            theirs.map(([session, root]) => [session, rootOf(root)]),
+          ),
+        },
+      }));
+
+      yield* guard.forgetPlugin(theirs.map(([session]) => session));
+    }
 
     const kept = yield* guard.read;
 
@@ -239,9 +305,24 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-    for (const [root, whose] of verdicts)
-      if (whose === "gone" && !(yield* archiveHere(oc, root)))
+    // Held one more check, so the turn that ending a command wakes is refused
+    const woken: Array<string> = [];
+
+    for (const [root, whose] of verdicts) {
+      if (whose !== "gone") continue;
+
+      const tree = yield* endGone(root).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(`Couldn't end the commands of ${root}`, cause).pipe(
+            Effect.as(undefined),
+          ),
+        ),
+      );
+
+      if (tree === undefined || !(yield* archiveHere(oc, root)))
         verdicts.set(root, "cant");
+      else woken.push(...tree);
+    }
 
     const list = yield* listHere;
 
@@ -280,11 +361,12 @@ export const make = Effect.gen(function* () {
 
         yield* guard.update((old) => ({
           ...old,
-          heard: asked,
+          heard: going ? 0 : asked,
           covered: coverage.covered.filter((id) => !done.has(id)),
           spared: coverage.spared,
-          held,
+          held: [...new Set([...held, ...woken])],
           stopped: without(old.stopped, done),
+          ended: old.ended.filter((id) => !done.has(id)),
         }));
 
         unchecked = false;
@@ -319,29 +401,34 @@ export const make = Effect.gen(function* () {
             if (members.length === 0) return;
 
             const active = yield* oc.active();
+            const ended = (yield* guard.read).ended.includes(root);
 
             // Off the list first, so it's never nudged twice
             yield* guard.update((old) => ({
               ...old,
               stopped: without(old.stopped, new Set([root])),
+              ended: old.ended.filter((id) => id !== root),
             }));
 
             yield* guard.carried([...members, root]);
 
             if (active.includes(root)) return;
 
-            yield* oc.prompt(root, carryText).pipe(
-              Effect.catchTag("SessionGone", () => Effect.void),
-              Effect.onError(() =>
-                guard.update((old) => ({
-                  ...old,
-                  stopped: {
-                    ...old.stopped,
-                    ...Object.fromEntries(members.map((id) => [id, root])),
-                  },
-                })),
-              ),
-            );
+            yield* oc
+              .prompt(root, ended ? `${carryText} ${endedText}` : carryText)
+              .pipe(
+                Effect.catchTag("SessionGone", () => Effect.void),
+                Effect.onError(() =>
+                  guard.update((old) => ({
+                    ...old,
+                    stopped: {
+                      ...old.stopped,
+                      ...Object.fromEntries(members.map((id) => [id, root])),
+                    },
+                    ended: ended ? [...old.ended, root] : old.ended,
+                  })),
+                ),
+              );
           }),
         )
         .pipe(
@@ -354,17 +441,28 @@ export const make = Effect.gen(function* () {
   const heard = Effect.gen(function* () {
     if (!(yield* connected)) return;
 
-    const now = yield* Clock.currentTimeMillis;
+    // By the monotonic clock, so setting the wall clock back doesn't stall it
+    const now = yield* Clock.monotonicTimeNanos;
+
+    if (
+      !unchecked &&
+      beatAt !== undefined &&
+      Duration.isLessThan(Duration.nanos(now - beatAt), beatEvery)
+    )
+      return;
+
+    beatAt = now;
 
     if (unchecked) yield* check(true);
     else {
-      if (now - beatAt < Duration.toMillis(beatEvery)) return;
-
-      beatAt = now;
-
       const kept = yield* guard.read;
 
-      if (kept.held.length > 0 || Object.keys(kept.stopped).length > 0)
+      if (
+        kept.held.length > 0 ||
+        Object.keys(kept.stopped).length > 0 ||
+        // The plugin marked one after the last check had read its marks
+        Object.keys(yield* guard.byPlugin).length > 0
+      )
         yield* check(false);
       else yield* beat;
     }
@@ -386,21 +484,38 @@ export const make = Effect.gen(function* () {
       yield* recheck;
   });
 
-  const goingDown = Effect.fnUntraced(function* (reason: Stopping | undefined) {
-    if (reason === "stopped")
-      return yield* guard.update((old) => ({ ...old, byHand: true }));
+  const goingDown = <E, R>(
+    reason: Stopping | undefined,
+    tell: (reason: Stopping | undefined) => Effect.Effect<void, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      if (reason === "stopped") {
+        yield* guard.update((old) => ({ ...old, byHand: true }));
 
-    if (reason !== "shutting-down" && reason !== "rebooting") return;
+        return yield* tell(reason);
+      }
 
-    if (!(yield* guard.read).armed) return;
+      if (
+        (reason !== "shutting-down" && reason !== "rebooting") ||
+        !(yield* guard.read).armed
+      )
+        return yield* tell(reason);
 
-    going = true;
+      going = true;
 
-    // First, so the plugin holds them whether or not the interrupts land
-    yield* guard.update((old) => ({ ...old, heard: 0 }));
-    yield* recheck;
-    yield* stopCovered.pipe(Effect.timeoutOption("2 seconds"));
-  });
+      // On disk first, so the plugin holds them whether or not the interrupts
+      // land, and before the server hears it may hand them over sooner
+      const written = yield* guard.update((old) => ({ ...old, heard: 0 }));
+
+      yield* recheck;
+      yield* Effect.all(
+        [
+          tell(written ? reason : undefined),
+          stopCovered.pipe(Effect.timeoutOption("2 seconds")),
+        ],
+        { concurrency: "unbounded", discard: true },
+      );
+    });
 
   yield* SubscriptionRef.changes(hello.state).pipe(
     Stream.runForEach((state) =>
@@ -434,5 +549,5 @@ export const layer = Layer.effect(Cutoff, make);
 
 export const layerNone = Layer.succeed(
   Cutoff,
-  Cutoff.of({ goingDown: () => Effect.void }),
+  Cutoff.of({ goingDown: (reason, tell) => tell(reason) }),
 );

@@ -5,6 +5,7 @@
  */
 import { expect, test } from "bun:test";
 import { MachineId } from "@upkeep/api/ids";
+import type { Stopping } from "@upkeep/api/machines/Schema";
 import { handOverAfter, stopCutOffAfter } from "@upkeep/api/moves/handover";
 import { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
@@ -71,6 +72,14 @@ interface World {
   readonly nudged: Array<string>;
   readonly archived: Array<string>;
   readonly files: Map<string, string>;
+  /** Commands left running, each in a folder and mostly a session's. */
+  readonly commands: Array<{
+    readonly id: string;
+    readonly directory: string;
+    readonly session?: string;
+  }>;
+  /** Whether the state folder can't be written. */
+  full: boolean;
 }
 
 const worldOf = (given: Record<string, Given>): World => {
@@ -88,40 +97,46 @@ const worldOf = (given: Record<string, Given>): World => {
     nudged: [],
     archived: [],
     files: new Map(),
+    commands: [],
+    full: false,
   };
 };
 
 const missing = (method: string) =>
   Effect.fail(PlatformError.badArgument({ module: "FileSystem", method }));
 
-const filesOf = (files: Map<string, string>) =>
+const filesOf = (world: World) =>
   FileSystem.layerNoop({
     readFileString: (path) => {
-      const found = files.get(path);
+      const found = world.files.get(path);
 
       return found === undefined
         ? missing("readFileString")
         : Effect.succeed(found);
     },
     writeFileString: (path, data) =>
-      Effect.sync(() => {
-        files.set(path, data);
+      Effect.suspend(() => {
+        if (world.full) return missing("writeFileString");
+
+        world.files.set(path, data);
+
+        return Effect.void;
       }),
     rename: (from, to) =>
       Effect.sync(() => {
-        files.set(to, files.get(from) ?? "");
-        files.delete(from);
+        world.files.set(to, world.files.get(from) ?? "");
+        world.files.delete(from);
       }),
     makeDirectory: () => Effect.void,
     readDirectory: (folder) =>
       Effect.sync(() =>
-        [...files.keys()].flatMap((path) =>
+        [...world.files.keys()].flatMap((path) =>
           path.startsWith(`${folder}/`) ? [path.slice(folder.length + 1)] : [],
         ),
       ),
     remove: (path) =>
       Effect.sync(() => {
-        files.delete(path);
+        world.files.delete(path);
       }),
   });
 
@@ -158,6 +173,36 @@ const servicesOf = (
     Layer.mock(OpenCode, {
       active: () => Effect.sync(() => [...world.active]),
       list: () => Effect.sync(() => listed(world)),
+      loaded: () =>
+        Effect.sync(() => [
+          ...new Set(world.commands.map((each) => each.directory)),
+        ]),
+      shells: (directory) =>
+        Effect.sync(() =>
+          world.commands.flatMap((each) =>
+            each.directory === directory
+              ? [
+                  {
+                    id: each.id,
+                    status: "running",
+                    metadata: {
+                      ...(each.session !== undefined && {
+                        sessionID: each.session,
+                      }),
+                    },
+                  },
+                ]
+              : [],
+          ),
+        ),
+      removeShell: (directory, shell) =>
+        Effect.sync(() => {
+          const at = world.commands.findIndex(
+            (each) => each.directory === directory && each.id === shell,
+          );
+
+          if (at !== -1) world.commands.splice(at, 1);
+        }),
       interrupt: (id) =>
         Effect.sync(() => {
           if (world.active.delete(id)) world.interrupted.push(id);
@@ -233,7 +278,7 @@ const running = <A>(
       const services = Cutoff.layer.pipe(
         Layer.provideMerge(Guard.layer({ enabled: true })),
         Layer.provideMerge(servicesOf(world, state)),
-        Layer.provideMerge(filesOf(world.files)),
+        Layer.provideMerge(filesOf(world)),
         Layer.provideMerge(Path.layer),
         Layer.provideMerge(
           ConfigProvider.layer(
@@ -409,11 +454,51 @@ test("nothing is settled or nudged until the server answers, and a leaving one s
 test("a shutdown stops them at once and holds the time back; a stop by hand doesn't", async () => {
   const down = worldOf({ ses_a: {} });
 
+  const told = (guard: Guard.Guard["Service"]) => {
+    const heard: Array<unknown> = [];
+
+    return {
+      heard,
+      tell: (reason: Stopping | undefined) =>
+        Effect.map(guard.read, (kept) => {
+          // What the file says, not only what the worker remembers
+          heard.push([
+            reason,
+            JSON.parse(
+              [...down.files].find(([path]) =>
+                path.endsWith("worker-cutoff.json"),
+              )?.[1] ?? "{}",
+            ).heard === kept.heard && kept.heard === 0,
+          ]);
+        }),
+    };
+  };
+
   await running(down, ({ guard, cutoff }) =>
     Effect.gen(function* () {
-      yield* cutoff.goingDown("shutting-down");
+      const server = told(guard);
+
+      yield* cutoff.goingDown("shutting-down", server.tell);
       expect(down.interrupted).toEqual(["ses_a"]);
-      expect((yield* guard.read).heard).toBe(0);
+      expect(server.heard).toEqual([["shutting-down", true]]);
+    }),
+  );
+
+  const unwritable = worldOf({ ses_a: {} });
+
+  await running(unwritable, ({ cutoff }) =>
+    Effect.gen(function* () {
+      const reasons: Array<Stopping | undefined> = [];
+
+      unwritable.full = true;
+      yield* cutoff.goingDown("shutting-down", (reason) =>
+        Effect.sync(() => {
+          reasons.push(reason);
+        }),
+      );
+      // Not told it's shutting down, which would have it handed over in a minute
+      expect(reasons).toEqual([undefined]);
+      expect(unwritable.interrupted).toEqual(["ses_a"]);
     }),
   );
 
@@ -421,11 +506,63 @@ test("a shutdown stops them at once and holds the time back; a stop by hand does
 
   await running(byHand, ({ guard, cutoff, lose }) =>
     Effect.gen(function* () {
-      yield* cutoff.goingDown("stopped");
+      yield* cutoff.goingDown("stopped", () => Effect.void);
       yield* lose;
       yield* pass(360);
       expect(byHand.interrupted).toEqual([]);
       expect((yield* guard.read).byHand).toBe(true);
+    }),
+  );
+});
+
+test("a clock set back counts as cut off, until the next good beat", async () => {
+  const world = worldOf({ ses_a: {} });
+
+  await running(world, ({ guard, lose, find }) =>
+    Effect.gen(function* () {
+      yield* lose;
+      // As a wall clock set back two minutes leaves it
+      yield* guard.update((old) => ({ ...old, heard: old.heard + 120_000 }));
+      yield* pass(2);
+      expect(world.interrupted).toEqual(["ses_a"]);
+
+      yield* find;
+      yield* pass(15);
+      expect(world.nudged).toEqual(["ses_a"]);
+    }),
+  );
+});
+
+test("only the covered sessions' commands are ended, idle ones' too", async () => {
+  const world = worldOf({
+    ses_busy: {},
+    ses_sub: { parent: "ses_busy" },
+    ses_idle: { busy: false },
+    ses_coordinator: { role: "coordinator", busy: false },
+  });
+
+  world.commands.push(
+    { id: "sh_busy", directory: "/work", session: "ses_busy" },
+    { id: "sh_sub", directory: "/other", session: "ses_sub" },
+    { id: "sh_idle", directory: "/other", session: "ses_idle" },
+    { id: "sh_coordinator", directory: "/work", session: "ses_coordinator" },
+    { id: "sh_stranger", directory: "/work", session: "ses_stranger" },
+    { id: "sh_nobody", directory: "/work" },
+  );
+
+  await running(world, ({ lose, find }) =>
+    Effect.gen(function* () {
+      yield* lose;
+      yield* pass(minutes * 60 + 1);
+      expect(world.commands.map((each) => each.id)).toEqual([
+        "sh_coordinator",
+        "sh_stranger",
+        "sh_nobody",
+      ]);
+
+      yield* find;
+      yield* pass(15);
+      expect(world.nudged.toSorted()).toEqual(["ses_busy", "ses_idle"]);
     }),
   );
 });

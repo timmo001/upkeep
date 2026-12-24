@@ -1,0 +1,41 @@
+/**
+ * The commands a session left running. An interrupt ends its turn and the
+ * command it's waiting on, not the ones in the background, so those are ended
+ * too before anything else carries its work on. Only commands that name their
+ * session: a person's terminal isn't one. Dev servers run by pitchfork and
+ * Herdr terminals aren't the agent's own processes, and stay, as does a
+ * process a command detached from its group (`setsid`).
+ */
+import type { OpenCode } from "@upkeep/opencode-client/Client";
+import { Effect } from "effect";
+
+export interface Command {
+  readonly directory: string;
+  readonly shell: string;
+  readonly session: string;
+}
+
+/** Those running now, in every folder OpenCode has loaded: each lists only its own. */
+export const running = (oc: OpenCode["Service"]) =>
+  oc.loaded().pipe(
+    Effect.flatMap((directories) =>
+      Effect.forEach(
+        directories,
+        (directory) =>
+          oc
+            .shells(directory)
+            .pipe(
+              Effect.map((shells) =>
+                shells.flatMap(
+                  ({ id, status, metadata }): ReadonlyArray<Command> =>
+                    status === "running" && metadata.sessionID !== undefined
+                      ? [{ directory, shell: id, session: metadata.sessionID }]
+                      : [],
+                ),
+              ),
+            ),
+        { concurrency: 4 },
+      ),
+    ),
+    Effect.map((found) => found.flat()),
+  );

@@ -141,12 +141,8 @@ export const layer = WorkerRpcs.toLayer(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(FileSystem.FileSystem, files),
         Effect.flatMap(([version, reason]) =>
-          Effect.all(
-            [
-              cutoff.goingDown(reason),
-              hello.restarting(Option.getOrUndefined(version), reason),
-            ],
-            { concurrency: "unbounded", discard: true },
+          cutoff.goingDown(reason, (said) =>
+            hello.restarting(Option.getOrUndefined(version), said),
           ),
         ),
         Effect.timeoutOption("3 seconds"),
