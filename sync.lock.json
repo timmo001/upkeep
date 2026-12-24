@@ -55,10 +55,20 @@
       "sha": "a99042eb41851e849ff9857508a3b3d6f88c745b",
       "hash": "dc6f642d028027e72bdd5a4f4737ec8200c9c04ac70134cec97e9c3fe667d0e2"
     },
+    "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShareQueue.kt": {
+      "item": "android-shell",
+      "sha": "0effc9d52f6e543604e850cdea06bd840f2afe21",
+      "hash": "a2eea8ca92f3c7ef9f51d5132acef5f3d7499bce21ef9d13b2e001f5c0f2db19"
+    },
+    "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/SharedFiles.kt": {
+      "item": "android-shell",
+      "sha": "0effc9d52f6e543604e850cdea06bd840f2afe21",
+      "hash": "a336c47a2b2f52d9c01d16afe912eb01fcdd5f22fc7c4b7467088954437d9892"
+    },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellActivity.kt": {
       "item": "android-shell",
-      "sha": "a99042eb41851e849ff9857508a3b3d6f88c745b",
-      "hash": "75e1ddba311f332d9c271bfef9c01d6f392ae98c45da53079fc97b45ddaee7e7"
+      "sha": "0effc9d52f6e543604e850cdea06bd840f2afe21",
+      "hash": "17aae89134fee6ed4d1251df0f40d140b508efa4c6cf4e8cefd0d629ea8fc9cb"
     },
     "packages/android/android/shell/src/main/java/dev/timmo/groundwork/shell/ShellConfig.kt": {
       "item": "android-shell",
