@@ -6,7 +6,8 @@
  * or 410 from the push service is `PushGone`: that subscription is dead and
  * gets deleted, unless it was turned on in the last minute, when the Notifier
  * tries it again. Any other refusal is `PushFailed` with the status and body
- * the push service answered, so a log can say why, not only that it did.
+ * the push service answered, so a log can say why, not only that it did; no
+ * answer in 30 seconds is one too.
  */
 import type * as https from "node:https";
 import { Context, Effect, Layer, Schema } from "effect";
@@ -59,6 +60,9 @@ const subject = "https://github.com/timmo001/upkeep";
 /** What the push service said is read back in a log line, so keep it to a line's worth. */
 const bodyLimit = 300;
 
+/** How long the push service has to answer before the push counts as failed. */
+const answerWithinMs = 30_000;
+
 /** `web-push` with the VAPID keys; `agent` lets a test trust a local push service's certificate. */
 export const layerWebPushWith = (agent?: https.Agent) =>
   Layer.succeed(
@@ -71,6 +75,8 @@ export const layerWebPushWith = (agent?: https.Agent) =>
               vapidDetails: { subject, ...vapid },
               TTL: delivery.ttlSeconds,
               urgency: delivery.urgent ? "high" : "normal",
+              // Closes the socket of a service that never answers
+              timeout: answerWithinMs,
               agent,
             }),
           catch: (error) => {
@@ -92,7 +98,21 @@ export const layerWebPushWith = (agent?: https.Agent) =>
               body: "",
             });
           },
-        }).pipe(Effect.asVoid),
+        }).pipe(
+          Effect.asVoid,
+          // Bun doesn't run `web-push`'s timeout until the TLS handshake is done
+          Effect.timeoutOrElse({
+            duration: answerWithinMs,
+            orElse: () =>
+              Effect.fail(
+                new PushFailed({
+                  endpoint: destination.endpoint,
+                  message: "Socket timeout",
+                  body: "",
+                }),
+              ),
+          }),
+        ),
       generateKeys: Effect.sync(() => webPush.generateVAPIDKeys()),
     }),
   );
