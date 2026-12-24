@@ -17,14 +17,19 @@ const written = [
   "upkeep.light.outbox",
 ];
 
-export const signOut = () => {
-  localStorage.removeItem(tokenKey);
-  localStorage.removeItem(scopeKey);
-
+const forgetWritten = () => {
   for (const key of Object.keys(localStorage))
     if (written.some((start) => key.startsWith(start)))
       localStorage.removeItem(key);
+};
 
+export const signOut = () => {
+  localStorage.removeItem(tokenKey);
+  localStorage.removeItem(scopeKey);
+  forgetWritten();
+  // A chat box keeps its draft again as the page goes: added after its
+  // listener, this one runs after it
+  window.addEventListener("pagehide", forgetWritten);
   forgetSharing();
   void Promise.all([clearAppToken(), forgetWorkerSession()]).then(() =>
     location.reload(),
