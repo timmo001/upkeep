@@ -60,6 +60,8 @@ const ViewSchema = Schema.Struct({
   asking: Schema.Boolean,
   /** Whether files, a send or a start from scratch are still on their way. */
   busy: Schema.Boolean,
+  /** Send is still greyed after a send, with Ideas not back in its place yet. */
+  justSent: Schema.Boolean,
   /** Whether the page says something went wrong. */
   problem: Schema.Boolean,
   shown: Schema.NullOr(Scope),
@@ -416,7 +418,17 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
       const connected =
         light?.querySelector("[data-fresh]:not([disabled])") != null;
 
+      // Send stays greyed a moment after sending, then Ideas is back
+      const justSent =
+        connected &&
+        chips === 0 &&
+        (textarea?.value ??
+          composer?.querySelector("[data-heard]")?.textContent ??
+          "") === "" &&
+        composer?.querySelector("[data-send][disabled]") != null;
+
       return {
+        justSent,
         ideas: ideas?.textContent?.trim() ?? null,
         expected,
         chips,
@@ -440,13 +452,11 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
             composer?.querySelector("[data-speak][loading]") != null ||
             sessionStorage.getItem("tear.freshing") !== null ||
             asked > saves ||
-            // Send stays greyed a moment after sending, then Ideas is back
-            (connected &&
-              chips === 0 &&
-              (textarea?.value ??
-                composer?.querySelector("[data-heard]")?.textContent ??
-                "") === "" &&
-              composer?.querySelector("[data-send][disabled]") != null)),
+            // A resize hardly moves the clock, so a run that waits for this
+            // checks no more. Only an attach waits: this browser draws no
+            // blob: pictures, so the checks for what it sent can't pass
+            (justSent &&
+              Number(sessionStorage.getItem("tear.attached") ?? "0") > 0)),
         problem,
         shown,
         reloadedAs,
@@ -1076,7 +1086,7 @@ export default sheetTest<Action, Act, typeof ViewSchema.Type>({
           "What's wrong, or what would you like?",
         );
 
-      if (view.connected) {
+      if (view.connected && !view.justSent) {
         expect(
           view.ideas !== null,
           "ideas-is-there-only-while-the-box-is-empty",
