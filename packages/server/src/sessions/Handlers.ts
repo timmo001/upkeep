@@ -168,7 +168,12 @@ export const layer = Layer.unwrap(
                     ? input
                     : {
                         ...input,
-                        text: `From the agent ${agent.name} (session ${agent.session}), not from the user:\n\n${input.text}`,
+                        text: [
+                          `From the agent ${agent.name} (session ${agent.session}), not from the user:`,
+                          input.text,
+                        ]
+                          .filter((part) => part !== "")
+                          .join("\n\n"),
                       },
                 )
                 .pipe(
