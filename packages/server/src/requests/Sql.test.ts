@@ -11,7 +11,12 @@ import { BunFileSystem } from "@effect/platform-bun";
 import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { maxAttachmentBytes } from "@upkeep/api/files";
-import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  MachineId,
+  RequestId,
+  SessionId,
+} from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import { MachineNotFound } from "@upkeep/api/machines/Schema";
@@ -889,12 +894,31 @@ test("an open message is sent again as where it's got to changes, to its own thr
 
       const after = sam.since();
 
-      yield* requests.reply({
-        request: first.id,
-        text: "Looking",
-        announce: false,
+      // A looking note with only words to say and a picture, then an answer of
+      // a picture alone
+      const files = yield* Files;
+
+      const attach = Effect.fnUntraced(function* (
+        request: RequestId,
+        over: { readonly spoken?: string; readonly announce?: boolean },
+      ) {
+        const file = yield* files.write(
+          { thread: "coordinator", name: "porch.png", mime: "image/png" },
+          Stream.make(new Uint8Array(3)),
+        );
+
+        yield* requests
+          .reply({ request, text: "", files: [file.id], ...over })
+          .pipe(
+            Effect.provideService(CurrentCaller, {
+              token: "coordinator",
+              scope: "dashboard",
+            }),
+          );
       });
-      yield* requests.reply({ request: second.id, text: "Yes" });
+
+      yield* attach(first.id, { spoken: "I'm looking", announce: false });
+      yield* attach(second.id, {});
       yield* wait("2 seconds");
 
       const outOfOrder = sam.since();
