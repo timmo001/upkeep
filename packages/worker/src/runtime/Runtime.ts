@@ -54,6 +54,7 @@ import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
 import * as Outages from "../agents/run/Outages.ts";
 import * as Attachments from "../agents/runners/Attachments.ts";
 import * as Runners from "../agents/runners/Runners.ts";
+import * as Media from "../agents/runners/Media.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
 import * as Checkouts from "../checkouts/Checkouts.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
@@ -180,7 +181,16 @@ export const layerOn = <E, EL>(
       const tools = yield* toolsOf(yield* WorkerConfig);
 
       const runner = tools.includes("opencode")
-        ? Layer.merge(Runners.layer, RunnersWatcher.layer).pipe(
+        ? Layer.mergeAll(
+            Runners.layer,
+            RunnersWatcher.layer,
+            options.server === undefined
+              ? Layer.empty
+              : Media.layer({
+                  server: options.server,
+                  token: options.token,
+                }),
+          ).pipe(
             Layer.provide(OpenCode.layer),
             Layer.provide(
               options.server === undefined

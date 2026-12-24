@@ -170,6 +170,15 @@ session reads lists every file's name, type, size and path there. Up to four
 pictures (PNG, JPEG, WebP or GIF, 20 MiB each) are shown to the model as well.
 Allow your agents to read that folder, or they ask before opening each file.
 
+The other way, when a reply points at a picture or video on its machine, as
+`![alt](/tmp/opencode/shot.png)` or a `file://` link, the machine sends a copy
+to the server as the turn ends and it's kept on that message for the same 30
+days, up to 12 files a message. Only a picture or video (by its contents) in
+the session's folder, in `/tmp/opencode` or `~/.cache/agent-scratch` and newer
+than the session, or one the session read or wrote with its file tools, is
+copied. Nothing in a `.ssh`, `.gnupg`, `.config` or `.local` folder under home
+ever is.
+
 The server keeps a file for 30 days, as each machine does its copy, sweeps away
 one that no message took within an hour, and deletes a light token's files when
 the token is revoked.
