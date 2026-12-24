@@ -112,27 +112,8 @@ export const cancelRefusal = (
   }
 };
 
-/** How long after a machine says it's shutting down its sessions are handed over. */
-export const shutDownWait = 60 * 1000;
-
-/** How often the server looks for sessions to hand over. */
-export const handOverEvery = 15 * 1000;
-
 /** How long a machine that refused a handover isn't asked again for that session. */
 export const refusedWait = 10 * 60 * 1000;
-
-/**
- * How long a machine must have been away before its sessions are handed over
- * by themselves. Never for a worker stopped by hand: nothing has stopped the
- * agents there.
- */
-export const handOverWait = (
-  reason: Stopping | undefined,
-): number | undefined => {
-  if (reason === "stopped") return undefined;
-
-  return reason === "shutting-down" ? shutDownWait : handOverAfter;
-};
 
 /**
  * How long even someone asking must wait, so the old machine has stopped: none
@@ -145,16 +126,6 @@ export const fenceWait = (reason: Stopping | undefined): number | undefined => {
 
   return reason === "shutting-down" ? 0 : handOverAfter;
 };
-
-/**
- * Since when a machine has been away as far as this server can say: never
- * before the server started, so one that was down hands nothing over by
- * itself.
- */
-export const awayFrom = (
-  awaySince: number | undefined,
-  serverStarted: number,
-): number => Math.max(awaySince ?? serverStarted, serverStarted);
 
 /**
  * The machines a handover may go to, in order: the coordinator's list without

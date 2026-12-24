@@ -1625,7 +1625,7 @@ export class Sessions extends LitElement {
       >
         <div class="peek">
           <gw-facts
-            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row), this.namesFor(this.movingConsumer.value?.machines ?? noMachines))}
+            .items=${this.peek === undefined ? [] : peekFacts(this.peek.row, this.peek.session, Date.now(), this.peekRepository(this.peek.row), this.namesFor(this.movingConsumer.value?.machines ?? noMachines), this.movingConsumer.value?.keeper)}
           ></gw-facts>
         </div>
         <gw-button

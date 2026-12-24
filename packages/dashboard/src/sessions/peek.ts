@@ -12,7 +12,7 @@ import type { Repository } from "@upkeep/api/repositories";
 import type { Session } from "@upkeep/api/sessions/Schema";
 import { movedText } from "@upkeep/api/sessions/moved";
 import { since } from "../live/support.ts";
-import type { Names } from "./moves.ts";
+import { type Names, savedFacts } from "./moves.ts";
 import type { Row } from "./tree.ts";
 
 const pending = "…";
@@ -23,6 +23,8 @@ export const peekFacts = (
   now: number,
   repository?: Repository,
   names?: Names,
+  /** The machine that holds the session copies. */
+  keeper?: string,
 ): ReadonlyArray<Fact> => {
   const elapsed = since(row.stateSince, now);
   const until = session?.until ?? row.until;
@@ -62,5 +64,8 @@ export const peekFacts = (
     ...(session?.moved === undefined
       ? []
       : [{ label: "Moved", value: movedText(session.moved) }]),
+    ...(session === undefined
+      ? []
+      : savedFacts(session, keeper, names ?? new Map(), now)),
   ];
 };

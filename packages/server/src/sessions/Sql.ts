@@ -596,11 +596,37 @@ export const layerSql = Layer.effectContext(
       return row;
     });
 
+    /** The sessions with something kept to send them. */
+    const sentTo = sql<{
+      readonly session: string;
+    }>`SELECT DISTINCT session FROM session_wakes`.pipe(
+      Effect.orDie,
+      Effect.map((rows) => new Set(rows.map((row) => row.session))),
+    );
+
+    /** The rows as sessions: each with its copy and, for an idle one with a copy, whether something is kept for it. */
+    const attach = Effect.fnUntraced(function* (rows: ReadonlyArray<Row>) {
+      const sessions = yield* copies.attach(rows.map(toSession));
+
+      const idle = (session: Session) =>
+        session.state === "idle" && session.snapshot !== undefined;
+
+      if (!sessions.some(idle)) return sessions;
+
+      const kept = yield* sentTo;
+
+      return sessions.map((session): Session =>
+        idle(session) && kept.has(session.id)
+          ? Object.assign({}, session, { kept: true })
+          : session,
+      );
+    });
+
     const publish = Effect.fnUntraced(function* (id: string) {
       const row = yield* rowOf(id);
 
       if (row !== undefined)
-        for (const session of yield* copies.attach([toSession(row)]))
+        for (const session of yield* attach([row]))
           yield* PubSub.publish(pubsub, session);
     });
 
@@ -2559,7 +2585,7 @@ export const layerSql = Layer.effectContext(
 
     const get = Effect.fn("Sessions.get")(function* (input: SessionRef) {
       const row = yield* requireRow(input.session);
-      const [session = toSession(row)] = yield* copies.attach([toSession(row)]);
+      const [session = toSession(row)] = yield* attach([row]);
 
       return session;
     });
@@ -2594,7 +2620,7 @@ export const layerSql = Layer.effectContext(
         yield* sql<Row>`SELECT * FROM sessions WHERE ${sql.and(conditions)}
         ORDER BY started_at DESC, id DESC`.pipe(Effect.orDie);
 
-      return yield* copies.attach(rows.map(toSession));
+      return yield* attach(rows);
     });
 
     const ownerOf = Effect.fn("Sessions.ownerOf")(function* (
@@ -5698,14 +5724,6 @@ export const layerSql = Layer.effectContext(
         yield* deliverStored(id);
       }
     });
-
-    /** The sessions with something kept to send them. */
-    const sentTo = sql<{
-      readonly session: string;
-    }>`SELECT DISTINCT session FROM session_wakes`.pipe(
-      Effect.orDie,
-      Effect.map((rows) => new Set(rows.map((row) => row.session))),
-    );
 
     return Context.make(
       Service,

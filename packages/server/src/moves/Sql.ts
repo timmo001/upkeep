@@ -31,8 +31,14 @@ import {
   MachineId as MachineIdSchema,
   SessionId,
 } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
+import {
+  awayFrom,
+  handOverEvery,
+  handOverWait,
+} from "@upkeep/api/moves/handover";
 import {
   type Move,
   MoveId as MoveIdSchema,
@@ -67,12 +73,9 @@ import { Relocation } from "../sessions/Relocation.ts";
 import { newId } from "../store/ids.ts";
 import { Packs } from "./Packs.ts";
 import {
-  awayFrom,
   cancelRefusal,
   capitalise,
   fenceWait,
-  handOverEvery,
-  handOverWait,
   leftBehindNote,
   refusedWait,
   startRefusal,
@@ -191,6 +194,7 @@ export const layerSql = Layer.effect(
     const packs = yield* Packs;
     const channel = yield* Channel;
     const scope = yield* Effect.scope;
+    const infra = yield* Infra.Service;
 
     const pubsub = yield* Effect.acquireRelease(
       PubSub.unbounded<Move>(),
@@ -965,9 +969,13 @@ export const layerSql = Layer.effect(
         Effect.orDie,
       );
 
+      const { coordinatorMachine } = yield* infra.settings();
+
       return {
         moves: visible(rows.map(toMove), yield* Clock.currentTimeMillis),
         targets: yield* targets,
+        since: DateTime.makeUnsafe(started),
+        ...(coordinatorMachine !== undefined && { keeper: coordinatorMachine }),
       } satisfies Moves;
     });
 

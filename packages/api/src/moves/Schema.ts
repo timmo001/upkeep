@@ -8,7 +8,7 @@
  * move's fields and the refusal texts are part of that contract.
  */
 import { Schema } from "effect";
-import { Json, MachineId, SessionId } from "../ids.ts";
+import { Instant, Json, MachineId, SessionId } from "../ids.ts";
 
 export const MoveId = Schema.NonEmptyString.pipe(Schema.brand("MoveId"));
 
@@ -59,6 +59,10 @@ export const Moves = Schema.Struct({
   moves: Schema.Array(Move),
   /** The machines a session can move to. */
   targets: Schema.Array(MachineId),
+  /** When the server started: it counts no machine as away from before this. */
+  since: Schema.optionalKey(Instant),
+  /** The machine that holds the session copies, when the settings name one. */
+  keeper: Schema.optionalKey(MachineId),
 });
 
 export interface Moves extends Schema.Schema.Type<typeof Moves> {}

@@ -29,6 +29,7 @@ import { createRef, ref } from "lit/directives/ref.js";
 import { phInfo } from "../icons.ts";
 import { Sheet } from "../search/sheet.ts";
 import { movingContext } from "../shell/moves.ts";
+import { namesOf, savedFacts } from "../sessions/moves.ts";
 import { capitalised } from "../sessions/title.ts";
 
 /** The remit's non-empty parts, as facts. */
@@ -74,6 +75,8 @@ export class About extends Sheet {
       max-height: 60dvh;
       overflow: auto;
       font-size: var(--gw-font-size-s);
+      /* Drawn in the header, whose text doesn't wrap */
+      white-space: normal;
     }
 
     p {
@@ -178,6 +181,12 @@ export class About extends Sheet {
       ...(session.moved === undefined
         ? []
         : [{ label: "Moved", value: movedText(session.moved) }]),
+      ...savedFacts(
+        session,
+        this.moving.value?.keeper,
+        namesOf(this.moving.value?.machines ?? []),
+        Date.now(),
+      ),
       ...(this.work === undefined
         ? []
         : [{ label: "Work", value: this.work.title }]),

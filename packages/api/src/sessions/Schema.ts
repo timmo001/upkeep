@@ -147,6 +147,8 @@ export const Session = Schema.Struct({
   stateSince: Schema.optionalKey(Instant),
   /** Set while the server holds a copy from the machine it's on, or was told why it couldn't. */
   snapshot: Schema.optionalKey(SessionSnapshot),
+  /** Set beside `snapshot` while something is kept to send it: an idle one is carried on only then. */
+  kept: Schema.optionalKey(Schema.Boolean),
   /** Set while a move has it leaving `machine` for this one, so `machine` mustn't carry it on. */
   movingTo: Schema.optionalKey(MachineId),
   /** A start waiting for a machine with room: nothing runs yet, `machine` is only where it's likely to go, and the session it becomes `replaces` it. */

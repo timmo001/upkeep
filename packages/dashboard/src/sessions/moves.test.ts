@@ -12,6 +12,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
 import type { Machine } from "@upkeep/api/machines/Schema";
 import { type Move, MoveId, type MoveState } from "@upkeep/api/moves/Schema";
+import { Profile, type Session } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
 import { chipOf } from "./nav.ts";
 import {
@@ -200,7 +201,9 @@ const machineOf = (
   connected: boolean,
   tools: ReadonlyArray<string>,
   name?: string,
-  more: Partial<Pick<Machine, "awaySince" | "restart" | "lastSeen">> = {},
+  more: Partial<
+    Pick<Machine, "awaySince" | "restart" | "lastSeen" | "capabilities">
+  > = {},
 ): Machine => ({
   id: MachineId.make(id),
   ...(name !== undefined && { name }),
@@ -383,4 +386,138 @@ test("an unreachable session says when its machine is shutting down, rebooting o
   );
 
   expect(noteFor("stopped")).toBe("Box was stopped (since t5000).");
+});
+
+test("an unreachable agent's line says whether it carries on elsewhere, when and from which copy, and stops promising once the time has passed", () => {
+  const clock = (at: Date) => `t${at.getTime()}`;
+  const since = 100_000;
+  const later = since + 300_000;
+  const names = new Map([["box", "Box"]]);
+
+  const gone = (reason?: "stopped" | "shutting-down"): Machine =>
+    machineOf("box", false, [], undefined, {
+      awaySince: DateTime.makeUnsafe(since),
+      ...(reason !== undefined && {
+        restart: { reason, since: DateTime.makeUnsafe(since) },
+      }),
+      capabilities: {
+        os: "linux",
+        arch: "x64",
+        runners: [],
+        tools: [],
+        steps: [],
+        handover: true,
+      },
+    });
+
+  const copied = { at: DateTime.makeUnsafe(90_000), bytes: 10 };
+
+  const session = (more: Partial<Session> = {}): Session => ({
+    id: SessionId.make("ses_1"),
+    title: "t",
+    role: "builder",
+    owner: { coordinator: CoordinatorId.make("upkeep") },
+    why: "",
+    profile: Profile.make("stand-in/builder"),
+    machine: MachineId.make("box"),
+    runner: "headless",
+    directory: "/work",
+    state: "running",
+    startedAt: DateTime.makeUnsafe(0),
+    ...more,
+  });
+
+  const cancelled = moveOf(1, "cancelled", {
+    from: MachineId.make("box"),
+    createdAt: since + 1,
+  });
+
+  const cases: ReadonlyArray<{
+    readonly line: string;
+    readonly agent?: Partial<Session>;
+    readonly uncopied?: boolean;
+    readonly machine?: Machine;
+    readonly now?: number;
+    readonly serverStarted?: number;
+    readonly moves?: ReadonlyArray<Move>;
+  }> = [
+    {
+      line: "It carries on from another machine at about m400000, from its copy saved at m90000.",
+    },
+    {
+      machine: gone("shutting-down"),
+      line: "It carries on from another machine at about m160000, from its copy saved at m90000.",
+    },
+    // A server that started since counts the wait from there
+    {
+      serverStarted: 200_000,
+      line: "It carries on from another machine at about m500000, from its copy saved at m90000.",
+    },
+    {
+      now: later + 14_000,
+      line: "It carries on from another machine at about m400000, from its copy saved at m90000.",
+    },
+    {
+      now: later + 15_000,
+      line: "It's waiting for a machine that can take it, with its copy saved at m90000.",
+    },
+    {
+      agent: { state: "idle" },
+      line: "It's idle, so it carries on from another machine only once it has something to do, using its copy saved at m90000.",
+    },
+    {
+      agent: { state: "idle", kept: true },
+      line: "It carries on from another machine at about m400000, from its copy saved at m90000.",
+    },
+    {
+      uncopied: true,
+      line: "There's no copy of it, so it waits for Box.",
+    },
+    {
+      agent: {
+        snapshot: {
+          at: DateTime.makeUnsafe(90_000),
+          bytes: 0,
+          skipped: "Too big",
+        },
+      },
+      line: "There's no copy of it, so it waits for Box.",
+    },
+    {
+      agent: {
+        snapshot: {
+          at: DateTime.makeUnsafe(90_000),
+          bytes: 10,
+          skipped: "Too big",
+        },
+      },
+      line: "It carries on from another machine at about m400000, from an earlier copy, saved at m90000.",
+    },
+    {
+      machine: gone("stopped"),
+      line: "It stays on Box until Upkeep is started there again.",
+    },
+    { agent: { role: "coordinator" }, line: "It waits for Box." },
+    {
+      moves: [cancelled],
+      line: "Its move was cancelled, so it waits for Box.",
+    },
+  ];
+
+  expect(
+    cases.map((each) =>
+      unreachableNote(each.machine ?? gone(), names, clock, {
+        session: session({
+          ...(each.uncopied !== true && { snapshot: copied }),
+          ...each.agent,
+        }),
+        moves: each.moves ?? [],
+        serverStarted: each.serverStarted ?? 0,
+        now: each.now ?? since,
+        minute: (at) => `m${at.getTime()}`,
+      })
+        .split(/\)\. |t100000\. /)
+        .at(-1),
+    ),
+  ).toEqual(cases.map((each) => each.line));
 });

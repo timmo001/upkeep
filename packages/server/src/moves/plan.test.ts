@@ -11,20 +11,20 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { MachineId, SessionId } from "@upkeep/api/ids";
 import {
+  awayFrom,
   handOverAfter,
   handOverMargin,
+  handOverWait,
+  shutDownWait,
   stopCutOffAfter,
 } from "@upkeep/api/moves/handover";
 import { Move, MoveState, moveEnded } from "@upkeep/api/moves/Schema";
 import { Schema } from "effect";
 import {
-  awayFrom,
   cancelRefusal,
   capitalise,
   fenceWait,
   handOverList,
-  handOverWait,
-  shutDownWait,
   type Placed,
   shownFor,
   startRefusal,

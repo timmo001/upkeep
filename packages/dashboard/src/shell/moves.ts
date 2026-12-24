@@ -18,7 +18,15 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import type { Move } from "@upkeep/api/moves/Schema";
 import * as MovesService from "@upkeep/api/moves/Service";
 import { unauthorized } from "@upkeep/api/remote";
-import { type Cause, Effect, Fiber, Option, Schedule, Stream } from "effect";
+import {
+  type Cause,
+  type DateTime,
+  Effect,
+  Fiber,
+  Option,
+  Schedule,
+  Stream,
+} from "effect";
 import { applyMove } from "../sessions/moves.ts";
 import type { Connection } from "./held.ts";
 import type { Remote } from "./remote.ts";
@@ -27,6 +35,9 @@ export interface Moving {
   readonly moves: ReadonlyArray<Move>;
   /** The machines a session can move to. */
   readonly targets: ReadonlyArray<MachineId>;
+  /** When the server started, and the machine holding the session copies, as `moves.list` says. */
+  readonly since?: DateTime.Utc | undefined;
+  readonly keeper?: MachineId | undefined;
   readonly machines: ReadonlyArray<Machine>;
   readonly connection: Connection;
   /** Loads the moves and targets again, for a menu that is about to open. */
@@ -94,6 +105,8 @@ export class MovesFeed {
           this.set({
             ...this.state,
             targets: listed.targets,
+            since: listed.since,
+            keeper: listed.keeper,
             moves: listed.moves.reduce(applyMove, this.state.moves),
           });
       }).pipe(
@@ -178,6 +191,8 @@ export class MovesFeed {
         ...this.state,
         moves: list.moves.reduce<ReadonlyArray<Move>>(applyMove, []),
         targets: list.targets,
+        since: list.since,
+        keeper: list.keeper,
         machines: latest ?? all,
         connection: "connected",
       });

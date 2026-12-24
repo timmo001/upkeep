@@ -6,11 +6,19 @@
  * A move is open while it's moving, waiting for its target or landed; the
  * server keeps one that ended for an hour, which is how long a failure shows.
  */
+import type { Fact } from "@timmo001/groundwork-ui/gw-facts.ts";
 import type { MachineId, SessionId } from "@upkeep/api/ids";
 import { awayComesBack, awayDoing } from "@upkeep/api/machines/away";
 import type { Machine } from "@upkeep/api/machines/Schema";
+import {
+  awayFrom,
+  handOverEvery,
+  handOverWait,
+} from "@upkeep/api/moves/handover";
 import { type Move, moveEnded } from "@upkeep/api/moves/Schema";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
+import { since as elapsedSince } from "../live/support.ts";
 import { capitalised } from "./title.ts";
 
 /** How long a failed move shows in the chat after it ended, as the server keeps it. */
@@ -152,12 +160,92 @@ export const elsewhereOf = (
   names: namesOf(machines),
 });
 
-/** What the chat says when the machine running its session can't be reached: the machine, what it is doing and since when, from the restart its worker announced as it drained. */
+/** What the page knows of an agent whose machine is away, for the last sentence of what its chat says. */
+export interface Away {
+  readonly session: Session;
+  readonly moves: ReadonlyArray<Move>;
+  /** When the server started, when it says. */
+  readonly serverStarted: number | undefined;
+  readonly now: number;
+  /** How the planned time and the copy's read: to the minute, as neither is exact. */
+  readonly minute: (at: Date) => string;
+}
+
+/**
+ * What happens to an agent while its machine is away, by the rules the server
+ * hands it over with (`moves/Sql.ts`): whether it carries on from another
+ * machine by itself, when, and from which copy. Which machine takes it is the
+ * server's to pick, so it isn't said.
+ */
+const whatNext = (
+  machine: Machine,
+  name: string,
+  { session, moves, serverStarted, now, minute }: Away,
+): string => {
+  const reason = machine.restart?.reason;
+
+  if (reason === "stopped")
+    return `It stays on ${name} until Upkeep is started there again.`;
+
+  // The server never carries these on, and their workers send no copy
+  if (
+    session.role === "coordinator" ||
+    session.owner.run !== undefined ||
+    machine.capabilities.handover !== true
+  )
+    return `It waits for ${name}.`;
+
+  const { snapshot } = session;
+
+  if (snapshot === undefined || snapshot.bytes === 0)
+    return `There's no copy of it, so it waits for ${name}.`;
+
+  const awaySince =
+    machine.awaySince === undefined
+      ? undefined
+      : DateTime.toEpochMillis(machine.awaySince);
+
+  const from =
+    serverStarted === undefined
+      ? awaySince
+      : awayFrom(awaySince, serverStarted);
+
+  // Someone cancelled its move since the machine left, so it's left there
+  if (
+    from !== undefined &&
+    moves.some(
+      (move) =>
+        move.state === "cancelled" &&
+        move.session === session.id &&
+        move.from === machine.id &&
+        move.createdAt >= from,
+    )
+  )
+    return `Its move was cancelled, so it waits for ${name}.`;
+
+  const copy = `${snapshot.skipped === undefined ? "its copy" : "an earlier copy,"} saved at ${minute(DateTime.toDate(snapshot.at))}`;
+
+  if (session.state === "idle" && session.kept !== true)
+    return `It's idle, so it carries on from another machine only once it has something to do, using ${copy}.`;
+
+  const wait = handOverWait(reason);
+
+  if (from === undefined || wait === undefined)
+    return `It carries on from another machine, from ${copy}.`;
+
+  // The server looks only so often, so it isn't late until a look has passed
+  return now < from + wait + handOverEvery
+    ? `It carries on from another machine at about ${minute(new Date(from + wait))}, from ${copy}.`
+    : `It's waiting for a machine that can take it, with ${copy}.`;
+};
+
+/** What the chat says when the machine running its session can't be reached: the machine, what it is doing and since when, from the restart its worker announced as it drained, and, with `away`, what happens to the agent meanwhile. */
 export const unreachableNote = (
   machine: Machine | undefined,
   names: Names,
   /** How a moment reads: the page's clock, so tests can fix it. */
   clock: (at: Date) => string,
+  away?: Away,
 ): string => {
   if (machine === undefined)
     return "The machine running this session isn't reachable.";
@@ -171,10 +259,42 @@ export const unreachableNote = (
 
   const doing = awayDoing(machine);
 
-  if (doing === undefined)
-    return `${name} hasn't been reachable since ${clock(since)}.`;
+  const gone =
+    doing === undefined
+      ? `${name} hasn't been reachable since ${clock(since)}.`
+      : awayComesBack(machine)
+        ? `${name} is ${doing} (since ${clock(since)}).`
+        : `${name} was ${doing} (since ${clock(since)}).`;
 
-  return awayComesBack(machine)
-    ? `${name} is ${doing} (since ${clock(since)}). Messages show again once it's back.`
-    : `${name} was ${doing} (since ${clock(since)}).`;
+  if (away !== undefined) return `${gone} ${whatNext(machine, name, away)}`;
+
+  return doing !== undefined && awayComesBack(machine)
+    ? `${gone} Messages show again once it's back.`
+    : gone;
+};
+
+/** The row saying when a session's copy was last saved, only for one the server holds a copy of or was told why it couldn't. */
+export const savedFacts = (
+  session: Session,
+  /** The machine that holds the copies, when the server names one. */
+  keeper: string | undefined,
+  names: Names,
+  now: number,
+): ReadonlyArray<Fact> => {
+  const { snapshot } = session;
+
+  if (snapshot === undefined) return [];
+
+  const elapsed = elapsedSince(DateTime.toEpochMillis(snapshot.at), now);
+  const saved = elapsed === "now" ? "just now" : `${elapsed} ago`;
+
+  return [
+    {
+      label: `Saved on ${keeper === undefined ? "the server" : machineLabel(names, keeper)}`,
+      value:
+        snapshot.skipped === undefined
+          ? saved
+          : `${snapshot.bytes === 0 ? "Never" : saved}. The last try failed: ${snapshot.skipped}`,
+    },
+  ];
 };

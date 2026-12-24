@@ -375,6 +375,9 @@ const time = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+/** How often what the chat says of a machine that's away is drawn again. */
+const lineEvery = 5_000;
+
 /** A moment to the second, for when a machine went away. */
 const clock = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
@@ -966,6 +969,7 @@ export class Chat extends LitElement {
   /** The machines the agents' menu was last filled from, to fill an open one again when they're read. */
   private menuMoving: Moving | undefined;
 
+  private lineTimer: number | undefined;
   private readonly mover = createRef<MoveDialog>();
   private readonly focuser = createRef<FocusDialog>();
 
@@ -1160,6 +1164,7 @@ export class Chat extends LitElement {
     this.stopStreaming?.();
     this.stopStreaming = undefined;
     this.buttons.removeEventListener("change", this.onButtons);
+    window.clearTimeout(this.lineTimer);
 
     // The header outlives the chat's controls drawn in it
     if (this.bar !== undefined) render(nothing, this.bar);
@@ -2642,6 +2647,13 @@ export class Chat extends LitElement {
   override updated(changed: PropertyValues) {
     this.drawBar();
 
+    // What it says of a machine that's away changes with the time alone
+    window.clearTimeout(this.lineTimer);
+    this.lineTimer =
+      this.view.status === "unreachable"
+        ? window.setTimeout(() => this.requestUpdate(), lineEvery)
+        : undefined;
+
     if (this.movingConsumer.value !== this.menuMoving) {
       this.menuMoving = this.movingConsumer.value;
       this.agentsView.menu.refill();
@@ -3710,15 +3722,10 @@ export class Chat extends LitElement {
     if (this.view.session?.queued === true && status === "live")
       return this.queuedBanner(this.view.session);
 
-    if (status === "unreachable")
+    // Once a move holds it, the move's banner says where it is
+    if (status === "unreachable" && !this.inMove())
       return html`<p class="banner" role="status" data-banner="unreachable">
-        ${unreachableNote(
-          this.movingConsumer.value?.machines.find(
-            (each) => each.id === this.view.session?.machine,
-          ),
-          namesOf(this.movingConsumer.value?.machines ?? []),
-          (at) => clock.format(at),
-        )}
+        ${this.unreachableLine()}
       </p>`;
 
     if (this.connection === "reconnecting")
@@ -3727,6 +3734,41 @@ export class Chat extends LitElement {
       </p>`;
 
     return nothing;
+  }
+
+  /** Whether an open move holds the session followed. */
+  private inMove() {
+    const id = this.following;
+    const moving = this.movingConsumer.value;
+
+    return (
+      id !== undefined &&
+      moving !== undefined &&
+      holding(moving.moves, id) !== undefined
+    );
+  }
+
+  private unreachableLine() {
+    const { session } = this.view;
+    const moving = this.movingConsumer.value;
+
+    return unreachableNote(
+      moving?.machines.find((each) => each.id === session?.machine),
+      namesOf(moving?.machines ?? []),
+      (at) => clock.format(at),
+      session === undefined || session.queued === true
+        ? undefined
+        : {
+            session,
+            moves: moving?.moves ?? [],
+            serverStarted:
+              moving?.since === undefined
+                ? undefined
+                : DateTime.toEpochMillis(moving.since),
+            now: Date.now(),
+            minute: (at) => time.format(at),
+          },
+    );
   }
 
   /** Whether the reply is the newest one in a session still at work, so a call with no result is still running. */
