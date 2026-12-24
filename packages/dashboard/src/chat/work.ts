@@ -113,6 +113,8 @@ const icons: Record<ToolKind, string> = {
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+const sentHeading = "What the agent was sent";
+
 const iconOf = (group: Group) => {
   if (notesOnly(group)) return phInfo;
 
@@ -439,6 +441,35 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
     @toggle=${onToggle(view, key, fallback)}
   >
     ${lead} ${failed}
+  </gw-expansion>`;
+};
+
+/** The same row before the message is there to open, so it lands without moving. */
+export const sendingRow = () =>
+  html`<gw-expansion class="step" heading=${sentHeading} inert>
+    ${glyph(phInfo)}
+  </gw-expansion>`;
+
+/** What a command expanded to, shut behind one row under what was typed. */
+export const sentRow = (id: string, text: string, view: WorkView) => {
+  const key = `sent:${id}`;
+
+  return html`<gw-expansion
+    class="step"
+    data-sent
+    heading=${sentHeading}
+    ?open=${view.open(key, false)}
+    .draw=${(target: HTMLElement) =>
+      render(
+        html`<upkeep-code-block
+          label="Text"
+          .content=${text}
+        ></upkeep-code-block>`,
+        target,
+      )}
+    @toggle=${onToggle(view, key, false)}
+  >
+    ${glyph(phInfo)}
   </gw-expansion>`;
 };
 

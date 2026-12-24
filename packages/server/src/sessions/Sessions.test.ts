@@ -1189,6 +1189,54 @@ test("a command runs once per key, /compact is Upkeep's own, and what OpenCode r
   expect(result.compacts).toEqual([result.worker.id]);
 });
 
+test("a command's message keeps what was typed, in its own session only", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin({ title: "A worker" });
+      const other = yield* begin({ title: "Another" });
+
+      const send = (key: string, session: SessionId, text: string) =>
+        sessions.command({ key, session, name: "init", text });
+
+      const own = yield* send("c-1", worker.id, "the login bug");
+      const theirs = yield* send("c-2", other.id, "something else");
+
+      // The keys are pruned after a while, which mustn't take the words along
+      const sql = yield* SqlClient.SqlClient;
+
+      yield* sql`DELETE FROM session_says`;
+
+      yield* Ref.set(
+        fixture.transcript,
+        [own, theirs].map(({ message = "" }) => ({
+          id: message,
+          role: "user" as const,
+          text: "A page of instructions",
+          at: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+        })),
+      );
+
+      const read = yield* sessions.transcript({
+        session: worker.id,
+        limit: 10,
+      });
+
+      const followed = yield* Stream.runCollect(
+        sessions.follow({ session: worker.id }),
+      );
+
+      return { read: read.messages, followed: Array.from(followed) };
+    }),
+  );
+
+  const typed = [{ name: "init", text: "the login bug" }, undefined];
+
+  expect(result.read.map((each) => each.command)).toEqual(typed);
+  expect(result.followed.map((each) => each.command)).toEqual(typed);
+});
+
 test("a worker built before the catalogue methods is WorkerOutdated", async () => {
   const result = await run(
     Effect.gen(function* () {

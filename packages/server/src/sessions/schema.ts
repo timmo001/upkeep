@@ -10,7 +10,9 @@
  * start's key as long as the session it made, `session_says` the keys of
  * his messages (and the dedupe keys of answers and daily checks) for 7 days,
  * and `session_wakes` the wakes waiting on a machine, each with the key its
- * delivery will carry. `session_queued` holds each start waiting for a
+ * delivery will carry. `session_commands` holds what was typed for each
+ * message a command made, as long as the session itself, which is never
+ * removed: OpenCode keeps only what it expanded to. `session_queued` holds each start waiting for a
  * machine with room: what it was asked with, and the key and machine of the
  * attempt under way, so one cut short by a restart isn't started twice. Its
  * `sessions` row has `queued` set till it launches or ends.
@@ -68,6 +70,13 @@ export const statements: ReadonlyArray<string> = [
     at TEXT NOT NULL
   ) STRICT`,
   `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+  `CREATE TABLE IF NOT EXISTS session_commands (
+    session TEXT NOT NULL,
+    message TEXT NOT NULL,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (session, message)
+  ) STRICT`,
   `CREATE TABLE IF NOT EXISTS session_queued (
     session TEXT PRIMARY KEY,
     spec TEXT NOT NULL,

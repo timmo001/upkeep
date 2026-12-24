@@ -77,6 +77,7 @@ import {
   type SessionNotFound,
   type SkillsRefused,
   type TranscriptMessage,
+  type TypedCommand,
   type WorkerOutdated,
   waitingStart,
 } from "@upkeep/api/sessions/Schema";
@@ -220,16 +221,19 @@ import {
 import { Catalogs, type Source } from "./catalogs.ts";
 import { FromUpkeep } from "./from-upkeep.ts";
 import { withoutItems } from "./items.ts";
-import { exportSession, textWithSkills } from "./export.ts";
+import { exportSession } from "./export.ts";
 import "../sessions/rename.ts";
 import type { RenameDialog } from "../sessions/rename.ts";
 import { enrich } from "./rich.ts";
 import {
   applyMessage,
   empty,
+  madeSince,
   mergeLatest,
   prependPage,
+  saidText,
   textPrint,
+  textWithSkills,
   type Transcript,
 } from "./transcript.ts";
 import {
@@ -246,6 +250,8 @@ import {
   allOpen,
   foldKeys,
   workGroup,
+  sendingRow,
+  sentRow,
   workStyles,
   type WorkView,
 } from "./work.ts";
@@ -885,6 +891,17 @@ export class Chat extends LitElement {
   private readonly attached = new Map<string, ReadonlyArray<Attached>>();
   /** How many bytes of a message's files have gone, by its key, while they're going. */
   private readonly uploading = new Map<string, number>();
+  /** The commands being sent, by their message's key, with the messages their session had then. */
+  private readonly running = new Map<
+    string,
+    {
+      readonly session: SessionId;
+      readonly command: TypedCommand;
+      readonly had: ReadonlySet<string>;
+    }
+  >();
+  /** What was typed for each message this page's commands made. */
+  private readonly typed = new Map<string, TypedCommand>();
   /** The listed pictures' object URLs by file id; unset while one is being fetched. */
   private readonly pictures = new Map<string, string | undefined>();
   /** The listed files that couldn't be fetched when asked for. */
@@ -2234,6 +2251,13 @@ export class Chat extends LitElement {
     const files = this.attached.get(key) ?? [];
     const server = serverOf(this.serverConsumer.value);
     const session = coordinator.session;
+    const { running, typed } = this;
+
+    // The messages a session on show has, to tell which a command then makes
+    const shownIn = (to: SessionId) =>
+      this.view.session?.id === to && this.view.status === "live"
+        ? new Set(this.view.transcript.messages.map((each) => each.id))
+        : undefined;
 
     // Ahead of the message, which names them by id; a retry sends them again
     const uploading = Effect.tryPromise({
@@ -2280,7 +2304,15 @@ export class Chat extends LitElement {
           return { how: "said" as const };
         }
 
-        const done = yield* sessions.command({ ...carried, ...command });
+        const had = shownIn(to);
+
+        if (had !== undefined) running.set(key, { session: to, command, had });
+
+        const done = yield* sessions
+          .command({ ...carried, ...command })
+          .pipe(Effect.ensuring(Effect.sync(() => running.delete(key))));
+
+        if (done.message !== undefined) typed.set(done.message, command);
 
         return { how: "ran" as const, message: done.message };
       });
@@ -2566,7 +2598,12 @@ export class Chat extends LitElement {
         agents,
       };
 
-      const entries = this.entries(transcript.messages);
+      const { messages: shown, ahead } = this.asTyped(
+        transcript.messages,
+        session?.id,
+      );
+
+      const entries = this.entries(shown);
 
       const messages = entries.flatMap((entry) =>
         entry.kind === "turn" ? entry.turn.messages : [entry.message],
@@ -2614,7 +2651,9 @@ export class Chat extends LitElement {
         ...(scope === undefined
           ? []
           : pendingOf(this.outbox, scope).filter(
-              (entry) => own !== undefined || entry.status !== "sent",
+              (entry) =>
+                !ahead.has(entry.key) &&
+                (own !== undefined || entry.status !== "sent"),
             )
         ).map((entry) => ({ key: `pending:${entry.key}`, pending: entry })),
       ];
@@ -2711,7 +2750,7 @@ export class Chat extends LitElement {
 
     const next: Rendered = {
       print,
-      html: renderMarkdown(withLinks(message.text, imagesOf(message))),
+      html: renderMarkdown(withLinks(saidText(message), imagesOf(message))),
       renders: (known?.renders ?? 0) + 1,
     };
 
@@ -2859,7 +2898,7 @@ export class Chat extends LitElement {
     const { html: body, renders } = this.markup(message);
     const held = askedHeld(message.parts);
     const open = this.openConsumer.value;
-    const long = isLong(message.text);
+    const long = isLong(saidText(message));
     const folded = long && !this.unfolded.has(message.id);
     const images = imagesOf(message);
     const files = filesOf(message);
@@ -2871,7 +2910,7 @@ export class Chat extends LitElement {
       ?data-clamped=${folded}
     >
       ${
-        message.text === "" && skills.length > 0
+        saidText(message) === "" && skills.length > 0
           ? nothing
           : html`<div
               class="body"
@@ -2937,6 +2976,11 @@ export class Chat extends LitElement {
           : nothing
       }
       ${
+        message.command === undefined
+          ? nothing
+          : sentRow(message.id, message.text, this.workView(false))
+      }
+      ${
         held === undefined
           ? nothing
           : html`<gw-button
@@ -2950,6 +2994,44 @@ export class Chat extends LitElement {
             >`
       }
     </div>`;
+  }
+
+  /**
+   * The messages with what was typed for those this page's commands made, as
+   * the server's word may come after the message. `ahead` is the keys of the
+   * commands still being sent whose message is already there.
+   */
+  private asTyped(
+    messages: ReadonlyArray<TranscriptMessage>,
+    session: SessionId | undefined,
+  ) {
+    const typed = new Map(this.typed);
+    const ahead = new Set<string>();
+
+    for (const [key, sending] of this.running) {
+      if (sending.session !== session) continue;
+
+      const made = madeSince(messages, sending.had, sending.command);
+
+      if (made === undefined) continue;
+
+      typed.set(made, sending.command);
+      ahead.add(key);
+    }
+
+    return {
+      ahead,
+      messages:
+        typed.size === 0
+          ? messages
+          : messages.map((message) => {
+              const command = typed.get(message.id);
+
+              return command === undefined || message.command !== undefined
+                ? message
+                : Object.assign({}, message, { command });
+            }),
+    };
   }
 
   /** A person's message. */
@@ -3289,6 +3371,12 @@ export class Chat extends LitElement {
                   </li>`,
               )}
             </ul>`
+      }
+      ${
+        entry.command !== undefined &&
+        (entry.status === "sending" || entry.status === "sent")
+          ? sendingRow()
+          : nothing
       }
       ${actions}
     </article>`;

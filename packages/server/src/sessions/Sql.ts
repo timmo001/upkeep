@@ -435,6 +435,91 @@ export const layerSql = Layer.effectContext(
       PubSub.shutdown,
     );
 
+    /** A command's message whose id has just been learned. */
+    const commandMade = yield* Effect.acquireRelease(
+      PubSub.unbounded<{
+        readonly session: string;
+        readonly message: string;
+      }>(),
+      PubSub.shutdown,
+    );
+
+    /** Keeps what was typed for the message a command made, which holds only what it expanded to. */
+    const recordCommand = Effect.fnUntraced(function* (
+      message: string,
+      { session, name, text }: RunCommand,
+    ) {
+      yield* sql`INSERT INTO session_commands (session, message, name, text)
+        VALUES (${session}, ${message}, ${name}, ${text})
+        ON CONFLICT (session, message) DO NOTHING`.pipe(Effect.orDie);
+      yield* PubSub.publish(commandMade, { session, message });
+    });
+
+    const withCommands = Effect.fnUntraced(function* (
+      session: string,
+      messages: ReadonlyArray<TranscriptMessage>,
+    ) {
+      if (!messages.some((message) => message.role === "user")) return messages;
+
+      const rows = yield* sql<{
+        readonly message: string;
+        readonly name: string;
+        readonly text: string;
+      }>`SELECT message, name, text FROM session_commands WHERE session = ${session}`.pipe(
+        Effect.orDie,
+      );
+
+      const typed = new Map(
+        rows.map(({ message, name, text }) => [message, { name, text }]),
+      );
+
+      return messages.map((message) => {
+        const command =
+          message.role === "user" ? typed.get(message.id) : undefined;
+
+        return command === undefined
+          ? message
+          : Object.assign({}, message, { command });
+      });
+    });
+
+    /**
+     * A followed session's messages with their commands. A message can come
+     * before the worker has answered with its id, so it goes out again once
+     * that's known.
+     */
+    const followCommands = <E>(
+      session: string,
+      messages: Stream.Stream<TranscriptMessage, E>,
+    ) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const made = yield* PubSub.subscribe(commandMade);
+          const said = new Map<string, TranscriptMessage>();
+
+          return Stream.merge(
+            messages,
+            Stream.fromSubscription(made).pipe(
+              Stream.filter((each) => each.session === session),
+              Stream.map((each) => each.message),
+            ),
+            { haltStrategy: "left" },
+          ).pipe(
+            // One at a time, so a message sent again never overtakes itself
+            Stream.mapEffect((next) => {
+              const message = Predicate.isString(next) ? said.get(next) : next;
+
+              if (message === undefined) return Effect.succeed([]);
+
+              if (message.role === "user") said.set(message.id, message);
+
+              return withCommands(session, [message]);
+            }),
+            Stream.flattenIterable,
+          );
+        }),
+      );
+
     const delivery = yield* Semaphore.make(1);
     const returning = yield* Semaphore.make(1);
     /** One pass over the waiting starts at a time, so none is launched twice. */
@@ -1079,7 +1164,7 @@ export const layerSql = Layer.effectContext(
                 message: wake.message,
                 ...(extra.skills !== undefined && { skills: extra.skills }),
                 ...files,
-              })
+              }).pipe(Effect.as(undefined))
             : client.value["worker.command"]({
                 key: command.key,
                 session: command.session,
@@ -1103,6 +1188,13 @@ export const layerSql = Layer.effectContext(
             ? ("ended" as const)
             : ("nothing" as const);
         }
+
+        if (
+          command !== undefined &&
+          Result.isSuccess(sent) &&
+          sent.success?.message !== undefined
+        )
+          yield* recordCommand(sent.success.message, command);
 
         yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
           Effect.orDie,
@@ -4067,11 +4159,13 @@ export const layerSql = Layer.effectContext(
       if (waitingStart(read.id))
         return { session: input.session, messages: [] };
 
-      return yield* viaWorker(read.machine, (worker) =>
+      const page = yield* viaWorker(read.machine, (worker) =>
         worker["worker.transcript"](
           Object.assign({}, input, { session: decodeSessionId(read.id) }),
         ),
       ).pipe(Effect.mapError(() => noRunner(read)));
+
+      return { ...page, messages: yield* withCommands(read.id, page.messages) };
     });
 
     /** Says nothing until the waiting start launches or is cancelled, then ends. */
@@ -4106,10 +4200,13 @@ export const layerSql = Layer.effectContext(
                     Option.match({
                       onNone: () => Stream.fail(noRunner(row)),
                       onSome: (worker) =>
-                        worker["worker.followSession"](
-                          Object.assign({}, input, {
-                            session: decodeSessionId(row.id),
-                          }),
+                        followCommands(
+                          row.id,
+                          worker["worker.followSession"](
+                            Object.assign({}, input, {
+                              session: decodeSessionId(row.id),
+                            }),
+                          ),
                         ).pipe(Stream.mapError(() => noRunner(row))),
                     }),
                   ),
@@ -4428,6 +4525,9 @@ export const layerSql = Layer.effectContext(
 
         return yield* noRunner(row);
       }
+
+      if (done.success.message !== undefined)
+        yield* recordCommand(done.success.message, input);
 
       yield* claimKey(key, row.id, done.success.message);
       yield* pruneKeys;

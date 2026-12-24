@@ -372,6 +372,14 @@ export const FilePart = Schema.Struct({
 
 export interface FilePart extends Schema.Schema.Type<typeof FilePart> {}
 
+/** A slash command as it was typed: its name without the slash, and the words after it. */
+export const TypedCommand = Schema.Struct({
+  name: Schema.NonEmptyString,
+  text: Schema.String,
+});
+
+export interface TypedCommand extends Schema.Schema.Type<typeof TypedCommand> {}
+
 /** One message in a session's transcript, as OpenCode keeps it. */
 export const TranscriptMessage = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -391,6 +399,11 @@ export const TranscriptMessage = Schema.Struct({
       Schema.Struct({ id: Schema.NonEmptyString, name: Schema.String }),
     ),
   ),
+  /**
+   * The command that made this message, filled in by the server: `text` is
+   * what it expanded to.
+   */
+  command: Schema.optionalKey(TypedCommand),
   /** The `<provider>/<id>` that wrote a reply; left out by an older worker. */
   model: Schema.optionalKey(Schema.String),
   /** What the turn failed with, from OpenCode's record; left out by an older worker. */

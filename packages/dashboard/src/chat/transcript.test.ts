@@ -3,7 +3,7 @@
  * applied in order, give the final messages; applying one again changes
  * nothing; and an older page put in front never reorders what's there.
  */
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
@@ -12,10 +12,28 @@ import {
   applyMessage,
   empty,
   fromPage,
+  markdownOf,
   mergeLatest,
   prependPage,
+  textWithSkills,
   type Transcript,
 } from "./transcript.ts";
+
+test("Copy and Export take what was typed for a command's message", () => {
+  const message = {
+    id: "msg_1",
+    role: "user" as const,
+    text: "A page of instructions",
+    command: { name: "triage", text: "the login bug" },
+    at: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+  };
+
+  const markdown = markdownOf("Title", "Agent", [message]);
+
+  expect(textWithSkills(message)).toBe("/triage the login bug");
+  expect(markdown).toContain("/triage the login bug");
+  expect(markdown).not.toContain(message.text);
+});
 
 const message = (id: string, text: string): TranscriptMessage => ({
   id,

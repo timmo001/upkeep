@@ -2,9 +2,9 @@
 import type { SessionId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
-import { DateTime, Effect } from "effect";
+import { Effect } from "effect";
 import { save } from "./files.ts";
-import { noteOf } from "./parts.ts";
+import { markdownOf } from "./transcript.ts";
 
 const perPage = 100;
 
@@ -29,45 +29,6 @@ const whole = Effect.fnUntraced(function* (session: SessionId) {
 
   return [...messages.values()].toReversed();
 });
-
-/** A message's text as Copy and Export give it, with a line naming its skills. */
-export const textWithSkills = ({ text, skills }: TranscriptMessage) => {
-  if (skills === undefined || skills.length === 0) return text;
-
-  const line = `Skills: ${skills.map((skill) => `\`${skill.name}\``).join(", ")}`;
-
-  return text === "" ? line : `${text}\n\n${line}`;
-};
-
-export const markdownOf = (
-  title: string,
-  name: string,
-  messages: ReadonlyArray<TranscriptMessage>,
-) => {
-  const who = { user: "You", assistant: name, system: "System" };
-
-  return [
-    `# ${title}`,
-    ...messages.flatMap((message) => {
-      // A note is its one line, not all it brought with it
-      const text =
-        message.role === "system"
-          ? (noteOf(message.id, message.text)[0]?.summary ?? "")
-          : textWithSkills(message).trim();
-
-      return text === ""
-        ? []
-        : [
-            `## ${who[message.role]} (${DateTime.formatLocal(message.at, {
-              dateStyle: "medium",
-              timeStyle: "short",
-              locale: "en-GB",
-            })})\n\n${text}`,
-          ];
-    }),
-    "",
-  ].join("\n\n");
-};
 
 /** Reads the transcript and saves it under the session's title. */
 export const exportSession = (

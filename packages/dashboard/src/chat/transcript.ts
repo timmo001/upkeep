@@ -7,8 +7,12 @@
  * prepends without moving what's there. A change that leaves a message as it
  * was returns the same transcript, so the view can tell nothing happened.
  */
-import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import type {
+  TranscriptMessage,
+  TypedCommand,
+} from "@upkeep/api/sessions/Schema";
 import { DateTime } from "effect";
+import { noteOf } from "./parts.ts";
 
 export interface Transcript {
   /** Oldest first. */
@@ -24,6 +28,82 @@ export interface Page {
 }
 
 export const empty: Transcript = { messages: [], older: undefined };
+
+/** A command as it was typed. */
+export const typedText = ({ name, text }: TypedCommand) =>
+  text === "" ? `/${name}` : `/${name} ${text}`;
+
+/** A message's words as the person reads them: a command's are what was typed. */
+export const saidText = ({ command, text }: TranscriptMessage) =>
+  command === undefined ? text : typedText(command);
+
+/** A message's text as Copy and Export give it, with a line naming its skills. */
+export const textWithSkills = (message: TranscriptMessage) => {
+  const said = saidText(message);
+  const { skills } = message;
+
+  if (skills === undefined || skills.length === 0) return said;
+
+  const line = `Skills: ${skills.map((skill) => `\`${skill.name}\``).join(", ")}`;
+
+  return said === "" ? line : `${said}\n\n${line}`;
+};
+
+/** A session's messages, oldest first, as the Markdown `/export` saves. */
+export const markdownOf = (
+  title: string,
+  name: string,
+  messages: ReadonlyArray<TranscriptMessage>,
+) => {
+  const who = { user: "You", assistant: name, system: "System" };
+
+  return [
+    `# ${title}`,
+    ...messages.flatMap((message) => {
+      // A note is its one line, not all it brought with it
+      const text =
+        message.role === "system"
+          ? (noteOf(message.id, message.text)[0]?.summary ?? "")
+          : textWithSkills(message).trim();
+
+      return text === ""
+        ? []
+        : [
+            `## ${who[message.role]} (${DateTime.formatLocal(message.at, {
+              dateStyle: "medium",
+              timeStyle: "short",
+              locale: "en-GB",
+            })})\n\n${text}`,
+          ];
+    }),
+    "",
+  ].join("\n\n");
+};
+
+/**
+ * The message a command still being sent has made, before its id is known:
+ * the person's first of those that came after the ones it `had`.
+ */
+export const madeSince = (
+  messages: ReadonlyArray<TranscriptMessage>,
+  had: ReadonlySet<string>,
+  sent: TypedCommand,
+) => {
+  let made: string | undefined;
+
+  for (const message of messages.toReversed()) {
+    if (had.has(message.id)) break;
+
+    if (
+      message.role === "user" &&
+      (message.command === undefined ||
+        typedText(message.command) === typedText(sent))
+    )
+      made = message.id;
+  }
+
+  return made;
+};
 
 const hash = (text: string) => {
   let value = 0x811c9dc5;
@@ -44,14 +124,19 @@ export const fingerprint = (message: TranscriptMessage) => {
   return `${message.role}.${message.text.length}.${hash(message.text)}.${parts.length}.${hash(parts)}`;
 };
 
-/** The same for its text alone, which is all its Markdown depends on. */
-export const textPrint = (message: TranscriptMessage) =>
-  `${message.text.length}.${hash(message.text)}`;
+/** The same for what it says alone, which is all its Markdown depends on. */
+export const textPrint = (message: TranscriptMessage) => {
+  const said = saidText(message);
+
+  return `${said.length}.${hash(said)}`;
+};
 
 const same = (a: TranscriptMessage, b: TranscriptMessage) =>
   a === b ||
   (a.role === b.role &&
     a.text === b.text &&
+    a.command?.name === b.command?.name &&
+    a.command?.text === b.command?.text &&
     DateTime.toEpochMillis(a.at) === DateTime.toEpochMillis(b.at) &&
     JSON.stringify(a.parts) === JSON.stringify(b.parts));
 
