@@ -330,11 +330,15 @@ export const make = Effect.gen(function* () {
     const activity = working ? activityOf(messages) : undefined;
 
     // OpenCode works the share out from the last finished step, so while it
-    // works there's nothing new to read until another one finishes
-    const step = messages.find(
+    // works there's nothing new to read until another one finishes. A
+    // compaction since then empties the window, so that step no longer counts
+    const last = messages.find(
       (message) =>
-        message.type === "assistant" && message.time.completed !== undefined,
-    )?.id;
+        message.type === "compaction" ||
+        (message.type === "assistant" && message.time.completed !== undefined),
+    );
+
+    const step = last?.type === "assistant" ? last.id : undefined;
 
     const reading =
       !archived &&
