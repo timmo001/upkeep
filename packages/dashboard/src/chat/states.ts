@@ -14,8 +14,7 @@ export const stateStyles = css`
     gap: var(--gw-space-5, 1.25rem);
     max-width: var(--reading);
     margin-inline: auto;
-    padding: var(--gw-space-4, 1rem) var(--gw-space-3, 0.75rem);
-    box-sizing: border-box;
+    padding-block: var(--gw-space-4, 1rem);
   }
 
   .skeleton gw-skeleton {

@@ -10,15 +10,9 @@ import { css, html, nothing } from "lit";
 import { phCheck, phCopy } from "../icons.ts";
 
 export const messageRowStyles = css`
-  .frame {
-    container-type: inline-size;
-    --reading: 52rem;
-  }
-
-  @container (min-width: 70rem) {
-    .frame {
-      --reading: 60rem;
-    }
+  /* The chat box's own width, so their edges line up */
+  :host {
+    --reading: 60rem;
   }
 
   .column {

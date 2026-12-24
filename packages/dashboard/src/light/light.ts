@@ -208,11 +208,6 @@ export class Light extends LitElement {
 
     ${stateStyles}
 
-    /* The thread already keeps its sides off the edges */
-    .skeleton {
-      padding-inline: 0;
-    }
-
     .problem {
       box-sizing: border-box;
       inline-size: 100%;
@@ -912,7 +907,7 @@ export class Light extends LitElement {
     return html`
       ${this.sheet ? nothing : this.barView()}
       <div
-        class="thread frame"
+        class="thread"
         tabindex="0"
         role="log"
         aria-label="Your requests and replies"

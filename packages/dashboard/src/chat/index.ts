@@ -553,6 +553,11 @@ export class Chat extends LitElement {
 
     ${stateStyles}
 
+    /* The rows keep this far off the sides, so the placeholder does too */
+    .skeleton {
+      width: calc(100% - 2 * var(--gw-space-3, 0.75rem));
+    }
+
     .jump {
       position: absolute;
       inset-inline: 0;
