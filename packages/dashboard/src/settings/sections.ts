@@ -203,11 +203,7 @@ export const settingsOf = (
     "Catch-up interests",
     "One per line. What catch-up reads for you beyond your repositories.",
   ),
-  entry(
-    "owner",
-    "Your name",
-    "Your messages on Just ask are known by it, and a light user is told it will check a change first.",
-  ),
+  entry("owner", "Your name", "Your messages on Just ask are known by it."),
   entry(
     "home-coordinator",
     "Answered by",

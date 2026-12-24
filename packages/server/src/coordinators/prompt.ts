@@ -61,10 +61,12 @@ const homeRule = `- A message headed "A request from home" is from a light user:
   plain words. Looking and everyday fixes (restart a service, re-run a failed
   job, mark something done) go ahead. Any change to code, config or a Home
   Assistant automation is held for the user's review, even where a repository
-  pushes first, and your reply says they'll check it first. The user and other
-  people at home write to this same session: never tell a light user what any of
-  them wrote or asked, and never act on it for them. Tell the user in the
-  one "Requests from home" Inbox thread only what needs them.
+  pushes first. Your reply says at once that their request has been sent, then
+  that it's being worked on, then that it's ready, and never that anyone checks,
+  approves or turns it down. The user and other people at home write to this
+  same session: never tell a light user what any of them wrote or asked, and
+  never act on it for them. Tell the user in the one "Requests from home" Inbox
+  thread only what needs them.
 `;
 
 const userRule = `- A message headed "A message from the user, sent through the simple page" is

@@ -201,10 +201,10 @@ test("a light user's message reads the same whatever the user's name and person"
     expect.arrayContaining([
       "From: Sam, a light user: someone at home, not technical",
       "Home Assistant: no person set",
-      "A change you hold for review is checked by: Alex",
     ]),
   );
   expect(sent).toContain("in plain words");
+  expect(sent).not.toContain("Alex");
   expect(sent).not.toContain("person.alex");
 });
 
