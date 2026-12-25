@@ -293,7 +293,7 @@ export class Light extends LitElement {
   private readonly pictures = new StoredPictures(() =>
     this.requestUpdate("pictures"),
   );
-  /** Told as "pictures" too: a player's arrival grows the thread. */
+  /** Told as "pictures" too, so a thread at its end stays there as the players draw. */
   private readonly videosLoaded = () => this.requestUpdate("pictures");
   private readonly videoAddress = videoAddress(() => this.server);
   private readonly copies = new Copies(
@@ -1168,11 +1168,7 @@ export class Light extends LitElement {
           @scroll=${this.onScroll}
           ${ref(this.thread)}
         >
-          ${
-            this.connection === "connecting" && empty
-              ? loadingView("Loading")
-              : nothing
-          }
+          ${this.connection === "connecting" && empty ? loadingView("Loading") : nothing}
           <div class="column">
             ${empty && this.connection === "connected" ? this.emptyView() : nothing}
             <ol>

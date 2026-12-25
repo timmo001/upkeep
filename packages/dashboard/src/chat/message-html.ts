@@ -15,7 +15,7 @@ import type { RequestFile } from "@upkeep/api/files";
 import { css, noChange } from "lit";
 import { type ChildPart, Directive, directive } from "lit/directive.js";
 import type { Shown } from "./picture-viewer.ts";
-import { loadPlayer } from "./video.ts";
+import { fillVideoFrame, loadPlayer } from "./video.ts";
 
 const foldKey = (scope: string, fold: Element) =>
   `fold:${scope}:${fold.getAttribute("data-fold")}`;
@@ -97,7 +97,7 @@ export const fillKept = (
     readonly address: (file: RequestFile) => string | undefined;
     readonly player: {
       readonly address: ResolveVideo;
-      /** Runs when the player's code first arrives. */
+      /** Runs once the player's code arrives or can't be loaded. */
       readonly loaded: () => void;
     };
   },
@@ -111,6 +111,7 @@ export const fillKept = (
     video.name = kept.name;
     video.src = kept.id;
     video.resolveSrc = player.address;
+    fillVideoFrame(video, kept.name);
     loadPlayer(player.loaded);
   }
 
