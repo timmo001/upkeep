@@ -469,6 +469,7 @@ const actPins = Effect.fn("drift.actPins")(function* (
           "--porcelain=v1",
           "-z",
           "--untracked-files=all",
+          "--ignore-submodules=dirty",
         ]);
 
         const outside = outsidePins(changedFiles(status), data.pins);
@@ -476,6 +477,8 @@ const actPins = Effect.fn("drift.actPins")(function* (
         if (outside.length > 0) {
           yield* gitRun(["reset", "--hard", "--quiet"]);
           yield* gitRun(["clean", "-fdq"]);
+          // A submodule the update moved would go into the next pin's commit
+          yield* checkouts.checkoutSubmodules(worktree);
           kept.push(keep(pin, branch, "review", needsReview(data, outside)));
           yield* log.info(
             `${data.tool} ${data.to}: its update changed ${outside.join(", ")}, kept for a review`,

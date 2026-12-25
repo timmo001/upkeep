@@ -440,6 +440,8 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
 
   const keep = (reason: string) =>
     resetTo(path, mark).pipe(
+      // A move that failed left none checked out, and the next group needs them
+      Effect.andThen(input.checkouts.checkoutSubmodules(worktree)),
       Effect.andThen(
         host.log.warn(`${repo}: renovate/${group.branch} kept: ${reason}`),
       ),

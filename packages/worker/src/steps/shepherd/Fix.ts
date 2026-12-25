@@ -935,6 +935,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             .pipe(Effect.ignore);
           conflicted = true;
         } else {
+          // A kept worktree's submodules are out, and `add -A` would undo a bump the base brought
+          yield* checkouts.checkoutSubmodules(base);
+
           const merging = yield* git
             .attempt(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], {
               cwd: base.path,

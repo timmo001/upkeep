@@ -267,6 +267,7 @@ const checkouts = Layer.succeed(
     release: unused,
     open: unused,
     install: () => Effect.void,
+    checkoutSubmodules: () => Effect.void,
     commit: unused,
     commits: unused,
     push: unused,

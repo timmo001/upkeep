@@ -20,10 +20,12 @@ import { Effect, Layer, ManagedRuntime, Option } from "effect";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import {
   layer as checkoutsLayer,
+  originOf,
   outsidePush,
   removeRoot,
   repoSlug,
   seedOrigin,
+  sh,
   tempRoot,
 } from "../../checkouts/testing.ts";
 import { layerOf as configLayer } from "../../runtime/Config.ts";
@@ -105,12 +107,20 @@ const checksPass = Layer.succeed(
 );
 
 /** Runs `act` on `findings` for `acme/b`, whose pin update fails, and what it left behind. */
-const acted = async (findings: ReadonlyArray<Finding>, hold: boolean) => {
+const acted = async <A = undefined>(
+  findings: ReadonlyArray<Finding>,
+  hold: boolean,
+  origin?: {
+    readonly seed: (root: string) => void;
+    readonly read: (root: string) => A;
+  },
+) => {
   const root = tempRoot();
 
   seedOrigin(root, repo);
   outsidePush(root, repo, "main", "tooling.yml", tooling);
   outsidePush(root, repo, "main", "fail.sh", "echo nope >&2\nexit 1\n");
+  origin?.seed(root);
 
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(
@@ -172,6 +182,7 @@ const acted = async (findings: ReadonlyArray<Finding>, hold: boolean) => {
           branch: Option.getOrUndefined(
             yield* state.get(`branch/${repo}`, Branches.BranchesState),
           ),
+          read: origin?.read(root),
         };
       }).pipe(Effect.provideService(CurrentRun, current)),
     );
@@ -227,4 +238,87 @@ test("a run of nothing but a failed pin move fails, and says parked only when it
   expect(held.result.outcome).toBe("failed");
   expect(held.result.summary).not.toContain("parked");
   expect(held.parks).toEqual([]);
+});
+
+test("a submodule that a rejected update moved stays out of the next pin's commit", async () => {
+  const library = repoSlug("acme/lib");
+  const before = process.env["GIT_ALLOW_PROTOCOL"];
+  let pinned = "";
+
+  const moving = (
+    tool: string,
+    update: string,
+    paths: ReadonlyArray<string>,
+  ): Finding => ({
+    key: `drift:${repo}:pins:${tool}`,
+    kind: "pins",
+    summary: `${tool} moved from v1.0.0 to v1.1.0`,
+    repo,
+    data: dataOf({
+      tool,
+      from: "v1.0.0",
+      to: "v1.1.0",
+      update,
+      pins: paths,
+    }),
+  });
+
+  process.env["GIT_ALLOW_PROTOCOL"] = "file";
+
+  try {
+    // The second pin may change the submodule, so the first's move would pass as its own
+    const { read } = await acted(
+      [
+        moving("up/a", "sh ./move.sh", ["pins/**"]),
+        moving("up/b", "true", ["vendor/lib"]),
+      ],
+      false,
+      {
+        seed: (root) => {
+          const clone = `${root}/submodule`;
+
+          seedOrigin(root, library);
+          sh(root, ["clone", "--quiet", originOf(root, repo), clone]);
+          sh(clone, [
+            "submodule",
+            "--quiet",
+            "add",
+            `file://${originOf(root, library)}`,
+            "vendor/lib",
+          ]);
+          sh(clone, ["commit", "--quiet", "-m", "Add a submodule"]);
+          sh(clone, ["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+          pinned = sh(clone, ["rev-parse", "HEAD:vendor/lib"]);
+          outsidePush(
+            root,
+            repo,
+            "main",
+            "tooling.yml",
+            [
+              "tools:",
+              "  - repo: up/a",
+              "    reviewed: v1.0.0",
+              "  - repo: up/b",
+              "    reviewed: v1.0.0",
+              "",
+            ].join("\n"),
+          );
+          outsidePush(
+            root,
+            repo,
+            "main",
+            "move.sh",
+            "git -C vendor/lib -c user.name=a -c user.email=a@example.test -c commit.gpgsign=false commit --quiet --allow-empty -m moved\n",
+          );
+        },
+        read: (root) =>
+          sh(originOf(root, repo), ["rev-parse", "main:vendor/lib"]),
+      },
+    );
+
+    expect(read).toBe(pinned);
+  } finally {
+    if (before === undefined) delete process.env["GIT_ALLOW_PROTOCOL"];
+    else process.env["GIT_ALLOW_PROTOCOL"] = before;
+  }
 });

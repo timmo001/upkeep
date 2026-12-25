@@ -21,6 +21,7 @@ import {
   DateTime,
   Effect,
   Exit,
+  Logger,
   Option,
   Predicate,
   Schema,
@@ -979,6 +980,103 @@ test("a mirror unused for 30 days is deleted at the next start, and cloned again
 
   expect(again).toBe(path);
   expect(existsSync(path)).toBe(true);
+});
+
+test("install checks out the submodules, and leaves empty one it can't fetch", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const library = seedOrigin(root, "acme/a-lib");
+  const gone = seedOrigin(root, "acme/gone");
+  const clone = `${root}/submodules`;
+  const warnings: Array<string> = [];
+
+  // What points git at the origins on disk instead of GitHub
+  const offline = {
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `url.file://${root}/origins/.insteadOf`,
+    GIT_CONFIG_VALUE_0: "https://github.com/",
+  };
+
+  Object.assign(process.env, offline);
+
+  try {
+    sh(root, ["clone", "--quiet", remote(repo), clone]);
+
+    for (const [folder, url] of [
+      ["a-gone", gone],
+      ["a-lib", library],
+    ])
+      sh(clone, [
+        "submodule",
+        "--quiet",
+        "add",
+        `https://github.com/${url}.git`,
+        folder ?? "",
+      ]);
+
+    sh(clone, ["commit", "--quiet", "-m", "Add submodules"]);
+    sh(clone, ["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+    rmSync(remote(gone), { recursive: true });
+
+    const made = await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+        const made = yield* checkouts.worktree({ repo, name: "i" });
+
+        yield* checkouts.install(made).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                warnings.push(String(message));
+              }),
+            ]),
+          ),
+        );
+
+        const installed = existsSync(`${made.path}/a-lib/README.md`);
+        const bumped = "b".repeat(40);
+
+        // As a merge that brings a bump nothing can fetch leaves the index
+        sh(made.path, [
+          "update-index",
+          "--cacheinfo",
+          `160000,${bumped},a-lib`,
+        ]);
+        yield* checkouts.checkoutSubmodules(made);
+        yield* checkouts.commit(made, { message: "Merge", run: one });
+
+        expect(sh(made.path, ["rev-parse", "HEAD:a-lib"]).trim()).toBe(bumped);
+
+        // Checked out again, then a bump with no `.gitmodules` entry, which `deinit` refuses
+        const libraryHead = sh(remote(library), ["rev-parse", "main"]).trim();
+        const again = "c".repeat(40);
+
+        sh(made.path, [
+          "update-index",
+          "--cacheinfo",
+          `160000,${libraryHead},a-lib`,
+        ]);
+        yield* checkouts.checkoutSubmodules(made);
+        writeFileSync(`${made.path}/.gitmodules`, "");
+        sh(made.path, ["update-index", "--cacheinfo", `160000,${again},a-lib`]);
+        yield* checkouts.checkoutSubmodules(made);
+        yield* checkouts.commit(made, { message: "Merge again", run: one });
+
+        expect(sh(made.path, ["rev-parse", "HEAD:a-lib"]).trim()).toBe(again);
+
+        return installed;
+      }),
+    );
+
+    expect(made).toBe(true);
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        "acme/site: couldn't check out the submodule a-gone",
+      ),
+    ]);
+  } finally {
+    for (const name of Object.keys(offline)) delete process.env[name];
+  }
 });
 
 test("a failed install says which command and why", async () => {

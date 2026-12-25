@@ -176,6 +176,12 @@ export interface Interface {
   readonly install: (worktree: Worktree) => Effect.Effect<void, InstallFailed>;
   /**
    * Checks out every submodule of a worktree at its recorded commit, nested
+   * ones too. One that can't be is warned about and passed over. `install`
+   * does this first.
+   */
+  readonly checkoutSubmodules: (worktree: Worktree) => Effect.Effect<void>;
+  /**
+   * Checks out every submodule of a worktree at its recorded commit, nested
    * ones too, each with its own repository's token, then moves those named in
    * `moves` to their new commit and stages the pointer. Nothing is pushed to a
    * submodule's repository, and a failure leaves none checked out.
@@ -774,6 +780,8 @@ export const make = (config: CheckoutsConfig) =>
     const install = Effect.fn("Checkouts.install")(function* (
       target: Worktree,
     ) {
+      yield* checkoutSubmodules(target);
+
       const has = (name: string) => exists(`${target.path}/${name}`);
       const mise = (yield* has("mise.toml")) || (yield* has(".mise.toml"));
 
@@ -844,9 +852,28 @@ export const make = (config: CheckoutsConfig) =>
         .run(["ls-files", "--stage", "-z"], options(directory))
         .pipe(Effect.map(Git.gitlinksOf));
 
-    /** Checks out each submodule of `directory` at the commit its index records, then theirs. */
+    const empty = Effect.fnUntraced(function* (root: string, folder: string) {
+      // The path comes from the index: a symlink on the way could lead out of the worktree
+      const own = `${yield* fs.realPath(root)}${folder.slice(root.length)}`;
+
+      if ((yield* fs.realPath(folder)) !== own) return;
+
+      for (const entry of yield* fs.readDirectory(folder))
+        yield* fs.remove(`${folder}/${entry}`, {
+          recursive: true,
+          force: true,
+        });
+    });
+
+    /**
+     * Checks out each submodule of `directory` at the commit its index records,
+     * then theirs. With `missed`, one that fails is emptied and handed to it,
+     * and the rest are still checked out.
+     */
     const checkoutIn = (
       directory: string,
+      missed?: (path: string, error: Git.GitFailed) => Effect.Effect<void>,
+      root = directory,
     ): Effect.Effect<void, Git.GitFailed> =>
       Effect.gen(function* () {
         const links = yield* gitlinksIn(directory);
@@ -874,39 +901,99 @@ export const make = (config: CheckoutsConfig) =>
         );
 
         for (const folder of links.keys()) {
-          const key = keys.get(folder);
+          const checkout = Effect.gen(function* () {
+            const key = keys.get(folder);
 
-          if (key === undefined)
-            return yield* new Git.GitFailed({
-              command: "git submodule update",
-              exitCode: 1,
-              message: `.gitmodules has no entry for the submodule ${folder}`,
-            });
+            if (key === undefined)
+              return yield* new Git.GitFailed({
+                command: "git submodule update",
+                exitCode: 1,
+                message: `.gitmodules has no entry for the submodule ${folder}`,
+              });
 
-          // `sync` follows a moved URL, but only for a submodule `init` has noted
-          for (const action of ["init", "sync"])
+            // `sync` follows a moved URL, but only for a submodule `init` has noted
+            for (const action of ["init", "sync"])
+              yield* git.run(
+                ["submodule", "--quiet", action, "--", folder],
+                options(directory),
+              );
+
+            // One commit of history, as CI's checkout takes: a submodule can be large
             yield* git.run(
-              ["submodule", "--quiet", action, "--", folder],
-              options(directory),
+              [
+                "submodule",
+                "--quiet",
+                "update",
+                "--checkout",
+                "--force",
+                "--depth=1",
+                "--",
+                folder,
+              ],
+              options(directory, yield* submoduleToken(directory, key)),
             );
+            yield* checkoutIn(`${directory}/${folder}`, missed, root);
+          });
 
-          // One commit of history, as CI's checkout takes: a submodule can be large
-          yield* git.run(
-            [
-              "submodule",
-              "--quiet",
-              "update",
-              "--checkout",
-              "--force",
-              "--depth=1",
-              "--",
-              folder,
-            ],
-            options(directory, yield* submoduleToken(directory, key)),
-          );
-          yield* checkoutIn(`${directory}/${folder}`);
+          yield* missed === undefined
+            ? checkout
+            : checkout.pipe(
+                Effect.catchTag("GitFailed", (error) =>
+                  git
+                    // Empty, so a later `add -A` can't stage the commit it was left at
+                    .attempt(
+                      [
+                        "submodule",
+                        "--quiet",
+                        "deinit",
+                        "--force",
+                        "--",
+                        folder,
+                      ],
+                      options(directory),
+                    )
+                    .pipe(
+                      // Without a `.gitmodules` entry it leaves the folder as it was and exits 0
+                      Effect.andThen(empty(root, `${directory}/${folder}`)),
+                      Effect.catchTag("PlatformError", (failed) =>
+                        Effect.logWarning(
+                          `couldn't empty ${directory}/${folder}: ${failed.message}`,
+                        ),
+                      ),
+                      Effect.andThen(missed(`${directory}/${folder}`, error)),
+                    ),
+                ),
+              );
         }
       });
+
+    const checkoutSubmodules = Effect.fn("Checkouts.checkoutSubmodules")(
+      function* (target: Worktree) {
+        const warn = (what: string, error: Git.GitFailed) =>
+          Effect.logWarning(
+            `${target.repo}: couldn't check out ${what}: ${error.message.replace(/\s+/g, " ").trim()}`,
+          );
+
+        yield* Effect.gen(function* () {
+          if ((yield* gitlinksIn(target.path)).size === 0) return;
+
+          // Under the lock: the submodules' URLs are noted in the mirror's config
+          yield* locked(
+            target.repo,
+            checkoutIn(target.path, (path, error) =>
+              warn(
+                `the submodule ${path.slice(target.path.length + 1)}`,
+                error,
+              ),
+            ),
+          );
+        }).pipe(
+          Effect.catchTag("GitFailed", (error) =>
+            warn("its submodules", error),
+          ),
+        );
+      },
+    );
 
     const submodules = Effect.fn("Checkouts.submodules")(function* (
       target: Worktree,
@@ -1547,6 +1634,7 @@ export const make = (config: CheckoutsConfig) =>
       open,
       install,
       submodules,
+      checkoutSubmodules,
       commit,
       commits,
       push,

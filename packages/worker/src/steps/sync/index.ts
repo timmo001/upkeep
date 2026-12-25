@@ -437,7 +437,14 @@ interface Result {
 }
 
 const dirty = Effect.fnUntraced(function* (worktree: Worktree) {
-  return (yield* git(worktree.path, ["status", "--porcelain"])).trim() !== "";
+  // A build's writes inside a submodule aren't a change; a moved one still shows
+  return (
+    (yield* git(worktree.path, [
+      "status",
+      "--porcelain",
+      "--ignore-submodules=dirty",
+    ])).trim() !== ""
+  );
 });
 
 const rejected = (error: PushRejected) =>

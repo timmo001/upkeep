@@ -461,7 +461,7 @@ const offline = (root: string) => ({
  * A world whose project has `a-lib` as a submodule, its repository since moved
  * on to a commit holding `value`, which the API answers with.
  */
-const openWithSubmodule = (value: string) => {
+const openWithSubmodule = (value: string, answered?: string) => {
   const api: Record<string, Schema.Json> = {};
   const world = openWorld([repo], api);
   const settings = offline(world.root);
@@ -493,7 +493,7 @@ const openWithSubmodule = (value: string) => {
   const latest = commit(value);
 
   api[`/repos/${library}/commits/main`] = {
-    sha: latest,
+    sha: answered ?? latest,
     commit: { committer: { date: "2026-01-01T00:00:00Z" } },
   };
   world.registry.get("alpha")?.push("1.1.0");
@@ -551,6 +551,25 @@ test("a submodule update that fails its check is kept, and the next group starts
     expect(JSON.stringify(outcome.findings)).toContain("checks failed");
     expect(world.pointer()).toBe(world.pinned);
     // Its group is applied after, and would fail the check with `bad` still checked out
+    expect(messagesOn(world.root, repo, "main")[0]).toContain("Update alpha");
+  } finally {
+    await world.close();
+  }
+}, 60_000);
+
+test("a submodule that can't be moved leaves the recorded ones for the next group", async () => {
+  const world = openWithSubmodule("new\n", "b".repeat(40));
+
+  try {
+    // Fails with the submodule not checked out
+    world.recording.settings.deps = {
+      checks: { [repo]: ["test -f a-lib/value.txt"] },
+    };
+
+    const outcome = await world.apply();
+
+    expect(outcome.findings).toHaveLength(1);
+    expect(JSON.stringify(outcome.findings)).toContain("git fetch");
     expect(messagesOn(world.root, repo, "main")[0]).toContain("Update alpha");
   } finally {
     await world.close();
