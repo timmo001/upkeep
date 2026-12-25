@@ -1887,6 +1887,16 @@ export class AutomationsSheet extends LitElement {
                     <dd>${this.machineName(definition.machine)}</dd>`
             }
             ${
+              definition.prefer === undefined || definition.prefer.length === 0
+                ? nothing
+                : html`<dt>Preferred machines</dt>
+                    <dd>
+                      ${definition.prefer
+                        .map((machine) => this.machineName(machine))
+                        .join(", then ")}
+                    </dd>`
+            }
+            ${
               definition.source === undefined
                 ? nothing
                 : html`<dt>Source</dt>

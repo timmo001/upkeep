@@ -46,7 +46,13 @@ import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionOf, github } from "./fixtures.ts";
-import { Fixture, layer, type Options, start } from "./testing.ts";
+import {
+  type ConnectOptions,
+  Fixture,
+  layer,
+  type Options,
+  start,
+} from "./testing.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
 const run = <A, E>(
@@ -69,6 +75,7 @@ const run = <A, E>(
 const noop = AutomationId.make("noop");
 const alpha = MachineId.make("alpha");
 const beta = MachineId.make("beta");
+const gamma = MachineId.make("gamma");
 
 const byHand = Fired.cases.ByHand.make({ by: "cli" });
 
@@ -939,6 +946,150 @@ test("Approve of a change with a kept worktree, or one made as a rebase, is plac
   ).toEqual([alpha]);
   expect(await settlePlacement("approve", {})).toEqual([undefined]);
   expect(await settlePlacement("revise-fresh", kept)).toEqual([undefined]);
+});
+
+/** How many runs an unlisted machine takes of one that prefers alpha, once `arrange` has had its say about alpha. */
+const leftFor = (
+  arrange: (fixture: Fixture["Service"]) => Effect.Effect<void>,
+  options?: ConnectOptions,
+) =>
+  run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ prefer: ["alpha"] }));
+      yield* fixture.connect("alpha", options);
+      yield* fixture.connect("gamma");
+      yield* arrange(fixture);
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      return (yield* runs.claim({ machine: gamma, lanes: 2 })).length;
+    }),
+  );
+
+test("a run is left for its preferred machine only while that one would take it now", async () => {
+  const asIs = () => Effect.void;
+
+  expect(await leftFor(asIs)).toBe(0);
+  expect(await leftFor((fixture) => fixture.disconnect("alpha"))).toBe(1);
+  expect(await leftFor(asIs, { takesRuns: false })).toBe(1);
+  expect(await leftFor(asIs, { steps: ["report"] })).toBe(1);
+  expect(await leftFor(asIs, { lanes: 0 })).toBe(1);
+
+  for (const state of [
+    { hold: "battery" },
+    { hold: "fullscreen" },
+    { load: loaded("full") },
+  ] as const)
+    expect(await leftFor((fixture) => fixture.report("alpha", state))).toBe(1);
+});
+
+test("a run goes down its preferred machines in order, past one with no free lane, and to whoever asks after two minutes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      for (const id of ["one", "two", "three"])
+        yield* fixture.put(definitionOf({ id, prefer: ["alpha", "beta"] }));
+
+      const queue = (id: string) =>
+        runs
+          .queue({ automation: AutomationId.make(id), fired: byHand })
+          .pipe(Effect.andThen(TestClock.adjust(1)));
+
+      const claim = (machine: MachineId) =>
+        runs
+          .claim({ machine, lanes: 1 })
+          .pipe(
+            Effect.map((claimed) =>
+              claimed.map((each): string => each.automation),
+            ),
+          );
+
+      yield* fixture.connect("alpha", { lanes: 2 });
+      yield* fixture.connect("beta");
+      yield* fixture.connect("gamma");
+      // Someone at it, so its one run fills it however many lanes it has
+      yield* fixture.report("alpha", { load: loaded("calm", true) });
+      yield* queue("one");
+      yield* queue("two");
+
+      const unlisted = yield* claim(gamma);
+      const second = yield* claim(beta);
+      const before = (yield* fixture.nudges).length;
+      const first = yield* claim(alpha);
+
+      const offered = yield* Effect.yieldNow.pipe(
+        Effect.andThen(fixture.nudges),
+        Effect.repeat({
+          until: (all) => all.slice(before).includes("gamma"),
+          times: 1000,
+        }),
+      );
+
+      const onceFull = yield* claim(beta);
+
+      yield* queue("three");
+
+      const waiting = yield* claim(gamma);
+
+      yield* TestClock.adjust(minutes(2));
+
+      return {
+        unlisted,
+        second,
+        first,
+        offered: offered.slice(before).includes("gamma"),
+        onceFull,
+        waiting,
+        late: yield* claim(gamma),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    unlisted: [],
+    second: [],
+    first: ["one"],
+    offered: true,
+    onceFull: ["two"],
+    waiting: [],
+    late: ["three"],
+  });
+});
+
+test("the other machines are nudged when a run's preferred machine goes off", async () => {
+  const nudged = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ prefer: ["alpha"] }));
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("gamma");
+      yield* fixture.report("alpha", {});
+      yield* runs.queue({ automation: noop, fired: byHand });
+      // Past the nudges the queueing sent
+      yield* TestClock.adjust(1000);
+
+      const before = (yield* fixture.nudges).length;
+
+      yield* fixture.disconnect("alpha");
+      yield* fixture.report("alpha", {});
+
+      return (yield* Effect.yieldNow.pipe(
+        Effect.andThen(fixture.nudges),
+        Effect.repeat({
+          until: (all) => all.length > before,
+          times: 1000,
+        }),
+      )).slice(before);
+    }),
+  );
+
+  expect(nudged).toEqual(["gamma"]);
 });
 
 test("cancelling a deferred first-party update withdraws its held failure", async () => {

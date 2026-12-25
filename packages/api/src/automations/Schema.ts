@@ -93,6 +93,11 @@ export const Definition = Schema.Struct({
   steps: Schema.NonEmptyArray(StepCall),
   /** Runs only on this machine, such as a machine's own stages. */
   machine: Schema.optionalKey(MachineId),
+  /**
+   * The machines its runs go to first, in order: each to the first that would
+   * take it now. Never set with `machine`.
+   */
+  prefer: Schema.optionalKey(Schema.Array(MachineId)),
   /** Where the definition came from, such as `grok-build`. Imports land off. */
   source: Schema.optionalKey(Schema.NonEmptyString),
 });

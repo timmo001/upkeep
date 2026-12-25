@@ -229,6 +229,7 @@ const extras = gen.constantFrom(
   {},
   { source: "grok-build" },
   { machine: MachineId.make("desktop") },
+  { prefer: [MachineId.make("laptop"), MachineId.make("desktop")] },
 );
 
 const definitions: Gen<Definition> = gen
@@ -342,6 +343,21 @@ propTest(
     });
 
     expect(Result.isSuccess(parse(reviewed, definition.id))).toBe(true);
+  }),
+);
+
+propTest(
+  "a definition with both machine and prefer is refused at prefer",
+  slow,
+  property(definitions, (definition) => {
+    const parts = partsOf(definition);
+
+    const text = fileOf({
+      ...parts,
+      fields: { ...parts.fields, machine: "desktop", prefer: ["laptop"] },
+    });
+
+    expect(pathsOf(text, definition.id)).toEqual(["prefer"]);
   }),
 );
 

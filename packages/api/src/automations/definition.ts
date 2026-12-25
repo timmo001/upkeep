@@ -300,6 +300,14 @@ export const parseDefinition: ParseDefinition = ({ path, text }) => {
       issue("id", `The id must match the file's name, ${fileId ?? ""}`),
     );
 
+  if (front.machine !== undefined && front.prefer !== undefined)
+    issues.push(
+      issue(
+        "prefer",
+        "Set machine or prefer, not both: machine runs it only there, prefer lists where it goes first",
+      ),
+    );
+
   const first = steps.find((step) => step.index === 0);
 
   if (first !== undefined && agentOnly.has(first.tag))

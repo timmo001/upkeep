@@ -221,6 +221,22 @@ const canRun = (
   );
 };
 
+/** How many runs a machine works on at once: one while someone is using it. */
+const atOnce = (machine: Machine) =>
+  machine.load?.reading.inUse === true
+    ? Math.min(1, machine.placement.lanes)
+    : machine.placement.lanes;
+
+/** Whether this machine would lease the run if it asked now, with `busy` runs of its own. */
+const wouldTake = (machine: Machine, run: Run, busy: number) =>
+  machine.placement.takesRuns &&
+  canTakeWork(machine) &&
+  canRun(run, machine.capabilities) &&
+  busy < atOnce(machine);
+
+/** How long a run is left for a preferred machine that would take it, before it goes to whoever asks. */
+const preferredFor = Duration.minutes(2);
+
 const leaseFor = Duration.minutes(10);
 const keptFor = Duration.days(7);
 
@@ -1000,6 +1016,11 @@ export const layerSql = Layer.effect(
       yield* withdrawDeferredFix(missed.folded.map(({ run }) => run.id));
     });
 
+    // When each queued run was first left for a preferred machine. No stored
+    // time says when a run became free to start, and after a restart it's only
+    // left that long again
+    const left = new Map<string, number>();
+
     const claim = Effect.fn("Runs.claim")(function* (input: Claim) {
       if (input.lanes <= 0) return [];
 
@@ -1015,6 +1036,7 @@ export const layerSql = Layer.effect(
       const leaseUntil = iso(DateTime.addDuration(now, leaseFor));
       const workTime = yield* calendar.current;
       const whens = yield* currentWhens();
+      const all = yield* machines.list();
 
       const taken = yield* sql
         .withTransaction(
@@ -1023,6 +1045,7 @@ export const layerSql = Layer.effect(
 
             const ids: Array<string> = [];
             const fresh: Array<string> = [];
+            let filled = false;
 
             const already = yield* sql<Row>`SELECT * FROM runs
               WHERE state = 'leased' AND lease_machine = ${input.machine}
@@ -1034,17 +1057,26 @@ export const layerSql = Layer.effect(
               ids.push(row.id);
             }
 
-            if (ids.length >= input.lanes) return { ids, fresh, missed };
+            if (ids.length >= input.lanes)
+              return { ids, fresh, missed, filled };
 
             let limit = input.lanes;
 
-            // While someone is at it, it runs one at a time
-            if (machine.load?.reading.inUse === true) {
-              const active = yield* sql`SELECT id FROM runs
-                WHERE state IN ('leased', 'running') AND lease_machine = ${input.machine}`;
+            const busy = new Map(
+              (yield* sql<{
+                readonly lease_machine: string;
+                readonly runs: number;
+              }>`SELECT lease_machine, COUNT(*) AS runs FROM runs
+                WHERE state IN ('leased', 'running') GROUP BY lease_machine`).map(
+                (each) => [each.lease_machine, each.runs],
+              ),
+            );
 
-              limit = Math.min(limit, ids.length + (active.length > 0 ? 0 : 1));
-            }
+            const mine = busy.get(input.machine) ?? 0;
+
+            // While someone is at it, it runs one at a time
+            if (machine.load?.reading.inUse === true)
+              limit = Math.min(limit, ids.length + (mine > 0 ? 0 : 1));
 
             const queued = yield* sql<Row>`SELECT * FROM runs
               WHERE state = 'queued' AND (machine IS NULL OR machine = ${input.machine})
@@ -1087,6 +1119,31 @@ export const layerSql = Layer.effect(
                   continue;
               }
 
+              const prefer =
+                row.machine === null ? (candidate.definition.prefer ?? []) : [];
+
+              // A machine off the list ranks after every one on it
+              const rank = prefer.indexOf(machine.id);
+              const earlier = rank < 0 ? prefer : prefer.slice(0, rank);
+
+              if (
+                all.some(
+                  (other) =>
+                    earlier.includes(other.id) &&
+                    wouldTake(other, candidate, busy.get(other.id) ?? 0),
+                )
+              ) {
+                const since = left.get(row.id) ?? DateTime.toEpochMillis(now);
+
+                if (
+                  DateTime.toEpochMillis(now) - since <
+                  Duration.toMillis(preferredFor)
+                ) {
+                  left.set(row.id, since);
+                  continue;
+                }
+              }
+
               const leasedNow = yield* sql<{
                 readonly id: string;
               }>`UPDATE runs SET state = 'leased', lease_machine = ${input.machine}, lease_until = ${leaseUntil}, attempt = attempt + 1
@@ -1096,14 +1153,20 @@ export const layerSql = Layer.effect(
 
               ids.push(row.id);
               fresh.push(row.id);
+              left.delete(row.id);
             }
 
-            return { ids, fresh, missed };
+            filled = fresh.length > 0 && mine + fresh.length >= atOnce(machine);
+
+            return { ids, fresh, missed, filled };
           }),
         )
         .pipe(Effect.orDie);
 
       yield* announceMissed(taken.missed, now);
+
+      // A run left for this machine is offered again once it has no free lane
+      if (taken.filled && left.size > 0) yield* nudge();
 
       const claimed: Array<Run> = [];
 
@@ -1887,32 +1950,41 @@ export const layerSql = Layer.effect(
       });
     });
 
-    // How much each machine took when last seen
-    const reached = new Map<MachineId, number>();
+    // How much each machine took when last seen, and how many runs at once
+    const reached = new Map<MachineId, { takes: number; lanes: number }>();
 
-    // Queued runs wait while a machine is full or held back, so it's nudged once it takes more
+    // Queued runs wait while a machine is full or held back, so it's nudged once
+    // it takes more; and when one takes less, the rest are, as a run left for it
+    // may be theirs now
     yield* machines.changes().pipe(
       Stream.runForEach((all) =>
         Effect.forEach(
-          all.filter((machine) => machine.placement.takesRuns),
+          all,
           (machine) =>
             Effect.gen(function* () {
               const before = reached.get(machine.id);
-              const takes = reach(machine);
+              const takes = machine.placement.takesRuns ? reach(machine) : 0;
+              const lanes = atOnce(machine);
 
-              reached.set(machine.id, takes);
+              reached.set(machine.id, { takes, lanes });
 
-              if (before === undefined || takes <= before) return;
+              if (before === undefined) return;
+
+              const more = takes > before.takes;
+
+              if (!more && takes === before.takes && lanes >= before.lanes)
+                return;
 
               const waiting =
                 yield* sql`SELECT id FROM runs WHERE state = 'queued' LIMIT 1`;
 
-              if (waiting.length > 0) yield* nudge(machine.id);
+              if (waiting.length > 0)
+                yield* nudge(more ? machine.id : undefined);
             }),
           { discard: true },
         ).pipe(
           Effect.catchCause((cause) =>
-            Effect.logError("Couldn't nudge a machine that cleared", cause),
+            Effect.logError("Couldn't nudge for a changed machine", cause),
           ),
         ),
       ),
