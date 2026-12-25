@@ -17,6 +17,7 @@
 import { Service as Automations } from "@upkeep/api/automations/Service";
 import { Ran } from "@upkeep/api/checks/Schema";
 import { Service as Checks } from "@upkeep/api/checks/Service";
+import type { Remit } from "@upkeep/api/coordinators/Schema";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import {
   type AddShepherd,
@@ -232,6 +233,8 @@ const marksAttention = (event: string) =>
 const markEvery = Duration.minutes(5);
 const refreshEvery = Duration.hours(1);
 const retryEvery = Duration.minutes(5);
+// GitHub refuses searches made in a burst, so a pass of the sweep refreshes few
+const refreshesPerPass = 2;
 const keepEvents = Duration.days(30);
 
 /** How far GitHub's clock and seconds may trail a settled item's time, and its activity still count as new. */
@@ -249,6 +252,19 @@ const homeAssistantPath = (labels: ReadonlyArray<string>) => {
 
 /** The owner of a remit glob such as `home-assistant/*` or `timmo001/ha-*`. */
 const ownerOf = (glob: string) => glob.split("/")[0] ?? glob;
+
+/** What an Attention refresh searches, or nothing when a remit names no repository or owner. */
+const scopeOf = (remit: Remit) => {
+  const repos = [
+    ...new Set([...remit.repos, ...remit.paths.map((entry) => entry.repo)]),
+  ];
+
+  const owners = [...new Set(remit.ownerGlobs.map(ownerOf))];
+
+  return repos.length === 0 && owners.length === 0
+    ? undefined
+    : { repos, owners };
+};
 
 const kindOf = (hit: Hit): AttentionKind =>
   hit.reviewRequested
@@ -560,17 +576,9 @@ export const layerSql = Layer.effect(
 
       if (Option.isNone(remit)) return nothing;
 
-      const scope = {
-        repos: [
-          ...new Set([
-            ...remit.value.repos,
-            ...remit.value.paths.map((entry) => entry.repo),
-          ]),
-        ],
-        owners: [...new Set(remit.value.ownerGlobs.map(ownerOf))],
-      };
+      const scope = scopeOf(remit.value);
 
-      if (scope.repos.length === 0 && scope.owners.length === 0) return nothing;
+      if (scope === undefined) return nothing;
 
       const hits = yield* search.involving(scope);
 
@@ -766,47 +774,64 @@ export const layerSql = Layer.effect(
         refreshed.map((row) => [row.coordinator, Date.parse(row.at)]),
       );
 
-      for (const each of yield* coordinators.list()) {
-        if (each.state === "retired") continue;
+      const attempts = yield* Ref.get(tried);
 
-        const last = lastOf.get(each.id);
+      const due = (yield* coordinators.list())
+        .flatMap((each) => {
+          if (each.state === "retired" || scopeOf(each.remit) === undefined)
+            return [];
 
-        const due =
-          marked.has(each.id) ||
-          last === undefined ||
-          now - last >= Duration.toMillis(refreshEvery);
+          const last = lastOf.get(each.id);
 
-        if (!due) continue;
+          const stale =
+            marked.has(each.id) ||
+            last === undefined ||
+            now - last >= Duration.toMillis(refreshEvery);
 
-        const attempted = (yield* Ref.get(tried)).get(each.id);
+          const attempted = attempts.get(each.id);
 
-        if (
-          attempted !== undefined &&
-          now - attempted < Duration.toMillis(retryEvery)
-        )
-          continue;
+          const held =
+            attempted !== undefined &&
+            now - attempted < Duration.toMillis(retryEvery);
 
-        yield* Ref.update(tried, (all) => new Map(all).set(each.id, now));
+          return stale && !held
+            ? [
+                {
+                  coordinator: each.id,
+                  since: Math.max(last ?? 0, attempted ?? 0),
+                },
+              ]
+            : [];
+        })
+        // The longest waiting first, so busy ones can't starve the rest
+        .toSorted((a, b) => a.since - b.since);
+
+      // The others stay due, and keep their marks, for the next pass
+      for (const { coordinator } of due.slice(0, refreshesPerPass)) {
+        yield* Ref.update(tried, (all) => new Map(all).set(coordinator, now));
 
         yield* Ref.update(pending, (all) => {
           const rest = new Set(all);
 
-          rest.delete(each.id);
+          rest.delete(coordinator);
 
           return rest;
         });
 
-        yield* refreshAttention({ coordinator: each.id }).pipe(
+        const refused = yield* refreshAttention({ coordinator }).pipe(
+          Effect.as(false),
           Effect.catchTag("GitHubUnavailable", (error) =>
             note({
               kind: "system",
-              text: `GitHub Attention refresh for ${each.id} failed: ${error.message}`,
+              text: `GitHub Attention refresh for ${coordinator} failed: ${error.message}`,
               notable: false,
               level: "warn",
-              coordinator: each.id,
-            }),
+              coordinator,
+            }).pipe(Effect.as(true)),
           ),
         );
+
+        if (refused) break;
       }
     });
 

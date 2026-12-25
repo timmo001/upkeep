@@ -19,6 +19,7 @@ import { Service as Checks } from "@upkeep/api/checks/Service";
 import { Event, type AttentionChange } from "@upkeep/api/github/Schema";
 import { Service as GitHub } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { Queue } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
@@ -100,7 +101,11 @@ interface Options {
 
 const run = <A, E>(
   options: Options,
-  body: Effect.Effect<A, E, GitHub | Held | Checks | SqlClient.SqlClient>,
+  body: Effect.Effect<
+    A,
+    E,
+    GitHub | Held | Checks | Coordinators | SqlClient.SqlClient
+  >,
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -1012,11 +1017,13 @@ test("a mark made while a refresh is throttled stays pending for the next sweep"
 
       yield* settle;
 
-      // 09:01, the first sweep: everyone is refreshed once.
-      yield* minute;
+      // 09:01 onwards, a couple of coordinators a sweep, until system-bridge's turn.
+      for (let sweeps = 0; sweeps < 4 && searches() === 0; sweeps += 1)
+        yield* minute;
+
       const first = searches();
 
-      // 09:02, a mark arrives, but the 5 minute retry guard holds the refresh.
+      // A minute later a mark arrives, but the 5 minute retry guard holds the refresh.
       yield* minute;
 
       yield* github.ingest({
@@ -1032,12 +1039,12 @@ test("a mark made while a refresh is throttled stays pending for the next sweep"
       yield* minute;
       const throttled = searches();
 
-      // 09:04 and 09:05 stay throttled too.
+      // 3 and 4 minutes after its turn it stays throttled too.
       yield* minute;
       yield* minute;
       const stillThrottled = searches();
 
-      // 09:06, the guard has passed, so the kept mark refreshes it.
+      // 5 minutes after, the guard has passed, so the kept mark refreshes it.
       yield* minute;
 
       return { first, throttled, stillThrottled, after: searches() };
@@ -1048,6 +1055,80 @@ test("a mark made while a refresh is throttled stays pending for the next sweep"
   expect(result.throttled).toBe(result.first);
   expect(result.stillThrottled).toBe(result.first);
   expect(result.after).toBeGreaterThan(result.first);
+});
+
+test("a sweep with everyone due refreshes two, later sweeps reach the rest, and a refusal ends one", async () => {
+  let refusing = true;
+
+  const settle = Effect.forEach(
+    Array.from({ length: 300 }, (_, index) => index),
+    () => Effect.yieldNow,
+    { discard: true },
+  );
+
+  const minute = Effect.andThen(TestClock.adjust(60 * 1000), settle);
+
+  const result = await run(
+    {
+      config: { userToken: Option.some(Redacted.make("ghp_test")) },
+      reply: (call) =>
+        call.path === "/user"
+          ? { status: 200, body: { login: "timmo001" } }
+          : refusing
+            ? {
+                status: 403,
+                body: { message: "rate limited" },
+                headers: { "retry-after": "60" },
+              }
+            : { status: 200, body: { items: [] } },
+    },
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      const refreshed = sql<{
+        readonly coordinator: string;
+      }>`SELECT coordinator FROM attention_refreshed ORDER BY coordinator`;
+
+      yield* settle;
+      yield* minute;
+
+      const failures = yield* sql<{
+        readonly coordinator: string;
+      }>`SELECT coordinator FROM log_entries WHERE text LIKE 'GitHub Attention refresh for %'`;
+
+      refusing = false;
+      yield* minute;
+      const second = yield* refreshed;
+
+      const counts = [second.length];
+
+      for (let sweeps = 0; sweeps < 8; sweeps += 1) {
+        yield* minute;
+        counts.push((yield* refreshed).length);
+      }
+
+      const coordinators = yield* (yield* Coordinators).list();
+
+      return { failures, counts, coordinators, all: yield* refreshed };
+    }),
+  );
+
+  const searchable = result.coordinators
+    .filter(
+      ({ state, remit }) =>
+        state !== "retired" &&
+        remit.repos.length + remit.paths.length + remit.ownerGlobs.length > 0,
+    )
+    .map(({ id }): string => id)
+    .toSorted();
+
+  expect(result.failures).toHaveLength(1);
+  expect(result.counts[0]).toBe(2);
+
+  for (const [sweep, count] of result.counts.entries())
+    expect(count - (result.counts[sweep - 1] ?? 0)).toBeLessThanOrEqual(2);
+
+  expect(result.all.map((row) => row.coordinator)).toEqual(searchable);
 });
 
 test("an installation token is made for the use's permissions and cached per installation and use", async () => {
