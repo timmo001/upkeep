@@ -556,12 +556,16 @@ test("Activity's waiting runs for different repositories are claimed as one, and
   const ids = (claimed: ReadonlyArray<{ readonly id: string }>) =>
     claimed.map((each) => each.id);
 
+  const byId = (queued: { readonly run?: { readonly id: string } }) =>
+    String(queued.run?.id);
+
   expect(result.waiting).toHaveLength(3);
-  expect(result.first).toMatchObject([{ id: result.waiting[0], merged: 2 }]);
-  expect(ids(result.both)).toEqual([result.waiting[0], result.byHand.run?.id]);
+  expect(result.first).toMatchObject([{ merged: 2 }]);
+  expect(ids(result.first)).toEqual(result.waiting.slice(0, 1));
+  expect(ids(result.both)).toEqual([...ids(result.first), byId(result.byHand)]);
   expect(result.next.decision._tag).toBe("Queued");
   expect(ids(result.held)).toEqual(ids(result.both));
-  expect(ids(result.after)).toEqual([result.next.run?.id]);
+  expect(ids(result.after)).toEqual([byId(result.next)]);
 });
 
 const packages = "timmo001/packages";

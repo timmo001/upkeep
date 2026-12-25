@@ -233,6 +233,7 @@ const marksAttention = (event: string) =>
 const markEvery = Duration.minutes(5);
 const refreshEvery = Duration.hours(1);
 const retryEvery = Duration.minutes(5);
+
 // GitHub refuses searches made in a burst, so a pass of the sweep refreshes few
 const refreshesPerPass = 2;
 const keepEvents = Duration.days(30);
