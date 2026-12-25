@@ -17,6 +17,7 @@ import {
   Effect,
   FileSystem,
   Layer,
+  Logger,
   Path,
   PlatformError,
   Schema,
@@ -83,6 +84,11 @@ interface World {
   readonly unlisted: Set<string>;
   /** Whether the state folder can't be written. */
   full: boolean;
+  /** Whether OpenCode's sessions can't be listed, as when it isn't running. */
+  closed: boolean;
+  /** Times OpenCode has been asked for its sessions. */
+  asks: number;
+  readonly logs: Array<string>;
 }
 
 const worldOf = (given: Record<string, Given>): World => {
@@ -103,6 +109,9 @@ const worldOf = (given: Record<string, Given>): World => {
     commands: [],
     unlisted: new Set(),
     full: false,
+    closed: false,
+    asks: 0,
+    logs: [],
   };
 };
 
@@ -176,7 +185,14 @@ const servicesOf = (
   Layer.mergeAll(
     Layer.mock(OpenCode, {
       active: () => Effect.sync(() => [...world.active]),
-      list: () => Effect.sync(() => listed(world)),
+      list: () =>
+        Effect.suspend(() => {
+          world.asks += 1;
+
+          return world.closed
+            ? Effect.fail(new OpenCodeUnavailable({ message: "Not running" }))
+            : Effect.succeed(listed(world));
+        }),
       loaded: () =>
         Effect.sync(() => [
           ...new Set(world.commands.map((each) => each.directory)),
@@ -290,6 +306,16 @@ const running = <A>(
         Layer.provideMerge(servicesOf(world, state)),
         Layer.provideMerge(filesOf(world)),
         Layer.provideMerge(Path.layer),
+        Layer.provideMerge(
+          Logger.layer(
+            [
+              Logger.make<unknown, void>(({ logLevel, message }) => {
+                world.logs.push(`${logLevel}: ${String(message)}`);
+              }),
+            ],
+            { mergeWithExisting: true },
+          ),
+        ),
         Layer.provideMerge(
           ConfigProvider.layer(
             ConfigProvider.fromEnvRecord({ HOME: "/home/test" }),
@@ -457,6 +483,34 @@ test("nothing is settled or nudged until the server answers, and a leaving one s
       world.server.set("ses_a", {});
       yield* pass(15);
       expect(world.nudged).toEqual(["ses_a"]);
+    }),
+  );
+});
+
+test("while OpenCode isn't there it's asked every 10 seconds and warned of once", async () => {
+  const world = worldOf({ ses_a: {} });
+
+  await running(world, ({ lose, find }) =>
+    Effect.gen(function* () {
+      yield* lose;
+      yield* pass(360);
+      world.closed = true;
+      world.asks = 0;
+      world.logs.length = 0;
+      yield* find;
+      yield* pass(60);
+      expect(world.asks).toBe(6);
+      expect(world.logs).toEqual([
+        "Warn: Couldn't check the sessions here with the server: Not running",
+      ]);
+      expect(world.nudged).toEqual([]);
+
+      world.closed = false;
+      yield* pass(10);
+      expect(world.nudged).toEqual(["ses_a"]);
+      expect(world.logs.slice(1)).toEqual([
+        "Info: Checked the sessions here with the server again",
+      ]);
     }),
   );
 });

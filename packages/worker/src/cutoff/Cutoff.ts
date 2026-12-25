@@ -13,12 +13,14 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
+  Cause,
   Clock,
   Context,
   Duration,
   Effect,
   Layer,
   Option,
+  Predicate,
   Semaphore,
   Stream,
   SubscriptionRef,
@@ -110,6 +112,21 @@ export const make = Effect.gen(function* () {
   let listed = false;
   let going = false;
   let beatAt: bigint | undefined;
+  // The last pass failed, so the next one isn't a second later
+  let failed = false;
+  // The failure last logged, until a pass goes through
+  let logged: string | undefined;
+
+  /** A pass has heard from the server and written it down. */
+  const through = Effect.suspend(() => {
+    listed = true;
+
+    if (logged === undefined) return Effect.void;
+
+    logged = undefined;
+
+    return Effect.logInfo("Checked the sessions here with the server again");
+  });
 
   const connected = SubscriptionRef.get(hello.state).pipe(
     Effect.map(State.$is("Connected")),
@@ -127,6 +144,10 @@ export const make = Effect.gen(function* () {
   });
 
   const recheck = Effect.gen(function* () {
+    // A new ask doesn't wait out a failed pass. One already owed does: a cut
+    // off worker asks again every second
+    if (!unchecked) beatAt = undefined;
+
     unchecked = true;
     owed ||= (yield* guard.read).armed;
     yield* guard.close;
@@ -271,7 +292,7 @@ export const make = Effect.gen(function* () {
           ...coverageOf(list.value, sending),
         }));
 
-        listed = true;
+        yield* through;
       }),
     );
   });
@@ -387,7 +408,7 @@ export const make = Effect.gen(function* () {
 
         if (all) owed = false;
 
-        listed = true;
+        yield* through;
         yield* guard.open;
       }),
     );
@@ -459,13 +480,14 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.monotonicTimeNanos;
 
     if (
-      !unchecked &&
+      (!unchecked || failed) &&
       beatAt !== undefined &&
       Duration.isLessThan(Duration.nanos(now - beatAt), beatEvery)
     )
       return;
 
     beatAt = now;
+    failed = false;
 
     if (unchecked) yield* check(true);
     else {
@@ -487,6 +509,7 @@ export const make = Effect.gen(function* () {
   const dropped = Effect.gen(function* () {
     links += 1;
     unchecked = true;
+    beatAt = undefined;
 
     const kept = yield* guard.read;
 
@@ -551,12 +574,29 @@ export const make = Effect.gen(function* () {
   );
 
   yield* heard.pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(
-        "Couldn't check the sessions here with the server",
-        cause,
-      ),
-    ),
+    Effect.catchCause((cause) => {
+      failed = true;
+
+      // The same failure again says nothing new
+      const failure = String(Cause.squash(cause));
+
+      if (failure === logged) return Effect.void;
+
+      logged = failure;
+
+      const error = Cause.findErrorOption(cause);
+
+      // OpenCode not running here is expected, so it gets no stack trace
+      return Option.isSome(error) &&
+        Predicate.isTagged(error.value, "OpenCodeUnavailable")
+        ? Effect.logWarning(
+            `Couldn't check the sessions here with the server: ${error.value.message}`,
+          )
+        : Effect.logWarning(
+            "Couldn't check the sessions here with the server",
+            cause,
+          );
+    }),
     Effect.andThen(Effect.sleep(every)),
     Effect.forever,
     Effect.forkScoped,
