@@ -152,7 +152,7 @@ const filter = new xss.FilterXSS({
     hr: [],
     img: ["src", "alt", "title", "loading", "data-kept"],
     button: ["data-kept"],
-    "gw-button": ["data-kept"],
+    "gw-video": ["data-kept"],
     li: [],
     ol: ["start"],
     p: ["data-raw"],

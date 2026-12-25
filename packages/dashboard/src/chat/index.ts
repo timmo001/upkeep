@@ -57,7 +57,7 @@ import type {
   CoordinatorRetired,
 } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { pictureTypes, type RequestFile } from "@upkeep/api/files";
+import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
 import {
   type CoordinatorId,
   type SessionId,
@@ -174,6 +174,7 @@ import { agentsRow, agentStyles, type AgentsView } from "./agent-card.ts";
 import { type Attached, sizeLabel } from "./attachments.ts";
 import { fileStrip, fileStripStyles, type StripFile } from "./file-strip.ts";
 import { save, stored, upload } from "./files.ts";
+import { videoAddress, videoList, videoStyles } from "./video.ts";
 import { StoredPictures } from "./stored-pictures.ts";
 import {
   askingUnder,
@@ -198,7 +199,6 @@ import { readStreaming, watchStreaming } from "./streaming.ts";
 import { stateWords } from "./lane.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { filesOf, imagesOf, indexOf, sourceOf, withLinks } from "./images.ts";
-import { GwButton } from "@timmo001/groundwork-ui/gw-button.ts";
 import type { GwImageViewer } from "@timmo001/groundwork-ui/gw-image-viewer.ts";
 import {
   foldToggled,
@@ -623,6 +623,8 @@ export class Chat extends LitElement {
 
       ${messageStyles}
 
+      ${videoStyles}
+
       ${pictureViewerStyles}
 
     ${workStyles}
@@ -741,6 +743,10 @@ export class Chat extends LitElement {
   private readonly renamer = createRef<RenameDialog>();
   private readonly catalogs = new Catalogs(() => this.requestUpdate());
   private readonly fromUpkeep = new FromUpkeep(() => this.requestUpdate());
+  private readonly redraw = () => this.requestUpdate();
+  private readonly videoAddress = videoAddress(() =>
+    serverOf(this.serverConsumer.value),
+  );
 
   private stopShares: (() => void) | undefined;
   /** Shares waiting for the coordinators to load, or for the one before. */
@@ -2565,7 +2571,7 @@ export class Chat extends LitElement {
     fillKept(this.renderRoot, {
       file: (id) => this.keptFiles.get(id),
       address: (file) => this.picture(file),
-      unsaved: (id) => this.unfetched.has(id),
+      player: { address: this.videoAddress, loaded: this.redraw },
     });
 
     const composer = this.composer.value;
@@ -2645,26 +2651,12 @@ export class Chat extends LitElement {
     return next;
   }
 
-  /** A press on a picture, video or `[Image N]` link in a message's text opens or saves it, and one on a GitHub link its page here. */
+  /** A press on a picture or `[Image N]` link in a message's text opens it, and one on a GitHub link its page here. */
   private openLinked(event: Event, images: ReadonlyArray<ImagePart>) {
     const picture = pressedPicture(event);
 
     if (picture !== undefined) {
       this.showPictures(picture.pictures, picture.at);
-
-      return;
-    }
-
-    const video = event
-      .composedPath()
-      .find(
-        (target) => target instanceof GwButton && target.matches("[data-kept]"),
-      );
-
-    if (video instanceof GwButton) {
-      const file = this.keptFiles.get(video.dataset["kept"] ?? "");
-
-      if (file !== undefined) void video.waitFor(this.download(file));
 
       return;
     }
@@ -2771,6 +2763,7 @@ export class Chat extends LitElement {
     const folded = long && !this.unfolded.has(message.id);
     const images = imagesOf(message);
     const files = filesOf(message);
+    const videos = files.filter((file) => videoTypes.has(file.mime));
     const skills = message.skills ?? [];
 
     return html`<div
@@ -2795,7 +2788,18 @@ export class Chat extends LitElement {
             </div>`
       }
       ${
-        images.length === 0 && files.length === 0 && skills.length === 0
+        videos.length === 0
+          ? nothing
+          : videoList({
+              videos,
+              address: this.videoAddress,
+              loaded: this.redraw,
+            })
+      }
+      ${
+        images.length === 0 &&
+        files.length === videos.length &&
+        skills.length === 0
           ? nothing
           : this.strip(
               [
@@ -2804,7 +2808,9 @@ export class Chat extends LitElement {
                   picture: sourceOf(image),
                   image: index,
                 })),
-                ...files.map((file) => this.sentFile(file)),
+                ...files
+                  .filter((file) => !videoTypes.has(file.mime))
+                  .map((file) => this.sentFile(file)),
               ],
               "Attached",
               skills,

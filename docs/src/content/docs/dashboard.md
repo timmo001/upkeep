@@ -182,9 +182,9 @@ ever is.
 The chat shows the server's copy, so it's there with the machine asleep. A
 picture written as `![...]()` is drawn in the reply, and one written as a link
 keeps its words; pressing either opens it full size, stepping through that
-reply's pictures. A video is a button with its name and size, which saves it. A
-file that wasn't kept is a quiet line saying why: not copied, too big, not
-found or no longer kept.
+reply's pictures. A video plays where it is, however it was written, under its
+name and with **Save**. A file that wasn't kept is a quiet line saying why: not
+copied, too big, not found or no longer kept.
 
 The server keeps a file for 30 days, as each machine does its copy, sweeps away
 one that no message took within an hour, and deletes a light token's files when
@@ -456,8 +456,8 @@ history and messages that hadn't gone.
 
 Photos and files go with a request, as [Attached files](#attached-files) says.
 They go to the coordinator with the request. The thread shows pictures (PNG, JPEG, WebP
-and GIF) you send as thumbnails, and anything else as its name and size, which
-saves it.
+and GIF) you send as thumbnails, videos (MP4, WebM and QuickTime) as players,
+and anything else as its name and size, which saves it.
 
 A reply can carry files too. `upkeep_requests_reply`, and `upkeep requests
 reply`, take `files`: paths on the machine the coordinator runs on, each a
@@ -469,6 +469,12 @@ They're uploaded and sent with the reply or not at all, and `text` may then be
 empty. Pictures in a reply show large under its words, whole and never cropped.
 Pressing a picture, yours or a reply's, opens it full size, where you can zoom,
 step through that message's pictures and save one.
+
+A video, yours or a reply's, plays where it is, in the chat and in **Just ask**.
+Nothing of it is fetched until you press play, and **Save** saves it without
+playing it. Both go through an address made for that one file, which runs out
+after 15 minutes; a video that's still playing asks for another and carries on.
+One your browser can't play, H.265 in many, says so and can still be saved.
 
 A reply's words are Markdown, and can hold a colored box (`:::success`,
 `:::warning`, `:::danger` or `:::info`, with a title if it needs one, closed by

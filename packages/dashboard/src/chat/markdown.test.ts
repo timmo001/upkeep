@@ -154,7 +154,7 @@ test("a path the server kept draws as its copy, matched as written", () => {
     "[c](file:///tmp/clip.mp4)",
   ])
     expect(renderMarkdown(written, [clip])).toContain(
-      `<gw-button data-kept="${id}">clip.mp4 · 2 KiB</gw-button>`,
+      `<gw-video data-kept="${id}"></gw-video>`,
     );
 
   expect(renderMarkdown("![s](/tmp/a%20b.png)")).toContain("data-local-media");
@@ -178,4 +178,12 @@ test("a message can't write a kept file or name one itself", () => {
     `![s](/tmp/x.png "data-kept=${id}")`,
   ])
     expect(renderMarkdown(written)).not.toMatch(/<[a-z-]+[^<>]* data-kept="/);
+});
+
+test("a message can't write a player of its own, or give one anything", () => {
+  const { id } = clip.file;
+  const player = `<gw-video data-kept="${id}" src="https://example.com/x.mp4" poster="https://example.com/x.png"><source src=x></gw-video>`;
+
+  for (const written of [player, `:::info\n${player}\n:::`, `a ${player} b`])
+    expect(renderMarkdown(written, [clip])).not.toContain("<gw-video");
 });

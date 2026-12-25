@@ -25,7 +25,7 @@ import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import { measureLayout } from "@timmo001/groundwork-ui/motion.ts";
 import * as InfraService from "@upkeep/api/infra/Service";
-import { pictureTypes, type RequestFile } from "@upkeep/api/files";
+import { pictureTypes, type RequestFile, videoTypes } from "@upkeep/api/files";
 import { unauthorized } from "@upkeep/api/remote";
 import type { Message } from "@upkeep/api/requests/Schema";
 import * as RequestsService from "@upkeep/api/requests/Service";
@@ -73,6 +73,7 @@ import {
 } from "../chat/composer.ts";
 import { releaseShared } from "../android-app.ts";
 import { save, stored, upload } from "../chat/files.ts";
+import { videoAddress, videoList, videoStyles } from "../chat/video.ts";
 import { StoredPictures } from "../chat/stored-pictures.ts";
 import {
   messageStatus,
@@ -242,6 +243,8 @@ export class Light extends LitElement {
 
     ${replyPictureStyles}
 
+    ${videoStyles}
+
     ${pictureViewerStyles}
 
     ${stateStyles}
@@ -290,6 +293,9 @@ export class Light extends LitElement {
   private readonly pictures = new StoredPictures(() =>
     this.requestUpdate("pictures"),
   );
+  /** Told as "pictures" too: a player's arrival grows the thread. */
+  private readonly videosLoaded = () => this.requestUpdate("pictures");
+  private readonly videoAddress = videoAddress(() => this.server);
   private readonly copies = new Copies(
     this,
     { copy: "Copy message", copied: "Copied" },
@@ -828,14 +834,21 @@ export class Light extends LitElement {
   };
 
   /**
-   * A reply's pictures large, and the rest of any message's files in its strip.
-   * Video is in the strip too until Groundwork has a player, which goes here.
+   * Videos as their players and a reply's pictures large, with the rest of any
+   * message's files in its strip.
    */
   private filesView(message: Message) {
+    const videos: Array<RequestFile> = [];
     const large: Array<ReplyPicture> = [];
     const rest: Array<StripFile> = [];
 
     for (const file of message.files ?? []) {
+      if (videoTypes.has(file.mime)) {
+        videos.push(file);
+
+        continue;
+      }
+
       const sent = this.sentFile(file);
 
       // One the browser couldn't draw is its name, to save
@@ -849,6 +862,13 @@ export class Light extends LitElement {
     }
 
     return [
+      videos.length === 0
+        ? nothing
+        : videoList({
+            videos,
+            address: this.videoAddress,
+            loaded: this.videosLoaded,
+          }),
       large.length === 0
         ? nothing
         : replyPictures({

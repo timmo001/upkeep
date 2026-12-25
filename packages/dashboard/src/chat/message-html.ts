@@ -3,19 +3,19 @@
  * left, so one stays open while a reply streams and after its row scrolls away
  * and back, and its pictures are buttons that open them. A change redraws only
  * from the first part that's different, so what was selected before it stays.
- * A file the server kept gets its address once it's drawn, without a redraw.
+ * A file the server kept gets its address once it's drawn, without a redraw;
+ * a video is a player, told where to ask for one.
  */
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
-import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 
 import { GwExpansion } from "@timmo001/groundwork-ui/gw-expansion.ts";
+import type { ResolveVideo } from "@timmo001/groundwork-ui/gw-video.ts";
 import type { RequestFile } from "@upkeep/api/files";
 import { css, noChange } from "lit";
 import { type ChildPart, Directive, directive } from "lit/directive.js";
-import { phDownloadSimple } from "../icons.ts";
-import { videoLine } from "./markdown-media.ts";
 import type { Shown } from "./picture-viewer.ts";
+import { loadPlayer } from "./video.ts";
 
 const foldKey = (scope: string, fold: Element) =>
   `fold:${scope}:${fold.getAttribute("data-fold")}`;
@@ -77,46 +77,49 @@ const dressed = (
     frame.append(button, line);
   }
 
-  for (const video of copy.querySelectorAll("gw-button[data-kept]")) {
-    video.setAttribute("variant", "neutral");
-    video.setAttribute("appearance", "outlined");
-    video.setAttribute("icon", phDownloadSimple);
-  }
-
   return copy;
 };
 
 /**
  * Gives each file the server kept what the page has of it: a picture its
- * address, or the line saying it couldn't be fetched, and a video its words.
+ * address, or the line saying it couldn't be fetched, and a video's player its
+ * name and the way to its address.
  */
 export const fillKept = (
   root: ParentNode,
   {
     file,
     address,
-    unsaved,
+    player,
   }: {
     readonly file: (id: string) => RequestFile | undefined;
     /** "" while it's on its way, and none when it didn't come. */
     readonly address: (file: RequestFile) => string | undefined;
-    readonly unsaved: (id: string) => boolean;
+    readonly player: {
+      readonly address: ResolveVideo;
+      /** Runs when the player's code first arrives. */
+      readonly loaded: () => void;
+    };
   },
 ) => {
+  for (const video of root.querySelectorAll("gw-video")) {
+    const kept = file(video.dataset["kept"] ?? "");
+
+    if (kept === undefined) continue;
+
+    // The same values again leave one that's playing alone
+    video.name = kept.name;
+    video.src = kept.id;
+    video.resolveSrc = player.address;
+    loadPlayer(player.loaded);
+  }
+
   for (const element of root.querySelectorAll("[data-kept]")) {
     if (!(element instanceof HTMLElement)) continue;
 
     const kept = file(element.dataset["kept"] ?? "");
 
     if (kept === undefined) continue;
-
-    if (element.matches("gw-button")) {
-      const words = videoLine(kept, unsaved(kept.id));
-
-      if (element.textContent !== words) element.textContent = words;
-
-      continue;
-    }
 
     const button = element.closest("button");
     const line = button?.nextElementSibling;
@@ -393,6 +396,11 @@ export const messageStyles = css`
 
   [data-kept-frame] {
     display: contents;
+  }
+
+  :is(.body, .reasoning) gw-video {
+    inline-size: min(100%, 34rem);
+    margin-block: var(--gw-space-2, 0.5rem);
   }
 
   .picture:disabled {

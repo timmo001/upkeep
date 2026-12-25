@@ -3,16 +3,12 @@
  * picture held in the message or served by Upkeep loads by itself: one from
  * another site is a link, so a message can't make the page send anything out.
  * One that is only a path on a machine is the copy the server kept of it, by
- * the `data-kept` id the page fills in, or a line naming it.
+ * the `data-kept` id the page fills in, a video as its player, or a line
+ * naming it.
  */
 import type { RequestFile } from "@upkeep/api/files";
 import type { MessageMedia } from "@upkeep/api/sessions/Schema";
-import { sizeLabel } from "./attachments.ts";
 import { escapeText } from "./markdown-blocks.ts";
-
-/** What a kept video's line says. */
-export const videoLine = (file: RequestFile, unsaved: boolean) =>
-  `${file.name} · ${unsaved ? "couldn't get it" : sizeLabel(file.bytes)}`;
 
 /** Why a file the server has no copy of isn't here. */
 const lost = {
@@ -72,11 +68,11 @@ const localMedia = (href: string, alt: string, why = "not shown here") => {
   return `<span data-local-media${titled}>${kind} ${why}${name === "" ? "" : `: ${name}`}</span>`;
 };
 
-/** A kept video, however it was written: a line to press that saves it. */
+/** A kept video, however it was written: its player. */
 const keptVideo = (file: RequestFile) =>
-  `<gw-button data-kept="${escapeText(file.id)}">${escapeText(videoLine(file, false))}</gw-button>`;
+  `<gw-video data-kept="${escapeText(file.id)}"></gw-video>`;
 
-/** A link to a kept file: a picture's words open it, and a video is its line. */
+/** A link to a kept file: a picture's words open it, and a video is its player. */
 export const keptLink = (file: RequestFile, words: string) =>
   file.mime.startsWith("video/")
     ? keptVideo(file)
