@@ -406,6 +406,39 @@ const upgradeUv = Effect.fnUntraced(function* (
 });
 
 /**
+ * Removes the `node_modules` of the other packages an npm lockfile covers, as
+ * what's nested there would be written back as it was. Only inside the
+ * lockfile's folder, through no symlink, and nothing Git tracks.
+ */
+const removeNestedModules = Effect.fnUntraced(function* (lockfile: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = path.dirname(lockfile);
+  const root = yield* fs.realPath(directory);
+
+  for (const covered of Lockfiles.npmPackageFolders(
+    yield* fs.readFileString(lockfile),
+  )) {
+    const folder = path.join(directory, covered);
+
+    // A symlink or a `..` on the way resolves to somewhere else
+    const real = yield* fs
+      .realPath(folder)
+      .pipe(Effect.orElseSucceed(() => ""));
+
+    if (real !== `${root}/${covered}`) continue;
+
+    if ((yield* git(folder, ["ls-files", "--", "node_modules"])) !== "")
+      continue;
+
+    yield* fs.remove(path.join(folder, "node_modules"), {
+      recursive: true,
+      force: true,
+    });
+  }
+});
+
+/**
  * Delete a lockfile and install again, as Renovate's lock file maintenance
  * does, so everything the manifests allow moves to its latest. uv upgrades
  * its own where it is, leaving the held packages; those that stopped it are
@@ -429,7 +462,25 @@ export const regenerate = Effect.fnUntraced(function* (
 
   if (entry === undefined) return [];
 
+  // Before the lockfile goes: it names them
+  if (entry[1] === "npm")
+    yield* removeNestedModules(path.join(directory, lockfile));
+
   yield* fs.remove(path.join(directory, lockfile));
+
+  // Left there, the new lockfile is written back from what's installed: pnpm
+  // from its record of it, npm from the packages themselves
+  const installed = {
+    pnpm: "node_modules/.pnpm/lock.yaml",
+    npm: "node_modules",
+  }[entry[1]];
+
+  if (installed !== undefined)
+    yield* fs.remove(path.join(directory, path.dirname(lockfile), installed), {
+      recursive: true,
+      force: true,
+    });
+
   yield* tool(
     mise,
     entry[1],

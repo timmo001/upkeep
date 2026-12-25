@@ -258,6 +258,19 @@ const PackageLock = Schema.Struct({
   dependencies: Schema.optional(Schema.Record(Schema.String, NpmPackage)),
 });
 
+const decodePackageLock = Schema.decodeUnknownOption(
+  Schema.fromJsonString(PackageLock),
+);
+
+/**
+ * The folders of the packages a package-lock.json covers besides its own: its
+ * `packages` keys that aren't installed under a node_modules.
+ */
+export const npmPackageFolders = (text: string) =>
+  Object.keys(
+    Option.getOrUndefined(decodePackageLock(text))?.packages ?? {},
+  ).filter((key) => key !== "" && !key.split("/").includes("node_modules"));
+
 /**
  * package-lock.json: each installed package by its path, where Node would
  * resolve it from the workspace, its own node_modules then the root's.
