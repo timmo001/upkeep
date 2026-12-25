@@ -53,7 +53,12 @@ import {
   reviewChoices,
   sessionVanished,
 } from "../../agents/run/AgentRun.ts";
-import { diffOf, patchOf, storedPatch } from "../../agents/run/Patch.ts";
+import {
+  diffOf,
+  patchOf,
+  rewrittenSince,
+  storedPatch,
+} from "../../agents/run/Patch.ts";
 import { semanticOf } from "../../agents/run/Semantic.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -209,16 +214,22 @@ const recommendAfterFailure = (
     "revise-fresh",
   ].find((id) => choices.some((choice) => choice.id === id));
 
-/** The change without its diff, semantic diffs, rebase or the mark that its patch was cut, for a change whose patch is being replaced. */
+/**
+ * The change without its diff, semantic diffs, rebase or the mark that its
+ * patch was cut, for a change whose patch is being replaced. That it wasn't a
+ * rebase is forgotten too, as the new one may be.
+ */
 const omitDiff = (detail: ReviewDetail): ReviewDetail => {
-  const { diff, semantic, partial, rebase, ...rest } = detail;
+  const {
+    diff: _diff,
+    semantic: _semantic,
+    partial: _partial,
+    rebase: _rebase,
+    rebased,
+    ...rest
+  } = detail;
 
-  return diff === undefined &&
-    semantic === undefined &&
-    partial === undefined &&
-    rebase === undefined
-    ? detail
-    : rest;
+  return { ...rest, ...(rebased === true && { rebased }) };
 };
 
 /**
@@ -433,18 +444,16 @@ const rewrites = Effect.fnUntraced(function* (detail: ReviewDetail) {
 
   if (Option.isNone(kept)) return false;
 
-  const found = yield* git
-    .attempt(["merge-base", "--is-ancestor", detail.base, "HEAD"], {
-      cwd: kept.value.path,
-    })
-    .pipe(Effect.mapError((error) => new Cannot({ message: error.message })));
+  const found = yield* rewrittenSince(git, kept.value.path, detail.base).pipe(
+    Effect.mapError((error) => new Cannot({ message: error.message })),
+  );
 
-  if (found.exitCode > 1)
+  if (Result.isFailure(found))
     return yield* new Cannot({
-      message: `Couldn't tell whether the kept worktree was rebased: ${lastLines(`${found.stdout}\n${found.stderr}`)}`,
+      message: `Couldn't tell whether the kept worktree was rebased: ${lastLines(found.failure)}`,
     });
 
-  return found.exitCode === 1;
+  return found.success;
 });
 
 /**

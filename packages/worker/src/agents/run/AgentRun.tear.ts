@@ -204,6 +204,8 @@ const Reply = Schema.Struct({
   endedMidOutage: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
   reworkedText: Schema.Boolean,
+  /** Whether a held change says it's a rebase, "undefined" when it doesn't; null when the run held no change. */
+  heldRebased: Schema.NullOr(Schema.String),
   /** What a rebase left on its branch and in the Log and the held review, null for any other run. */
   followed: Schema.NullOr(
     Schema.Struct({
@@ -1337,9 +1339,20 @@ const agentHost = host<App, Act, Reply, Snap>({
             }),
           );
 
+    const opened = fresh[0];
+
+    const heldChange =
+      opened === undefined
+        ? null
+        : await app.runtime.runPromise(
+            Effect.flatMap(Held, (held) => held.detail({ held: opened.id })),
+          );
+
     const base = {
       op: "run" as const,
       followed,
+      heldRebased:
+        heldChange?.worktree === undefined ? null : String(heldChange.rebased),
       builders: builders.length,
       reviewers: reviewers.length,
       builderEnded: builders.filter((each) => each.ended).length,
@@ -1743,6 +1756,11 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         a.agent === "question")
     )
       expect(reply.failure, "a-good-run-succeeds").toEqual(null);
+
+    if (reply.heldRebased !== null)
+      expect(reply.heldRebased, "a-held-change-says-if-it-is-a-rebase").toEqual(
+        String(a.rebase !== undefined),
+      );
 
     if (a.rebase !== undefined && reply.followed !== null) {
       const { followed } = reply;

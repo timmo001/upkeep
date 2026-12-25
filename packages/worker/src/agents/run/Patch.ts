@@ -5,7 +5,7 @@
  */
 import { maxPatchBytes } from "@upkeep/api/held/Schema";
 import { capPatch } from "@upkeep/api/held/patch";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import type { Worktree } from "../../checkouts/Checkouts.ts";
 import type * as Git from "../../checkouts/Git.ts";
 
@@ -18,6 +18,22 @@ export const patchOf = (
   git.run(["format-patch", "--stdout", "--binary", `${from}..${to}`], {
     cwd: worktree.path,
   });
+
+/**
+ * Whether the worktree's tip no longer holds `base`, the commit its change was
+ * made on, as after a rebase: a change that only a force push lands. Fails with
+ * what Git said when it can't tell.
+ */
+export const rewrittenSince = (git: Git.Git, path: string, base: string) =>
+  git
+    .attempt(["merge-base", "--is-ancestor", base, "HEAD"], { cwd: path })
+    .pipe(
+      Effect.map((found) =>
+        found.exitCode > 1
+          ? Result.fail(`${found.stdout}\n${found.stderr}`)
+          : Result.succeed(found.exitCode === 1),
+      ),
+    );
 
 /**
  * The patch as a review item stores it, to spread into the detail: cut by the

@@ -945,6 +945,16 @@ test("Approve of a change with a kept worktree, or one made as a rebase, is plac
     await settlePlacement("approve", { rebased: true, machine: alpha }),
   ).toEqual([alpha]);
   expect(await settlePlacement("approve", {})).toEqual([undefined]);
+  expect(await settlePlacement("approve", { ...kept, rebased: false })).toEqual(
+    [undefined],
+  );
+  expect(
+    await settlePlacement("approve", {
+      ...kept,
+      rebased: false,
+      partial: true,
+    }),
+  ).toEqual([alpha]);
   expect(await settlePlacement("revise-fresh", kept)).toEqual([undefined]);
 });
 

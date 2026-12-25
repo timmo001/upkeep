@@ -64,7 +64,13 @@ import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
 import { CheckRunner, miseCheckOf } from "./Checks.ts";
 import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
-import { diffOf, patchOf, savedDiff, storedPatch } from "./Patch.ts";
+import {
+  diffOf,
+  patchOf,
+  rewrittenSince,
+  savedDiff,
+  storedPatch,
+} from "./Patch.ts";
 import * as Rebase from "./Rebase.ts";
 import { semanticOf } from "./Semantic.ts";
 import { compose, fit } from "./Prompt.ts";
@@ -1628,6 +1634,16 @@ export const make = Effect.gen(function* () {
             ...(yield* semanticOf(git, worktree)),
           };
 
+      // Recorded either way when Git can tell: only a change known not to be a
+      // rebase can be approved away from this machine
+      const rebased =
+        request.force === true
+          ? Option.some(true)
+          : yield* rewrittenSince(git, worktree.path, worktree.base).pipe(
+              Effect.option,
+              Effect.map(Option.flatMap(Result.getSuccess)),
+            );
+
       return {
         repo: worktree.repo,
         branch,
@@ -1643,7 +1659,7 @@ export const make = Effect.gen(function* () {
         worktree: worktree.path,
         machine: current.machine,
         session: conversation.session,
-        ...(request.force === true && { rebased: true }),
+        ...(Option.isSome(rebased) && { rebased: rebased.value }),
         ...(heldBecause !== undefined && { heldBecause }),
       } satisfies ReviewDetail;
     });
