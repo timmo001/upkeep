@@ -33,6 +33,13 @@
  * session, so the server links the thread to it. A thread Upkeep started is
  * read as one the server knows, not twice.
  *
+ * A Tidy the user pressed reaches a session on its next call to the Inbox,
+ * once only, so a listing made as a session takes it, and the door passes it
+ * on: to a live session unchanged, and for the ended ones of a coordinator as
+ * one message to its current session, `endedEvery` after the first. It is kept
+ * in memory until that wake succeeds, for `lookBack` at most. The copy of a
+ * Tidy in a thread is never taken as a reply.
+ *
  * The server also knows a thread somebody else started once one of Upkeep's
  * cards went into it. There only the replies about what the door posted
  * (under it, or answering it) are read as Upkeep's own; the rest are left to
@@ -52,7 +59,8 @@
  * minutes for that wake first, so a reply wakes it once.
  */
 import { IncomingReply, verdictKey } from "@upkeep/api/inbox/Schema";
-import { SessionId } from "@upkeep/api/ids";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { type CoordinatorId, SessionId } from "@upkeep/api/ids";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -76,6 +84,7 @@ import {
   type PlannotatorFailed,
 } from "./Plannotator.ts";
 import { due } from "./schedule.ts";
+import { mergeTidies } from "./tidy.ts";
 
 export const every = Duration.seconds(30);
 
@@ -137,6 +146,10 @@ const Listed = Schema.Struct({
       ),
     }),
   ),
+  /** A Tidy waiting for the session listed as, handed out on this call and never again. */
+  tidy: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, text: Schema.String }),
+  ),
 });
 
 const Answer = Schema.Struct({
@@ -183,6 +196,8 @@ const Message = Schema.Struct({
     Schema.NullOr(Schema.Struct({ state: Schema.String })),
   ),
   questions: Schema.optionalKey(Schema.Array(Question)),
+  /** Set on the copy of a Tidy in a thread, which is the Inbox's note and no reply. */
+  tidy: Schema.optionalKey(Schema.NullOr(Schema.Struct({ id: Schema.String }))),
   /** In a full read, his verdict on a guided review of ours: `of` is the review's message. */
   review_verdict: Schema.optionalKey(
     Schema.NullOr(
@@ -279,6 +294,7 @@ export const make = Effect.gen(function* () {
   const { call, projects, watched } = yield* makePlannotator(project);
   const inbox = yield* InboxService;
   const sessions = yield* Sessions.Service;
+  const coordinators = yield* Coordinators;
   const files = yield* FileSystem.FileSystem;
   const marks = new Map<string, string>();
   /** The marks of the door's own look at a thread somebody else started, apart from the session's. */
@@ -315,6 +331,16 @@ export const make = Effect.gen(function* () {
   /** When each ended session, and each (coordinator, folder) pair, was last listed. */
   const lastEnded = new Map<string, number>();
   const lastWide = new Map<string, number>();
+
+  /** A Tidy a listing took, until its wake succeeds. */
+  interface Tidy {
+    readonly session: Session["id"];
+    readonly text: string;
+    readonly at: number;
+  }
+
+  /** The Tidies still to pass on, by the Inbox's note id. */
+  const tidies = new Map<string, Tidy>();
 
   /** Folders the Inbox said don't exist on this machine, and when: they are left alone for `wideEvery`. */
   const absent = new Map<string, number>();
@@ -454,7 +480,9 @@ export const make = Effect.gen(function* () {
       addressedAt = now;
     }
 
-    const messages = read.value.thread.messages;
+    const messages = read.value.thread.messages.filter(
+      (message) => message.tidy == null,
+    );
 
     // A thread the server knows that somebody else started: Upkeep only put
     // a card into it
@@ -854,8 +882,15 @@ export const make = Effect.gen(function* () {
           Listed,
           task.session,
         ).pipe(
-          Effect.map(({ threads }) => {
+          Effect.map(({ threads, tidy }) => {
             task.mark?.last.set(task.mark.key, now);
+
+            if (tidy !== undefined)
+              tidies.set(tidy.id, {
+                session: task.session,
+                text: tidy.text,
+                at: now,
+              });
 
             return threads.map((thread) => ({ session: task.session, thread }));
           }),
@@ -942,6 +977,104 @@ export const make = Effect.gen(function* () {
     return found;
   });
 
+  /** Wakes `session` with the Tidies `ids`, forgotten only once that worked. */
+  const wakeWithTidies = Effect.fnUntraced(function* (
+    session: Session["id"],
+    message: string,
+    ids: ReadonlyArray<string>,
+  ) {
+    yield* sessions.wake({ session, reason: "reply", message });
+
+    for (const id of ids) tidies.delete(id);
+  });
+
+  /** Tells the current session of `coordinator` what its ended sessions were asked. */
+  const tellCurrent = (
+    coordinator: CoordinatorId,
+    held: ReadonlyArray<readonly [string, Tidy]>,
+  ) =>
+    Effect.gen(function* () {
+      // Looked up only now, as it may have been replaced since the listing
+      const { session } = yield* coordinators.get({ coordinator });
+
+      // Tried again on the next pass
+      if (session === undefined) return;
+
+      yield* wakeWithTidies(
+        session,
+        mergeTidies(
+          held.map(([, tidy]) => tidy.text),
+          new Set(held.map(([, tidy]) => tidy.session)).size,
+        ),
+        held.map(([id]) => id),
+      );
+    }).pipe(
+      Effect.catchTag("CoordinatorNotFound", () =>
+        Effect.gen(function* () {
+          for (const [id] of held) tidies.delete(id);
+
+          yield* Effect.logWarning(
+            `Dropped a Tidy: there is no coordinator ${coordinator} to pass it to`,
+          );
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(`Couldn't pass a Tidy on to ${coordinator}`, cause),
+      ),
+    );
+
+  /**
+   * Passes on the Tidies the listings took: a live session's to it, unchanged,
+   * and ended sessions' as one message to their coordinator, `endedEvery`
+   * after the first, by when every ended session has been listed.
+   */
+  const passOnTidies = Effect.fnUntraced(function* (now: number) {
+    const ended = new Map<CoordinatorId, Array<readonly [string, Tidy]>>();
+
+    for (const [id, tidy] of tidies) {
+      if (now - tidy.at > Duration.toMillis(lookBack)) {
+        tidies.delete(id);
+        yield* Effect.logWarning(
+          `Dropped a Tidy for ${tidy.session}: it couldn't be passed on in a day`,
+        );
+
+        continue;
+      }
+
+      const found = yield* Effect.option(
+        sessions.get({ session: tidy.session }),
+      );
+
+      if (Option.isNone(found)) continue;
+
+      if (liveStates.has(found.value.state)) {
+        yield* wakeWithTidies(tidy.session, tidy.text, [id]).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't pass a Tidy on to ${tidy.session}`,
+              cause,
+            ),
+          ),
+        );
+
+        continue;
+      }
+
+      const { coordinator } = found.value.owner;
+      const held = ended.get(coordinator);
+
+      if (held === undefined) ended.set(coordinator, [[id, tidy]]);
+      else held.push([id, tidy]);
+    }
+
+    for (const [coordinator, held] of ended)
+      if (
+        now - Math.min(...held.map(([, tidy]) => tidy.at)) >=
+        Duration.toMillis(endedEvery)
+      )
+        yield* tellCurrent(coordinator, held);
+  });
+
   const pass = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
@@ -999,6 +1132,8 @@ export const make = Effect.gen(function* () {
         { discard: true },
       );
     }).pipe(Effect.catchCause(() => Effect.void));
+
+    yield* passOnTidies(now);
 
     yield* Effect.forEach(threads, (thread) => watch(thread.id, now, true), {
       discard: true,

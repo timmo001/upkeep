@@ -146,6 +146,8 @@ export interface FakeMessage {
   readonly session?: string;
   /** For his verdict on a guided review: the review's message and the verdict, as a full read shows it. */
   verdict?: { readonly of: string; readonly verdict: string };
+  /** The press of Tidy a thread's copy of it came from: the Inbox's note, listed as no reply. */
+  readonly tidy?: string;
   /** The question its block asks, as the Inbox compares two: its prompt and choices, case, punctuation and spacing aside. */
   readonly asks?: string;
   /** On a reply of his the Inbox's own wake put into a session. */
@@ -215,6 +217,8 @@ export class FakeInbox {
   /** Folders that don't exist on this machine, which a listing refuses. */
   readonly absent = new Set<string>();
   /** A thread by the session that posted it with the Inbox's own tool, and the folder it filed it under. */
+  /** A Tidy waiting for a session, handed out on its next listing. */
+  readonly tidies = new Map<string, { id: string; text: string }>();
   readonly posters = new Map<string, { session: string; root: string }>();
   /** Sessions that later wrote in a thread another posted, from a folder of their own. */
   readonly joined = new Map<string, Array<{ session: string; root: string }>>();
@@ -455,6 +459,21 @@ export class FakeInbox {
     this.readBySession.delete(thread);
 
     return message;
+  }
+
+  /** A Tidy's copy in a thread: a note that reads as his message but is no reply. */
+  tidyCopy(thread: string, body: string) {
+    this.threads.get(thread)?.push({
+      id: this.id("msg"),
+      author: "person",
+      body,
+      replyTo: undefined,
+      at: this.now,
+      stamp: this.next(),
+      questions: [],
+      key: undefined,
+      tidy: "tdy_1",
+    });
   }
 
   /** He gives his verdict on a guided review: a reply to it that carries `review_verdict` in a full read. */
@@ -747,8 +766,9 @@ export class FakeInbox {
       if (this.absent.has(input.project_path))
         return refuse("validation_error: project_path: no such folder.");
 
-      const rows = [...this.threads].flatMap(([id, list]) => {
+      const rows = [...this.threads].flatMap(([id, all]) => {
         const poster = this.posters.get(id);
+        const list = all.filter((each) => each.tidy === undefined);
 
         if (
           !(
@@ -786,9 +806,14 @@ export class FakeInbox {
         ];
       });
 
+      const tidy = this.tidies.get(session ?? "");
+
+      this.tidies.delete(session ?? "");
+
       return ok({
         threads: rows.slice(0, input.limit ?? 20),
         total: rows.length,
+        ...(tidy !== undefined && { tidy }),
       });
     }
 
@@ -854,6 +879,8 @@ export class FakeInbox {
                   session: this.readers.get(message.id) || null,
                 },
               }),
+            ...(full &&
+              message.tidy !== undefined && { tidy: { id: message.tidy } }),
             ...(full &&
               message.verdict !== undefined && {
                 review_verdict: { ...message.verdict, comments: 0 },
@@ -1264,6 +1291,9 @@ export class Server {
   sessions: Array<Session> = [];
   /** The session each coordinator is now, by coordinator. */
   readonly current = new Map<string, string>();
+  readonly wakes: Array<{ session: string; message: string | undefined }> = [];
+  /** How many wakes still fail. */
+  failWake = 0;
   readonly ingested: Array<Ingested> = [];
   /** The held items the door may read, by id: the item and its stored change. */
   readonly held = new Map<
@@ -1371,7 +1401,18 @@ export class Server {
         list: () => Effect.sync(() => this.sessions),
         ownerOf: unused,
         link: unused,
-        wake: unused,
+        wake: ({ session, message }) =>
+          Effect.suspend(() => {
+            if (this.failWake > 0) {
+              this.failWake -= 1;
+
+              return Effect.die("no wake");
+            }
+
+            this.wakes.push({ session, message });
+
+            return Effect.void;
+          }),
         compact: unused,
         fresh: unused,
         end: unused,

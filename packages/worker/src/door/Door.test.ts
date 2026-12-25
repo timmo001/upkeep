@@ -15,6 +15,7 @@ import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
 import { layer as doorLayer } from "./Door.ts";
 import { FakeInbox, Server, machine, reviewOf, sessionOf } from "./testing.ts";
+import { mergeTidies } from "./tidy.ts";
 import { answerText, make as makeWatcher } from "./Watcher.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
@@ -664,6 +665,127 @@ test("a session that ended is listed every two minutes and a live one every pass
   expect(heard()).toHaveLength(1);
 
   await runtime.dispose();
+});
+
+/** A Tidy's text as the Inbox writes it for `session`, about `threads`. */
+const tidyFor = (session: string, ...threads: ReadonlyArray<string>) =>
+  [
+    "The person asked you, from the Plannotator Inbox, to tidy your threads there.",
+    `How to do it. In that script, pass \`--session opencode:${session}\` to every \`plannotator inbox call\`, so it writes as you.`,
+    ...threads.map(
+      (thread, n) =>
+        `${n + 1}. ${thread} · upkeep (reply_to msg_${thread})\n   - ${session} asked a question`,
+    ),
+  ].join("\n\n");
+
+/** Three ended sessions of General, each with a Tidy waiting. */
+const askedEnded = () => {
+  server.sessions = ["ses_a", "ses_b", "ses_c"].map((id) =>
+    sessionOf(id, {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/a",
+      endedAt: start - 3_600_000,
+    }),
+  );
+  server.current.set("general", "ses_now");
+
+  for (const id of ["ses_a", "ses_b", "ses_c"])
+    inbox.tidies.set(id, { id: `msg_${id}`, text: tidyFor(id, id) });
+};
+
+test("Tidies to ended sessions listed on different passes become one wake of the coordinator's current session", async () => {
+  askedEnded();
+
+  const runtime = open();
+
+  for (const _ of [1, 2, 3, 4]) await passes(runtime);
+
+  expect(inbox.tidies.size).toBe(0);
+  expect(server.wakes).toEqual([]);
+
+  server.current.set("general", "ses_new");
+  await passes(runtime);
+
+  expect(server.wakes.map((wake) => wake.session)).toEqual(["ses_new"]);
+  expect(server.wakes[0]?.message).toContain(
+    "It went to 3 of your earlier sessions",
+  );
+  expect(server.wakes[0]?.message).toContain("3. ses_c · upkeep");
+
+  for (const _ of [1, 2, 3, 4, 5, 6]) await passes(runtime);
+
+  expect(server.wakes).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
+test("a Tidy whose wake failed is passed on again, then only once", async () => {
+  askedEnded();
+  server.failWake = 1;
+
+  const runtime = open();
+
+  for (const _ of [1, 2, 3, 4, 5]) await passes(runtime);
+
+  expect(server.wakes).toEqual([]);
+
+  for (const _ of [1, 2, 3]) await passes(runtime);
+
+  expect(server.wakes.map((wake) => wake.session)).toEqual(["ses_now"]);
+
+  await runtime.dispose();
+});
+
+test("a Tidy's copy in a thread with a card is never ingested, and a reply after it is", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_other", "/repo/a", "Theirs");
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.send(
+        decodeSend({
+          key: "ibx_card",
+          thread,
+          send: { subject: "S", body: "a card" },
+        }),
+      ),
+    ),
+  );
+  server.threads.add(thread);
+  inbox.tidyCopy(thread, "Tidy these threads");
+
+  for (let n = 0; n < 24; n++) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  const reply = inbox.person(thread, "yes", {}, { replyTo: thread });
+
+  for (let n = 0; n < 24; n++) await passes(runtime);
+
+  expect(heard().map(([id]) => id)).toEqual([reply?.id ?? ""]);
+
+  await runtime.dispose();
+});
+
+test("Tidy texts merge by thread, with no --session left, and one without items is kept whole", () => {
+  const combined =
+    "Gather these questions. In that script, pass `--session opencode:ses_c` to every `plannotator inbox call`, so it writes as you.\n\nThen say so.";
+
+  const merged = mergeTidies(
+    [tidyFor("ses_a", "one", "two"), tidyFor("ses_b", "one"), combined],
+    3,
+  );
+
+  expect(merged).toContain(
+    "1. one · upkeep (reply_to msg_one)\n   - ses_a asked a question\n   - ses_b asked a question",
+  );
+  expect(merged).toContain("2. two · upkeep (reply_to msg_two)");
+  expect(merged).not.toContain("3. ");
+  expect(merged).not.toContain("--session opencode");
+  expect(merged).toContain("Gather these questions.\n\nThen say so.");
 });
 
 test("a pass over the Inbox's HTTP routes spawns no process, and still finds his replies in every folder", async () => {
