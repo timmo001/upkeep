@@ -38,7 +38,9 @@
  * minutes, from ten minutes after the start, so every session's listing has
  * had its round. A thread found so with a message of his in the last 24 hours
  * is read under the session of Upkeep's on this machine that wrote what it
- * answers, by the same rules; one no such session wrote is left alone.
+ * answers, by the same rules; one no such session wrote is left alone. An
+ * archived thread counts too: the user often archives one seconds after
+ * answering, and a go-ahead given so must not be lost.
  *
  * A Tidy the user pressed reaches a session on its next call to the Inbox,
  * once only, so a listing made as a session takes it, and the door passes it
@@ -899,12 +901,13 @@ export const make = Effect.gen(function* () {
             }
 
             // One addressed to it is unread to it alone, which a listing for
-            // anyone doesn't say
+            // anyone doesn't say. The door's own read has no session
             const message = messages.find((one) => one.id === person);
 
             const addressed =
               bare(message?.to?.session ?? "") === session &&
-              message?.delivery == null;
+              message?.delivery == null &&
+              message?.read_by_agent?.session == null;
 
             return [
               {

@@ -6,8 +6,8 @@
 
 const item = /^\d+\. /;
 
-/** What the user typed for this Tidy. */
-const words = /^The person added, for this Tidy:/;
+/** What the user, or the agent that asked for it, typed for this Tidy. */
+const words = /^(?:The person|An agent) added, for this Tidy:/;
 
 /** The Inbox's note that an agent asked for this Tidy, not the user. */
 const fromAgent = /^This message is from another agent/;

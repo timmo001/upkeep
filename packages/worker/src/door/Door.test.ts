@@ -776,10 +776,20 @@ test("Tidy texts merge by thread, with no --session left, and one without items 
   const combined =
     "Gather these questions. In that script, pass `--session opencode:ses_c` to every `plannotator inbox call`, so it writes as you.\n\nThen say so.";
 
+  const typed = ["The person", "An agent"].map(
+    (who) => `${who} added, for this Tidy: "Keep CI open".`,
+  );
+
   const merged = mergeTidies(
-    [tidyFor("ses_a", "one", "two"), tidyFor("ses_b", "one"), combined],
+    [
+      [tidyFor("ses_a", "one", "two"), ...typed].join("\n\n"),
+      tidyFor("ses_b", "one"),
+      combined,
+    ],
     3,
   );
+
+  for (const words of typed) expect(merged).toContain(words);
 
   expect(merged).toContain(
     "1. one · upkeep (reply_to msg_one)\n   - ses_a asked a question\n   - ses_b asked a question",
@@ -863,11 +873,16 @@ test("an answer its session already read isn't passed on late", async () => {
   server.sessions = [endedDaysAgo("ses_old", 3)];
 
   const runtime = open();
-  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
-  const reply = inbox.person(thread, "yes")?.id ?? "";
 
-  inbox.readers.set(reply, "ses_old");
-  inbox.readBySession.add(thread);
+  for (const to of [undefined, "ses_old"]) {
+    const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+    const reply = inbox.person(thread, "yes");
+
+    if (reply !== undefined && to !== undefined) reply.to = to;
+
+    inbox.readers.set(reply?.id ?? "", "ses_old");
+    inbox.readBySession.add(thread);
+  }
 
   await lateRounds(runtime);
 
