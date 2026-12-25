@@ -6,7 +6,8 @@
  * requests and assignments made to him, skipping commits Upkeep's own runs
  * pushed (`Upkeep-Run`), which they already logged. `act` appends one log row
  * per item, moves the cursors, which `check` hands it on the first finding,
- * and asks the server to refresh each touched coordinator's Attention.
+ * and asks the server to refresh Attention for each coordinator with a new
+ * review request or assignment.
  */
 import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
@@ -608,7 +609,17 @@ export const act = Effect.fn("activity.act")(function* (
   for (const move of items[0]?.data.moves ?? [])
     yield* state.set(move.key, Schema.Json, move.value);
 
-  for (const coordinator of touched)
+  // A search costs against GitHub's limit, so only what asks him something
+  // refreshes Attention now; the sweep picks the rest up within the hour
+  const asked = new Set(
+    items.flatMap(({ data }) =>
+      data.kind === "review-request" || data.kind === "assignment"
+        ? [data.coordinator]
+        : [],
+    ),
+  );
+
+  for (const coordinator of asked)
     yield* github.refreshAttention({ coordinator }).pipe(
       Effect.catchTag("GitHubUnavailable", (error) =>
         runLog.warn(
