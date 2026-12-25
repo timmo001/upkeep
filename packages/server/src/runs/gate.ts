@@ -6,10 +6,11 @@
  * it reaches the gate.
  *
  * In order: off, then parked, then an own push are refused; a firing its
- * coalescing key matches a run that hasn't started merges into it (per head
- * SHA, per release burst), before any deferring, so a night of events makes one
- * deferred run per key, and a newer release that merges into a burst's run
- * replaces the one it carries (`supersedes`); a time the definition's `when` doesn't allow is
+ * coalescing key matches a run that hasn't started and isn't held merges into
+ * it (per head SHA, per release burst), before any deferring, so a night of
+ * events makes one deferred run per key, and a newer release that merges into
+ * a burst's run replaces the one it carries (`supersedes`); a time the
+ * definition's `when` doesn't allow is
  * deferred to the next one it does (fixes may run overnight, reads wait); a
  * release burst waits to gather; then backoff defers an automation that
  * keeps failing or firing (a machine's `first-party` update is never held
@@ -216,6 +217,8 @@ export const gate: Gate = (input) => {
     const mergeable = input.open
       .filter(
         (run) =>
+          // A held run changes nothing, so the firing's work wouldn't be done
+          !run.hold &&
           coalesceKey(definition, run.bindings) === key &&
           (run.state === "queued" || run.state === "deferred"),
       )

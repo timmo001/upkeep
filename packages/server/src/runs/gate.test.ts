@@ -473,6 +473,24 @@ test("a time the definition doesn't allow is deferred to the next one it does", 
   });
 });
 
+test("a firing never merges into a held run, such as a waiting Try it one, but still merges into another waiting run", () => {
+  const automation = automationOf({ coalesce: "repo" });
+
+  const held = runOf({ id: "run_tried", hold: true, bindings: { repo } });
+
+  expect(gate(input({ automation, open: [held] }))).toEqual({
+    _tag: "Queued",
+  });
+  expect(
+    gate(
+      input({
+        automation,
+        open: [held, runOf({ id: "run_open", bindings: { repo } })],
+      }),
+    ),
+  ).toEqual({ _tag: "Merged", into: RunId.make("run_open") });
+});
+
 test("merging comes before deferring, so a night of events makes one deferred run", () => {
   const night = DateTime.makeUnsafe("2026-12-14T23:00:00.000Z");
 
