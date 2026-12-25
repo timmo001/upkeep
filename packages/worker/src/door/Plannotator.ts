@@ -120,6 +120,7 @@ const Fields = Schema.Struct({
   reply_to: Schema.optionalKey(Schema.String),
   thread_id: Schema.optionalKey(Schema.String),
   message_id: Schema.optionalKey(Schema.String),
+  asked_by: Schema.optionalKey(Schema.String),
 });
 
 const decodeFields = Schema.decodeUnknownOption(Fields);
@@ -318,7 +319,10 @@ export const make = (project: string | undefined) =>
           _meta: {
             [workingFolderMeta]: folder,
             ...(session === undefined &&
-              (Boolean(given.thread_id) || Boolean(given.message_id)) && {
+              (Boolean(given.thread_id) ||
+                Boolean(given.message_id) ||
+                // Else the Inbox adds linked machines' threads to the listing
+                given.asked_by === "anyone") && {
                 [peekMeta]: true,
               }),
           },

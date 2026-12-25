@@ -533,7 +533,8 @@ test("a live coordinator is also looked for in every folder of the Inbox, every 
 
   await passes(runtime);
 
-  expect(heardFrom()).toEqual(["ses_coord", "ses_coord"]);
+  // The worker's, which no listing of its own gives, is found as a late answer
+  expect(heardFrom()).toEqual(["ses_coord", "ses_coord", "ses_build"]);
 
   await runtime.dispose();
 });
@@ -586,7 +587,8 @@ test("a folder the Inbox says isn't here is left alone for ten minutes, for a co
   const runtime = open();
 
   const tried = (root: string) =>
-    inbox.listings.filter((one) => one.root === root).length;
+    inbox.listings.filter((one) => one.root === root && one.session !== "")
+      .length;
 
   for (const _ of Array.from({ length: 20 })) await passes(runtime);
 
@@ -786,6 +788,92 @@ test("Tidy texts merge by thread, with no --session left, and one without items 
   expect(merged).not.toContain("3. ");
   expect(merged).not.toContain("--session opencode");
   expect(merged).toContain("Gather these questions.\n\nThen say so.");
+});
+
+/** A coordinator's session that ended `days` days before the test began. */
+const endedDaysAgo = (id: string, days: number) =>
+  sessionOf(id, {
+    role: "coordinator",
+    state: "ended",
+    directory: "/repo/a",
+    endedAt: start - days * 86_400_000,
+  });
+
+/** Enough passes for every folder to have been listed for anyone, twice. */
+const lateRounds = async (runtime: ReturnType<typeof open>) => {
+  for (let n = 0; n < 62; n++) await passes(runtime);
+};
+
+test("an answer to a session that ended over a day ago is passed on once", async () => {
+  server.sessions = [endedDaysAgo("ses_old", 3)];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+  inbox.postAs("ses_stranger", "/repo/a", "Theirs");
+
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+  inbox.person(inbox.postAs("ses_stranger", "/repo/a", "Other"), "no");
+
+  for (let n = 0; n < 20; n++) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await lateRounds(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_old", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("an answer in a thread under another folder than its ended session's is passed on", async () => {
+  server.sessions = [endedDaysAgo("ses_recent", 0.1)];
+
+  const runtime = open();
+
+  const reply =
+    inbox.person(inbox.postAs("ses_recent", "/repo/other", "Elsewhere"), "yes")
+      ?.id ?? "";
+
+  await lateRounds(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_recent", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("a late reply addressed to its ended session is passed on, though a listing for anyone calls it read", async () => {
+  server.sessions = [endedDaysAgo("ses_old", 3)];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes");
+
+  if (reply !== undefined) reply.to = "ses_old";
+
+  inbox.readBySession.add(thread);
+
+  await lateRounds(runtime);
+
+  expect(heard()).toEqual([[reply?.id ?? "", "ses_old", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("an answer its session already read isn't passed on late", async () => {
+  server.sessions = [endedDaysAgo("ses_old", 3)];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+
+  inbox.readers.set(reply, "ses_old");
+  inbox.readBySession.add(thread);
+
+  await lateRounds(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await runtime.dispose();
 });
 
 test("a pass over the Inbox's HTTP routes spawns no process, and still finds his replies in every folder", async () => {

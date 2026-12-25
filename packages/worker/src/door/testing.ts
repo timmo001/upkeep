@@ -148,6 +148,8 @@ export interface FakeMessage {
   verdict?: { readonly of: string; readonly verdict: string };
   /** The press of Tidy a thread's copy of it came from: the Inbox's note, listed as no reply. */
   readonly tidy?: string;
+  /** The session he addressed a reply to. */
+  to?: string;
   /** The question its block asks, as the Inbox compares two: its prompt and choices, case, punctuation and spacing aside. */
   readonly asks?: string;
   /** On a reply of his the Inbox's own wake put into a session. */
@@ -879,6 +881,8 @@ export class FakeInbox {
                   session: this.readers.get(message.id) || null,
                 },
               }),
+            ...(full &&
+              message.to !== undefined && { to: { session: message.to } }),
             ...(full &&
               message.tidy !== undefined && { tidy: { id: message.tidy } }),
             ...(full &&

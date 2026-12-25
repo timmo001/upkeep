@@ -24,7 +24,7 @@
  * owner takes its replies), it lists its own folder, the live ones every pass
  * and the ended ones every two minutes; a live coordinator is listed in
  * every folder the Inbox has a project for too, every ten minutes, as it may
- * post about any repository. Each listing is a process, so the ended ones and
+ * post about any repository. Each listing is a call of its own, so the ended ones and
  * the coordinators' folders are spread over the passes of their period
  * (`schedule.ts`), and a folder that doesn't exist here is left alone for
  * ten minutes after the Inbox says so. The Inbox lists only one session's
@@ -32,6 +32,13 @@
  * A reply found that way carries the
  * session, so the server links the thread to it. A thread Upkeep started is
  * read as one the server knows, not twice.
+ *
+ * An answer no watched session lists, to one that ended longer ago or posted
+ * in another folder, is found by listing each folder for anyone every ten
+ * minutes, from ten minutes after the start, so every session's listing has
+ * had its round. A thread found so with a message of his in the last 24 hours
+ * is read under the session of Upkeep's on this machine that wrote what it
+ * answers, by the same rules; one no such session wrote is left alone.
  *
  * A Tidy the user pressed reaches a session on its next call to the Inbox,
  * once only, so a listing made as a session takes it, and the door passes it
@@ -100,7 +107,7 @@ export const wideEvery = Duration.minutes(10);
 
 /**
  * How often the sessions that ended are listed, spread over the passes of the
- * period like the wide scan. Each listing is a process of its own, so the many
+ * period like the wide scan. Each listing is a call of its own, so the many
  * ended ones are looked at less often than the live ones; a reply to one
  * waits that long at most.
  */
@@ -152,6 +159,17 @@ const Listed = Schema.Struct({
   ),
 });
 
+/** A thread as a listing gives it. */
+type ListedThread = (typeof Listed.Type)["threads"][number];
+
+/** When the user last wrote in a listed thread; NaN when the Inbox doesn't say. */
+const lastWroteAt = ({ last_person_at: wrote }: ListedThread) =>
+  wrote === null || wrote === undefined
+    ? Number.NaN
+    : Predicate.isNumber(wrote)
+      ? wrote
+      : Date.parse(wrote);
+
 const Answer = Schema.Struct({
   selected: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
   note: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -190,6 +208,14 @@ const Message = Schema.Struct({
   ),
   reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The session a reply of his is addressed to, when he picked one. */
+  to: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        session: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
   idempotency_key: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** On a reply of his the Inbox put into a session. */
   delivery: Schema.optionalKey(
@@ -276,6 +302,25 @@ const unreadRunStart = (
   return start;
 };
 
+/**
+ * The session that wrote what the message `person` answers: the agent message
+ * it replies to, else the last agent's before it. None when the door wrote it,
+ * as it writes as no session.
+ */
+const writerOf = (messages: ReadonlyArray<Message>, person: string) => {
+  const at = messages.findIndex((message) => message.id === person);
+
+  const before = messages
+    .slice(0, Math.max(0, at))
+    .filter((message) => message.author.kind === "agent");
+
+  const asked =
+    before.find((message) => message.id === messages[at]?.reply_to) ??
+    before.at(-1);
+
+  return asked?.author.session == null ? undefined : bare(asked.author.session);
+};
+
 const timeOf = (message: Message) =>
   Effect.gen(function* () {
     const created = message.created_at;
@@ -318,9 +363,9 @@ export const make = Effect.gen(function* () {
   /** Threads found under a session whose read or ingest failed, looked at again whatever the Inbox lists. */
   const pending = new Map<string, Found>();
 
-  /** One listing of a session's threads in a folder; `mark` is where it is recorded as made, for those that come round on a period. */
+  /** One listing of threads in a folder, a session's or, with none, anyone's; `mark` is where it is recorded as made, for those that come round on a period. */
   interface Listing {
-    readonly session: Session["id"];
+    readonly session?: Session["id"];
     readonly root: string;
     readonly mark?: {
       readonly last: Map<string, number>;
@@ -328,9 +373,19 @@ export const make = Effect.gen(function* () {
     };
   }
 
-  /** When each ended session, and each (coordinator, folder) pair, was last listed. */
+  /** When each ended session, each (coordinator, folder) pair and each folder for anyone was last listed. */
   const lastEnded = new Map<string, number>();
   const lastWide = new Map<string, number>();
+  const lastAnyone = new Map<string, number>();
+
+  /** The threads each watched session's listing last gave, by its session and folder. */
+  const listed = new Map<string, ReadonlyArray<string>>();
+  /** By thread, his message that no session of Upkeep's here wrote to, so it isn't read again for that. */
+  const unowned = new Map<string, string>();
+  /** The first pass, from which every session's listing gets its round before anyone's does. */
+  let startedAt: number | undefined;
+
+  const listingKey = (session: string, root: string) => `${session}\n${root}`;
 
   /** A Tidy a listing took, until its wake succeeds. */
   interface Tidy {
@@ -438,6 +493,19 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  /** A thread read whole, or none when the Inbox didn't give it. */
+  const readFull = (thread: string) =>
+    call(
+      "read_thread",
+      {
+        thread_id: thread,
+        limit: 100,
+        include_resolved: true,
+        format: "full",
+      },
+      Read,
+    ).pipe(Effect.option);
+
   /**
    * Reads one thread and ingests his messages in it. `known` is a thread the
    * server has from Upkeep's sends. `found` is what a thread found under a
@@ -462,16 +530,7 @@ export const make = Effect.gen(function* () {
     const person = found?.person;
     const elsewhere = found?.elsewhere ?? false;
 
-    const read = yield* call(
-      "read_thread",
-      {
-        thread_id: thread,
-        limit: 100,
-        include_resolved: true,
-        format: "full",
-      },
-      Read,
-    ).pipe(Effect.option);
+    const read = yield* readFull(thread);
 
     if (Option.isNone(read)) return false;
 
@@ -791,8 +850,78 @@ export const make = Effect.gen(function* () {
   });
 
   /**
+   * Of the threads listed for anyone, those no watched session's listing gave
+   * with a message of his in the last `lookBack`, each under the session of
+   * Upkeep's on this machine that wrote what it answers, however long ago that
+   * session ended.
+   */
+  const lateAnswers = Effect.fnUntraced(function* (
+    now: number,
+    threads: ReadonlyArray<ListedThread>,
+  ) {
+    const theirs = new Set([...listed.values()].flat());
+
+    const answered = new Map(
+      threads.flatMap((thread) => {
+        const id = thread.thread_id;
+        const person = thread.last_person_message_id ?? undefined;
+
+        return person === undefined ||
+          theirs.has(id) ||
+          ownThreads.has(id) ||
+          seen.get(id) === person ||
+          unowned.get(id) === person ||
+          !(now - lastWroteAt(thread) <= Duration.toMillis(lookBack))
+          ? []
+          : [[id, { thread, person }] as const];
+      }),
+    );
+
+    if (answered.size === 0) return [];
+
+    const here = yield* sessions.list({ machine: identity.machine });
+
+    return (yield* Effect.forEach(
+      answered,
+      ([id, { thread, person }]) =>
+        readFull(id).pipe(
+          Effect.map((read) => {
+            if (Option.isNone(read)) return [];
+
+            const { messages } = read.value.thread;
+            const writer = writerOf(messages, person);
+            const session = here.find((one) => one.id === writer)?.id;
+
+            if (session === undefined) {
+              unowned.set(id, person);
+
+              return [];
+            }
+
+            // One addressed to it is unread to it alone, which a listing for
+            // anyone doesn't say
+            const message = messages.find((one) => one.id === person);
+
+            const addressed =
+              bare(message?.to?.session ?? "") === session &&
+              message?.delivery == null;
+
+            return [
+              {
+                session,
+                thread: addressed ? { ...thread, unread: true } : thread,
+              },
+            ];
+          }),
+        ),
+      { concurrency: 4 },
+    )).flat();
+  });
+
+  /**
    * The threads those sessions posted in that hold something he wrote that no
-   * agent has read, each under the first session that lists it.
+   * agent has read, each under the first session that lists it, and the late
+   * answers to sessions that list theirs no more.
    */
   const sessionThreads = Effect.fnUntraced(function* (now: number) {
     const watching = yield* sessionsToWatch(now);
@@ -817,13 +946,16 @@ export const make = Effect.gen(function* () {
         session.role === "coordinator" && liveStates.has(session.state),
     );
 
-    const roots = coordinators.length === 0 ? [] : yield* wideRoots(now);
+    const rounds = now - (startedAt ??= now) >= Duration.toMillis(wideEvery);
+
+    const roots =
+      coordinators.length === 0 && !rounds ? [] : yield* wideRoots(now);
 
     const pairs = coordinators.flatMap((coordinator) =>
       roots
         .filter((root) => root !== coordinator.directory && present(root, now))
         .map((root) => ({
-          key: `${coordinator.id}\n${root}`,
+          key: listingKey(coordinator.id, root),
           session: coordinator.id,
           root,
         })),
@@ -839,6 +971,16 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+    const anyoneDue = rounds
+      ? due(
+          roots.filter((root) => present(root, now)),
+          lastAnyone,
+          now,
+          Duration.toMillis(wideEvery),
+          spreadOver(wideEvery),
+        )
+      : [];
+
     for (const key of lastEnded.keys())
       if (!endedHere.some((session) => session.id === key))
         lastEnded.delete(key);
@@ -846,53 +988,81 @@ export const make = Effect.gen(function* () {
     for (const key of lastWide.keys())
       if (!pairs.some((pair) => pair.key === key)) lastWide.delete(key);
 
-    const tasks = watching.flatMap((session): Array<Listing> => [
-      ...(liveStates.has(session.state)
-        ? present(session.directory, now)
-          ? [{ session: session.id, root: session.directory }]
-          : []
-        : endedDue.has(session.id)
-          ? [
-              {
-                session: session.id,
-                root: session.directory,
-                mark: { last: lastEnded, key: session.id },
-              },
-            ]
-          : []),
-      ...pairs
-        .filter((pair) => pair.session === session.id && wideDue.has(pair.key))
-        .map((pair) => ({
-          session: pair.session,
-          root: pair.root,
-          mark: { last: lastWide, key: pair.key },
-        })),
+    // Only what is still listed counts as a watched session's
+    const listings = new Set([
+      ...watching.map((session) => listingKey(session.id, session.directory)),
+      ...pairs.map((pair) => pair.key),
     ]);
+
+    for (const key of listed.keys()) if (!listings.has(key)) listed.delete(key);
+
+    const tasks = [
+      ...watching.flatMap((session): Array<Listing> => [
+        ...(liveStates.has(session.state)
+          ? present(session.directory, now)
+            ? [{ session: session.id, root: session.directory }]
+            : []
+          : endedDue.has(session.id)
+            ? [
+                {
+                  session: session.id,
+                  root: session.directory,
+                  mark: { last: lastEnded, key: session.id },
+                },
+              ]
+            : []),
+        ...pairs
+          .filter(
+            (pair) => pair.session === session.id && wideDue.has(pair.key),
+          )
+          .map((pair) => ({
+            session: pair.session,
+            root: pair.root,
+            mark: { last: lastWide, key: pair.key },
+          })),
+      ]),
+      ...anyoneDue.map((root): Listing => ({
+        root,
+        mark: { last: lastAnyone, key: root },
+      })),
+    ];
 
     const found = new Map<string, Found>();
 
     // A listing counts as made when the Inbox answered, or said the folder
     // isn't here: any other failure is made again on the next pass
-    const listings = (yield* Effect.forEach(
+    const rows = (yield* Effect.forEach(
       tasks,
       (task) =>
         call(
           "read_thread",
-          { project_path: task.root, include_resolved: true, limit: 30 },
+          {
+            project_path: task.root,
+            include_resolved: true,
+            // For anyone, every thread of the folder shares the one list
+            ...(task.session === undefined
+              ? { asked_by: "anyone", limit: 100 }
+              : { limit: 30 }),
+          },
           Listed,
           task.session,
         ).pipe(
           Effect.map(({ threads, tidy }) => {
+            const { session } = task;
+
             task.mark?.last.set(task.mark.key, now);
 
-            if (tidy !== undefined)
-              tidies.set(tidy.id, {
-                session: task.session,
-                text: tidy.text,
-                at: now,
-              });
+            if (session !== undefined) {
+              listed.set(
+                listingKey(session, task.root),
+                threads.map((thread) => thread.thread_id),
+              );
 
-            return threads.map((thread) => ({ session: task.session, thread }));
+              if (tidy !== undefined)
+                tidies.set(tidy.id, { session, text: tidy.text, at: now });
+            }
+
+            return threads.map((thread) => ({ session, thread }));
           }),
           Effect.catchTag("PlannotatorFailed", (failed) =>
             Effect.sync(() => {
@@ -908,12 +1078,24 @@ export const make = Effect.gen(function* () {
       { concurrency: 4 },
     )).flat();
 
+    const late = yield* lateAnswers(
+      now,
+      rows.flatMap(({ session, thread }) =>
+        session === undefined ? [thread] : [],
+      ),
+    );
+
     // Threads with something of his the Inbox lists as unread by every
     // agent. The flag is one for all agents, so a reply a worker or reviewer
     // sharing the thread read first shows as read to the session that owns
     // it: a recent reply of his that's listed as read is looked at as well,
     // and passed on when the agent that read it wasn't this session.
-    const unread = listings.flatMap(({ session, thread }) => {
+    const unread = [
+      ...rows.flatMap(({ session, thread }) =>
+        session === undefined ? [] : [{ session, thread }],
+      ),
+      ...late,
+    ].flatMap(({ session, thread }) => {
       const person = thread.last_person_message_id ?? undefined;
 
       if (person === undefined || seen.get(thread.thread_id) === person)
@@ -921,14 +1103,7 @@ export const make = Effect.gen(function* () {
 
       const flagged = thread.unread === true || thread.tagged_you === true;
 
-      const wrote = thread.last_person_at;
-
-      const wroteAt =
-        wrote === null || wrote === undefined
-          ? Number.NaN
-          : Predicate.isNumber(wrote)
-            ? wrote
-            : Date.parse(wrote);
+      const wroteAt = lastWroteAt(thread);
 
       if (!flagged && !(now - wroteAt <= Duration.toMillis(lookBack)))
         return [];
@@ -949,7 +1124,7 @@ export const make = Effect.gen(function* () {
     // (Plannotator's Resume), has its replies left to that wake first; the
     // door takes over only when it hasn't delivered in time
     const asked = new Set(
-      unread.filter((one) => one.young).map((one) => one.session),
+      unread.flatMap((one) => (one.young ? [one.session] : [])),
     );
 
     const woken =
