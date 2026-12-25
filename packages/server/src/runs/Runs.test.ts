@@ -892,7 +892,11 @@ test("an answered review is settled only once review-settle is queued: a failed 
   expect(result.queued).toEqual([AutomationId.make("review-settle")]);
 });
 
-const settlePlacement = (choice: string, more: Partial<ReviewDetail>) =>
+const settlePlacement = (
+  choice: string,
+  more: Partial<ReviewDetail>,
+  connected?: string,
+) =>
   run(
     Effect.gen(function* () {
       const runs = yield* Service;
@@ -901,6 +905,8 @@ const settlePlacement = (choice: string, more: Partial<ReviewDetail>) =>
       const repo = RepoSlug.make("timmo001/upkeep");
 
       yield* TestClock.adjust(minutes(1));
+
+      if (connected !== undefined) yield* fixture.connect(connected);
 
       yield* fixture.put(
         definitionOf({
@@ -934,8 +940,9 @@ const settlePlacement = (choice: string, more: Partial<ReviewDetail>) =>
     }),
   );
 
-test("Approve of a change with a kept worktree, or one made as a rebase, is placed on its builder's machine, and a plain one anywhere", async () => {
+test("Approve of a change with a kept worktree, or one made as a rebase, is placed on its builder's machine, a plain one anywhere, and one known not to be a rebase too while that machine is off", async () => {
   const kept = { worktree: "/work/builder", machine: alpha };
+  const plain = { ...kept, rebased: false };
 
   expect(await settlePlacement("approve", kept)).toEqual([alpha]);
   expect(await settlePlacement("approve", { ...kept, partial: true })).toEqual([
@@ -945,16 +952,11 @@ test("Approve of a change with a kept worktree, or one made as a rebase, is plac
     await settlePlacement("approve", { rebased: true, machine: alpha }),
   ).toEqual([alpha]);
   expect(await settlePlacement("approve", {})).toEqual([undefined]);
-  expect(await settlePlacement("approve", { ...kept, rebased: false })).toEqual(
-    [undefined],
+  expect(await settlePlacement("approve", plain, "alpha")).toEqual([alpha]);
+  expect(await settlePlacement("approve", plain)).toEqual([undefined]);
+  expect(await settlePlacement("approve", { ...plain, partial: true })).toEqual(
+    [alpha],
   );
-  expect(
-    await settlePlacement("approve", {
-      ...kept,
-      rebased: false,
-      partial: true,
-    }),
-  ).toEqual([alpha]);
   expect(await settlePlacement("revise-fresh", kept)).toEqual([undefined]);
 });
 

@@ -1047,6 +1047,22 @@ export const layerSql = Layer.effect(
             const fresh: Array<string> = [];
             let filled = false;
 
+            // A run no longer waiting is forgotten, so one cancelled doesn't
+            // stay, and one put off is left its whole time again. Only the
+            // missed window above puts a queued run off
+            if (left.size > 0) {
+              const waiting = new Set(
+                (yield* sql<{
+                  readonly id: string;
+                }>`SELECT id FROM runs WHERE state = 'queued'`).map(
+                  (each) => each.id,
+                ),
+              );
+
+              for (const id of left.keys())
+                if (!waiting.has(id)) left.delete(id);
+            }
+
             const already = yield* sql<Row>`SELECT * FROM runs
               WHERE state = 'leased' AND lease_machine = ${input.machine}
               ORDER BY queued_at, id LIMIT ${input.lanes}`;
@@ -1844,16 +1860,25 @@ export const layerSql = Layer.effect(
 
       if (detail === null || detail.handler !== undefined) return;
 
-      // Approve lands on the builder's machine whenever it kept a worktree,
-      // unless the change is known not to be a rebase and its patch is whole: a
-      // rebase can only be pushed from there, and a cut patch can't be applied
+      // Approve lands on the builder's machine whenever it kept a worktree: only
+      // there can the kept commits be pushed, or rebased over a branch that
+      // moved. A whole patch known not to be a rebase goes anywhere while that
+      // machine is off
+      const away =
+        detail.rebased === false &&
+        detail.partial !== true &&
+        !(yield* machines.list()).some(
+          (machine) => machine.id === detail.machine && machine.connected,
+        );
+
       const here =
         choice === "drop" ||
         choice === "revise-resume" ||
         (choice === "approve" &&
+          !away &&
           (detail.partial === true ||
             detail.rebased === true ||
-            (detail.rebased === undefined && detail.worktree !== undefined)));
+            detail.worktree !== undefined));
 
       const queued = yield* Effect.exit(
         queue({

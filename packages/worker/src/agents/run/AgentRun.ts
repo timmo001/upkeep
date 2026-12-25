@@ -1634,14 +1634,21 @@ export const make = Effect.gen(function* () {
             ...(yield* semanticOf(git, worktree)),
           };
 
-      // Recorded either way when Git can tell: only a change known not to be a
-      // rebase can be approved away from this machine
+      // True keeps its meaning, that the run was allowed to force-push. False
+      // only when Git says it's no rebase, which lets it be approved away from
+      // this machine; history rewritten without that permission says neither
       const rebased =
         request.force === true
           ? Option.some(true)
           : yield* rewrittenSince(git, worktree.path, worktree.base).pipe(
               Effect.option,
-              Effect.map(Option.flatMap(Result.getSuccess)),
+              Effect.map(
+                Option.flatMap((found) =>
+                  Result.isSuccess(found) && !found.success
+                    ? Option.some(false)
+                    : Option.none(),
+                ),
+              ),
             );
 
       return {

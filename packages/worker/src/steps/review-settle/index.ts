@@ -34,6 +34,7 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import type { Held as HeldItem, ReviewDetail } from "@upkeep/api/held/Schema";
 import { ReviewCommit, SemanticFile } from "@upkeep/api/held/Schema";
 import { filesOf } from "@upkeep/api/held/patch";
+import { Service as Machines } from "@upkeep/api/machines/Service";
 import { madeByTrailer } from "@upkeep/api/github/Schema";
 import { HeldId } from "@upkeep/api/ids";
 import {
@@ -63,7 +64,7 @@ import { semanticOf } from "../../agents/run/Semantic.ts";
 import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
-import type { CurrentRun } from "../../runtime/Steps.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
 import { hasTask, validation, withoutRunTrailers } from "./validation.ts";
 
 const failure = (message: string, transient = false) =>
@@ -98,6 +99,11 @@ class Changed extends Schema.TaggedError<Changed>()("Changed", {
  * patch, so the review is held again recommending Start fresh.
  */
 class Rewritten extends Schema.TaggedError<Rewritten>()("Rewritten", {
+  message: Schema.String,
+}) {}
+
+/** The patch doesn't apply to the branch any more, and there's no kept worktree here to rebase its commits from. */
+class Unapplied extends Schema.TaggedError<Unapplied>()("Unapplied", {
   message: Schema.String,
 }) {}
 
@@ -610,7 +616,7 @@ const attempt = Effect.fnUntraced(function* (
       if (applied.exitCode !== 0) {
         // The kept worktree is here: its commits can be rebased over the new tip instead
         if (Option.isNone(yield* keptWorktree(detail)))
-          return yield* new Cannot({
+          return yield* new Unapplied({
             message: `The change doesn't apply to ${detail.branch} any more: ${lastLines(`${applied.stdout}\n${applied.stderr}`)}`,
           });
 
@@ -747,6 +753,30 @@ const approve = Effect.fnUntraced(function* (
   if (Result.isFailure(landed)) {
     const error = landed.failure;
     const why = `It didn't land: ${error.message}`;
+
+    // Approved away from the builder's machine, while it was off: only the kept
+    // worktree there can rebase the commits now, so the change no longer says
+    // it isn't a rebase, which places the next Approve on that machine
+    if (error instanceof Unapplied && detail.rebased === false) {
+      const { machine: here } = yield* CurrentRun;
+
+      if (detail.machine !== undefined && detail.machine !== here) {
+        const machines = yield* Machines;
+
+        const builder = yield* machines.get({ machine: detail.machine }).pipe(
+          Effect.map((found) => found.name ?? found.id),
+          Effect.orElseSucceed(() => detail.machine),
+        );
+
+        const { rebased: _rebased, ...unsure } = detail;
+
+        return yield* rehold(
+          { ...answered, detail: unsure },
+          context,
+          `${why}\n\nApproving it again needs ${builder} to be on: only the worktree kept there can rebase it.`,
+        );
+      }
+    }
 
     // The change isn't what he saw: held again showing what it is now
     return error instanceof Changed
@@ -1023,5 +1053,6 @@ export const step = defineStep<
   | CurrentRun
   | FileSystem.FileSystem
   | Held
+  | Machines
   | RunLog
 >({ id: "review-settle", check, act });

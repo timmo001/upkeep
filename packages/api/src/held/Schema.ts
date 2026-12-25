@@ -336,8 +336,9 @@ export const ReviewDetail = Schema.Struct({
   /**
    * The change rewrites the branch (a rebase), so only the kept worktree's
    * push can land it: Approve is placed on `machine` and never applies the
-   * patch. False is known not to be one, so any machine can land its patch;
-   * left out, nothing is known, and Approve is placed on `machine`.
+   * patch. False is known not to be one, so any machine can land its patch
+   * while `machine` is off; left out, nothing is known, and Approve is placed
+   * on `machine`.
    */
   rebased: Schema.optionalKey(Schema.Boolean),
   /** The builder's session, which Request changes may resume. */
