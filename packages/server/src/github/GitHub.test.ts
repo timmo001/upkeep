@@ -1108,8 +1108,48 @@ test("a sweep with everyone due refreshes two, later sweeps reach the rest, and 
       }
 
       const coordinators = yield* (yield* Coordinators).list();
+      const all = yield* refreshed;
 
-      return { failures, counts, coordinators, all: yield* refreshed };
+      const times = sql<{
+        readonly coordinator: string;
+        readonly at: string;
+      }>`SELECT coordinator, at FROM attention_refreshed ORDER BY coordinator`;
+
+      // Past every last attempt, then a mark whose refresh GitHub refuses
+      for (let sweeps = 0; sweeps < 5; sweeps += 1) yield* minute;
+
+      const before = yield* times;
+
+      refusing = true;
+      yield* (yield* GitHub).ingest({
+        events: [
+          event({
+            delivery: "mark-refused",
+            event: "issues",
+            repo: "timmo001/system-bridge",
+          }),
+        ],
+      });
+      yield* minute;
+      refusing = false;
+
+      for (let sweeps = 0; sweeps < 4; sweeps += 1) yield* minute;
+
+      const waiting = yield* times;
+
+      yield* minute;
+
+      const retried = yield* times;
+
+      return {
+        failures,
+        counts,
+        coordinators,
+        all,
+        before,
+        waiting,
+        retried,
+      };
     }),
   );
 
@@ -1129,6 +1169,10 @@ test("a sweep with everyone due refreshes two, later sweeps reach the rest, and 
     expect(count - (result.counts[sweep - 1] ?? 0)).toBeLessThanOrEqual(2);
 
   expect(result.all.map((row) => row.coordinator)).toEqual(searchable);
+  expect(result.waiting).toEqual(result.before);
+  expect(
+    result.retried.filter(({ at }, index) => at !== result.before[index]?.at),
+  ).toHaveLength(1);
 });
 
 test("an installation token is made for the use's permissions and cached per installation and use", async () => {

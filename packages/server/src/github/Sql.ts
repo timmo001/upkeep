@@ -832,7 +832,13 @@ export const layerSql = Layer.effect(
           ),
         );
 
-        if (refused) break;
+        if (refused) {
+          // Its mark was taken before the refresh, so a newer one isn't lost
+          if (marked.has(coordinator))
+            yield* Ref.update(pending, (all) => new Set(all).add(coordinator));
+
+          break;
+        }
       }
     });
 
