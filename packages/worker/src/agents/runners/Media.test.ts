@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
 import { execFileSync } from "node:child_process";
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -24,7 +25,13 @@ const folder = join(home, "repo");
 const scratch = join(home, "scratch");
 const elsewhere = join(home, "elsewhere");
 
-for (const each of [folder, scratch, elsewhere, join(folder, ".ssh")])
+for (const each of [
+  folder,
+  scratch,
+  elsewhere,
+  join(folder, ".ssh"),
+  join(folder, ".SSH"),
+])
   mkdirSync(each, { recursive: true });
 
 const put = (file: string, bytes: Uint8Array | string = png) => {
@@ -67,9 +74,11 @@ describe("what may leave the machine", () => {
     const outside = put(join(elsewhere, "private.png"));
 
     symlinkSync(outside, join(scratch, "link.png"));
+    linkSync(put(join(elsewhere, "twice.png")), join(folder, "hard.png"));
 
     expect(await read(outside)).toBe("refused");
     expect(await read(join(scratch, "link.png"))).toBe("refused");
+    expect(await read(join(folder, "hard.png"))).toBe("refused");
     expect(await read(`${folder}/../elsewhere/private.png`)).toBe("refused");
     // A session in the home folder has no folder of its own
     expect(await read(outside, { folder: home })).toBe("refused");
@@ -81,6 +90,7 @@ describe("what may leave the machine", () => {
 
     expect(await read(outside, { given: [outside] })).toBe("kept");
     expect(await read(key, { given: [key] })).toBe("refused");
+    expect(await read(put(join(folder, ".SSH", "id.png")))).toBe("refused");
   });
 
   test("not a secret, an SVG or text by another name", async () => {
@@ -88,6 +98,7 @@ describe("what may leave the machine", () => {
     symlinkSync(join(folder, ".env"), join(folder, "env.png"));
 
     expect(await read(join(folder, "env.png"))).toBe("refused");
+    expect(await read(put(join(folder, ".env ")))).toBe("refused");
     expect(await read(put(join(folder, "key.png"), "PRIVATE KEY"))).toBe(
       "refused",
     );
@@ -169,4 +180,24 @@ test("targets are pictures and file links, not those in code", () => {
       ].join("\n"),
     ),
   ).toEqual(["/tmp/a.png", "file:///tmp/b%20c.mp4"]);
+});
+
+test("targets in a fold, without a blank line, but still not those in code", () => {
+  expect(
+    targetsOf(
+      [
+        "<details open><summary>Shots</summary>",
+        "<details>",
+        "<summary>More</summary>",
+        "![h](/tmp/h.png)",
+        "</details>",
+        "![i](/tmp/i.png)",
+        "```",
+        "![j](/tmp/j.png)",
+        "```",
+        "</details>",
+        "![k](/tmp/k.png)",
+      ].join("\n"),
+    ),
+  ).toEqual(["/tmp/h.png", "/tmp/i.png", "/tmp/k.png"]);
 });

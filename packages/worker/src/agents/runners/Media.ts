@@ -75,7 +75,25 @@ const closed: ReadonlySet<string> = new Set([
   ".local",
 ]);
 
-const markdown = new Marked();
+// A fold's own tags. The page reads what's between them as Markdown with or
+// without a blank line, where CommonMark alone calls it raw HTML, so this goes
+// with `foldOpening` in the dashboard's `markdown-blocks.ts`.
+const foldTag =
+  /^ {0,3}(?:<details(?:\s+open(?:="(?:open)?")?)?\s*>(?=[ \t]*(?:\n|<summary[\s>]|$))(?:\s*<summary\s*>[\s\S]*?(?:<\/summary\s*>|$))?|<\/details[ \t]*>)[ \t]*\n?/i;
+
+const markdown = new Marked({
+  extensions: [
+    {
+      name: "fold",
+      level: "block",
+      tokenizer: (source) => {
+        const raw = foldTag.exec(source)?.[0];
+
+        return raw === undefined ? undefined : { type: "fold", raw };
+      },
+    },
+  ],
+});
 
 const linked = /\.(png|jpe?g|gif|webp|mp4|m4v|mov|webm)$/i;
 
@@ -218,7 +236,7 @@ export type Read =
 const refused = (reason: string): Read => ({ status: "refused", reason });
 
 const secret = (file: string) => {
-  const name = Path.basename(file).toLowerCase();
+  const name = Path.basename(file).trim().toLowerCase();
 
   return (
     /^\.env(rc)?(\.|$)/.test(name) ||
@@ -273,7 +291,8 @@ const shown = (head: Uint8Array) => {
  * scratch folder and newer than the session, or was given to one of its file
  * tools, and never in a keys or settings folder. It's opened once, and every
  * check after that and the bytes themselves are of that open file, which must
- * be a picture or video of the worker's own, no larger than `room`.
+ * be a picture or video of the worker's own, with no other name (a hard link
+ * could be to a file from anywhere), no larger than `room`.
  */
 export const readMedia = Effect.fnUntraced(function* <E>(
   target: string,
@@ -309,7 +328,7 @@ export const readMedia = Effect.fnUntraced(function* <E>(
     within(home, file) &&
     Path.relative(home, file)
       .split(Path.sep)
-      .some((part) => closed.has(part))
+      .some((part) => closed.has(part.toLowerCase()))
   )
     return refused("a keys or settings folder");
 
@@ -349,6 +368,8 @@ export const readMedia = Effect.fnUntraced(function* <E>(
         const stat = yield* Effect.tryPromise(() => handle.stat());
 
         if (!stat.isFile()) return refused("not a file");
+
+        if (stat.nlink > 1) return refused("a hard-linked file");
 
         if (stat.uid !== process.getuid?.())
           return refused("another user's file");
