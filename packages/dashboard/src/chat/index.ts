@@ -599,11 +599,6 @@ export class Chat extends LitElement {
 
       ${fileStripStyles}
 
-      /* A loose task list's box is inside its item's paragraph */
-    .body li:has(> p:first-child > input[type="checkbox"]) {
-        list-style: none;
-      }
-
       /* Code here is flat and as tall as it is long */
       .body pre {
         max-height: none;
