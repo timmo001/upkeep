@@ -14,7 +14,8 @@
  * `media` and `sessions.recordMedia` didn't either: an older worker never
  * calls it, and a newer one logs once that an older server takes no pictures.
  * `infra.changes` didn't either: only the dashboard, which the server itself
- * serves, follows it.
+ * serves, follows it. A move's plain folder's `scratch` didn't: an older worker
+ * ignores it and lands as it did before.
  * 32: attached files upload over plain HTTP, and messages carry them by id.
  */
 export const protocol = 32;

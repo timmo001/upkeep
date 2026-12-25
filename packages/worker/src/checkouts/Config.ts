@@ -42,6 +42,13 @@ const cacheDirectory = Config.String("XDG_CACHE_HOME").pipe(
   ),
 );
 
+/** Where Upkeep makes folders for sessions with none of their own. */
+export const scratchRoot = Effect.gen(function* () {
+  const path = yield* Path.Path;
+
+  return path.join(yield* cacheDirectory, "upkeep", "scratch");
+});
+
 export const resolve = Effect.fnUntraced(function* (config: CheckoutsConfig) {
   const path = yield* Path.Path;
 

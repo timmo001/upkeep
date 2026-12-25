@@ -10,7 +10,9 @@
  * `land` makes a fresh worktree of the same repository, from the mirror the
  * worker keeps, at that commit and on the same branch when it's free there,
  * with those changes in it. A folder that isn't a GitHub checkout carries
- * nothing and is found again where it sits. The old checkout is never changed.
+ * nothing and is found again where it sits, except one of Upkeep's scratch
+ * folders, which is made again, empty, under the new machine's own. The old
+ * checkout is never changed.
  *
  * A landed worktree is named `moved-<repo>-<id>`, which the checkouts sweep
  * never removes (it only takes `upkeep-*`): a session works in it for as long
@@ -32,7 +34,11 @@ import {
 } from "effect";
 import { Base64 } from "effect/encoding";
 import { Checkouts } from "../checkouts/Checkouts.ts";
-import { type CheckoutsConfig, resolve } from "../checkouts/Config.ts";
+import {
+  type CheckoutsConfig,
+  resolve,
+  scratchRoot,
+} from "../checkouts/Config.ts";
 import * as Git from "../checkouts/Git.ts";
 import * as Paths from "../checkouts/paths.ts";
 import type { Landing } from "./handoff.ts";
@@ -98,6 +104,34 @@ export const make = (config: CheckoutsConfig) =>
     const git = yield* Git.make;
     const cfg = yield* resolve(config).pipe(Effect.orDie);
     const home = yield* Config.String("HOME").pipe(Config.withDefault("/"));
+    const scratches = yield* scratchRoot.pipe(Effect.orDie);
+
+    /** A folder's name in Upkeep's scratch folder when it sits directly under it, links followed, so one leading out isn't. */
+    const scratchName = (directory: string) =>
+      Effect.all([fs.realPath(scratches), fs.realPath(directory)]).pipe(
+        Effect.map(([root, real]) =>
+          path.dirname(real) === root ? path.basename(real) : undefined,
+        ),
+        Effect.orElseSucceed(() => undefined),
+      );
+
+    /** This machine's scratch folder of that name, made if it isn't there, unless the name could lead out of it. */
+    const scratchFolder = Effect.fnUntraced(function* (name: string) {
+      if (name === "" || name === "." || /\.\.|\//.test(name)) return undefined;
+
+      const folder = path.join(scratches, name);
+
+      const linked = yield* fs.readLink(folder).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+
+      if (linked) return undefined;
+
+      yield* fs.makeDirectory(folder, { recursive: true });
+
+      return folder;
+    });
 
     const read = (args: ReadonlyArray<string>, cwd: string) =>
       git.run(args, { cwd }).pipe(Effect.map((out) => out.trim()));
@@ -267,11 +301,16 @@ export const make = (config: CheckoutsConfig) =>
 
     const pack = Effect.fn("Folders.pack")(
       function* (directory: string) {
-        const plain = CheckoutPack.cases.Plain.make({ directory });
-
         const found = yield* checkoutOf(directory);
 
-        if (found === undefined) return plain;
+        if (found === undefined) {
+          const name = yield* scratchName(directory);
+
+          return CheckoutPack.cases.Plain.make({
+            directory,
+            ...(name !== undefined && { scratch: name }),
+          });
+        }
 
         const { root, repo } = found;
 
@@ -613,7 +652,17 @@ export const make = (config: CheckoutsConfig) =>
         if (Predicate.isTagged(folder, "Git"))
           return yield* landGit(move, folder);
 
-        if (
+        if (folder.scratch !== undefined) {
+          const made = yield* scratchFolder(folder.scratch);
+
+          if (made !== undefined)
+            return {
+              directory: made,
+              branch: null,
+              note: "Upkeep's scratch folders aren't copied, so the files that were in yours didn't come.",
+              made: undefined,
+            } satisfies Landed;
+        } else if (
           yield* fs
             .exists(folder.directory)
             .pipe(Effect.orElseSucceed(() => false))

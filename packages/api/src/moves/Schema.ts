@@ -106,7 +106,8 @@ export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
  * A session's folder as a move carries it. A Git checkout carries its commit,
  * the commits on no remote as a base64 Git bundle, and its uncommitted changes,
  * untracked files included, as a base64 binary patch against that commit. Any
- * other folder carries nothing and is found again where it sits.
+ * other folder carries nothing and is found again where it sits, or, for one
+ * of Upkeep's scratch folders, made again, empty, on the new machine.
  */
 export const CheckoutPack = Schema.TaggedUnion({
   Git: {
@@ -126,7 +127,11 @@ export const CheckoutPack = Schema.TaggedUnion({
     /** Files that look like secrets and no commit tracks, left on the old machine; names within the checkout. */
     left: Schema.Array(Schema.String),
   },
-  Plain: { directory: Schema.String },
+  Plain: {
+    directory: Schema.String,
+    /** Its name in Upkeep's scratch folder on the old machine, when it sits directly under it: the new machine makes its own. */
+    scratch: Schema.optionalKey(Schema.String),
+  },
 });
 
 export type CheckoutPack = typeof CheckoutPack.Type;

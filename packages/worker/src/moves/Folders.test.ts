@@ -5,7 +5,8 @@
  * untracked one lands in a fresh worktree at the same commit with the same
  * changes, on the same branch when it's free and detached when it isn't; a
  * landing that runs twice finds its worktree again; one that can't finish
- * leaves no worktree; and a plain folder is found again where it sits.
+ * leaves no worktree; a plain folder is found again where it sits; and one of
+ * Upkeep's scratch folders is made again under the new machine's own.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- fixtures need synchronous real git and files, outside the code under test */
 import {
@@ -15,10 +16,17 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { BunServices } from "@effect/platform-bun";
 import { CheckoutPack, MoveId } from "@upkeep/api/moves/Schema";
-import { Effect, Layer, Predicate, Schema } from "effect";
+import { ConfigProvider, Effect, Layer, Predicate, Schema } from "effect";
 import {
   layer as checkoutsLayer,
   removeRoot,
@@ -51,10 +59,14 @@ const program = <A, E>(
   body: (
     folders: Effect.Success<ReturnType<typeof make>>,
   ) => Effect.Effect<A, E>,
+  home = `${root}/home`,
 ) =>
   Effect.runPromise(
     Effect.scoped(Effect.flatMap(make(config()), body)).pipe(
       Effect.provide(Layer.mergeAll(checkoutsLayer(root), BunServices.layer)),
+      Effect.provide(
+        ConfigProvider.layer(ConfigProvider.fromEnvRecord({ HOME: home })),
+      ),
     ),
   );
 
@@ -193,6 +205,58 @@ test("a folder that isn't a GitHub checkout carries nothing and is found again w
   );
   expect(result.gone._tag).toBe("Plain");
   expect(result.landedHere.directory).toBe(`${root}/plain`);
-  expect(result.landedGone.directory).not.toBe(`${root}/missing`);
+  expect(result.landedGone.directory).toBe(`${root}/home`);
   expect(result.landedGone.note).toContain("isn't here");
+});
+
+const scratchOf = (home: string) => `${home}/.cache/upkeep/scratch`;
+
+test("a session in one of Upkeep's scratch folders carries on in the same folder under the new machine's own, told its files didn't come", async () => {
+  const old = `${root}/old`;
+  const directory = `${scratchOf(old)}/abc`;
+
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(`${directory}/report.md`, "findings\n");
+
+  const pack = await program((folders) => folders.pack(directory), old);
+  const landed = await program((folders) => folders.land(move("mv_one"), pack));
+
+  expect(landed.directory).toBe(`${scratchOf(`${root}/home`)}/abc`);
+  expect(readdirSync(landed.directory)).toEqual([]);
+  expect(landed.note).toContain("didn't come");
+});
+
+test("a scratch name or link that leads out of the scratch folder is never made or used", async () => {
+  const scratch = scratchOf(`${root}/home`);
+  const outside = `${root}/outside`;
+
+  mkdirSync(scratch, { recursive: true });
+  mkdirSync(outside);
+  symlinkSync(outside, `${scratch}/out`);
+
+  const result = await program((folders) =>
+    Effect.gen(function* () {
+      const packed = yield* folders.pack(`${scratch}/out`);
+
+      const landed = yield* Effect.forEach(["..", "../up", "out"], (name) =>
+        folders.land(
+          move("mv_one"),
+          CheckoutPack.cases.Plain.make({
+            directory: `${scratch}/out`,
+            scratch: name,
+          }),
+        ),
+      );
+
+      return { packed, landed };
+    }),
+  );
+
+  expect(result.packed).toEqual(
+    CheckoutPack.cases.Plain.make({ directory: `${scratch}/out` }),
+  );
+  expect(result.landed.map((each) => each.directory)).toEqual(
+    Array.from({ length: 3 }, () => `${root}/home`),
+  );
+  expect(existsSync(`${scratch}/../up`)).toBe(false);
 });
