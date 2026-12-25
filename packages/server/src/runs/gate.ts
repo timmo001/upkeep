@@ -77,6 +77,16 @@ const staticRepoOf = (definition: Definition): RepoSlug | undefined => {
 };
 
 /**
+ * Whether every run of a definition reads every tracked repository, whatever
+ * fired it, as Activity's do. Waiting runs for different repositories would do
+ * the same work, so they fold into one, and only one of them works at a time
+ * (`Sql.claim`), or runs side by side would log the same things twice.
+ */
+export const readsEverything = (definition: Definition) =>
+  definition.steps.length > 0 &&
+  definition.steps.every((step) => Predicate.isTagged(step, "activity"));
+
+/**
  * What two firings must share to fold into one run, or nothing when this
  * coalescing never merges them. A `repo` key falls back to the repository the
  * definition's steps name when the firing has none, as a schedule's doesn't.
@@ -85,6 +95,9 @@ export const coalesceKey = (
   definition: Definition,
   bindings: Bindings,
 ): string | undefined => {
+  // No repository's slug, so it can't be mistaken for one
+  if (readsEverything(definition)) return "*";
+
   switch (definition.coalesce) {
     case "none":
       return undefined;

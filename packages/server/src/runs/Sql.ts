@@ -82,6 +82,7 @@ import {
   isFirstParty,
   isSerial,
   overlaps,
+  readsEverything,
   supersedes,
   wasWanted,
 } from "./gate.ts";
@@ -798,7 +799,8 @@ export const layerSql = Layer.effect(
       );
 
       // The run that was waiting on this one can start now
-      if (isSerial(run.definition)) yield* nudge();
+      if (isSerial(run.definition) || readsEverything(run.definition))
+        yield* nudge();
 
       if (failed && !isHeal(run.fired)) {
         // A run that didn't fail ends a rate limit's streak; an interrupted
@@ -896,11 +898,14 @@ export const layerSql = Layer.effect(
 
         if (when === "any-time" || wasWanted(run.fired)) continue;
 
+        // What fired it, and the key it was queued under, don't change what a
+        // run that reads every repository does
+        const whole = readsEverything(run.definition);
+
         const work = JSON.stringify([
           row.automation,
           row.machine,
-          row.coalesce_key,
-          row.bindings,
+          whole ? null : [row.coalesce_key, row.bindings],
           row.steps,
         ]);
 
@@ -909,8 +914,9 @@ export const layerSql = Layer.effect(
         const into = missed
           ? (yield* sql<{ readonly id: string }>`SELECT id FROM runs
               WHERE state = 'deferred' AND automation = ${row.automation}
-                AND machine IS ${row.machine} AND coalesce_key IS ${row.coalesce_key}
-                AND bindings = ${row.bindings} AND steps = ${row.steps}
+                AND machine IS ${row.machine} AND steps = ${row.steps}
+                AND (${whole ? 1 : 0} = 1 OR
+                  (coalesce_key IS ${row.coalesce_key} AND bindings = ${row.bindings}))
               ORDER BY queued_at, id LIMIT 1`)[0]?.id
           : starting.get(work);
 
@@ -1060,8 +1066,13 @@ export const layerSql = Layer.effect(
               if (!canRun(candidate, machine.capabilities)) continue;
 
               // A run of an automation that rebases branches waits for the one
-              // working on the same repository, here or on another machine
-              if (isSerial(candidate.definition)) {
+              // working on the same repository, here or on another machine,
+              // and one that reads every repository waits for any of its own,
+              // unless he asked for it
+              const alone =
+                readsEverything(candidate.definition) && !startedByHand(row);
+
+              if (alone || isSerial(candidate.definition)) {
                 const working = yield* sql<{
                   readonly coalesce_key: string | null;
                 }>`SELECT coalesce_key FROM runs
@@ -1069,7 +1080,7 @@ export const layerSql = Layer.effect(
 
                 if (
                   overlaps(
-                    row.coalesce_key,
+                    alone ? null : row.coalesce_key,
                     working.map((each) => each.coalesce_key),
                   )
                 )

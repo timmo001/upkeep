@@ -42,6 +42,7 @@ import {
   type Schema,
   Stream,
 } from "effect";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionOf, github } from "./fixtures.ts";
@@ -60,6 +61,7 @@ const run = <A, E>(
     | AutomationHooks
     | Held.Service
     | WorkTimeCalendar
+    | SqlClient.SqlClient
   >,
   options?: Options,
 ) => Effect.runPromise(body.pipe(Effect.provide(layer(options))));
@@ -484,6 +486,82 @@ test("a run queued inside its window and claimed after it closed waits for the n
   expect(result.night.map((each): string | undefined => each.id)).toContain(
     result.waiting[0]?.id,
   );
+});
+
+test("Activity's waiting runs for different repositories are claimed as one, and only one works at a time unless started by hand", async () => {
+  const activity = AutomationId.make("activity");
+
+  const reading = (step: "noop" | "activity") =>
+    definitionOf({
+      id: "activity",
+      title: "Activity",
+      when: "work-time",
+      coalesce: "repo",
+      triggers: [{ _tag: "GitHub", event: "push" }, { _tag: "ByHand" }],
+      steps: [{ _tag: step }],
+    });
+
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const sql = yield* SqlClient.SqlClient;
+
+      // Queued as steps that fold per repository, so each keeps the key it had
+      // before Activity's runs folded into one
+      yield* fixture.put(reading("noop"));
+      yield* fixture.connect("alpha", { lanes: 4 });
+
+      const waiting: Array<string> = [];
+
+      for (const fired of [
+        github(),
+        github({ delivery: "delivery-2", repo: "timmo001/groundwork" }),
+        Fired.cases.Schedule.make({
+          cron: "0 * * * *",
+          due: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+        }),
+      ]) {
+        const queued = yield* runs.queue({ automation: activity, fired });
+
+        if (queued.run !== undefined) waiting.push(queued.run.id);
+
+        yield* TestClock.adjust(1000);
+      }
+
+      yield* fixture.put(reading("activity"));
+
+      const byHand = yield* runs.queue({
+        automation: activity,
+        fired: Fired.cases.ByHand.make({ by: "cli" }),
+      });
+
+      yield* sql`UPDATE runs SET (definition, steps) =
+        (SELECT definition, steps FROM runs WHERE id = ${byHand.run?.id})`;
+
+      const first = yield* runs.claim({ machine: alpha, lanes: 1 });
+      const both = yield* runs.claim({ machine: alpha, lanes: 4 });
+      const next = yield* runs.queue({ automation: activity, fired: github() });
+      const held = yield* runs.claim({ machine: alpha, lanes: 4 });
+
+      for (const each of held)
+        yield* runs.finish(finished(each.id, each.id, alpha));
+
+      const after = yield* runs.claim({ machine: alpha, lanes: 4 });
+
+      return { waiting, byHand, first, both, next, held, after };
+    }),
+  );
+
+  const ids = (claimed: ReadonlyArray<{ readonly id: string }>) =>
+    claimed.map((each) => each.id);
+
+  expect(result.waiting).toHaveLength(3);
+  expect(result.first).toMatchObject([{ id: result.waiting[0], merged: 2 }]);
+  expect(ids(result.both)).toEqual([result.waiting[0], result.byHand.run?.id]);
+  expect(result.next.decision._tag).toBe("Queued");
+  expect(ids(result.held)).toEqual(ids(result.both));
+  expect(ids(result.after)).toEqual([result.next.run?.id]);
 });
 
 const packages = "timmo001/packages";
