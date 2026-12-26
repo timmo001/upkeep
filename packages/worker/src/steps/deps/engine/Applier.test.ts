@@ -324,3 +324,27 @@ test("a replacement renames an action and keeps its tag", () => {
     )._tag,
   ).toBe("Unsupported");
 });
+
+test("a packageManager hash is rewritten from npm's integrity, never kept stale or dropped", () => {
+  const pnpm: Dependency = {
+    manager: "npm",
+    file: "package.json",
+    depName: "pnpm",
+    packageName: "pnpm",
+    datasource: "npm",
+    depType: "packageManager",
+    currentValue: "12.30.1",
+  };
+
+  const integrity = `sha512-${Buffer.from("cafe", "hex").toString("base64")}`;
+  const field = (value: string) => `{ "packageManager": "pnpm@${value}" }\n`;
+  const next = update(pnpm, { to: "12.31.0", integrity });
+
+  expect(text(apply(next, field("12.30.1+sha512.beef")))).toBe(
+    field("12.31.0+sha512.cafe"),
+  );
+  expect(text(apply(next, field("12.30.1")))).toBe(field("12.31.0"));
+  expect(
+    apply(update(pnpm, { to: "12.31.0" }), field("12.30.1+sha512.beef"))._tag,
+  ).toBe("Unsupported");
+});

@@ -10,7 +10,9 @@ import { expect, test } from "bun:test";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { Datasources, notesBetween } from "./Datasources.ts";
+import { updatesFor } from "./Planner.ts";
 import type { Dependency, Release } from "./Policy.ts";
+import { toPolicy } from "./Renovate.ts";
 
 const clients = (http: HttpClient.HttpClient) =>
   Datasources.layer.pipe(
@@ -110,6 +112,45 @@ test("an npm package's recorded response gives its releases, latest and source",
   ]);
   expect(found.latest).toBe("1.1.0");
   expect(found.sourceUrl).toBe("https://github.com/acme/widget");
+});
+
+test("a package manager's integrity reaches its update", async () => {
+  const http = HttpClient.make((request) =>
+    Effect.sync(() =>
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          JSON.stringify({
+            versions: {
+              "1.0.0": {},
+              "1.1.0": { dist: { integrity: "sha512-yv4=" } },
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      ),
+    ),
+  );
+
+  const pnpm: Dependency = {
+    manager: "npm",
+    file: "package.json",
+    depName: "pnpm",
+    packageName: "pnpm",
+    datasource: "npm",
+    depType: "packageManager",
+    currentValue: "1.0.0",
+  };
+
+  const found = await Effect.runPromise(
+    Datasources.use((datasources) => datasources.lookup(pnpm)).pipe(
+      Effect.provide(clients(http)),
+    ),
+  );
+
+  expect(
+    updatesFor(toPolicy({}, "renovate.json", []), pnpm, found, 0).updates,
+  ).toMatchObject([{ to: "1.1.0", integrity: "sha512-yv4=" }]);
 });
 
 test("a rate limited GitHub lookup says it may be retried", async () => {

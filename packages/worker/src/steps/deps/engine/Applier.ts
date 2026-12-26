@@ -179,19 +179,45 @@ const within = (
   });
 };
 
+/**
+ * The `packageManager` field. A hash is corepack's check of that very version,
+ * so it's rewritten from npm's integrity, never kept or dropped.
+ */
+const editPackageManager = (update: Update, text: string): Edit => {
+  const { dependency } = update;
+
+  const pattern = new RegExp(
+    `("packageManager"\\s*:\\s*"${escape(dependency.depName)}@)${escape(dependency.currentValue)}(\\+[^"]*)?`,
+  );
+
+  if (pattern.exec(text)?.[2] === undefined)
+    return edited(text.replace(pattern, `$1${update.to}`));
+
+  const sha512 = /(?:^|\s)sha512-([A-Za-z0-9+/=]+)/.exec(
+    update.integrity ?? "",
+  )?.[1];
+
+  if (sha512 === undefined)
+    return unsupported(
+      `npm gives no sha512 integrity for ${update.to}, so its hash can't be written`,
+    );
+
+  return edited(
+    text.replace(
+      pattern,
+      `$1${update.to}+sha512.${Buffer.from(sha512, "base64").toString("hex")}`,
+    ),
+  );
+};
+
 /** A package.json entry or `packageManager` field. */
 const editPackage = (update: Update, text: string): Edit => {
   const { dependency } = update;
 
   if (update.updateType === "replacement") return replacePackage(update, text);
 
-  if (dependency.depType === "packageManager") {
-    const pattern = new RegExp(
-      `("packageManager"\\s*:\\s*"${escape(dependency.depName)}@)${escape(dependency.currentValue)}`,
-    );
-
-    return edited(text.replace(pattern, `$1${update.to}`));
-  }
+  if (dependency.depType === "packageManager")
+    return editPackageManager(update, text);
 
   const value =
     update.updateType === "digest"

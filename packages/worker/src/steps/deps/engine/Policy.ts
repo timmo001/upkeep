@@ -259,6 +259,8 @@ export interface Release {
   /** Its release notes and their page, for a GitHub release. */
   readonly notes?: string | undefined;
   readonly url?: string | undefined;
+  /** npm's `dist.integrity`, kept only for package managers. */
+  readonly integrity?: string | undefined;
 }
 
 export interface Releases {

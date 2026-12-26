@@ -57,6 +57,15 @@ const NpmPackage = Schema.Struct({
   ),
 });
 
+const NpmVersion = Schema.Struct({
+  dist: Schema.optionalKey(
+    Schema.Struct({ integrity: Schema.optionalKey(Schema.String) }),
+  ),
+});
+
+/** The packages a `packageManager` field can carry a hash for. */
+const packageManagers = new Set(["npm", "pnpm", "yarn"]);
+
 const PypiPackage = Schema.Struct({
   info: Schema.Struct({
     version: Schema.String,
@@ -579,10 +588,16 @@ export class Datasources extends Context.Service<
         const latest = metadata["dist-tags"]?.latest;
 
         return {
-          releases: Object.keys(metadata.versions).map((version): Release => ({
-            version,
-            date: metadata.time?.[version],
-          })),
+          releases: Object.entries(metadata.versions).map(
+            ([version, entry]): Release => ({
+              version,
+              date: metadata.time?.[version],
+              integrity:
+                packageManagers.has(name) && Schema.is(NpmVersion)(entry)
+                  ? entry.dist?.integrity
+                  : undefined,
+            }),
+          ),
           latest,
           sourceUrl:
             repository === undefined || repository === ""

@@ -204,6 +204,8 @@ export interface Update {
   readonly lockfile: boolean;
   /** The full commit it moves to, when the dependency is pinned to one. */
   readonly digest?: string | undefined;
+  /** npm's integrity for the version it moves to, for a `packageManager` hash. */
+  readonly integrity?: string | undefined;
   /** The package a replacement moves to. */
   readonly newName?: string | undefined;
   /** Fixes an open vulnerability alert. */
@@ -1008,6 +1010,7 @@ const versionUpdates = (
         (docker && base.pinDigests === true)
           ? release.digest
           : undefined,
+      integrity: release.integrity,
       vulnerable: fixing === undefined ? undefined : true,
       version: next,
     });
