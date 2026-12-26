@@ -462,7 +462,6 @@ const upstreams = new Map([
   ["pitchfork", "jdx/pitchfork"],
   ["jq", "jqlang/jq"],
   ["yq", "mikefarah/yq"],
-  ["pnpm", "pnpm/pnpm"],
   ["zig", "ziglang/zig"],
   ["zls", "zigtools/zls"],
   ["actionlint", "rhysd/actionlint"],
@@ -558,8 +557,13 @@ const extractMise = (file: string, text: string): Extraction => {
       currentValue,
     };
 
-    if (backend === "npm") {
-      dependencies.push({ ...base, packageName: tool, datasource: "npm" });
+    // A bare pnpm too, as Renovate reads it, so it moves with `packageManager`
+    if (backend === "npm" || depName === "pnpm") {
+      dependencies.push({
+        ...base,
+        packageName: backend === "npm" ? tool : depName,
+        datasource: "npm",
+      });
 
       continue;
     }

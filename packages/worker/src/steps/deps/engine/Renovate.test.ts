@@ -646,6 +646,19 @@ test("$/ and ./ actions point into the repository, so they're skipped", () => {
   expect(extraction.notes).toEqual([]);
 });
 
+test("a bare pnpm in mise is read from npm, as packageManager is", () => {
+  const extraction = Effect.runSync(
+    Managers.extract(
+      toPolicy({}, "renovate.json", []),
+      new Map([["mise.toml", '[tools]\npnpm = "12.30.1"\n']]),
+    ),
+  );
+
+  expect(extraction.dependencies).toMatchObject([
+    { depName: "pnpm", packageName: "pnpm", datasource: "npm" },
+  ]);
+});
+
 test("nested overrides are read as Renovate reads them and written in place", () => {
   const manifest = (overridden: string) =>
     `${JSON.stringify(
