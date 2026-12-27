@@ -24,7 +24,7 @@
     "@tanstack/lit-virtual": "3.16.4",
     "@timmo001/groundwork-mobile": "0.114.0",
     "@timmo001/groundwork-pwa": "0.114.0",
-    "@timmo001/groundwork-tokens": "0.113.0",
+    "@timmo001/groundwork-tokens": "0.114.0",
     "@timmo001/groundwork-ui": "0.113.0",
     "@upkeep/api": "workspace:*",
     "@upkeep/report-page": "workspace:*",
