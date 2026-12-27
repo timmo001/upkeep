@@ -13,8 +13,8 @@
       "version": "0.0.1",
       "dependencies": {
         "@astrojs/cloudflare": "14.4.11",
-        "@fontsource-variable/geist-mono": "5.3.1",
-        "@fontsource-variable/mona-sans": "5.3.1",
+        "@fontsource-variable/geist-mono": "6.0.0",
+        "@fontsource-variable/mona-sans": "6.0.0",
         "@timmo001/docs-kit": "0.113.0",
         "@timmo001/groundwork-tokens": "0.113.0",
         "blume": "2.3.2",
@@ -34,7 +34,7 @@
       "name": "@upkeep/android",
       "version": "0.0.0",
       "dependencies": {
-        "@fontsource-variable/mona-sans": "5.3.1",
+        "@fontsource-variable/mona-sans": "6.0.0",
         "@timmo001/groundwork-mobile": "0.113.0",
         "@timmo001/groundwork-pwa": "0.113.0",
         "@timmo001/groundwork-tokens": "0.113.0",
@@ -102,8 +102,8 @@
       "version": "0.0.0",
       "dependencies": {
         "@effect/platform-browser": "4.2.2",
-        "@fontsource-variable/geist-mono": "5.3.1",
-        "@fontsource-variable/mona-sans": "5.3.1",
+        "@fontsource-variable/geist-mono": "6.0.0",
+        "@fontsource-variable/mona-sans": "6.0.0",
         "@lit/context": "1.1.6",
         "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
         "@tanstack/lit-virtual": "3.16.3",
@@ -725,9 +725,9 @@
 
     "@esbuild/win32-x64": ["@esbuild/win32-x64@0.28.2", "", { "os": "win32", "cpu": "x64" }, "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="],
 
-    "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@5.3.1", "", {}, "sha512-v56FPkAweNYp/9XlfU2pTs+8nDAKDuP8VGyXty/95BDJjEuGftAY7sWQ58C7iQF2MXM4rL2zGlpzPDIEGJWebw=="],
+    "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@6.0.0", "", {}, "sha512-xdi6aauEbw+BpLHJbgjR3Q1nV1cuCeXMmYW+UWIGYGjFFPd4/dRkLJsQrRS5i2Oz/8wpGs+He7+KM2KcvAWMQw=="],
 
-    "@fontsource-variable/mona-sans": ["@fontsource-variable/mona-sans@5.3.1", "", {}, "sha512-pPgji4uOmY32JI9zfn8C0mo/l6M0BohPoUkBzE7ZjrkEogAOYzNEBTCBNOnz7Jk2I+qtypDtuYIID+AQ34H87Q=="],
+    "@fontsource-variable/mona-sans": ["@fontsource-variable/mona-sans@6.0.0", "", {}, "sha512-Ym78L9bxle4Laf1Z4KNo+5hnuaRxOnOaJZaTzz9la6V4lpOx3mvSHOonSnXLlXN6OzV2ljHpffazIzTxOTWWHw=="],
 
     "@gar/promise-retry": ["@gar/promise-retry@1.0.3", "", {}, "sha512-GmzA9ckNokPypTg10pgpeHNQe7ph+iIKKmhKu3Ob9ANkswreCx7R3cKmY781K8QK3AqVL3xVh9A42JvIAbkkSA=="],
 

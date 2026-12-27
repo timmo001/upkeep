@@ -17,8 +17,8 @@
   },
   "dependencies": {
     "@effect/platform-browser": "4.2.2",
-    "@fontsource-variable/geist-mono": "5.3.1",
-    "@fontsource-variable/mona-sans": "5.3.1",
+    "@fontsource-variable/geist-mono": "6.0.0",
+    "@fontsource-variable/mona-sans": "6.0.0",
     "@lit/context": "1.1.6",
     "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
     "@tanstack/lit-virtual": "3.16.3",
