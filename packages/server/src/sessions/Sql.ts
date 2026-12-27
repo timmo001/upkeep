@@ -1640,7 +1640,7 @@ export const layerSql = Layer.effectContext(
         kind: "failure",
         coordinator,
         title: `${found.value.name} can't be woken`,
-        summary: `${found.value.name}'s session has ended and it has no other, so nothing sent to it arrives. Start fresh, and its unread messages are in its brief.`,
+        summary: `The session for ${found.value.name} has ended and it has no other, so nothing sent to it arrives. Start fresh, and its unread messages are in its brief.`,
         choices: freshOrLeave,
         about: { session, subject: stoppedSubject(session) },
       });
