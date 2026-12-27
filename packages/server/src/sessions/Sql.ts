@@ -1570,7 +1570,11 @@ export const layerSql = Layer.effectContext(
               command !== undefined &&
               delivered?.success?.message !== undefined
             )
-              yield* recordCommand(delivered.success.message, command);
+              // Under the session it ran in, which a fresh start may have changed
+              yield* recordCommand(
+                delivered.success.message,
+                Object.assign({}, command, { session: decodeSessionId(row.id) }),
+              );
 
             if (done) return "done" as const;
 
