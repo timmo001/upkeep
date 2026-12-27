@@ -13,7 +13,7 @@ dependencies = []
 dev = [
   # The version Home Assistant pins, which its test fixtures patch
   "habluetooth==7.1.2",
-  "mypy==2.4.1",
+  "mypy==2.5.0",
   "pytest-homeassistant-custom-component==0.13.375",
   "ruff==0.17.5",
   "upkeep-connector",
