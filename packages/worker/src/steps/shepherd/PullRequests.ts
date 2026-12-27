@@ -11,8 +11,14 @@ import { ForkData, forkQuery, forkTarget } from "@upkeep/api/github/fork";
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Predicate, Schema } from "effect";
 import { githubFailure } from "../../runtime/GitHub.ts";
+import { codeOwners, temporary } from "./Codeowners.ts";
 
-const Author = Schema.NullOr(Schema.Struct({ login: Schema.String }));
+const Author = Schema.NullOr(
+  Schema.Struct({
+    login: Schema.String,
+    __typename: Schema.optionalKey(Schema.String),
+  }),
+);
 
 const Comment = Schema.Struct({
   id: Schema.String,
@@ -21,6 +27,10 @@ const Comment = Schema.Struct({
   body: Schema.String,
   createdAt: Schema.String,
   url: Schema.String,
+  /** The review a thread's comment was left as part of. */
+  pullRequestReview: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ id: Schema.String })),
+  ),
 });
 
 export interface Comment extends Schema.Schema.Type<typeof Comment> {}
@@ -148,6 +158,37 @@ const LightData = Schema.Struct({
   ),
 });
 
+const Files = Schema.NullOr(
+  Schema.Struct({
+    pageInfo: Schema.Struct({
+      hasNextPage: Schema.Boolean,
+      endCursor: Schema.NullOr(Schema.String),
+    }),
+    nodes: Schema.Array(Schema.Struct({ path: Schema.String })),
+  }),
+);
+
+const FilesData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(Schema.Struct({ files: Files })),
+    }),
+  ),
+});
+
+const filesDocument = `
+query ($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { path } }
+    }
+  }
+}
+`;
+
+/** How many of a pull request's changed files are read to find their owners. */
+const filesReach = 300;
+
 const FullData = Schema.Struct({
   viewer: Schema.Struct({ login: Schema.String }),
   repository: Schema.NullOr(
@@ -156,6 +197,8 @@ const FullData = Schema.Struct({
       pullRequest: Schema.NullOr(
         Schema.Struct({
           ...Light,
+          author: Author,
+          files: Files,
           commits: Schema.Struct({
             nodes: Schema.Array(
               Schema.Struct({
@@ -200,6 +243,8 @@ query ($owner: String!, $name: String!, $number: Int!) {
     defaultBranchRef { name }
     pullRequest(number: $number) {
       ${baseFields}
+      author { __typename login }
+      files(first: 100) { pageInfo { hasNextPage endCursor } nodes { path } }
       commits(last: 1) {
         nodes {
           commit {
@@ -217,18 +262,18 @@ query ($owner: String!, $name: String!, $number: Int!) {
         }
       }
       reviews(last: 50) {
-        nodes { id author { login } authorAssociation state body submittedAt url }
+        nodes { id author { __typename login } authorAssociation state body submittedAt url }
       }
       reviewThreads(first: 100) {
         nodes {
           id isResolved isOutdated path line
           comments(first: 50) {
-            nodes { id author { login } authorAssociation body createdAt url }
+            nodes { id author { __typename login } authorAssociation body createdAt url pullRequestReview { id } }
           }
         }
       }
       comments(last: 50) {
-        nodes { id author { login } authorAssociation body createdAt url }
+        nodes { id author { __typename login } authorAssociation body createdAt url }
       }
     }
   }
@@ -296,6 +341,10 @@ export interface Check {
 /** Everything a full read finds on a pull request. */
 export interface Full extends Glance {
   readonly viewer: string;
+  /** Who opened it, or null when their account is gone. */
+  readonly author: string | null;
+  /** The files it changes, as far as {@link filesReach}. */
+  readonly files: ReadonlyArray<string>;
   readonly checksRun: ReadonlyArray<Check>;
   readonly reviews: ReadonlyArray<Review>;
   readonly threads: ReadonlyArray<Thread>;
@@ -414,9 +463,26 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
     return yield* new PullRequestMissing({ repo, number });
 
   const rollup = pull.commits.nodes[0]?.commit.statusCheckRollup ?? null;
+  const files = (pull.files?.nodes ?? []).map((file) => file.path);
+  let page = pull.files?.pageInfo;
+
+  while (page?.hasNextPage && page.endCursor && files.length < filesReach) {
+    const more = yield* Graphql.query(
+      filesDocument,
+      { ...variables(repo, number), after: page.endCursor },
+      FilesData,
+    );
+
+    const next = more.repository?.pullRequest?.files;
+
+    files.push(...(next?.nodes ?? []).map((file) => file.path));
+    page = next?.pageInfo;
+  }
 
   return {
     viewer: data.viewer.login,
+    author: pull.author?.login ?? null,
+    files,
     number: pull.number,
     title: pull.title,
     url: pull.url,
@@ -602,31 +668,95 @@ const copilot: ReadonlySet<string> = new Set([
   "github-copilot[bot]",
 ]);
 
-/** Whether someone counts on a repository, as {@link makeTrust} decides. */
+/** Something someone said on a pull request; a thread's is its last reply. */
+export type Said =
+  | { readonly kind: "review"; readonly by: Review }
+  | { readonly kind: "thread"; readonly by: Comment; readonly thread: Thread }
+  | { readonly kind: "comment"; readonly by: Comment };
+
+/** Whether what someone said counts, as {@link makeTrust} decides. */
 export type Trust = (
   repo: string,
-  viewer: string,
-  login: string | null,
-  association: string,
-) => Effect.Effect<boolean>;
+  pull: Full,
+  said: Said,
+) => Effect.Effect<boolean, GitHubError>;
+
+const isBot = (author: typeof Author.Type) =>
+  author !== null &&
+  (author.__typename === "Bot" || author.login.toLowerCase().endsWith("[bot]"));
+
+/** Associations that never count where write access can't be read. */
+const newcomers: ReadonlySet<string> = new Set([
+  "FIRST_TIME_CONTRIBUTOR",
+  "FIRST_TIMER",
+  "MANNEQUIN",
+]);
+
+/**
+ * A member's reviews that still ask for changes: not dismissed, and not
+ * followed by an approval of theirs. A later comment leaves them asking.
+ */
+const changesAsked = (pull: Full, login: string): ReadonlySet<string> => {
+  const theirs = pull.reviews.filter(
+    (review) => review.author?.login.toLowerCase() === login,
+  );
+
+  return new Set(
+    theirs
+      .filter(
+        (review) =>
+          review.state === "CHANGES_REQUESTED" &&
+          review.authorAssociation === "MEMBER" &&
+          !theirs.some(
+            (later) =>
+              later.state === "APPROVED" &&
+              timeOf(later.submittedAt, 0) >= timeOf(review.submittedAt, 0),
+          ),
+      )
+      .map((review) => review.id),
+  );
+};
+
+/** Whether what was said belongs to a review that still asks for changes. */
+const asksForChanges = (pull: Full, login: string, said: Said) => {
+  const asked = changesAsked(pull, login);
+
+  if (said.kind === "review") return asked.has(said.by.id);
+
+  return (
+    said.kind === "thread" &&
+    said.by.authorAssociation === "MEMBER" &&
+    said.thread.comments.nodes.some((comment) =>
+      asked.has(comment.pullRequestReview?.id ?? ""),
+    )
+  );
+};
 
 /**
  * Who Shepherd acts for: him, people with write access to the repository,
  * Copilot and the bots he added. Write access is asked of GitHub once per
- * person and repository; when GitHub won't say, only the owner and the
- * repository's collaborators count, since the stricter call wins.
+ * person and repository. When GitHub won't say, the owner and the
+ * repository's collaborators count; when it refuses to (403), so do the code
+ * owners of the files changed and a member's review asking for changes. None
+ * of that lets in a bot, the pull request's author or a newcomer. A failure
+ * that may pass fails the read rather than deciding anything.
  */
 export const makeTrust = Effect.fnUntraced(function* (
   bots: ReadonlyArray<string>,
 ) {
   const github = yield* GitHub;
   const added = new Set(bots.map((login) => login.toLowerCase()));
-  const answers = new Map<string, boolean>();
 
-  const canWrite = Effect.fnUntraced(function* (
+  const answers = new Map<
+    string,
+    "write" | "no-write" | "refused" | "unread"
+  >();
+
+  const owners = new WeakMap<Full, ReadonlySet<string>>();
+
+  const permissionOf = Effect.fnUntraced(function* (
     repo: string,
     login: string,
-    association: string,
   ) {
     const key = `${repo.toLowerCase()} ${login.toLowerCase()}`;
     const known = answers.get(key);
@@ -641,10 +771,20 @@ export const makeTrust = Effect.fnUntraced(function* (
       Schema.Struct({ permission: Schema.String }),
     ).pipe(
       Effect.map(({ permission }) =>
-        ["admin", "maintain", "write"].includes(permission),
+        ["admin", "maintain", "write"].includes(permission)
+          ? ("write" as const)
+          : ("no-write" as const),
       ),
-      Effect.orElseSucceed(
-        () => association === "OWNER" || association === "COLLABORATOR",
+      Effect.catchTag("GitHubHttpError", (error) =>
+        temporary(error)
+          ? Effect.fail(error)
+          : Effect.succeed(
+              error.status === 403 ? ("refused" as const) : ("unread" as const),
+            ),
+      ),
+      Effect.catchIf(
+        (error) => !temporary(error),
+        () => Effect.succeed("unread" as const),
       ),
       Effect.provideService(GitHub, github),
     );
@@ -654,24 +794,57 @@ export const makeTrust = Effect.fnUntraced(function* (
     return answer;
   });
 
+  const ownersOf = Effect.fnUntraced(function* (repo: string, pull: Full) {
+    const found =
+      owners.get(pull) ??
+      (yield* codeOwners(repo, pull.base, pull.files).pipe(
+        Effect.provideService(GitHub, github),
+      ));
+
+    owners.set(pull, found);
+
+    return found;
+  });
+
   const trust: Trust = Effect.fnUntraced(function* (
     repo: string,
-    viewer: string,
-    login: string | null,
-    association: string,
+    pull: Full,
+    said: Said,
   ) {
-    if (login === null) return false;
+    const { author, authorAssociation } = said.by;
 
-    const lower = login.toLowerCase();
+    if (author === null) return false;
+
+    const lower = author.login.toLowerCase();
 
     if (
-      lower === viewer.toLowerCase() ||
+      lower === pull.viewer.toLowerCase() ||
       copilot.has(lower) ||
       added.has(lower)
     )
       return true;
 
-    return yield* canWrite(repo, login, association);
+    const permission = yield* permissionOf(repo, author.login);
+
+    if (permission === "write") return true;
+
+    if (
+      permission === "no-write" ||
+      isBot(author) ||
+      lower === pull.author?.toLowerCase() ||
+      newcomers.has(authorAssociation)
+    )
+      return false;
+
+    if (authorAssociation === "OWNER" || authorAssociation === "COLLABORATOR")
+      return true;
+
+    if (permission === "unread") return false;
+
+    return (
+      (yield* ownersOf(repo, pull)).has(lower) ||
+      asksForChanges(pull, lower, said)
+    );
   });
 
   return trust;
@@ -698,6 +871,8 @@ export interface Noticed {
     readonly url: string;
     readonly mine: boolean;
   };
+  /** A thread no one but bots has spoken in, besides the viewer. */
+  readonly botsOnly?: boolean;
   /** A review thread's file and line, in the pull request's head. */
   readonly path?: string;
   readonly line?: number;
@@ -815,8 +990,7 @@ export const eventsOf = Effect.fnUntraced(function* (
   trust: Trust,
   now: number,
 ) {
-  const trusted = (login: string | null, association: string) =>
-    trust(repo, full.viewer, login, association);
+  const trusted = (said: Said) => trust(repo, full, said);
 
   const key = (kind: EventKind, id: string) =>
     keyOf(repo, full.number, kind, id);
@@ -851,7 +1025,7 @@ export const eventsOf = Effect.fnUntraced(function* (
         title: `${author ?? "Someone"} ${review.state === "CHANGES_REQUESTED" ? "asked for changes" : "reviewed"}: ${line(review.body) || "(no summary)"}`,
         url: review.url,
         author,
-        trusted: yield* trusted(author, review.authorAssociation),
+        trusted: yield* trusted({ kind: "review", by: review }),
         at: timeOf(review.submittedAt, now),
         asked: {
           author,
@@ -888,7 +1062,11 @@ export const eventsOf = Effect.fnUntraced(function* (
         title: `${thread.path}${thread.line === null ? "" : `:${thread.line}`}: ${line(last.body)}`,
         url: last.url,
         author,
-        trusted: yield* trusted(author, last.authorAssociation),
+        trusted: yield* trusted({ kind: "thread", by: last, thread }),
+        botsOnly: thread.comments.nodes.every(
+          (comment) =>
+            comment.author?.login === full.viewer || isBot(comment.author),
+        ),
         at: timeOf(last.createdAt, now),
         asked: {
           author: asked.author?.login ?? null,
@@ -913,7 +1091,7 @@ export const eventsOf = Effect.fnUntraced(function* (
         title: `${author ?? "Someone"}: ${line(comment.body)}`,
         url: comment.url,
         author,
-        trusted: yield* trusted(author, comment.authorAssociation),
+        trusted: yield* trusted({ kind: "comment", by: comment }),
         at: timeOf(comment.createdAt, now),
         asked: {
           author,

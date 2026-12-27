@@ -6,8 +6,11 @@
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
+import { BunServices } from "@effect/platform-bun";
+import { layerHttpClient } from "@timmo001/effect-gh";
 import { expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Layer, Redacted } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
   baseEvents,
   emptyCopilotReview,
@@ -17,6 +20,7 @@ import {
   forFix,
   keyOf,
   latestChecks,
+  makeTrust,
   markOf,
   partsOf,
   type Noticed,
@@ -278,6 +282,8 @@ const comment = (id: string, login: string, createdAt: string) => ({
 const full: Full = {
   ...glance,
   viewer: "me",
+  author: "me",
+  files: ["a.ts"],
   mergeable: "CONFLICTING",
   mergeState: "DIRTY",
   checks: "FAILURE",
@@ -323,7 +329,8 @@ test("a read finds failed checks, threads someone else spoke last in, new commen
       "a/b",
       full,
       since,
-      (_repo, _viewer, login) => Effect.succeed(login === "reviewer"),
+      (_repo, _pull, said) =>
+        Effect.succeed(said.by.author?.login === "reviewer"),
       1,
     ),
   );
@@ -357,7 +364,8 @@ propTest(
             "a/b",
             spoken,
             since,
-            (_repo, _viewer, login) => Effect.succeed(login === trustedLogin),
+            (_repo, _pull, said) =>
+              Effect.succeed(said.by.author?.login === trustedLogin),
             1,
           ),
         );
@@ -389,4 +397,256 @@ test("nothing before Shepherd took the pull request is noticed, and one the view
   );
 
   expect(events.map((each) => each.kind)).toEqual(["thread"]);
+});
+
+interface Repository {
+  /** Each login's permission, for those it isn't `read` for. */
+  readonly permissions?: Readonly<Record<string, string>>;
+  /** The status GitHub answers instead of anyone's permission. */
+  readonly status?: number;
+  readonly codeowners?: string;
+}
+
+/** What a read of `pull` trusts, by GitHub as `repository` has it. */
+const trustOf = async (pull: Full, repository: Repository) => {
+  const refs: Array<string | null> = [];
+
+  const client = HttpClient.make((request, url) => {
+    const path = decodeURIComponent(url.pathname);
+    const login = /\/collaborators\/([^/]+)\/permission$/.exec(path)?.[1];
+
+    const answer = (status: number, body: string) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(request, new Response(body, { status })),
+      );
+
+    if (login !== undefined)
+      return repository.status === undefined
+        ? answer(
+            200,
+            JSON.stringify({
+              permission: repository.permissions?.[login] ?? "read",
+            }),
+          )
+        : answer(repository.status, '{"message":"No"}');
+
+    if (path === "/repos/a/b/contents/CODEOWNERS") {
+      const params = new URL(request.url, url).searchParams;
+      refs.push(url.searchParams.get("ref") ?? params.get("ref"));
+
+      if (repository.codeowners !== undefined)
+        return answer(200, repository.codeowners);
+    }
+
+    if (path === "/orgs/a/teams/core/members")
+      return answer(200, '[{"login":"Teammate"}]');
+
+    return answer(404, '{"message":"Not Found"}');
+  });
+
+  const events = await Effect.runPromise(
+    Effect.gen(function* () {
+      const trust = yield* makeTrust(["added[bot]"]);
+
+      return yield* eventsOf("a/b", pull, since, trust, 1);
+    }).pipe(
+      Effect.provide(
+        layerHttpClient({ token: Redacted.make("token") }).pipe(
+          Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+          Layer.provide(BunServices.layer),
+        ),
+      ),
+    ),
+  );
+
+  return {
+    refs,
+    trusted: events
+      .filter((event) => event.trusted)
+      .map((event) => event.key.slice("a/b#1:".length)),
+  };
+};
+
+const at = "2026-12-04T12:00:00Z";
+
+const said = (
+  id: string,
+  login: string,
+  authorAssociation: string,
+  typename = "User",
+) => ({
+  ...comment(id, login, at),
+  author: { login, __typename: typename },
+  authorAssociation,
+});
+
+const review = (
+  id: string,
+  login: string,
+  state: string,
+  authorAssociation = "MEMBER",
+  submittedAt = at,
+  typename = "User",
+) => ({
+  ...said(id, login, authorAssociation, typename),
+  state,
+  submittedAt,
+});
+
+const thread = (
+  id: string,
+  ...nodes: ReadonlyArray<
+    ReturnType<typeof said> & { pullRequestReview?: { id: string } }
+  >
+) => ({
+  id,
+  isResolved: false,
+  isOutdated: false,
+  path: "a.ts",
+  line: 1,
+  comments: { nodes },
+});
+
+const quiet: Full = {
+  ...full,
+  author: "writer",
+  mergeable: "MERGEABLE",
+  mergeState: "CLEAN",
+  checksRun: [],
+  threads: [],
+  comments: [],
+};
+
+const askedFor: Full = {
+  ...quiet,
+  reviews: [
+    review("asks", "maintainer", "CHANGES_REQUESTED"),
+    review("passing", "passer", "COMMENTED"),
+  ],
+  threads: [
+    thread("inline", {
+      ...said("t1", "maintainer", "MEMBER"),
+      pullRequestReview: { id: "asks" },
+    }),
+    thread(
+      "replied",
+      {
+        ...said("t2", "maintainer", "MEMBER"),
+        pullRequestReview: { id: "asks" },
+      },
+      said("t3", "writer", "CONTRIBUTOR"),
+      {
+        ...said("t4", "maintainer", "MEMBER"),
+        pullRequestReview: { id: "reply" },
+      },
+    ),
+    thread("other", said("t5", "maintainer", "MEMBER")),
+  ],
+  comments: [
+    said("chat", "maintainer", "MEMBER"),
+    said("aside", "passer", "MEMBER"),
+  ],
+};
+
+test("where GitHub says who can write, a member asking for changes adds nothing", async () => {
+  const none = await trustOf(askedFor, { codeowners: "* @maintainer" });
+
+  expect(none).toEqual({ refs: [], trusted: [] });
+
+  const writes = await trustOf(askedFor, {
+    permissions: { maintainer: "write" },
+  });
+
+  expect(writes.trusted).toEqual([
+    "review:asks",
+    "thread:inline:t1",
+    "thread:replied:t4",
+    "thread:other:t5",
+    "comment:chat",
+  ]);
+});
+
+test("where GitHub refuses to say, a member's review asking for changes counts with its threads, until it's approved or dismissed", async () => {
+  const refused = { status: 403 };
+  const asked = ["review:asks", "thread:inline:t1", "thread:replied:t4"];
+
+  expect((await trustOf(askedFor, refused)).trusted).toEqual(asked);
+
+  // A rate limit or an outage isn't an answer, so the read fails
+  const failed = await trustOf(askedFor, { status: 500 }).then(
+    () => false,
+    () => true,
+  );
+
+  expect(failed).toBe(true);
+  expect((await trustOf(askedFor, { status: 404 })).trusted).toEqual([]);
+
+  const then = (state: string) =>
+    trustOf(
+      {
+        ...askedFor,
+        reviews: [
+          ...askedFor.reviews,
+          review(
+            "later",
+            "maintainer",
+            state,
+            "MEMBER",
+            "2026-12-04T13:00:00Z",
+          ),
+        ],
+      },
+      refused,
+    );
+
+  expect((await then("COMMENTED")).trusted).toEqual(asked);
+  expect((await then("APPROVED")).trusted).toEqual([]);
+
+  const dismissed = await trustOf(
+    {
+      ...askedFor,
+      reviews: [review("asks", "maintainer", "DISMISSED")],
+    },
+    refused,
+  );
+
+  expect(dismissed.trusted).toEqual([]);
+});
+
+test("where GitHub refuses to say, the base branch's code owners count, but no bot, author or newcomer", async () => {
+  const spoken: Full = {
+    ...quiet,
+    reviews: [review("r", "owner", "COMMENTED", "CONTRIBUTOR")],
+    threads: [thread("t", said("t1", "owner", "NONE"))],
+    comments: [
+      said("direct", "owner", "NONE"),
+      said("team", "teammate", "MEMBER"),
+      said("elsewhere", "docs", "MEMBER"),
+      said("secret", "hidden", "MEMBER"),
+      said("bot", "checker", "CONTRIBUTOR", "Bot"),
+      said("app", "app[bot]", "MEMBER"),
+      said("copilot", "copilot", "NONE", "Bot"),
+      said("added", "added[bot]", "NONE", "Bot"),
+      said("author", "writer", "MEMBER"),
+      said("first", "newcomer", "FIRST_TIME_CONTRIBUTOR"),
+    ],
+  };
+
+  const { refs, trusted } = await trustOf(spoken, {
+    status: 403,
+    codeowners: [
+      "* @owner @a/core @a/secret @checker @app[bot] @writer @newcomer",
+      "docs/ @docs",
+    ].join("\n"),
+  });
+
+  expect(refs).toEqual(["main"]);
+  expect(trusted).toEqual([
+    "review:r",
+    "thread:t:t1",
+    "comment:direct",
+    "comment:team",
+    "comment:copilot",
+    "comment:added",
+  ]);
 });

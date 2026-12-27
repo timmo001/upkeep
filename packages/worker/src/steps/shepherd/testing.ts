@@ -116,6 +116,7 @@ export interface Comment {
   readonly login: string;
   readonly body: string;
   readonly at: number;
+  readonly bot?: boolean;
 }
 
 export interface Notification {
@@ -139,6 +140,8 @@ export interface World {
   failHead: string | null;
   /** A pull request stacked on `feature`, on the branch `upper`. */
   stacked: boolean;
+  /** Set when GitHub won't say who can write: what reading CODEOWNERS answers. */
+  codeowners?: { readonly status: number; readonly text: string };
   readonly comments: Array<Comment>;
   /** Reviews asking for changes. */
   readonly reviews: Array<Comment>;
@@ -514,6 +517,11 @@ export const newClient = (world: World, writes: { n: number }) =>
               stack: null,
               commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
               ...(full && {
+                author: { login: "me" },
+                files: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [{ path: "a.txt" }],
+                },
                 reviews: {
                   nodes: world.reviews.map((each) => ({
                     id: each.id,
@@ -535,7 +543,10 @@ export const newClient = (world: World, writes: { n: number }) =>
                     comments: {
                       nodes: each.comments.map((comment) => ({
                         id: comment.id,
-                        author: { login: comment.login },
+                        author: {
+                          login: comment.login,
+                          ...(comment.bot && { __typename: "Bot" }),
+                        },
                         authorAssociation: "NONE",
                         body: comment.body,
                         createdAt: iso(comment.at),
@@ -564,9 +575,21 @@ export const newClient = (world: World, writes: { n: number }) =>
     const permission = /\/collaborators\/([^/]+)\/permission$/.exec(path);
 
     if (permission !== null)
-      return json(request, 200, {
-        permission: permission[1] === "reviewer" ? "write" : "read",
-      });
+      return world.codeowners === undefined
+        ? json(request, 200, {
+            permission: permission[1] === "reviewer" ? "write" : "read",
+          })
+        : json(request, 403, { message: "Must have push access" });
+
+    if (path.endsWith("/contents/.github/CODEOWNERS"))
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(world.codeowners?.text, {
+            status: world.codeowners?.status ?? 404,
+          }),
+        ),
+      );
 
     if (path.endsWith("/notifications") && request.method === "GET")
       return json(

@@ -27,6 +27,11 @@ It runs on events plus the hourly sweep, in work time only, and the automations
 have no schedule while they're off. It never merges by itself. Once it looks
 after a pull request, don't watch or fix its CI and reviews yourself.
 
+Trusted people are those with write access, Copilot and the worker's `trusted`
+list. Where GitHub refuses to say who has write access (`home-assistant/core`),
+also the owner and collaborators, the base branch's code owners of the files
+changed, and a member's review asking for changes with its threads.
+
 ## Hand over, take away, change
 
 Use the plugin's tools:

@@ -11,7 +11,7 @@ import { expect, test } from "bun:test";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import * as Git from "../../checkouts/Git.ts";
@@ -30,6 +30,7 @@ import {
   night,
   on,
   open,
+  recordedCount,
   openHeld,
   originOf,
   pass,
@@ -83,6 +84,58 @@ const fileOnBranch = (env: Env, file: string) =>
 
 const lines = (count: number) =>
   Array.from({ length: count }, (_, index) => `line ${index}\n`).join("");
+
+test("a code owner's comment read while CODEOWNERS can't be read is left for the next pass", async () => {
+  await withEnv("codeowners-down", async (env) => {
+    env.world.codeowners = { status: 502, text: "" };
+    comment(env);
+
+    const down = await pass(env, "watch");
+
+    expect(down.failure).toContain("HTTP 502");
+    expect(await on(env, recordedCount)).toEqual(Exit.succeed(0));
+
+    env.world.codeowners = { status: 200, text: "* @reviewer" };
+
+    const [found] = (await pass(env, "watch")).found;
+
+    expect(found?.data).toMatchObject({ trusted: true });
+  });
+});
+
+test("a bot's open thread starts nothing, and is only context once someone trusted comments", async () => {
+  await withEnv("bot-thread", async (env) => {
+    env.world.threads.push({
+      id: "from-ci",
+      resolved: false,
+      comments: [
+        {
+          id: "b1",
+          login: "ci-checker",
+          body: "This loop never ends",
+          at: env.world.clock,
+          bot: true,
+        },
+      ],
+    });
+    await pass(env, "watch");
+    await pass(env, "fix");
+
+    expect(env.probe.prompts).toEqual([]);
+
+    comment(env, "Can you look at that?");
+    await pass(env, "watch");
+    await pass(env, "fix");
+
+    const [prompt] = env.probe.prompts;
+
+    expect(prompt?.text).toContain("for context only");
+    expect(prompt?.text).toContain(
+      "by ci-checker (https://github.com/acme/widgets/pull/1#b1):\n  > This loop never ends",
+    );
+    expect(prompt?.text).not.toContain("thread by ci-checker");
+  });
+});
 
 test("the agent isn't pointed at the checkout code worked in, whose commits the fix would never read", async () => {
   await withEnv("prompt", async (env) => {

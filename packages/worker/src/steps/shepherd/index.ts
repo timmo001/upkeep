@@ -199,12 +199,14 @@ const freshEvents = Effect.fnUntraced(function* (
   const full = yield* read(PullRequests.read(repo, number));
   const trust = yield* read(PullRequests.makeTrust(section.trusted));
 
-  const noticed = yield* PullRequests.eventsOf(
-    repo,
-    full,
-    DateTime.toEpochMillis(tracked.record.addedAt),
-    trust,
-    now,
+  const noticed = yield* read(
+    PullRequests.eventsOf(
+      repo,
+      full,
+      DateTime.toEpochMillis(tracked.record.addedAt),
+      trust,
+      now,
+    ),
   );
 
   const known = new Set([

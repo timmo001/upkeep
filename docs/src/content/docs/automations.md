@@ -287,7 +287,13 @@ The three modes:
 
 Shepherd has no schedule while it's off. Comments are acted on only from people
 with write access, Copilot, and anyone named in the step's `trusted` setting in
-the worker's config.
+the worker's config. Where GitHub refuses to say who has write access, as on
+`home-assistant/core`, it acts on the repository's owner and collaborators, the
+code owners of the files changed (`CODEOWNERS` as it is on the base branch) and
+a member's review asking for changes, with its threads, until that member
+approves or it's dismissed. Bots, the pull request's author and first-time
+contributors never get in that way. When a trusted person comments or reviews,
+the agent also sees what bots left open in threads, to read only.
 
 Some repositories' bots turn a pull request back into a draft when a review asks
 for changes. Once the fix is pushed, or needs no change, Shepherd marks it ready
