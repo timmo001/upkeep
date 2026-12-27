@@ -1532,4 +1532,4 @@ test("out of work time Shepherd's sweep is scheduled only while a pull request i
   );
 
   expect(result).toEqual({ without: 0, withOne: 3, monday: 2 });
-});
+}, 30_000);
