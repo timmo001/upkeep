@@ -471,9 +471,7 @@ const call = async (app: App, a: Act): Promise<Reply> => {
               Effect.flatMap(([one, two]) =>
                 one !== undefined && one.id === two?.id
                   ? Effect.succeed(one)
-                  : Effect.die(
-                      "Two fresh starts at once started two sessions",
-                    ),
+                  : Effect.die("Two fresh starts at once started two sessions"),
               ),
             );
 
