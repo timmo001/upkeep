@@ -26,7 +26,7 @@
     "@effect/tsgo": "0.80.0",
     "@oxlint/plugins": "1.99.0",
     "@timmo001/oxlint-rules": "0.7.1",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "alchemy": "2.0.0-beta.88",
     "oxlint": "1.99.0",
     "oxlint-tsgolint": "7.1.2000",
