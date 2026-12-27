@@ -59,6 +59,7 @@ import * as Log from "@upkeep/api/log/Service";
 import { NoRunner } from "@upkeep/api/sessions/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import {
+  Cause,
   DateTime,
   Duration,
   Effect,
@@ -1338,7 +1339,26 @@ export const layerSql = Layer.effect(
         return started;
       }).pipe(Effect.forkIn(scope));
 
-      return yield* Fiber.join(run);
+      return yield* Fiber.join(run).pipe(
+        // A caller cut short is told nothing, so a failure goes in the Log
+        Effect.onInterrupt(() =>
+          Fiber.join(run).pipe(
+            Effect.tapCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : log.append({
+                    kind: "system",
+                    text: `Couldn't start ${input.coordinator} fresh, and whoever asked had gone: ${String(Cause.squash(cause))}`,
+                    notable: true,
+                    level: "warn",
+                    coordinator: input.coordinator,
+                  }),
+            ),
+            Effect.ignoreCause,
+            Effect.forkIn(scope),
+          ),
+        ),
+      );
     });
 
     const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {
