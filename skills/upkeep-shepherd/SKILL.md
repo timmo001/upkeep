@@ -43,6 +43,10 @@ Use the plugin's tools:
 - `upkeep_github_shepherdList` lists what it looks after, and
   `upkeep_github_shepherdStop` takes one away.
 
+Shepherd fixes pull requests from your own forks, pushes to them with your own
+GitHub login, and refuses anyone else's with the reason, even where maintainers
+may push.
+
 A pull request's **setting** says how much Shepherd does without asking:
 
 | Setting     | Pushes without asking                                      |

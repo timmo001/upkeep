@@ -243,7 +243,9 @@ second agent starts. A failure after it's finished starts a new one.
 ### Shepherd
 
 The `shepherd` step looks after the pull requests you hand it, and only those.
-Each pull request has a **setting** and **hours**. The setting is how much
+It fixes pull requests from your own forks, pushes to them with your own GitHub
+login, and refuses anyone else's with the reason, even where maintainers may
+push. Each pull request has a **setting** and **hours**. The setting is how much
 Shepherd does without asking:
 
 | Setting     | Does                                                                                                  |
