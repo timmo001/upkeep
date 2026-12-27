@@ -910,8 +910,11 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           })
         : [];
 
-      // What `check` found that a fresh read no longer shows has settled by itself
-      const showing = new Set(noticed.map((event) => event.key));
+      // What `check` found that a fresh read no longer shows, or no longer trusts, has settled by itself
+      const showing = new Set(
+        noticed.filter((event) => event.trusted).map((event) => event.key),
+      );
+
       const stale = input.waiting.filter((each) => !showing.has(each));
 
       if (events.length === 0) {
